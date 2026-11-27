@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Restore shell panes, never programs or agents. All effects use public primitives.
+
+Native keep belongs to the backend. The fallback makes a new default shell, CAS-repoints
+one view, then forgets the old finished resource. Claims are durable BEFORE spawn;
+unknown outcomes are never retried, including after extension/core restarts.
+"""
+import copy
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from vqro_ext import Extension, VqroError, views_in
+from vqro_display import label
+
+SETTINGS = "doc/settings/restore"
+PASS_VIEW = "restore.pass"
+PAGE = "settings.page.restore"
+PREFIX = "operational/restore/"
+MAX_PANES = 1024
+RESTART_REASONS = {"stopped_by_restart", "holder_lost", "server_stop", "host_shutdown"}
+NOTICE_SECONDS = 30
+BACKEND_WAIT = 60
+RATE = 8  # native effects per second across every layout; one fallback per pane/provider generation
+
+
+class Records:
+    """Bounded extension-owned records in the existing generic operational store."""
+    def __init__(self, call):
+        self.call = call
+        call("operational.register", {"name": "restore", "bytes": 4 * 1024 * 1024})
+        self.reload()
+
+    def reload(self):
+        self.rows = self.call("operational.snapshot", {"domain": "restore"})["entries"]
+
+    def get(self, view):
+        return copy.deepcopy(self.rows.get(PREFIX + view, {}).get("value", {}))
+
+    def put_many(self, changes):
+        ops = []
+        for view, value in changes.items():
+            key = PREFIX + view
+            row = self.rows.get(key)
+            if value == (row or {}).get("value"):
+                continue
+            op = {"op": "delete" if value is None else "set", "key": key, "expect": (row or {}).get("version", 0)}
+            if value is not None:
+                if len(json.dumps(value).encode()) > 16 * 1024:
+                    raise VqroError("restore record exceeds 16 KiB", "too_large")
+                op["value"] = value
+            ops.append(op)
+        for at in range(0, len(ops), 64):
+            batch = ops[at:at + 64]
+            try:
+                reply = self.call("operational.apply", {"domain": "restore", "ops": batch, "note": "restore: pane records"})
+            except VqroError:
+                self.reload()  # reconcile adoption; never run an effect on an uncertain claim
+                raise
+            versions = {c["key"]: c.get("version") for c in reply["changes"]}
+            for op in batch:
+                if op["op"] == "delete":
+                    self.rows.pop(op["key"], None)
+                else:
+                    self.rows[op["key"]] = {"version": versions[op["key"]], "value": copy.deepcopy(op["value"])}
+
+
+def agent_restore_views(ext):
+    """Slice 3 adds its durable document lookup together with its owning manifest."""
+    return set()
+
+
+def agent_hosts(entries, resources, live):
+    hosts = {r.get("host") for r in resources.values() if r.get("kind") == "agent"}
+    hosts.update(key[len("doc/agents/terminals/"):] for key in entries if key.startswith("doc/agents/terminals/"))
+    # Only an agent extension's explicit status table is a claim; OSC 7501 alone is not.
+    hosts.update(((live.get("agents.terminal_status") or {}).get("data") or {}).keys())
+    hosts.update(rid for rid, r in resources.items() if r.get("bridge") is True)
+    return hosts
+
+
+def claimed_agent(ext, view, rid):
+    with ext.cache_lock:
+        value = ext.value("view/" + view) or {}
+        return (view in agent_restore_views(ext) or rid in agent_hosts(ext.entries, ext.resources, ext.live)
+                or bool(value.get("bridge")))
+
+
+def folder(cwd):
+    """Local providers only: never interpret an opaque remote machine's path here."""
+    wanted = Path(cwd) if isinstance(cwd, str) and cwd else Path.home()
+    current = wanted
+    while not current.is_dir() and current != current.parent:
+        current = current.parent
+    if not current.is_dir():
+        current = Path.home()
+    return str(current), (f"; folder {label(str(wanted), 160)} is missing, using {label(str(current), 160)}" if current != wanted else "")
+
+
+def program(record):
+    argv = record.get("argv")
+    return label(" ".join(argv) if isinstance(argv, list) and argv else record.get("name") or "unknown program", 256)
+
+
+class Restore:
+    def __init__(self, ext, records, clock=time.monotonic):
+        self.ext, self.records, self.clock = ext, records, clock
+        self.lock = threading.RLock()
+        self.notices, self.waiting = {}, {}
+        self.budget_at, self.budget = clock(), RATE
+        self.last_pass = None
+        self.removals = {}
+
+    def note(self, view, text, persistent=False):
+        value = {"text": text, "style": "warn"}
+        if (self.notices.get(view) or (None,))[0] == value:
+            return
+        self.ext.publish(view, {"notice": value})
+        self.notices[view] = (value, None if persistent else self.clock() + NOTICE_SECONDS)
+
+    def take_slot(self, cost=1):
+        now = self.clock()
+        if now - self.budget_at >= 1:
+            self.budget_at, self.budget = now, RATE
+        if self.budget < cost:
+            return False
+        self.budget -= cost
+        return True
+
+    def removed(self, data):
+        # Native reasons only: administrative disappearance does not evidence a user exit.
+        reason = (data.get("native_reason") or {}).get("reason")
+        if reason in {"exited", "killed", "forgotten", "removed"}:
+            with self.lock:
+                self.removals[data.get("id")] = reason
+
+    def pass_once(self):
+        with self.lock:
+            return self._pass()
+
+    def _pass(self):
+        if self.ext.degraded:
+            return  # known-stale caches never authorize effects or a completion signal
+        now = self.clock()
+        with self.ext.cache_lock:
+            entries = copy.deepcopy(self.ext.entries)
+            resources, providers, live = copy.deepcopy((self.ext.resources, self.ext.providers, self.ext.live))
+            epoch = self.ext.epoch
+        enabled = (entries.get(SETTINGS, {}).get("value") or {}).get("enabled", True) is not False
+        self.ext.publish(PAGE, {"title": "Restore", "items": [
+            {"type": "toggle", "text": "Restore shells after restart", "checked": enabled,
+             "command": "restore.toggle", "description": "New shells in place, never rerun programs. Agent panes are left alone."}]})
+        for view, (_, expiry) in list(self.notices.items()):
+            if expiry is not None and now >= expiry:
+                self.ext.publish(view, {"notice": None})
+                del self.notices[view]
+        shown = {view for key, entry in entries.items() if key.startswith("layout/")
+                 for view in views_in(entry.get("value", {}))}
+        agent_views = agent_restore_views(self.ext)
+        hosts = agent_hosts(entries, resources, live)
+        changes = {key[len(PREFIX):]: None for key in self.records.rows if key.startswith(PREFIX) and key[len(PREFIX):] not in shown}
+        pending = waiting = 0
+        record_count = sum(key.startswith(PREFIX) and key[len(PREFIX):] in shown for key in self.records.rows)
+        for view in sorted(shown):
+            value = entries.get("view/" + view, {}).get("value", {})
+            if value.get("kind") != "terminal":
+                continue
+            rid = value.get("resource")
+            old = self.records.get(view)
+            resource = resources.get(rid)
+            is_agent = view in agent_views or rid in hosts or bool(value.get("bridge")) or (
+                old.get("resource") == rid and old.get("kind") == "agent")
+            if resource and resource.get("kind") != "terminal":
+                continue
+            rec = copy.deepcopy(old) if old.get("resource") == rid else {}
+            rec.update(resource=rid, kind="agent" if is_agent else "shell")
+            if rid in self.removals:
+                rec["user_ended"] = True
+            if resource:
+                provider = providers.get(resource.get("provider"), {})
+                # Retain the last known folder/command through finished/absent facts.
+                rec.update(provider=resource.get("provider"), instance=resource.get("instance"),
+                           generation=provider.get("generation"), epoch=epoch)
+                if resource.get("cwd"):
+                    rec["cwd"] = resource["cwd"]
+                if resource.get("argv") is not None:
+                    foreground = (resource.get("data") or {}).get("foreground") or {}
+                    rec["argv"] = [str(arg)[:512] for arg in (foreground.get("argv") or resource["argv"])[:16]]
+                rec["name"] = resource.get("name")
+                rec["state"] = resource.get("state")
+                if resource.get("state") == "finished" and (resource.get("exit") or {}).get("reason") not in RESTART_REASONS:
+                    rec["user_ended"] = True
+            else:
+                provider = providers.get(rec.get("provider"), {})
+            if record_count >= MAX_PANES and not old:
+                self.note(view, "Restore record limit reached; pane left unchanged", True)
+                continue
+            if not old:
+                record_count += 1
+            changes[view] = rec
+            if is_agent:
+                continue  # no keep, repoint, cleanup, or notice on any agent-owned pane
+            if not enabled:
+                # Undo only keep enabled by this extension, never an unrelated native user's keep.
+                if rec.get("managed_keep") and resource and resource.get("state") == "live":
+                    pending += not self.set_keep(view, rec, resource, provider, False)
+                continue
+            if resource and resource.get("available") and resource.get("state") == "live":
+                data = resource.get("data") or {}
+                restart = data.get("restart") or {}
+                execution = data.get("execution")
+                changed_execution = old.get("execution") and execution and old["execution"] != execution
+                event_restart = restart.get("id") and restart["id"] != old.get("restart")
+                if event_restart or (old.get("keep") is True and data.get("keep") is True and changed_execution):
+                    previous = dict(old or rec)
+                    if event_restart and restart.get("previous_argv") is not None:
+                        previous["argv"] = restart["previous_argv"]
+                    wording = "after restart" if event_restart else "while vqro was not connected"
+                    self.note(view, f"new shell {wording}; the previous program ({program(previous)}) ended")
+                if execution:
+                    rec["execution"] = execution
+                if restart.get("id"):
+                    rec["restart"] = restart["id"]
+                rec["keep"] = data.get("keep")
+                if "terminal.keep" in provider.get("capabilities", {}) and data.get("keep") is not True:
+                    pending += not self.set_keep(view, rec, resource, provider, True)
+                continue
+            finished = resource and resource.get("state") == "finished"
+            restart_end = finished and (resource.get("exit") or {}).get("reason") in RESTART_REASONS
+            gone_after_restart = (not resource and not rec.get("user_ended") and old.get("provider")
+                                  and (old.get("instance") != provider.get("instance") or old.get("epoch") != epoch
+                                       or old.get("generation") != provider.get("generation")))
+            if not (restart_end or gone_after_restart):
+                continue  # a user-ended program remains finished; disconnect alone proves nothing
+            same_attempt = (rec.get("attempt_epoch") == epoch and rec.get("attempt_generation") == provider.get("generation")
+                            and rec.get("attempt_instance") == provider.get("instance"))
+            if same_attempt or rec.get("uncertain"):
+                if rec.get("uncertain"):
+                    self.note(view, "Restore outcome is unknown; no automatic retry", True)
+                continue
+            # A removed backend declaration may fall back to the current default after the wait.
+            # A merely late/disconnected configured backend never silently switches providers.
+            if (not provider.get("connected") and "extension/" + str(rec.get("provider")) not in entries
+                    and now - self.waiting.setdefault(view, now) >= BACKEND_WAIT):
+                declared = next((key[len("extension/"):] for key, item in entries.items()
+                                 if key.startswith("extension/") and item.get("value", {}).get("kind") == "provider"
+                                 and item["value"].get("default") is True), None)
+                fallback = providers.get(declared) if declared else next((p for p in providers.values() if p.get("role") == "backend" and p.get("connected")), None)
+                if fallback and fallback.get("connected") and fallback.get("synced"):
+                    provider = fallback
+            connected = provider.get("connected") is True and provider.get("synced") is True
+            if provider.get("name") == rec.get("provider") and resource and not resource.get("available"):
+                connected = False
+            if not connected:
+                since = self.waiting.setdefault(view, now)
+                if now - since >= BACKEND_WAIT:
+                    self.note(view, f"waiting for {label(rec.get('provider') or 'backend')}", True)
+                    waiting += 1
+                else:
+                    pending += 1
+                continue
+            self.waiting.pop(view, None)
+            if not self.take_slot(2):  # spawn plus finished-resource cleanup
+                pending += 1
+                continue
+            # A durable claim is the no-replay fence. Includes the core epoch for extension restarts.
+            rec.update(attempt_epoch=epoch, attempt_generation=provider.get("generation"), attempt_instance=provider.get("instance"), uncertain=True)
+            self.records.put_many({view: rec})
+            self.restore(view, entries["view/" + view], rec, resource, provider)
+            changes[view] = self.records.get(view)
+        self.removals = {rid: reason for rid, reason in self.removals.items() if rid in {rec.get("resource") for rec in changes.values() if rec}}
+        self.records.put_many(changes)  # debounce cwd/command observations to this worker's pass
+        state = {"epoch": epoch, "done": pending == 0, "pending": pending, "waiting": waiting, "enabled": enabled}
+        if state != self.last_pass:
+            self.ext.publish(PASS_VIEW, {"data": state})
+            self.last_pass = state
+
+    def set_keep(self, view, rec, resource, provider, on):
+        attempt = [self.ext.epoch, provider.get("generation"), on]
+        if rec.get("keep_attempt") == attempt:
+            return True
+        if not self.take_slot():
+            return False
+        rec["keep_attempt"] = attempt
+        rec["managed_keep"] = on
+        self.records.put_many({view: rec})
+        if claimed_agent(self.ext, view, resource["id"]):
+            rec["kind"] = "agent"
+            return True
+        try:
+            self.ext.vqro.call("resource.invoke", {"resource": resource["id"], "op": "terminal.keep", "args": {"on": on}})
+            rec["keep"] = on
+        except VqroError as error:
+            self.note(view, f"Could not change native keep ({label(error.kind)}); restart fallback remains available")
+        return True
+
+    def restore(self, view, entry, rec, old_resource, provider):
+        if claimed_agent(self.ext, view, rec["resource"]):
+            rec.update(kind="agent", uncertain=False)
+            self.records.put_many({view: rec})
+            return
+        cwd, folder_note = folder(rec.get("cwd"))
+        destination = provider.get("name") or rec["provider"]
+        params = {"provider": destination, "cwd": cwd}
+        if destination != rec["provider"]:
+            folder_note += f"; backend {label(rec['provider'])} is gone, using {label(destination)}"
+        if provider.get("capabilities", {}).get("terminal.spawn", {}).get("keep") is True:
+            params["keep"] = True
+            rec["managed_keep"] = True
+        try:
+            result = self.ext.vqro.call("resource.spawn", params)
+            new = result["resource"]
+        except (VqroError, KeyError) as error:
+            self.note(view, f"Restore not confirmed ({label(getattr(error, 'kind', 'invalid reply'))}); no automatic retry", True)
+            return
+        rec["replacement"] = new["id"]
+        self.records.put_many({view: rec})  # an observed shell is never spawned twice if repointing fails
+        with self.ext.cache_lock:
+            current = copy.deepcopy(self.ext.entries.get("view/" + view))
+        if current != entry or claimed_agent(self.ext, view, rec["resource"]):
+            self.note(view, f"New shell {new['id']} exists, but the pane changed; it was not repointed", True)
+            return
+        value = dict(entry["value"], resource=new["id"])
+        try:
+            self.ext.apply([{"op": "set", "key": "view/" + view, "expect": entry["version"], "value": value}], "restore: new shell in place")
+        except VqroError as error:
+            # An uncertain apply may have committed. Observe it; never replay it.
+            observed = self.ext.vqro.call("workspace.get", {"key": "view/" + view})
+            if not observed or observed.get("value", {}).get("resource") != new["id"]:
+                self.note(view, f"New shell {new['id']} exists; pane replacement not confirmed ({label(error.kind)})", True)
+                return
+        self.note(view, f"new shell after restart in {label(cwd, 160)}; the previous program ({program(rec)}) ended" + folder_note)
+        # Forget only after observed adoption, and never while another layout/view still shows the old resource.
+        self.ext.fresh()
+        with self.ext.cache_lock:
+            shown = {v for k, e in self.ext.entries.items() if k.startswith("layout/") for v in views_in(e.get("value", {}))}
+            referenced = any((self.ext.value("view/" + v) or {}).get("resource") == rec["resource"] for v in shown)
+        if old_resource and not referenced and "resource.forget" in provider.get("capabilities", {}):
+            try:
+                self.ext.vqro.call("resource.forget", {"resource": rec["resource"]})
+            except VqroError as error:
+                self.note(view, f"new shell restored; old terminal cleanup not confirmed ({label(error.kind)})")
+        rec.update(resource=new["id"], provider=destination, instance=new.get("instance"), cwd=cwd, execution=(new.get("data") or {}).get("execution"),
+                   keep=(new.get("data") or {}).get("keep"), uncertain=False)
+        self.records.put_many({view: rec})
+
+
+def main():
+    ext = Extension("restore", event_types=["entries", "resource", "resource.removed", "provider", "view.content"],
+                    view_content={"names": ["agents.terminal_status"]})
+    policy = Restore(ext, Records(ext.vqro.call))
+    dirty = threading.Event()
+
+    @ext.command("restore.toggle", "Toggle new shell restoration after restart")
+    def toggle(args):
+        def attempt():
+            current = ext.value(SETTINGS) or {}
+            value = dict(current, enabled=not current.get("enabled", True))
+            ext.apply([{"op": "set", "key": SETTINGS, "expect": ext.version(SETTINGS), "value": value}], "restore: toggle")
+        ext.retrying(attempt)
+        dirty.set()
+        return {"ok": True}
+
+    @ext.on_event
+    def changed(kind, data):
+        if kind == "resource.removed":
+            policy.removed(data)
+        dirty.set()
+
+    def worker():
+        while True:
+            dirty.wait(timeout=1)
+            time.sleep(0.25)  # bound frequent cwd changes; effects never run on the SDK listener
+            dirty.clear()
+            try:
+                policy.pass_once()
+            except Exception as error:
+                print(f"restore: {error}", file=sys.stderr, flush=True)
+    threading.Thread(target=worker, daemon=True, name="restore").start()
+    dirty.set()
+    ext.run()
+
+
+if __name__ == "__main__":
+    main()

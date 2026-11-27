@@ -1,5 +1,5 @@
 {
-  "version": 14,
+  "version": 15,
   "extensions": [
     {
       "name": "tabs",
@@ -130,6 +130,12 @@
       "enabled": true,
       "since": 3,
       "description": "Independent status and confirmed stop for the vqro-owned tmux server, even when its provider is disabled. No menu while no server exists."
+    },
+    {
+      "name": "restore",
+      "argv": ["python3", "restore.py"],
+      "since": 15,
+      "description": "Restores shell panes in place with new shells after backend restart. Never reruns programs, sends input, or restores agent panes. Settings offers an on/off toggle."
     },
     {
       "name": "retention",

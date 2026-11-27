@@ -505,7 +505,14 @@ existing status consumers and partial resource events (`src/events.rs`) work unc
   policy on a live terminal. Herdr maps to `terminal.keep {terminal,keep:on}`, returning `observed`; other
   providers may leave it absent. Facts may report `data.keep` (boolean). A native restart event may publish
   `data.restart {id: opaque string, previous_argv?: string[]|null}`. This is observed event evidence, not a
-  survival guarantee or an inferred restart from disconnect/generation. Unknown facts remain opaque.
+  survival guarantee or an inferred restart from disconnect/generation. Optional opaque `data.execution` identifies
+  the terminal's root execution independently of resource incarnation; only compare within the same resource
+  identity. A changed value evidences replacement, never survival or completion. Herdr currently qualifies it for
+  direct local Linux connections using native process and OS boot/start observations (no PID-only fallback);
+  wrappers, remote/other platforms and failed observations omit it. A restart before subscription with no prior
+  execution observation is a known notice gap. Optional `data.foreground {name,argv}` reports a bounded native
+  foreground-program observation (herdr); absence means unknown. It does not change creation `argv` or root
+  execution identity. Unknown facts remain opaque.
   An empty `argv` means the provider's default shell for its host (`$SHELL` on Unix, `%ComSpec%` or PowerShell on
   Windows); the core never picks a shell. `cwd` is a host path string in the host's own syntax.
   Result `{outcome: "observed", data: {facts}}`; the core assigns the vqro id from these facts. The provider may also

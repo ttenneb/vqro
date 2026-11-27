@@ -12,6 +12,7 @@
     "settings": ["tests/test_settings.py"],
     "themes": ["tests/test_themes.py"],
     "retention": ["tests/test_retention.py", "tests/agent_fixture.py"],
+    "restore": ["tests/test_restore.py", "tests/agent_fixture.py"],
     "tmux-server": ["tests/test_tmux_server.py"],
     "tabs": ["tests/test_workspace_tabs.py"],
     "workspaces": ["tests/test_workspace_tabs.py"],

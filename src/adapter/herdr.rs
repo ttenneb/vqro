@@ -134,6 +134,8 @@ async fn session(
     cmds: &mut mpsc::UnboundedReceiver<AdapterCmd>,
     connection: u64,
 ) -> anyhow::Result<()> {
+    let local = std::path::Path::new(&argv[0]).file_name().and_then(|name| name.to_str())
+        .is_some_and(|name| matches!(name, "hc" | "hc.exe" | "herdr-core" | "herdr-core.exe"));
     let mut child = crate::program::background_command(&argv[0])
         // A backend may auto-start its own service: neither credentials nor identity belong to its user terminals.
         .env_remove("VQRO_PRINCIPAL").env_remove("VQRO_HOST_CONTEXT")
@@ -302,7 +304,8 @@ async fn session(
                     let messages=if is_events { event_input.push(&f.payload)? } else { vec![serde_json::from_slice::<Value>(&f.payload)?] };
                     for msg in messages {
                     if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
-                        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                        let mut params = msg.get("params").cloned().unwrap_or(Value::Null);
+                        params["_vqro_local"] = json!(local);
                         if !fresh_notification(method,&params,&mut event_seq) { continue; }
                         if remote_notification(method, &params) {
                             // Alias-only updates cannot safely bind machine identity. Refresh the
@@ -322,7 +325,11 @@ async fn session(
                     };
                     let result: Result<Value, AdapterError> = match msg.get("error") {
                         Some(e) => Err(AdapterError::Backend(e.get("message").and_then(|m| m.as_str()).unwrap_or("error").to_string())),
-                        None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                        None => {
+                            let mut result = msg.get("result").cloned().unwrap_or(Value::Null);
+                            if result.is_object() { result["_vqro_local"] = json!(local); }
+                            Ok(result)
+                        },
                     };
                     match p {
                         Pending::Refresh(_) => {
@@ -479,11 +486,16 @@ fn handle_notification(
             let ty = params.get("type").and_then(|t| t.as_str()).unwrap_or("");
             let data = params.get("data").cloned().unwrap_or(Value::Null);
             match ty {
-                "created" => { records.insert(t.clone(), data); }
+                "created" => {
+                    let mut record = data;
+                    record["_vqro_local"] = params["_vqro_local"].clone();
+                    records.insert(t.clone(), record);
+                }
                 "restarted" => {
                     let mut record = data;
+                    record["_vqro_local"] = params["_vqro_local"].clone();
                     // Explicit native event evidence only. Kept terminals retain their resource incarnation.
-                    record["_vqro_restart"] = json!({"id": format!("{}:{}", params["seq"], std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()), "previous_argv": records.get(&t).and_then(|r| r.get("argv"))});
+                    record["_vqro_restart"] = json!({"id": format!("{}:{}", params["seq"], std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()), "previous_argv": records.get(&t).and_then(|r| r.get("foreground").and_then(|f| f.get("argv")).or_else(|| r.get("argv")))});
                     records.insert(t.clone(), record);
                 }
                 "removed" => {
@@ -536,6 +548,7 @@ fn inventory(snapshot: &Value) -> HashMap<String, Value> {
     for original in snapshot["terminals"].as_array().into_iter().flatten() {
         let Some(address) = original["address"].as_str() else { continue };
         let mut record = original.clone();
+        record["_vqro_local"] = json!(snapshot["_vqro_local"] == true && !address.contains('/'));
         if let Some((alias, terminal)) = address.split_once('/') {
             // Only direct machine/terminal addresses are specified by hc's schema.
             if terminal.contains('/') { continue; }
@@ -580,12 +593,38 @@ fn facts(t: &Value) -> ResourceFacts {
         data: {
             let mut data = t.get("_vqro_machine").map(|machine| json!({"machine": machine, "hc_address": t["address"]})).unwrap_or_else(|| json!({}));
             if let Some(keep) = t.get("keep").and_then(Value::as_bool) { data["keep"] = json!(keep); }
+            if let Some(execution) = execution(t, t["_vqro_local"] == true) { data["execution"] = json!(execution); }
             if let Some(restart) = t.get("_vqro_restart") { data["restart"] = restart.clone(); }
+            if let Some(foreground) = t.get("foreground").filter(|value| value.is_object()) {
+                let argv: Vec<&str> = foreground["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).take(16).map(|arg| {
+                    let end = arg.char_indices().nth(512).map(|(at, _)| at).unwrap_or(arg.len());
+                    &arg[..end]
+                }).collect();
+                data["foreground"] = json!({"name": foreground.get("name").and_then(Value::as_str).map(|name| name.chars().take(128).collect::<String>()), "argv": argv});
+            }
             data
         },
         // The foreground process's folder (read about twice a second), else where it started.
         cwd: t.get("foreground").and_then(|f| f.get("cwd")).and_then(|c| c.as_str()).or_else(|| t.get("cwd").and_then(|c| c.as_str())).map(String::from),
     }
+}
+
+/// A native process observation, not a backend boot/reconnect counter. Only direct
+/// local hc connections qualify local OS facts; remote transports/wrappers omit it.
+fn execution(t: &Value, local: bool) -> Option<String> {
+    if !local { return None; }
+    #[cfg(target_os = "linux")]
+    {
+        let pid = t.get("pid")?.as_u64()?;
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let (_, fields) = stat.rsplit_once(") ")?;
+        // Linux stat field 22 (starttime), after fields 1 and 2. Stable across exec.
+        let start = fields.split_whitespace().nth(19)?.parse::<u64>().ok()?;
+        Some(format!("hc-execution-v1:{}:{pid}:{start}", boot.trim()))
+    }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = t; None }
 }
 
 fn frame(channel: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
@@ -635,6 +674,16 @@ mod qa_tests {
         let AdapterEvent::Upsert(later) = rx.try_recv().unwrap().1 else { panic!("upsert") };
         assert_eq!(row.data, later.data, "ordinary facts retain event evidence");
         assert!(facts(&json!({"address":"t2"})).data.get("restart").is_none());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn execution_is_a_local_root_process_observation_not_a_reconnect_identity() {
+        let terminal = json!({"pid":std::process::id(),"_vqro_local":true});
+        let first=execution(&terminal,true).expect("current process and boot can be observed");
+        assert_eq!(execution(&terminal,true).as_deref(),Some(first.as_str()));
+        assert_eq!(facts(&terminal).data["execution"],first);
+        assert!(execution(&terminal,false).is_none(),"remote/wrapped transport is not local process evidence");
+        assert!(execution(&json!({"pid":u64::MAX}),true).is_none(),"failed observations stay absent");
     }
     #[test]
     fn native_argv_omission_is_unknown_not_default_input() {

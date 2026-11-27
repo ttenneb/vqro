@@ -46,6 +46,11 @@ pub(crate) fn random_token() -> Result<String, RpcError> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 impl Tokens {
+    /// Public host classification uses existing claims only, never token contents or argv guesses.
+    pub(crate) fn has_host(&self, host: &str) -> bool {
+        self.resumes.values().any(|resume| resume.host == host)
+            || self.pending.values().any(|state| matches!(&*state.borrow(), State::Ready(id) if id == host))
+    }
     pub fn open(path: Option<PathBuf>) -> anyhow::Result<Self> {
         let resumes = match &path {
             Some(path) => match std::fs::read(path) {

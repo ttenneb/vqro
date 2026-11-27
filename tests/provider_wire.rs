@@ -48,6 +48,32 @@ fn argv_wire_preserves_unknown_default_and_known_lists() {
 }
 
 #[tokio::test]
+async fn keep_spawn_is_opt_in_and_live_keep_uses_generic_fenced_effects() {
+    let e = env().await;
+    let (unkept, _) = peer(&e).await;
+    let (viewer, _) = peer(&e).await;
+    let generation = unkept.call("provider.register", registration("unkept")).await.unwrap()["generation"].clone();
+    unkept.call("provider.sync", json!({"generation":generation,"resources":[],"final":true})).await.unwrap();
+    assert_eq!(viewer.call("resource.spawn",json!({"provider":"unkept","keep":true})).await.unwrap_err().kind(),"unsupported");
+    let (backend, mut requests) = peer(&e).await;
+    let mut registration = registration("keep");
+    registration["capabilities"]["terminal.spawn"]["keep"] = json!(true);
+    registration["capabilities"]["terminal.keep"] = json!({});
+    let generation = backend.call("provider.register", registration).await.unwrap()["generation"].clone();
+    backend.call("provider.sync", json!({"generation":generation,"resources":[],"final":true})).await.unwrap();
+    let work=tokio::spawn({let viewer=viewer.clone();async move {viewer.call("resource.spawn",json!({"provider":"keep","keep":true})).await.unwrap()}});
+    let Some(Incoming::Request {id,method,params})=requests.recv().await else {panic!("spawn")};
+    assert_eq!(method,"effect.invoke");assert_eq!(params["op"],"terminal.spawn");assert_eq!(params["args"]["keep"],true);
+    backend.respond(id,Ok(json!({"outcome":"observed","data":{"facts":facts("kept")}})));
+    let resource=work.await.unwrap()["resource"]["id"].clone();
+    let work=tokio::spawn({let viewer=viewer.clone();async move {viewer.call("resource.invoke",json!({"resource":resource,"op":"terminal.keep","args":{"on":false}})).await.unwrap()}});
+    let Some(Incoming::Request {id,params,..})=requests.recv().await else {panic!("keep")};
+    assert_eq!(params["op"],"terminal.keep");assert_eq!(params["ref"],"kept");assert_eq!(params["args"],json!({"on":false}));
+    backend.respond(id,Ok(json!({"outcome":"observed","data":{"keep":false}})));
+    assert_eq!(work.await.unwrap()["outcome"],"observed");
+}
+
+#[tokio::test]
 async fn argv_unknown_is_published_in_events_lists_and_snapshots() {
     let e = env().await; let (provider, _) = peer(&e).await; let (viewer, mut events) = peer(&e).await;
     let generation = provider.call("provider.register", registration("argv")).await.unwrap()["generation"].clone();
@@ -267,7 +293,9 @@ async fn bridge_tokens_wait_rotate_recover_lost_reply_and_survive_core_restart()
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(!pending.is_finished(), "runtime must wait for its durable host identity");
     host.respond(id, Ok(json!({"outcome":"observed","data":{"facts":facts("host")}})));
-    let host_id = spawn.await.unwrap().unwrap()["resource"]["id"].clone();
+    let spawned = spawn.await.unwrap().unwrap();
+    assert_eq!(spawned["resource"]["bridge"], true, "bridge launch is explicit, even before a runtime registers");
+    let host_id = spawned["resource"]["id"].clone();
     let first = pending.await.unwrap().unwrap();
     assert_eq!(first["host"],host_id);assert_eq!(first["actor"],format!("host:{}",host_id.as_str().unwrap()));
     runtime.call("workspace.apply",json!({"generation":first["generation"],"label":"an-endpoint-is-not-evidence","ops":[{"op":"set","key":"doc/host-work","value":1}]})).await.unwrap();
@@ -308,6 +336,8 @@ async fn bridge_tokens_wait_rotate_recover_lost_reply_and_survive_core_restart()
     assert!(restarted.lock().unwrap().resources.contains_key(&agent_id), "same agent identity survives core restart");
     let (host_again, _rx, _) = client::connect(&socket, "host").await.unwrap();
     let h = host_again.call("provider.register", registration("host-provider")).await.unwrap();
+    host_again.call("provider.sync", json!({"generation":h["generation"],"resources":[facts("host")],"final":true})).await.unwrap();
+    assert_eq!(resumed.call("resource.list",json!({"id":host_id})).await.unwrap()["resources"][0]["bridge"],true,"verified host credentials retain bridge classification after rehydration");
     host_again.call("provider.sync", json!({"generation":h["generation"],"resources":[],"final":true})).await.unwrap();
     let (expired, _rx, _) = client::connect(&socket, "expired").await.unwrap();
     reg["token"] = fourth["resume_token"].clone();

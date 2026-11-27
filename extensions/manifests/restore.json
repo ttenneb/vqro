@@ -1,0 +1,18 @@
+{
+  "name": "restore",
+  "title": "Restore shells after restart",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "author": "Bennett Garcia",
+  "kind": "management",
+  "summary": "New shells in their old pane slots and folders after a backend restart; never reruns programs.",
+  "description": "Default-on shell-only restore policy. Enables backend-native keep where declared, otherwise spawns a new default shell after observed restart loss and compare-and-set replaces its view. Keeps bounded, debounced provider/cwd/kind records in its own operational domain, not workspace undo history. Agent panes and bridge terminals are excluded. No input, history reading or output capture. The Restore Settings page turns the policy on or off; disabling the extension stops new policy actions but does not change backend-owned keep already enabled.",
+  "requires": {"protocol": 1},
+  "provides": ["command/restore.toggle", "doc/settings/restore", "data/restore.pass", "data/settings.page.restore"],
+  "needs": [{"cap": "ability/vqro.terminals", "suggest": "herdr", "why": "Restoration needs a connected terminal backend"},
+            {"cap": "ability/vqro.operational-domains@1", "why": "Durable, bounded pane records and no-replay claims"}],
+  "works_with": [{"cap": "ability/vqro.resource.forget", "suggest": "herdr", "without": "Old finished resources cannot be removed natively"},
+                 {"cap": "doc/agents/terminals/*", "suggest": "tier1", "without": "Tier-1 declarations are not present"},
+                 {"cap": "data/agents.terminal_status", "suggest": "agents", "without": "Agent status ownership claims are not available"}],
+  "contributes": {"commands": ["restore.toggle"], "settings": ["doc/settings/restore"]}
+}

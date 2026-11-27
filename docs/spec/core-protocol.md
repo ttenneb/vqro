@@ -557,6 +557,13 @@ native `terminal.run {keep}` / `terminal.keep {keep:on}`; tmux and Rex do not de
 `data.keep` and `data.restart {id,previous_argv?}` report native policy and an explicitly observed restart event.
 Absence means unknown; unknown fields remain opaque. `restart.id` identifies the observation, not a durable
 native restart counter; a restart completed before subscription is not fabricated from a disconnect.
+An optional provider-defined `data.execution` string identifies the terminal's current root execution, independently
+of the resource incarnation. It is opaque and comparable only within that resource identity. A changed observation
+is replacement evidence, not proof of survival/completion; absence stays unknown. The herdr adapter currently
+qualifies it on direct local Linux connections from the native root process plus OS boot/process-start facts.
+Remote/wrapped connections, other hosts/platforms and failed OS reads omit it. No guessed reconnect counter or
+PID-only identity is substituted. The restore extension can then say the previous program ended while vqro was
+not connected; without both observations and without a restart event, the notice is an explicit known gap.
 
 `terminal.exit {exit_code:true|false}` declares whether numeric exit codes are natively reportable; absent/unknown
 parameters imply no numeric-code guarantee. Never manufacture a code from an unknown reason.
@@ -604,6 +611,12 @@ never an empty command or an inferred default. Known `[]` can show `default shel
 | `stream.input` | `stream`, `data` (base64) or `text` | `outcome: dispatched` (also accepted as a notification) |
 | `stream.resize` | `stream`, `cols`, `rows` | |
 | `stream.close` | `stream` | |
+
+Terminal resource rows also expose core-recorded **`bridge`** (boolean): true after an observed
+`resource.spawn {bridge:true}` for that exact terminal identity, never inferred from argv or OSC status.
+Native fact refresh preserves it. Existing verified runtime-host credentials can reestablish true across a
+core restart; otherwise an old/unobserved host is not backfilled. This is a launcher marker, not proof of a
+running agent or authority. Restore separately retains known agent-pane kind durably.
 
 Terminal resource rows expose optional **`principal`**: a core-recorded launcher assignment, not the child's
 current identity or an authority/authentication proof. On an observed `resource.spawn`, core captures the valid
@@ -1145,6 +1158,11 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
 
 ## Live view content and popups
 
+- Optional client feature **`terminal_notice`** renders a terminal view's `notice: {text, style?}` as one
+  read-only line above its stream, without writing terminal output/input. Any extension can provide it through
+  `view.publish`; `notice:null` clears it. Styles are semantic palette names. Malformed/empty notices are ignored;
+  unknown fields/styles degrade normally. Clients without this optional feature (including the OpenTUI trial)
+  ignore the field and keep the terminal usable. No outer `requires` is needed just for an optional notice.
 - `view.publish {view, content}`: live content merged over a view's entry (e.g. `{"items": [...]}`). Not saved,
   not in history; broadcast as event `view.content`; cleared when the publishing connection disconnects, so a
   panel falls back to its entry (typically "not running"). Snapshots include `live`. A different live author cannot

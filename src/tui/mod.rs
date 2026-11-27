@@ -3289,13 +3289,13 @@ impl App {
 
     fn draw_view(&mut self, f: &mut Frame, view: &str, rect: Rect, focused: bool, pal: &Palette, icons: &Icons) -> Option<(u16, u16)> {
         let border = pal.border(focused);
-        let Some(original) = self.ws.entries.get(&format!("view/{view}")).cloned() else {
+        let Some(original) = crate::ui_model::view::merged(view, &self.ws.entries, &self.ws.live) else {
             f.render_widget(Paragraph::new(format!("view {view} is missing")).block(Block::bordered().border_style(border)), rect);
             return None;
         };
         // Draw the view's fallback when this client can't render it; the pane keeps the original view id.
         let v = match self.shown_view(view).0 {
-            Some(shown) if shown != view => self.ws.entries.get(&format!("view/{shown}")).cloned().unwrap_or(original),
+            Some(shown) if shown != view => crate::ui_model::view::merged(&shown, &self.ws.entries, &self.ws.live).unwrap_or(original),
             _ => original,
         };
         match v["kind"].as_str().unwrap_or("") {
@@ -3315,8 +3315,19 @@ impl App {
                 };
                 let title_style = if title.contains("unknown command") { Style::new().fg(pal.dim) } else { Style::new() };
                 let block = Block::bordered().title(Span::styled(title, title_style)).border_style(border);
-                let inner = block.inner(rect);
+                let mut inner = block.inner(rect);
                 f.render_widget(block, rect);
+                // Generic live notice: rendered beside the stream, never fed into its emulator/input.
+                if let Some(text) = v["notice"]["text"].as_str().filter(|text| !text.is_empty()) {
+                    if inner.height > 1 {
+                        f.render_widget(Paragraph::new(text).style(pal.style(v["notice"]["style"].as_str())), Rect { height: 1, ..inner });
+                        inner.y += 1;
+                        inner.height -= 1;
+                    }
+                }
+                if let Some((_, _, hit_inner)) = self.hit.leaves.iter_mut().find(|(id, _, _)| id == view) {
+                    *hit_inner = inner; // mouse/selection coordinates use the same stream rectangle
+                }
                 if inner.width == 0 || inner.height == 0 {
                     return None;
                 }
@@ -4829,6 +4840,29 @@ mod tests {
         }
         let after = draw(&mut app);
         assert!(!after.iter().any(|l| l.contains("✓ bash ls")), "clicked twice: opened, then closed: {after:#?}");
+    }
+
+    #[tokio::test]
+    async fn terminal_live_notice_draws_beside_stream_and_clears_without_mutating_entry() {
+        let (mut app, _) = app();
+        let entry=json!({"kind":"terminal","resource":"r1"});
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/t":{"value":entry}},
+            "resources":[{"id":"r1","kind":"terminal","state":"finished","argv":["sh"]}],
+            "live":{"t":{"notice":{"text":"new shell after restart","style":"warn"}}}}));
+        app.hit.leaves.push(("t".into(),Rect::new(0,0,60,6),Rect::new(1,1,58,4)));
+        let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(60,6)).unwrap();
+        terminal.draw(|frame| {app.draw_view(frame,"t",Rect::new(0,0,60,6),true,&Palette::default(),&Icons::new(None,false));}).unwrap();
+        let screen:String=terminal.backend().buffer().content.iter().map(|cell|cell.symbol()).collect();
+        assert!(screen.contains("new shell after restart"),"{screen}");
+        assert_eq!(app.ws.entries["view/t"],entry);
+        assert_eq!(app.terms["t"].size,(58,3),"notice reserves a line rather than injecting output");
+        assert_eq!(app.hit.leaves[0].2,Rect::new(1,2,58,3));
+        assert!(app.terminal_pos("t",Position{x:1,y:1},false).is_none(),"notice clicks are not terminal input coordinates");
+        app.ws.live.insert("t".into(),json!({"notice":null}));
+        terminal.draw(|frame| {app.draw_view(frame,"t",Rect::new(0,0,60,6),true,&Palette::default(),&Icons::new(None,false));}).unwrap();
+        let screen:String=terminal.backend().buffer().content.iter().map(|cell|cell.symbol()).collect();
+        assert!(!screen.contains("new shell after restart"));
+        assert_eq!(app.terms["t"].size,(58,4));
     }
 
     #[tokio::test]

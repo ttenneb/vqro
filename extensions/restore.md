@@ -1,0 +1,64 @@
+# Restore shells after restart
+
+Bundled and enabled by default. Settings → Restore toggles automatic shell restoration.
+This is **a new shell**, not a surviving program: no argv, input or output is replayed.
+There is no history reading or scrollback capture.
+
+- Every layout is scanned; terminal views keep their tab, slot, id and other properties.
+- A provider declaring native keep is asked to enable it on existing shell terminals.
+  Herdr restarts kept terminals in place. Normal coded exits and explicit kills remain final.
+- Otherwise, a finished terminal is eligible only for native exit reasons
+  `stopped_by_restart`, `holder_lost`, `server_stop`, or `host_shutdown` (Windows session end).
+  An absent terminal requires recorded provider/core generation change and a synchronized inventory.
+  Unavailability alone never proves an end. Observed user exits/removals remain ended.
+- Fallback spawns the provider's default shell, not the previous argv; it compare-and-set
+  replaces one view and then uses `resource.forget` (herdr's `terminal.rm`) once no pane still
+  shows the old resource. No agent host is forgotten. Unknown spawn/repoint outcomes are not retried.
+- The folder is recorded while live. A missing local folder falls back to its nearest existing
+  parent, then home, with a note. Local folder checks are not a remote-host path API.
+- A configured late backend waits for connection/inventory. After 60 seconds a pane says
+  `waiting for <backend>`; it can still restore when that backend appears. Only a removed backend
+  declaration may fall back to a connected default backend after that wait.
+
+## Agent boundary
+
+Known agent hosts (`kind:agent` resources' `host`), core-recorded `bridge:true` terminals,
+bridge-marked views, tier-1 `doc/agents/terminals/*` declarations, and the agent extension's
+`agents.terminal_status` table are excluded. OSC 7501 alone is **not** an agent ownership claim.
+The recorded `kind:agent` survives disappearance of facts. `agent_restore_views()` is the small
+integration point for slice 3's future durable pane ownership; its document reader and manifest
+must land together. This slice never resumes agents or changes their pane slots.
+
+## Notices and evidence
+
+Live `notice` content is shown by clients supporting `terminal_notice`; it expires after 30 seconds.
+Older clients and the OpenTUI trial ignore it without losing the terminal.
+An observed native `restarted` event says `new shell after restart`. When the same kept resource's
+opaque `data.execution` observation changed while disconnected, the wording is only
+`new shell while vqro was not connected`. Native foreground argv, when available, names the previous
+program; otherwise only recorded creation argv/name is known.
+
+The current execution observation is qualified only for **direct local Linux hc connections**:
+native root process plus OS boot and process-start evidence. Remote/wrapped connections, other
+platforms or failed OS reads omit it. Without both saved/current observations and without an
+observed restart event there is no notice: reconnect or backend generation alone is not evidence
+that a new shell replaced a kept program. Equal execution observations never promise survival.
+
+## Bounds and recovery
+
+The extension uses the existing protected operational domain `restore`: 4 MiB declared, at most
+1024 pane records of 16 KiB each (the domain's byte limit may refuse earlier). Observations are
+coalesced by the worker; only changed records write. Closed-pane records are pruned. Records retain
+provider, cwd, kind, execution and restart evidence, plus no-replay claims; there is no terminal output.
+A durable claim precedes spawn, and an observed replacement is recorded before the view transaction.
+At most one fallback is attempted per pane/core epoch/provider instance/generation. A global budget
+admits eight native effects per second (fallback reserves spawn plus cleanup); failures are not replayed.
+Known-stale SDK caches authorize no effects. Ordinary workspace undo does not erase these claims.
+
+Each settled pass publishes `restore.pass = {data:{epoch,done,pending,waiting,enabled}}`.
+`done:true` means no immediately eligible shell work remains; after the bounded backend wait,
+`waiting` panes do not block slice 3. A consumer must match the current core epoch.
+
+The Settings toggle also turns off keep previously enabled by this extension. Disabling the extension
+itself stops policy actions but cannot undo backend-native keep while the extension is stopped.
+Unknown effects stay visibly unconfirmed; inspect resources/layout before taking any manual action.

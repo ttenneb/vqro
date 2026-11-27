@@ -924,7 +924,7 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
         let id = {
             let mut c = c.lock().unwrap();
             if !operation.valid() { return Err(provider::indeterminate("provider changed before spawn result was recorded")); }
-            c.record_spawn(&operation.handle.name, facts,launcher_principal)?
+            c.record_spawn(&operation.handle.name, facts,launcher_principal,s.bridge)?
         };
         if let Some(reservation) = reservation { reservation.bind(&id)?; }
         Ok(id)

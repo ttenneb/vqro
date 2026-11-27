@@ -29,6 +29,8 @@ pub struct Resource {
     pub host: Option<String>,
     /// Core-recorded launch assignment, never provider/child facts. Unknown across rehydration.
     pub principal: Option<String>,
+    /// Core-observed opt-in runtime-host launch, not a claim inferred from argv/status.
+    pub bridge: bool,
     life: watch::Sender<bool>,
     pub facts: Arc<ResourceFacts>,
 }
@@ -40,10 +42,10 @@ impl Resource {
 impl serde::Serialize for Resource {
     fn serialize<S:serde::Serializer>(&self,serializer:S)->Result<S::Ok,S::Error> {
         #[derive(serde::Serialize)] struct Wire<'a> {
-            id:&'a str,provider:&'a str,adapter:&'a str,instance:&'a str,available:bool,stale:bool,host:&'a Option<String>,principal:&'a Option<String>,
+            id:&'a str,provider:&'a str,adapter:&'a str,instance:&'a str,available:bool,stale:bool,host:&'a Option<String>,principal:&'a Option<String>,bridge:bool,
             #[serde(flatten)] facts:&'a ResourceFacts,
         }
-        serde::Serialize::serialize(&Wire {id:&self.id,provider:&self.adapter,adapter:&self.adapter,instance:&self.instance,available:self.available,stale:!self.available,host:&self.host,principal:&self.principal,facts:&self.facts},serializer)
+        serde::Serialize::serialize(&Wire {id:&self.id,provider:&self.adapter,adapter:&self.adapter,instance:&self.instance,available:self.available,stale:!self.available,host:&self.host,principal:&self.principal,bridge:self.bridge,facts:&self.facts},serializer)
     }
 }
 
@@ -588,7 +590,7 @@ impl Core {
 
     /// A spawn reply describes creation, not a new observation after every concurrent event.
     /// Reuse an already-published identity without rolling its newer facts back to that snapshot.
-    pub(crate) fn record_spawn(&mut self,name:&str,facts:ResourceFacts,principal:Option<String>)->Result<String,RpcError>{
+    pub(crate) fn record_spawn(&mut self,name:&str,facts:ResourceFacts,principal:Option<String>,bridge:bool)->Result<String,RpcError>{
         let terminal=facts.kind=="terminal";
         let existing=self.providers.get(name).filter(|p|facts.valid()&&p.health.borrow().connected).and_then(|p|p.info.as_ref())
             .and_then(|info|self.identities.lookup(&provider::identity(name,&info.instance,&facts)))
@@ -599,6 +601,11 @@ impl Core {
         if terminal && principal.is_some(){
             if let Some(resource)=self.resources.get_mut(&id).filter(|resource|resource.principal.is_none()){
                 resource.principal=principal;let event=resource.to_json();self.emit("resource",event);
+            }
+        }
+        if bridge {
+            if let Some(resource)=self.resources.get_mut(&id).filter(|resource|!resource.bridge) {
+                resource.bridge=true;let event=resource.to_json();self.emit("resource",event);
             }
         }
         Ok(id)
@@ -663,7 +670,8 @@ impl Core {
             if self.resources.get(id).is_none_or(|r|r.facts.as_ref()!=&facts||!r.available){
                 let life=self.resources.get(id).map(|r|r.life.clone()).unwrap_or_else(||watch::channel(true).0);let available=*life.borrow();if !available{life.send_replace(true);}
                 let principal=self.resources.get(id).and_then(|resource|resource.principal.clone());
-                let resource=Resource{id:id.clone(),adapter:name.into(),instance:instance.clone(),available:true,host,principal,life,facts:Arc::new(facts)};self.emit("resource",resource.to_json());self.resources.insert(id.clone(),resource);
+                let bridge=self.resources.get(id).is_some_and(|resource|resource.bridge) || self.bridge_tokens.has_host(id);
+                let resource=Resource{id:id.clone(),adapter:name.into(),instance:instance.clone(),available:true,host,principal,bridge,life,facts:Arc::new(facts)};self.emit("resource",resource.to_json());self.resources.insert(id.clone(),resource);
             }
         }
         if newly_synced{self.provider_event(name);}

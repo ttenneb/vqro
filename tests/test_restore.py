@@ -1,0 +1,357 @@
+"""Shell restore policy: fake public surface only, no terminal input or external effects."""
+import copy
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+EXT = Path(os.environ.get("VQRO_TEST_EXTENSIONS_DIR", Path(__file__).resolve().parents[1] / "extensions"))
+sys.path.insert(0, str(EXT))
+from vqro_ext import VqroError
+from agent_fixture import FakeCore
+
+SOURCE = Path(os.environ.get("RESTORE_SOURCE", str(EXT / "restore.py")))
+spec = importlib.util.spec_from_file_location("restore_policy", SOURCE)
+restore = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(restore)
+
+
+class MemoryRecords:
+    def __init__(self):
+        self.rows, self.writes = {}, []
+
+    def get(self, view):
+        return copy.deepcopy(self.rows.get(restore.PREFIX + view, {}).get("value", {}))
+
+    def put_many(self, changes):
+        self.writes.append(copy.deepcopy(changes))
+        for view, value in changes.items():
+            key = restore.PREFIX + view
+            if value is None:
+                self.rows.pop(key, None)
+            else:
+                self.rows[key] = {"version": self.rows.get(key, {}).get("version", 0) + 1, "value": copy.deepcopy(value)}
+
+
+class Core(FakeCore):
+    def __init__(self):
+        super().__init__("restore")
+        self.epoch, self.degraded = "boot-1", False
+        self.providers = {"h": {"name": "h", "role": "backend", "instance": "backend-1", "generation": 1,
+                                "connected": True, "synced": True,
+                                "capabilities": {"terminal.spawn": {}, "resource.forget": {}}}}
+        self.fail_spawn = self.fail_apply = None
+        self.before_apply = None
+        self.sequence = 20
+
+    def pane(self, view="v", rid="r1", **resource):
+        self.entries["view/" + view] = {"version": 1, "value": {"kind": "terminal", "resource": rid, "title": "my pane"}}
+        layout = self.entries.setdefault("layout/main", {"version": 1, "value": {"tabs": []}})["value"]
+        layout["tabs"].append({"node": {"view": view}})
+        self.resources[rid] = dict(id=rid, kind="terminal", provider="h", instance="backend-1", available=True,
+                                   state="live", argv=["vim", "file"], cwd=str(Path.home()), data={}, **resource)
+
+    def call(self, method, params):
+        self.calls.append((method, copy.deepcopy(params)))
+        if method == "resource.spawn":
+            if self.fail_spawn:
+                raise VqroError("lost reply", self.fail_spawn)
+            self.sequence += 1
+            rid = "r" + str(self.sequence)
+            resource = dict(id=rid, kind="terminal", provider=params.get("provider", "h"), instance="backend-1", available=True,
+                            state="live", cwd=params["cwd"], argv=["sh"], data={"keep": params.get("keep", False)})
+            self.resources[rid] = resource
+            return {"outcome": "observed", "resource": copy.deepcopy(resource)}
+        if method == "resource.forget":
+            self.resources.pop(params["resource"], None)
+            return {"outcome": "observed"}
+        if method == "workspace.get":
+            return copy.deepcopy(self.entries.get(params["key"]))
+        if method == "resource.invoke":
+            return {"outcome": "observed"}
+        raise AssertionError(method)
+
+    def apply(self, ops, note):
+        if self.before_apply:
+            self.before_apply(self, ops)
+        if self.fail_apply:
+            raise VqroError("apply refused", self.fail_apply)
+        return super().apply(ops, note)
+
+
+class RestoreTests(unittest.TestCase):
+    def setUp(self):
+        self.ext, self.records, self.now = Core(), MemoryRecords(), 0
+        self.ext.pane()
+        self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
+
+    def run_pass(self):
+        self.policy.pass_once()
+        self.now += 2
+
+    def methods(self, method):
+        return [p for m, p in self.ext.calls if m == method]
+
+    def end_restart(self):
+        self.ext.resources["r1"].update(state="finished", exit={"reason": "stopped_by_restart"})
+
+    def test_finished_by_restart_repoints_once_then_forgets_and_keeps_layout(self):
+        self.run_pass()
+        layout = copy.deepcopy(self.ext.entries["layout/main"])
+        self.end_restart()
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1)
+        self.assertNotIn("argv", self.methods("resource.spawn")[0])
+        self.assertEqual(self.ext.value("view/v")["resource"], "r21")
+        self.assertEqual(self.ext.value("view/v")["title"], "my pane")
+        self.assertEqual(self.ext.entries["layout/main"], layout)
+        self.assertEqual(self.methods("resource.forget"), [{"resource": "r1"}])
+        self.assertIn("new shell", self.ext.live["v"]["notice"]["text"])
+        self.assertIn("vim file", self.ext.live["v"]["notice"]["text"])
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1)
+        self.assertFalse(any(m.startswith("stream.") for m, _ in self.ext.calls))
+
+    def test_user_coded_exit_and_kill_stay_finished(self):
+        for reason in ("exited", "killed", "unknown"):
+            self.ext.resources["r1"].update(state="finished", exit={"reason": reason})
+            self.run_pass()
+        self.assertFalse(self.methods("resource.spawn"))
+        self.assertEqual(self.ext.value("view/v")["resource"], "r1")
+
+    def test_kept_restart_same_resource_notice_and_no_spawn(self):
+        self.ext.resources["r1"]["data"] = {"keep": True, "execution": "e1"}
+        self.run_pass()
+        self.ext.resources["r1"]["data"] = {"keep": True, "execution": "e2", "restart": {"id": "a", "previous_argv": ["vim"]}}
+        self.run_pass()
+        self.assertFalse(self.methods("resource.spawn"))
+        self.assertIn("after restart", self.ext.live["v"]["notice"]["text"])
+        self.assertEqual(self.ext.value("view/v")["resource"], "r1")
+        self.now += 31
+        self.run_pass()
+        self.assertIsNone(self.ext.live["v"]["notice"])
+
+    def test_execution_change_without_event_does_not_claim_observed_restart(self):
+        self.ext.resources["r1"]["data"] = {"keep": True, "execution": "e1"}
+        self.run_pass()
+        self.ext.resources["r1"]["data"]["execution"] = "e2"
+        self.ext.epoch = "boot-2"
+        self.run_pass()
+        self.assertIn("while vqro was not connected", self.ext.live["v"]["notice"]["text"])
+        self.assertNotIn("after restart", self.ext.live["v"]["notice"]["text"])
+
+    def test_missing_execution_does_not_invent_restart(self):
+        self.ext.resources["r1"]["data"] = {"keep": True}
+        self.run_pass()
+        self.ext.epoch = "boot-2"
+        self.run_pass()
+        self.assertNotIn("v", self.ext.live)
+
+    def test_keep_applies_existing_shell_but_not_a_user_native_keep_when_off(self):
+        self.ext.providers["h"]["capabilities"]["terminal.keep"] = {}
+        self.run_pass()
+        self.assertEqual(self.methods("resource.invoke")[0]["args"], {"on": True})
+        self.ext.entries[restore.SETTINGS] = {"version": 1, "value": {"enabled": False}}
+        self.run_pass()
+        self.assertEqual(self.methods("resource.invoke")[-1]["args"], {"on": False})
+        self.assertFalse(self.ext.live[restore.PASS_VIEW]["data"]["enabled"])
+
+    def test_agent_seams_never_touch_pane_or_bridge_even_without_facts(self):
+        markers = [lambda: self.ext.resources.update(a={"kind": "agent", "host": "r1"}),
+                   lambda: self.ext.entries.update({"doc/agents/terminals/r1": {"version": 1, "value": {}}}),
+                   lambda: self.ext.live.update({"agents.terminal_status": {"data": {"r1": {"app": "pi"}}}}),
+                   lambda: self.ext.entries["view/v"]["value"].update(bridge={"instance": "a", "ref": "agent"}),
+                   lambda: self.ext.resources["r1"].update(bridge=True)]
+        for mark in markers:
+            with self.subTest(mark=mark):
+                self.setUp()
+                mark()
+                self.ext.providers["h"]["capabilities"]["terminal.keep"] = {}
+                self.run_pass()
+                self.end_restart()
+                self.run_pass()
+                self.assertFalse(self.methods("resource.spawn") + self.methods("resource.forget") + self.methods("resource.invoke"))
+                self.assertEqual(self.records.get("v")["kind"], "agent")
+                del self.ext.resources["r1"]
+                self.ext.epoch = "boot-2"
+                self.run_pass()
+                self.assertFalse(self.methods("resource.spawn"))
+
+    def test_slice_three_lookup_is_an_independent_agent_guard(self):
+        with patch.object(restore, "agent_restore_views", return_value={"v"}):
+            self.end_restart()
+            self.run_pass()
+        self.assertEqual(self.records.get("v")["kind"], "agent")
+        self.assertFalse(self.methods("resource.spawn"))
+
+    def test_plain_osc_status_is_not_agent_ownership(self):
+        self.ext.resources["r1"]["status"] = {"app": "build", "state": "working"}
+        self.end_restart()
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1)
+
+    def test_tmux_gone_only_restores_after_provider_restart(self):
+        self.run_pass()
+        del self.ext.resources["r1"]
+        self.run_pass()
+        self.assertFalse(self.methods("resource.spawn"))
+        self.ext.providers["h"].update(instance="backend-2", generation=2)
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1)
+
+    def test_known_native_user_end_stays_gone_across_core_restart(self):
+        self.run_pass()
+        self.policy.removed({"id": "r1", "native_reason": {"reason": "exited"}})
+        del self.ext.resources["r1"]
+        self.run_pass()
+        self.ext.epoch = "boot-2"
+        self.run_pass()
+        self.assertFalse(self.methods("resource.spawn"))
+
+    def test_backend_late_is_bounded_then_observed_connection_restores(self):
+        self.run_pass()
+        self.end_restart()
+        self.ext.providers["h"]["connected"] = False
+        self.run_pass()
+        self.assertFalse(self.ext.live[restore.PASS_VIEW]["data"]["done"])
+        self.now += 61
+        self.run_pass()
+        self.assertIn("waiting for h", self.ext.live["v"]["notice"]["text"])
+        self.assertTrue(self.ext.live[restore.PASS_VIEW]["data"]["done"])
+        self.ext.providers["h"]["connected"] = True
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1)
+
+    def test_removed_provider_falls_back_only_after_bound(self):
+        self.run_pass()
+        del self.ext.resources["r1"]
+        self.ext.providers.pop("h")
+        self.ext.providers["default"] = {"name": "default", "role": "backend", "instance": "default-1", "generation": 2,
+                                         "connected": True, "synced": True, "capabilities": {"terminal.spawn": {}}}
+        self.ext.epoch = "boot-2"
+        self.run_pass()
+        self.assertFalse(self.methods("resource.spawn"))
+        self.now += 61
+        self.run_pass()
+        self.assertEqual(self.methods("resource.spawn")[0]["provider"], "default")
+        self.assertIn("backend h is gone", self.ext.live["v"]["notice"]["text"])
+
+    def test_another_backend_generation_may_restore_once_not_repeatedly(self):
+        self.end_restart()
+        self.run_pass()
+        self.ext.resources["r21"].update(state="finished", exit={"reason": "holder_lost"})
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1)
+        self.ext.providers["h"]["generation"] = 2
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 2)
+        self.ext.resources["r22"].update(state="finished", exit={"reason": "holder_lost"})
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 2)
+
+    def test_missing_cwd_uses_nearest_parent_with_notice(self):
+        self.ext.resources["r1"]["cwd"] = str(Path.home() / "this-does-not-exist-restore" / "child")
+        self.end_restart()
+        self.run_pass()
+        self.assertEqual(self.methods("resource.spawn")[0]["cwd"], str(Path.home()))
+        self.assertIn("is missing", self.ext.live["v"]["notice"]["text"])
+
+    def test_indeterminate_spawn_is_durably_fenced_even_after_process_core_restart(self):
+        self.end_restart()
+        self.ext.fail_spawn = "timeout"
+        self.run_pass()
+        self.assertTrue(self.records.get("v")["uncertain"])
+        self.ext.epoch = "boot-2"
+        self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1)
+
+    def test_conflict_does_not_forget_old_or_replay_observed_spawn(self):
+        self.end_restart()
+        self.ext.fail_apply = "conflict"
+        self.run_pass()
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1)
+        self.assertFalse(self.methods("resource.forget"))
+        self.assertIn("r21", self.ext.resources)
+
+    def test_rate_and_flap_guards(self):
+        self.end_restart()
+        for i in range(2, 20):
+            self.ext.pane(view="v" + str(i), rid="r" + str(i))
+            self.ext.resources["r" + str(i)].update(state="finished", exit={"reason": "holder_lost"})
+        self.policy.pass_once()
+        self.assertLessEqual(len(self.methods("resource.spawn")), restore.RATE // 2)
+        self.assertGreater(self.ext.live[restore.PASS_VIEW]["data"]["pending"], 0)
+        self.ext.providers["h"]["generation"] = 2
+        for resource in self.ext.resources.values():
+            resource.update(state="finished", exit={"reason": "holder_lost"})
+        self.policy.pass_once()
+        self.assertLessEqual(len(self.methods("resource.spawn")), restore.RATE // 2)
+
+    def test_degraded_and_off_have_no_automatic_effects(self):
+        self.end_restart()
+        self.ext.degraded = True
+        self.run_pass()
+        self.ext.degraded = False
+        self.ext.entries[restore.SETTINGS] = {"value": {"enabled": False}, "version": 1}
+        self.run_pass()
+        self.assertFalse(self.methods("resource.spawn"))
+
+
+class RecordTests(unittest.TestCase):
+    def setUp(self):
+        self.rows, self.calls, self.revision, self.lose_reply = {}, [], 0, False
+
+    def call(self, method, params):
+        self.calls.append((method, copy.deepcopy(params)))
+        if method == "operational.register":
+            return {}
+        if method == "operational.snapshot":
+            return {"entries": copy.deepcopy(self.rows)}
+        if method == "operational.apply":
+            self.revision += 1
+            changes = []
+            for op in params["ops"]:
+                self.assertEqual(op["expect"], self.rows.get(op["key"], {}).get("version", 0))
+                if op["op"] == "delete":
+                    self.rows.pop(op["key"], None)
+                else:
+                    self.rows[op["key"]] = {"version": self.revision, "value": copy.deepcopy(op["value"])}
+                changes.append({"key": op["key"], "version": self.revision if op["op"] == "set" else None})
+            if self.lose_reply:
+                raise VqroError("adopted without confirmation", "durability_unconfirmed")
+            return {"changes": changes}
+        self.fail(method)
+
+    def test_changed_records_only_batched_and_cas_pruned(self):
+        records = restore.Records(self.call)
+        values = {str(i): {"cwd": "/folder", "kind": "shell"} for i in range(130)}
+        records.put_many(values)
+        applies = [p for m, p in self.calls if m == "operational.apply"]
+        self.assertEqual([len(p["ops"]) for p in applies], [64, 64, 2])
+        count = len(self.calls)
+        records.put_many(values)
+        self.assertEqual(len(self.calls), count)
+        records.put_many({"0": None})
+        self.assertEqual(records.get("0"), {})
+
+    def test_uncertain_claim_reconciles_but_does_not_authorize_effect(self):
+        records = restore.Records(self.call)
+        self.lose_reply = True
+        with self.assertRaises(VqroError):
+            records.put_many({"pane": {"uncertain": True}})
+        self.assertTrue(records.get("pane")["uncertain"])
+        self.assertEqual(self.calls[-1][0], "operational.snapshot")
+
+    def test_oversized_record_is_refused_before_write(self):
+        records = restore.Records(self.call)
+        with self.assertRaises(VqroError):
+            records.put_many({"pane": {"cwd": "x" * 17000}})
+        self.assertFalse([p for m, p in self.calls if m == "operational.apply"])
+
+
+if __name__ == "__main__":
+    unittest.main()
