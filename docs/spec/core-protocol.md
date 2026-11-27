@@ -549,6 +549,15 @@ on host removal. Lost-first-reply recovery, rotation and core-restart identity r
 spawns receive no token. Backends run as provider extensions. Safe mode uses the human-confirmed empty-start/
 session-allowlist policy below; no provider is privileged as essential.
 
+`terminal.spawn {keep:true}` optionally supports `resource.spawn {keep:boolean}`. An explicit value on a
+provider without that declaration rejects `unsupported` before native dispatch. `resource.invoke` with declared
+`terminal.keep {args:{on:boolean}}` switches this policy on a live terminal. The backend replaces lost programs
+with a **new shell**, never reruns argv or input; normal coded exit and explicit kill stay final. Herdr maps to
+native `terminal.run {keep}` / `terminal.keep {keep:on}`; tmux and Rex do not declare it. Optional facts
+`data.keep` and `data.restart {id,previous_argv?}` report native policy and an explicitly observed restart event.
+Absence means unknown; unknown fields remain opaque. `restart.id` identifies the observation, not a durable
+native restart counter; a restart completed before subscription is not fabricated from a disconnect.
+
 `terminal.exit {exit_code:true|false}` declares whether numeric exit codes are natively reportable; absent/unknown
 parameters imply no numeric-code guarantee. Never manufacture a code from an unknown reason.
 
@@ -586,7 +595,7 @@ never an empty command or an inferred default. Known `[]` can show `default shel
 | Method | Params | Result |
 |---|---|---|
 | `resource.list` | `provider?`, `backend_ref?`, `id?`, `host?` (exact strings) | `resources` |
-| `resource.spawn` | `argv?` (default: the provider's default shell for its host), `cwd?`, `name?`, `env?`, `cols?`, `rows?`, `placement?`, `bridge?` (default false), `provider?` (`adapter` alias), `deadline_ms?` | `outcome: observed`, `effect`, `resource` |
+| `resource.spawn` | `argv?` (default: the provider's default shell for its host), `cwd?`, `name?`, `env?`, `cols?`, `rows?`, `placement?`, `bridge?` (default false), `keep?` (boolean, backend-native recovery), `provider?` (`adapter` alias), `deadline_ms?` | `outcome: observed`, `effect`, `resource` |
 | `resource.kill` | `resource`, `deadline_ms?` | `outcome: accepted`, `effect`, `backend` |
 | `resource.forget` | `resource`, `deadline_ms?` | `outcome: observed`, `effect`, `data` |
 | `resource.forget_cached` | `resource` | `outcome: observed`, `effect`, `data: {scope: "cached_facts", backend_effect: "none"}` |

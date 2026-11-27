@@ -484,6 +484,7 @@ struct Spawn {
     placement: Option<Value>,
     #[serde(default)]
     bridge: bool,
+    keep: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -894,6 +895,9 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
     if (s.bridge || !s.env.is_empty()) && route.handle.capabilities["terminal.spawn"]["env"] == false {
         return Err(provider::rejected("unsupported", "provider explicitly does not support spawn environment"));
     }
+    if s.keep.is_some() && route.handle.capabilities["terminal.spawn"]["keep"] != true {
+        return Err(provider::rejected("unsupported", "provider does not declare terminal.spawn keep"));
+    }
     let reservation = if s.bridge { Some(crate::provider_wire::BridgeReservation::new(core)?) } else { None };
     let mut env = s.env;
     if route.handle.capabilities["terminal.spawn"]["env"]!=false && !env.contains_key("VQRO_PRINCIPAL") {
@@ -916,7 +920,7 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
     let launcher_principal=env.get("VQRO_PRINCIPAL").filter(|id|id.as_str()==principal::UNDECLARED || principal::validate_assertable(id).is_ok()).cloned();
     let (c, operation) = (core.clone(), route.clone());
     let (effect, id) = effect(core, author.into(), attribution, route, "resource.spawn", json!({"op":"terminal.spawn"}), deadline, |_| "observed", move |context| async move {
-        let facts = operation.handle.for_effect(context).spawn(SpawnRequest { argv, cwd: s.cwd, name: s.name, env, cols: s.cols, rows: s.rows, placement: s.placement }).await.map_err(|e| e.rpc())?;
+        let facts = operation.handle.for_effect(context).spawn(SpawnRequest { argv, cwd: s.cwd, name: s.name, env, cols: s.cols, rows: s.rows, placement: s.placement, keep: s.keep }).await.map_err(|e| e.rpc())?;
         let id = {
             let mut c = c.lock().unwrap();
             if !operation.valid() { return Err(provider::indeterminate("provider changed before spawn result was recorded")); }

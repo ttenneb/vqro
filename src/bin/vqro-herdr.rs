@@ -58,7 +58,8 @@ fn args() -> Result<Args, String> {
 
 fn capabilities() -> Map<String, Value> {
     json!({
-        "terminal.spawn": {"env": true, "cwd": true, "name": true},
+        "terminal.spawn": {"env": true, "cwd": true, "name": true, "keep": true},
+        "terminal.keep": {},
         "terminal.input": {"stream": true, "effect": false},
         "terminal.output": {"raw": true, "history": true, "repaint": "none"},
         "terminal.resize": {"owner": "latest_viewer"},
@@ -104,6 +105,7 @@ type Known = Arc<Mutex<HashMap<String, Value>>>;
 async fn effect(handle: AdapterHandle, known: Known, provider: Provider, e: EffectRequest) {
     let result = match e.op.as_str() {
         "terminal.spawn" => spawn(&handle, &known, &e.args).await,
+        "terminal.keep" => keep(&handle, &known, e.r#ref.clone().unwrap_or_default(), &e.incarnation, &e.args).await,
         "terminal.kill" => kill(&handle, &known, &provider, e.r#ref.clone().unwrap_or_default(), &e.incarnation).await,
         "resource.forget" => forget(&handle, &known, &provider, e.r#ref.clone().unwrap_or_default(), &e.incarnation).await,
         other => Err(ProviderError::new("unsupported", format!("op {other} is not served"))),
@@ -150,6 +152,17 @@ async fn forget(handle: &AdapterHandle, known: &Known, provider: &Provider, r: S
     Ok(Outcome::Observed(None))
 }
 
+async fn keep(handle: &AdapterHandle, known: &Known, reference: String, incarnation: &str, args: &Value) -> Result<Outcome, ProviderError> {
+    if !known.lock().unwrap().get(&reference).is_some_and(|row| row["incarnation"].as_str() == Some(incarnation)) {
+        return Err(ProviderError::new("not_found", "terminal incarnation changed"));
+    }
+    match handle.invoke("terminal.keep".into(), reference, incarnation.into(), args.clone()).await {
+        Ok(result) => Ok(Outcome::Observed(Some(result.data))),
+        Err(adapter::AdapterError::RejectedKind { kind, message }) => Ok(Outcome::Rejected { kind, message }),
+        Err(error) => Err(unknown(error)),
+    }
+}
+
 async fn spawn(handle: &AdapterHandle, known: &Known, args: &Value) -> Result<Outcome, ProviderError> {
     let mut argv: Vec<String> = match &args["argv"] {
         Value::Null => vec![],
@@ -176,7 +189,12 @@ async fn spawn(handle: &AdapterHandle, known: &Known, args: &Value) -> Result<Ou
         // adapter leaves it out, and herdr-core starts its machine's shell (it finds PowerShell or cmd itself).
         argv = vec![std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())];
     }
-    let req = SpawnRequest { argv, cwd: args["cwd"].as_str().map(String::from), name: args["name"].as_str().map(String::from), env, cols: dim("cols"), rows: dim("rows"), placement: args.get("placement").filter(|p| !p.is_null()).cloned() };
+    let keep = match args.get("keep") {
+        None => None,
+        Some(Value::Bool(on)) => Some(*on),
+        _ => return Err(ProviderError::new("invalid", "keep must be boolean")),
+    };
+    let req = SpawnRequest { keep, argv, cwd: args["cwd"].as_str().map(String::from), name: args["name"].as_str().map(String::from), env, cols: dim("cols"), rows: dim("rows"), placement: args.get("placement").filter(|p| !p.is_null()).cloned() };
     match handle.spawn(req).await {
         Ok(f) => {
             // Known now: the core may attach as soon as it has the reply, before the adapter's

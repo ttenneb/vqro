@@ -183,6 +183,8 @@ pub struct SpawnRequest {
     pub cols: Option<u16>,
     pub rows: Option<u16>,
     pub placement: Option<Value>,
+    /// Optional backend-native replacement of lost programs with a fresh shell.
+    pub keep: Option<bool>,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, AdapterError>>;

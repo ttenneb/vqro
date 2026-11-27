@@ -466,6 +466,7 @@ impl WireProvider {
                 if let Some(cols) = req.cols { args["cols"] = json!(cols); }
                 if let Some(rows) = req.rows { args["rows"] = json!(rows); }
                 if let Some(placement) = req.placement { args["placement"] = placement; }
+                if let Some(keep) = req.keep { args["keep"] = json!(keep); }
                 let result = self.invoke(&context, "terminal.spawn", None, args).await.and_then(|r| {
                     if r.outcome != "observed" { return Err(AdapterError::Backend("terminal.spawn must return observed facts".into())); }
                     r.facts.ok_or_else(|| AdapterError::Backend("terminal.spawn omitted facts".into()))

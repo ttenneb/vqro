@@ -91,7 +91,7 @@ ignored. Backend-specific extras are namespaced (`dev.herdr.machines`).
 
 | Capability | Parameters (examples) | herdr-core | tmux 3.7b |
 |---|---|---|---|
-| `terminal.spawn` | `{env, cwd, placement?}` | yes; `terminal.run` takes `env` and `on` (0.1.21 schema) | yes |
+| `terminal.spawn` | `{env, cwd, placement?, keep?}` | yes; `terminal.run` takes `env` and `on` (0.1.21 schema) | yes |
 | `terminal.input` | `{stream, effect}` | stream only; no raw-input RPC | stream only, `send-keys -H` (rec tmux-check item 1) |
 | `terminal.output` | `{raw, history, repaint: "screen"\|"none", lossy_when_paused}` | raw, history | raw; repaint via `capture-pane`; lossy when paused |
 | `terminal.resize` | `{owner: "latest_viewer"\|"per_client"\|"none"}` | latest viewer (open question 7) | native `resize-window`, then `resize-pane` within layout constraints; latest viewer request sizes the window |
@@ -496,7 +496,16 @@ existing status consumers and partial resource events (`src/events.rs`) work unc
   rejects new work as `overloaded`. SDK closed-stream ids use the same bounded recent policy; core stream ids are
   monotonic per connection and its stream map retains only active streams. Providers may use native idempotency
   keys internally. Reconnection creates a new generation, never a resend.
-- **`terminal.spawn`**: no `ref`; `args {argv, cwd?, name?, env? (object string→string), cols?, rows?, placement?}`.
+- **`terminal.spawn`**: no `ref`; `args {argv, cwd?, name?, env? (object string→string), cols?, rows?, placement?, keep?}`.
+  Optional boolean `keep` requires `terminal.spawn {keep:true}`; otherwise the core rejects it before dispatch.
+  It requests **backend-native** replacement of lost programs with a fresh default shell, never replay of argv/input.
+  Coded exits and explicit kills remain final. Absence leaves the backend default unchanged. The bundled herdr
+  provider maps it to `terminal.run {keep}`; tmux and Rex do not declare it.
+- **`terminal.keep`**: optional capability, `ref`, `incarnation`, `args {on: boolean}`. Change the same native
+  policy on a live terminal. Herdr maps to `terminal.keep {terminal,keep:on}`, returning `observed`; other
+  providers may leave it absent. Facts may report `data.keep` (boolean). A native restart event may publish
+  `data.restart {id: opaque string, previous_argv?: string[]|null}`. This is observed event evidence, not a
+  survival guarantee or an inferred restart from disconnect/generation. Unknown facts remain opaque.
   An empty `argv` means the provider's default shell for its host (`$SHELL` on Unix, `%ComSpec%` or PowerShell on
   Windows); the core never picks a shell. `cwd` is a host path string in the host's own syntax.
   Result `{outcome: "observed", data: {facts}}`; the core assigns the vqro id from these facts. The provider may also

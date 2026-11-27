@@ -49,7 +49,7 @@ fn fresh_notification(method: &str, params: &Value, seen: &mut u64) -> bool {
 
 pub fn capabilities() -> Value {
     json!({
-        "terminal.spawn": {"env": true, "cwd": true}, "terminal.input": {"stream": true, "effect": false}, "terminal.output": {"raw": true}, "terminal.resize": {},
+        "terminal.spawn": {"env": true, "cwd": true, "keep": true}, "terminal.keep": {}, "terminal.input": {"stream": true, "effect": false}, "terminal.output": {"raw": true}, "terminal.resize": {},
         "terminal.kill": {}, "terminal.list": {}, "terminal.exit": {"exit_code": true}, "status.osc7501": {},
         "resource.forget": {}, "persist.detach": {}, "events.resync": {}, "remote.machines": {"listing": true, "terminal_effects": false}
     })
@@ -76,6 +76,7 @@ enum Pending {
     Spawn(Reply<ResourceFacts>),
     Kill(Reply<EffectResult>),
     Remove(Reply<EffectResult>),
+    Keep(Reply<EffectResult>),
     Attach { reply: Reply<Stream>, history: u32 },
 }
 
@@ -86,7 +87,7 @@ fn prune_pending(pending: &mut HashMap<u64, Pending>, late_attaches: &mut HashSe
         let cancelled = match call {
             Pending::Subscribe | Pending::Refresh(_) => false,
             Pending::Spawn(reply) => reply.is_closed(),
-            Pending::Kill(reply) | Pending::Remove(reply) => reply.is_closed(),
+            Pending::Kill(reply) | Pending::Remove(reply) | Pending::Keep(reply) => reply.is_closed(),
             Pending::Attach { reply, .. } => {
                 if reply.is_closed() { late_attaches.insert(*id); true } else { false }
             }
@@ -251,6 +252,7 @@ async fn session(
                         if let Some(rows) = req.rows { p["rows"] = json!(rows); }
                         if let Some(cwd) = req.cwd { p["cwd"] = json!(cwd); }
                         if let Some(n) = req.name { p["name"] = json!(n); }
+                        if let Some(keep) = req.keep { p["keep"] = json!(keep); }
                         let (id, bytes) = call(&mut next_id, "terminal.run", p);
                         pending.insert(id, Pending::Spawn(reply));
                         send_frame(&frame_tx, bytes)?;
@@ -260,6 +262,18 @@ async fn session(
                         // herdr-core removes only finished terminals (`live` error otherwise).
                         let (id, bytes) = call(&mut next_id, "terminal.rm", json!({"terminal": reference}));
                         pending.insert(id, Pending::Remove(reply));
+                        send_frame(&frame_tx, bytes)?;
+                    }
+                    AdapterCmd::Invoke { op, reference, incarnation, args, reply } if op == "terminal.keep" => {
+                        if remote_effect(&reference) { let _ = reply.send(Err(remote_unsupported())); continue; }
+                        if !records.get(&reference).is_some_and(|record| facts(record).incarnation == incarnation) {
+                            let _ = reply.send(Err(AdapterError::RejectedKind { kind: "not_found".into(), message: "terminal incarnation changed".into() })); continue;
+                        }
+                        let Some(on) = args["on"].as_bool() else {
+                            let _ = reply.send(Err(AdapterError::RejectedKind { kind: "invalid".into(), message: "on must be boolean".into() })); continue;
+                        };
+                        let (id, bytes) = call(&mut next_id, "terminal.keep", json!({"terminal": reference, "keep": on}));
+                        pending.insert(id, Pending::Keep(reply));
                         send_frame(&frame_tx, bytes)?;
                     }
                     cmd @ AdapterCmd::Invoke { .. } => reject_command(cmd, "operation is not supported by the in-process herdr adapter"),
@@ -339,6 +353,17 @@ async fn session(
                                     let _ = events.send((name.to_string(), AdapterEvent::Upsert(observed.clone())));
                                     EffectResult { outcome: "observed", data: record, facts: Some(observed) }
                                 } else { EffectResult { outcome: "observed", data: record, facts: None } }
+                            });
+                            let _ = reply.send(result);
+                        }
+                        Pending::Keep(reply) => {
+                            let result = result.map(|record| {
+                                let observed = facts(&record);
+                                if records.get(&observed.backend_ref).is_some_and(|r| facts(r).incarnation == observed.incarnation) {
+                                    records.insert(observed.backend_ref.clone(), record.clone());
+                                    let _ = events.send((name.to_string(), AdapterEvent::Upsert(observed.clone())));
+                                }
+                                EffectResult { outcome: "observed", data: record, facts: Some(observed) }
                             });
                             let _ = reply.send(result);
                         }
@@ -427,7 +452,7 @@ async fn session(
     for (_, p) in pending.drain() {
         match p {
             Pending::Spawn(r) => drop(r.send(Err(AdapterError::Indeterminate("herdr-core disconnected".into())))),
-            Pending::Kill(r) | Pending::Remove(r) => drop(r.send(Err(AdapterError::Indeterminate("herdr-core disconnected".into())))),
+            Pending::Kill(r) | Pending::Remove(r) | Pending::Keep(r) => drop(r.send(Err(AdapterError::Indeterminate("herdr-core disconnected".into())))),
             Pending::Attach { reply, .. } => drop(reply.send(Err(AdapterError::Indeterminate("herdr-core disconnected".into())))),
             Pending::Subscribe | Pending::Refresh(_) => {}
         }
@@ -454,8 +479,12 @@ fn handle_notification(
             let ty = params.get("type").and_then(|t| t.as_str()).unwrap_or("");
             let data = params.get("data").cloned().unwrap_or(Value::Null);
             match ty {
-                "created" | "restarted" => {
-                    records.insert(t.clone(), data);
+                "created" => { records.insert(t.clone(), data); }
+                "restarted" => {
+                    let mut record = data;
+                    // Explicit native event evidence only. Kept terminals retain their resource incarnation.
+                    record["_vqro_restart"] = json!({"id": format!("{}:{}", params["seq"], std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()), "previous_argv": records.get(&t).and_then(|r| r.get("argv"))});
+                    records.insert(t.clone(), record);
                 }
                 "removed" => {
                     let incarnation = records.remove(&t).map(|record| facts(&record).incarnation).unwrap_or_default();
@@ -548,7 +577,12 @@ fn facts(t: &Value) -> ResourceFacts {
         status: t.get("status").cloned().unwrap_or(Value::Null),
         exit: json!({"reason": t.get("reason"), "exit_code": t.get("exit_code"), "signal": t.get("signal")}),
         argv: t.get("argv").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
-        data: t.get("_vqro_machine").map(|machine| json!({"machine": machine, "hc_address": t["address"]})).unwrap_or_else(|| json!({})),
+        data: {
+            let mut data = t.get("_vqro_machine").map(|machine| json!({"machine": machine, "hc_address": t["address"]})).unwrap_or_else(|| json!({}));
+            if let Some(keep) = t.get("keep").and_then(Value::as_bool) { data["keep"] = json!(keep); }
+            if let Some(restart) = t.get("_vqro_restart") { data["restart"] = restart.clone(); }
+            data
+        },
         // The foreground process's folder (read about twice a second), else where it started.
         cwd: t.get("foreground").and_then(|f| f.get("cwd")).and_then(|c| c.as_str()).or_else(|| t.get("cwd").and_then(|c| c.as_str())).map(String::from),
     }
@@ -585,6 +619,22 @@ mod qa_tests {
         assert!(EventInput::default().push(b"not json\n").is_err());
         let mut input=EventInput::default();assert!(input.push(&vec![b'x';MAX_NATIVE_RECORD_BYTES]).unwrap().is_empty());
         assert!(input.push(b"x").unwrap_err().to_string().contains("exceeds 16 MiB"));
+    }
+    #[test]
+    fn keep_and_restart_are_explicit_native_facts() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let original = json!({"address":"t1","created_ms":10,"argv":["vim"],"keep":true,"state":"live"});
+        let mut records = HashMap::from([("t1".into(), original.clone())]);
+        assert_eq!(facts(&original).data, json!({"keep":true}));
+        handle_notification("h", "event", json!({"seq":5,"terminal":"t1","type":"restarted","data":{"address":"t1","created_ms":10,"argv":["sh"],"keep":true,"state":"live"}}), &mut records, &tx);
+        let AdapterEvent::Upsert(row) = rx.try_recv().unwrap().1 else { panic!("upsert") };
+        assert_eq!(row.incarnation, "10");
+        assert_eq!(row.data["restart"]["previous_argv"], json!(["vim"]));
+        assert!(row.data["restart"]["id"].is_string());
+        handle_notification("h", "event", json!({"seq":6,"terminal":"t1","type":"title","data":{"title":"new"}}), &mut records, &tx);
+        let AdapterEvent::Upsert(later) = rx.try_recv().unwrap().1 else { panic!("upsert") };
+        assert_eq!(row.data, later.data, "ordinary facts retain event evidence");
+        assert!(facts(&json!({"address":"t2"})).data.get("restart").is_none());
     }
     #[test]
     fn native_argv_omission_is_unknown_not_default_input() {
