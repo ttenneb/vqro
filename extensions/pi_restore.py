@@ -21,6 +21,8 @@ def restore(pi, args):
         saved = ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view})
         if not saved or saved['value'] != record or record.get('runtime') != 'pi':
             raise VqroError('durable Pi restore record changed', 'stale')
+        if record.get('account_unknown'):
+            raise VqroError('cannot resume: account binding unknown after a switch', 'unavailable')
         session = record.get('session') or {}
         native_file = (session.get('native') or {}).get('file')
         if not all(isinstance(value, str) and value and '\0' not in value for value in

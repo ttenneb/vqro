@@ -36,6 +36,14 @@ class RestoreTests(unittest.TestCase):
     def restore(self):
         return self.obj.restore({'view': 'agents-r1', 'record': self.record})
 
+    def test_unknown_account_after_switch_refuses_direct_restore(self):
+        self.record['account_unknown'] = True
+        self.durable = copy.deepcopy(self.record)
+        result = self.restore()
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        self.assertIn('account binding unknown after a switch', result['reason'])
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in self.calls))
+
     def test_exact_resume_no_delivery_or_gate_open(self):
         self.assertEqual(self.restore(), {'outcome': 'resumed', 'resource': 'agent-new', 'host': 'host-new'})
         params = next(args for method, args in self.calls if method == 'resource.spawn')

@@ -117,6 +117,8 @@ class ClaudeCode:
             entry = self.ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view})
             if not entry or entry.get('value') != record or record.get('runtime') != 'claude-code':
                 return failed('durable restore record changed')
+            if record.get('account_unknown'):
+                return failed('cannot resume: account binding unknown after a switch')
             session = (record.get('session') or {}).get('id')
             if not isinstance(session, str) or not session or len(session) > 128 or session.startswith('-') or any(ord(c) < 32 for c in session):
                 return failed('invalid exact native session')

@@ -36,6 +36,14 @@ class Restore(unittest.TestCase):
             return {'resources': self.rows}
         raise AssertionError(method)
 
+    def test_unknown_account_after_switch_refuses_direct_restore(self):
+        self.record['account_unknown'] = True
+        with patch('pi_restore.launch') as launch:
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        self.assertIn('account binding unknown after a switch', result['reason'])
+        launch.assert_not_called()
+
     def test_exact_session_no_input_no_extra_tab(self):
         with patch('pi_restore.launch', return_value={'agent': 'new', 'host': 'terminal'}) as launch:
             result = restore(self.pi, {'view': 'agent-pane', 'record': self.record})

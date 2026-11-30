@@ -32,6 +32,8 @@ class Restore:
         durable = self.ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view})
         if not durable or durable.get('value') != record or record.get('runtime') != 'codex':
             raise VqroError('restore record changed or runtime mismatch', 'stale')
+        if record.get('account_unknown'):
+            raise VqroError('cannot resume: account binding unknown after a switch', 'unavailable')
         session = (record.get('session') or {}).get('id')
         principal = record.get('principal')
         if not isinstance(session, str) or not session or not isinstance(principal, str) or not principal:

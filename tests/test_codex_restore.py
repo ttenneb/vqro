@@ -19,6 +19,15 @@ class RestoreTests(unittest.TestCase):
     def restore(self, record=None):
         return self.launcher.restorer.restore({'view': 'saved', 'record': copy.deepcopy(record or self.record)})
 
+    def test_unknown_account_after_switch_refuses_direct_restore(self):
+        self.record['account_unknown'] = True
+        self.core.apply([{'op': 'set', 'key': 'doc/agent-restore/views/saved', 'value': self.record}], 'fixture')
+        with patch('codex_restore.launch') as launch:
+            result = self.restore()
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        self.assertIn('account binding unknown after a switch', result['reason'])
+        launch.assert_not_called()
+
     def test_prompt_resume_and_unknown_configured_argv_never_spawn(self):
         from codex import SETTINGS
         for argv in (['codex', 'exec', 'fixture prompt'],
