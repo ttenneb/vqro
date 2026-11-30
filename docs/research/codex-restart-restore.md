@@ -41,6 +41,6 @@ not reinterpret an observed session resume as failed or replay anything.
 - Therefore **real saved-conversation resume is unverified**. No daily login,
   credential, or native transcript file was opened; no login fallback or model
   call was attempted. This smoke evidenced honest refusal/fallback only.
-- Private evidence (checksummed logs) is kept outside the repository.
+- Private synthetic-fixture evidence is retained outside the repository; no machine-specific evidence path is part of this contract.
   The initial harness stopped before resume because shared record capture used
   the pre-initialization resource row; the shared-launch owner was notified.
