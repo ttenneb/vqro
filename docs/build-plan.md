@@ -694,3 +694,14 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   qualification claimed. Branch: `fix/windows-background-console-windows`.
 - Evidence, installation paths, reproduction commands, test failures and follow-up:
   `research/windows-native-install.md`. No agent-runtime or cross-user security certification implied.
+
+## Sidebar worktree overflow recovery (2026-11-30)
+
+- Oversized current/explicitly opened places stay open with bounded children and a counted worktree cut, including
+  places beyond the ordinary prefix cut. The workspace menu's "Show fewer worktrees" restores the settings limit.
+- The TUI reconciles local lazy-row overrides on a closed publication/snapshot, not on unrelated updates or while
+  waiting for children. Ordinary tree rows keep their local expansion. OpenTUI does not claim lazy children and
+  derives expanders from actual children, so it cannot draw an open expander over a closed empty row.
+- RED-first regressions: minimal 120-worktree snapshot shape, both openers, fewer restoration, late opened place,
+  oversized tab, closed lazy publication, unrelated update, snapshot and nested/detail state. Quick gate: 9/9 passed,
+  zero skips; no live session, backend, installation or full-gate claim.

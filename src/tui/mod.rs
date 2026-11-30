@@ -725,6 +725,7 @@ impl App {
         self.panel_dependencies.lock().unwrap().clear();
         for state in self.pstate.values_mut() { state.prepared = None; }
         let was_safe = self.ws.load(snap);
+        self.resync_lazy_panels(None);
         self.safe_mode_changed(self.ws.safe_mode, was_safe);
         self.settle_pending_popup();
         self.settle_window();
@@ -1238,11 +1239,35 @@ impl App {
         v
     }
 
-    fn invalidate_panel(&self, source: &str) {
-        let mut deps = self.panel_dependencies.lock().unwrap();
-        let mut values = self.panel_values.lock().unwrap();
-        values.retain(|view, _| view != source && !deps.get(view).is_some_and(|d| d.contains(source)));
-        deps.retain(|view, _| values.contains_key(view));
+    fn invalidate_panel(&mut self, source: &str) {
+        let affected = {
+            let mut deps = self.panel_dependencies.lock().unwrap();
+            let mut values = self.panel_values.lock().unwrap();
+            let mut affected = HashSet::from([source.to_string()]);
+            values.retain(|view, _| {
+                let changed = view == source || deps.get(view).is_some_and(|d| d.contains(source));
+                if changed { affected.insert(view.clone()); }
+                !changed
+            });
+            deps.retain(|view, _| values.contains_key(view));
+            affected
+        };
+        self.resync_lazy_panels(Some(&affected));
+    }
+
+    fn resync_lazy_panels(&mut self, affected: Option<&HashSet<String>>) {
+        let panels: Vec<_> = self.pstate.keys().filter_map(|key| {
+            let view = if key == "@popup" {
+                [&self.overlay, &self.under].into_iter().find_map(|o| match o {
+                    Some(Overlay::Popup { view, .. }) => Some(view.clone()), _ => None,
+                })?
+            } else { key.clone() };
+            affected.is_none_or(|views| views.contains(&view)).then(|| (key.clone(), view))
+        }).collect();
+        for (key, view) in panels {
+            let value = self.panel_value(&view);
+            if let Some(state) = self.pstate.get_mut(&key) { state.resync_lazy(&value); }
+        }
     }
 
     /// Keys for a panel (in a pane or a popup). Returns whether it used the key.
@@ -4548,6 +4573,7 @@ mod tests {
         // The children arrive; ← closes it and reports that too; a nested key (a click's Enter) reports once.
         app.message.clear();
         let mut open = lazy.clone();
+        open["expanded"] = json!(true);
         open["children"] = json!([{"text":"child"}]);
         app.load(&json!({"epoch":"e","seq":2,"entries":{"view/p":{"value":{"kind":"panel","items":[open,{"text":"after"}]}}}}));
         assert_eq!(rows(&app)[1].item["text"], "child");
@@ -4558,6 +4584,30 @@ mod tests {
         // A row without on_toggle runs nothing.
         assert_eq!(panel::toggle_command(&json!({"text":"x"}), true), None);
         assert_eq!(panel::toggle_command(&lazy, false), Some(("x.toggle".into(), json!({"id":"ws:big","open":false}))));
+    }
+
+    #[tokio::test]
+    async fn a_lazy_row_published_closed_resyncs_local_open_state() {
+        let (mut app, _) = app();
+        let lazy = json!({"id":"ws:big","text":"big","has_children":true,"expanded":false,
+            "on_toggle":{"command":"x.toggle"}});
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[lazy.clone()]}}}}));
+        app.panel_key("p", "p", KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), json!({}));
+        assert_eq!(app.pstate["p"].open.get("ws:big"), Some(&true), "optimistic until publication");
+        app.message.clear();
+        app.on_event_record(&json!({"epoch":"e","seq":2,"type":"view.content",
+            "data":{"view":"unrelated","content":{"items":[]}}}));
+        assert_eq!(app.pstate["p"].open.get("ws:big"), Some(&true), "unrelated publications cannot cancel an opening");
+        app.on_event_record(&json!({"epoch":"e","seq":3,"type":"view.content",
+            "data":{"view":"p","content":{"items":[lazy.clone()]}}}));
+        let rows = panel::rows(&app.panel_value("p"), &app.pstate["p"]);
+        assert!(!rows[0].expanded, "a new closed publication must not leave an empty down-arrow");
+        assert_ne!(app.pstate["p"].open.get("ws:big"), Some(&true));
+        assert!(app.message.is_empty(), "publication is not a user toggle");
+        app.panel_key("p", "p", KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), json!({}));
+        assert_eq!(app.message, "running x.toggle…", "the opener works again");
+        app.load(&json!({"epoch":"e","seq":4,"entries":{"view/p":{"value":{"kind":"panel","items":[lazy]}}}}));
+        assert!(!panel::rows(&app.panel_value("p"), &app.pstate["p"])[0].expanded, "snapshots reconcile too");
     }
 
     #[tokio::test]

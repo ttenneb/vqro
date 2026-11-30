@@ -63,6 +63,25 @@ impl State {
         }
     }
 
+    /// A lazy publisher can refuse/close an opening (for example after a budget cut). Reconcile only on a
+    /// publication, not during flattening: optimistic opening must survive until the response arrives.
+    pub fn resync_lazy(&mut self, value: &Value) {
+        fn walk(items: &[Value], prefix: &str, st: &mut State) {
+            for (item, id) in shown(items, prefix, SUPPORTED) {
+                if item["on_toggle"].is_object() && item["expanded"] == false {
+                    st.open.remove(&id);
+                }
+                if id == st.detail_for {
+                    if let Some(detail) = st.detail.as_deref_mut() { detail.resync_lazy(&item["detail_panel"]); }
+                }
+                if let Some(children) = item["children"].as_array() { walk(children, &format!("{id}/"), st); }
+            }
+        }
+        let items = page_items(value, self);
+        walk(items, "", self);
+        self.prepared = None;
+    }
+
     pub(crate) fn prepare(&mut self, value: &Arc<Value>) -> Arc<Prepared> {
         self.keep_page(value);
         if let Some(cache) = &self.prepared {
@@ -745,6 +764,24 @@ pub fn right(rows: &[Flat], st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lazy_resync_reaches_hidden_children_and_detail_without_resetting_ordinary_rows() {
+        let value = serde_json::json!({"items":[
+            {"id":"plain","expanded":false,"children":[{"id":"nested","expanded":false,"on_toggle":{"command":"x"}}]},
+            {"id":"owner","detail_panel":{"items":[{"id":"lazy","expanded":false,"on_toggle":{"command":"x"}}]}},
+            {"id":"opening","expanded":true,"on_toggle":{"command":"x"}},
+            {"id":"unspecified","on_toggle":{"command":"x"}}
+        ]});
+        let mut st = State::default();
+        for id in ["plain", "nested", "opening", "unspecified"] { st.open.insert(id.into(), true); }
+        sync_detail(&mut st, "owner");
+        st.detail.as_mut().unwrap().open.insert("lazy".into(), true);
+        st.resync_lazy(&value);
+        assert!(!st.open.contains_key("nested"));
+        assert!(!st.detail.as_ref().unwrap().open.contains_key("lazy"));
+        for id in ["plain", "opening", "unspecified"] { assert_eq!(st.open.get(id), Some(&true)); }
+    }
 
     #[test]
     fn column_sort_cycles_stably_with_nulls_and_keeps_selection_and_subtrees() {

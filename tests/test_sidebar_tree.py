@@ -176,7 +176,8 @@ class SidebarTree(unittest.TestCase):
         self.assertEqual(find(self.build(), "more:" + WS)["text"], "+2 more worktrees")
         self.module["worktrees_more"]({"path": WS})
         self.assertEqual(len(worktrees()), 4, "+N more lists them all for this session")
-        self.module["expanded_worktrees"].clear()
+        self.module["worktrees_fewer"]({"path": WS})
+        self.assertEqual(len(worktrees()), 3, "Show fewer restores two worktrees and the cut row")
         self.module["worktrees_cmd"]({"key": "limit", "value": 0})
         self.module["worktrees_cmd"]({"key": "changed_only", "value": True})
         self.assertEqual(worktrees(), ["wt:/w/wt-dirty", "wt:/w/wt-ahead"])
@@ -187,6 +188,56 @@ class SidebarTree(unittest.TestCase):
         with self.assertRaises(vqro_ext.VqroError):
             self.module["worktrees_cmd"]({"key": "limit", "value": -1})
         self.assertIn({"text": "↑2", "style": "info"}, find(self.build(), "wt:/w/wt-ahead")["badges"])
+
+    def test_expanding_120_worktrees_stays_open_within_budget_and_can_show_fewer(self):
+        # Minimal offline snapshot shape from the reported 120-worktree dead end.
+        w = self.ext.live["workspaces"]["data"][0]
+        w["worktrees"] = [{"path": f"/work/worktrees/project/topic-{i:03}", "branch": f"topic-{i}",
+                            "layout": f"wt-{i}"} for i in range(120)]
+        self.ext.entries["workspace/active"] = {"value": {"layout": "ws-a"}, "version": 1}
+        self.module["refresh"]()
+        baseline = find(self.sidebar()["items"], "ws:" + WS)["children"]
+        self.module["worktrees_more"]({"path": WS})
+        self.assertGreater(self.module["encoded"](self.build()), self.module["WHOLE_BYTES"])
+        for opener, args in (("expand_cmd", {"id": "ws:" + WS}),
+                             ("toggle_cmd", {"id": "ws:" + WS, "open": True})):
+            with self.subTest(opener=opener):
+                self.module[opener](args)
+                content = self.sidebar()
+                ws = find(content["items"], "ws:" + WS)
+                self.assertTrue(ws["expanded"])
+                shown = [r for r in ws["children"] if r.get("id", "").startswith("wt:")]
+                self.assertGreater(len(shown), 10)
+                more = find([ws], "more:" + WS)
+                self.assertEqual(more["text"], f"+{120-len(shown)} more worktrees")
+                self.assertLessEqual(self.module["encoded"](content), self.module["WHOLE_BYTES"])
+                self.assertIn({"label": "Show fewer worktrees", "command": "sidebar.worktrees_fewer",
+                               "args": {"path": WS}}, ws["menu"])
+        self.module["worktrees_fewer"]({"path": WS})
+        self.assertNotIn(WS, self.module["expanded_worktrees"])
+        self.assertEqual(find(self.sidebar()["items"], "ws:" + WS)["children"], baseline)
+
+    def test_fit_keeps_children_of_an_oversized_tab_in_an_open_place(self):
+        row = {"id": "ws:big", "text": "big", "expanded": True, "children": [
+            {"id": "tab:big", "text": "tab", "expanded": True, "children": [
+                {"id": f"term:r{i}", "text": "x" * 200} for i in range(40)]}]}
+        self.module["expanded_places"].add("ws:big")
+        fitted, _ = self.module["fit"]([row], budget=3000)
+        self.assertTrue(fitted[0]["expanded"])
+        self.assertTrue(find(fitted, "tab:big")["children"])
+        self.assertIsNotNone(find(fitted, "term:r0"))
+        self.assertLessEqual(self.module["encoded"](fitted), 3000)
+
+    def test_opening_a_late_place_does_not_leave_it_beyond_the_fit_cut(self):
+        self.add_workspaces(300)
+        self.ext.entries["workspace/active"] = {"value": {"layout": "ws-a"}, "version": 1}
+        self.module["expand_cmd"]({"id": "ws:/w/extra299"})
+        for rid in ("ws:" + WS, "ws:/w/extra299"):
+            row = find(self.sidebar()["items"], rid)
+            self.assertIsNotNone(row)
+            self.assertTrue(row["expanded"])
+            self.assertTrue(row["children"])
+        self.assertLessEqual(self.module["encoded"](self.sidebar()), self.module["WHOLE_BYTES"])
 
     def test_show_popup_and_settings_page_are_the_same_rows_over_one_state(self):
         self.module["preset"]({"show": {"tabs": False}})
@@ -366,7 +417,7 @@ class SidebarTree(unittest.TestCase):
 
     def test_by_default_a_too_large_tree_scrolls_and_ends_with_what_is_left_and_pages_are_a_setting(self):
         """Human feedback (batch 3): no pages by default, a setting for them. A tree too large for one publication
-        is cut to a page's budget, closing a place that alone is too large, and ends with a row naming what is
+        is cut to a page's budget, clipping an open place's children if needed, and ends with a row naming what is
         left; search still finds it."""
         g = self.module["build"].__globals__
         self.add_workspaces(300)

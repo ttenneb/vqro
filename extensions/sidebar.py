@@ -31,7 +31,9 @@ terminals no tab shows fold into one "N ended" row per place, opened by hand. A 
 again. A larger tree first shows the places that are
 not open as single rows (open: the default workspace, the ones recently shown as default, or expanded by
 hand; "Expand here"/"Collapse" in row menus). If that still does not fit, the default is one scrolling list cut
-to a page's budget, ending with a row naming the places left (`fit`); pages (by bytes, keeping folder ancestors
+to a page's budget, keeping opened/current places open with bounded children and a worktree-count cut.
+"Show fewer worktrees" in the workspace menu restores the listing limit. A final row names places left (`fit`);
+pages (by bytes, keeping folder ancestors
 and each agent/bridge group together) are a setting, "Split into pages" (`pages`). The toolbar's "/" searches every row of the whole tree (collapsed, hidden or on another page too)
 and lists matches with their place in a popup; the panel's own filter still narrows the visible rows.
 """
@@ -521,12 +523,13 @@ def build(sh=None, compact=True):
                              {"label": "Open shell here", "command": "workspaces.shell", "args": {"path": t["path"]}}],
                 })
             if cut:
-                kids.append({"id": f"more:{w['path']}", "text": f"+{cut} more worktrees", "style": "control", "_level": "worktree",
-                             "command": "sidebar.worktrees_more", "args": {"path": w["path"]}, "children": []})
+                kids.append(dict(more_worktrees(w["path"], cut), _level="worktree"))
             menu = [{"label": "Switch to its tabs", "command": "workspaces.open", "args": {"path": w["path"]}},
                     {"label": "Open shell here", "command": "workspaces.shell", "args": {"path": w["path"]}}]
             # "New worktree…" asks for a branch name, so it stays in the command list, not this right-click menu
             # (human feedback batch 5).
+            if w["path"] in expanded_worktrees:
+                menu.append({"label": "Show fewer worktrees", "command": "sidebar.worktrees_fewer", "args": {"path": w["path"]}})
             menu += [{"label": "Refresh git state", "command": "workspaces.refresh"},
                      {"label": "Remove from workspaces", "command": "workspaces.remove", "args": {"path": w["path"]}}]
             rows.append({
@@ -679,29 +682,71 @@ def paginate(items, page, budget=None, whole=None):
     return window(items), page, pages, total
 
 
+def more_worktrees(path, count):
+    return {"id": f"more:{path}", "text": f"+{count} more worktrees", "style": "control",
+            "command": "sidebar.worktrees_more", "args": {"path": path}, "children": []}
+
+
+def fit_children(row, room):
+    """Keep an open place open, cutting children rather than replacing it with a closed lazy row.
+    Worktree cuts retain their count/action; other cuts stay reachable through search or the pages setting."""
+    children = row.get("children", [])
+    kept = list(children)
+    def candidate():
+        omitted = children[len(kept):]
+        worktrees = sum(c.get("id", "").startswith("wt:") for c in omitted)
+        # A settings-limit cut may already be present: merge it into the new budget cut.
+        worktrees += sum(int(c["text"].split()[0][1:]) for c in omitted if c.get("id", "").startswith("more:"))
+        tail = [more_worktrees(row["id"][3:], worktrees)] if worktrees else []
+        if any(not c.get("id", "").startswith(("wt:", "more:")) for c in omitted):
+            tail.append({"type": "text", "style": "dim", "text": "More rows: search (/) or enable pages in Sidebar settings"})
+        return dict(row, children=kept + tail)
+    result = candidate()
+    while kept and encoded(result) > room:
+        kept.pop()
+        result = candidate()
+    # A single tab/group can itself exceed the budget; retain its first children when possible.
+    if not kept and children and children[0].get("children"):
+        first = children[0]
+        available = room - encoded(result) - 1
+        clipped = fit_children(first, available)
+        if encoded(clipped) <= available:
+            kept.append(clipped)
+            result = candidate()
+    return result
+
+
 def fit(items, budget=None):
-    """One scrolling list (the default; pages are a setting): the whole tree when it fits one publication
-    (`WHOLE_BYTES`), else rows in order while they fit a page's budget, then one row saying how many places are left
-    (search still reaches them).
-    A place that alone is too large is shown closed (its ▸ or "Expand here" opens it)."""
+    """One scrolling list: reserve room for current/explicitly opened places, then the remaining prefix.
+    Oversized open places keep children up to their budget, never a closed-row dead end. Search reaches cuts."""
     total = sum(1 for row in items if row.get("type") != "header")
     if encoded(items) <= (WHOLE_BYTES if budget is None else budget):
         return items, total
-    # Cut to a page's budget: the same headroom under the publication bound as a page has.
     room = (PAGE_BYTES if budget is None else budget) - 256  # for the closing row
-    kept, used, left = [], encoded([]), 0
-    for row in items:
-        size = encoded(row) + 1
-        if left == 0 and used + size > room and row.get("id", "").startswith(("ws:", "layout:")):
-            closed = collapse([row], {row["id"]})[0]
-            closed.pop("_level", None)
-            if used + encoded(closed) + 1 <= room:
-                row, size = closed, encoded(closed) + 1
-        if left or used + size > room:
-            left += row.get("type") != "header" and row.get("id", "").startswith(("ws:", "layout:", "term:"))
+    places = [row for row in items if row.get("id", "").startswith(("ws:", "layout:"))]
+    opened = open_places(places)
+    protected = [i for i, row in enumerate(items) if row.get("id") in opened]
+    fitted, used, left = {}, encoded([]), 0
+    # Reserve before walking the prefix: an opener near the bottom must not be cut off by earlier places.
+    for n, i in enumerate(protected):
+        share = (room - used) // (len(protected) - n)
+        row = items[i]
+        fitted[i] = row if encoded(row) + 1 <= share else fit_children(row, share - 1)
+        used += encoded(fitted[i]) + 1
+    for i, row in enumerate(items):
+        if i in fitted:
             continue
-        kept.append(row)
+        size = encoded(row) + 1
+        if not left and used + size > room and row.get("id", "").startswith(("ws:", "layout:")):
+            row = collapse([row], {row["id"]})[0]
+            row.pop("_level", None)
+            size = encoded(row) + 1
+        if left or used + size > room:
+            left += row.get("id", "").startswith(("ws:", "layout:", "term:"))
+            continue
+        fitted[i] = row
         used += size
+    kept = [row for i, row in sorted(fitted.items())]
     if left:
         kept.append({"id": "more-places", "type": "text", "style": "dim",
                      "text": f"{left} more place{'s' if left != 1 else ''}: search (/) or open one; pages are a Sidebar setting"})
@@ -1006,10 +1051,20 @@ def worktrees_cmd(args):
     ext.retrying(attempt)
 
 
-@ext.command("sidebar.worktrees_more", "List every worktree of one workspace in this session (args: path)")
+@ext.command("sidebar.worktrees_more", "Show more worktrees within the sidebar budget (args: path)")
 def worktrees_more(args):
     with ext.cache_lock:
-        expanded_worktrees.add(args.get("path"))
+        path = args.get("path")
+        expanded_worktrees.add(path)
+        expanded_places.add(f"ws:{path}")
+        collapsed_places.discard(f"ws:{path}")
+    refresh_now()
+
+
+@ext.command("sidebar.worktrees_fewer", "Restore the workspace's worktree listing limit (args: path)")
+def worktrees_fewer(args):
+    with ext.cache_lock:
+        expanded_worktrees.discard(args.get("path"))
     refresh_now()
 
 
