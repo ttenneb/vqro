@@ -1,0 +1,91 @@
+"""Reboot-only native resume; deliberately separate from protected account cutover."""
+import uuid
+import threading
+
+_launch_lock = threading.Lock()
+_attempted = set()
+
+from account_credentials import snapshot, selection_problem, environment, runtime_environment, provider_argv, require_fresh
+from agent_launch import launch
+from vqro_ext import VqroError
+
+
+def restore(pi, args):
+    ext = pi.ext
+    try:
+        if not isinstance(args, dict) or set(args) != {'view', 'record'}:
+            raise VqroError('restore requires view and durable record', 'invalid')
+        view, record = args['view'], args['record']
+        if not isinstance(view, str) or not view or '/' in view:
+            raise VqroError('invalid restore view', 'invalid')
+        saved = ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view})
+        if not saved or saved['value'] != record or record.get('runtime') != 'pi':
+            raise VqroError('durable Pi restore record changed', 'stale')
+        session = record.get('session') or {}
+        native_file = (session.get('native') or {}).get('file')
+        if not all(isinstance(value, str) and value and '\0' not in value for value in
+                   (session.get('id'), native_file, record.get('principal'), record.get('cwd'), record.get('provider'))):
+            raise VqroError('native session file, identity, backend and cwd are required', 'invalid')
+        rows = ext.vqro.call('resource.list', {}).get('resources', [])
+        for row in rows:
+            facts = row.get('data', {}).get('agent', {})
+            if row.get('available') and row.get('status', {}).get('app') == 'pi' and (facts.get('session') or {}).get('id') == session['id']:
+                raise VqroError('native session already has a live endpoint', 'conflict')
+        from pi import SETTINGS, DEFAULTS, runtimes, default_bridge
+        entry = ext.vqro.call('workspace.get', {'key': SETTINGS})
+        options = runtimes(entry['value'] if entry else DEFAULTS)
+        runtime = next((r for r in options if r['name'] == record.get('configuration')), None)
+        if runtime is None:
+            raise VqroError('recorded Pi configuration unavailable', 'unavailable')
+        # Reject startup prompts, existing resume flags and unrecognized options.
+        require_fresh('pi', runtime['argv'])
+        account = None
+        binding = record.get('account')
+        if binding is not None:
+            accounts, revision = snapshot(ext)
+            account = next((r for r in accounts if r['id'] == binding.get('account')), None)
+            if revision != binding.get('revision') or account is None or account['runtime'] != 'pi' or selection_problem(account):
+                raise VqroError('recorded account binding unavailable or changed', 'stale')
+            ref = {k: account[k] for k in ('native_provider', 'login_ref', 'secret_ref', 'host') if k in account}
+            if ref != binding.get('ref'):
+                raise VqroError('recorded credential reference changed', 'stale')
+        with ext.cache_lock:
+            backend = dict(ext.providers.get(record['provider']) or {})
+        spawn = (backend.get('capabilities') or {}).get('terminal.spawn')
+        if backend.get('connected') is not True or not isinstance(spawn, dict) or spawn.get('env') is False:
+            raise VqroError('recorded backend cannot spawn required bridge environment', 'unavailable')
+        argv = [*provider_argv(runtime['argv'], account), '--session', native_file]
+        model = record.get('model') or session.get('model') or {}
+        if isinstance(model.get('id'), str):
+            argv += ['--model', model['id']]
+        if isinstance(model.get('effort'), str):
+            argv += ['--thinking', model['effort']]
+        env = environment(account, runtime_environment('pi', runtime))
+        env['VQRO_PRINCIPAL'] = record['principal']
+        params = {'bridge': True, 'provider': record['provider'], 'name': 'pi-restore-' + uuid.uuid4().hex[:12],
+                  'cwd': record['cwd'], 'env': env,
+                  'argv': [*runtime.get('bridge_argv', default_bridge()), '--', *argv]}
+        # Fence concurrent commands and uncertain spawn replies for this extension life.
+        # The generic pass also keeps the durable runtime:session reservation.
+        with _launch_lock:
+            if session['id'] in _attempted:
+                raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
+            _attempted.add(session['id'])
+        # New endpoint has no coordination permit. Never resume its scope or admit input.
+        answer = launch(ext, params, brand='Pi restore', initialize_route=pi.initialize_request_route,
+                        show_agent=lambda _: {}, show_terminal=lambda _: {}, expected_agents=1)
+        host, agent = answer.get('host'), answer.get('agent')
+        if not agent:
+            return {'outcome': 'could_not_resume', 'host': host, 'reason': 'native endpoint startup unconfirmed; do not retry'}
+        observed = ext.vqro.call('resource.list', {'id': agent}).get('resources', [])
+        actual = next((r for r in observed if r.get('id') == agent), {})
+        actual_session = actual.get('data', {}).get('agent', {}).get('session') or {}
+        actual_facts = actual.get('data', {}).get('agent', {})
+        if (actual_session.get('id') != session['id'] or
+                (actual_session.get('native') or {}).get('file') != native_file or
+                not actual.get('available') or actual_facts.get('state') != 'idle'):
+            return {'outcome': 'could_not_resume', 'resource': agent, 'host': host,
+                    'reason': 'native session identity/idle state did not confirm exact resume; no input sent'}
+        return {'outcome': 'resumed', 'resource': agent, 'host': host}
+    except VqroError as error:
+        return {'outcome': 'could_not_resume', 'reason': str(error)}

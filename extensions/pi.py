@@ -9,6 +9,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError, command_payload
 from pi_testing import testing_notice, testing_environment, rpc_testing_args
+from pi_restore import restore as restore_pi
 from vqro_display import label
 from account_credentials import choose as choose_account, environment as account_environment, provider_argv, runtime_environment, require_fresh, snapshot, selection_problem
 from accounts_pi import history_file, membership_revision
@@ -35,7 +36,7 @@ def runtimes(value):
 class Pi:
     def __init__(self, ext):
         self.ext = ext
-        for name, fn, title in [("new", self.new, "New Pi agent"), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
+        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, "New Pi agent"), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title)(self.guarded(fn))
         def initialize():
@@ -117,6 +118,9 @@ class Pi:
             if not fact or fact.get("state") != "loaded":
                 testing_notice(self.ext, "testing plugin loading unconfirmed for this RPC launch (NOT VERIFIED); no launch retry")
         return answer
+
+    def restore(self, args):
+        return restore_pi(self, command_payload(args))
 
     def _resume_parameters(self,args,*,require_exit,recovery=False):
         """Shared read-only admission for pre-stop preparation and real resume."""

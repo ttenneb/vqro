@@ -104,6 +104,7 @@ async fn main()->Result<()> {
     let instance=args.instance.unwrap_or_else(fresh);let name=args.name.unwrap_or_else(||format!("pi-{instance}"));
     anyhow::ensure!(!instance.is_empty() && instance.len()<=64 && !name.is_empty() && name.len()<=128,"provider identity exceeds bounds");
     // The runtime's own --version from the exact binary the launcher starts (agent-v0 startup, version_source cli).
+    let resuming=args.native.iter().any(|arg|arg=="--session" || arg=="--resume" || arg.starts_with("--session="));
     let version_argv=args.native.clone();
     let expanders_on=launch_may_transform(&args.native);
     let mut argv=controlled(args.native)?;
@@ -144,6 +145,12 @@ async fn main()->Result<()> {
         && account_alias::ready(expected_alias.as_deref(),&reply.data)) {
         native.stop();let _=tokio::time::timeout(Duration::from_secs(2),native.exited()).await;
         anyhow::bail!("native Pi did not confirm startup/account binding; no agent endpoint registered");
+    }
+    if resuming {
+        match native.call("get_messages",json!({}),Duration::from_secs(5)).await {
+            Ok(reply) if reply.success=>shared.agent.lock().unwrap().historical_messages(&reply.data),
+            _=>{shared.agent.lock().unwrap().incomplete.insert("history".into());}
+        }
     }
     // Real Pi uses a commands/models container, older fixtures may return the array directly.
     match native.call("get_commands",json!({}),Duration::from_secs(3)).await {

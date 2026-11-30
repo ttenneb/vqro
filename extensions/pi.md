@@ -23,4 +23,24 @@ On first activation, existing `doc/settings/agents.runtimes` is copied to `doc/s
 
 Use the separate runtime-neutral agents extension for declared native controls, request answers and panels. No prompt is sent automatically by the launcher. Spawn/registration/tab failures report what happened without automatically repeating effects. Existing agents are unaffected by later settings changes.
 
+## Reboot restore
+
+`pi.restore {view, record}` is separate from the protected account-cutover `pi.resume` command.
+It requires an exact match with `doc/agent-restore/views/<view>` and starts the recorded configuration
+on the recorded backend, cwd, principal and account reference (null means shared login), with literal
+`--session <native.file>` and recorded model/effort. Startup argv must pass the existing inert-launch
+validator. It sends no prompt and never opens a coordination gate. Fresh endpoint ids have no admission
+permit; only an explicit coordination resume can grant one. The generic restore pass owns de-duplication,
+bounded concurrency and final binding into the existing view. Restore suppresses ordinary new-tab UI.
+
+The result is `resumed` only after native session id, history-file reference and idle state readback match;
+otherwise it is `could_not_resume` with a reason and any observed resource/host for recovery. A local
+session-attempt fence also prevents concurrent or uncertain launch replay during this extension lifetime.
+The account-cutover claim admission is unchanged and cannot authorize this path.
+
+On native resume, the bridge requests RPC `get_messages` before registration and projects a bounded tail
+as final historical message/tool items (`historical:true`). No native transcript file is read. Native
+history retrieval failure is reported as `incomplete:history`; item coverage stays `tail`, not a claim of
+complete reconstruction. Historical items never create an input receipt or a live turn.
+
 Tests use fake Pi, an independent non-Pi provider, and private real core/backend/TUI services. Real provider-backed prompts, multiline editor UI, Windows and remote relay are not claimed.

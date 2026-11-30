@@ -1,0 +1,116 @@
+"""Reboot resume fakes: exact native session, no UI creation or input replay."""
+import copy
+import sys
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+from pi_restore import restore, _attempted
+
+
+class Restore(unittest.TestCase):
+    def setUp(self):
+        _attempted.clear()
+        self.record = {'runtime': 'pi', 'configuration': 'pi', 'provider': 'herdr',
+                       'session': {'id': 'native', 'native': {'file': '/native/history.jsonl'}},
+                       'cwd': '/work', 'principal': 'p:original', 'account': None,
+                       'model': {'id': 'model', 'effort': 'high'}}
+        self.calls = []
+        self.rows = []
+        self.ext = SimpleNamespace(vqro=SimpleNamespace(call=self.call), cache_lock=threading.Lock(),
+                                   providers={'herdr': {'connected': True, 'capabilities': {'terminal.spawn': {'env': True}}}})
+        self.pi = SimpleNamespace(ext=self.ext, initialize_request_route=lambda _: {})
+
+    def call(self, method, args):
+        self.calls.append((method, args))
+        if method == 'workspace.get':
+            if args['key'].startswith('doc/agent-restore/'):
+                return {'value': copy.deepcopy(self.record), 'version': 1}
+            return {'value': {'runtimes': [{'name': 'pi', 'argv': ['pi', '--mode', 'rpc']}]}, 'version': 1}
+        if method == 'resource.list':
+            if args.get('id') == 'new':
+                return {'resources': [{'id': 'new', 'available': True, 'data': {'agent': {'state': 'idle', 'session': copy.deepcopy(self.record['session'])}}}]}
+            return {'resources': self.rows}
+        raise AssertionError(method)
+
+    def test_exact_session_no_input_no_extra_tab(self):
+        with patch('pi_restore.launch', return_value={'agent': 'new', 'host': 'terminal'}) as launch:
+            result = restore(self.pi, {'view': 'agent-pane', 'record': self.record})
+        self.assertEqual(result, {'outcome': 'resumed', 'resource': 'new', 'host': 'terminal'})
+        params = launch.call_args.args[1]
+        self.assertEqual(params['provider'], 'herdr')
+        self.assertEqual(params['env']['VQRO_PRINCIPAL'], 'p:original')
+        self.assertEqual(params['argv'][-6:], ['--session', '/native/history.jsonl', '--model', 'model', '--thinking', 'high'])
+        self.assertEqual(launch.call_args.kwargs['show_agent']('new'), {})
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.calls))
+
+    def test_uncertain_launch_is_not_replayed(self):
+        from vqro_ext import VqroError
+        with patch('pi_restore.launch', side_effect=VqroError('unknown spawn outcome', 'indeterminate')) as launch:
+            first = restore(self.pi, {'view': 'pane', 'record': self.record})
+            second = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(first['outcome'], 'could_not_resume')
+        self.assertIn('already attempted', second['reason'])
+        self.assertEqual(launch.call_count, 1)
+
+    def test_tampered_record_refuses_before_launch(self):
+        changed = dict(self.record, cwd='/elsewhere')
+        with patch('pi_restore.launch') as launch:
+            result = restore(self.pi, {'view': 'pane', 'record': changed})
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        launch.assert_not_called()
+
+    def test_live_duplicate_refused(self):
+        self.rows = [{'available': True, 'status': {'app': 'pi'}, 'data': {'agent': {'session': {'id': 'native'}}}}]
+        with patch('pi_restore.launch') as launch:
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertIn('already', result['reason'])
+        launch.assert_not_called()
+
+    def test_bound_account_uses_recorded_reference(self):
+        account = {'id': 'dedicated', 'label': 'Dedicated', 'runtime': 'pi', 'kind': 'subscription',
+                   'provider': 'anthropic', 'native_provider': 'alias-dedicated'}
+        self.record['account'] = {'account': 'dedicated', 'ref': {'native_provider': 'alias-dedicated'}, 'revision': 9}
+        with patch('pi_restore.snapshot', return_value=([account], 9)), patch('pi_restore.launch', return_value={'agent': 'new', 'host': 'terminal'}) as launch:
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(result['outcome'], 'resumed')
+        import json
+        params = launch.call_args.args[1]
+        self.assertEqual(json.loads(params['env']['VQRO_ACCOUNT'])['id'], 'dedicated')
+        self.assertEqual(json.loads(params['env']['VQRO_PI_ACCOUNT'])['native_provider'], 'alias-dedicated')
+        self.assertIn('--provider', params['argv'])
+
+    def test_changed_account_ref_refuses_without_fallback(self):
+        account = {'id': 'dedicated', 'label': 'Dedicated', 'runtime': 'pi', 'kind': 'subscription',
+                   'provider': 'anthropic', 'native_provider': 'new-alias'}
+        self.record['account'] = {'account': 'dedicated', 'ref': {'native_provider': 'old-alias'}, 'revision': 9}
+        with patch('pi_restore.snapshot', return_value=([account], 9)), patch('pi_restore.launch') as launch:
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        launch.assert_not_called()
+
+    def test_wrong_native_readback_reports_failure(self):
+        call = self.call
+        def wrong(method, args):
+            answer = call(method, args)
+            if method == 'resource.list' and args.get('id') == 'new':
+                answer['resources'][0]['data']['agent']['session']['id'] = 'different'
+            return answer
+        self.ext.vqro.call = wrong
+        with patch('pi_restore.launch', return_value={'agent': 'new', 'host': 'terminal'}):
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        self.assertEqual(result['host'], 'terminal')
+
+    def test_disconnected_backend_refused(self):
+        self.ext.providers['herdr']['connected'] = False
+        with patch('pi_restore.launch') as launch:
+            self.assertEqual(restore(self.pi, {'view': 'pane', 'record': self.record})['outcome'], 'could_not_resume')
+        launch.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -305,6 +305,26 @@ impl Agent {
         }
         value
     }
+    /// Project only the bounded tail supplied by native RPC, never read session files.
+    pub fn historical_messages(&mut self,data:&Value) {
+        let Some(messages)=data["messages"].as_array() else {self.incomplete.insert("history".into());return;};
+        for message in messages.iter().skip(messages.len().saturating_sub(ENTITY_COUNT / 2)) {
+            if !matches!(message["role"].as_str(),Some("user"|"assistant"|"system"|"toolResult")){continue;}
+            self.position+=1;
+            let id=self.next("history");
+            let mut value=self.message_value(message,true,self.position,Some(&json!({"historical":true})));
+            if message["role"]=="toolResult" {
+                value.as_object_mut().unwrap().remove("role");
+                value.as_object_mut().unwrap().remove("final");
+                value["title"]=message["toolName"].as_str().unwrap_or("Native tool result").into();
+                value["status"]=json!(if message["isError"]==true{"failed"}else{"completed"});
+                self.store("tool",&id,value,true);
+            } else {
+                self.store("message",&id,value,true);
+            }
+        }
+    }
+
     fn message(&mut self,record:&Value,final_value:bool) {
         let message=&record["message"];
         if message["role"]=="toolResult" {return;}

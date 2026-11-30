@@ -23,6 +23,20 @@ fn make()->Agent {let mut agent=Agent::new("private".into(),Signals::new());meta
 fn entities(agent:&Agent,kind:&str)->Vec<Value> {String::from_utf8(agent.journal.snapshot()).unwrap().lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).filter(|row|row["op"]=="put" && row["kind"]==kind).collect()}
 fn message(agent:&mut Agent,text:&str,reason:&str) {event(agent,json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":text}],"stopReason":reason}}));}
 
+#[test]
+fn resumed_history_is_bounded_final_and_not_a_live_turn() {
+    let mut a=make();
+    let messages:Vec<Value>=(0..400).map(|n|json!({"role":"user","content":format!("past {n}"),"timestamp":n})).collect();
+    a.historical_messages(&json!({"messages":messages}));
+    let rows=entities(&a,"message");
+    assert!(!rows.is_empty() && rows.len()<400);
+    assert!(rows.iter().all(|r|r["value"]["historical"]==true && r["value"]["final"]==true));
+    let last=rows.iter().max_by_key(|r|r["value"]["position"].as_u64()).unwrap();
+    assert_eq!(last["value"]["content"][0]["text"],"past 399");
+    assert_eq!(a.state(),"idle");
+    assert!(a.receipts.is_empty());
+}
+
 /// #119 P2 (vqro-lead-secondary's control): a correlated origin belongs to the one entity its user message_start
 /// created. A later uncorrelated user message, even a standalone native message_end, never inherits it; A keeps it.
 #[test]
