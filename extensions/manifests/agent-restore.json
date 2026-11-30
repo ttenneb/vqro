@@ -14,9 +14,11 @@
     {"cap": "data/restore.pass", "suggest": "restore", "without": "Cards wait until the shell restore pass publishes completion or disabled status."},
     {"cap": "ability/vqro.resource.forget", "suggest": "herdr", "without": "Finished bridge terminals remain retained."},
     {"cap": "doc/settings/accounts", "suggest": "accounts", "without": "Named account restore is unavailable."},
+    {"cap": "command/coord.inbox.window", "suggest": "coord", "without": "Pause and Unpause cannot obtain valid operation IDs."},
     {"cap": "command/coord.scope", "suggest": "coord", "without": "Pause grants cannot be checked or recorded."},
     {"cap": "command/coord.status", "suggest": "coord", "without": "Restore fails closed without current-epoch coordination."},
     {"cap": "command/agents.bind", "suggest": "agents", "without": "Restored endpoints cannot replace their old panels."},
+    {"cap": "command/tabs.show", "suggest": "tabs", "without": "Superseded in-flight resumes cannot be shown in a recovery tab."},
     {"cap": "command/panes.close", "suggest": "panes", "without": "Close the paused view through workspace primitives."}
   ]
 }

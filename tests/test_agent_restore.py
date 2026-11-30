@@ -105,6 +105,10 @@ class Tests(unittest.TestCase):
 
     def invoke(self, name, args):
         self.invokes.append((name, copy.deepcopy(args)))
+        if name == 'coord.inbox.window':
+            return {'epoch': 'w:fixture'}
+        if name == 'tabs.show':
+            return {'view': args['view']}
         if name == 'coord.status':
             return {'state': 'ready'}
         if name == 'coord.scope':
@@ -120,6 +124,7 @@ class Tests(unittest.TestCase):
         if name in ('pi.restore', 'codex.restore', 'claude-code.restore'):
             self.launches.append(args)
             if self.resumed:
+                self.ext.resources.setdefault('r3', dict(copy.deepcopy(self.agent), id='r3', state='live', available=True, exit=None))
                 return {'outcome': 'resumed', 'resource': 'r3', 'host': 'r4'}
             raise VqroError('not available', 'not_found')
         if name == 'agents.bind':
@@ -503,7 +508,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['resource'], 'r8')
         self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['session']['id'], 'human-session')
         self.assertEqual(core.live['agents-r2'], core.live['agents-r8'])
-        self.assertFalse(self.pauses + self.ext.effects)
+        self.assertFalse(self.ext.effects)
+        self.assertTrue(all(row['scope'] != 'agent:r8' for row in self.pauses))
         self.assertTrue(any('this pane now shows another agent; restore skipped' in row[0] for row in self.ext.notices))
 
     def test_public_bind_before_pass_follows_current_agent_without_launch(self):
@@ -529,12 +535,12 @@ class Tests(unittest.TestCase):
 
     def test_public_bind_during_pending_launch_does_not_replace_live_human_agent(self):
         controller, core = self.public_binding_harness()
+        self.resumed = True
         original = self.ext.invoke
         def invoke(name, args):
             if name == 'pi.restore':
-                self.launches.append(args)
                 self.human_rebind(controller)
-                return {'outcome': 'resumed', 'resource': 'r3', 'host': 'r4'}
+                return original(name, args)
             return original(name, args)
         self.ext.invoke = invoke
         self.done()
@@ -542,6 +548,16 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.launches), 1)  # already in flight; never replayed
         self.assertEqual(self.attempts.get('agents-r2')['state'], 'superseded')
         self.assert_human_binding_preserved(core)
+        tabs = [args for name, args in self.invokes if name == 'tabs.show']
+        self.assertEqual(len(tabs), 1)
+        rescued = tabs[0]['view']
+        self.assertNotEqual(rescued, 'agents-r2')
+        self.assertEqual(self.ext.value('view/' + rescued)['resource'], 'r3')
+        self.assertEqual(self.ext.value(PREFIX + rescued)['resource'], 'r3')
+        self.assertEqual(self.attempts.get(rescued)['state'], 'resumed')
+        self.assertTrue(any(item.get('text') == 'restored here: the original pane now shows another agent'
+                            for item in core.live[rescued]['items']))
+        self.assertEqual([row['scope'] for row in self.pauses], ['agent:r3'])
 
     def test_atomic_final_record_and_view_cas_loses_to_public_bind(self):
         controller, core = self.public_binding_harness()
@@ -557,6 +573,65 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.launches), 1)
         self.assertEqual(self.attempts.get('agents-r2')['state'], 'superseded')
         self.assert_human_binding_preserved(core)
+
+    def test_real_coordination_engine_accepts_window_qualified_pause_and_unpause(self):
+        from coordination_engine import Coordinator, CoordinationError
+        from coordination_store import MemoryStore
+        from test_coordination_engine import resource, OWNER
+        self.agent.update(state='finished', available=False, exit={'reason': 'stopped_by_restart'})
+        self.ext.resources['r1'].update(state='finished', exit={'reason': 'stopped_by_restart'})
+        self.ext.entries['doc/principals/owner'] = {'version': 1, 'value': 'p:owner'}
+        self.ext.entries['doc/agents/grants/restore-r3'] = {'version': 1, 'value': {
+            'who': 'extension:agent-restore', 'can': ['pause'], 'on': 'agent:r3'}}
+        ledger = []
+        engine = Coordinator(MemoryStore(), config=lambda: copy.deepcopy(self.ext.entries),
+            resources=lambda: copy.deepcopy(self.ext.resources), core_epoch=self.ext.epoch,
+            owner_incarnation='private-fixture', invoke=lambda *args: ledger.append(args))
+        self.ext.actor = 'extension:agent-restore'
+        self.resumed = True
+        original = self.ext.invoke
+        operations = []
+        def invoke(name, args):
+            if name == 'coord.inbox.window':
+                return engine.window()
+            if name == 'coord.status':
+                return {'state': 'ready'}
+            if name == 'coord.scope':
+                if args['action'] == 'inspect':
+                    return engine.scope_preview(args['scope'])
+                operations.append(copy.deepcopy(args))
+                context = dict(OWNER, principal=self.ext.actor, actor=self.ext.actor)
+                try:
+                    return engine.scope(args, context)
+                except CoordinationError as error:
+                    raise VqroError(str(error), error.kind) from error
+            if name == 'pi.restore':
+                row = resource('r3')
+                row.update(state='live', host='r4')
+                row['data']['agent']['session'] = copy.deepcopy(self.ext.value(PREFIX + 'agents-r2')['session'])
+                self.ext.resources['r3'] = row
+            return original(name, args)
+        self.ext.invoke = invoke
+        self.done()
+        self.policy.reconcile()
+        self.assertEqual(self.attempts.get('agents-r2')['state'], 'resumed')
+        self.assertEqual(self.ext.value('view/agents-r2')['resource'], 'r3')
+        self.assertFalse(self.ext.value('view/agents-r2')['publication_paused'])
+        self.assertEqual(self.ext.effects, [('resource.forget', {'resource': 'r1'})])
+        self.assertNotIn('r3', engine.permits)
+        op = engine.window()['epoch'] + ':queued-private-fixture'
+        sent = engine.send({'op': op, 'submission': op, 'to': 'r3', 'mode': 'start',
+                            'content': [{'type': 'text', 'text': 'private fake only'}]}, OWNER)
+        self.assertIsNone(engine.dispatch_one())
+        self.assertFalse(ledger)
+        self.assertEqual(engine.get(sent['delivery'])['state'], 'held')
+        self.ext.actor = 'p:owner'
+        result = self.policy.unpause({'view': 'agents-r2'})
+        self.assertEqual(result['state'], 'accepted')
+        self.assertEqual(engine.permits, {'r3'})
+        self.assertEqual([row['action'] for row in operations], ['pause', 'resume'])
+        self.assertTrue(all(row['op'].startswith('w:') and ':agent-restore-' in row['op'] for row in operations))
+        self.assertFalse(ledger)
 
     def confirmed_restored_agent(self):
         record = self.ext.value(PREFIX + 'agents-r2')

@@ -189,6 +189,7 @@ class Restore:
         self.epoch = None
         self.lock = threading.RLock()
         self.cards = set()
+        self.pending_results = {}
 
     def card(self, view, rec, reason):
         native = rec.get('session') or {}
@@ -253,7 +254,36 @@ class Restore:
         put_record(self.ext, view, source)
         return source
 
-    def superseded(self, view, record, epoch):
+    def rescue_restored(self, record, result, epoch):
+        rid = result['resource']
+        view = 'restored-' + uuid.uuid4().hex
+        updated = dict(record, resource=rid, host=result.get('host'), pause_reason='restart')
+        notices = [{'type': 'text', 'pin': 'bottom', 'style': 'warn',
+                    'text': 'restored here: the original pane now shows another agent'}, *self.notice_items(view)]
+        presentation = {'kind': 'panel', 'owner': 'agents', 'title': updated.get('title') or 'Restored agent',
+                        'resource': rid, 'agent_binding': True, 'publication_paused': True, 'agent_notice': notices}
+        if len(agent_restore_views(self.ext)) >= MAX_RECORDS or len(json.dumps(updated).encode()) > MAX_BYTES:
+            raise VqroError('Restore record limit reached; resumed agent ' + rid + ' remains paused', 'too_large')
+        ops = [{'op': 'set', 'key': PREFIX + view, 'value': updated, 'expect': 0},
+               {'op': 'set', 'key': 'view/' + view, 'value': presentation, 'expect': 0}]
+        receipt = self.ext.apply(ops, 'agent-restore: preserve superseded restored runtime')
+        versions = {item['key']: item.get('version') for item in receipt.get('changes', [])}
+        for op in ops:
+            version = versions.get(op['key']) or self.ext.version(op['key'])
+            if self.ext.version(op['key']) <= version:
+                self.ext.entries[op['key']] = {'value': op['value'], 'version': version}
+        try:
+            self.pause_resource(rid)
+        except VqroError:
+            self.ext.notify('Restored agent remains default-denied; explicit pause could not be recorded.', 'warn')
+        self.attempts.put(view, {'epoch': epoch, 'resource': rid, 'state': 'resumed', 'reason': 'restart'})
+        self.ext.invoke('agents.bind', {'view': view, 'resource': rid, 'expect': versions.get('view/' + view) or self.ext.version('view/' + view),
+                                       'notice_items': notices})
+        self.menu(view, True)
+        self.ext.invoke('tabs.show', {'view': view, 'title': presentation['title']})
+        self.cleanup(record)
+
+    def superseded(self, view, record, epoch, restored=None):
         try:
             self.ext.publish(view, None)  # release only our own live card
         except VqroError:
@@ -272,6 +302,11 @@ class Restore:
         except VqroError:
             pass  # a newer human bind wins; never retry over it
         self.ext.notify(SUPERSEDED, 'warn')
+        if restored:
+            try:
+                self.rescue_restored(record, restored, epoch)
+            except VqroError as error:
+                self.ext.notify('Resumed agent ' + restored['resource'] + ' remains paused; new-tab recovery unconfirmed (' + error.kind + ').', 'warn')
 
     def notice(self, view, rec, reason, expected=None):
         before = self.binding_snapshot(view, rec, expected)
@@ -307,6 +342,22 @@ class Restore:
             if self.ext.version(op['key']) <= version:
                 self.ext.entries[op['key']] = {'value': op['value'], 'version': version}
         return updated, self.binding_snapshot(view, updated, versions.get('view/' + view) or self.ext.version('view/' + view))
+
+    def scope_operation(self, action):
+        window = self.ext.invoke('coord.inbox.window', {})
+        epoch = window.get('epoch') if isinstance(window, dict) else None
+        if not isinstance(epoch, str) or not epoch:
+            raise VqroError('Coordination operation window unavailable', 'unavailable')
+        return epoch + ':agent-restore-' + action + ':' + uuid.uuid4().hex
+
+    def pause_resource(self, rid):
+        scope = 'agent:' + rid
+        preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
+        result = self.ext.invoke('coord.scope', {'action': 'pause', 'scope': scope,
+            'expect': preview['expect'], 'op': self.scope_operation('pause')})
+        if result.get('state') != 'accepted':
+            raise VqroError('Pause was not confirmed', 'unavailable')
+        return result
 
     def coordination_ready(self):
         status = self.ext.invoke('coord.status', {})
@@ -387,9 +438,11 @@ class Restore:
                 binding = self.binding_snapshot(view, rec)
                 self.restore_view(view, rec, row['version'], binding, plan, reserved)
             except ViewSuperseded:
-                self.superseded(view, rec, plan['epoch'])
+                self.superseded(view, rec, plan['epoch'], self.pending_results.get(view))
             except VqroError as error:
                 self.ext.notify('Restore unconfirmed (' + error.kind + '); no automatic replay.', 'warn')
+            finally:
+                self.pending_results.pop(view, None)
 
     def restore_view(self, view, rec, record_version, binding, plan, reserved):
             prior = self.attempts.get(view)
@@ -433,6 +486,8 @@ class Restore:
                 if not command:
                     raise VqroError(reason, 'unsupported')
                 result = self.ext.invoke(command, {'view': view, 'record': rec})
+                if result.get('outcome') == 'resumed' and result.get('resource'):
+                    self.pending_results[view] = copy.deepcopy(result)
                 self.binding_snapshot(view, rec, claim['version'])
                 if result.get('outcome') != 'resumed' or not result.get('resource'):
                     self.notice(view, rec, result.get('reason') or 'Native resume was not confirmed; use Start fresh.', claim['version'])
@@ -442,12 +497,7 @@ class Restore:
                 # cannot grant admission or cause another native launch.
                 rec, claim = self.commit_binding(view, rec, record_version, claim, result)
                 try:
-                    scope = 'agent:' + result['resource']
-                    preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
-                    paused = self.ext.invoke('coord.scope', {'action': 'pause', 'scope': scope,
-                        'expect': preview['expect'], 'op': 'restore-pause:' + uuid.uuid4().hex})
-                    if paused.get('state') != 'accepted':
-                        raise VqroError('Pause was not confirmed', 'unavailable')
+                    self.pause_resource(result['resource'])
                 except VqroError:
                     claim = self.notice(view, rec, 'paused for restart; pause could not be recorded', claim['version'])
                     self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
@@ -513,7 +563,7 @@ class Restore:
         scope = 'agent:' + rid  # never team:/workspace: and never a runtime launch
         preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
         result = self.ext.invoke('coord.scope', {'action': 'resume', 'scope': scope,
-            'expect': preview['expect'], 'op': 'restore-unpause:' + uuid.uuid4().hex})
+            'expect': preview['expect'], 'op': self.scope_operation('unpause')})
         if result.get('state') != 'accepted':
             raise VqroError('Unpause was not confirmed; no automatic retry.', 'unavailable')
         self.attempts.put(view, dict(attempt, state='unpaused'))

@@ -40,7 +40,9 @@ native sessions, idle, with delivery **paused (restart)**. This is D28's existin
 gate with reason `restart`, not native suspension or a new runtime state enum. Coordination must
 be ready in the current core epoch first: boot clears its permit set, and newly allocated endpoint
 IDs are default-denied before the runtime starts. Neither restore pass nor runtime launcher opens
-a gate. After launch, explicit `coord.scope pause` uses an owner-issued, visible and revocable
+a gate. Pause/Unpause operation ids use the current public `coord.inbox.window` epoch prefix;
+the scope preview's `control_epoch` is a distinct compare-and-set fence, not an operation window.
+After launch, explicit `coord.scope pause` uses an owner-issued, visible and revocable
 pause-only grant scoped to endpoints launched by this restore pass (never resume or other control).
 Without that grant, the endpoint stays default-denied and the panel reports “paused for restart;
 pause could not be recorded”. Unpause's normal scope resume can open such a default-denied
@@ -67,7 +69,9 @@ and launch, checks it again before dispatch and completion, and atomically commi
 view with compare-and-set. A newer public bind wins: “this pane now shows another agent;
 restore skipped”, without unbinding that agent, starting another restore, or touching its gate.
 If a native launch was already in flight, it is not replayed or destructively undone; its result
-cannot replace the newer presentation. Records follow public binding changes using the bound
+cannot replace the newer presentation. The confirmed resumed agent is shown in a NEW paused
+tab with “restored here: the original pane now shows another agent”, preserving access without
+touching the human's current agent or gate. Records follow public binding changes using the bound
 agent's existing restore metadata, or explicit unknown/unresumable metadata when none exists. Native account limits still apply; null account means shared
 login. Another pane cannot resume a reserved session; it gets an explicit fresh-agent fallback.
 Unsupported/missing launchers show “restore for <runtime> not available yet” with Start fresh/Close.
@@ -86,7 +90,10 @@ independently resumable vqro endpoints.
 
 The fallback panel has stable metadata/content and action areas, showing title, runtime, cwd,
 account and last session. Later history projection changes WHAT it shows, not its structure.
-No transcript files are read by slice A. Only after successful replacement may the old explicitly
+Pi alone may read its own published session file in a bounded read-only tail (approved exception);
+it never fetches unbounded `get_messages`. Codex resume excludes turns and reads no history,
+turns or items, showing an unconditional earlier-messages-not-shown notice. Claude transcript
+files are never read. Only after successful replacement may the old explicitly
 finished-by-restart bridge terminal be forgotten; a live terminal is never removed. A durable
 per-epoch plan plus pre-dispatch claims prevents automatic replay of uncertain launches after an
 extension restart. One worker restores visible panes first, with concurrency one and a 1024-view
