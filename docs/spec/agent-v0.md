@@ -32,7 +32,12 @@ native sessions, idle, with delivery **paused (restart)**. This is D28's existin
 gate with reason `restart`, not native suspension or a new runtime state enum. Coordination must
 be ready in the current core epoch first: boot clears its permit set, and newly allocated endpoint
 IDs are default-denied before the runtime starts. Neither restore pass nor runtime launcher opens
-a gate. No input is replayed and no model call is made on start.
+a gate. After launch, explicit `coord.scope pause` uses an owner-issued, visible and revocable
+pause-only grant scoped to endpoints launched by this restore pass (never resume or other control).
+Without that grant, the endpoint stays default-denied and the panel reports “paused for restart;
+pause could not be recorded”. Unpause's normal scope resume can open such a default-denied
+endpoint once normal resume authority and current resource/membership binding are present.
+No input is replayed and no model call is made on start.
 
 The pass reserves `runtime:session` before dispatching `<runtime>.restore {view,record}`. Launchers
 validate the supplied record against its durable entry, return `resumed` with new resource/host
