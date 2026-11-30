@@ -47,6 +47,35 @@ def launcher(rows):
 
 
 class ClaudeCodeLauncherTests(unittest.TestCase):
+    def test_observed_launch_initializes_exact_launcher_membership_once(self):
+        from test_coordination_policy import Fixture, entry, resource, grant, GRANTS, MEMBERS
+        fixture = Fixture()
+        fixture.setUp()
+        fixture.resources['r5'] = resource('r5', 'p:new-child')
+        fixture.entries[GRANTS + 'launch'] = entry(grant('p:a', ['configure', 'membership']))
+        obj = launcher([{'name': 'native', 'argv': ['claude']}])
+        calls = []
+        def invoke(command, args):
+            calls.append((command, args))
+            if command == 'coord.inbox.window':
+                return {'epoch': 'test-epoch'}
+            if args['action'] == 'initialize':
+                ops = fixture.policy().request_route_ops('p:a', args)
+                for op in ops:
+                    fixture.entries[op['key']] = entry(op['value'])
+                return {'state': 'accepted'}
+            return {'configured': 'coordinator', 'route': 'coordinator'}
+        obj.ext.invoke = invoke
+        def observed(ext, params, **kwargs):
+            kwargs['initialize_route']('r5')
+            return {'agent': 'r5', 'host': 'r6'}
+        with patch.object(MODULE, 'choose_account', return_value=(None, None)), \
+             patch.object(MODULE, 'launch_cwd', return_value='/private'), \
+             patch.object(MODULE, 'launch', side_effect=observed):
+            obj.new({})
+        self.assertEqual(fixture.entries[MEMBERS + 'r5']['value']['reports_to'], 'r1')
+        self.assertEqual(sum(a.get('action') == 'initialize' for _, a in calls), 1)
+
     def test_uses_existing_backend_launch_and_unique_explicit_endpoint_principal_without_prompt(self):
         obj = launcher([{'name': 'native', 'argv': ['claude'], 'bridge_env': {'VQRO_PRINCIPAL': 'owner', 'VQRO_ACCOUNT': 'forged'}}])
         with patch.object(MODULE, 'choose_account', return_value=(None, None)), \
