@@ -47,6 +47,9 @@ Herdr omits stronger execution identity on every transport: hc's native pid, sta
 and terminal created_ms do not rule out pid reuse. Instead it reports opaque `data.root_process`
 from hc's native terminal root pid, never foreground/holder pid. For the same resource identity,
 a DIFFERENT observation proves replacement, enabling the offline note on local or remote hc.
+Observations, keep and previous-program attribution are compared only for the same resource id
+and recorded incarnation. Repointing a pane starts a fresh baseline, not a program-end notice;
+legacy records without an incarnation also rebaseline without erasing durable no-replay fences.
 An equal observation makes no claim: pid reuse can hide a note, not invent one. Missing/reused
 native observations and a restart completed before subscription remain a known notice gap.
 No local OS probe or executable-name heuristic is used. Other providers may report native
@@ -57,7 +60,8 @@ execution identity; equal observations never promise survival.
 The extension uses the existing protected operational domain `restore`: 4 MiB declared, at most
 1024 pane records of 16 KiB each (the domain's byte limit may refuse earlier). Observations are
 coalesced by the worker; only changed records write. Closed-pane records are pruned. Records retain
-provider, cwd, kind, execution and restart evidence, plus no-replay claims; there is no terminal output.
+provider, incarnation, cwd, kind, execution/root-process and restart evidence, plus no-replay claims;
+there is no terminal output.
 A durable claim precedes spawn, and an observed replacement is recorded before the view transaction.
 At most one fallback is attempted per pane/core epoch/provider instance/generation. A global budget
 admits eight native effects per second (fallback reserves one spawn plus cleanup); failures are not replayed.

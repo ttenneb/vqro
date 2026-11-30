@@ -175,7 +175,14 @@ class Restore:
                 old.get("resource") == rid and old.get("kind") == "agent")
             if resource and resource.get("kind") != "terminal":
                 continue
-            rec = copy.deepcopy(old) if old.get("resource") == rid else {}
+            same_resource = old.get("resource") == rid
+            incarnation = resource.get("incarnation") if resource else old.get("incarnation")
+            history = old if same_resource and incarnation and old.get("incarnation") == incarnation else {}
+            # Keep raw old for record-count accounting, but never compare another identity's history.
+            rec = copy.deepcopy(old) if same_resource else {}
+            if resource and not history:
+                for observation in ("execution", "root_process", "restart", "keep", "argv"):
+                    rec.pop(observation, None)  # start observations afresh, never erase no-replay fences
             rec.update(resource=rid, kind="agent" if is_agent else "shell")
             if rid in self.removals:
                 rec["user_ended"] = True
@@ -183,7 +190,7 @@ class Restore:
                 provider = providers.get(resource.get("provider"), {})
                 # Retain the last known folder/command through finished/absent facts.
                 rec.update(provider=resource.get("provider"), instance=resource.get("instance"),
-                           generation=provider.get("generation"), epoch=epoch)
+                           incarnation=resource.get("incarnation"), generation=provider.get("generation"), epoch=epoch)
                 if resource.get("cwd"):
                     rec["cwd"] = resource["cwd"]
                 if resource.get("argv") is not None:
@@ -212,12 +219,12 @@ class Restore:
                 data = resource.get("data") or {}
                 restart = data.get("restart") or {}
                 execution = data.get("execution")
-                changed_execution = old.get("execution") and execution and old["execution"] != execution
+                changed_execution = history.get("execution") and execution and history["execution"] != execution
                 root_process = data.get("root_process")
-                changed_process = old.get("root_process") and root_process and old["root_process"] != root_process
-                event_restart = restart.get("id") and restart["id"] != old.get("restart")
-                if event_restart or (old.get("keep") is True and data.get("keep") is True and (changed_execution or changed_process)):
-                    previous = dict(old or rec)
+                changed_process = history.get("root_process") and root_process and history["root_process"] != root_process
+                event_restart = restart.get("id") and restart["id"] != history.get("restart")
+                if event_restart or (history.get("keep") is True and data.get("keep") is True and (changed_execution or changed_process)):
+                    previous = dict(history or rec)
                     if event_restart and restart.get("previous_argv") is not None:
                         previous["argv"] = restart["previous_argv"]
                     wording = "after restart" if event_restart else "while vqro was not connected"
@@ -234,7 +241,7 @@ class Restore:
                 continue
             finished = resource and resource.get("state") == "finished"
             restart_end = finished and (resource.get("exit") or {}).get("reason") in RESTART_REASONS
-            gone_after_restart = (not resource and not rec.get("user_ended") and old.get("provider")
+            gone_after_restart = (not resource and same_resource and not rec.get("user_ended") and old.get("provider")
                                   and (old.get("instance") != provider.get("instance") or old.get("epoch") != epoch
                                        or old.get("generation") != provider.get("generation")))
             if not (restart_end or gone_after_restart):
@@ -365,7 +372,7 @@ class Restore:
                 self.ext.vqro.call("resource.forget", {"resource": rec["resource"]})
             except VqroError as error:
                 self.note(view, f"new shell restored; old terminal cleanup not confirmed ({label(error.kind)})")
-        rec.update(resource=new["id"], provider=destination, instance=new.get("instance"), cwd=observed_cwd, execution=(new.get("data") or {}).get("execution"),
+        rec.update(resource=new["id"], provider=destination, instance=new.get("instance"), incarnation=new.get("incarnation"), cwd=observed_cwd, execution=(new.get("data") or {}).get("execution"),
                    root_process=(new.get("data") or {}).get("root_process"), keep=(new.get("data") or {}).get("keep"), uncertain=False)
         self.records.put_many({view: rec})
 

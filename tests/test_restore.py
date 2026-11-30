@@ -52,7 +52,7 @@ class Core(FakeCore):
         layout = self.entries.setdefault("layout/main", {"version": 1, "value": {"tabs": []}})["value"]
         layout["tabs"].append({"node": {"view": view}})
         self.resources[rid] = dict(id=rid, kind="terminal", provider="h", instance="backend-1", available=True,
-                                   state="live", argv=["vim", "file"], cwd=str(Path.home()), data={}, **resource)
+                                   state="live", incarnation="born-1", argv=["vim", "file"], cwd=str(Path.home()), data={}, **resource)
 
     def call(self, method, params):
         self.calls.append((method, copy.deepcopy(params)))
@@ -64,7 +64,7 @@ class Core(FakeCore):
             self.sequence += 1
             rid = "r" + str(self.sequence)
             resource = dict(id=rid, kind="terminal", provider=params.get("provider", "h"), instance="backend-1", available=True,
-                            state="live", cwd=params.get("cwd"), argv=["sh"], data={"keep": params.get("keep", False)})
+                            state="live", incarnation="born-" + rid, cwd=params.get("cwd"), argv=["sh"], data={"keep": params.get("keep", False)})
             self.resources[rid] = resource
             return {"outcome": "observed", "resource": copy.deepcopy(resource)}
         if method == "resource.forget":
@@ -155,6 +155,50 @@ class RestoreTests(unittest.TestCase):
         self.run_pass()
         self.assertIn("while vqro was not connected", self.ext.live["v"]["notice"]["text"])
         self.assertEqual(self.records.get("v")["root_process"], "hc-root-process-v1:32")
+
+    def test_live_kept_repoint_starts_identity_baseline_without_false_program_end(self):
+        for observation, before, after in (("root_process", "hc-root-process-v1:31", "hc-root-process-v1:32"),
+                                           ("execution", "e1", "e2")):
+            with self.subTest(observation=observation):
+                self.setUp()
+                self.ext.resources["r1"]["data"] = {"keep": True, observation: before}
+                self.run_pass()
+                self.ext.resources["r2"] = dict(self.ext.resources["r1"], id="r2", incarnation="born-2", argv=["bash"],
+                                                data={"keep": True, observation: after})
+                self.ext.apply([{"op": "set", "key": "view/v", "expect": self.ext.version("view/v"),
+                                 "value": dict(self.ext.value("view/v"), resource="r2")}], "user repoints to an existing live terminal")
+                with patch.object(restore, "MAX_PANES", 1):
+                    self.run_pass()
+                    self.run_pass()
+                self.assertEqual(self.ext.resources["r1"]["state"], "live")
+                self.assertEqual(self.ext.resources["r1"]["argv"], ["vim", "file"])
+                self.assertNotIn("v", self.ext.live, "a view repoint is neither program exit nor restart evidence")
+                self.assertFalse(self.methods("resource.spawn"))
+                self.assertEqual(self.records.get("v")["resource"], "r2")
+                self.assertEqual(self.records.get("v")["incarnation"], "born-2")
+                self.assertEqual(self.records.get("v")[observation], after)
+                self.assertEqual(self.records.get("v")["argv"], ["bash"])
+                self.assertEqual(len(self.records.rows), 1, "existing pane still consumes one record at the bound")
+
+    def test_unknown_recorded_incarnation_starts_fresh_observations(self):
+        self.ext.resources["r1"]["data"] = {"keep": True, "root_process": "hc-root-process-v1:31"}
+        self.run_pass()
+        self.records.rows[restore.PREFIX + "v"]["value"].pop("incarnation")
+        self.ext.resources["r1"]["data"]["root_process"] = "hc-root-process-v1:32"
+        self.run_pass()
+        self.run_pass()
+        self.assertNotIn("v", self.ext.live, "without an incarnation the historical observation is not comparable")
+        self.assertEqual(self.records.get("v")["root_process"], "hc-root-process-v1:32")
+
+    def test_unknown_recorded_incarnation_never_erases_an_uncertain_attempt(self):
+        self.run_pass()
+        old = self.records.rows[restore.PREFIX + "v"]["value"]
+        old.pop("incarnation")
+        old["uncertain"] = True
+        self.end_restart()
+        self.run_pass()
+        self.assertFalse(self.methods("resource.spawn"))
+        self.assertTrue(self.records.get("v")["uncertain"])
 
     def test_old_local_execution_format_does_not_compare_to_native_root_process(self):
         self.ext.resources["r1"]["data"] = {"keep": True, "execution": "hc-execution-v1:boot:31:22"}
