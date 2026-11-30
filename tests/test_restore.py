@@ -43,6 +43,7 @@ class Core(FakeCore):
                                 "connected": True, "synced": True,
                                 "capabilities": {"terminal.spawn": {}, "resource.forget": {}}}}
         self.fail_spawn = self.fail_apply = None
+        self.spawn_errors = []
         self.before_apply = None
         self.sequence = 20
 
@@ -56,12 +57,14 @@ class Core(FakeCore):
     def call(self, method, params):
         self.calls.append((method, copy.deepcopy(params)))
         if method == "resource.spawn":
+            if self.spawn_errors:
+                raise self.spawn_errors.pop(0)
             if self.fail_spawn:
                 raise VqroError("lost reply", self.fail_spawn)
             self.sequence += 1
             rid = "r" + str(self.sequence)
             resource = dict(id=rid, kind="terminal", provider=params.get("provider", "h"), instance="backend-1", available=True,
-                            state="live", cwd=params["cwd"], argv=["sh"], data={"keep": params.get("keep", False)})
+                            state="live", cwd=params.get("cwd"), argv=["sh"], data={"keep": params.get("keep", False)})
             self.resources[rid] = resource
             return {"outcome": "observed", "resource": copy.deepcopy(resource)}
         if method == "resource.forget":
@@ -251,12 +254,88 @@ class RestoreTests(unittest.TestCase):
         self.run_pass()
         self.assertEqual(len(self.methods("resource.spawn")), 2)
 
-    def test_missing_cwd_uses_nearest_parent_with_notice(self):
-        self.ext.resources["r1"]["cwd"] = str(Path.home() / "this-does-not-exist-restore" / "child")
+    def test_opaque_cwd_never_probes_extension_host(self):
+        for cwd in (r"C:\Users\remote-user\Project With Spaces", "/remote-only/project", None, ""):
+            with self.subTest(cwd=cwd):
+                self.setUp()
+                self.ext.resources["r1"]["cwd"] = cwd
+                self.end_restart()
+                with patch.object(Path, "is_dir", side_effect=AssertionError("local probe")), patch.object(Path, "home", side_effect=AssertionError("local home")):
+                    self.run_pass()
+                spawn = self.methods("resource.spawn")[0]
+                self.assertEqual(spawn.get("cwd"), cwd or None)
+                if not cwd:
+                    self.assertNotIn("cwd", spawn)
+
+    def test_cross_backend_fallback_keeps_host_path_opaque(self):
+        cwd = r"C:\Users\remote-user\project"
+        self.ext.resources["r1"]["cwd"] = cwd
+        self.run_pass()
+        del self.ext.resources["r1"]
+        self.ext.providers.pop("h")
+        self.ext.providers["other"] = {"name": "other", "role": "backend", "connected": True, "synced": True,
+                                        "instance": "other-1", "generation": 2, "capabilities": {"terminal.spawn": {}}}
+        self.ext.epoch = "boot-2"
+        self.run_pass()
+        self.now += 61
+        with patch.object(Path, "is_dir", side_effect=AssertionError("local probe")):
+            self.run_pass()
+        self.assertEqual(self.methods("resource.spawn")[0]["cwd"], cwd)
+        self.assertEqual(self.methods("resource.spawn")[0]["provider"], "other")
+
+    def test_explicit_cwd_refusal_tries_provider_default_once(self):
+        self.ext.resources["r1"]["cwd"] = "/remote/missing"
+        self.ext.spawn_errors = [VqroError("cwd does not exist", "cwd_not_found", data={"outcome": "rejected"})]
         self.end_restart()
         self.run_pass()
-        self.assertEqual(self.methods("resource.spawn")[0]["cwd"], str(Path.home()))
-        self.assertIn("is missing", self.ext.live["v"]["notice"]["text"])
+        self.run_pass()
+        spawns = self.methods("resource.spawn")
+        self.assertEqual(len(spawns), 2)
+        self.assertEqual(spawns[0]["cwd"], "/remote/missing")
+        self.assertNotIn("cwd", spawns[1])
+        self.assertTrue(all("argv" not in spawn for spawn in spawns))
+        self.assertTrue(self.records.get("v")["default_folder_attempt"])
+        self.assertIn("folder /remote/missing no longer exists; started in the default folder", self.ext.live["v"]["notice"]["text"])
+
+    def test_ambiguous_or_indeterminate_cwd_error_never_retries(self):
+        for error in (VqroError("check program name and cwd", "backend", data={"outcome": "rejected"}),
+                      VqroError("cwd does not exist", "cwd_not_found", data={"outcome": "indeterminate"}),
+                      VqroError("cwd does not exist", "timeout")):
+            with self.subTest(error=error):
+                self.setUp()
+                self.ext.spawn_errors = [error]
+                self.end_restart()
+                self.run_pass()
+                self.ext.epoch = "boot-2"
+                self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
+                self.run_pass()
+                self.assertEqual(len(self.methods("resource.spawn")), 1)
+                self.assertTrue(self.records.get("v")["uncertain"])
+
+    def test_default_folder_failure_is_never_replayed(self):
+        self.ext.spawn_errors = [VqroError("invalid cwd", "invalid_cwd", data={"outcome": "rejected"}),
+                                 VqroError("lost reply", "timeout", data={"outcome": "indeterminate"})]
+        self.end_restart()
+        self.run_pass()
+        self.ext.epoch = "boot-2"
+        self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 2)
+        self.assertTrue(self.records.get("v")["uncertain"])
+
+    def test_default_folder_attempt_rechecks_pane_after_record_settles(self):
+        self.ext.spawn_errors = [VqroError("invalid cwd", "invalid_cwd", data={"outcome": "rejected"})]
+        self.end_restart()
+        put = self.records.put_many
+
+        def after_default_claim(changes):
+            put(changes)
+            if changes.get("v", {}).get("default_folder_attempt"):
+                self.ext.entries["layout/main"]["value"] = {"tabs": []}
+
+        with patch.object(self.records, "put_many", side_effect=after_default_claim):
+            self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1)
 
     def test_indeterminate_spawn_is_durably_fenced_even_after_process_core_restart(self):
         self.end_restart()

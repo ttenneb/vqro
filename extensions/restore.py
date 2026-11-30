@@ -8,7 +8,6 @@ unknown outcomes are never retried, including after extension/core restarts.
 import copy
 import json
 import os
-from pathlib import Path
 import sys
 import threading
 import time
@@ -101,15 +100,17 @@ def current_shell(ext, view, entry):
                 and not claimed_agent(ext, view, value.get("resource")))
 
 
-def folder(cwd):
-    """Local providers only: never interpret an opaque remote machine's path here."""
-    wanted = Path(cwd) if isinstance(cwd, str) and cwd else Path.home()
-    current = wanted
-    while not current.is_dir() and current != current.parent:
-        current = current.parent
-    if not current.is_dir():
-        current = Path.home()
-    return str(current), (f"; folder {label(str(wanted), 160)} is missing, using {label(str(current), 160)}" if current != wanted else "")
+def cwd_rejected(error):
+    """Retry only an explicitly rejected effect whose error unambiguously names cwd."""
+    if not isinstance(error.data, dict) or error.data.get("outcome") != "rejected":
+        return False
+    if error.kind in {"invalid_cwd", "cwd_not_found"}:
+        return True
+    message = str(error).lower()
+    return any(phrase in message for phrase in (
+        "cwd does not exist", "cwd is invalid", "invalid cwd", "cwd is not a directory",
+        "working directory does not exist", "invalid working directory",
+        "working directory is not a directory", "no such working directory"))
 
 
 def program(record):
@@ -275,7 +276,7 @@ class Restore:
                     pending += 1
                 continue
             self.waiting.pop(view, None)
-            if not self.take_slot(2):  # spawn plus finished-resource cleanup
+            if not self.take_slot(3):  # spawn, at most one clear cwd-refusal fallback, and cleanup
                 pending += 1
                 continue
             # A durable claim is the no-replay fence. Includes the core epoch for extension restarts.
@@ -315,20 +316,38 @@ class Restore:
     def restore(self, view, entry, rec, old_resource, provider):
         if not current_shell(self.ext, view, entry):
             return  # the durable claim remains fenced; no orphan shell for a known changed pane
-        cwd, folder_note = folder(rec.get("cwd"))
+        cwd = rec.get("cwd")
         destination = provider.get("name") or rec["provider"]
-        params = {"provider": destination, "cwd": cwd}
+        params = {"provider": destination}
+        folder_note = ""
+        if isinstance(cwd, str) and cwd:
+            params["cwd"] = cwd  # host path stays opaque, including foreign syntax
         if destination != rec["provider"]:
             folder_note += f"; backend {label(rec['provider'])} is gone, using {label(destination)}"
         if provider.get("capabilities", {}).get("terminal.spawn", {}).get("keep") is True:
             params["keep"] = True
             rec["managed_keep"] = True
-        try:
-            result = self.ext.vqro.call("resource.spawn", params)
-            new = result["resource"]
-        except (VqroError, KeyError) as error:
-            self.note(view, f"Restore not confirmed ({label(getattr(error, 'kind', 'invalid reply'))}); no automatic retry", True)
-            return
+        for attempt in range(2):
+            try:
+                result = self.ext.vqro.call("resource.spawn", params)
+                new = result["resource"]
+                break
+            except VqroError as error:
+                if attempt == 0 and "cwd" in params and cwd_rejected(error):
+                    # The provider explicitly confirms no effect and the cwd cause. Persist the
+                    # second attempt before dispatch; a lost reply/restart never replays either.
+                    rec["default_folder_attempt"] = True
+                    self.records.put_many({view: rec})
+                    if not current_shell(self.ext, view, entry):
+                        return
+                    del params["cwd"]
+                    folder_note += f"; folder {label(cwd)} no longer exists; started in the default folder"
+                    continue
+                self.note(view, f"Restore not confirmed ({label(error.kind)}); no automatic retry", True)
+                return
+            except KeyError:
+                self.note(view, "Restore not confirmed (invalid reply); no automatic retry", True)
+                return
         rec["replacement"] = new["id"]
         self.records.put_many({view: rec})  # an observed shell is never spawned twice if repointing fails
         with self.ext.cache_lock:
@@ -345,7 +364,9 @@ class Restore:
             if not observed or observed.get("value", {}).get("resource") != new["id"]:
                 self.note(view, f"New shell {new['id']} exists; pane replacement not confirmed ({label(error.kind)})", True)
                 return
-        self.note(view, f"new shell after restart in {label(cwd, 160)}; the previous program ({program(rec)}) ended" + folder_note)
+        observed_cwd = new.get("cwd") or params.get("cwd")
+        location = label(observed_cwd, 160) if observed_cwd else "the provider's default folder"
+        self.note(view, f"new shell after restart in {location}; the previous program ({program(rec)}) ended" + folder_note)
         # Forget only after observed adoption, and never while another layout/view still shows the old resource.
         self.ext.fresh()
         with self.ext.cache_lock:
@@ -365,7 +386,7 @@ class Restore:
                 self.ext.vqro.call("resource.forget", {"resource": rec["resource"]})
             except VqroError as error:
                 self.note(view, f"new shell restored; old terminal cleanup not confirmed ({label(error.kind)})")
-        rec.update(resource=new["id"], provider=destination, instance=new.get("instance"), cwd=cwd, execution=(new.get("data") or {}).get("execution"),
+        rec.update(resource=new["id"], provider=destination, instance=new.get("instance"), cwd=observed_cwd, execution=(new.get("data") or {}).get("execution"),
                    keep=(new.get("data") or {}).get("keep"), uncertain=False)
         self.records.put_many({view: rec})
 
