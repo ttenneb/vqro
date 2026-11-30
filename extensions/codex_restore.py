@@ -42,9 +42,13 @@ class Restore:
             facts = (row.get('data') or {}).get('agent') or {}
             if row.get('id') == record.get('host') and row.get('state') != 'finished':
                 raise VqroError('original execution host has not observably ended', 'conflict')
-            if row.get('available') and (row.get('id') == record.get('resource') or
-                    (facts.get('session') or {}).get('id') == session):
-                raise VqroError('session or original endpoint is still present', 'conflict')
+            matches = (row.get('id') == record.get('resource') or
+                       (facts.get('session') or {}).get('id') == session)
+            # Disconnect/retirement is not native death evidence. An unavailable
+            # writer can reconnect, so do not bind a second writer to its session.
+            ended = facts.get('lifecycle') == 'ended' or row.get('state') == 'finished'
+            if matches and not ended:
+                raise VqroError('session may still be running elsewhere', 'conflict')
         entry = self.ext.vqro.call('workspace.get', {'key': SETTINGS})
         runtime = next((r for r in runtimes(entry['value'] if entry else DEFAULTS)
                         if r['name'] == record.get('configuration')), None)

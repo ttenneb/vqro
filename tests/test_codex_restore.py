@@ -59,6 +59,30 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(self.restore()['outcome'], 'could_not_resume')
             self.assertEqual(spawn.call_count, 1)
 
+    def test_unavailable_matching_session_may_still_run_and_never_spawns(self):
+        self.core.add_agent()
+        row = self.core.resources['r2']
+        row['available'] = False
+        row['data']['agent']['session'] = {'id': 'saved-thread'}
+        row['data']['agent']['lifecycle'] = 'disconnected'
+        with patch('codex_restore.launch') as spawn:
+            result = self.restore()
+            self.assertEqual(result['outcome'], 'could_not_resume')
+            self.assertIn('may still be running elsewhere', result['reason'])
+            spawn.assert_not_called()
+        self.assertNotIn('saved-thread', self.launcher.restorer.attempted)
+
+    def test_proven_ended_matching_session_does_not_block_restore(self):
+        from vqro_ext import VqroError
+        self.core.add_agent()
+        row = self.core.resources['r2']
+        row['available'] = False
+        row['data']['agent']['session'] = {'id': 'saved-thread'}
+        row['data']['agent']['lifecycle'] = 'ended'
+        with patch('codex_restore.launch', side_effect=VqroError('fixture launch reached', 'unavailable')) as spawn:
+            self.assertIn('fixture launch reached', self.restore()['reason'])
+            spawn.assert_called_once()
+
     def test_existing_session_never_spawns(self):
         self.core.add_agent()
         self.core.resources['r2']['data']['agent']['session'] = {'id': 'saved-thread'}
