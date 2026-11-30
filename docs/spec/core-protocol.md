@@ -1168,6 +1168,8 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   `view.publish`; `notice:null` clears it. Styles are semantic palette names. Malformed/empty notices are ignored;
   unknown fields/styles degrade normally. Clients without this optional feature (including the OpenTUI trial)
   ignore the field and keep the terminal usable. No outer `requires` is needed just for an optional notice.
+  Terminal kind/resource/requirements/fallback bindings come from persisted workspace entries, not live
+  presentation fields; publishing a notice cannot rebind attach or input, including a resolved fallback terminal.
 - `view.publish {view, content}`: live content merged over a view's entry (e.g. `{"items": [...]}`). Not saved,
   not in history; broadcast as event `view.content`; cleared when the publishing connection disconnects, so a
   panel falls back to its entry (typically "not running"). Snapshots include `live`. A different live author cannot

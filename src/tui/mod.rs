@@ -1209,8 +1209,12 @@ impl App {
     /// View-kind fallback (D29): the view drawn for `view`, and the views its chain visited.
     fn shown_view(&self, view: &str) -> (Option<String>, Vec<String>) {
         let (entries, live) = (&self.ws.entries, &self.ws.live);
-        crate::ui_model::view::shown(view, &|id| crate::ui_model::view::merged(id, entries, live),
-            &|v| crate::ui_model::view::renders(v, &["terminal", "panel"], panel::SUPPORTED))
+        crate::ui_model::view::shown(view, &|id| {
+            let stored = entries.get(&format!("view/{id}"))?;
+            // Live presentation cannot change a terminal's kind, requirements or fallback binding.
+            if stored["kind"] == "terminal" { Some(stored.clone()) }
+            else { crate::ui_model::view::merged(id, entries, live) }
+        }, &|v| crate::ui_model::view::renders(v, &["terminal", "panel"], panel::SUPPORTED))
     }
 
     fn open_safe_chooser(&mut self) {
@@ -3289,15 +3293,14 @@ impl App {
 
     fn draw_view(&mut self, f: &mut Frame, view: &str, rect: Rect, focused: bool, pal: &Palette, icons: &Icons) -> Option<(u16, u16)> {
         let border = pal.border(focused);
-        let Some(original) = crate::ui_model::view::merged(view, &self.ws.entries, &self.ws.live) else {
+        let Some(original) = self.ws.entries.get(&format!("view/{view}")).cloned() else {
             f.render_widget(Paragraph::new(format!("view {view} is missing")).block(Block::bordered().border_style(border)), rect);
             return None;
         };
         // Draw the view's fallback when this client can't render it; the pane keeps the original view id.
-        let v = match self.shown_view(view).0 {
-            Some(shown) if shown != view => crate::ui_model::view::merged(&shown, &self.ws.entries, &self.ws.live).unwrap_or(original),
-            _ => original,
-        };
+        let shown = self.shown_view(view).0.unwrap_or_else(|| view.to_string());
+        let v = if shown != view { self.ws.entries.get(&format!("view/{shown}")).cloned().unwrap_or(original) }
+            else { original };
         match v["kind"].as_str().unwrap_or("") {
             "terminal" => {
                 let rid = v["resource"].as_str().unwrap_or("").to_string();
@@ -3318,9 +3321,10 @@ impl App {
                 let mut inner = block.inner(rect);
                 f.render_widget(block, rect);
                 // Generic live notice: rendered beside the stream, never fed into its emulator/input.
-                if let Some(text) = v["notice"]["text"].as_str().filter(|text| !text.is_empty()) {
+                let notice = self.ws.live.get(&shown).and_then(|live| live.get("notice")).unwrap_or(&v["notice"]);
+                if let Some(text) = notice["text"].as_str().filter(|text| !text.is_empty()) {
                     if inner.height > 1 {
-                        f.render_widget(Paragraph::new(text).style(pal.style(v["notice"]["style"].as_str())), Rect { height: 1, ..inner });
+                        f.render_widget(Paragraph::new(text).style(pal.style(notice["style"].as_str())), Rect { height: 1, ..inner });
                         inner.y += 1;
                         inner.height -= 1;
                     }
@@ -4863,6 +4867,51 @@ mod tests {
         let screen:String=terminal.backend().buffer().content.iter().map(|cell|cell.symbol()).collect();
         assert!(!screen.contains("new shell after restart"));
         assert_eq!(app.terms["t"].size,(58,4));
+    }
+
+    #[tokio::test]
+    async fn terminal_live_notice_cannot_rebind_attach_keys_or_paste_even_through_fallback() {
+        for fallback in [false, true] {
+            for live_kind in ["panel", "unsupported"] {
+                let (a, b) = tokio::io::duplex(1 << 16);
+                let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+                let (client, _) = Peer::spawn(ar, aw); let (server, mut incoming) = Peer::spawn(br, bw);
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                let mut app = App::new(client, tx);
+                let stored = json!({"kind":"terminal","resource":"r1"});
+                let shown = if fallback { "f" } else { "t" };
+                let entries = if fallback {
+                    json!({"view/t":{"value":{"kind":"x.unknown","fallback":"f"}},"view/f":{"value":stored}})
+                } else { json!({"view/t":{"value":stored}}) };
+                let mut live = json!({});
+                live[shown] = json!({"resource":"r2","kind":live_kind,"notice":{"text":"read-only notice"}});
+                app.load(&json!({"epoch":"e","seq":1,"entries":entries,"live":live,
+                    "resources":[{"id":"r1","kind":"terminal","state":"live"},{"id":"r2","kind":"terminal","state":"live"}]}));
+                app.connected = true; app.overlay = None; app.leaves = vec!["t".into()];
+                app.hit.leaves.push(("t".into(),Rect::new(0,0,60,6),Rect::new(1,1,58,4)));
+                let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60,6)).unwrap();
+                terminal.draw(|f| { app.draw_view(f,"t",Rect::new(0,0,60,6),true,&Palette::default(),&Icons::new(None,false)); }).unwrap();
+                assert_eq!(app.terms["t"].resource, "r1");
+                assert_eq!(app.view_kind("t"), "terminal");
+                let screen:String = terminal.backend().buffer().content.iter().map(|cell|cell.symbol()).collect();
+                assert!(screen.contains("read-only notice"));
+                let request = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap().unwrap();
+                let Incoming::Request { id, method, params } = request else { panic!("attach request expected") };
+                assert_eq!(method, "resource.attach"); assert_eq!(params["resource"], "r1");
+                server.respond(id, Ok(json!({"stream":17})));
+                app.on_msg(tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap());
+                assert_eq!(app.terms["t"].stream, Some(17));
+                app.on_event(Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE)));
+                app.paste("paste");
+                for expected in [b"k".as_slice(), b"paste".as_slice()] {
+                    let message = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap().unwrap();
+                    let Incoming::Notification { method, params } = message else { panic!("input notification expected") };
+                    assert_eq!(method, "stream.input"); assert_eq!(params["stream"], 17);
+                    assert_eq!(B64.decode(params["data"].as_str().unwrap()).unwrap(), expected);
+                }
+                assert_eq!(app.ws.entries[&format!("view/{shown}")], stored);
+            }
+        }
     }
 
     #[tokio::test]
