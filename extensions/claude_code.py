@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 import time
+import threading
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError
@@ -17,6 +18,7 @@ from agent_restore import launch_metadata
 from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes
 SETTINGS = 'doc/settings/claude-code'
 DEFAULTS = {'runtimes': [{'name': 'claude', 'argv': ['claude']}]}
+_RESTORE_LAUNCH_LOCK = threading.Lock()
 
 
 def runtimes(value):
@@ -160,14 +162,17 @@ class ClaudeCode:
             for field, flag in (('id', '--model'), ('effort', '--effort')):
                 if model.get(field):
                     argv.extend([flag, model[field]])
-            attempts = getattr(self, '_restore_attempts', set())
-            self._restore_attempts = attempts
-            if session in attempts:
-                return failed('resume already attempted; inspect existing host, do not retry')
-            attempts.add(session)  # retained even if spawn/confirmation is uncertain
-            result = self.ext.vqro.call('resource.spawn', {'bridge': True,
-                'name': 'claude-code-restore-' + uuid.uuid4().hex[:12], 'argv': argv,
-                'env': env, 'provider': provider, 'cwd': cwd})
+            # SDK direct commands run on separate threads. Reserve and dispatch together;
+            # the reservation survives an uncertain spawn, and the lock is released on error.
+            with _RESTORE_LAUNCH_LOCK:
+                attempts = getattr(self, '_restore_attempts', set())
+                self._restore_attempts = attempts
+                if session in attempts:
+                    return failed('resume already attempted; inspect existing host, do not retry')
+                attempts.add(session)  # retained even if spawn/confirmation is uncertain
+                result = self.ext.vqro.call('resource.spawn', {'bridge': True,
+                    'name': 'claude-code-restore-' + uuid.uuid4().hex[:12], 'argv': argv,
+                    'env': env, 'provider': provider, 'cwd': cwd})
             host = result.get('resource', {}).get('id')
             if not host:
                 return failed('launch outcome unconfirmed; do not retry')

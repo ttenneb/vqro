@@ -1,5 +1,7 @@
 """Reboot restore uses fake public primitives, no login or native files."""
 import copy
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import patch
 from test_claude_code_launcher import MODULE, launcher
@@ -35,6 +37,38 @@ class RestoreTests(unittest.TestCase):
 
     def restore(self):
         return self.obj.restore({'view': 'agents-r1', 'record': self.record})
+
+    def test_concurrent_direct_restores_reserve_and_launch_once(self):
+        first_check = threading.Event()
+        release_first = threading.Event()
+        second_started = threading.Event()
+        second_check = threading.Event()
+        class PausedReservation(set):
+            def __contains__(attempts, session):
+                if not first_check.is_set():
+                    first_check.set()
+                    if not release_first.wait(5):
+                        raise AssertionError('reservation test release timed out')
+                else:
+                    second_check.set()
+                return super().__contains__(session)
+        self.obj._restore_attempts = PausedReservation()
+        def second():
+            second_started.set()
+            return self.restore()
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix='restore-test') as pool:
+            one = pool.submit(self.restore)
+            self.assertTrue(first_check.wait(2))
+            two = pool.submit(second)
+            try:
+                self.assertTrue(second_started.wait(2))
+                self.assertFalse(second_check.wait(.25), 'second restore entered reservation while first held it')
+            finally:
+                release_first.set()
+            results = [one.result(timeout=5), two.result(timeout=5)]
+        self.assertCountEqual([r['outcome'] for r in results], ['resumed', 'could_not_resume'])
+        self.assertEqual(sum(m == 'resource.spawn' for m, _ in self.calls), 1)
+        self.assertIn('already attempted', next(r['reason'] for r in results if r['outcome'] == 'could_not_resume'))
 
     def test_unknown_account_after_switch_refuses_direct_restore(self):
         self.record['account_unknown'] = True
