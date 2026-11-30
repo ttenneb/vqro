@@ -18,9 +18,19 @@ class Fake:
         self.effects = []
         self.published = []
         self.vqro = self
+        self.actor = 'p:owner'
 
     def caller(self):
-        return {'principal': 'p:parent'}
+        return {'principal': self.actor}
+
+    def owner(self):
+        return 'p:owner'
+
+    def contribute(self, entries, exclusive=None):
+        ops = [{'op': 'set', 'key': key, 'value': dict(value, owner='agent-restore')}
+               for key, value in entries.items() if self.value(key) != dict(value, owner='agent-restore')]
+        if ops:
+            self.apply(ops, 'fake contribute')
 
     def value(self, key):
         return self.entries.get(key, {}).get('value')
@@ -33,13 +43,19 @@ class Fake:
         changes = []
         for op in ops:
             version = self.version(op['key']) + 1
-            self.entries[op['key']] = {'version': version, 'value': copy.deepcopy(op['value'])}
+            if op['op'] == 'delete':
+                self.entries.pop(op['key'], None)
+            else:
+                self.entries[op['key']] = {'version': version, 'value': copy.deepcopy(op['value'])}
             changes.append({'key': op['key'], 'version': version})
         return {'changes': changes}
 
     def call(self, name, args):
         if name == 'workspace.get':
             return copy.deepcopy(self.entries.get(args['key']))
+        if name == 'resource.list':
+            return {'resources': [copy.deepcopy(row) for key, row in self.resources.items()
+                                  if not args.get('id') or key == args['id']]}
         self.effects.append((name, args))
         if name != 'resource.forget':
             raise AssertionError(name)
@@ -80,8 +96,11 @@ class Tests(unittest.TestCase):
         self.resumed = False
         self.pause_granted = True
         self.pauses = []
+        self.resumes = []
+        self.invokes = []
 
     def invoke(self, name, args):
+        self.invokes.append((name, copy.deepcopy(args)))
         if name == 'coord.status':
             return {'state': 'ready'}
         if name == 'coord.scope':
@@ -90,6 +109,9 @@ class Tests(unittest.TestCase):
                 if not self.pause_granted:
                     raise VqroError('Pause grant missing', 'not_authorized')
                 return {'state': 'accepted'}
+            if args.get('action') == 'resume':
+                self.resumes.append(args)
+                return {'state': 'accepted', 'targets': ['r3'], 'selected': 1}
             return {'expect': {'control_epoch': self.ext.epoch + ':owner'}}
         if name in ('pi.restore', 'codex.restore', 'claude-code.restore'):
             self.launches.append(args)
@@ -366,6 +388,11 @@ class Tests(unittest.TestCase):
         adopted = next(i for i, (author, view, content) in enumerate(publications)
                        if i > release and author == 'agents' and view == 'agents-r2' and content is not None)
         self.assertLess(release, adopted)
+        notice = publications[adopted][2]['items'][-1]
+        self.assertIn('subagents separately', notice['text'])
+        self.assertEqual(notice['chips'][0], {'text': 'Unpause', 'command': 'agent-restore.unpause',
+                                            'args': {'view': 'agents-r2'}})
+        self.assertEqual(self.ext.value('menu/agent-restore.unpause.agents-r2')['when'], {'view': 'agents-r2'})
 
     def test_pause_grant_refusal_keeps_default_denied_and_never_relaunches(self):
         self.ext.resources.pop('r2')
@@ -417,11 +444,69 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.launches[0]['view'], 'pane-199')
         self.assertEqual(len(self.attempts.rows), 201)
 
-    def test_no_runtime_actions(self):
-        for handler in (self.policy.unpause, self.policy.fresh):
-            with self.assertRaisesRegex(VqroError, 'not available yet'):
-                handler({'view': 'agents-r2'})
-        self.assertFalse(self.ext.effects)
+    def confirmed_restored_agent(self):
+        record = self.ext.value(PREFIX + 'agents-r2')
+        record.update(resource='r3', pause_reason='restart')
+        self.ext.resources['r3'] = dict(copy.deepcopy(self.agent), id='r3', available=True)
+        self.ext.entries['view/agents-r2']['value'].update(resource='r3', agent_binding=True)
+        self.attempts.put('agents-r2', {'epoch': self.ext.epoch, 'resource': 'r3', 'state': 'resumed'})
+
+    def test_visible_unpause_resumes_only_confirmed_agent_with_owner_authority(self):
+        self.confirmed_restored_agent()
+        self.policy.menu('agents-r2', True)
+        self.assertEqual(self.ext.value('menu/agent-restore.unpause.agents-r2')['command'], 'agent-restore.unpause')
+        notices = self.policy.notice_items('agents-r2')
+        self.assertIn('subagents separately', notices[0]['text'])
+        action = notices[0]['chips'][0]
+        self.assertEqual(action['command'], 'agent-restore.unpause')
+        result = self.policy.unpause(action['args'])
+        self.assertEqual(result['state'], 'accepted')
+        self.assertEqual([row['scope'] for row in self.resumes], ['agent:r3'])
+        self.assertTrue(all(args['scope'] == 'agent:r3' for name, args in self.invokes if name == 'coord.scope'))
+        self.assertEqual(self.attempts.get('agents-r2')['state'], 'unpaused')
+        self.assertIsNone(self.ext.value('menu/agent-restore.unpause.agents-r2'))
+        self.assertIn(('agents.bind', {'view': 'agents-r2', 'resource': 'r3', 'notice_items': []}), self.invokes)
+        self.assertFalse(self.launches + self.pauses + self.ext.effects)
+
+    def test_non_owner_unpause_does_not_invoke_coordination_or_launch(self):
+        self.confirmed_restored_agent()
+        self.ext.actor = 'p:another-agent'
+        with self.assertRaisesRegex(VqroError, 'workspace owner'):
+            self.policy.unpause({'view': 'agents-r2'})
+        self.assertFalse(self.invokes + self.launches + self.resumes)
+
+    def test_unpause_refused_or_uncertain_scope_is_not_retried(self):
+        self.confirmed_restored_agent()
+        original = self.ext.invoke
+        def uncertain(name, args):
+            if name == 'coord.scope' and args.get('action') == 'resume':
+                self.resumes.append(args)
+                raise VqroError('Unpause outcome unknown', 'timeout')
+            return original(name, args)
+        self.ext.invoke = uncertain
+        with self.assertRaisesRegex(VqroError, 'outcome unknown'):
+            self.policy.unpause({'view': 'agents-r2'})
+        self.assertEqual(len(self.resumes), 1)
+        self.assertEqual(self.attempts.get('agents-r2')['state'], 'resumed')
+        self.assertFalse(self.launches + self.pauses)
+
+    def test_unpause_unknown_binding_or_changed_view_refuses(self):
+        self.confirmed_restored_agent()
+        self.ext.value(PREFIX + 'agents-r2')['account_unknown'] = True
+        with self.assertRaisesRegex(VqroError, 'account binding unknown'):
+            self.policy.unpause({'view': 'agents-r2'})
+        self.ext.value(PREFIX + 'agents-r2')['account_unknown'] = False
+        self.ext.value('view/agents-r2')['resource'] = 'another-agent'
+        with self.assertRaisesRegex(VqroError, 'binding changed'):
+            self.policy.unpause({'view': 'agents-r2'})
+        self.assertFalse(self.resumes + self.launches)
+
+    def test_unpause_without_confirmed_runtime_refuses(self):
+        with self.assertRaisesRegex(VqroError, 'No confirmed restored runtime'):
+            self.policy.unpause({'view': 'agents-r2'})
+        self.assertFalse(self.resumes + self.launches)
+        with self.assertRaisesRegex(VqroError, 'not available yet'):
+            self.policy.fresh({'view': 'agents-r2'})
 
 
 if __name__ == '__main__':

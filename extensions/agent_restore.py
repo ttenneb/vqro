@@ -15,6 +15,7 @@ RESTART_REASONS = {'stopped_by_restart', 'holder_lost', 'server_stop', 'host_shu
 COMMANDS = {'pi': 'pi.restore', 'codex': 'codex.restore', 'claude-code': 'claude-code.restore'}
 ATTEMPTS = 'operational/agent-restore/'
 PASS_VIEW = 'restore.pass'
+MENU_PREFIX = 'menu/agent-restore.unpause.'
 
 
 def agent_restore_views(ext):
@@ -189,7 +190,8 @@ class Restore:
         account = rec.get('account')
         items = [{'type': 'text', 'text': label(rec.get('title') or 'Agent', 512), 'style': 'bold'},
                  {'type': 'text', 'text': 'paused (restart)', 'style': 'warn'},
-                 {'type': 'text', 'text': label(reason, 1024), 'style': 'dim'}]
+                 {'type': 'text', 'text': label(reason, 1024), 'style': 'dim'},
+                 {'type': 'text', 'text': 'Unpause affects this agent only; unpause subagents separately for now.', 'style': 'warn'}]
         for title, value in [('Runtime', rec.get('runtime')), ('Folder', rec.get('cwd')),
                              ('Account', account if account is not None else 'shared login'),
                              ('Last session', native.get('id') or 'not observed')]:
@@ -200,12 +202,27 @@ class Restore:
         return {'kind': 'panel', 'title': label(rec.get('title') or 'Agent', 512), 'items': items,
                 'data': {'paused': True, 'reason': 'restart'}}
 
+    @staticmethod
+    def notice_items(view):
+        return [{'type': 'chips', 'id': 'restart-unpause', 'pin': 'bottom', 'style': 'warn',
+                 'text': 'Restored after restart. Unpause subagents separately for now.',
+                 'chips': [{'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}]}]
+
+    def menu(self, view, present):
+        key = MENU_PREFIX + view
+        if present:
+            self.ext.contribute({key: {'where': 'pane', 'label': 'Unpause', 'command': 'agent-restore.unpause',
+                'args': {'view': view}, 'when': {'view': view}, 'group': 'agent', 'order': 90}}, exclusive=False)
+        elif self.ext.value(key) is not None:
+            self.ext.apply([{'op': 'delete', 'key': key, 'expect': self.ext.version(key)}], 'agent-restore: unpaused menu')
+
     def notice(self, view, rec, reason):
         # Synchronously yield the agents publisher before taking live ownership.
         # Suspension is durable so later fact/entry churn cannot steal the card.
         self.ext.invoke('agents.bind', {'view': view, 'resource': None})
         self.ext.publish(view, self.card(view, rec, reason))
         self.cards.add(view)
+        self.menu(view, True)
 
     def coordination_ready(self):
         status = self.ext.invoke('coord.status', {})
@@ -279,7 +296,7 @@ class Restore:
             key = (rec.get('runtime'), (rec.get('session') or {}).get('id'))
             if prior and prior.get('epoch') == plan['epoch']:
                 reserved.add(key)
-                if prior.get('state') != 'resumed':
+                if prior.get('state') not in ('resumed', 'unpaused'):
                     self.notice(view, rec, prior.get('reason') or 'Restore previously attempted; no automatic replay.')
                 continue
             if not restart_candidate(rec, self.ext.resources):
@@ -331,8 +348,10 @@ class Restore:
                 # Live content has a single author. Release BEFORE agents.bind
                 # synchronously publishes, never after it has claimed the view.
                 self.ext.publish(view, None)
-                self.ext.invoke('agents.bind', {'view': view, 'resource': result['resource']})
+                self.ext.invoke('agents.bind', {'view': view, 'resource': result['resource'],
+                                               'notice_items': self.notice_items(view)})
                 self.cards.discard(view)
+                self.menu(view, True)
                 self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
                     'reason': 'restart', 'state': 'resumed'})
                 self.cleanup(rec)
@@ -356,7 +375,42 @@ class Restore:
             self.ext.vqro.call('resource.forget', {'resource': host['id']})
 
     def unpause(self, args):
-        raise VqroError('Unpause is not available yet.', 'unavailable')
+        owner = self.ext.owner()
+        if not owner or (self.ext.caller() or {}).get('principal') != owner:
+            raise VqroError('Only the human workspace owner can unpause a restored agent.', 'not_authorized')
+        view = args.get('view') or (args.get('context') or {}).get('view')
+        record = self.ext.value(PREFIX + str(view))
+        attempt = self.attempts.get(str(view)) or {}
+        if not isinstance(record, dict) or attempt.get('resource') != record.get('resource'):
+            raise VqroError('No confirmed restored runtime is available; use Start fresh.', 'unavailable')
+        if record.get('account_unknown'):
+            raise VqroError('cannot unpause: account binding unknown after a switch', 'unavailable')
+        rid = record['resource']
+        entry = self.ext.value('view/' + view) or {}
+        if not entry or (not entry.get('publication_paused') and entry.get('resource') != rid):
+            raise VqroError('Restored view binding changed; nothing unpaused.', 'conflict')
+        rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
+        resource = next((row for row in rows if row.get('id') == rid), {})
+        if resource.get('kind') != 'agent' or resource.get('state') != 'live' or not resource.get('available') \
+                or session(resource).get('id') != (record.get('session') or {}).get('id'):
+            raise VqroError('Restored agent is unavailable or its session changed; nothing unpaused.', 'unavailable')
+        scope = 'agent:' + rid  # never team:/workspace: and never a runtime launch
+        preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
+        result = self.ext.invoke('coord.scope', {'action': 'resume', 'scope': scope,
+            'expect': preview['expect'], 'op': 'restore-unpause:' + uuid.uuid4().hex})
+        if result.get('state') != 'accepted':
+            raise VqroError('Unpause was not confirmed; no automatic retry.', 'unavailable')
+        self.attempts.put(view, dict(attempt, state='unpaused'))
+        try:
+            if view in self.cards:
+                self.ext.publish(view, None)
+            self.ext.invoke('agents.bind', {'view': view, 'resource': rid, 'notice_items': []})
+            self.cards.discard(view)
+            self.menu(view, False)
+        except VqroError:
+            self.ext.notify('Unpause accepted; pane refresh unconfirmed. Do not replay the command.', 'warn')
+        self.ext.notify('Unpaused this agent only; unpause subagents separately for now.', 'ok')
+        return result
 
     def fresh(self, args):
         raise VqroError('Start fresh is not available yet.', 'unavailable')

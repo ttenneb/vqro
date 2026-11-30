@@ -2,9 +2,9 @@
   "name": "agent-restore", "title": "Paused agent restore", "version": "0.1.0",
   "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "interface",
   "summary": "Restore native sessions idle with delivery paused after restart.",
-  "description": "Records launches and native session changes. After shell restore settles and coordination is default-denied, serially dispatches native restore launchers into the same agent views without input or model calls. Missing launchers show a paused restart notice. Unpause is reserved for the gate-control slice.",
+  "description": "Records launches and native session changes. After shell restore settles and coordination is default-denied, serially dispatches native restore launchers into the same agent views without input or model calls. Missing launchers show a paused restart notice. The owner can Unpause one restored agent through its notice or pane menu; subagents are unpaused separately for now. Start fresh remains reserved.",
   "requires": {"protocol": 1, "client_features": ["items"]},
-  "contributes": {"commands": ["agent-restore.unpause", "agent-restore.fresh", "agent-restore.close"]},
+  "contributes": {"commands": ["agent-restore.unpause", "agent-restore.fresh", "agent-restore.close"], "menu_items": ["Per-restored-agent Unpause (owner only, no cascade)"]},
   "provides": ["doc/agent-restore/views/*", "command/agent-restore.unpause", "command/agent-restore.fresh", "command/agent-restore.close"],
   "needs": [{"cap": "ability/vqro.operational-domains@1", "why": "Durable bounded restore no-replay claims"}],
   "works_with": [

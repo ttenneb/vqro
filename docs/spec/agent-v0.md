@@ -56,16 +56,25 @@ opening a tab, changing layouts, launching, sending input or opening gates. Its 
 `resource:null` suspends that view's agents publication and synchronously releases its live author;
 it does not close the endpoint. This lets another extension publish safely. Rebinding resumes
 publication; the replacing author must release its own live content BEFORE that bind.
+Optional `notice_items` (at most four standard panel items / 4 KiB) adds per-bound-view notices
+without another publisher or stream; rebinding with an empty list removes them. Notices are
+preserved through refresh/restart and composed only into that view, not other agent aliases.
 The shared pass binds
 the new agent into the SAME view. Native account limits still apply; null account means shared
 login. Another pane cannot resume a reserved session; it gets an explicit fresh-agent fallback.
 Unsupported/missing launchers show “restore for <runtime> not available yet” with Start fresh/Close.
-Slice A reserves Unpause and Start fresh commands with explicit unavailable responses; the later
-gate-control slice implements them. Unpause opens the existing gate (not another runtime launch):
-the existing `coord.scope resume` of `team:<rN>` follows coordination `reports_to` membership,
-parent first (coordination-v0 §5.9). An agent without `reports_to` unpauses alone; unpausing a
-subagent alone affects only itself. Runtime-native children remain inside their runtime, not
-invented independently resumable vqro endpoints.
+A visible **Unpause** action is present in the restored agent's notice and pane menu. Only the
+human workspace owner can invoke it; it inspects then calls existing `coord.scope resume` with
+exact `agent:<new-resource-id>`, using the authenticated human caller's authority. It launches
+nothing and has **no cascade**. The notice explicitly says subagents are unpaused separately
+for now. Missing/changed native state or unknown account binding refuses without opening a gate;
+an uncertain response is never automatically retried. After accepted resume, the notice/menu
+are removed. Start fresh remains explicitly unavailable in this slice.
+
+The later team-control slice will re-key old/new membership edges under explicit scoped authority
+before using existing `coord.scope resume team:<rN>` with `reports_to`, parent first
+(coordination-v0 §5.9). Runtime-native children remain inside their runtime, not invented
+independently resumable vqro endpoints.
 
 The fallback panel has stable metadata/content and action areas, showing title, runtime, cwd,
 account and last session. Later history projection changes WHAT it shows, not its structure.

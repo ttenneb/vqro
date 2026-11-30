@@ -102,6 +102,23 @@ class AgentsTests(unittest.TestCase):
         self.agents.publish_gone('r2')
         self.assertEqual(self.core.live['agents-r2'], marker)
 
+    def test_bound_notice_items_are_per_view_bounded_and_survive_refresh(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        self.core.apply([{'op': 'set', 'key': 'view/noticed', 'value': {
+            'kind': 'panel', 'owner': 'agents'}}], 'fixture')
+        notices = [{'type': 'chips', 'pin': 'bottom', 'text': 'One agent only',
+                    'chips': [{'text': 'Unpause', 'command': 'example.unpause'}]}]
+        self.command('bind', view='noticed', resource='r2', notice_items=notices)
+        self.assertEqual(self.core.live['noticed']['items'][-1], notices[0])
+        self.assertNotEqual(self.core.live['agents-r2']['items'][-1], notices[0])
+        replacement = Agents(self.core)
+        self.assertEqual(self.core.live['noticed']['items'][-1], notices[0])
+        with self.assertRaises(VqroError):
+            replacement.bind({'view': 'noticed', 'resource': 'r2', 'notice_items': [{}] * 5})
+        replacement.bind({'view': 'noticed', 'resource': 'r2', 'notice_items': []})
+        self.assertEqual(self.core.live['noticed'], self.core.live['agents-r2'])
+
     def test_bind_refuses_other_extensions_view(self):
         self.core.add_agent()
         self.core.apply([{'op': 'set', 'key': 'view/other', 'value': {

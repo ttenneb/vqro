@@ -1158,7 +1158,12 @@ class Agents:
             self.published_aliases.pop(target, None)
             return {'view': target, 'resource': None, 'bound': False}
         resource = self.agent({'resource': args.get('resource')}, inspect=True)
-        value = dict(entry, resource=resource['id'], agent_binding=True, publication_paused=False)
+        notices = args.get('notice_items', [])
+        if not isinstance(notices, list) or len(notices) > 4 or any(not isinstance(item, dict) for item in notices) \
+                or len(json.dumps(notices).encode()) > 4096:
+            raise VqroError('Agent binding notices must be at most four items and 4 KiB', 'invalid')
+        value = dict(entry, resource=resource['id'], agent_binding=True, publication_paused=False,
+                     agent_notice=json.loads(json.dumps(notices)))
         self.ext.contribute({'view/' + target: value}, exclusive=False)
         self.published_aliases.pop(target, None)
         self.publish_panel(resource)
@@ -2127,6 +2132,13 @@ class Agents:
                 self.ext.contribute(entries)
             self.signature = signature
 
+    @staticmethod
+    def binding_content(content, entry):
+        notices = entry.get('agent_notice') or []
+        if not isinstance(notices, list) or len(notices) > 4 or any(not isinstance(item, dict) for item in notices):
+            return content
+        return dict(content, items=[*content.get('items', []), *notices]) if notices else content
+
     def publish_panel(self, resource):
         rid = resource["id"]
         # Canonical placement is only one presentation of this resource. A
@@ -2149,18 +2161,20 @@ class Agents:
                     raise
                 self.log_failure(rid, "pane", error)
                 content = broken_panel(resource, error)
-            if canonical and self.published.get(rid) != content:
-                self.ext.publish(view(rid), content)
-                self.published[rid] = content
+            canonical_content = self.binding_content(content, target)
+            if canonical and self.published.get(rid) != canonical_content:
+                self.ext.publish(view(rid), canonical_content)
+                self.published[rid] = canonical_content
             # Alias bindings are normal agent panels backed by the same bounded
             # item stream, not another runtime or conversation attachment.
             for key, entry in list(self.ext.entries.items()):
                 value = entry.get('value') or {}
                 if key.startswith('view/') and value.get('agent_binding') is True and value.get('resource') == rid and not value.get('publication_paused'):
                     alias = key[5:]
-                    if self.published_aliases.get(alias) != content:
-                        self.ext.publish(alias, content)
-                        self.published_aliases[alias] = content
+                    alias_content = self.binding_content(content, value)
+                    if self.published_aliases.get(alias) != alias_content:
+                        self.ext.publish(alias, alias_content)
+                        self.published_aliases[alias] = alias_content
             if rid in self.open_children:
                 self.ext.publish("agents-children-" + rid, self.child_panel(resource, self.open_children[rid]))
             if rid in self.open_tools:
