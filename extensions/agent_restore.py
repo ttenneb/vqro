@@ -71,6 +71,25 @@ def account_observation(resource):
             'credential': {key: copy.deepcopy(credential[key]) for key in ('account', 'host', 'ref') if key in credential}}
 
 
+def binding_conflicts(binding, observed):
+    """Positive native evidence must agree even on the initial launch record."""
+    published, credential = observed['account'], observed['credential']
+    if binding is None:
+        return bool(published or credential or observed.get('login_ref'))
+    binding = mapping(binding)
+    reference = mapping(binding.get('ref'))
+    ident = binding.get('account')
+    if not isinstance(ident, str) or not ident or not isinstance(binding.get('ref'), dict):
+        return True
+    return bool((published.get('id') is not None and published['id'] != ident) or
+                (credential.get('account') is not None and credential['account'] != ident) or
+                (observed.get('login_ref') is not None and observed['login_ref'] != reference.get('login_ref')) or
+                (credential.get('host') is not None and credential['host'] != reference.get('host')) or
+                (credential.get('ref') is not None and (credential['ref'] != reference.get('secret_ref') or
+                                                       credential.get('host') != reference.get('host'))) or
+                (published.get('native_provider') is not None and published['native_provider'] != reference.get('native_provider')))
+
+
 def switched_binding(ext, record, observed):
     """Require positive native reference readback after a switch, never infer shared login."""
     published = observed['account']
@@ -85,13 +104,9 @@ def switched_binding(ext, record, observed):
     # A delayed first account fact can confirm already validated launcher
     # metadata. This is not a change from one observed binding to another.
     prior_id = (previous.get('account') or {}).get('id') or (previous.get('credential') or {}).get('account')
-    saved_ref = mapping(saved.get('ref'))
-    if not prior_id and not record.get('account_unknown') and ident == saved.get('account'):
-        conflicts = (observed.get('login_ref') is not None and observed['login_ref'] != saved_ref.get('login_ref')) or \
-                    (credential.get('ref') is not None and (credential['ref'] != saved_ref.get('secret_ref') or credential.get('host') != saved_ref.get('host'))) or \
-                    (published.get('native_provider') is not None and published['native_provider'] != saved_ref.get('native_provider'))
-        if not conflicts:
-            return {'account_unknown': False, 'account_observation': observed}
+    if not prior_id and not record.get('account_unknown') and ident == saved.get('account') \
+            and not binding_conflicts(saved, observed):
+        return {'account_unknown': False, 'account_observation': observed}
     if credential.get('account') and credential['account'] != ident:
         return unknown
     entry = ext.vqro.call('workspace.get', {'key': 'doc/settings/accounts'})
@@ -116,13 +131,9 @@ def switched_binding(ext, record, observed):
 
 def record_launch(ext, resource, view, runtime, metadata=None):
     """Called inside the authenticated launcher command, never from supplied args."""
-    supplied_metadata = metadata is not None
     metadata = metadata or {}
     observed_account = account_observation(resource)
-    observed_id = observed_account['account'].get('id') or observed_account['credential'].get('account')
-    bound_id = mapping(metadata.get('account')).get('account')
-    binding_unknown = (not supplied_metadata and bool(observed_account['account'] or observed_account['credential'])) or \
-                      bool(observed_id and observed_id != bound_id)
+    binding_unknown = binding_conflicts(metadata.get('account'), observed_account)
     native = session(resource)
     host = ext.resources.get(resource.get('host'), {})
     record = {'resource': resource['id'], 'host': resource.get('host'),

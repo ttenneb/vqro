@@ -91,7 +91,7 @@ class Tests(unittest.TestCase):
                     raise VqroError('Pause grant missing', 'not_authorized')
                 return {'state': 'accepted'}
             return {'expect': {'control_epoch': self.ext.epoch + ':owner'}}
-        if name == 'pi.restore':
+        if name in ('pi.restore', 'codex.restore', 'claude-code.restore'):
             self.launches.append(args)
             if self.resumed:
                 return {'outcome': 'resumed', 'resource': 'r3', 'host': 'r4'}
@@ -215,6 +215,36 @@ class Tests(unittest.TestCase):
                 self.agent['data']['agent'].update(new_native)
                 self.policy.reconcile()
                 self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['account_unknown'])
+
+    def test_initial_same_id_conflicting_native_reference_is_unknown(self):
+        for runtime in ('codex', 'claude-code'):
+            with self.subTest(runtime=runtime):
+                self.setUp()
+                reference, native, _ = self.binding_case(runtime, 'a')
+                if runtime == 'codex':
+                    native['account']['native']['login_ref']['sessionId'] = 'different'
+                else:
+                    native['_claude']['credential_binding']['ref'] = 'b' * 32
+                self.agent['data']['agent'].update(native)
+                record_launch(self.ext, self.agent, 'agents-r2', runtime, {'configuration': 'selected',
+                    'account': {'account': 'a', 'ref': reference, 'revision': 3}})
+                self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['account_unknown'])
+                self.policy.reconcile()  # unchanged positive evidence must not stay known
+                self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['account_unknown'])
+                self.ext.resources.pop('r2')
+                self.done()
+                self.policy.reconcile()
+                self.assertFalse(self.launches)
+
+    def test_delayed_first_credential_owner_must_match_validated_account(self):
+        reference, native, row = self.binding_case('claude-code', 'a')
+        record_launch(self.ext, self.agent, 'agents-r2', 'claude-code', {'configuration': 'selected',
+            'account': {'account': 'a', 'ref': reference, 'revision': 3}})
+        native['_claude']['credential_binding']['account'] = 'b'
+        self.agent['data']['agent'].update(native)
+        self.ext.entries['doc/settings/accounts'] = {'version': 3, 'value': {'accounts': [row]}}
+        self.policy.reconcile()
+        self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['account_unknown'])
 
     def test_switch_without_recorded_configuration_remains_unknown(self):
         old_ref, old_native, old_row = self.binding_case('codex', 'a')
