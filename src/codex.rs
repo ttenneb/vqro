@@ -1140,6 +1140,7 @@ impl Endpoint {
             for mut change in self.item(item, true) {
                 let Some(id) = self.children.identity(&thread, &change.kind, &change.id) else { continue; };
                 change.id = id;
+                change.create = true; // historical final items have no earlier live item/started
                 change.value["historical"] = json!(true);
                 let size = serde_json::to_vec(&change.value).map_or(0, |v| v.len());
                 if bytes + size > 512 * 1024 { continue; }

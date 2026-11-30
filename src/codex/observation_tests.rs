@@ -32,6 +32,12 @@ fn resume_history_is_bounded_historical_and_uses_live_item_identity() {
     assert!(history.iter().all(|change| change.value["historical"] == true && change.value["final"] == true));
     let live = endpoint.notification("item/completed", &json!({"threadId":"native","item":{"type":"agentMessage","id":"m299","text":"past 299"}}));
     assert_eq!(history.last().unwrap().id, live[0].id);
+    let last_id = history.last().unwrap().id.clone();
+    let mut projection = Projection::new("e2".into());
+    projection.apply(history);
+    let (_, retained) = projection.journal.entity("message", &last_id).expect("historical final creates its base");
+    assert_eq!(retained["historical"], true);
+    assert_eq!(retained["content"][0]["text"], "past 299");
     assert!(endpoint.historical_items(&json!({"thread":{"id":"other","turns":[]}})).is_empty());
 }
 
