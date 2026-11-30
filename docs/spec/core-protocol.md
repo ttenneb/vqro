@@ -1172,8 +1172,6 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   presentation fields; publishing a notice cannot rebind attach or input, including a resolved fallback terminal.
   Fresh mouse presses, wheel and motion must be within the stream's inner rectangle, not the notice row;
   a terminal-owned drag/release may still clamp to the stream edge to finish its existing gesture.
-  The notice row is outside stream mouse coordinates: fresh wheel/motion does not reach the program or generate
-  alternate-screen wheel-arrow keys there. An already-owned terminal drag/release may still clamp to its edge.
 - `view.publish {view, content}`: live content merged over a view's entry (e.g. `{"items": [...]}`). Not saved,
   not in history; broadcast as event `view.content`; cleared when the publishing connection disconnects, so a
   panel falls back to its entry (typically "not running"). Snapshots include `live`. A different live author cannot

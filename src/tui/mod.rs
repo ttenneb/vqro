@@ -4917,7 +4917,7 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_notice_rejects_fresh_wheel_motion_but_keeps_owned_drag_release() {
-        async fn input(incoming: &mut mpsc::UnboundedReceiver<Incoming>) -> Vec<u8> {
+        async fn input(incoming: &mut crate::rpc::IncomingReceiver) -> Vec<u8> {
             let next = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap().unwrap();
             let Incoming::Notification { method, params } = next else { panic!("stream input expected") };
             assert_eq!(method, "stream.input"); assert_eq!(params["stream"], 41);
