@@ -1,0 +1,71 @@
+//! Actual Peer framing at the production 1 MiB native limit; no runtime/model/login.
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use vqro::codex::{Change, runtime::Runtime};
+use vqro::provider_client::Outcome;
+use vqro::rpc::Peer;
+
+#[tokio::test]
+async fn oversized_saved_history_is_not_requested_and_resumed_rpc_survives() {
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(client);
+    let (peer, incoming) = Peer::spawn(reader, writer);
+    peer.set_max_record_bytes(1024 * 1024).unwrap();
+    let ledger = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let requests = ledger.clone();
+    let records = Arc::new(Mutex::new(Vec::<Change>::new()));
+    let observed = records.clone();
+    let runtime = Runtime::new(peer.clone(), 1, "inc".into(), Some(Arc::new(move |_, _, changes, _| {
+        observed.lock().unwrap().extend(changes);
+    })));
+    let drain_runtime = runtime.clone();
+    let drain = tokio::spawn(async move { drain_runtime.drain_native(incoming).await; });
+    let native = tokio::spawn(async move {
+        let (reader, mut writer) = tokio::io::split(server);
+        let mut lines = BufReader::new(reader).lines();
+        // Each item is small; aggregation alone makes the optional history unsafe.
+        let items: Vec<_> = (0..1024).map(|i| json!({"id":format!("m{i}"),"type":"agentMessage","text":"x".repeat(1200)})).collect();
+        let history = json!({"thread":{"id":"native-thread","turns":[{"id":"past-turn","items":items}]}});
+        assert!(serde_json::to_vec(&history).unwrap().len() > 1024 * 1024);
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            requests.lock().unwrap().push(request.clone());
+            let result = match request["method"].as_str().unwrap() {
+                "thread/resume" => json!({"thread":{"id":"native-thread","status":{"type":"idle"}}}),
+                // Before the fix this actual >cap response closes the Peer. It
+                // remains server-side after the fix: unsupported content is not read.
+                "thread/read" if request["params"]["includeTurns"] == true => history.clone(),
+                "thread/turns/list" => {
+                    assert_eq!(request["params"], json!({"threadId":"native-thread","limit":1,"itemsView":"notLoaded"}));
+                    json!({"data":[{"id":"past-turn","items":[],"itemsView":"notLoaded","status":"completed"}],"nextCursor":null})
+                }
+                "fixture/alive" => json!({"connected":true}),
+                "turn/start" | "turn/steer" => panic!("history must never call a model"),
+                _ => json!({}),
+            };
+            let bytes = format!("{}\n", json!({"id":request["id"],"result":result}));
+            if writer.write_all(bytes.as_bytes()).await.is_err() { break; }
+            if writer.flush().await.is_err() { break; }
+        }
+    });
+    let result = runtime.invoke("endpoint-1", "inc", "agent.session",
+        json!({"v":0,"action":"resume","session":"native-thread"}),
+        tokio::time::Instant::now() + Duration::from_secs(5)).await.unwrap();
+    assert!(matches!(result, Outcome::Observed(_)));
+    let alive = peer.call_with_timeout("fixture/alive", json!({}), Duration::from_secs(2)).await;
+    assert_eq!(alive.expect("optional oversized history must not close resumed native RPC"), json!({"connected":true}));
+    let log = ledger.lock().unwrap();
+    assert_eq!(log.iter().find(|r| r["method"] == "thread/resume").unwrap()["params"]["excludeTurns"], true);
+    assert!(!log.iter().any(|r| r["method"] == "thread/read" && r["params"]["includeTurns"] == true));
+    assert!(log.iter().any(|r| r["method"] == "thread/turns/list"));
+    drop(log);
+    let changes = records.lock().unwrap();
+    assert!(changes.iter().any(|c| c.kind == "message" && c.value["content"][0]["text"].as_str().is_some_and(|s| s.contains("Earlier messages are not shown after a restart"))));
+    assert!(changes.iter().any(|c| c.kind == "state" && c.value["state"] == "idle"));
+    drop(changes);
+    peer.close();
+    native.abort();
+    drain.abort();
+}

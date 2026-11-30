@@ -1070,21 +1070,23 @@ impl Runtime {
                     "native thread is already bound to another endpoint",
                 )));
             }
-            ("thread/resume", json!({"threadId":session}))
+            ("thread/resume", json!({"threadId":session,"excludeTurns":true}))
         };
         let result = self
             .native
             .call_with_timeout(method, params, remaining(deadline))
             .await
             .map_err(Fault::Unknown)?;
-        // Resume is read-only: no startup prompt or turn/start. Failure to read
-        // history does not undo an observed native resume or justify replay.
-        let history = if action == "resume" {
-            self.native.call_with_timeout(
-                "thread/read", json!({"threadId": args["session"], "includeTurns": true}),
+        // Codex 0.170 pages by item count, not encoded bytes. Even one item
+        // can exceed the native Peer record cap; never request full history.
+        // notLoaded checks existence without loading message/tool content.
+        let history_hidden = if action == "resume" {
+            let metadata = self.native.call_with_timeout(
+                "thread/turns/list", json!({"threadId": args["session"], "limit":1,"itemsView":"notLoaded"}),
                 remaining(deadline).min(Duration::from_secs(3)),
-            ).await.ok().filter(|read| read["thread"]["id"] == args["session"] && read["thread"]["turns"].is_array())
-        } else { None };
+            ).await.ok();
+            !metadata.as_ref().and_then(|read| read["data"].as_array()).is_some_and(|turns| turns.is_empty())
+        } else { false };
         let mut endpoint = self.slots[index].endpoint.lock().unwrap();
         let next_epoch = unique_epoch(&self.incarnation);
         let mut changes = endpoint
@@ -1098,17 +1100,10 @@ impl Runtime {
                 },
             )
             .map_err(Fault::Unknown)?;
-        if action == "resume" {
-            if let Some(history) = history {
-                changes.extend(endpoint.historical_items(&history));
-                changes.push(Change::new("message", "resume-history-notice", json!({
-                    "role":"system", "content":[{"type":"text","text":"Earlier messages are a bounded native history tail (up to 256 items / 512 KiB); older items may not be shown."}], "final":true
-                })));
-            } else {
-                changes.push(Change::new("message", "resume-history-notice", json!({
-                    "role":"system", "content":[{"type":"text","text":"Earlier messages are not shown: native history read unavailable."}], "final":true
-                })));
-            }
+        if history_hidden {
+            changes.push(Change::new("message", "resume-history-notice", json!({
+                "role":"system", "content":[{"type":"text","text":"Earlier messages are not shown after a restart: native history has no byte-bounded read."}], "final":true
+            })));
         }
         let session = endpoint.session_info();
         self.emit(index, &endpoint, changes, true);

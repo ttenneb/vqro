@@ -19,13 +19,38 @@ with an empty live permits set; only explicit scope resume admits an endpoint.
 The launcher invokes no scope resume, send, prompt, or native turn operation.
 Native session resume restores context, not an interrupted turn.
 
-On native resume the bridge reads `thread/read {includeTurns:true}` once. It
-projects up to 256 historical message/tool/reasoning items and 512 KiB of encoded
-content, newest bounded tail first when choosing retention, chronological when
-publishing. Native scoped item identities match later live observations. Existing
-per-item and stream bounds still apply; older items may be omitted, with
-a plain coverage notice. A failed history read is reported separately and does
-not reinterpret an observed session resume as failed or replay anything.
+## History safety correction (platform review, 2026-11-30)
+
+Native resume now sets `excludeTurns:true`. The previous full `thread/read`
+history response could exceed the native Peer's existing 1 MiB record cap and
+close the resumed connection BEFORE projection limits applied. No global cap is
+raised, and no after-decode truncation is used as a safety claim.
+
+Codex 0.170's pinned public schema has count pagination, not a byte-bounded content
+read. `ClientRequest.json:5956` (`ThreadItemsListParams`) supplies `limit` and
+optional output deferral for successful command/MCP output only. It does not
+bound message text. `schema/v2/ThreadItemsListResponse.json:1151` describes native
+assistant text as a plain string without a byte/length bound. Turns `summary`
+still uses the same unrestricted `ThreadItem` schema; `notLoaded` explicitly
+omits items (`schema/v2/ThreadTurnsListResponse.json:2309`). Schema root:
+the generated public app-server schema, kept outside the repository.
+
+The release therefore uses the approved conservative fallback: after metadata-only
+resume, one `thread/turns/list {limit:1,itemsView:"notLoaded"}` checks whether
+history exists. Empty history needs no notice; nonempty/unavailable history shows
+**Earlier messages are not shown after a restart: native history has no
+byte-bounded read.** Small nonempty histories are also omitted because their
+encoded content cannot be certified safe. No conversation content is fetched,
+no native transcript file is read, and the agent remains connected/idle behind
+the unchanged closed coordination gate. A future per-request bounded discard
+mechanism may enable safe historical tails; the existing projection helper is
+not called by this restore path.
+
+`tests/codex_resume_history_bounds.rs` uses the real production-limited Peer and
+a server-side legal 1024-small-item history exceeding 1 MiB. Before the fix the
+actual full response disconnected the Peer (RED); after the fix it is never
+requested, the metadata precheck and later RPC both succeed, the idle state and
+notice are published, and there is no turn/start or turn/steer (GREEN).
 
 ## Evidence and qualification (2026-11-30)
 
