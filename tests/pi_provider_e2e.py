@@ -536,7 +536,7 @@ class E2E:
         other = self.wait(lambda: next((r for r in self.snapshot()['resources'] if r.get('provider') == 'other-agent' and r.get('available')), None), 'non-Pi agent')
         self.wait(lambda: self.snapshot()['entries'].get('menu/agents.'+other['id']+'.pane'), 'declared other pane menu')
         abort_menu = self.snapshot()['entries']['menu/agents.'+other['id']+'.abort']['value']
-        assert abort_menu['when'] == {'view': 'agents-'+other['id'], 'menu.agent_working': True}, abort_menu
+        assert abort_menu['when'] == {'resource_kind': 'agent', 'resource': other['id'], 'menu.agent_working': True}, abort_menu
         assert 'menu/agents.'+other['id']+'.prompt' not in self.snapshot()['entries']
         self.invoke(other['id'], 'abort', outcome='observed')
         self.call('command.invoke', {'name': 'agents.show', 'args': {'resource': other['id']}})
