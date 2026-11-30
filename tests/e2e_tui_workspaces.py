@@ -81,6 +81,19 @@ def screen(win):
     return subprocess.run([*HARNESS, "capture-pane", "-p", "-t", f"{win}:0.0"], capture_output=True, text=True).stdout
 
 
+def screen_sgr(win):
+    """The screen with its colours and attributes (tmux capture-pane -e)."""
+    return subprocess.run([*HARNESS, "capture-pane", "-p", "-e", "-t", f"{win}:0.0"], capture_output=True, text=True).stdout
+
+
+def marked_current(win, label):
+    """The switcher row for `label` is the highlighted current one: its text starts a bold run (accent and bold since
+    the "current" badge was dropped), and no "current" badge text is shown."""
+    import re
+    bold_label = re.compile(r"\x1b\[1m(?:\x1b\[[0-9;:]*m)*" + re.escape(label) + r"(?=\x1b|\s)")
+    return bool(bold_label.search(screen_sgr(win))) and "current" not in screen(win)
+
+
 def status(win):
     lines = [line for line in screen(win).splitlines() if line.strip()]
     return lines[-1] if lines else ""
@@ -126,7 +139,7 @@ try:
     check("a new window opens on the workspace last switched to", bool(shows("wa", "b")), screen("wa"))
     # Window A switches to a through the switcher popup (rows: main, a, b).
     keys("wa", "C-g", "w")
-    check("prefix w opens the switcher, marking this window's workspace", bool(wait(lambda: "Switch workspace" in screen("wa") and "current" in screen("wa"), 8)), screen("wa"))
+    check("prefix w opens the switcher, marking this window's workspace", bool(wait(lambda: "Switch workspace" in screen("wa") and marked_current("wa", "b"), 8)), screen_sgr("wa"))
     keys("wa", "Down", "Enter")
     check("switching shows a in window A", bool(shows("wa", "a")), screen("wa"))
     check("the switch is the new shared default", wait(lambda: active().startswith("ws-") and call("workspace.get", {"key": f"doc/layout/{active()}"})["value"]["title"] == "a", 5))
