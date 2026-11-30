@@ -90,6 +90,17 @@ def claimed_agent(ext, view, rid):
                 or bool(value.get("bridge")))
 
 
+def current_shell(ext, view, entry):
+    """Last cached evidence before a native effect; not a lease on future edits."""
+    with ext.cache_lock:
+        if ext.degraded or ext.entries.get("view/" + view) != entry:
+            return False
+        value = (entry or {}).get("value", {})
+        shown = any(view in views_in(row.get("value", {})) for key, row in ext.entries.items() if key.startswith("layout/"))
+        return (shown and value.get("kind") == "terminal"
+                and not claimed_agent(ext, view, value.get("resource")))
+
+
 def folder(cwd):
     """Local providers only: never interpret an opaque remote machine's path here."""
     wanted = Path(cwd) if isinstance(cwd, str) and cwd else Path.home()
@@ -207,7 +218,7 @@ class Restore:
             if not enabled:
                 # Undo only keep enabled by this extension, never an unrelated native user's keep.
                 if rec.get("managed_keep") and resource and resource.get("state") == "live":
-                    pending += not self.set_keep(view, rec, resource, provider, False)
+                    pending += not self.set_keep(view, entries["view/" + view], rec, resource, provider, False)
                 continue
             if resource and resource.get("available") and resource.get("state") == "live":
                 data = resource.get("data") or {}
@@ -227,7 +238,7 @@ class Restore:
                     rec["restart"] = restart["id"]
                 rec["keep"] = data.get("keep")
                 if "terminal.keep" in provider.get("capabilities", {}) and data.get("keep") is not True:
-                    pending += not self.set_keep(view, rec, resource, provider, True)
+                    pending += not self.set_keep(view, entries["view/" + view], rec, resource, provider, True)
                 continue
             finished = resource and resource.get("state") == "finished"
             restart_end = finished and (resource.get("exit") or {}).get("reason") in RESTART_REASONS
@@ -279,7 +290,7 @@ class Restore:
             self.ext.publish(PASS_VIEW, {"data": state})
             self.last_pass = state
 
-    def set_keep(self, view, rec, resource, provider, on):
+    def set_keep(self, view, entry, rec, resource, provider, on):
         attempt = [self.ext.epoch, provider.get("generation"), on]
         if rec.get("keep_attempt") == attempt:
             return True
@@ -288,9 +299,12 @@ class Restore:
         rec["keep_attempt"] = attempt
         rec["managed_keep"] = on
         self.records.put_many({view: rec})
-        if claimed_agent(self.ext, view, resource["id"]):
-            rec["kind"] = "agent"
-            return True
+        with self.ext.cache_lock:
+            current = self.ext.resources.get(resource["id"], {})
+            valid = (current_shell(self.ext, view, entry) and current.get("available")
+                     and current.get("state") == "live")
+        if not valid:
+            return True  # keep the durable attempt fence, but do not act on a changed pane
         try:
             self.ext.vqro.call("resource.invoke", {"resource": resource["id"], "op": "terminal.keep", "args": {"on": on}})
             rec["keep"] = on
@@ -299,10 +313,8 @@ class Restore:
         return True
 
     def restore(self, view, entry, rec, old_resource, provider):
-        if claimed_agent(self.ext, view, rec["resource"]):
-            rec.update(kind="agent", uncertain=False)
-            self.records.put_many({view: rec})
-            return
+        if not current_shell(self.ext, view, entry):
+            return  # the durable claim remains fenced; no orphan shell for a known changed pane
         cwd, folder_note = folder(rec.get("cwd"))
         destination = provider.get("name") or rec["provider"]
         params = {"provider": destination, "cwd": cwd}
@@ -321,7 +333,7 @@ class Restore:
         self.records.put_many({view: rec})  # an observed shell is never spawned twice if repointing fails
         with self.ext.cache_lock:
             current = copy.deepcopy(self.ext.entries.get("view/" + view))
-        if current != entry or claimed_agent(self.ext, view, rec["resource"]):
+        if current != entry or not current_shell(self.ext, view, entry):
             self.note(view, f"New shell {new['id']} exists, but the pane changed; it was not repointed", True)
             return
         value = dict(entry["value"], resource=new["id"])
@@ -339,7 +351,16 @@ class Restore:
         with self.ext.cache_lock:
             shown = {v for k, e in self.ext.entries.items() if k.startswith("layout/") for v in views_in(e.get("value", {}))}
             referenced = any((self.ext.value("view/" + v) or {}).get("resource") == rec["resource"] for v in shown)
-        if old_resource and not referenced and "resource.forget" in provider.get("capabilities", {}):
+            current_old = self.ext.resources.get(rec["resource"], {})
+            identity = ("provider", "instance", "backend_ref", "incarnation")
+            same_old = old_resource and all(current_old.get(key) == old_resource.get(key) for key in identity)
+            owned = claimed_agent(self.ext, view, rec["resource"]) or any(
+                key.startswith("view/") and row.get("value", {}).get("resource") == rec["resource"]
+                and row["value"].get("bridge") for key, row in self.ext.entries.items())
+            cleanup = (not self.ext.degraded and same_old and current_old.get("kind") == "terminal"
+                       and current_old.get("state") == "finished"
+                       and (current_old.get("exit") or {}).get("reason") in RESTART_REASONS and not owned)
+        if cleanup and not referenced and "resource.forget" in provider.get("capabilities", {}):
             try:
                 self.ext.vqro.call("resource.forget", {"resource": rec["resource"]})
             except VqroError as error:

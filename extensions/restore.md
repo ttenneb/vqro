@@ -62,3 +62,7 @@ Each settled pass publishes `restore.pass = {data:{epoch,done,pending,waiting,en
 The Settings toggle also turns off keep previously enabled by this extension. Disabling the extension
 itself stops policy actions but cannot undo backend-native keep while the extension is stopped.
 Unknown effects stay visibly unconfirmed; inspect resources/layout before taking any manual action.
+After a durable claim, spawn/keep recheck that the pane is still unchanged and shown and is not
+agent-owned. Cleanup samples fresh facts and refuses a currently agent-owned, changed-identity,
+non-finished or non-restart-ended terminal. These are current-evidence guards, not atomic leases
+against future workspace edits.

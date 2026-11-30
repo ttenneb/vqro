@@ -277,6 +277,77 @@ class RestoreTests(unittest.TestCase):
         self.assertFalse(self.methods("resource.forget"))
         self.assertIn("r21", self.ext.resources)
 
+    def test_claim_reply_rechecks_changed_or_hidden_pane_before_spawn(self):
+        for change in ("deleted", "repointed", "hidden", "degraded"):
+            with self.subTest(change=change):
+                self.setUp()
+                self.end_restart()
+                put = self.records.put_many
+
+                def after_claim(changes):
+                    put(changes)
+                    if changes.get("v", {}).get("uncertain"):
+                        if change == "deleted":
+                            self.ext.entries.pop("view/v", None)
+                        elif change == "repointed":
+                            self.ext.entries["view/v"] = {"version": 2, "value": {"kind": "terminal", "resource": "agent-host"}}
+                            self.ext.resources["agent"] = {"kind": "agent", "host": "agent-host"}
+                        elif change == "hidden":
+                            self.ext.entries["layout/main"]["value"] = {"tabs": []}
+                        else:
+                            self.ext.degraded = True
+
+                with patch.object(self.records, "put_many", side_effect=after_claim):
+                    self.run_pass()
+                self.assertFalse(self.methods("resource.spawn"))
+                self.assertTrue(self.records.get("v")["uncertain"], "unstarted attempt remains fenced, never replayed")
+
+    def test_keep_claim_reply_rechecks_current_shown_view(self):
+        self.ext.providers["h"]["capabilities"]["terminal.keep"] = {}
+        put = self.records.put_many
+
+        def after_claim(changes):
+            put(changes)
+            if changes.get("v", {}).get("keep_attempt"):
+                self.ext.entries["layout/main"]["value"] = {"tabs": []}
+
+        with patch.object(self.records, "put_many", side_effect=after_claim):
+            self.run_pass()
+        self.assertFalse(self.methods("resource.invoke"))
+
+    def test_fresh_cleanup_rechecks_agent_claim_phase_and_identity(self):
+        for change in ("tier1", "agent", "bridge", "bridge_view", "durable_view", "live", "user_end", "identity", "degraded"):
+            with self.subTest(change=change):
+                self.setUp()
+                self.end_restart()
+
+                def fresh():
+                    if change == "tier1":
+                        self.ext.entries["doc/agents/terminals/r1"] = {"version": 1, "value": {}}
+                    elif change == "agent":
+                        self.ext.resources["a"] = {"kind": "agent", "host": "r1"}
+                    elif change == "bridge":
+                        self.ext.resources["r1"]["bridge"] = True
+                    elif change == "bridge_view":
+                        self.ext.entries["view/hidden"] = {"version": 1, "value": {"kind": "terminal", "resource": "r1", "bridge": True}}
+                    elif change == "live":
+                        self.ext.resources["r1"]["state"] = "live"
+                    elif change == "user_end":
+                        self.ext.resources["r1"]["exit"] = {"reason": "exited"}
+                    elif change == "identity":
+                        self.ext.resources["r1"]["incarnation"] = "other"
+                    elif change == "degraded":
+                        self.ext.degraded = True
+
+                def owned(_ext):
+                    return {"v"} if change == "durable_view" and self.ext.entries["view/v"]["value"]["resource"] != "r1" else set()
+
+                with patch.object(self.ext, "fresh", side_effect=fresh), patch.object(restore, "agent_restore_views", side_effect=owned):
+                    self.run_pass()
+                self.assertEqual(len(self.methods("resource.spawn")), 1)
+                self.assertFalse(self.methods("resource.forget"))
+                self.assertIn("r1", self.ext.resources)
+
     def test_rate_and_flap_guards(self):
         self.end_restart()
         for i in range(2, 20):
