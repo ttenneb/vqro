@@ -29,7 +29,8 @@ class AgentPaneMenu(unittest.TestCase):
         self.agents = Agents(self.core)
 
     def menu(self, supports_context=True):
-        context = {'view': 'agents-r2', 'live': self.r.get('state') == 'live'}
+        context = {'view': 'agents-r2', 'resource': self.r['id'], 'resource_kind': 'agent',
+                   'live': self.r.get('state') == 'live'}
         if supports_context:
             context.update({'menu.' + k: v for k, v in self.agents.panel(self.r)['menu_context'].items()})
         return [value for _, value in sorted(self.agents.declarations().items(), key=lambda e: e[1].get('order', 0))
@@ -40,7 +41,7 @@ class AgentPaneMenu(unittest.TestCase):
         self.assertEqual([m['label'] for m in menu], ['Abort', 'Clear queue', 'Stop agent…', 'Agent settings…', 'Pane options…'])
         self.assertTrue(all(m.get('group') == 'agent' for m in menu))
         self.assertTrue(all('input' not in m and m.get('args') == {'resource': 'r2'} for m in menu))
-        self.assertTrue(all(set(m['when']) <= {'view', 'live', 'menu.agent_working', 'menu.agent_queued'} for m in menu))
+        self.assertTrue(all(set(m['when']) <= {'resource', 'resource_kind', 'live', 'menu.agent_working', 'menu.agent_queued'} for m in menu))
         self.assertNotIn('confirm', next(m for m in menu if m['command'] == 'agents.stop')['args'])
         before = list(self.core.calls)
         self.core.handlers['agents.stop']({'resource': 'r2'})
