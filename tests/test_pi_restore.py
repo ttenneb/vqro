@@ -47,6 +47,22 @@ class Restore(unittest.TestCase):
         self.assertEqual(launch.call_args.kwargs['show_agent']('new'), {})
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.calls))
 
+    def test_real_launch_helper_accepts_restore_presenter_without_opening_ui(self):
+        call = self.call
+        self.ext.notify = lambda *args: None
+        def native(method, args):
+            if method == 'resource.spawn':
+                self.calls.append((method, args))
+                return {'outcome': 'observed', 'resource': {'id': 'terminal'}}
+            if method == 'resource.list' and args.get('host') == 'terminal':
+                return {'resources': [{'id': 'new', 'kind': 'agent', 'host': 'terminal', 'available': True}]}
+            return call(method, args)
+        self.ext.vqro.call = native
+        # No launch mock: this catches missing/incompatible shared helper signatures.
+        result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(result, {'outcome': 'resumed', 'resource': 'new', 'host': 'terminal'})
+        self.assertEqual(sum(method == 'resource.spawn' for method, _ in self.calls), 1)
+
     def test_uncertain_launch_is_not_replayed(self):
         from vqro_ext import VqroError
         with patch('pi_restore.launch', side_effect=VqroError('unknown spawn outcome', 'indeterminate')) as launch:
