@@ -65,7 +65,9 @@ impl State {
 
     /// A lazy publisher can refuse/close an opening (for example after a budget cut). Reconcile only on a
     /// publication, not during flattening: optimistic opening must survive until the response arrives.
+    /// Closures on every page count, even if that page (or its detail owner) is not selected now.
     pub fn resync_lazy(&mut self, value: &Value) {
+        self.keep_page(value);
         fn walk(items: &[Value], prefix: &str, st: &mut State) {
             for (item, id) in shown(items, prefix, SUPPORTED) {
                 if item["on_toggle"].is_object() && item["expanded"] == false {
@@ -77,8 +79,13 @@ impl State {
                 if let Some(children) = item["children"].as_array() { walk(children, &format!("{id}/"), st); }
             }
         }
-        let items = page_items(value, self);
-        walk(items, "", self);
+        if let Some(pages) = value["pages"].as_array() {
+            for page in pages {
+                if let Some(items) = page["items"].as_array() { walk(items, "", self); }
+            }
+        } else if let Some(items) = value["items"].as_array() {
+            walk(items, "", self);
+        }
         self.prepared = None;
     }
 
@@ -781,6 +788,27 @@ mod tests {
         assert!(!st.open.contains_key("nested"));
         assert!(!st.detail.as_ref().unwrap().open.contains_key("lazy"));
         for id in ["plain", "opening", "unspecified"] { assert_eq!(st.open.get(id), Some(&true)); }
+    }
+
+    #[test]
+    fn lazy_resync_reaches_paged_details_on_an_unselected_page() {
+        let page = |title: &str, items| serde_json::json!({"title":title,"items":items});
+        let lazy = serde_json::json!({"id":"q","expanded":false,"has_children":true,"on_toggle":{"command":"x"}});
+        let old_detail = Arc::new(serde_json::json!({"pages":[page("A",serde_json::json!([lazy.clone()])),page("B",serde_json::json!([]))]}));
+        let mut st = State::default();
+        sync_detail(&mut st, "owner");
+        let detail = st.detail.as_mut().unwrap();
+        detail.prepare(&old_detail);
+        detail.open.insert("q".into(), true);
+        detail.page = 1;
+        detail.prepare(&old_detail); // q's page and its detail owner are both unselected at publication.
+        let value = serde_json::json!({"pages":[page("selected",serde_json::json!([])),page("other",serde_json::json!([
+            {"id":"owner","detail_panel":{"pages":[page("X",serde_json::json!([])),page("A",serde_json::json!([lazy])),page("B",serde_json::json!([]))]}}
+        ]))]});
+        st.resync_lazy(&value);
+        let detail = st.detail.as_mut().unwrap();
+        assert_eq!(detail.page, 2, "the detail follows its page title before reconciliation");
+        assert!(!detail.open.contains_key("q"), "off-page owners still deliver their detail's closure");
     }
 
     #[test]

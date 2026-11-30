@@ -1266,8 +1266,9 @@ New row types, components and view kinds are progressive enhancements: every cli
   `children` are sent, and `on_toggle: {command, args?}` runs, in the panel's context with `open: true|false` added
   to its args, whenever the user opens or closes the row (expander click, ←/→, Enter on a row without a command).
   The panel then publishes the row with or without its `children`. Open state stays the client's own until a new
-  publication explicitly sets `expanded: false` on an `on_toggle` row: that clears its local override, so a refused
-  opening never leaves an empty open expander. This reconciliation does not invoke `on_toggle`; optimistic opening
+  publication explicitly sets `expanded: false` on an `on_toggle` row: that clears its local override on every
+  page and detail panel, including unselected pages, so a refused opening never leaves an empty open expander.
+  Page identity still follows its title across publication changes. Reconciliation does not invoke `on_toggle`; optimistic opening
   still works while awaiting publication. Collapsing a large place this way really shrinks what the panel publishes,
   which a window-local collapse can't. Clients
   without the feature ignore both fields and draw a plain row without children, so give it another way to open

@@ -700,7 +700,9 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Oversized current/explicitly opened places stay open with bounded children and a counted worktree cut, including
   places beyond the ordinary prefix cut. The workspace menu's "Show fewer worktrees" restores the settings limit.
 - The TUI reconciles local lazy-row overrides on a closed publication/snapshot, not on unrelated updates or while
-  waiting for children. Ordinary tree rows keep their local expansion. OpenTUI does not claim lazy children and
+  waiting for children. Follow-up review covers page insertion/removal/reordering and closures while another page
+  is shown: reconciliation preserves page identity first and visits all pages and their detail states, only when
+  content is published or snapshotted. Ordinary tree rows keep their local expansion. OpenTUI does not claim lazy children and
   derives expanders from actual children, so it cannot draw an open expander over a closed empty row.
 - RED-first regressions: minimal 120-worktree snapshot shape, both openers, fewer restoration, late opened place,
   oversized tab, closed lazy publication, unrelated update, snapshot and nested/detail state. Quick gate: 9/9 passed,

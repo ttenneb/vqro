@@ -4610,6 +4610,76 @@ mod tests {
         assert!(!panel::rows(&app.panel_value("p"), &app.pstate["p"])[0].expanded, "snapshots reconcile too");
     }
 
+    fn lazy_page_closure_case(snapshot: bool, page_change: &str) {
+        let (mut app, _) = app();
+        let lazy = json!({"id":"q","text":"lazy","has_children":true,"expanded":false,"on_toggle":{"command":"x.toggle"}});
+        let page = |title: &str, items| json!({"title":title,"items":items});
+        let a = page("A", json!([]));
+        let b = page("B", json!([lazy]));
+        let panel = |pages| json!({"kind":"panel","pages":pages});
+        let original = if page_change == "remove" { panel(json!([page("X", json!([])), a.clone(), b.clone()])) }
+            else { panel(json!([a.clone(), b.clone()])) };
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":original}}}));
+        app.pstate.entry("p".into()).or_default().page = if page_change == "remove" { 2 } else { 1 };
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 8)).unwrap();
+        let draw = |app: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>| {
+            terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, 40, 8), false, &Palette::default(), &Icons::new(None, false)); }).unwrap();
+        };
+        draw(&mut app, &mut terminal); // Real prepare records the selected page's title.
+        app.panel_key("p", "p", KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), json!({}));
+        assert_eq!(app.pstate["p"].open.get("q"), Some(&true));
+        if page_change == "none" {
+            app.pstate.get_mut("p").unwrap().page = 0; // Opening lives on another page when its close arrives.
+            draw(&mut app, &mut terminal);
+        }
+        app.message.clear();
+        let published = match page_change {
+            "insert" => panel(json!([page("X", json!([])), a, b])),
+            "reorder" => panel(json!([b, a])),
+            _ => panel(json!([a, b])),
+        };
+        if snapshot {
+            app.load(&json!({"epoch":"e","seq":2,"entries":{"view/p":{"value":published}}}));
+        } else {
+            app.on_event_record(&json!({"epoch":"e","seq":2,"type":"view.content","data":{"view":"p","content":published}}));
+        }
+        assert!(app.message.is_empty(), "publication/snapshot must not invoke a toggle");
+        if page_change == "none" { app.pstate.get_mut("p").unwrap().page = 1; }
+        draw(&mut app, &mut terminal); // Page identity and the expander now follow the real renderer path.
+        assert_eq!(app.pstate["p"].page, match page_change { "insert" => 2, "reorder" => 0, _ => 1 });
+        let rows = panel::rows(&app.panel_value("p"), &app.pstate["p"]);
+        assert_eq!(rows[0].id, "q");
+        assert!(!rows[0].expanded, "an explicit closure must reach the row across page selection and reordering");
+        app.panel_key("p", "p", KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), json!({}));
+        draw(&mut app, &mut terminal);
+        draw(&mut app, &mut terminal);
+        assert_eq!(app.pstate["p"].open.get("q"), Some(&true), "ordinary redraw cannot cancel the next optimistic opening");
+    }
+
+    #[tokio::test]
+    async fn lazy_closed_publication_follows_page_title_after_insertion() { lazy_page_closure_case(false, "insert"); }
+
+    #[tokio::test]
+    async fn lazy_closed_snapshot_follows_page_title_after_insertion() { lazy_page_closure_case(true, "insert"); }
+
+    #[tokio::test]
+    async fn lazy_closed_publication_follows_page_title_after_removal() { lazy_page_closure_case(false, "remove"); }
+
+    #[tokio::test]
+    async fn lazy_closed_snapshot_follows_page_title_after_removal() { lazy_page_closure_case(true, "remove"); }
+
+    #[tokio::test]
+    async fn lazy_closed_publication_follows_page_title_after_reordering() { lazy_page_closure_case(false, "reorder"); }
+
+    #[tokio::test]
+    async fn lazy_closed_snapshot_follows_page_title_after_reordering() { lazy_page_closure_case(true, "reorder"); }
+
+    #[tokio::test]
+    async fn lazy_closed_publication_reaches_an_off_page_row_before_switching_back() { lazy_page_closure_case(false, "none"); }
+
+    #[tokio::test]
+    async fn lazy_closed_snapshot_reaches_an_off_page_row_before_switching_back() { lazy_page_closure_case(true, "none"); }
+
     #[tokio::test]
     async fn selecting_another_list_row_is_not_a_toggle_of_its_detail_rows() {
         // vqro-lead-secondary (255): rows of two details shared ids, so selecting B "changed" A's row.
