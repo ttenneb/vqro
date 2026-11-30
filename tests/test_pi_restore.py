@@ -121,6 +121,27 @@ class Restore(unittest.TestCase):
         self.assertEqual(result['outcome'], 'could_not_resume')
         self.assertEqual(result['host'], 'terminal')
 
+    def test_disconnected_endpoint_is_not_proof_of_native_exit(self):
+        self.rows = [{'available': False, 'state': 'live', 'status': {'app': 'pi'},
+                      'data': {'agent': {'lifecycle': 'live', 'session': {'id': 'native'}}}}]
+        with patch('pi_restore.launch') as launch:
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertIn('already', result['reason'])
+        launch.assert_not_called()
+
+    def test_native_path_relocation_preserves_exact_session_identity(self):
+        call = self.call
+        def relocated(method, args):
+            answer = call(method, args)
+            if method == 'resource.list' and args.get('id') == 'new':
+                answer['resources'][0]['data']['agent']['session']['native']['file'] = '/native/canonical.jsonl'
+            return answer
+        self.ext.vqro.call = relocated
+        with patch('pi_restore.launch', return_value={'agent': 'new', 'host': 'terminal'}):
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(result['outcome'], 'resumed')
+        # Shared pass binds the observed resource; its observer persists native.file changes.
+
     def test_disconnected_backend_refused(self):
         self.ext.providers['herdr']['connected'] = False
         with patch('pi_restore.launch') as launch:

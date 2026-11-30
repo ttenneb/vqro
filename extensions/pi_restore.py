@@ -29,7 +29,8 @@ def restore(pi, args):
         rows = ext.vqro.call('resource.list', {}).get('resources', [])
         for row in rows:
             facts = row.get('data', {}).get('agent', {})
-            if row.get('available') and row.get('status', {}).get('app') == 'pi' and (facts.get('session') or {}).get('id') == session['id']:
+            may_be_live = row.get('available') or (row.get('state') != 'finished' and facts.get('lifecycle') != 'ended')
+            if may_be_live and row.get('status', {}).get('app') == 'pi' and (facts.get('session') or {}).get('id') == session['id']:
                 raise VqroError('native session already has a live endpoint', 'conflict')
         from pi import SETTINGS, DEFAULTS, runtimes, default_bridge
         entry = ext.vqro.call('workspace.get', {'key': SETTINGS})
@@ -80,9 +81,12 @@ def restore(pi, args):
         observed = ext.vqro.call('resource.list', {'id': agent}).get('resources', [])
         actual = next((r for r in observed if r.get('id') == agent), {})
         actual_session = actual.get('data', {}).get('agent', {}).get('session') or {}
+        # Pi may canonicalize/relocate its file; identity is the native session id.
+        # After binding, the shared observer follows the published session.native.file.
         actual_facts = actual.get('data', {}).get('agent', {})
         if (actual_session.get('id') != session['id'] or
-                (actual_session.get('native') or {}).get('file') != native_file or
+                not isinstance((actual_session.get('native') or {}).get('file'), str) or
+                not (actual_session.get('native') or {}).get('file') or
                 not actual.get('available') or actual_facts.get('state') != 'idle'):
             return {'outcome': 'could_not_resume', 'resource': agent, 'host': host,
                     'reason': 'native session identity/idle state did not confirm exact resume; no input sent'}

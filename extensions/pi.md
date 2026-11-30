@@ -33,7 +33,9 @@ validator. It sends no prompt and never opens a coordination gate. Fresh endpoin
 permit; only an explicit coordination resume can grant one. The generic restore pass owns de-duplication,
 bounded concurrency and final binding into the existing view. Restore suppresses ordinary new-tab UI.
 
-The result is `resumed` only after native session id, history-file reference and idle state readback match;
+The result is `resumed` only after the exact native session id and idle state match and a native
+history-file reference is published. If Pi relocates that file, the shared observer persists its published
+reference rather than retaining the old path;
 otherwise it is `could_not_resume` with a reason and any observed resource/host for recovery. A local
 session-attempt fence also prevents concurrent or uncertain launch replay during this extension lifetime.
 The account-cutover claim admission is unchanged and cannot authorize this path.
