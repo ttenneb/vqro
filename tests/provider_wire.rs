@@ -337,7 +337,7 @@ async fn bridge_tokens_wait_rotate_recover_lost_reply_and_survive_core_restart()
     let (host_again, _rx, _) = client::connect(&socket, "host").await.unwrap();
     let h = host_again.call("provider.register", registration("host-provider")).await.unwrap();
     host_again.call("provider.sync", json!({"generation":h["generation"],"resources":[facts("host")],"final":true})).await.unwrap();
-    assert_eq!(resumed.call("resource.list",json!({"id":host_id})).await.unwrap()["resources"][0]["bridge"],true,"verified host credentials retain bridge classification after rehydration");
+    assert_eq!(resumed.call("resource.list",json!({"generation":fourth["generation"],"id":host_id})).await.unwrap()["resources"][0]["bridge"],true,"verified host credentials retain bridge classification after rehydration");
     host_again.call("provider.sync", json!({"generation":h["generation"],"resources":[],"final":true})).await.unwrap();
     let (expired, _rx, _) = client::connect(&socket, "expired").await.unwrap();
     reg["token"] = fourth["resume_token"].clone();
