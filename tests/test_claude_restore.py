@@ -63,6 +63,19 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(self.restore()['outcome'], 'could_not_resume')
         self.assertFalse(any(m == 'resource.spawn' for m, _ in self.calls))
 
+    def test_unavailable_session_without_end_evidence_cannot_spawn(self):
+        self.existing = [{'kind': 'agent', 'available': False, 'state': 'unknown',
+                          'data': {'agent': {'session': self.record['session'], 'lifecycle': 'disconnected'}}}]
+        result = self.restore()
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        self.assertIn('may still be running elsewhere', result['reason'])
+        self.assertFalse(any(m == 'resource.spawn' for m, _ in self.calls))
+
+    def test_proven_ended_matching_endpoint_does_not_block_restore(self):
+        self.existing = [{'kind': 'agent', 'available': False, 'state': 'finished',
+                          'data': {'agent': {'session': self.record['session'], 'lifecycle': 'ended'}}}]
+        self.assertEqual(self.restore()['outcome'], 'resumed')
+
     def test_named_account_exact_binding_uses_existing_named_launch(self):
         binding = {'account': 'named', 'ref': {'secret_ref': 'a' * 32, 'host': 'private'}, 'revision': 7}
         self.record['account'] = binding

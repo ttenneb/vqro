@@ -123,8 +123,9 @@ class ClaudeCode:
             resources = self.ext.vqro.call('resource.list', {}).get('resources', [])
             for row in resources:
                 data = row.get('data', {}).get('agent', {})
-                if row.get('kind') == 'agent' and row.get('available') and (data.get('session') or {}).get('id') == session:
-                    return failed('native session already attached')
+                if row.get('kind') == 'agent' and (data.get('session') or {}).get('id') == session \
+                        and not (row.get('state') == 'finished' and data.get('lifecycle') == 'ended'):
+                    return failed('native session may still be running elsewhere')
             configured = self.ext.vqro.call('workspace.get', {'key': SETTINGS})
             options = runtimes(configured['value'] if configured else DEFAULTS)
             runtime = next((r for r in options if r['name'] == record.get('configuration')), None)
