@@ -83,7 +83,7 @@ class Restore(unittest.TestCase):
         self.rows = [{'available': True, 'status': {'app': 'pi'}, 'data': {'agent': {'session': {'id': 'native'}}}}]
         with patch('pi_restore.launch') as launch:
             result = restore(self.pi, {'view': 'pane', 'record': self.record})
-        self.assertIn('already', result['reason'])
+        self.assertIn('may still be running elsewhere', result['reason'])
         launch.assert_not_called()
 
     def test_bound_account_uses_recorded_reference(self):
@@ -126,7 +126,29 @@ class Restore(unittest.TestCase):
                       'data': {'agent': {'lifecycle': 'live', 'session': {'id': 'native'}}}}]
         with patch('pi_restore.launch') as launch:
             result = restore(self.pi, {'view': 'pane', 'record': self.record})
-        self.assertIn('already', result['reason'])
+        self.assertIn('may still be running elsewhere', result['reason'])
+        launch.assert_not_called()
+
+    def test_original_host_not_proven_ended_refuses(self):
+        self.record['host'] = 'original-host'
+        self.rows = [{'id': 'original-host', 'available': False, 'state': 'unknown'}]
+        with patch('pi_restore.launch') as launch:
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertIn('may still be running elsewhere', result['reason'])
+        launch.assert_not_called()
+
+    def test_confirmed_finished_original_host_allows_reboot_restore(self):
+        self.record['host'] = 'original-host'
+        self.rows = [{'id': 'original-host', 'available': False, 'state': 'finished'}]
+        with patch('pi_restore.launch', return_value={'agent': 'new', 'host': 'terminal'}):
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertEqual(result['outcome'], 'resumed')
+
+    def test_unknown_endpoint_lifetime_is_not_proof_of_exit(self):
+        self.rows = [{'available': False, 'data': {'agent': {'session': {'id': 'native'}}}}]
+        with patch('pi_restore.launch') as launch:
+            result = restore(self.pi, {'view': 'pane', 'record': self.record})
+        self.assertIn('may still be running elsewhere', result['reason'])
         launch.assert_not_called()
 
     def test_native_path_relocation_preserves_exact_session_identity(self):
