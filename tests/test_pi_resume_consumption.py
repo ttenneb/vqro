@@ -39,6 +39,34 @@ class ResumeConsumption(unittest.TestCase):
         frontend=Pi(core)
         return core,journal,frontend,token
 
+    def test_named_cutover_records_validated_launch_metadata_without_post_consume_reread(self):
+        from agent_restore import record_launch
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                core,journal,frontend,token=self.fixture(automatic=False)
+                if recovery:
+                    journal.native_result(token,observed=False)
+                invoke=core.invoke
+                def consume_then_change_registry(name,args=None):
+                    result=invoke(name,args)
+                    if name=='accounts.claim.resume.consume':
+                        entry=core.entries['doc/settings/accounts']
+                        entry['version']+=1
+                        next(row for row in entry['value']['accounts'] if row['id']=='b')['native_provider']='changed-after-consumption'
+                    return result
+                core.invoke=consume_then_change_registry
+                def observed_launch(*args,**kwargs):
+                    native=copy.deepcopy(core.resources['r1'])
+                    native.update(id='new',host='new-host',available=True)
+                    record_launch(core,native,'restored-pane','Pi resume',kwargs['restore'])
+                    return {'outcome':'observed','agent':'new','host':'new-host'}
+                with patch('pi.launch',side_effect=observed_launch):
+                    (frontend.recover_resume if recovery else frontend.resume)({'_claim':token})
+                saved=core.entries['doc/agent-restore/views/restored-pane']['value']
+                self.assertEqual(saved['runtime'],'pi')
+                self.assertEqual(saved['configuration'],'pi')
+                self.assertEqual(saved['account'],{'account':'b','ref':{'native_provider':'alias-b'},'revision':7})
+
     def test_real_manual_resume_accepts_produced_claim_for_known_and_unknown_errors(self):
         for message in ('You have hit your ChatGPT usage limit.','Synthetic unrecognised native error.'):
             with self.subTest(message=message):

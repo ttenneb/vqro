@@ -122,7 +122,7 @@ class Pi:
     def restore(self, args):
         return restore_pi(self, command_payload(args))
 
-    def _resume_parameters(self,args,*,require_exit,recovery=False):
+    def _resume_parameters(self,args,*,require_exit,recovery=False,restore_metadata=None):
         """Shared read-only admission for pre-stop preparation and real resume."""
         args=command_payload(args)
         if not isinstance(args,dict) or set(args)!={'_claim'}:
@@ -177,6 +177,13 @@ class Pi:
         admission=self.ext.invoke('accounts.claim.resume.validate',{'claim':args['_claim'],**({'recovery':True} if recovery else {})})
         if not isinstance(admission,dict) or admission.get('validated') is not True:
             raise VqroError('protected Pi resume admission is unconfirmed','unavailable')
+        if restore_metadata is not None:
+            # Carry the already-validated selection across one-shot consumption.
+            # Never reread a potentially changed registry to label the new process.
+            restore_metadata.update(configuration=runtime['name'], account={
+                'account':target['id'],
+                'ref':{key:target[key] for key in ('native_provider','login_ref','secret_ref','host') if key in target},
+                'revision':revision})
         return params
 
     def prepare_resume(self,args):
@@ -191,13 +198,14 @@ class Pi:
         return self._launch_resume(args,recovery=True)
 
     def _launch_resume(self,args,*,recovery):
-        params=self._resume_parameters(args,require_exit=True,recovery=recovery)
+        restore_metadata={}
+        params=self._resume_parameters(args,require_exit=True,recovery=recovery,restore_metadata=restore_metadata)
         consumed=self.ext.invoke('accounts.claim.resume.consume',{'claim':args['_claim'],**({'recovery':True} if recovery else {})})
         if not isinstance(consumed,dict) or consumed.get('consumed') is not True:
             raise VqroError('Pi resume launch consumption unconfirmed; do not launch','indeterminate')
         try:
             result=launch(self.ext,params,brand='Pi resume',initialize_route=self.initialize_request_route,
-                          show_terminal=self.terminal,expected_agents=1)
+                          show_terminal=self.terminal,expected_agents=1,restore=restore_metadata)
         except Exception:
             self.ext.invoke('accounts.claim.resume.result',{'claim':args['_claim'],'observed':False})
             raise
