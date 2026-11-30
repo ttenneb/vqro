@@ -71,6 +71,28 @@ class RestoreTests(unittest.TestCase):
         self.assertIn('may still be running elsewhere', result['reason'])
         self.assertFalse(any(m == 'resource.spawn' for m, _ in self.calls))
 
+    def test_original_host_without_session_facts_must_be_proven_finished(self):
+        self.record['host'] = 'old-host'
+        self.durable = copy.deepcopy(self.record)
+        self.existing = [{'id': 'old-host', 'kind': 'terminal', 'available': False, 'state': 'unknown'}]
+        result = self.restore()
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        self.assertIn('may still be running elsewhere', result['reason'])
+        self.assertFalse(any(m == 'resource.spawn' for m, _ in self.calls))
+
+    def test_original_endpoint_without_session_facts_must_be_proven_ended(self):
+        self.record['resource'] = 'old-endpoint'
+        self.durable = copy.deepcopy(self.record)
+        self.existing = [{'id': 'old-endpoint', 'kind': 'agent', 'available': False, 'state': 'unknown'}]
+        self.assertEqual(self.restore()['outcome'], 'could_not_resume')
+        self.assertFalse(any(m == 'resource.spawn' for m, _ in self.calls))
+
+    def test_proven_finished_original_host_does_not_block_restore(self):
+        self.record['host'] = 'old-host'
+        self.durable = copy.deepcopy(self.record)
+        self.existing = [{'id': 'old-host', 'kind': 'terminal', 'available': False, 'state': 'finished'}]
+        self.assertEqual(self.restore()['outcome'], 'resumed')
+
     def test_proven_ended_matching_endpoint_does_not_block_restore(self):
         self.existing = [{'kind': 'agent', 'available': False, 'state': 'finished',
                           'data': {'agent': {'session': self.record['session'], 'lifecycle': 'ended'}}}]

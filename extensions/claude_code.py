@@ -123,6 +123,11 @@ class ClaudeCode:
             resources = self.ext.vqro.call('resource.list', {}).get('resources', [])
             for row in resources:
                 data = row.get('data', {}).get('agent', {})
+                if row.get('id') == record.get('host') and row.get('state') != 'finished':
+                    return failed('original host may still be running elsewhere')
+                if row.get('id') == record.get('resource') and not (
+                        row.get('state') == 'finished' and data.get('lifecycle') == 'ended'):
+                    return failed('original endpoint may still be running elsewhere')
                 if row.get('kind') == 'agent' and (data.get('session') or {}).get('id') == session \
                         and not (row.get('state') == 'finished' and data.get('lifecycle') == 'ended'):
                     return failed('native session may still be running elsewhere')
