@@ -582,8 +582,12 @@ fn facts(t: &Value) -> ResourceFacts {
         data: {
             let mut data = t.get("_vqro_machine").map(|machine| json!({"machine": machine, "hc_address": t["address"]})).unwrap_or_else(|| json!({}));
             if let Some(keep) = t.get("keep").and_then(Value::as_bool) { data["keep"] = json!(keep); }
-            // hc exposes a reusable pid but no root-execution start identity. Neither its stable
-            // core.id nor created_ms rules out pid reuse, so execution stays unknown on every transport.
+            // Native root-process observation only, never a local OS probe. A DIFFERENT value
+            // proves replacement within this terminal identity; equality may be pid reuse, not survival.
+            if let Some(pid) = t["pid"].as_u64().filter(|pid| *pid > 0) {
+                data["root_process"] = json!(format!("hc-root-process-v1:{pid}"));
+            }
+            // hc has no native start identity, so the stronger execution observation stays absent.
             if let Some(restart) = t.get("_vqro_restart") { data["restart"] = restart.clone(); }
             if let Some(foreground) = t.get("foreground").filter(|value| value.is_object()) {
                 let argv: Vec<&str> = foreground["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).take(16).map(|arg| {
@@ -651,6 +655,9 @@ mod qa_tests {
     fn native_pid_is_not_a_root_execution_identity() {
         let terminal = json!({"pid":std::process::id(),"created_ms":7});
         assert!(facts(&terminal).data.get("execution").is_none());
+        assert_eq!(facts(&terminal).data["root_process"], format!("hc-root-process-v1:{}", std::process::id()));
+        assert!(facts(&json!({"pid":null})).data.get("root_process").is_none());
+        assert!(facts(&json!({"pid":0})).data.get("root_process").is_none());
     }
     #[test]
     fn native_argv_omission_is_unknown_not_default_input() {

@@ -563,7 +563,12 @@ is replacement evidence, not proof of survival/completion; absence stays unknown
 omits it on every transport because native pid, stable core.id and terminal created_ms do not rule out pid reuse
 through native restarts. No local OS probe, executable-name heuristic, guessed reconnect counter or PID-only
 identity is substituted. Another provider with native root-execution identity can support an offline replacement
-notice; herdr's kept restarts completed before subscription are an explicit known notice gap.
+notice. Optional opaque `data.root_process` is a weaker native root-process identifier, comparable only
+within the same resource identity: a **different** observed value evidences replacement, but an equal value may
+have been reused and makes no claim at all. Herdr derives it only from native Terminal.pid (not foreground or
+holder pid), on local and remote connections alike, without local OS reads. Restore saves this observation and
+can note offline kept replacement after a difference. Missing or reused native identifiers remain a notice gap;
+no boot/generation counter is substituted, and no local evidence is inferred from executable names.
 
 `terminal.exit {exit_code:true|false}` declares whether numeric exit codes are natively reportable; absent/unknown
 parameters imply no numeric-code guarantee. Never manufacture a code from an unknown reason.

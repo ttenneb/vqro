@@ -1,7 +1,7 @@
 //! Exercise the actual native session boundary, not a duplicate locality predicate.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn namesake_hc_wrapper_with_colliding_local_pid_never_invents_execution() {
+async fn namesake_hc_wrapper_with_colliding_pid_uses_only_native_root_observation() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
     use vqro::server::{self, Backend};
@@ -23,6 +23,8 @@ async fn namesake_hc_wrapper_with_colliding_local_pid_never_invents_execution() 
     }).await.unwrap();
     for row in rows {
         assert!(row["data"].get("execution").is_none(), "native snapshot and event pids are not execution identities: {row}");
+        assert_eq!(row["data"]["root_process"], format!("hc-root-process-v1:{}", std::process::id()),
+                   "root observation comes only from the native record, never local boot/start or foreground pid");
         assert_eq!(row["data"]["keep"], true);
     }
     server::shutdown(&core).await;

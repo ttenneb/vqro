@@ -28,7 +28,8 @@ def send(channel, payload):
 
 
 def terminal(address):
-    return {"address": address, "created_ms": 7, "state": "live", "pid": pid, "keep": True}
+    return {"address": address, "created_ms": 7, "state": "live", "pid": pid, "keep": True,
+            "foreground": {"pid": pid + 1000, "argv": ["editor"]}}
 
 
 json.loads(inp.readline())

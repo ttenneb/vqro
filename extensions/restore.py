@@ -226,8 +226,10 @@ class Restore:
                 restart = data.get("restart") or {}
                 execution = data.get("execution")
                 changed_execution = old.get("execution") and execution and old["execution"] != execution
+                root_process = data.get("root_process")
+                changed_process = old.get("root_process") and root_process and old["root_process"] != root_process
                 event_restart = restart.get("id") and restart["id"] != old.get("restart")
-                if event_restart or (old.get("keep") is True and data.get("keep") is True and changed_execution):
+                if event_restart or (old.get("keep") is True and data.get("keep") is True and (changed_execution or changed_process)):
                     previous = dict(old or rec)
                     if event_restart and restart.get("previous_argv") is not None:
                         previous["argv"] = restart["previous_argv"]
@@ -235,6 +237,8 @@ class Restore:
                     self.note(view, f"new shell {wording}; the previous program ({program(previous)}) ended")
                 if execution:
                     rec["execution"] = execution
+                if root_process:
+                    rec["root_process"] = root_process
                 if restart.get("id"):
                     rec["restart"] = restart["id"]
                 rec["keep"] = data.get("keep")
@@ -387,7 +391,7 @@ class Restore:
             except VqroError as error:
                 self.note(view, f"new shell restored; old terminal cleanup not confirmed ({label(error.kind)})")
         rec.update(resource=new["id"], provider=destination, instance=new.get("instance"), cwd=observed_cwd, execution=(new.get("data") or {}).get("execution"),
-                   keep=(new.get("data") or {}).get("keep"), uncertain=False)
+                   root_process=(new.get("data") or {}).get("root_process"), keep=(new.get("data") or {}).get("keep"), uncertain=False)
         self.records.put_many({view: rec})
 
 

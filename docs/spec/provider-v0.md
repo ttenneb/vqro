@@ -510,7 +510,11 @@ existing status consumers and partial resource events (`src/events.rs`) work unc
   identity. A changed value evidences replacement, never survival or completion. Herdr currently omits it on
   every transport: native pid, stable core.id and terminal created_ms cannot rule out pid reuse through native
   restarts. No local OS probe, executable-name heuristic or PID-only identity is substituted. A kept restart
-  completed before subscription is therefore a known notice gap. Optional `data.foreground {name,argv}` reports a bounded native
+  completed before subscription without different native root-process observations is a known notice gap.
+  Optional opaque `data.root_process` reports a weaker native root-process identifier: only a DIFFERENT value
+  within the same resource identity evidences replacement; equal may be reused and makes no claim. Herdr maps
+  only native Terminal.pid to this observation (never foreground/holder pid or local OS facts), equally for local
+  and remote connections. Optional `data.foreground {name,argv}` reports a bounded native
   foreground-program observation (herdr); absence means unknown. It does not change creation `argv` or root
   execution identity. Unknown facts remain opaque.
   An empty `argv` means the provider's default shell for its host (`$SHELL` on Unix, `%ComSpec%` or PowerShell on

@@ -145,6 +145,24 @@ class RestoreTests(unittest.TestCase):
         self.assertIn("while vqro was not connected", self.ext.live["v"]["notice"]["text"])
         self.assertNotIn("after restart", self.ext.live["v"]["notice"]["text"])
 
+    def test_native_root_process_difference_is_one_way_replacement_evidence(self):
+        self.ext.resources["r1"]["data"] = {"keep": True, "root_process": "hc-root-process-v1:31"}
+        self.run_pass()
+        self.ext.epoch = "boot-2"
+        self.run_pass()
+        self.assertNotIn("v", self.ext.live, "equal process identifier never claims survival or replacement")
+        self.ext.resources["r1"]["data"]["root_process"] = "hc-root-process-v1:32"
+        self.run_pass()
+        self.assertIn("while vqro was not connected", self.ext.live["v"]["notice"]["text"])
+        self.assertEqual(self.records.get("v")["root_process"], "hc-root-process-v1:32")
+
+    def test_old_local_execution_format_does_not_compare_to_native_root_process(self):
+        self.ext.resources["r1"]["data"] = {"keep": True, "execution": "hc-execution-v1:boot:31:22"}
+        self.run_pass()
+        self.ext.resources["r1"]["data"] = {"keep": True, "root_process": "hc-root-process-v1:31"}
+        self.run_pass()
+        self.assertNotIn("v", self.ext.live, "first native observation establishes baseline, not an upgrade notice")
+
     def test_missing_execution_does_not_invent_restart(self):
         self.ext.resources["r1"]["data"] = {"keep": True}
         self.run_pass()
