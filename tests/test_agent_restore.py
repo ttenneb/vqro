@@ -10,7 +10,7 @@ from vqro_ext import VqroError
 
 class Fake:
     def __init__(self):
-        self.entries = {'view/agents-r2': {'version': 1, 'value': {'kind': 'panel'}}}
+        self.entries = {'view/agents-r2': {'version': 1, 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'r2'}}}
         self.resources = {}
         self.live = {}
         self.epoch = 'core-a'
@@ -19,6 +19,7 @@ class Fake:
         self.published = []
         self.vqro = self
         self.actor = 'p:owner'
+        self.notices = []
 
     def caller(self):
         return {'principal': self.actor}
@@ -39,6 +40,9 @@ class Fake:
         return self.entries.get(key, {}).get('version', 0)
 
     def apply(self, ops, note):
+        for op in ops:
+            if 'expect' in op and op['expect'] != self.version(op['key']):
+                raise VqroError('Compare-and-set conflict', 'conflict')
         self.writes.extend(copy.deepcopy(ops))
         changes = []
         for op in ops:
@@ -64,8 +68,8 @@ class Fake:
     def publish(self, view, content):
         self.published.append((view, content))
 
-    def notify(self, *_):
-        pass
+    def notify(self, *args):
+        self.notices.append(args)
 
 
 class MemoryAttempts:
@@ -119,7 +123,16 @@ class Tests(unittest.TestCase):
                 return {'outcome': 'resumed', 'resource': 'r3', 'host': 'r4'}
             raise VqroError('not available', 'not_found')
         if name == 'agents.bind':
-            return {'bound': True}
+            key = 'view/' + args['view']
+            value = copy.deepcopy(self.ext.value(key))
+            if args.get('resource') is None:
+                value['publication_paused'] = True
+            else:
+                value.update(resource=args['resource'], publication_paused=False, agent_binding=True,
+                             agent_notice=args.get('notice_items', []))
+            self.ext.apply([{'op': 'set', 'key': key, 'value': value,
+                             'expect': args.get('expect', self.ext.version(key))}], 'fake bind')
+            return {'bound': True, 'version': self.ext.version(key)}
         raise AssertionError(name)
 
     def done(self, **updates):
@@ -419,7 +432,7 @@ class Tests(unittest.TestCase):
     def test_duplicate_sessions_only_launch_once(self):
         rec = copy.deepcopy(self.ext.value(PREFIX + 'agents-r2'))
         self.ext.entries[PREFIX + 'duplicate'] = {'version': 1, 'value': rec}
-        self.ext.entries['view/duplicate'] = {'version': 1, 'value': {'kind': 'panel'}}
+        self.ext.entries['view/duplicate'] = {'version': 1, 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'r2'}}
         self.ext.resources.pop('r2')
         self.done()
         self.policy.reconcile()
@@ -435,7 +448,7 @@ class Tests(unittest.TestCase):
             view = 'pane-' + str(i)
             value = dict(rec, session={'id': 's' + str(i), 'native': {'file': '/history/' + str(i)}})
             self.ext.entries[PREFIX + view] = {'version': 1, 'value': value}
-            self.ext.entries['view/' + view] = {'version': 1, 'value': {'kind': 'panel'}}
+            self.ext.entries['view/' + view] = {'version': 1, 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'r2'}}
         self.ext.entries['workspace/active'] = {'version': 1, 'value': {'layout': 'main'}}
         self.ext.entries['layout/main'] = {'version': 1, 'value': {'view': 'pane-199'}}
         self.done()
@@ -443,6 +456,107 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.launches), 200)
         self.assertEqual(self.launches[0]['view'], 'pane-199')
         self.assertEqual(len(self.attempts.rows), 201)
+
+    def public_binding_harness(self):
+        from agents import Agents
+        from agent_fixture import FakeCore
+        self.agent.update(state='finished', available=False, exit={'reason': 'stopped_by_restart'})
+        human = dict(copy.deepcopy(self.agent), id='r8', state='live', available=True, exit=None)
+        human['data']['agent']['session'] = {'id': 'human-session', 'native': {'file': '/human/history'}}
+        self.ext.resources['r8'] = human
+        record_launch(self.ext, human, 'agents-r8', 'pi', {'configuration': 'selected', 'account': None})
+        core = FakeCore()
+        core.entries, core.resources = self.ext.entries, self.ext.resources
+        owners = {}
+        def publish(author, view, content):
+            if owners.get(view) not in (None, author):
+                raise VqroError('Live content owned by another publisher', 'conflict')
+            if content is None:
+                owners.pop(view, None)
+                core.live.pop(view, None)
+            else:
+                owners[view] = author
+                core.live[view] = content
+        core.publish = lambda view, content: publish('agents', view, content)
+        controller = Agents(core)
+        self.ext.publish = lambda view, content: publish('restore', view, content)
+        original = self.ext.invoke
+        def invoke(name, args):
+            if name == 'agents.bind':
+                return controller.bind(args)
+            return original(name, args)
+        self.ext.invoke = invoke
+        return controller, core
+
+    def human_rebind(self, controller):
+        try:
+            controller.bind({'view': 'agents-r2', 'resource': 'r8'})
+        except VqroError as error:
+            # A live author can still own the card while the persisted bind has
+            # already committed. Supersession must yield it, not overwrite it.
+            self.assertEqual(error.kind, 'conflict')
+        self.assertEqual(self.ext.value('view/agents-r2')['resource'], 'r8')
+
+    def assert_human_binding_preserved(self, core):
+        self.assertEqual(self.ext.value('view/agents-r2')['resource'], 'r8')
+        self.assertFalse(self.ext.value('view/agents-r2')['publication_paused'])
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['resource'], 'r8')
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['session']['id'], 'human-session')
+        self.assertEqual(core.live['agents-r2'], core.live['agents-r8'])
+        self.assertFalse(self.pauses + self.ext.effects)
+        self.assertTrue(any('this pane now shows another agent; restore skipped' in row[0] for row in self.ext.notices))
+
+    def test_public_bind_before_pass_follows_current_agent_without_launch(self):
+        controller, core = self.public_binding_harness()
+        self.human_rebind(controller)
+        self.done()
+        self.policy.reconcile()
+        self.assertFalse(self.launches)
+        self.assert_human_binding_preserved(core)
+
+    def test_public_bind_after_claim_before_dispatch_prevents_launch(self):
+        controller, core = self.public_binding_harness()
+        original = self.attempts.put
+        def put(key, value):
+            original(key, value)
+            if key == 'agents-r2' and value.get('reason') == 'Restore attempted; no automatic replay.':
+                self.human_rebind(controller)
+        self.attempts.put = put
+        self.done()
+        self.policy.reconcile()
+        self.assertFalse(self.launches)
+        self.assert_human_binding_preserved(core)
+
+    def test_public_bind_during_pending_launch_does_not_replace_live_human_agent(self):
+        controller, core = self.public_binding_harness()
+        original = self.ext.invoke
+        def invoke(name, args):
+            if name == 'pi.restore':
+                self.launches.append(args)
+                self.human_rebind(controller)
+                return {'outcome': 'resumed', 'resource': 'r3', 'host': 'r4'}
+            return original(name, args)
+        self.ext.invoke = invoke
+        self.done()
+        self.policy.reconcile()
+        self.assertEqual(len(self.launches), 1)  # already in flight; never replayed
+        self.assertEqual(self.attempts.get('agents-r2')['state'], 'superseded')
+        self.assert_human_binding_preserved(core)
+
+    def test_atomic_final_record_and_view_cas_loses_to_public_bind(self):
+        controller, core = self.public_binding_harness()
+        self.resumed = True
+        original = self.ext.apply
+        def apply(ops, note):
+            if note == 'agent-restore: commit observed runtime and view binding':
+                self.human_rebind(controller)
+            return original(ops, note)
+        self.ext.apply = apply
+        self.done()
+        self.policy.reconcile()
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(self.attempts.get('agents-r2')['state'], 'superseded')
+        self.assert_human_binding_preserved(core)
 
     def confirmed_restored_agent(self):
         record = self.ext.value(PREFIX + 'agents-r2')

@@ -119,6 +119,43 @@ class AgentsTests(unittest.TestCase):
         replacement.bind({'view': 'noticed', 'resource': 'r2', 'notice_items': []})
         self.assertEqual(self.core.live['noticed'], self.core.live['agents-r2'])
 
+    def test_bind_expected_version_does_not_unbind_a_newer_public_binding(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        self.core.resources['r3'] = dict(self.core.resources['r2'], id='r3')
+        stale = self.core.version('view/agents-r2')
+        current = self.command('bind', view='agents-r2', resource='r3', expect=stale)
+        self.assertGreater(current['version'], stale)
+        before = copy.deepcopy(self.core.value('view/agents-r2'))
+        with self.assertRaisesRegex(VqroError, 'binding changed'):
+            self.command('bind', view='agents-r2', resource=None, expect=stale)
+        self.assertEqual(self.core.value('view/agents-r2'), before)
+
+    def test_bind_cas_race_is_not_silently_retried(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        self.core.resources['r3'] = dict(self.core.resources['r2'], id='r3')
+        stale = self.core.version('view/agents-r2')
+        original = self.core.apply
+        attempted = []
+        def apply(ops, note):
+            attempted.append(ops)
+            self.core.apply = original
+            try:
+                self.command('bind', view='agents-r2', resource='r3')
+            finally:
+                self.core.apply = apply
+            for op in ops:
+                if op.get('expect') != self.core.version(op['key']):
+                    raise VqroError('Compare-and-set conflict', 'conflict')
+            return original(ops, note)
+        self.core.apply = apply
+        with self.assertRaisesRegex(VqroError, 'Compare-and-set conflict'):
+            self.command('bind', view='agents-r2', resource=None, expect=stale)
+        self.assertEqual(len(attempted), 1)
+        self.assertEqual(self.core.value('view/agents-r2')['resource'], 'r3')
+        self.assertFalse(self.core.value('view/agents-r2')['publication_paused'])
+
     def test_bind_refuses_other_extensions_view(self):
         self.core.add_agent()
         self.core.apply([{'op': 'set', 'key': 'view/other', 'value': {

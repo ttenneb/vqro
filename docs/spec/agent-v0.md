@@ -51,7 +51,9 @@ The pass reserves `runtime:session` before dispatching `<runtime>.restore {view,
 validate the supplied record against its durable entry, return `resumed` with new resource/host
 IDs or `could_not_resume` with a reason, and never silently switch account. The generic extension
 command `agents.bind {view,resource}` binds an existing agents-owned panel to a live agent without
-opening a tab, changing layouts, launching, sending input or opening gates. Its view entry keeps
+opening a tab, changing layouts, launching, sending input or opening gates. Optional `expect`
+compares the persisted view version and returns the committed `version`; a conflicting bind is
+never silently retried. Its view entry keeps
 `agent_binding:true` and the new `resource`; live content follows that resource's normal item stream.
 `resource:null` suspends that view's agents publication and synchronously releases its live author;
 it does not close the endpoint. This lets another extension publish safely. Rebinding resumes
@@ -60,7 +62,13 @@ Optional `notice_items` (at most four standard panel items / 4 KiB) adds per-bou
 without another publisher or stream; rebinding with an empty list removes them. Notices are
 preserved through refresh/restart and composed only into that view, not other agent aliases.
 The shared pass binds
-the new agent into the SAME view. Native account limits still apply; null account means shared
+the new agent into the SAME view. It captures the persisted binding/version before claim, card
+and launch, checks it again before dispatch and completion, and atomically commits record plus
+view with compare-and-set. A newer public bind wins: “this pane now shows another agent;
+restore skipped”, without unbinding that agent, starting another restore, or touching its gate.
+If a native launch was already in flight, it is not replayed or destructively undone; its result
+cannot replace the newer presentation. Records follow public binding changes using the bound
+agent's existing restore metadata, or explicit unknown/unresumable metadata when none exists. Native account limits still apply; null account means shared
 login. Another pane cannot resume a reserved session; it gets an explicit fresh-agent fallback.
 Unsupported/missing launchers show “restore for <runtime> not available yet” with Start fresh/Close.
 A visible **Unpause** action is present in the restored agent's notice and pane menu. Only the

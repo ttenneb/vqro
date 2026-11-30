@@ -1140,6 +1140,16 @@ class Agents:
         result = self.ext.invoke("tabs.show", {"view": view(r["id"]), "title": label(r.get("name") or "Agent")+" "+r["id"]})
         return {"resource": r["id"], "view": view(r["id"]), "tab": result, "client": {"close": True, "focus": {"view": view(r["id"])}}}
 
+    def write_binding(self, target, value, expected):
+        key = 'view/' + target
+        result = self.ext.apply([{'op': 'set', 'key': key, 'value': value, 'expect': expected}],
+                                'agents: bind presentation')
+        version = next((row.get('version') for row in result.get('changes', []) if row['key'] == key),
+                       self.ext.version(key))
+        if version and self.ext.version(key) <= version:
+            self.ext.entries[key] = {'version': version, 'value': value}
+        return version
+
     def bind(self, args):
         """Generic same-view binding; no layout edits, spawn, input or gate changes."""
         self.ext.fresh()
@@ -1147,16 +1157,19 @@ class Agents:
         entry = self.ext.value('view/' + str(target))
         if not isinstance(entry, dict) or entry.get('kind') != 'panel' or entry.get('owner') != 'agents':
             raise VqroError('Bind requires an existing agents panel', 'invalid')
+        expected = args.get('expect', self.ext.version('view/' + target))
+        if type(expected) is not int or expected != self.ext.version('view/' + target):
+            raise VqroError('Agent view binding changed', 'conflict')
         if args.get('resource') is None:
             value = dict(entry, publication_paused=True)
-            self.ext.contribute({'view/' + target: value}, exclusive=False)
+            version = self.write_binding(target, value, expected)
             try:
                 self.ext.publish(target, None)
             except VqroError as error:
                 if error.kind != 'conflict':
                     raise  # another author already owns the released panel
             self.published_aliases.pop(target, None)
-            return {'view': target, 'resource': None, 'bound': False}
+            return {'view': target, 'resource': None, 'bound': False, 'version': version}
         resource = self.agent({'resource': args.get('resource')}, inspect=True)
         notices = args.get('notice_items', [])
         if not isinstance(notices, list) or len(notices) > 4 or any(not isinstance(item, dict) for item in notices) \
@@ -1164,10 +1177,10 @@ class Agents:
             raise VqroError('Agent binding notices must be at most four items and 4 KiB', 'invalid')
         value = dict(entry, resource=resource['id'], agent_binding=True, publication_paused=False,
                      agent_notice=json.loads(json.dumps(notices)))
-        self.ext.contribute({'view/' + target: value}, exclusive=False)
+        version = self.write_binding(target, value, expected)
         self.published_aliases.pop(target, None)
         self.publish_panel(resource)
-        return {'view': target, 'resource': resource['id'], 'bound': True}
+        return {'view': target, 'resource': resource['id'], 'bound': True, 'version': version}
 
     @staticmethod
     def view_ready(c, r):

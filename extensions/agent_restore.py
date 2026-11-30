@@ -16,6 +16,11 @@ COMMANDS = {'pi': 'pi.restore', 'codex': 'codex.restore', 'claude-code': 'claude
 ATTEMPTS = 'operational/agent-restore/'
 PASS_VIEW = 'restore.pass'
 MENU_PREFIX = 'menu/agent-restore.unpause.'
+SUPERSEDED = 'this pane now shows another agent; restore skipped'
+
+
+class ViewSuperseded(Exception):
+    pass
 
 
 def agent_restore_views(ext):
@@ -216,13 +221,92 @@ class Restore:
         elif self.ext.value(key) is not None:
             self.ext.apply([{'op': 'delete', 'key': key, 'expect': self.ext.version(key)}], 'agent-restore: unpaused menu')
 
-    def notice(self, view, rec, reason):
-        # Synchronously yield the agents publisher before taking live ownership.
-        # Suspension is durable so later fact/entry churn cannot steal the card.
-        self.ext.invoke('agents.bind', {'view': view, 'resource': None})
+    def binding_snapshot(self, view, record, expected=None):
+        row = self.ext.vqro.call('workspace.get', {'key': 'view/' + view})
+        value = mapping((row or {}).get('value'))
+        if row and self.ext.version('view/' + view) <= row['version']:
+            self.ext.entries['view/' + view] = copy.deepcopy(row)
+        if not row or value.get('kind') != 'panel' or value.get('owner') != 'agents' \
+                or value.get('resource') not in (None, record.get('resource')) \
+                or (expected is not None and row['version'] != expected):
+            raise ViewSuperseded()
+        return row
+
+    def follow_binding(self, view, record, row):
+        value = mapping((row or {}).get('value'))
+        rid = value.get('resource')
+        if not rid or rid == record.get('resource') or not value.get('agent_binding'):
+            return record
+        latest = mapping(self.ext.value(PREFIX + view))
+        if latest.get('resource') == rid:
+            return latest
+        source = next((copy.deepcopy(self.ext.value(PREFIX + other)) for other in agent_restore_views(self.ext)
+                       if other != view and mapping(self.ext.value(PREFIX + other)).get('resource') == rid), None)
+        if source is None:
+            rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
+            resource = next((item for item in rows if item.get('id') == rid), {})
+            source = {'resource': rid, 'host': resource.get('host'), 'runtime': None, 'configuration': None,
+                      'provider': resource.get('provider'), 'cwd': resource.get('cwd'), 'session': session(resource),
+                      'account': None, 'account_unknown': True, 'account_observation': account_observation(resource),
+                      'title': resource.get('title') or resource.get('name') or 'Agent',
+                      'principal': resource.get('principal') or facts(resource).get('principal')}
+        put_record(self.ext, view, source)
+        return source
+
+    def superseded(self, view, record, epoch):
+        try:
+            self.ext.publish(view, None)  # release only our own live card
+        except VqroError:
+            pass
+        self.cards.discard(view)
+        self.attempts.put(view, {'epoch': epoch, 'resource': record.get('resource'),
+                                'state': 'superseded', 'reason': SUPERSEDED})
+        row = self.ext.vqro.call('workspace.get', {'key': 'view/' + view})
+        self.follow_binding(view, record, row)
+        try:
+            self.menu(view, False)
+            value = mapping((row or {}).get('value'))
+            if value.get('resource'):
+                self.ext.invoke('agents.bind', {'view': view, 'resource': value['resource'], 'expect': row['version'],
+                                               'notice_items': value.get('agent_notice') or []})
+        except VqroError:
+            pass  # a newer human bind wins; never retry over it
+        self.ext.notify(SUPERSEDED, 'warn')
+
+    def notice(self, view, rec, reason, expected=None):
+        before = self.binding_snapshot(view, rec, expected)
+        try:
+            claim = self.ext.invoke('agents.bind', {'view': view, 'resource': None, 'expect': before['version']})
+        except VqroError as error:
+            if error.kind == 'conflict':
+                raise ViewSuperseded() from error
+            raise
+        claimed = self.binding_snapshot(view, rec, claim['version'])
         self.ext.publish(view, self.card(view, rec, reason))
         self.cards.add(view)
         self.menu(view, True)
+        prior = self.attempts.get(view)
+        if prior and prior.get('epoch') == self.ext.epoch:
+            self.attempts.put(view, dict(prior, binding_version=claimed['version']))
+        return claimed
+
+    def commit_binding(self, view, record, record_version, claim, result):
+        updated = dict(record, resource=result['resource'], host=result.get('host'), pause_reason='restart')
+        presentation = dict(claim['value'], resource=result['resource'], agent_binding=True, publication_paused=True)
+        ops = [{'op': 'set', 'key': PREFIX + view, 'value': updated, 'expect': record_version},
+               {'op': 'set', 'key': 'view/' + view, 'value': presentation, 'expect': claim['version']}]
+        try:
+            receipt = self.ext.apply(ops, 'agent-restore: commit observed runtime and view binding')
+        except VqroError as error:
+            if error.kind == 'conflict':
+                raise ViewSuperseded() from error
+            raise
+        versions = {item['key']: item.get('version') for item in receipt.get('changes', [])}
+        for op in ops:
+            version = versions.get(op['key']) or self.ext.version(op['key'])
+            if self.ext.version(op['key']) <= version:
+                self.ext.entries[op['key']] = {'value': op['value'], 'version': version}
+        return updated, self.binding_snapshot(view, updated, versions.get('view/' + view) or self.ext.version('view/' + view))
 
     def coordination_ready(self):
         status = self.ext.invoke('coord.status', {})
@@ -239,6 +323,12 @@ class Restore:
                 rec = ext.value(PREFIX + view)
                 if not isinstance(rec, dict):
                     continue
+                view_row = ext.entries.get('view/' + view)
+                followed = self.follow_binding(view, rec, view_row)
+                if followed != rec:
+                    rec = followed
+                    self.ext.notify(SUPERSEDED, 'warn')
+                    self.menu(view, False)
                 resource = ext.resources.get(rec.get('resource'), {})
                 native = session(resource)
                 if resource.get('state') == 'live':
@@ -289,50 +379,68 @@ class Restore:
         for view in plan['views']:
             if self.ext.epoch != plan['epoch']:
                 return
-            rec = copy.deepcopy(self.ext.value(PREFIX + view))
-            if not isinstance(rec, dict) or not rec or 'view/' + view not in self.ext.entries:
+            row = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
+            rec = copy.deepcopy((row or {}).get('value'))
+            if not isinstance(rec, dict) or not rec:
                 continue
+            try:
+                binding = self.binding_snapshot(view, rec)
+                self.restore_view(view, rec, row['version'], binding, plan, reserved)
+            except ViewSuperseded:
+                self.superseded(view, rec, plan['epoch'])
+            except VqroError as error:
+                self.ext.notify('Restore unconfirmed (' + error.kind + '); no automatic replay.', 'warn')
+
+    def restore_view(self, view, rec, record_version, binding, plan, reserved):
             prior = self.attempts.get(view)
             key = (rec.get('runtime'), (rec.get('session') or {}).get('id'))
             if prior and prior.get('epoch') == plan['epoch']:
                 reserved.add(key)
-                if prior.get('state') not in ('resumed', 'unpaused'):
-                    self.notice(view, rec, prior.get('reason') or 'Restore previously attempted; no automatic replay.')
-                continue
+                if prior.get('state') not in ('resumed', 'unpaused', 'superseded'):
+                    self.notice(view, rec, prior.get('reason') or 'Restore previously attempted; no automatic replay.',
+                                prior.get('binding_version'))
+                return
             if not restart_candidate(rec, self.ext.resources):
                 reserved.add(key)
-                continue
+                return
             if key in reserved and key[1]:
-                self.notice(view, rec, 'Session already reserved by another pane; use Start fresh.')
-                self.attempts.put(view, {'epoch': plan['epoch'], 'reason': 'Session already reserved; use Start fresh.'})
-                continue
+                claim = self.notice(view, rec, 'Session already reserved by another pane; use Start fresh.', binding['version'])
+                self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
+                                         'reason': 'Session already reserved; use Start fresh.'})
+                return
             reserved.add(key)
             native = rec.get('session') or {}
             if rec.get('account_unknown'):
-                self.notice(view, rec, 'cannot resume: account binding unknown after a switch; use Start fresh.')
-                self.attempts.put(view, {'epoch': plan['epoch'], 'reason': 'cannot resume: account binding unknown after a switch'})
-                continue
+                claim = self.notice(view, rec, 'cannot resume: account binding unknown after a switch; use Start fresh.', binding['version'])
+                self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
+                                         'reason': 'cannot resume: account binding unknown after a switch'})
+                return
             if not native.get('id') or (rec.get('runtime') == 'pi' and not (native.get('native') or {}).get('file')):
-                self.notice(view, rec, 'Native session reference was not observed; use Start fresh.')
-                self.attempts.put(view, {'epoch': plan['epoch'], 'reason': 'Native session reference missing; use Start fresh.'})
-                continue
+                claim = self.notice(view, rec, 'Native session reference was not observed; use Start fresh.', binding['version'])
+                self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
+                                         'reason': 'Native session reference missing; use Start fresh.'})
+                return
             command = COMMANDS.get(rec.get('runtime'))
             reason = 'restore for ' + str(rec.get('runtime')) + ' not available yet'
-            self.notice(view, rec, reason)
+            claim = self.notice(view, rec, reason, binding['version'])
+            original = rec
             # The durable claim precedes even an unsupported command. Never retry
             # an uncertain native launch after extension/core disconnection.
-            self.attempts.put(view, {'epoch': plan['epoch'], 'reason': 'Restore attempted; no automatic replay.'})
+            self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
+                                     'reason': 'Restore attempted; no automatic replay.'})
             try:
+                self.binding_snapshot(view, rec, claim['version'])
                 if not command:
                     raise VqroError(reason, 'unsupported')
                 result = self.ext.invoke(command, {'view': view, 'record': rec})
+                self.binding_snapshot(view, rec, claim['version'])
                 if result.get('outcome') != 'resumed' or not result.get('resource'):
-                    self.notice(view, rec, result.get('reason') or 'Native resume was not confirmed; use Start fresh.')
-                    continue
+                    self.notice(view, rec, result.get('reason') or 'Native resume was not confirmed; use Start fresh.', claim['version'])
+                    return
                 # A new endpoint is default-denied already. Record the explicit
                 # pause through the normal, revocable pause-only grant; failure
                 # cannot grant admission or cause another native launch.
-                put_record(self.ext, view, dict(rec, resource=result['resource'], host=result.get('host'), pause_reason='restart'))
+                rec, claim = self.commit_binding(view, rec, record_version, claim, result)
                 try:
                     scope = 'agent:' + result['resource']
                     preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
@@ -341,32 +449,40 @@ class Restore:
                     if paused.get('state') != 'accepted':
                         raise VqroError('Pause was not confirmed', 'unavailable')
                 except VqroError:
-                    self.notice(view, rec, 'paused for restart; pause could not be recorded')
+                    claim = self.notice(view, rec, 'paused for restart; pause could not be recorded', claim['version'])
                     self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
-                        'reason': 'paused for restart; pause could not be recorded'})
-                    continue
+                        'binding_version': claim['version'], 'reason': 'paused for restart; pause could not be recorded'})
+                    return
                 # Live content has a single author. Release BEFORE agents.bind
                 # synchronously publishes, never after it has claimed the view.
+                self.binding_snapshot(view, rec, claim['version'])
                 self.ext.publish(view, None)
-                self.ext.invoke('agents.bind', {'view': view, 'resource': result['resource'],
-                                               'notice_items': self.notice_items(view)})
+                try:
+                    self.ext.invoke('agents.bind', {'view': view, 'resource': result['resource'], 'expect': claim['version'],
+                                                   'notice_items': self.notice_items(view)})
+                except VqroError as error:
+                    if error.kind == 'conflict':
+                        raise ViewSuperseded() from error
+                    raise
                 self.cards.discard(view)
                 self.menu(view, True)
                 self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
                     'reason': 'restart', 'state': 'resumed'})
-                self.cleanup(rec)
+                self.cleanup(original)
+            except ViewSuperseded:
+                raise
             except VqroError as error:
                 message = reason if error.kind in ('not_found', 'unavailable', 'unsupported') else \
                           'Restore unconfirmed (' + error.kind + '); no automatic replay.'
                 try:
-                    self.notice(view, rec, message)
+                    self.notice(view, rec, message, claim['version'])
                 except VqroError:
                     # Bind may have adopted its publication before an uncertain
                     # reply. Never steal it back or replay the runtime launch.
                     self.ext.notify(message, 'warn')
             except Exception:
                 # Keep the no-replay claim; don't abandon the rest of the bounded queue.
-                self.notice(view, rec, 'Restore unconfirmed; no automatic replay.')
+                self.notice(view, rec, 'Restore unconfirmed; no automatic replay.', claim['version'])
 
     def cleanup(self, rec):
         host = self.ext.resources.get(rec.get('host'), {})
@@ -381,7 +497,7 @@ class Restore:
         view = args.get('view') or (args.get('context') or {}).get('view')
         record = self.ext.value(PREFIX + str(view))
         attempt = self.attempts.get(str(view)) or {}
-        if not isinstance(record, dict) or attempt.get('resource') != record.get('resource'):
+        if not isinstance(record, dict) or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
             raise VqroError('No confirmed restored runtime is available; use Start fresh.', 'unavailable')
         if record.get('account_unknown'):
             raise VqroError('cannot unpause: account binding unknown after a switch', 'unavailable')
