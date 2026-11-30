@@ -730,6 +730,25 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.launches)
         self.assertTrue(any('previous agent' in notice[0] for notice in self.ext.notices))
 
+    def test_accepted_unpause_preserves_new_public_bind_then_null(self):
+        self.confirmed_restored_agent()
+        controller, core = self.public_binding_harness()
+        original = self.ext.invoke
+        def invoke(name, args):
+            result = original(name, args)
+            if name == 'coord.scope' and args.get('action') == 'resume':
+                self.human_rebind(controller)
+                controller.bind({'view': 'agents-r2', 'resource': None})
+            return result
+        self.ext.invoke = invoke
+        self.assertEqual(self.policy.unpause({'view': 'agents-r2'})['state'], 'accepted')
+        self.assertEqual([row['scope'] for row in self.resumes], ['agent:r3'])
+        self.assertEqual(core.value('view/agents-r2')['resource'], 'r8')
+        self.assertTrue(core.value('view/agents-r2')['publication_paused'])
+        self.assertNotIn('agents-r2', core.live)
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['resource'], 'r8')
+        self.assertFalse(self.launches)
+
     def test_unpause_refused_or_uncertain_scope_is_not_retried(self):
         self.confirmed_restored_agent()
         original = self.ext.invoke
