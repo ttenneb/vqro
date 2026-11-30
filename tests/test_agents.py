@@ -65,6 +65,22 @@ class AgentsTests(unittest.TestCase):
         Agents(self.core)
         self.assertTrue(self.core.value('view/agents-r3')['publication_paused'])
 
+    def test_restore_record_alone_does_not_hide_gone_panel(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        self.core.apply([{'op': 'set', 'key': 'doc/agent-restore/views/agents-r2',
+                         'value': {'resource': 'r2', 'runtime': 'pi'}},
+                        {'op': 'set', 'key': 'layout/main',
+                         'value': {'tabs': [{'node': {'view': 'agents-r2'}}]}}], 'fixture')
+        del self.core.resources['r2']
+        self.agents.event('resource.removed', {'id': 'r2'})
+        self.assertIn('Agent gone', self.core.live['agents-r2']['items'][0]['text'])
+        self.command('bind', view='agents-r2', resource=None)
+        marker = {'items': [{'text': 'Other publisher card'}]}
+        self.core.live['agents-r2'] = marker
+        self.agents.publish_gone('r2')
+        self.assertEqual(self.core.live['agents-r2'], marker)
+
     def test_bind_refuses_other_extensions_view(self):
         self.core.add_agent()
         self.core.apply([{'op': 'set', 'key': 'view/other', 'value': {

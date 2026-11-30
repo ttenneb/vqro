@@ -2129,12 +2129,9 @@ class Agents:
 
     def publish_panel(self, resource):
         rid = resource["id"]
-        # The restart extension owns the paused card; don't race its publication
-        # with the ordinary disconnected/ended panel.
-        from agent_restore import PREFIX, restart_candidate
-        restore_record = self.ext.value(PREFIX + view(rid))
-        if (self.ext.value('view/' + view(rid)) or {}).get('publication_paused') or \
-                (restore_record and (restore_record.get('resource') != rid or restart_candidate(restore_record, self.ext.resources))):
+        # Presentation suspension is explicit and generic. A durable restore
+        # record alone must not suppress the ordinary unavailable/gone panel.
+        if (self.ext.value('view/' + view(rid)) or {}).get('publication_paused'):
             return
         # Commands (agents.show after its snapshot) and events both publish this panel. Read the
         # resource from the cache inside the lock, so the last publication always uses the newest
@@ -2200,7 +2197,7 @@ class Agents:
         self.open_children.pop(rid, None)
         self.published_tools.pop(rid, None)
         entry = self.ext.entries.get("view/"+view(rid), {})
-        if entry.get('value', {}).get('publication_paused') or self.ext.value('doc/agent-restore/views/' + view(rid)):
+        if entry.get('value', {}).get('publication_paused'):
             return
         if entry.get("value", {}).get("owner") == "agents":
             self.ext.publish(view(rid), {"items": [{"type": "text", "style": "warn", "text": "Agent gone (facts not currently available); no operation sent. Close this tab or use Close ended tabs."}]})
