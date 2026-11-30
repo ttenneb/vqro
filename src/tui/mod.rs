@@ -1209,12 +1209,23 @@ impl App {
     /// View-kind fallback (D29): the view drawn for `view`, and the views its chain visited.
     fn shown_view(&self, view: &str) -> (Option<String>, Vec<String>) {
         let (entries, live) = (&self.ws.entries, &self.ws.live);
-        crate::ui_model::view::shown(view, &|id| {
-            let stored = entries.get(&format!("view/{id}"))?;
-            // Live presentation cannot change a terminal's kind, requirements or fallback binding.
-            if stored["kind"] == "terminal" { Some(stored.clone()) }
+        let stored = |id: &str| entries.get(&format!("view/{id}")).cloned();
+        let renders = |v: &Value| crate::ui_model::view::renders(v, &["terminal", "panel"], panel::SUPPORTED);
+        let persisted = crate::ui_model::view::shown(view, &stored, &renders);
+        // Pin the entire persisted path, not only its final terminal node. Live changes to an
+        // ancestor's fallback/requires may neither displace nor activate an executable terminal.
+        if persisted.0.as_deref().and_then(&stored).is_some_and(|v| v["kind"] == "terminal") {
+            return persisted;
+        }
+        let presentation = |id: &str| {
+            let v = stored(id)?;
+            if v["kind"] == "terminal" { Some(v) }
             else { crate::ui_model::view::merged(id, entries, live) }
-        }, &|v| crate::ui_model::view::renders(v, &["terminal", "panel"], panel::SUPPORTED))
+        };
+        let candidate = crate::ui_model::view::shown(view, &presentation, &renders);
+        if candidate.0.as_deref().and_then(&presentation).is_some_and(|v| v["kind"] == "terminal") {
+            persisted
+        } else { candidate } // panel-only live presentation/fallback stays dynamic
     }
 
     fn open_safe_chooser(&mut self) {
@@ -4912,6 +4923,78 @@ mod tests {
                 }
                 assert_eq!(app.ws.entries[&format!("view/{shown}")], stored);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_ancestor_live_fallback_or_requires_cannot_change_attach_keys_or_paste() {
+        for change in ["fallback", "requires_displace", "requires_activate"] {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+            let (client, _) = Peer::spawn(ar, aw); let (server, mut incoming) = Peer::spawn(br, bw);
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut app = App::new(client, tx);
+            let ancestor = match change {
+                "fallback" => json!({"kind":"x.unknown","fallback":"f1"}),
+                "requires_displace" => json!({"kind":"panel","requires":["x.unsupported"],"fallback":"f1"}),
+                _ => json!({"kind":"panel","fallback":"f1","items":[{"text":"persisted panel"}]}),
+            };
+            let live = if change == "requires_activate" { json!({"fallback":"f2","requires":["x.unsupported"]}) }
+                else { json!({"fallback":"f2","requires":[]}) };
+            app.load(&json!({"epoch":"e","seq":1,"entries":{
+                "view/t":{"value":ancestor},
+                "view/f1":{"value":{"kind":"terminal","resource":"r1"}},
+                "view/f2":{"value":{"kind":"terminal","resource":"r2"}}},
+                "live":{"t":live},
+                "resources":[{"id":"r1","kind":"terminal","state":"live"},{"id":"r2","kind":"terminal","state":"live"}]}));
+            app.connected = true; app.overlay = None; app.leaves = vec!["t".into()];
+            app.hit.leaves.push(("t".into(),Rect::new(0,0,60,6),Rect::new(1,1,58,4)));
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60,6)).unwrap();
+            terminal.draw(|f| { app.draw_view(f,"t",Rect::new(0,0,60,6),true,&Palette::default(),&Icons::new(None,false)); }).unwrap();
+            if change == "requires_activate" {
+                assert_eq!(app.shown_view("t").0.as_deref(), Some("t"));
+                assert_eq!(app.view_kind("t"), "panel");
+                assert!(!app.terms.contains_key("t"));
+                app.on_event(Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE)));
+                app.paste("paste");
+                assert!(tokio::time::timeout(std::time::Duration::from_millis(50), incoming.recv()).await.is_err(),
+                        "live requires may not activate a terminal or send key/paste input");
+            } else {
+                assert_eq!(app.shown_view("t").0.as_deref(), Some("f1"));
+                assert_eq!(app.terms["t"].resource, "r1");
+                let request = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap().unwrap();
+                let Incoming::Request { id, method, params } = request else { panic!("attach request expected") };
+                assert_eq!(method, "resource.attach"); assert_eq!(params["resource"], "r1");
+                server.respond(id, Ok(json!({"stream":17})));
+                app.on_msg(tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap());
+                app.on_event(Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE)));
+                app.paste("paste");
+                for expected in [b"k".as_slice(), b"paste".as_slice()] {
+                    let message = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap().unwrap();
+                    let Incoming::Notification { method, params } = message else { panic!("input notification expected") };
+                    assert_eq!(method, "stream.input"); assert_eq!(params["stream"], 17);
+                    assert_eq!(B64.decode(params["data"].as_str().unwrap()).unwrap(), expected);
+                }
+            }
+            assert_eq!(app.ws.entries["view/t"], ancestor);
+        }
+    }
+
+    #[tokio::test]
+    async fn panel_only_live_fallback_requires_and_presentation_remain_dynamic() {
+        for ancestor in [json!({"kind":"x.unknown","fallback":"p1"}),
+                         json!({"kind":"panel","fallback":"p1","items":[{"text":"old root"}]})] {
+            let (mut app, _) = app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{
+                "view/t":{"value":ancestor},
+                "view/p1":{"value":{"kind":"panel","items":[{"text":"old fallback"}]}},
+                "view/p2":{"value":{"kind":"panel","items":[{"text":"stored rows"}]}}},
+                "live":{"t":{"fallback":"p2","requires":["x.unsupported"]},
+                        "p2":{"title":"live panel","items":[{"text":"live rows"}]}}}));
+            assert_eq!(app.shown_view("t").0.as_deref(), Some("p2"));
+            assert_eq!(app.view_kind("t"), "panel");
+            assert_eq!(app.panel_value("t")["title"], "live panel");
+            assert_eq!(app.panel_value("t")["items"][0]["text"], "live rows");
         }
     }
 

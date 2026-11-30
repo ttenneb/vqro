@@ -1170,6 +1170,8 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   ignore the field and keep the terminal usable. No outer `requires` is needed just for an optional notice.
   Terminal kind/resource/requirements/fallback bindings come from persisted workspace entries, not live
   presentation fields; publishing a notice cannot rebind attach or input, including a resolved fallback terminal.
+  This includes every ancestor fallback/requirement along the pane's terminal-selection chain: live content
+  may neither replace nor activate a terminal selection. Panel-only live fallback/presentation remains dynamic.
   Fresh mouse presses, wheel and motion must be within the stream's inner rectangle, not the notice row;
   a terminal-owned drag/release may still clamp to the stream edge to finish its existing gesture.
 - `view.publish {view, content}`: live content merged over a view's entry (e.g. `{"items": [...]}`). Not saved,
