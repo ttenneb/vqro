@@ -48,11 +48,13 @@ def launcher(rows):
 
 class ClaudeCodeLauncherTests(unittest.TestCase):
     def test_observed_launch_initializes_exact_launcher_membership_once(self):
-        from test_coordination_policy import Fixture, entry, resource, grant, GRANTS, MEMBERS
-        fixture = Fixture()
-        fixture.setUp()
-        fixture.resources['r5'] = resource('r5', 'p:new-child')
-        fixture.entries[GRANTS + 'launch'] = entry(grant('p:a', ['configure', 'membership']))
+        from coordination_policy import Policy, GRANTS, MEMBERS, OWNER
+        entries = {OWNER: {'version': 1, 'value': 'owner'},
+                   MEMBERS + 'r1': {'version': 1, 'value': {'project': 'p', 'reports_to': None}},
+                   GRANTS + 'launch': {'version': 1, 'value': {'who': 'p:a', 'can': ['configure', 'membership'], 'on': '*', 'until_ms': None}}}
+        resources = {rid: {'id': rid, 'kind': 'agent', 'principal': principal,
+                          'data': {'agent': {'lifecycle': 'live'}}}
+                     for rid, principal in [('r1', 'p:a'), ('r5', 'p:new-child')]}
         obj = launcher([{'name': 'native', 'argv': ['claude']}])
         calls = []
         def invoke(command, args):
@@ -60,9 +62,9 @@ class ClaudeCodeLauncherTests(unittest.TestCase):
             if command == 'coord.inbox.window':
                 return {'epoch': 'test-epoch'}
             if args['action'] == 'initialize':
-                ops = fixture.policy().request_route_ops('p:a', args)
+                ops = Policy(entries, resources, now_ms=1000).request_route_ops('p:a', args)
                 for op in ops:
-                    fixture.entries[op['key']] = entry(op['value'])
+                    entries[op['key']] = {'version': 1, 'value': op['value']}
                 return {'state': 'accepted'}
             return {'configured': 'coordinator', 'route': 'coordinator'}
         obj.ext.invoke = invoke
@@ -73,7 +75,7 @@ class ClaudeCodeLauncherTests(unittest.TestCase):
              patch.object(MODULE, 'launch_cwd', return_value='/private'), \
              patch.object(MODULE, 'launch', side_effect=observed):
             obj.new({})
-        self.assertEqual(fixture.entries[MEMBERS + 'r5']['value']['reports_to'], 'r1')
+        self.assertEqual(entries[MEMBERS + 'r5']['value']['reports_to'], 'r1')
         self.assertEqual(sum(a.get('action') == 'initialize' for _, a in calls), 1)
 
     def test_uses_existing_backend_launch_and_unique_explicit_endpoint_principal_without_prompt(self):
