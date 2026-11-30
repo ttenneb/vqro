@@ -26,6 +26,64 @@ class AgentsTests(unittest.TestCase):
     def native(self):
         return [(m, p) for m, p in self.core.calls if m.startswith("resource.")]
 
+    def rebound_controls_fixture(self, target='agents-r1'):
+        self.core.add_agent()
+        self.core.resources['r2']['status']['state']='working'
+        self.core.resources['r1']=copy.deepcopy(self.core.resources['r2'])
+        self.core.resources['r1']['id']='r1'
+        self.agents.event('resource', {'id':'r1'})
+        self.agents.event('resource', {'id':'r2'})
+        stale=copy.deepcopy(self.core.value('menu/agents.r1.abort'))
+        if target!='agents-r1':
+            self.core.apply([{'op':'set','key':'view/'+target,'value':{'owner':'agents','kind':'panel'}}], 'alias fixture')
+        self.command('bind', view=target, resource='r2')
+        current=self.core.value('view/'+target)['resource']
+        context={'view':target,'resource':current,'resource_kind':'agent','live':True,
+                 **{'menu.'+key:value for key,value in self.agents.pane_menu_flags(self.core.resources[current]).items()}}
+        return stale,context
+
+    def test_rebound_pane_and_alias_actual_menu_filter_dispatch_only_current_resource(self):
+        for target in ('agents-r1','retained-agent-alias'):
+            with self.subTest(target=target):
+                self.setUp()
+                _stale,context=self.rebound_controls_fixture(target)
+                # Same equality filter the client applies to declared menu context.
+                applicable=[entry['value'] for key,entry in self.core.entries.items() if key.startswith('menu/agents.')
+                            and entry['value'].get('command')=='agents.abort'
+                            and all(context.get(key)==value for key,value in entry['value'].get('when',{}).items())]
+                self.assertEqual(len(applicable),1)
+                menu=applicable[0]
+                self.core.calls.clear()
+                self.core.handlers[menu['command']](dict(menu['args'],context=context))
+                effects=[params for method,params in self.core.calls if method=='resource.invoke']
+                self.assertEqual([effect['resource'] for effect in effects],['r2'])
+
+    def test_activation_resolves_persisted_current_binding_before_stale_args_and_context(self):
+        stale,context=self.rebound_controls_fixture()
+        context['resource']='r1'  # even a captured context is not the current binding authority
+        current=copy.deepcopy(self.core.entries['view/agents-r1'])
+        self.core.entries['view/agents-r1']['value']['resource']='r1'  # lagging local cache
+        call=self.core.call
+        def persisted(method,args):
+            if method=='workspace.get' and args.get('key')=='view/agents-r1':return current
+            return call(method,args)
+        self.core.vqro=type('Persisted',(),{'call':staticmethod(persisted)})()
+        self.core.calls.clear()
+        self.core.handlers[stale['command']](dict(stale['args'],context=context))
+        self.assertEqual([params['resource'] for method,params in self.core.calls if method=='resource.invoke'],['r2'])
+
+    def test_missing_or_paused_current_binding_never_falls_back_to_old_target(self):
+        stale,context=self.rebound_controls_fixture()
+        for value in (None, {'owner':'agents','kind':'panel','agent_binding':True},
+                      {'owner':'agents','kind':'panel','resource':'r2','publication_paused':True}):
+            with self.subTest(value=value):
+                self.core.entries.pop('view/agents-r1',None)
+                if value is not None:self.core.entries['view/agents-r1']={'value':value,'version':100}
+                self.core.calls.clear()
+                with self.assertRaises(VqroError):
+                    self.core.handlers[stale['command']](dict(stale['args'],context=context))
+                self.assertFalse(any(method=='resource.invoke' for method,_ in self.core.calls))
+
     def test_bind_existing_view_follows_agent_without_new_tab(self):
         self.core.add_agent()
         self.agents.event('resource', {'id': 'r2'})
@@ -212,7 +270,7 @@ class AgentsTests(unittest.TestCase):
         self.core.resources["r2"]["data"] = {"custom": "native other runtime"}
         self.agents.event("resource", {"id": "r2"})
         self.assertEqual(self.core.value("menu/agents.r2.abort")["when"],
-                         {"view": "agents-r2", "menu.agent_working": True})
+                         {"resource": "r2", "resource_kind": "agent", "menu.agent_working": True})
         self.assertIsNone(self.core.value("menu/agents.r2.prompt"))
         self.assertIsNone(self.core.value("menu/agents.r2.answer"))
         result = self.command("show", resource="r2")
@@ -258,6 +316,8 @@ class AgentsTests(unittest.TestCase):
 
     def test_all_native_effects_and_truthful_notifications(self):
         self.core.add_agent()
+        self.agents.event('resource', {'id':'r2'})  # an actual pane has a persisted binding
+        self.core.calls.clear()
         for op in ("prompt", "steer", "follow_up"):
             result = self.command(op, context={"view": "agents-r2"}, text="explicit text")
             self.assertEqual(result["outcome"], "accepted")
@@ -391,7 +451,7 @@ class AgentsTests(unittest.TestCase):
     def test_agent_settings_popup_configure_and_command_use_only_declared_rows(self):
         self.declare_settings()
         menu = self.core.value("menu/agents.r2.settings")
-        self.assertEqual((menu["command"], menu["when"]), ("agents.config", {"view": "agents-r2", "live": True}))
+        self.assertEqual((menu["command"], menu["when"]), ("agents.config", {"resource": "r2", "resource_kind": "agent", "live": True}))
         self.assertEqual(self.core.live["agents-r2"]["items"][0]["command"], "agents.config", "panel row opens it too")
         self.command("list")
         row = self.core.live["agents-list"]["items"][0]
@@ -483,7 +543,7 @@ class AgentsTests(unittest.TestCase):
 
     def test_stop_asks_first_then_kills_only_the_host_terminal_and_reports_the_outcome(self):
         self.stoppable()
-        self.assertEqual(self.core.value("menu/agents.r2.stop")["when"], {"view": "agents-r2", "live": True})
+        self.assertEqual(self.core.value("menu/agents.r2.stop")["when"], {"resource": "r2", "resource_kind": "agent", "live": True})
         self.assertIsNotNone(self.core.value("view/agents-stop-r2"), "popup declared with the agent, not on click")
         before = len(self.core.transactions)
         popup = self.command("stop", context={"view": "agents-r2"})

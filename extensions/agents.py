@@ -1115,9 +1115,23 @@ class Agents:
     def agent(self, args, op=None, inspect=False):
         context = args.get("context") or {}
         rid = args.get("resource") or context.get("resource")
-        for prefix in ("agents-", "agent-"):
-            if not rid and str(context.get("view", "")).startswith(prefix):
-                rid = context["view"][len(prefix):]
+        target = context.get('view')
+        if isinstance(target, str) and target:
+            key = 'view/' + target
+            cached = self.ext.value(key) or {}
+            entry = self.ext.vqro.call('workspace.get', {'key': key})
+            current = (entry or {}).get('value') or {}
+            def bound(value):
+                return (isinstance(value, dict) and value.get('owner') == 'agents'
+                        and value.get('kind') == 'panel' and any(field in value for field in
+                            ('resource', 'agent_binding', 'publication_paused')))
+            canonical = target.startswith('agents-r') and target[len('agents-r'):].isdigit()
+            if bound(cached) or bound(current) or canonical or context.get('resource_kind') == 'agent':
+                if (not bound(current) or current.get('publication_paused') is True
+                        or not isinstance(current.get('resource'), str) or not current['resource']):
+                    raise VqroError('current agent view binding is unavailable; nothing sent', 'unavailable')
+                # Persisted CURRENT presentation wins over baked menu args and captured context.
+                rid = current['resource']
         resource = self.ext.resources.get(rid)
         if not resource or resource.get("kind") != "agent":
             raise VqroError("choose an agent pane or an agent from Agents", "invalid")
@@ -2104,7 +2118,7 @@ class Agents:
             for i, (key, title, command, condition, supported) in enumerate(actions):
                 if supported:
                     entries[f"menu/agents.{rid}.{key}"] = {"where": "pane", "label": title, "command": command,
-                        "args": {"resource": rid}, "when": {"view": view(rid), **condition},
+                        "args": {"resource": rid}, "when": {"resource": rid, "resource_kind": "agent", **condition},
                         "group": "agent", "order": 100 + i}
         return entries
 
