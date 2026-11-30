@@ -1,0 +1,14 @@
+{
+  "name": "agent-restore", "title": "Paused agent restore", "version": "0.1.0",
+  "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "interface",
+  "summary": "Restore native sessions idle with delivery paused after restart.",
+  "description": "Records launches and native session changes. After shell restore settles and coordination is default-denied, serially dispatches native restore launchers into the same agent views without input or model calls. Missing launchers show a paused restart notice. Unpause is reserved for the gate-control slice.",
+  "requires": {"protocol": 1, "client_features": ["items"]},
+  "provides": ["doc/agent-restore/views/*", "command/agent-restore.unpause", "command/agent-restore.fresh", "command/agent-restore.close"],
+  "works_with": [
+    {"cap": "view/restore.pass", "suggest": "restore", "without": "Cards wait until the shell restore pass publishes completion or disabled status."},
+    {"cap": "command/coord.status", "suggest": "coord", "without": "Restore fails closed without current-epoch coordination."},
+    {"cap": "command/agents.bind", "suggest": "agents", "without": "Restored endpoints cannot replace their old panels."},
+    {"cap": "command/panes.close", "suggest": "panes", "without": "Close the paused view through workspace primitives."}
+  ]
+}

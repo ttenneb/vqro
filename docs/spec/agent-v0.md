@@ -16,6 +16,49 @@ It reuses `provider-v0.md` (facts, `resource.invoke` → `effect.invoke`, D10 ou
 `core-protocol.md`, and needs generic core additions (§9). vqro reports what the layer below said and never
 compensates (D10, D14). There are no per-protocol profiles; adapters are judged by conformance.
 
+## Restart restore policy (extension; slice A)
+
+`agent-restore` owns bounded transaction-written records at `doc/agent-restore/views/<view-id>`
+(maximum 1024 records, 16 KiB each). Each contains runtime/configuration, native session reference
+(Pi's observed history file plus id, Codex thread id, Claude session id), cwd, backend provider,
+account binding (`account`, opaque credential `ref`, registry `revision`; null means shared login),
+model/effort, title and endpoint principal. Records are written only at launch and observed
+native session-reference changes, not status churn. Agents launched before this change have no
+restore record and are not retroactively inferred or adopted. Launch ancestry is not recorded.
+
+After live `restore.pass.data` reports the current core epoch and `done:true` (or `enabled:false`),
+recorded views with absent agents or explicit finished-by-restart evidence are restored on their
+native sessions, idle, with delivery **paused (restart)**. This is D28's existing closed admission
+gate with reason `restart`, not native suspension or a new runtime state enum. Coordination must
+be ready in the current core epoch first: boot clears its permit set, and newly allocated endpoint
+IDs are default-denied before the runtime starts. Neither restore pass nor runtime launcher opens
+a gate. No input is replayed and no model call is made on start.
+
+The pass reserves `runtime:session` before dispatching `<runtime>.restore {view,record}`. Launchers
+validate the supplied record against its durable entry, return `resumed` with new resource/host
+IDs or `could_not_resume` with a reason, and never silently switch account. The generic extension
+command `agents.bind {view,resource}` binds an existing agents-owned panel to a live agent without
+opening a tab, changing layouts, launching, sending input or opening gates. Its view entry keeps
+`agent_binding:true` and the new `resource`; live content follows that resource's normal item stream.
+The shared pass binds
+the new agent into the SAME view. Native account limits still apply; null account means shared
+login. Another pane cannot resume a reserved session; it gets an explicit fresh-agent fallback.
+Unsupported/missing launchers show “restore for <runtime> not available yet” with Start fresh/Close.
+Slice A reserves Unpause and Start fresh commands with explicit unavailable responses; the later
+gate-control slice implements them. Unpause opens the existing gate (not another runtime launch):
+the existing `coord.scope resume` of `team:<rN>` follows coordination `reports_to` membership,
+parent first (coordination-v0 §5.9). An agent without `reports_to` unpauses alone; unpausing a
+subagent alone affects only itself. Runtime-native children remain inside their runtime, not
+invented independently resumable vqro endpoints.
+
+The fallback panel has stable metadata/content and action areas, showing title, runtime, cwd,
+account and last session. Later history projection changes WHAT it shows, not its structure.
+No transcript files are read by slice A. Only after successful replacement may the old explicitly
+finished-by-restart bridge terminal be forgotten; a live terminal is never removed. A durable
+per-epoch plan plus pre-dispatch claims prevents automatic replay of uncertain launches after an
+extension restart. One worker restores visible panes first, with concurrency one and a 1024-view
+bound, including the 200-agent scale floor: it never starts all runtimes at once.
+
 ## 1. Shape
 
 | Part | What | Who |
