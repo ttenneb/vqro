@@ -1121,6 +1121,36 @@ impl Endpoint {
         }
     }
 
+    /// Project a bounded tail supplied by the native read API, never transcript files.
+    pub fn historical_items(&mut self, response: &Value) -> Vec<Change> {
+        let Some(turns) = response["thread"]["turns"].as_array() else {
+            return vec![];
+        };
+        let Some(thread) = self.session.clone() else { return vec![]; };
+        if response["thread"]["id"].as_str() != Some(thread.as_str()) { return vec![]; }
+        let items: Vec<_> = turns.iter().rev()
+            .filter_map(|turn| turn["items"].as_array())
+            .flat_map(|items| items.iter().rev())
+            .filter(|item| matches!(item["type"].as_str(), Some("userMessage" | "agentMessage" | "reasoning" | "commandExecution" | "fileChange" | "webSearch" | "dynamicToolCall" | "collabAgentToolCall" | "contextCompaction")))
+            .take(256).collect();
+        let mut changes = Vec::new();
+        let mut bytes = 0;
+        for item in items {
+
+            for mut change in self.item(item, true) {
+                let Some(id) = self.children.identity(&thread, &change.kind, &change.id) else { continue; };
+                change.id = id;
+                change.value["historical"] = json!(true);
+                let size = serde_json::to_vec(&change.value).map_or(0, |v| v.len());
+                if bytes + size > 512 * 1024 { continue; }
+                bytes += size;
+                changes.push(change);
+            }
+        }
+        changes.reverse();
+        changes
+    }
+
     fn item(&self, item: &Value, final_item: bool) -> Vec<Change> {
         let Ok(item_id) = id(item, "id") else {
             return vec![];

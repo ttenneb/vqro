@@ -21,6 +21,21 @@ fn drain(cursor: &mut ItemCursor, projection: &mut Projection, view: &mut ItemVi
 }
 
 #[test]
+fn resume_history_is_bounded_historical_and_uses_live_item_identity() {
+    let mut endpoint = Endpoint::new("s".into(), "i".into(), "h".into(), "e".into());
+    endpoint.set_session(&json!({"id":"native","status":{"type":"idle"}}), "e2".into()).unwrap();
+    let items: Vec<_> = (0..300).map(|n| json!({"type":"agentMessage","id":format!("m{n}"),"text":format!("past {n}")})).collect();
+    let response = json!({"thread":{"id":"native","turns":[{"items":items}]}});
+    let history = endpoint.historical_items(&response);
+    assert_eq!(history.len(), 256);
+    assert_eq!(history[0].value["content"][0]["text"], "past 44");
+    assert!(history.iter().all(|change| change.value["historical"] == true && change.value["final"] == true));
+    let live = endpoint.notification("item/completed", &json!({"threadId":"native","item":{"type":"agentMessage","id":"m299","text":"past 299"}}));
+    assert_eq!(history.last().unwrap().id, live[0].id);
+    assert!(endpoint.historical_items(&json!({"thread":{"id":"other","turns":[]}})).is_empty());
+}
+
+#[test]
 fn native_first_delta_creates_a_typed_base_and_final_put_keeps_position() {
     let mut endpoint = Endpoint::new("s".into(), "i".into(), "h".into(), "e".into());
     endpoint

@@ -16,6 +16,7 @@ from vqro_display import label
 from account_credentials import choose as choose_account, environment as account_environment, runtime_environment, require_fresh, snapshot, fact, selection_problem
 from codex_cutover import Cutover
 from agent_restore import launch_metadata
+from codex_restore import Restore
 from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes
 
 SETTINGS = 'doc/settings/codex'
@@ -39,6 +40,8 @@ class Codex:
     def __init__(self, ext):
         self.ext = ext
         self.cutover = Cutover(ext)
+        self.restorer = Restore(self)
+        ext.command('codex.restore', 'Restore exact Codex session after restart')(self.restorer.restore)
         for name, fn, title in [('new', self.new, 'New Codex agent'), ('settings', self.settings, 'Codex runtime settings'),
                                 ('configure', self.configure, 'Configure Codex runtime argv/profile')]:
             ext.command('codex.' + name, title)(self.guarded(fn))

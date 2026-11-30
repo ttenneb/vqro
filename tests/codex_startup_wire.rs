@@ -105,6 +105,10 @@ async fn harness_modes(
                             let result=json!({"turn":{"id":"native-turn","status":"inProgress"}});
                             if hold_ack { held_ack.push((id,result)); } else { reply(&mut writer,id,result).await; }
                         }
+                        "thread/read" => {
+                            assert_eq!(request["params"]["includeTurns"], true);
+                            reply(&mut writer, id, json!({"thread":{"id":"native-thread","turns":[]}})).await;
+                        }
                         other => panic!("unexpected native mutation/query: {other}"),
                     }
                 }
