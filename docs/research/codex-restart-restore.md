@@ -35,22 +35,27 @@ still uses the same unrestricted `ThreadItem` schema; `notLoaded` explicitly
 omits items (`schema/v2/ThreadTurnsListResponse.json:2309`). Schema root:
 the generated public app-server schema, kept outside the repository.
 
-The release therefore uses the approved conservative fallback: after metadata-only
-resume, one `thread/turns/list {limit:1,itemsView:"notLoaded"}` checks whether
-history exists. Empty history needs no notice; nonempty/unavailable history shows
-**Earlier messages are not shown after a restart: native history has no
-byte-bounded read.** Small nonempty histories are also omitted because their
-encoded content cannot be certified safe. No conversation content is fetched,
-no native transcript file is read, and the agent remains connected/idle behind
-the unchanged closed coordination gate. A future per-request bounded discard
-mechanism may enable safe historical tails; the existing projection helper is
-not called by this restore path.
+Even `notLoaded` is unsafe: `Turn.error.message` and `additionalDetails` have no
+length bounds (`schema/v2/ThreadTurnsListResponse.json:2272-2301`). The initially
+proposed metadata precheck was rejected by review for this reason.
+
+The release therefore uses the owner-approved conservative fallback: metadata-only
+resume with `excludeTurns:true`, **no history/turns/items read at all**, and the
+unconditional notice **Earlier messages are not shown after a restart.** Empty
+and small histories get the same notice; there is no claim about actual size.
+No conversation content is fetched, no native transcript file is read, and the
+agent remains connected/idle behind the unchanged closed coordination gate.
+A future per-request bounded discard mechanism may enable safe historical tails;
+the existing projection helper is not called by this restore path.
 
 `tests/codex_resume_history_bounds.rs` uses the real production-limited Peer and
 a server-side legal 1024-small-item history exceeding 1 MiB. Before the fix the
 actual full response disconnected the Peer (RED); after the fix it is never
-requested, the metadata precheck and later RPC both succeed, the idle state and
-notice are published, and there is no turn/start or turn/steer (GREEN).
+requested, later RPC succeeds, the idle state and notice are published, and there
+is no turn/start or turn/steer (GREEN). The fixture also supplies a legal >1 MiB
+`notLoaded` historical turn error if a metadata precheck is issued: the previous
+metadata-precheck commit fails with actual disconnected RPC, while the corrected
+path issues neither content nor metadata history reads.
 
 ## Evidence and qualification (2026-11-30)
 

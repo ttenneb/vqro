@@ -37,9 +37,12 @@ async fn oversized_saved_history_is_not_requested_and_resumed_rpc_survives() {
                 // Before the fix this actual >cap response closes the Peer. It
                 // remains server-side after the fix: unsupported content is not read.
                 "thread/read" if request["params"]["includeTurns"] == true => history.clone(),
-                "thread/turns/list" => {
-                    assert_eq!(request["params"], json!({"threadId":"native-thread","limit":1,"itemsView":"notLoaded"}));
-                    json!({"data":[{"id":"past-turn","items":[],"itemsView":"notLoaded","status":"completed"}],"nextCursor":null})
+                "thread/turns/list" | "thread/items/list" => {
+                    // Even notLoaded can return an unrestricted historical
+                    // Turn.error message. Optional metadata is not byte-safe.
+                    let metadata = json!({"data":[{"id":"past-turn","items":[],"itemsView":"notLoaded","status":"failed","error":{"message":"x".repeat(1200 * 1024)}}],"nextCursor":null});
+                    assert!(serde_json::to_vec(&metadata).unwrap().len() > 1024 * 1024);
+                    metadata
                 }
                 "fixture/alive" => json!({"connected":true}),
                 "turn/start" | "turn/steer" => panic!("history must never call a model"),
@@ -59,7 +62,7 @@ async fn oversized_saved_history_is_not_requested_and_resumed_rpc_survives() {
     let log = ledger.lock().unwrap();
     assert_eq!(log.iter().find(|r| r["method"] == "thread/resume").unwrap()["params"]["excludeTurns"], true);
     assert!(!log.iter().any(|r| r["method"] == "thread/read" && r["params"]["includeTurns"] == true));
-    assert!(log.iter().any(|r| r["method"] == "thread/turns/list"));
+    assert!(!log.iter().any(|r| matches!(r["method"].as_str(), Some("thread/turns/list" | "thread/items/list"))));
     drop(log);
     let changes = records.lock().unwrap();
     assert!(changes.iter().any(|c| c.kind == "message" && c.value["content"][0]["text"].as_str().is_some_and(|s| s.contains("Earlier messages are not shown after a restart"))));

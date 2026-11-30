@@ -1077,16 +1077,9 @@ impl Runtime {
             .call_with_timeout(method, params, remaining(deadline))
             .await
             .map_err(Fault::Unknown)?;
-        // Codex 0.170 pages by item count, not encoded bytes. Even one item
-        // can exceed the native Peer record cap; never request full history.
-        // notLoaded checks existence without loading message/tool content.
-        let history_hidden = if action == "resume" {
-            let metadata = self.native.call_with_timeout(
-                "thread/turns/list", json!({"threadId": args["session"], "limit":1,"itemsView":"notLoaded"}),
-                remaining(deadline).min(Duration::from_secs(3)),
-            ).await.ok();
-            !metadata.as_ref().and_then(|read| read["data"].as_array()).is_some_and(|turns| turns.is_empty())
-        } else { false };
+        // Codex 0.170 has no byte-bounded history read. Even notLoaded turns
+        // may carry unbounded error text. No optional history request is safe
+        // against the native Peer's fixed record cap; preserve the resumed RPC.
         let mut endpoint = self.slots[index].endpoint.lock().unwrap();
         let next_epoch = unique_epoch(&self.incarnation);
         let mut changes = endpoint
@@ -1100,9 +1093,9 @@ impl Runtime {
                 },
             )
             .map_err(Fault::Unknown)?;
-        if history_hidden {
+        if action == "resume" {
             changes.push(Change::new("message", "resume-history-notice", json!({
-                "role":"system", "content":[{"type":"text","text":"Earlier messages are not shown after a restart: native history has no byte-bounded read."}], "final":true
+                "role":"system", "content":[{"type":"text","text":"Earlier messages are not shown after a restart."}], "final":true
             })));
         }
         let session = endpoint.session_info();
