@@ -19,6 +19,23 @@ class RestoreTests(unittest.TestCase):
     def restore(self, record=None):
         return self.launcher.restorer.restore({'view': 'saved', 'record': copy.deepcopy(record or self.record)})
 
+    def test_prompt_resume_and_unknown_configured_argv_never_spawn(self):
+        from codex import SETTINGS
+        for argv in (['codex', 'exec', 'fixture prompt'],
+                     ['codex', 'resume', 'other-session'],
+                     ['codex', 'app-server', 'fixture prompt'],
+                     ['codex', '--unknown-option', 'app-server', '--stdio']):
+            with self.subTest(argv=argv):
+                self.setUp()
+                self.core.apply([{'op': 'set', 'key': SETTINGS,
+                                  'value': {'runtimes': [{'name': 'codex', 'argv': argv}]}}], 'changed runtime fixture')
+                with patch('codex_restore.launch') as spawn:
+                    result = self.restore()
+                    self.assertEqual(result['outcome'], 'could_not_resume')
+                    self.assertIn('argv', result['reason'])
+                    spawn.assert_not_called()
+                self.assertNotIn('saved-thread', self.launcher.restorer.attempted)
+
     def test_mismatched_durable_record_never_spawns(self):
         record = dict(self.record, cwd='/different')
         self.assertEqual(self.restore(record)['outcome'], 'could_not_resume')

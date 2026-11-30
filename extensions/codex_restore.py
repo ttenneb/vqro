@@ -3,7 +3,7 @@ import json
 import threading
 import uuid
 
-from account_credentials import environment, runtime_environment, choose
+from account_credentials import environment, runtime_environment, choose, require_fresh
 from agent_launch import launch, initialize_request_route
 from vqro_ext import VqroError
 
@@ -50,6 +50,9 @@ class Restore:
                         if r['name'] == record.get('configuration')), None)
         if runtime is None:
             raise VqroError('recorded runtime configuration unavailable', 'unavailable')
+        # Reboot must be inert even if the named configuration changed since
+        # recording. Literal argv validation alone does not reject exec PROMPT.
+        require_fresh('codex', runtime['argv'])
         binding = record.get('account')
         account, _ = choose(self.ext, {'account': binding['account'], '_account_revision': binding['revision']}
                             if binding else {'account': 'normal'}, 'codex', 'codex.restore')
