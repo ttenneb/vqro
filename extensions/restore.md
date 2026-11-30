@@ -63,7 +63,12 @@ coalesced by the worker; only changed records write. Closed-pane records are pru
 provider, incarnation, cwd, kind, execution/root-process and restart evidence, plus no-replay claims;
 there is no terminal output.
 A durable claim precedes spawn, and an observed replacement is recorded before the view transaction.
-At most one fallback is attempted per pane/core epoch/provider instance/generation. A global budget
+Each pane separately retains at most 16 target-attempt fences, keyed by original resource id,
+incarnation and core epoch, independent of its current observation baseline. Repointing away and
+back, or replacing the extension, cannot erase an unresolved spawn. UNKNOWN fences remain across
+boots; only completed old-epoch attempts expire. Legacy UNKNOWNs are migrated conservatively.
+At the attempt count/record byte limit, new restores are refused rather than evicting unresolved
+claims. Same-target attempts are also fenced per provider instance/generation. A global budget
 admits eight native effects per second (fallback reserves one spawn plus cleanup); failures are not replayed.
 Known-stale SDK caches authorize no effects. Ordinary workspace undo does not erase these claims.
 

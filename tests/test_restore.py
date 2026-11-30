@@ -409,6 +409,82 @@ class RestoreTests(unittest.TestCase):
         self.run_pass()
         self.assertEqual(len(self.methods("resource.spawn")), 1)
 
+    def test_unknown_spawn_fence_survives_repoint_back_and_extension_restart(self):
+        for returning_epoch in ("boot-1", "boot-2"):
+            with self.subTest(returning_epoch=returning_epoch):
+                self.setUp()
+                self.end_restart()
+                self.ext.fail_spawn = "timeout"
+                self.run_pass()
+                self.assertEqual(len(self.methods("resource.spawn")), 1)
+                self.ext.resources["r2"] = dict(self.ext.resources["r1"], id="r2", incarnation="born-2", state="live",
+                                                exit={}, argv=["bash"], data={"keep": True, "root_process": "hc-root-process-v1:32"})
+                def repoint(rid):
+                    self.ext.apply([{"op": "set", "key": "view/v", "expect": self.ext.version("view/v"),
+                                     "value": dict(self.ext.value("view/v"), resource=rid)}], "user repoints existing pane")
+                with patch.object(restore, "MAX_PANES", 1):
+                    repoint("r2")
+                    self.run_pass()
+                    self.assertEqual(self.records.get("v")["resource"], "r2")
+                    self.assertEqual(len(self.records.get("v")["attempts"]), 1)
+                    self.ext.epoch = returning_epoch
+                    self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
+                    repoint("r1")
+                    self.run_pass()
+                    self.run_pass()
+                self.assertEqual(self.ext.resources["r1"]["state"], "finished")
+                self.assertEqual(self.ext.value("view/v")["resource"], "r1")
+                self.assertEqual(len(self.methods("resource.spawn")), 1, "UNKNOWN on the original target is never replayed")
+                self.assertIn("unknown", self.ext.live["v"]["notice"]["text"])
+                attempt = next(iter(self.records.get("v")["attempts"].values()))
+                self.assertEqual((attempt["resource"], attempt["incarnation"], attempt["epoch"]), ("r1", "born-1", "boot-1"))
+                self.assertTrue(attempt["uncertain"])
+                self.assertEqual(len(self.records.rows), 1)
+
+    def test_unknown_spawn_fence_is_scoped_to_its_view(self):
+        self.end_restart()
+        self.ext.fail_spawn = "timeout"
+        self.run_pass()
+        self.ext.entries["view/w"] = {"version": 1, "value": {"kind": "terminal", "resource": "r1"}}
+        self.ext.entries["layout/main"]["value"]["tabs"].append({"node": {"view": "w"}})
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 2, "a different pane has its own claim scope")
+        for view in ("v", "w"):
+            self.assertEqual(len(self.records.get(view)["attempts"]), 1)
+
+    def test_attempt_bound_never_evicts_unknowns_to_admit_another_spawn(self):
+        self.end_restart()
+        original = copy.deepcopy(self.ext.resources["r1"])
+        self.ext.fail_spawn = "timeout"
+        with patch.object(restore, "MAX_ATTEMPTS", 2):
+            for number in (1, 2, 3):
+                rid = "r" + str(number)
+                self.ext.resources[rid] = dict(original, id=rid, incarnation="born-" + str(number))
+                self.ext.apply([{"op": "set", "key": "view/v", "expect": self.ext.version("view/v"),
+                                 "value": dict(self.ext.value("view/v"), resource=rid)}], "user repoints to another ended terminal")
+                self.run_pass()
+            self.assertEqual(len(self.methods("resource.spawn")), 2)
+            self.assertIn("history is full", self.ext.live["v"]["notice"]["text"])
+            self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
+            self.run_pass()
+        attempts = self.records.get("v")["attempts"]
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual({a["resource"] for a in attempts.values()}, {"r1", "r2"})
+        self.assertTrue(all(a["uncertain"] for a in attempts.values()))
+        self.assertEqual(len(self.methods("resource.spawn")), 2)
+
+    def test_completed_attempt_expires_on_a_new_core_epoch(self):
+        self.end_restart()
+        self.run_pass()
+        attempts = self.records.get("v")["attempts"]
+        self.assertEqual(len(attempts), 1)
+        self.assertFalse(next(iter(attempts.values()))["uncertain"], "observed adoption settles the fence")
+        self.ext.epoch = "boot-2"
+        self.ext.resources["r21"].update(state="finished", exit={"reason": "holder_lost"})
+        self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 2)
+        self.assertTrue(all(a["epoch"] == "boot-2" for a in self.records.get("v")["attempts"].values()))
+
     def test_conflict_does_not_forget_old_or_replay_observed_spawn(self):
         self.end_restart()
         self.ext.fail_apply = "conflict"

@@ -21,6 +21,7 @@ PASS_VIEW = "restore.pass"
 PAGE = "settings.page.restore"
 PREFIX = "operational/restore/"
 MAX_PANES = 1024
+MAX_ATTEMPTS = 16  # per pane; never evict an unresolved effect to admit another
 RESTART_REASONS = {"stopped_by_restart", "holder_lost", "server_stop", "host_shutdown"}
 NOTICE_SECONDS = 30
 BACKEND_WAIT = 60
@@ -100,6 +101,41 @@ def current_shell(ext, view, entry):
                 and not claimed_agent(ext, view, value.get("resource")))
 
 
+def attempt_key(attempt):
+    # The view is already the enclosing operational record key.
+    return json.dumps([attempt["resource"], attempt.get("incarnation"), attempt["epoch"]], separators=(",", ":"))
+
+
+def attempts_for(old, epoch):
+    attempts = copy.deepcopy(old.get("attempts") or {})
+    # Migrate legacy single-target UNKNOWNs before any baseline reset can overwrite them.
+    if old.get("uncertain") and old.get("resource"):
+        legacy = {"resource": old["resource"], "incarnation": old.get("incarnation"),
+                  "epoch": old.get("attempt_epoch") or old.get("epoch") or epoch,
+                  "generation": old.get("attempt_generation"), "instance": old.get("attempt_instance"),
+                  "uncertain": True}
+        key = attempt_key(legacy)
+        if key not in attempts and len(attempts) >= MAX_ATTEMPTS:
+            raise VqroError("restore attempt history is full; unresolved claim retained", "too_large")
+        attempts.setdefault(key, legacy)
+    # A new boot may drop completed attempts, never UNKNOWN external effects.
+    return {key: attempt for key, attempt in attempts.items() if attempt.get("uncertain") or attempt.get("epoch") == epoch}
+
+
+def fenced_attempt(attempts, resource, incarnation, epoch, provider):
+    for attempt in attempts.values():
+        if attempt.get("resource") != resource:
+            continue
+        # Legacy unknown incarnation stays conservative for this immutable resource id.
+        if attempt.get("incarnation") is not None and attempt["incarnation"] != incarnation:
+            continue
+        if attempt.get("uncertain") or (attempt.get("epoch") == epoch
+                and attempt.get("generation") == provider.get("generation")
+                and attempt.get("instance") == provider.get("instance")):
+            return attempt
+    return None
+
+
 def program(record):
     argv = record.get("argv")
     return label(" ".join(argv) if isinstance(argv, list) and argv else record.get("name") or "unknown program", 256)
@@ -170,6 +206,7 @@ class Restore:
                 continue
             rid = value.get("resource")
             old = self.records.get(view)
+            attempts = attempts_for(old, epoch)
             resource = resources.get(rid)
             is_agent = view in agent_views or rid in hosts or bool(value.get("bridge")) or (
                 old.get("resource") == rid and old.get("kind") == "agent")
@@ -183,7 +220,7 @@ class Restore:
             if resource and not history:
                 for observation in ("execution", "root_process", "restart", "keep", "argv"):
                     rec.pop(observation, None)  # start observations afresh, never erase no-replay fences
-            rec.update(resource=rid, kind="agent" if is_agent else "shell")
+            rec.update(resource=rid, kind="agent" if is_agent else "shell", attempts=attempts)
             if rid in self.removals:
                 rec["user_ended"] = True
             if resource:
@@ -248,8 +285,9 @@ class Restore:
                 continue  # a user-ended program remains finished; disconnect alone proves nothing
             same_attempt = (rec.get("attempt_epoch") == epoch and rec.get("attempt_generation") == provider.get("generation")
                             and rec.get("attempt_instance") == provider.get("instance"))
-            if same_attempt or rec.get("uncertain"):
-                if rec.get("uncertain"):
+            fence = fenced_attempt(attempts, rid, rec.get("incarnation"), epoch, provider)
+            if same_attempt or rec.get("uncertain") or fence:
+                if rec.get("uncertain") or (fence and fence.get("uncertain")):
                     self.note(view, "Restore outcome is unknown; no automatic retry", True)
                 continue
             # A removed backend declaration may fall back to the current default after the wait.
@@ -274,10 +312,17 @@ class Restore:
                     pending += 1
                 continue
             self.waiting.pop(view, None)
+            attempt = {"resource": rid, "incarnation": rec.get("incarnation"), "epoch": epoch,
+                       "generation": provider.get("generation"), "instance": provider.get("instance"), "uncertain": True}
+            key = attempt_key(attempt)
+            if key not in attempts and len(attempts) >= MAX_ATTEMPTS:
+                self.note(view, "Restore attempt history is full; pane left unchanged", True)
+                continue
             if not self.take_slot(2):  # one spawn plus finished-resource cleanup
                 pending += 1
                 continue
-            # A durable claim is the no-replay fence. Includes the core epoch for extension restarts.
+            # Durable per-target claims survive view repoints and extension replacement.
+            attempts[key] = attempt
             rec.update(attempt_epoch=epoch, attempt_generation=provider.get("generation"), attempt_instance=provider.get("instance"), uncertain=True)
             self.records.put_many({view: rec})
             self.restore(view, entries["view/" + view], rec, resource, provider)
@@ -372,6 +417,9 @@ class Restore:
                 self.ext.vqro.call("resource.forget", {"resource": rec["resource"]})
             except VqroError as error:
                 self.note(view, f"new shell restored; old terminal cleanup not confirmed ({label(error.kind)})")
+        key = attempt_key({"resource": rec["resource"], "incarnation": rec.get("incarnation"), "epoch": rec["attempt_epoch"]})
+        if key in rec["attempts"]:
+            rec["attempts"][key]["uncertain"] = False  # observed adoption, not just an observed spawn
         rec.update(resource=new["id"], provider=destination, instance=new.get("instance"), incarnation=new.get("incarnation"), cwd=observed_cwd, execution=(new.get("data") or {}).get("execution"),
                    root_process=(new.get("data") or {}).get("root_process"), keep=(new.get("data") or {}).get("keep"), uncertain=False)
         self.records.put_many({view: rec})
