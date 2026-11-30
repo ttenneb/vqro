@@ -162,7 +162,7 @@ async fn main()->Result<()> {
                 _=>{}
             }
         } else {
-            agent.historical_notice("earlier conversation too large to show here");
+            agent.historical_notice("earlier messages could not be shown");
         }
     }
     // Real Pi uses a commands/models container, older fixtures may return the array directly.
