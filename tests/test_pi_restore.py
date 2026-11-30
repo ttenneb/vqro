@@ -146,11 +146,22 @@ class Restore(unittest.TestCase):
         launch.assert_not_called()
 
     def test_confirmed_finished_original_host_allows_reboot_restore(self):
+        for available in (False, True):
+            with self.subTest(available=available):
+                _attempted.clear()
+                self.record['host'] = 'original-host'
+                self.rows = [{'id': 'original-host', 'available': available, 'state': 'finished'}]
+                with patch('pi_restore.launch', return_value={'agent': 'new', 'host': 'terminal'}):
+                    result = restore(self.pi, {'view': 'pane', 'record': self.record})
+                self.assertEqual(result['outcome'], 'resumed')
+
+    def test_fresh_running_original_host_still_blocks_restore(self):
         self.record['host'] = 'original-host'
-        self.rows = [{'id': 'original-host', 'available': False, 'state': 'finished'}]
-        with patch('pi_restore.launch', return_value={'agent': 'new', 'host': 'terminal'}):
+        self.rows = [{'id': 'original-host', 'available': True, 'state': 'running'}]
+        with patch('pi_restore.launch') as launch:
             result = restore(self.pi, {'view': 'pane', 'record': self.record})
-        self.assertEqual(result['outcome'], 'resumed')
+        self.assertIn('may still be running elsewhere', result['reason'])
+        launch.assert_not_called()
 
     def test_unknown_endpoint_lifetime_is_not_proof_of_exit(self):
         self.rows = [{'available': False, 'data': {'agent': {'session': {'id': 'native'}}}}]

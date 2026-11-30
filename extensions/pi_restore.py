@@ -32,7 +32,9 @@ def restore(pi, args):
         original_ids = {record.get('resource'), record.get('host')} - {None}
         for row in rows:
             facts = row.get('data', {}).get('agent', {})
-            may_be_live = row.get('available') or (row.get('state') != 'finished' and facts.get('lifecycle') != 'ended')
+            # Availability means fresh facts, including freshly observed exit facts.
+            # Proven end wins; unknown/disconnected execution still blocks restore.
+            may_be_live = row.get('state') != 'finished' and facts.get('lifecycle') != 'ended'
             same_session = (facts.get('session') or {}).get('id') == session['id']
             if may_be_live and (same_session or row.get('id') in original_ids):
                 raise VqroError('native session may still be running elsewhere; restore refused', 'conflict')
