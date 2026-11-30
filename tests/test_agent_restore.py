@@ -38,6 +38,8 @@ class Fake:
         return {'changes': changes}
 
     def call(self, name, args):
+        if name == 'workspace.get':
+            return copy.deepcopy(self.entries.get(args['key']))
         self.effects.append((name, args))
         if name != 'resource.forget':
             raise AssertionError(name)
@@ -134,6 +136,107 @@ class Tests(unittest.TestCase):
             self.done()
             self.policy.reconcile()
         self.assertFalse(self.launches)
+
+    def binding_case(self, runtime, ident, revision=1):
+        if runtime == 'codex':
+            reference = {'login_ref': {'sessionId': 'login-' + ident, 'accountId': 'workspace-' + ident}}
+            account = {'id': ident, 'rev': revision, 'native': copy.deepcopy(reference)}
+            native = {'account': account}
+        elif runtime == 'claude-code':
+            reference = {'secret_ref': ident * 32, 'host': 'fake'}
+            native = {'account': {'id': ident}, '_claude': {'credential_binding': {
+                'account': ident, 'host': 'fake', 'ref': ident * 32, 'epoch': 'native-1'}}}
+        else:
+            reference = {'native_provider': 'provider-' + ident}
+            native = {'account': {'id': ident, 'provider': 'anthropic'}}
+        registry = dict(id=ident, runtime='claude' if runtime == 'claude-code' else runtime, **reference)
+        return reference, native, registry
+
+    def test_in_place_codex_and_claude_cutovers_update_binding_without_session_change(self):
+        for runtime in ('codex', 'claude-code'):
+            with self.subTest(runtime=runtime):
+                self.setUp()
+                old_ref, old_native, old_row = self.binding_case(runtime, 'a')
+                new_ref, new_native, new_row = self.binding_case(runtime, 'b', revision=2)
+                self.ext.entries['doc/settings/accounts'] = {'version': 7, 'value': {'accounts': [old_row, new_row]}}
+                self.agent['data']['agent'].update(old_native)
+                record_launch(self.ext, self.agent, 'agents-r2', runtime, {'configuration': 'selected',
+                    'account': {'account': 'a', 'ref': old_ref, 'revision': 6}})
+                writes = len(self.ext.writes)
+                self.agent['data']['agent'].update(new_native)
+                self.policy.reconcile('resource', {'id': 'r2'})
+                rec = self.ext.value(PREFIX + 'agents-r2')
+                self.assertEqual(rec['session']['id'], 's1')
+                self.assertEqual(rec['account'], {'account': 'b', 'ref': new_ref, 'revision': 7})
+                self.assertEqual(rec['configuration'], 'selected')
+                self.assertFalse(rec['account_unknown'])
+                self.assertEqual(len(self.ext.writes), writes + 1)
+                self.agent['data']['agent']['account']['label'] = 'label churn'
+                if runtime == 'claude-code':
+                    self.agent['data']['agent']['_claude']['credential_binding']['epoch'] = 'native-2'
+                self.policy.reconcile()
+                self.assertEqual(len(self.ext.writes), writes + 1)
+
+    def test_each_runtime_missing_binding_after_switch_never_becomes_shared(self):
+        for runtime in ('pi', 'codex', 'claude-code'):
+            with self.subTest(runtime=runtime):
+                self.setUp()
+                reference, native, row = self.binding_case(runtime, 'a')
+                self.agent['data']['agent'].update(native)
+                record_launch(self.ext, self.agent, 'agents-r2', runtime, {'configuration': 'selected',
+                    'account': {'account': 'a', 'ref': reference, 'revision': 1}})
+                self.agent['data']['agent'].pop('account', None)
+                self.agent['data']['agent'].pop('_claude', None)
+                self.policy.reconcile()
+                record = self.ext.value(PREFIX + 'agents-r2')
+                self.assertEqual(record['account']['account'], 'a')
+                self.assertTrue(record['account_unknown'])
+                self.ext.resources.pop('r2')
+                self.done()
+                self.policy.reconcile()
+                self.assertFalse(self.launches)
+                self.assertTrue(any('account binding unknown after a switch' in item.get('text', '')
+                    for _, content in self.ext.published for item in (content or {}).get('items', [])))
+
+    def test_changed_reference_must_match_registry(self):
+        for runtime in ('codex', 'claude-code'):
+            with self.subTest(runtime=runtime):
+                self.setUp()
+                old_ref, old_native, old_row = self.binding_case(runtime, 'a')
+                _, new_native, new_row = self.binding_case(runtime, 'b')
+                self.ext.entries['doc/settings/accounts'] = {'version': 7, 'value': {'accounts': [old_row, new_row]}}
+                self.agent['data']['agent'].update(old_native)
+                record_launch(self.ext, self.agent, 'agents-r2', runtime, {'configuration': 'selected',
+                    'account': {'account': 'a', 'ref': old_ref, 'revision': 6}})
+                if runtime == 'codex':
+                    new_native['account']['native']['login_ref']['sessionId'] = 'different'
+                else:
+                    new_native['_claude']['credential_binding']['ref'] = 'different'
+                self.agent['data']['agent'].update(new_native)
+                self.policy.reconcile()
+                self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['account_unknown'])
+
+    def test_switch_without_recorded_configuration_remains_unknown(self):
+        old_ref, old_native, old_row = self.binding_case('codex', 'a')
+        _, new_native, new_row = self.binding_case('codex', 'b')
+        self.ext.entries['doc/settings/accounts'] = {'version': 7, 'value': {'accounts': [old_row, new_row]}}
+        self.agent['data']['agent'].update(old_native)
+        record_launch(self.ext, self.agent, 'agents-r2', 'codex', {'configuration': None,
+            'account': {'account': 'a', 'ref': old_ref, 'revision': 6}})
+        self.agent['data']['agent'].update(new_native)
+        self.policy.reconcile()
+        self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['account_unknown'])
+        self.assertIsNone(self.ext.value(PREFIX + 'agents-r2')['configuration'])
+
+    def test_delayed_first_pi_binding_preserves_validated_launcher_metadata(self):
+        reference, native, _ = self.binding_case('pi', 'a')
+        record_launch(self.ext, self.agent, 'agents-r2', 'pi', {'configuration': 'selected',
+            'account': {'account': 'a', 'ref': reference, 'revision': 3}})
+        self.agent['data']['agent'].update(native)
+        self.policy.reconcile()
+        record = self.ext.value(PREFIX + 'agents-r2')
+        self.assertFalse(record['account_unknown'])
+        self.assertEqual(record['account'], {'account': 'a', 'ref': reference, 'revision': 3})
 
     def test_waits_for_current_shell_pass(self):
         self.ext.resources.pop('r2')

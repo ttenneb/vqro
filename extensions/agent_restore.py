@@ -21,8 +21,12 @@ def agent_restore_views(ext):
     return {key[len(PREFIX):] for key in ext.entries if key.startswith(PREFIX)}
 
 
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
 def facts(resource):
-    return (resource.get('data') or {}).get('agent') or {}
+    return mapping(mapping(resource.get('data')).get('agent'))
 
 
 def session(resource):
@@ -57,9 +61,68 @@ def launch_metadata(ext, runtime, account):
     return {'configuration': runtime['name'], 'account': binding}
 
 
+def account_observation(resource):
+    """Only public binding identity; labels, usage and process epochs are churn."""
+    native = facts(resource)
+    account = native.get('account') if isinstance(native.get('account'), dict) else {}
+    credential = mapping(mapping(native.get('_claude')).get('credential_binding'))
+    return {'account': {key: copy.deepcopy(account[key]) for key in ('id', 'provider', 'rev', 'native_provider') if key in account},
+            'login_ref': copy.deepcopy(mapping(account.get('native')).get('login_ref')),
+            'credential': {key: copy.deepcopy(credential[key]) for key in ('account', 'host', 'ref') if key in credential}}
+
+
+def switched_binding(ext, record, observed):
+    """Require positive native reference readback after a switch, never infer shared login."""
+    published = observed['account']
+    credential = observed['credential']
+    ident = published.get('id') or credential.get('account')
+    if not isinstance(ident, str) or not ident:
+        shared = not published and not credential and record.get('account') is None and not record.get('account_unknown')
+        return {'account_unknown': not shared, 'account_observation': observed}
+    unknown = {'account_unknown': True, 'account_observation': observed}
+    previous = record.get('account_observation') or {}
+    saved = mapping(record.get('account'))
+    # A delayed first account fact can confirm already validated launcher
+    # metadata. This is not a change from one observed binding to another.
+    prior_id = (previous.get('account') or {}).get('id') or (previous.get('credential') or {}).get('account')
+    saved_ref = mapping(saved.get('ref'))
+    if not prior_id and not record.get('account_unknown') and ident == saved.get('account'):
+        conflicts = (observed.get('login_ref') is not None and observed['login_ref'] != saved_ref.get('login_ref')) or \
+                    (credential.get('ref') is not None and (credential['ref'] != saved_ref.get('secret_ref') or credential.get('host') != saved_ref.get('host'))) or \
+                    (published.get('native_provider') is not None and published['native_provider'] != saved_ref.get('native_provider'))
+        if not conflicts:
+            return {'account_unknown': False, 'account_observation': observed}
+    if credential.get('account') and credential['account'] != ident:
+        return unknown
+    entry = ext.vqro.call('workspace.get', {'key': 'doc/settings/accounts'})
+    rows = mapping((entry or {}).get('value')).get('accounts') or []
+    rows = rows if isinstance(rows, list) else []
+    runtime = {'claude-code': 'claude'}.get(record.get('runtime'), record.get('runtime'))
+    selected = next((row for row in rows if isinstance(row, dict) and row.get('id') == ident and row.get('runtime') == runtime), None)
+    if not selected or not isinstance(record.get('configuration'), str) or not record['configuration']:
+        return unknown
+    reference = {key: copy.deepcopy(selected[key]) for key in ('native_provider', 'login_ref', 'secret_ref', 'host') if key in selected}
+    confirmed = (runtime == 'codex' and observed.get('login_ref') is not None
+                 and observed['login_ref'] == selected.get('login_ref')) or \
+                (runtime == 'claude' and credential.get('ref') is not None
+                 and credential['ref'] == selected.get('secret_ref') and credential.get('host') == selected.get('host')) or \
+                (runtime == 'pi' and published.get('native_provider') is not None
+                 and published['native_provider'] == selected.get('native_provider'))
+    if not confirmed:
+        return unknown
+    return {'account': {'account': ident, 'ref': reference, 'revision': entry['version']},
+            'configuration': record['configuration'], 'account_unknown': False, 'account_observation': observed}
+
+
 def record_launch(ext, resource, view, runtime, metadata=None):
     """Called inside the authenticated launcher command, never from supplied args."""
+    supplied_metadata = metadata is not None
     metadata = metadata or {}
+    observed_account = account_observation(resource)
+    observed_id = observed_account['account'].get('id') or observed_account['credential'].get('account')
+    bound_id = mapping(metadata.get('account')).get('account')
+    binding_unknown = (not supplied_metadata and bool(observed_account['account'] or observed_account['credential'])) or \
+                      bool(observed_id and observed_id != bound_id)
     native = session(resource)
     host = ext.resources.get(resource.get('host'), {})
     record = {'resource': resource['id'], 'host': resource.get('host'),
@@ -67,6 +130,8 @@ def record_launch(ext, resource, view, runtime, metadata=None):
               'session': native, 'cwd': native.get('cwd') or resource.get('cwd'),
               'provider': host.get('provider') or resource.get('provider'),
               'account': metadata.get('account'), 'configuration': metadata.get('configuration'),
+              'account_observation': observed_account,
+              'account_unknown': binding_unknown,
               'model': native.get('model'),
               'principal': resource.get('principal') or facts(resource).get('principal') or facts(resource).get('tool_principal'),
               'title': resource.get('title') or native.get('title') or resource.get('name') or runtime}
@@ -148,11 +213,17 @@ class Restore:
                     continue
                 resource = ext.resources.get(rec.get('resource'), {})
                 native = session(resource)
-                if resource.get('state') == 'live' and native:
+                if resource.get('state') == 'live':
+                    changed = {}
                     old = rec.get('session') or {}
-                    if (native.get('id'), native.get('native')) != (old.get('id'), old.get('native')):
-                        put_record(ext, view, dict(rec, session=native, model=native.get('model'),
-                                                  cwd=native.get('cwd') or resource.get('cwd')))
+                    if native and (native.get('id'), native.get('native')) != (old.get('id'), old.get('native')):
+                        changed.update(session=native, model=native.get('model'),
+                                       cwd=native.get('cwd') or resource.get('cwd'))
+                    observed = account_observation(resource)
+                    if observed != rec.get('account_observation'):
+                        changed.update(switched_binding(ext, rec, observed))
+                    if changed:
+                        put_record(ext, view, dict(rec, **changed))
             state = ((ext.live.get(PASS_VIEW) or {}).get('data') or {})
             if state.get('epoch') != ext.epoch or not (state.get('done') is True or state.get('enabled') is False):
                 return
@@ -209,6 +280,10 @@ class Restore:
                 continue
             reserved.add(key)
             native = rec.get('session') or {}
+            if rec.get('account_unknown'):
+                self.notice(view, rec, 'cannot resume: account binding unknown after a switch; use Start fresh.')
+                self.attempts.put(view, {'epoch': plan['epoch'], 'reason': 'cannot resume: account binding unknown after a switch'})
+                continue
             if not native.get('id') or (rec.get('runtime') == 'pi' and not (native.get('native') or {}).get('file')):
                 self.notice(view, rec, 'Native session reference was not observed; use Start fresh.')
                 self.attempts.put(view, {'epoch': plan['epoch'], 'reason': 'Native session reference missing; use Start fresh.'})

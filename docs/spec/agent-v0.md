@@ -22,8 +22,16 @@ compensates (D10, D14). There are no per-protocol profiles; adapters are judged 
 (maximum 1024 records, 16 KiB each). Each contains runtime/configuration, native session reference
 (Pi's observed history file plus id, Codex thread id, Claude session id), cwd, backend provider,
 account binding (`account`, opaque credential `ref`, registry `revision`; null means shared login),
-model/effort, title and endpoint principal. Records are written only at launch and observed
-native session-reference changes, not status churn. Agents launched before this change have no
+model/effort, title and endpoint principal. Records are written at launch, observed native
+session-reference changes, and account/credential binding changes, not status/token/label churn.
+Binding observations keep only public account identity/reference/revision fields. In-place
+Codex/Claude switches with an unchanged session update the binding only when native reference
+readback matches the registered reference; the recorded runtime configuration remains explicit.
+Missing or mismatched binding/configuration sets `account_unknown`: both pass and direct runtime
+restore commands refuse with “cannot resume: account binding unknown after a switch”, never
+reinterpret a previously named account as shared login. A delayed first binding fact can confirm
+already validated launcher metadata without guessing a new reference. Pi account-cutover launches
+supply the validated target account and configuration to the same launch recorder. Agents launched before this change have no
 restore record and are not retroactively inferred or adopted. Launch ancestry is not recorded.
 
 After live `restore.pass.data` reports the current core epoch and `done:true` (or `enabled:false`),
