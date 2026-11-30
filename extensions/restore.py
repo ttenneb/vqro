@@ -197,9 +197,17 @@ class Restore:
                  for view in views_in(entry.get("value", {}))}
         agent_views = agent_restore_views(self.ext)
         hosts = agent_hosts(entries, resources, live)
-        changes = {key[len(PREFIX):]: None for key in self.records.rows if key.startswith(PREFIX) and key[len(PREFIX):] not in shown}
+        changes = {}
+        for key, row in self.records.rows.items():
+            if key.startswith(PREFIX) and key[len(PREFIX):] not in shown:
+                unresolved = {claim: attempt for claim, attempt in attempts_for(row.get("value", {}), epoch).items()
+                              if attempt.get("uncertain")}
+                # Undo/recreating a layout is not permission to replay an UNKNOWN spawn.
+                changes[key[len(PREFIX):]] = {"attempts": unresolved} if unresolved else None
+        self.records.put_many(changes)  # settle compaction/pruning before admitting any new effect
+        changes = {}
         pending = waiting = 0
-        record_count = sum(key.startswith(PREFIX) and key[len(PREFIX):] in shown for key in self.records.rows)
+        record_count = sum(key.startswith(PREFIX) for key in self.records.rows)  # includes UNKNOWN tombstones
         for view in sorted(shown):
             value = entries.get("view/" + view, {}).get("value", {})
             if value.get("kind") != "terminal":

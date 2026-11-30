@@ -59,7 +59,15 @@ execution identity; equal observations never promise survival.
 
 The extension uses the existing protected operational domain `restore`: 4 MiB declared, at most
 1024 pane records of 16 KiB each (the domain's byte limit may refuse earlier). Observations are
-coalesced by the worker; only changed records write. Closed-pane records are pruned. Records retain
+coalesced by the worker; only changed records write. Closed/unshown panes lose observation metadata,
+but unresolved target claims survive as compact per-view tombstones in the same records. Only
+claim-free/completed state is pruned. Tombstones count against the pane count and byte limits;
+at capacity, new panes are refused rather than evicting UNKNOWN custody, with the visible pane
+note `Restore record limit reached; pane left unchanged`. The enclosing view id plus each claim's
+resource id, incarnation and epoch form the tombstone key `(view, resource, incarnation, epoch)`.
+While a matching UNKNOWN exists, restore admission is refused with `Restore outcome is unknown;
+no automatic retry`. Layout undo/recreation and extension/core replacement do not erase these
+claims. Observation records retain
 provider, incarnation, cwd, kind, execution/root-process and restart evidence, plus no-replay claims;
 there is no terminal output.
 A durable claim precedes spawn, and an observed replacement is recorded before the view transaction.

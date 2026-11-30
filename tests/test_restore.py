@@ -441,6 +441,83 @@ class RestoreTests(unittest.TestCase):
                 self.assertTrue(attempt["uncertain"])
                 self.assertEqual(len(self.records.rows), 1)
 
+    def test_unknown_fence_survives_close_or_unshow_prune_and_layout_restore(self):
+        for mode in ("unshow", "close", "legacy_close", "core_unshow", "core_close"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.ext.pane(view="w", rid="r2")
+                self.ext.resources["r2"]["data"] = {"keep": True}
+                self.end_restart()
+                self.ext.fail_spawn = "timeout"
+                self.run_pass()
+                saved_layout = self.ext.value("layout/main")
+                saved_view = self.ext.value("view/v")
+                if mode == "legacy_close":
+                    self.records.rows[restore.PREFIX + "v"]["value"].pop("attempts")
+                hide = [{"op": "set", "key": "layout/main", "expect": self.ext.version("layout/main"),
+                         "value": {"tabs": [{"node": {"view": "w"}}]}}]
+                if "close" in mode:
+                    hide.append({"op": "delete", "key": "view/v", "expect": self.ext.version("view/v")})
+                self.ext.apply(hide, "user closes or unshows pane")
+                self.run_pass()
+                tombstone = self.records.get("v")
+                self.assertEqual(set(tombstone), {"attempts"}, "retain claims only, not old cwd/program observations")
+                self.assertEqual(set(tombstone["attempts"]), {'["r1","born-1","boot-1"]'})
+                self.assertIn(restore.PREFIX + "v", self.records.rows, "view scopes the enclosing tombstone record")
+                self.assertTrue(next(iter(tombstone["attempts"].values()))["uncertain"])
+                if mode.startswith("core_"):
+                    self.ext.epoch = "boot-2"
+                self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
+                self.run_pass()  # another prune after extension/core replacement must retain custody
+                undo = [{"op": "set", "key": "layout/main", "expect": self.ext.version("layout/main"), "value": saved_layout}]
+                if "close" in mode:
+                    undo.insert(0, {"op": "set", "key": "view/v", "expect": 0, "value": saved_view})
+                self.ext.apply(undo, "user restores previous layout")
+                self.run_pass()
+                self.run_pass()
+                self.assertEqual(len(self.methods("resource.spawn")), 1)
+                self.assertEqual(self.ext.value("view/v")["resource"], "r1")
+                self.assertEqual(self.ext.resources["r1"]["state"], "finished")
+                self.assertIn("unknown", self.ext.live["v"]["notice"]["text"])
+
+    def test_unknown_tombstones_count_against_record_admission(self):
+        self.ext.pane(view="w", rid="r2")
+        self.ext.resources["r2"]["data"] = {"keep": True}
+        self.end_restart()
+        self.ext.fail_spawn = "timeout"
+        self.run_pass()
+        self.ext.apply([{"op": "set", "key": "layout/main", "expect": self.ext.version("layout/main"),
+                         "value": {"tabs": [{"node": {"view": "w"}}]}}], "user unshows pane")
+        self.run_pass()
+        self.ext.pane(view="x", rid="r3")
+        self.ext.resources["r3"].update(state="finished", exit={"reason": "host_shutdown"})
+        self.ext.epoch = "boot-2"
+        self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
+        with patch.object(restore, "MAX_PANES", 2):
+            self.run_pass()
+            self.run_pass()
+        self.assertEqual(len(self.methods("resource.spawn")), 1, "a retained UNKNOWN must not be evicted for a new pane")
+        self.assertEqual(len(self.records.rows), 2)
+        self.assertEqual(set(self.records.get("v")), {"attempts"})
+        self.assertTrue(next(iter(self.records.get("v")["attempts"].values()))["uncertain"])
+        self.assertFalse(self.records.get("x"))
+        self.assertIn("record limit", self.ext.live["x"]["notice"]["text"])
+
+    def test_claim_free_and_completed_hidden_records_are_pruned(self):
+        for completed in (False, True):
+            with self.subTest(completed=completed):
+                self.setUp()
+                self.ext.pane(view="w", rid="r2")
+                if completed:
+                    self.end_restart()
+                self.run_pass()
+                self.ext.apply([{"op": "set", "key": "layout/main", "expect": self.ext.version("layout/main"),
+                                 "value": {"tabs": [{"node": {"view": "w"}}]}}], "user unshows settled pane")
+                self.run_pass()
+                self.assertFalse(self.records.get("v"))
+                self.assertNotIn(restore.PREFIX + "v", self.records.rows)
+                self.assertEqual(len(self.records.rows), 1)
+
     def test_unknown_spawn_fence_is_scoped_to_its_view(self):
         self.end_restart()
         self.ext.fail_spawn = "timeout"
