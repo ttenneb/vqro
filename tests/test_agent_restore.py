@@ -228,8 +228,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.attempts.get('agents-r2')['state'], 'resumed')
         release = next(i for i, (author, view, content) in enumerate(publications)
                        if author == 'agent-restore' and view == 'agents-r2' and content is None)
+        # Agents may have shown its ordinary gone fallback before restore began.
+        # The replacement adoption must follow the restore author's release.
         adopted = next(i for i, (author, view, content) in enumerate(publications)
-                       if author == 'agents' and view == 'agents-r2' and content is not None)
+                       if i > release and author == 'agents' and view == 'agents-r2' and content is not None)
         self.assertLess(release, adopted)
 
     def test_pause_grant_refusal_keeps_default_denied_and_never_relaunches(self):
