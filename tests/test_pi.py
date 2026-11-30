@@ -43,7 +43,8 @@ class PiTests(unittest.TestCase):
         self.assertRegex(spawn["env"]["VQRO_PRINCIPAL"], r"^p:[0-9a-f]{32}$")
         self.assertEqual(set(spawn["env"]), {"VQRO_PRINCIPAL"})
         self.assertEqual(spawn["cwd"], "/private/project")
-        self.assertEqual(self.core.calls[-1], ("agents.show", {"resource": "r2"}))
+        self.assertIn(("agents.show", {"resource": "r2"}), self.core.calls)
+        self.assertEqual(self.core.calls[-1], ('resource.list', {'id': 'r2'}))
         self.assertEqual(len(self.native()), 1)
 
     def test_rpc_missing_assets_keep_notice_without_native_injection(self):

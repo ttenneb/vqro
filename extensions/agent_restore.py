@@ -125,6 +125,9 @@ class Restore:
                 'data': {'paused': True, 'reason': 'restart'}}
 
     def notice(self, view, rec, reason):
+        # Synchronously yield the agents publisher before taking live ownership.
+        # Suspension is durable so later fact/entry churn cannot steal the card.
+        self.ext.invoke('agents.bind', {'view': view, 'resource': None})
         self.ext.publish(view, self.card(view, rec, reason))
         self.cards.add(view)
 
@@ -239,15 +242,23 @@ class Restore:
                     self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
                         'reason': 'paused for restart; pause could not be recorded'})
                     continue
+                # Live content has a single author. Release BEFORE agents.bind
+                # synchronously publishes, never after it has claimed the view.
+                self.ext.publish(view, None)
                 self.ext.invoke('agents.bind', {'view': view, 'resource': result['resource']})
-                self.ext.publish(view, None)  # release our card to the agent publisher
                 self.cards.discard(view)
                 self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
                     'reason': 'restart', 'state': 'resumed'})
                 self.cleanup(rec)
             except VqroError as error:
-                self.notice(view, rec, reason if error.kind in ('not_found', 'unavailable', 'unsupported') else
-                            'Restore unconfirmed (' + error.kind + '); no automatic replay.')
+                message = reason if error.kind in ('not_found', 'unavailable', 'unsupported') else \
+                          'Restore unconfirmed (' + error.kind + '); no automatic replay.'
+                try:
+                    self.notice(view, rec, message)
+                except VqroError:
+                    # Bind may have adopted its publication before an uncertain
+                    # reply. Never steal it back or replay the runtime launch.
+                    self.ext.notify(message, 'warn')
             except Exception:
                 # Keep the no-replay claim; don't abandon the rest of the bounded queue.
                 self.notice(view, rec, 'Restore unconfirmed; no automatic replay.')

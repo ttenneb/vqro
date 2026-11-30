@@ -185,6 +185,53 @@ class Tests(unittest.TestCase):
         self.ext.entries['doc/agent-restore/views/custom'] = {'version': 1, 'value': {}}
         self.assertEqual(agent_restore_views(self.ext), {'agents-r2', 'custom'})
 
+    def test_live_content_handoff_to_real_agents_bind_releases_first(self):
+        from agents import Agents
+        from agent_fixture import FakeCore
+        core = FakeCore()
+        core.add_agent()
+        core.resources['r3'] = core.resources.pop('r2')
+        core.resources['r3']['id'] = 'r3'
+        self.ext.entries['view/agents-r2']['value']['owner'] = 'agents'
+        self.ext.entries['layout/main'] = {'version': 1, 'value': {'tabs': [{'node': {'view': 'agents-r2'}}]}}
+        core.entries = self.ext.entries
+        self.ext.resources = core.resources
+        owners = {}
+        publications = []
+
+        def publish(author, view, content):
+            owner = owners.get(view)
+            if owner is not None and owner != author:
+                raise VqroError('Live content belongs to another author', 'conflict')
+            if content is None:
+                owners.pop(view, None)
+            else:
+                owners[view] = author
+            publications.append((author, view, content))
+
+        core.publish = lambda view, content: publish('agents', view, content)
+        controller = Agents(core)
+        self.ext.publish = lambda view, content: publish('agent-restore', view, content)
+        old_invoke = self.ext.invoke
+
+        def invoke(name, args):
+            if name == 'agents.bind':
+                return controller.bind(args)
+            return old_invoke(name, args)
+
+        self.ext.invoke = invoke
+        self.resumed = True
+        self.done()
+        self.policy.reconcile()
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(owners['agents-r2'], 'agents')
+        self.assertEqual(self.attempts.get('agents-r2')['state'], 'resumed')
+        release = next(i for i, (author, view, content) in enumerate(publications)
+                       if author == 'agent-restore' and view == 'agents-r2' and content is None)
+        adopted = next(i for i, (author, view, content) in enumerate(publications)
+                       if author == 'agents' and view == 'agents-r2' and content is not None)
+        self.assertLess(release, adopted)
+
     def test_pause_grant_refusal_keeps_default_denied_and_never_relaunches(self):
         self.ext.resources.pop('r2')
         self.resumed = True

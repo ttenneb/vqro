@@ -45,6 +45,9 @@ IDs or `could_not_resume` with a reason, and never silently switch account. The 
 command `agents.bind {view,resource}` binds an existing agents-owned panel to a live agent without
 opening a tab, changing layouts, launching, sending input or opening gates. Its view entry keeps
 `agent_binding:true` and the new `resource`; live content follows that resource's normal item stream.
+`resource:null` suspends that view's agents publication and synchronously releases its live author;
+it does not close the endpoint. This lets another extension publish safely. Rebinding resumes
+publication; the replacing author must release its own live content BEFORE that bind.
 The shared pass binds
 the new agent into the SAME view. Native account limits still apply; null account means shared
 login. Another pane cannot resume a reserved session; it gets an explicit fresh-agent fallback.

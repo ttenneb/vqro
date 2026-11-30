@@ -1147,8 +1147,18 @@ class Agents:
         entry = self.ext.value('view/' + str(target))
         if not isinstance(entry, dict) or entry.get('kind') != 'panel' or entry.get('owner') != 'agents':
             raise VqroError('Bind requires an existing agents panel', 'invalid')
+        if args.get('resource') is None:
+            value = dict(entry, publication_paused=True)
+            self.ext.contribute({'view/' + target: value}, exclusive=False)
+            try:
+                self.ext.publish(target, None)
+            except VqroError as error:
+                if error.kind != 'conflict':
+                    raise  # another author already owns the released panel
+            self.published_aliases.pop(target, None)
+            return {'view': target, 'resource': None, 'bound': False}
         resource = self.agent({'resource': args.get('resource')}, inspect=True)
-        value = dict(entry, resource=resource['id'], agent_binding=True)
+        value = dict(entry, resource=resource['id'], agent_binding=True, publication_paused=False)
         self.ext.contribute({'view/' + target: value}, exclusive=False)
         self.published_aliases.pop(target, None)
         self.publish_panel(resource)
@@ -2122,7 +2132,8 @@ class Agents:
         # with the ordinary disconnected/ended panel.
         from agent_restore import PREFIX, restart_candidate
         restore_record = self.ext.value(PREFIX + view(rid))
-        if restore_record and (restore_record.get('resource') != rid or restart_candidate(restore_record, self.ext.resources)):
+        if (self.ext.value('view/' + view(rid)) or {}).get('publication_paused') or \
+                (restore_record and (restore_record.get('resource') != rid or restart_candidate(restore_record, self.ext.resources))):
             return
         # Commands (agents.show after its snapshot) and events both publish this panel. Read the
         # resource from the cache inside the lock, so the last publication always uses the newest
@@ -2145,7 +2156,7 @@ class Agents:
             # item stream, not another runtime or conversation attachment.
             for key, entry in list(self.ext.entries.items()):
                 value = entry.get('value') or {}
-                if key.startswith('view/') and value.get('agent_binding') is True and value.get('resource') == rid:
+                if key.startswith('view/') and value.get('agent_binding') is True and value.get('resource') == rid and not value.get('publication_paused'):
                     alias = key[5:]
                     if self.published_aliases.get(alias) != content:
                         self.ext.publish(alias, content)
@@ -2188,6 +2199,8 @@ class Agents:
         self.open_children.pop(rid, None)
         self.published_tools.pop(rid, None)
         entry = self.ext.entries.get("view/"+view(rid), {})
+        if entry.get('value', {}).get('publication_paused') or self.ext.value('doc/agent-restore/views/' + view(rid)):
+            return
         if entry.get("value", {}).get("owner") == "agents":
             self.ext.publish(view(rid), {"items": [{"type": "text", "style": "warn", "text": "Agent gone (facts not currently available); no operation sent. Close this tab or use Close ended tabs."}]})
 
@@ -2199,7 +2212,7 @@ class Agents:
                 self.isolated(r.get("id"), "publish", self.publish_panel, r)
         if resources is None:
             for key, entry in list(self.ext.entries.items()):
-                if panel_key(key) and entry["value"].get("owner") == "agents" and key[12:] not in self.ext.resources:
+                if panel_key(key) and entry["value"].get("owner") == "agents" and entry['value'].get('resource', key[12:]) not in self.ext.resources:
                     self.publish_gone(key[12:])
 
     def event(self, kind, event):
