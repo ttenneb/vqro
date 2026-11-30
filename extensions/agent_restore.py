@@ -14,6 +14,7 @@ MAX_BYTES = 16384
 RESTART_REASONS = {'stopped_by_restart', 'holder_lost', 'server_stop', 'host_shutdown'}
 COMMANDS = {'pi': 'pi.restore', 'codex': 'codex.restore', 'claude-code': 'claude-code.restore'}
 ATTEMPTS = 'operational/agent-restore/'
+PASS_VIEW = 'restore.pass'
 
 
 def agent_restore_views(ext):
@@ -145,7 +146,7 @@ class Restore:
                     if (native.get('id'), native.get('native')) != (old.get('id'), old.get('native')):
                         put_record(ext, view, dict(rec, session=native, model=native.get('model'),
                                                   cwd=native.get('cwd') or resource.get('cwd')))
-            state = ((ext.live.get('restore.pass') or {}).get('data') or {})
+            state = ((ext.live.get(PASS_VIEW) or {}).get('data') or {})
             if state.get('epoch') != ext.epoch or not (state.get('done') is True or state.get('enabled') is False):
                 return
             if self.epoch == ext.epoch:
@@ -263,7 +264,7 @@ class Restore:
 
 def main():
     ext = Extension('agent-restore', event_types=['entries', 'resource', 'resource.removed', 'view.content', 'command'],
-                    view_content={'names': ['restore.pass']})
+                    view_content={'names': [PASS_VIEW]})
     policy = Restore(ext, Attempts(ext))
     for name, title, handler in [('unpause', 'Unpause agent', policy.unpause),
                                   ('fresh', 'Start fresh agent', policy.fresh),

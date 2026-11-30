@@ -1,5 +1,5 @@
 {
-  "version": 15,
+  "version": 16,
   "extensions": [
     {
       "name": "tabs",
@@ -82,7 +82,7 @@
     },
     {
       "name": "agent-restore",
-      "since": 15,
+      "since": 16,
       "argv": ["python3", "agent_restore.py"]
     },
     {

@@ -5,8 +5,12 @@
   "description": "Records launches and native session changes. After shell restore settles and coordination is default-denied, serially dispatches native restore launchers into the same agent views without input or model calls. Missing launchers show a paused restart notice. Unpause is reserved for the gate-control slice.",
   "requires": {"protocol": 1, "client_features": ["items"]},
   "provides": ["doc/agent-restore/views/*", "command/agent-restore.unpause", "command/agent-restore.fresh", "command/agent-restore.close"],
+  "needs": [{"cap": "ability/vqro.operational-domains@1", "why": "Durable bounded restore no-replay claims"}],
   "works_with": [
-    {"cap": "view/restore.pass", "suggest": "restore", "without": "Cards wait until the shell restore pass publishes completion or disabled status."},
+    {"cap": "data/restore.pass", "suggest": "restore", "without": "Cards wait until the shell restore pass publishes completion or disabled status."},
+    {"cap": "ability/vqro.resource.forget", "suggest": "herdr", "without": "Finished bridge terminals remain retained."},
+    {"cap": "doc/settings/accounts", "suggest": "accounts", "without": "Named account restore is unavailable."},
+    {"cap": "command/coord.scope", "suggest": "coord", "without": "Pause grants cannot be checked or recorded."},
     {"cap": "command/coord.status", "suggest": "coord", "without": "Restore fails closed without current-epoch coordination."},
     {"cap": "command/agents.bind", "suggest": "agents", "without": "Restored endpoints cannot replace their old panels."},
     {"cap": "command/panes.close", "suggest": "panes", "without": "Close the paused view through workspace primitives."}
