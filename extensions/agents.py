@@ -1116,7 +1116,10 @@ class Agents:
         context = args.get("context") or {}
         rid = args.get("resource") or context.get("resource")
         target = context.get('view')
-        if isinstance(target, str) and target:
+        panel = context.get('panel_view')
+        # Popup/list rows name their own target; view still names the originating pane.
+        selected_row = bool(args.get('resource') and panel and (panel == 'agents-list' or panel != target))
+        if isinstance(target, str) and target and not selected_row:
             key = 'view/' + target
             cached = self.ext.value(key) or {}
             entry = self.ext.vqro.call('workspace.get', {'key': key})

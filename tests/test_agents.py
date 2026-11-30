@@ -58,6 +58,30 @@ class AgentsTests(unittest.TestCase):
                 effects=[params for method,params in self.core.calls if method=='resource.invoke']
                 self.assertEqual([effect['resource'] for effect in effects],['r2'])
 
+    def test_agents_popup_rows_keep_selected_resource_not_origin_pane(self):
+        self.stoppable()
+        self.declare_settings()
+        self.core.resources['r8'] = copy.deepcopy(self.core.resources['r2'])
+        self.core.resources['r8']['id'] = 'r8'
+        self.agents.event('resource', {'id': 'r2'})
+        self.agents.event('resource', {'id': 'r8'})
+        origin = {'view': 'agents-r2', 'resource': 'r2', 'resource_kind': 'agent'}
+        popup = self.command('list', context=origin)['client']['popup']['view']
+        row = next(item for item in self.core.live[popup]['items'] if item.get('args') == {'resource': 'r8'})
+        context = dict(origin, panel=popup, panel_view=popup)
+        selected = []
+        original = self.agents.agent
+        def resolve(*args, **kwargs):
+            resource = original(*args, **kwargs)
+            selected.append(resource['id'])
+            return resource
+        with mock.patch.object(self.agents, 'agent', side_effect=resolve):
+            for action in row['menu']:
+                if action['command'] in ('agents.show', 'agents.config', 'agents.stop'):
+                    self.core.handlers[action['command']](dict(action['args'], context=context))
+        self.assertGreaterEqual(len(selected), 3)
+        self.assertEqual(set(selected), {'r8'})
+
     def test_activation_resolves_persisted_current_binding_before_stale_args_and_context(self):
         stale,context=self.rebound_controls_fixture()
         context['resource']='r1'  # even a captured context is not the current binding authority
