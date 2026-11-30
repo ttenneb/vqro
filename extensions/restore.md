@@ -16,11 +16,11 @@ There is no history reading or scrollback capture.
   shows the old resource. No agent host is forgotten. Unknown spawn/repoint outcomes are not retried.
 - The folder is recorded while live and sent unchanged in the backend host's syntax. No local
   filesystem/home probe is performed, even for apparently local backends. Missing/empty cwd is
-  omitted so the provider selects its own default. Only an explicitly rejected, clearly cwd-specific
-  error permits one new attempt without cwd, with `folder <cwd> no longer exists; started in the
-  default folder`. The second attempt is durably fenced before dispatch. Ambiguous errors or any
-  unknown outcome do not retry. hc currently reports missing cwd as ambiguous `spawn_failed`
-  (program name or cwd); that case stays unconfirmed rather than guessing a retry.
+  omitted so the provider selects its own default. A failed spawn leaves the pane unchanged with an
+  honest failure note; no second spawn or missing-folder claim is inferred from error text or kinds.
+  No current provider reports a qualified structured cwd-specific refusal; hc's `spawn_failed` is
+  ambiguous (program name or cwd). A future provider contract may support explicit folder recovery,
+  but this policy never guesses a no-cwd retry. Durable/no-replay fences remain in force.
 - A configured late backend waits for connection/inventory. After 60 seconds a pane says
   `waiting for <backend>`; it can still restore when that backend appears. Only a removed backend
   declaration may fall back to a connected default backend after that wait.
@@ -60,8 +60,7 @@ coalesced by the worker; only changed records write. Closed-pane records are pru
 provider, cwd, kind, execution and restart evidence, plus no-replay claims; there is no terminal output.
 A durable claim precedes spawn, and an observed replacement is recorded before the view transaction.
 At most one fallback is attempted per pane/core epoch/provider instance/generation. A global budget
-admits eight native effects per second (fallback reserves spawn, one clear-cwd-refusal retry and cleanup);
-unknown failures are not replayed.
+admits eight native effects per second (fallback reserves one spawn plus cleanup); failures are not replayed.
 Known-stale SDK caches authorize no effects. Ordinary workspace undo does not erase these claims.
 
 Each settled pass publishes `restore.pass = {data:{epoch,done,pending,waiting,enabled}}`.

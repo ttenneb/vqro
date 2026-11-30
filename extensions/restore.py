@@ -100,19 +100,6 @@ def current_shell(ext, view, entry):
                 and not claimed_agent(ext, view, value.get("resource")))
 
 
-def cwd_rejected(error):
-    """Retry only an explicitly rejected effect whose error unambiguously names cwd."""
-    if not isinstance(error.data, dict) or error.data.get("outcome") != "rejected":
-        return False
-    if error.kind in {"invalid_cwd", "cwd_not_found"}:
-        return True
-    message = str(error).lower()
-    return any(phrase in message for phrase in (
-        "cwd does not exist", "cwd is invalid", "invalid cwd", "cwd is not a directory",
-        "working directory does not exist", "invalid working directory",
-        "working directory is not a directory", "no such working directory"))
-
-
 def program(record):
     argv = record.get("argv")
     return label(" ".join(argv) if isinstance(argv, list) and argv else record.get("name") or "unknown program", 256)
@@ -280,7 +267,7 @@ class Restore:
                     pending += 1
                 continue
             self.waiting.pop(view, None)
-            if not self.take_slot(3):  # spawn, at most one clear cwd-refusal fallback, and cleanup
+            if not self.take_slot(2):  # one spawn plus finished-resource cleanup
                 pending += 1
                 continue
             # A durable claim is the no-replay fence. Includes the core epoch for extension restarts.
@@ -331,27 +318,15 @@ class Restore:
         if provider.get("capabilities", {}).get("terminal.spawn", {}).get("keep") is True:
             params["keep"] = True
             rec["managed_keep"] = True
-        for attempt in range(2):
-            try:
-                result = self.ext.vqro.call("resource.spawn", params)
-                new = result["resource"]
-                break
-            except VqroError as error:
-                if attempt == 0 and "cwd" in params and cwd_rejected(error):
-                    # The provider explicitly confirms no effect and the cwd cause. Persist the
-                    # second attempt before dispatch; a lost reply/restart never replays either.
-                    rec["default_folder_attempt"] = True
-                    self.records.put_many({view: rec})
-                    if not current_shell(self.ext, view, entry):
-                        return
-                    del params["cwd"]
-                    folder_note += f"; folder {label(cwd)} no longer exists; started in the default folder"
-                    continue
-                self.note(view, f"Restore not confirmed ({label(error.kind)}); no automatic retry", True)
-                return
-            except KeyError:
-                self.note(view, "Restore not confirmed (invalid reply); no automatic retry", True)
-                return
+        try:
+            result = self.ext.vqro.call("resource.spawn", params)
+            new = result["resource"]
+        except VqroError as error:
+            self.note(view, f"Restore not confirmed ({label(error.kind)}); no automatic retry", True)
+            return
+        except KeyError:
+            self.note(view, "Restore not confirmed (invalid reply); no automatic retry", True)
+            return
         rec["replacement"] = new["id"]
         self.records.put_many({view: rec})  # an observed shell is never spawned twice if repointing fails
         with self.ext.cache_lock:

@@ -301,19 +301,44 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(self.methods("resource.spawn")[0]["cwd"], cwd)
         self.assertEqual(self.methods("resource.spawn")[0]["provider"], "other")
 
-    def test_explicit_cwd_refusal_tries_provider_default_once(self):
-        self.ext.resources["r1"]["cwd"] = "/remote/missing"
-        self.ext.spawn_errors = [VqroError("cwd does not exist", "cwd_not_found", data={"outcome": "rejected"})]
-        self.end_restart()
-        self.run_pass()
-        self.run_pass()
-        spawns = self.methods("resource.spawn")
-        self.assertEqual(len(spawns), 2)
-        self.assertEqual(spawns[0]["cwd"], "/remote/missing")
-        self.assertNotIn("cwd", spawns[1])
-        self.assertTrue(all("argv" not in spawn for spawn in spawns))
-        self.assertTrue(self.records.get("v")["default_folder_attempt"])
-        self.assertIn("folder /remote/missing no longer exists; started in the default folder", self.ext.live["v"]["notice"]["text"])
+    def test_generic_or_quoted_executable_refusal_never_spawns_again_or_claims_folder_missing(self):
+        for message in ("invalid cwd or executable", "invalid working directory or executable",
+                        'cannot start "invalid cwd": executable not found',
+                        'cannot start "invalid working directory": executable not found'):
+            with self.subTest(message=message):
+                self.setUp()
+                cwd = "/valid-remote/project"
+                self.ext.resources["r1"]["cwd"] = cwd
+                original = copy.deepcopy(self.ext.entries["view/v"])
+                self.ext.spawn_errors = [VqroError(message, "spawn_failed", data={"outcome": "rejected"})]
+                self.end_restart()
+                self.run_pass()
+                self.ext.epoch = "boot-2"
+                self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
+                self.run_pass()
+                self.assertEqual(self.methods("resource.spawn"), [{"provider": "h", "cwd": cwd}])
+                self.assertEqual(self.ext.entries["view/v"], original)
+                self.assertFalse(self.methods("resource.forget"))
+                self.assertTrue(self.records.get("v")["uncertain"])
+                self.assertNotIn("default_folder_attempt", self.records.get("v"))
+                note = self.ext.live["v"]["notice"]["text"]
+                self.assertIn("no automatic retry", note)
+                self.assertNotIn("no longer exists", note)
+                self.assertNotIn("default folder", note)
+
+    def test_unimplemented_structured_cwd_kind_also_keeps_the_pane_unchanged(self):
+        for kind in ("cwd_not_found", "invalid_cwd"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.ext.spawn_errors = [VqroError("cwd does not exist", kind, data={"outcome": "rejected"})]
+                original = copy.deepcopy(self.ext.entries["view/v"])
+                self.end_restart()
+                self.run_pass()
+                self.run_pass()
+                self.assertEqual(len(self.methods("resource.spawn")), 1)
+                self.assertEqual(self.ext.entries["view/v"], original)
+                self.assertNotIn("no longer exists", self.ext.live["v"]["notice"]["text"])
+                self.assertNotIn("default folder", self.ext.live["v"]["notice"]["text"])
 
     def test_ambiguous_or_indeterminate_cwd_error_never_retries(self):
         for error in (VqroError("check program name and cwd", "backend", data={"outcome": "rejected"}),
@@ -329,31 +354,6 @@ class RestoreTests(unittest.TestCase):
                 self.run_pass()
                 self.assertEqual(len(self.methods("resource.spawn")), 1)
                 self.assertTrue(self.records.get("v")["uncertain"])
-
-    def test_default_folder_failure_is_never_replayed(self):
-        self.ext.spawn_errors = [VqroError("invalid cwd", "invalid_cwd", data={"outcome": "rejected"}),
-                                 VqroError("lost reply", "timeout", data={"outcome": "indeterminate"})]
-        self.end_restart()
-        self.run_pass()
-        self.ext.epoch = "boot-2"
-        self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
-        self.run_pass()
-        self.assertEqual(len(self.methods("resource.spawn")), 2)
-        self.assertTrue(self.records.get("v")["uncertain"])
-
-    def test_default_folder_attempt_rechecks_pane_after_record_settles(self):
-        self.ext.spawn_errors = [VqroError("invalid cwd", "invalid_cwd", data={"outcome": "rejected"})]
-        self.end_restart()
-        put = self.records.put_many
-
-        def after_default_claim(changes):
-            put(changes)
-            if changes.get("v", {}).get("default_folder_attempt"):
-                self.ext.entries["layout/main"]["value"] = {"tabs": []}
-
-        with patch.object(self.records, "put_many", side_effect=after_default_claim):
-            self.run_pass()
-        self.assertEqual(len(self.methods("resource.spawn")), 1)
 
     def test_indeterminate_spawn_is_durably_fenced_even_after_process_core_restart(self):
         self.end_restart()
