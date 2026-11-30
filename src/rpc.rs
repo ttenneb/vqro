@@ -107,6 +107,10 @@ pub struct Peer {
     shutdown: watch::Sender<bool>,
     pending: Pending,
     next_id: Arc<AtomicU64>,
+    admission: Arc<tokio::sync::RwLock<()>>,
+    optional_request: Arc<Mutex<Option<u64>>>,
+    optional_loading: Arc<AtomicBool>,
+    recover_optional: Arc<AtomicBool>,
     label:Option<Arc<str>>,
 }
 
@@ -162,19 +166,40 @@ impl Drop for PendingCall {
     fn drop(&mut self) { self.pending.lock().unwrap().remove(&self.id); }
 }
 
-async fn read_record<R: AsyncBufRead + Unpin>(reader: &mut R, limit: &AtomicUsize) -> std::io::Result<Option<Vec<u8>>> {
+struct OptionalRead { request: Arc<Mutex<Option<u64>>>, loading: Arc<AtomicBool> }
+impl Drop for OptionalRead {
+    fn drop(&mut self) {
+        *self.request.lock().unwrap() = None;
+        self.loading.store(false, Ordering::Release);
+    }
+}
+
+enum Record { Data(Vec<u8>), Discarded(u64) }
+
+async fn read_record<R: AsyncBufRead + Unpin>(reader: &mut R, limit: &AtomicUsize,
+    recover: impl Fn() -> Option<u64>) -> std::io::Result<Option<Record>> {
     let mut line = Vec::new();
+    let mut discarded = None;
     loop {
-        let max = limit.load(Ordering::Acquire);
-        if line.len() > max { return Err(std::io::Error::other("record exceeds framing limit")); }
         let buf = reader.fill_buf().await?;
-        if buf.is_empty() { return Ok(if line.is_empty() { None } else { Some(line) }); }
+        if buf.is_empty() {
+            if discarded.is_some() { return Err(std::io::Error::other("EOF in oversized record")); }
+            return Ok(if line.is_empty() { None } else { Some(Record::Data(line)) });
+        }
         let end = buf.iter().position(|b| *b == b'\n').map(|i| i + 1);
-        let count = end.unwrap_or(buf.len()).min(max.saturating_sub(line.len()) + 1);
-        line.extend_from_slice(&buf[..count]);
+        let count = if discarded.is_some() { end.unwrap_or(buf.len()) } else {
+            end.unwrap_or(buf.len()).min(limit.load(Ordering::Acquire).saturating_sub(line.len()) + 1)
+        };
+        if discarded.is_none() { line.extend_from_slice(&buf[..count]); }
         reader.consume(count);
-        if line.len() > limit.load(Ordering::Acquire) { return Err(std::io::Error::other("record exceeds framing limit")); }
-        if end == Some(count) { return Ok(Some(line)); }
+        if discarded.is_none() && line.len() > limit.load(Ordering::Acquire) {
+            discarded = Some(recover().ok_or_else(|| std::io::Error::other("record exceeds framing limit"))?);
+            // No decoding, and no growth while draining subsequent chunks.
+            line.clear();
+        }
+        if end == Some(count) {
+            return Ok(Some(match discarded { Some(id) => Record::Discarded(id), None => Record::Data(line) }));
+        }
     }
 }
 
@@ -209,6 +234,9 @@ impl Peer {
         let response_budget = Arc::new(Semaphore::new(INBOUND_BYTES));
         let large_response = Arc::new(Semaphore::new(1));
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+        let optional_request = Arc::new(Mutex::new(None));
+        let optional_loading = Arc::new(AtomicBool::new(false));
+        let recover_optional = Arc::new(AtomicBool::new(false));
         let (shutdown, _) = watch::channel(false);
         let (stop, mut stopped) = (shutdown.clone(), shutdown.subscribe());
         tokio::spawn(async move {
@@ -246,13 +274,30 @@ impl Peer {
         let pend = pending.clone();
         let limit = record_limit.clone();
         let ended=read_ended.clone();
+        let optional = optional_request.clone();
+        let recover_enabled = recover_optional.clone();
         let (stop, mut stopped) = (shutdown.clone(), shutdown.subscribe());
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
             let mut clean_eof=false;
             loop {
                 let line = tokio::select! {
-                    line = read_record(&mut reader, &limit) => match line { Ok(Some(line)) => line, Ok(None)=>{clean_eof=true;break}, Err(_)=>break },
+                    line = read_record(&mut reader, &limit, || {
+                        if drain_read_eof || !recover_enabled.load(Ordering::Acquire) { return None; }
+                        let pending = pend.lock().unwrap();
+                        let id = (*optional.lock().unwrap())?;
+                        (pending.len() == 1 && pending.contains_key(&id)).then_some(id)
+                    }) => match line {
+                        Ok(Some(Record::Data(line))) => line,
+                        Ok(Some(Record::Discarded(id))) => {
+                            let mut pending = pend.lock().unwrap();
+                            if pending.len() != 1 || *optional.lock().unwrap() != Some(id) { break; }
+                            let Some((tx, _)) = pending.remove(&id) else { break; };
+                            let _ = tx.send(PendingReply { result: Err(RpcError::new("too_large", "optional native reply exceeds record limit; discarded")), _permit: None });
+                            continue;
+                        }
+                        Ok(None)=>{clean_eof=true;break}, Err(_)=>break
+                    },
                     _ = stopped.changed() => break,
                 };
                 let bytes = line.len();
@@ -300,7 +345,7 @@ impl Peer {
         });
 
         let incoming = IncomingReceiver { rx: in_rx, limit: record_limit.clone(), shutdown: shutdown.clone(), closed: false };
-        (Peer { control, data, large, large_bytes, record_limit, read_ended, shutdown, pending, next_id: Arc::new(AtomicU64::new(1)),label:None }, incoming)
+        (Peer { control, data, large, large_bytes, record_limit, read_ended, shutdown, pending, next_id: Arc::new(AtomicU64::new(1)), admission: Arc::new(tokio::sync::RwLock::new(())), optional_request, optional_loading, recover_optional, label:None }, incoming)
     }
 
     /// A per-call diagnostic label, never a connection identity or authority.
@@ -326,7 +371,48 @@ impl Peer {
         self.call_admitted(method, params, deadline, true).await
     }
 
+    /// Opt in only for a native RPC link whose optional calls use exclusive admission.
+    /// Core/server connections retain their fail-closed framing behavior.
+    pub fn enable_optional_record_discard(&self) { self.recover_optional.store(true, Ordering::Release); }
+
+    /// Bounded caller wait; the worker retains a single-flight tombstone until
+    /// the native record drains (including after caller timeout/cancellation).
+    /// Native close/process stop is independent of this admission gate.
+    pub async fn call_optional_singleflight(&self, method: &str, params: Value, deadline: Duration) -> RpcResult {
+        if !self.recover_optional.load(Ordering::Acquire) {
+            return Err(RpcError::new("unsupported", "optional record discard is not enabled"));
+        }
+        let started = tokio::time::Instant::now();
+        let exclusive = tokio::time::timeout(deadline, self.admission.clone().write_owned()).await
+            .map_err(|_| RpcError::new("busy", "native link busy; earlier messages could not be shown"))?;
+        if self.is_closed() { return Err(RpcError::new("disconnected", "connection closed")); }
+        self.optional_loading.store(true, Ordering::Release);
+        let peer = self.clone();
+        let method = method.to_owned();
+        let (done, result) = oneshot::channel();
+        tokio::spawn(async move {
+            let _exclusive = exclusive;
+            let _loading = OptionalRead { request: peer.optional_request.clone(), loading: peer.optional_loading.clone() };
+            let reply = peer.call_admitted_raw(&method, params, deadline, false, true).await;
+            let _ = done.send(reply);
+        });
+        match tokio::time::timeout(deadline.saturating_sub(started.elapsed()), result).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(RpcError::new("disconnected", "optional native read ended")),
+            Err(_) => Err(RpcError::new("timeout", "still loading earlier messages")),
+        }
+    }
+
     async fn call_admitted(&self, method: &str, params: Value, deadline: Duration, reserved: bool) -> RpcResult {
+        let started = tokio::time::Instant::now();
+        let _admission = tokio::time::timeout(deadline, self.admission.read()).await.map_err(|_| {
+            if self.optional_loading.load(Ordering::Acquire) { RpcError::new("busy", "still loading earlier messages") }
+            else { RpcError::new("timeout", "native admission deadline elapsed") }
+        })?;
+        self.call_admitted_raw(method, params, deadline.saturating_sub(started.elapsed()), reserved, false).await
+    }
+
+    async fn call_admitted_raw(&self, method: &str, params: Value, deadline: Duration, reserved: bool, optional: bool) -> RpcResult {
         let params=self.declare(params);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -337,6 +423,7 @@ impl Peer {
             // count can never under-state ordinary calls in flight.
             if !reserved && pending.values().filter(|(_, r)| !*r).count() >= MAX_PENDING_CALLS { return Err(RpcError::new("overloaded", "pending call limit; request not sent")); }
             pending.insert(id, (tx, reserved));
+            if optional { *self.optional_request.lock().unwrap() = Some(id); }
         }
         let _guard = PendingCall { id, pending: self.pending.clone() };
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -348,9 +435,10 @@ impl Peer {
         if !self.send_control(line) {
             return Err(RpcError::new("disconnected", "connection closed or outbound control queue full"));
         }
-        with_deadline(method, deadline, async {
+        let reply = async {
             rx.await.map(|reply| reply.result).unwrap_or_else(|_| Err(RpcError::new("disconnected", "connection closed")))
-        }).await
+        };
+        if optional { reply.await } else { with_deadline(method, deadline, reply).await }
     }
 
     fn send_control(&self, line: String) -> bool {
@@ -581,6 +669,76 @@ mod tests {
         }
         let _writer = flood.await.unwrap();
         assert!(!peer.is_closed());
+    }
+
+    #[tokio::test]
+    async fn optional_oversized_reply_is_discarded_without_closing_native_pipe() {
+        let (a, b) = tokio::io::duplex(256);
+        let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+        let (client, _) = Peer::spawn(ar, aw); let (server, mut incoming) = Peer::spawn(br, bw);
+        client.set_max_record_bytes(512).unwrap();
+        client.enable_optional_record_discard();
+        let native = tokio::spawn(async move {
+            while let Some(Incoming::Request { id, method, .. }) = incoming.recv().await {
+                server.respond(id, Ok(if method == "history" { json!("x".repeat(4096)) } else { json!("alive") }));
+            }
+        });
+        let error = client.call_optional_singleflight("history", Value::Null, Duration::from_secs(1)).await.unwrap_err();
+        assert_eq!(error.kind(), "too_large");
+        assert!(!client.is_closed());
+        assert_eq!(client.call("control", Value::Null).await.unwrap(), "alive");
+        client.close(); native.abort();
+    }
+
+    #[tokio::test]
+    async fn timed_out_history_keeps_tombstone_until_late_oversized_record_drains() {
+        let (a, b) = tokio::io::duplex(256);
+        let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+        let (client, _) = Peer::spawn(ar, aw); let (server, mut incoming) = Peer::spawn(br, bw);
+        client.set_max_record_bytes(512).unwrap(); client.enable_optional_record_discard();
+        let native = tokio::spawn(async move {
+            while let Some(Incoming::Request { id, method, .. }) = incoming.recv().await {
+                if method == "history" { tokio::time::sleep(Duration::from_millis(120)).await; }
+                server.respond(id, Ok(if method == "history" { json!("x".repeat(4096)) } else { json!("alive") }));
+            }
+        });
+        let error = client.call_optional_singleflight("history", Value::Null, Duration::from_millis(20)).await.unwrap_err();
+        assert!(error.message.contains("still loading earlier messages"));
+        let blocked = client.call_with_timeout("control", Value::Null, Duration::from_millis(20)).await.unwrap_err();
+        assert!(blocked.message.contains("still loading earlier messages"));
+        assert_eq!(client.call_with_timeout("control", Value::Null, Duration::from_secs(1)).await.unwrap(), "alive");
+        assert!(!client.is_closed()); client.close(); native.abort();
+    }
+
+    #[tokio::test]
+    async fn native_close_bypasses_hung_history_tombstone() {
+        let (a, b) = tokio::io::duplex(256);
+        let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+        let (client, _) = Peer::spawn(ar, aw); let (_server, mut incoming) = Peer::spawn(br, bw);
+        client.enable_optional_record_discard();
+        let call = client.clone();
+        let history = tokio::spawn(async move { call.call_optional_singleflight("history", Value::Null, Duration::from_millis(20)).await });
+        assert!(matches!(incoming.recv().await, Some(Incoming::Request { .. })));
+        client.close();
+        tokio::time::timeout(Duration::from_secs(1), client.closed()).await.unwrap();
+        assert_eq!(history.await.unwrap().unwrap_err().kind(), "disconnected");
+        assert!(client.call_with_timeout("control", Value::Null, Duration::from_secs(1)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn concurrent_nonoptional_requests_still_fail_closed_on_oversized_reply() {
+        let (a, b) = tokio::io::duplex(256);
+        let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+        let (client, _) = Peer::spawn(ar, aw); let (server, mut incoming) = Peer::spawn(br, bw);
+        client.set_max_record_bytes(512).unwrap(); client.enable_optional_record_discard();
+        let first = client.clone(); let second = client.clone();
+        let a = tokio::spawn(async move { first.call("one", Value::Null).await });
+        let b = tokio::spawn(async move { second.call("two", Value::Null).await });
+        let Some(Incoming::Request { id, .. }) = incoming.recv().await else { panic!() };
+        assert!(matches!(incoming.recv().await, Some(Incoming::Request { .. })));
+        server.respond(id, Ok(json!("x".repeat(4096))));
+        assert!(a.await.unwrap().is_err()); assert!(b.await.unwrap().is_err());
+        assert!(client.is_closed());
     }
 
     #[tokio::test]
