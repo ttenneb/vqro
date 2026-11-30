@@ -2061,13 +2061,14 @@ class Agents:
     def declarations(self, resources=None):
         entries = {key: dict(entry['value']) for key, entry in self.ext.entries.items()
                    if key.startswith('view/') and isinstance(entry.get('value'), dict)
-                   and entry['value'].get('owner') == 'agents' and entry['value'].get('agent_binding') is True}
+                   and entry['value'].get('owner') == 'agents'
+                   and (entry['value'].get('agent_binding') is True or entry['value'].get('publication_paused') is True)}
         for r in list(self.ext.resources.values()) if resources is None else resources:
             if r.get("kind") != "agent":
                 continue
             rid = r["id"]
             # `resource` names the agent this pane shows: context.resource / resource_kind for keys and menus.
-            entries["view/"+view(rid)] = {"kind": "panel", "title": "Agent "+rid, "resource": rid, "items": [{"type": "text", "text": "Agents extension is not running."}]}
+            entries.setdefault("view/"+view(rid), {"kind": "panel", "title": "Agent "+rid, "resource": rid, "items": [{"type": "text", "text": "Agents extension is not running."}]})
             # Every popup this agent can open is declared with the agent, not on click. A popup reply names a view the
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.

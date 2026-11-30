@@ -41,6 +41,30 @@ class AgentsTests(unittest.TestCase):
         Agents(self.core)
         self.assertEqual(self.core.value('view/custom-agent')['resource'], 'r2')
 
+    def test_canonical_binding_and_suspension_survive_retained_old_resource(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        self.core.resources['r2'].update(state='finished', exit={'reason': 'stopped_by_restart'})
+        self.core.resources['r3'] = dict(self.core.resources['r2'], id='r3', state='live', exit=None)
+        self.command('bind', view='agents-r2', resource='r3')
+        self.agents.refresh(prune_views=True)
+        self.assertEqual(self.core.value('view/agents-r2')['resource'], 'r3')
+        self.assertTrue(self.core.value('view/agents-r2')['agent_binding'])
+        replacement = Agents(self.core)
+        self.assertEqual(self.core.value('view/agents-r2')['resource'], 'r3')
+        replacement.bind({'view': 'agents-r2', 'resource': None})
+        replacement.refresh(prune_views=True)
+        self.assertTrue(self.core.value('view/agents-r2')['publication_paused'])
+        Agents(self.core)
+        self.assertTrue(self.core.value('view/agents-r2')['publication_paused'])
+        # Suspension on the original canonical declaration (without an alias)
+        # survives regeneration too.
+        self.command('bind', view='agents-r3', resource=None)
+        self.agents.refresh(prune_views=True)
+        self.assertTrue(self.core.value('view/agents-r3')['publication_paused'])
+        Agents(self.core)
+        self.assertTrue(self.core.value('view/agents-r3')['publication_paused'])
+
     def test_bind_refuses_other_extensions_view(self):
         self.core.add_agent()
         self.core.apply([{'op': 'set', 'key': 'view/other', 'value': {
