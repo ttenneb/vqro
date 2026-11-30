@@ -117,7 +117,14 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
             try:
                 from agent_restore import record_launch
                 if show_agent is None:
-                    record_launch(ext, resource, (shown or {}).get('view') or 'agents-' + resource['id'], brand, restore)
+                    # Route initialization may create the native session (Codex).
+                    # Observe again; the original spawn inventory predates it.
+                    try:
+                        current = ext.vqro.call('resource.list', {'id': resource['id']})
+                        observed = next((row for row in current.get('resources', []) if row.get('id') == resource['id']), resource)
+                    except VqroError:
+                        observed = resource  # session observer can fill a delayed ref
+                    record_launch(ext, observed, (shown or {}).get('view') or 'agents-' + resource['id'], brand, restore)
             except VqroError as error:
                 ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
             ext.notify(brand + ' agent ' + resource['id'] + ' created (observed); no prompt sent.', 'ok')

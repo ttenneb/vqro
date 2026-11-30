@@ -260,7 +260,7 @@ class SettingsTests(unittest.TestCase):
         import json
         root=EXT
         names={s["name"] for s in json.loads((root/"defaults.json").read_text(encoding="utf-8"))["extensions"]}
-        self.assertEqual(len(names),26)
+        self.assertEqual(len(names),27)
         self.assertIn('restore', names)
         self.assertIn('claude-code', names)
         self.assertIn('accounts', names)

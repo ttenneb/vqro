@@ -74,6 +74,8 @@ def record_launch(ext, resource, view, runtime, metadata=None):
 
 
 def restart_candidate(record, resources):
+    if not isinstance(record, dict) or not record.get('resource'):
+        return False
     resource = resources.get(record.get('resource'))
     return resource is None or (resource.get('state') == 'finished'
             and (resource.get('exit') or {}).get('reason') in RESTART_REASONS)
@@ -139,6 +141,8 @@ class Restore:
             ext = self.ext
             for view in sorted(agent_restore_views(ext))[:MAX_RECORDS]:
                 rec = ext.value(PREFIX + view)
+                if not isinstance(rec, dict):
+                    continue
                 resource = ext.resources.get(rec.get('resource'), {})
                 native = session(resource)
                 if resource.get('state') == 'live' and native:
@@ -178,13 +182,13 @@ class Restore:
     def run_pass(self, plan):
         reserved = {(rec.get('runtime'), (rec.get('session') or {}).get('id'))
                     for view in agent_restore_views(self.ext)
-                    if (rec := self.ext.value(PREFIX + view))
+                    if isinstance((rec := self.ext.value(PREFIX + view)), dict)
                     and (self.ext.resources.get(rec.get('resource')) or {}).get('state') == 'live'}
         for view in plan['views']:
             if self.ext.epoch != plan['epoch']:
                 return
             rec = copy.deepcopy(self.ext.value(PREFIX + view))
-            if not rec or 'view/' + view not in self.ext.entries:
+            if not isinstance(rec, dict) or not rec or 'view/' + view not in self.ext.entries:
                 continue
             prior = self.attempts.get(view)
             key = (rec.get('runtime'), (rec.get('session') or {}).get('id'))
@@ -201,6 +205,11 @@ class Restore:
                 self.attempts.put(view, {'epoch': plan['epoch'], 'reason': 'Session already reserved; use Start fresh.'})
                 continue
             reserved.add(key)
+            native = rec.get('session') or {}
+            if not native.get('id') or (rec.get('runtime') == 'pi' and not (native.get('native') or {}).get('file')):
+                self.notice(view, rec, 'Native session reference was not observed; use Start fresh.')
+                self.attempts.put(view, {'epoch': plan['epoch'], 'reason': 'Native session reference missing; use Start fresh.'})
+                continue
             command = COMMANDS.get(rec.get('runtime'))
             reason = 'restore for ' + str(rec.get('runtime')) + ' not available yet'
             self.notice(view, rec, reason)

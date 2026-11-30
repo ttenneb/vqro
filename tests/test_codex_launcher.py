@@ -71,7 +71,9 @@ class CodexLauncherTests(unittest.TestCase):
         self.assertEqual(len(effects), 1)
         self.assertEqual((effects[0]['op'], effects[0]['args']['action']), ('agent.session', 'new'))
         self.assertEqual(result['session'], {'confirmed': True, 'created': True})
-        self.assertEqual(self.core.calls[-1], ('agents.show', {'resource': 'r2'}))
+        self.assertIn(('agents.show', {'resource': 'r2'}), self.core.calls)
+        self.assertEqual(self.core.calls[-1], ('resource.list', {'id': 'r2'}))
+        self.assertEqual(self.core.value('doc/agent-restore/views/agents-r2')['session']['id'], 'fixture-session')
 
     def registered(self):
         self.core.apply([{'op':'set','key':'doc/settings/accounts','value':{'accounts':[

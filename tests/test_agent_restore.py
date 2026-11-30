@@ -114,6 +114,27 @@ class Tests(unittest.TestCase):
         self.policy.reconcile()
         self.assertEqual(len(self.ext.writes), 2)
 
+    def test_delayed_session_fact_fills_incomplete_launch_record(self):
+        self.agent['data']['agent']['session'] = {}
+        record_launch(self.ext, self.agent, 'agents-r2', 'Pi')
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['session'], {})
+        self.agent['data']['agent']['session'] = {'id': 'late', 'native': {'file': '/history/late'}}
+        self.policy.reconcile('resource', {'id': 'r2'})
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['session']['id'], 'late')
+        writes = len(self.ext.writes)
+        self.policy.reconcile()
+        self.assertEqual(len(self.ext.writes), writes)
+
+    def test_missing_session_reference_never_calls_restore_launcher(self):
+        for native in ({}, {'id': 's1'}):
+            rec = dict(self.ext.value(PREFIX + 'agents-r2'), session=native)
+            self.ext.entries[PREFIX + 'agents-r2']['value'] = rec
+            self.ext.resources.pop('r2', None)
+            self.ext.epoch += '-next'
+            self.done()
+            self.policy.reconcile()
+        self.assertFalse(self.launches)
+
     def test_waits_for_current_shell_pass(self):
         self.ext.resources.pop('r2')
         self.policy.reconcile()
@@ -203,7 +224,7 @@ class Tests(unittest.TestCase):
         self.ext.resources.pop('r2')
         for i in range(200):
             view = 'pane-' + str(i)
-            value = dict(rec, session={'id': 's' + str(i)})
+            value = dict(rec, session={'id': 's' + str(i), 'native': {'file': '/history/' + str(i)}})
             self.ext.entries[PREFIX + view] = {'version': 1, 'value': value}
             self.ext.entries['view/' + view] = {'version': 1, 'value': {'kind': 'panel'}}
         self.ext.entries['workspace/active'] = {'version': 1, 'value': {'layout': 'main'}}
