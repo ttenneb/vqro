@@ -1431,8 +1431,16 @@ function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected:
   return rowsN + 1;
 }
 
+// Current-label styling must precede either label renderer's early return; selection is applied afterwards.
+function labelStyle(p: Palette, item: Json, fallback: string | null): [RGBA, number] {
+  let [fg, attr] = p.style(item.style ?? fallback);
+  if (m.kind(item) === "header") { fg = p.color("heading"); attr = TextAttributes.BOLD; }
+  if (item.current === true) { fg = p.color("accent"); attr |= TextAttributes.BOLD; }
+  return [fg, attr];
+}
+
 /** `hit(x, w, chip?, y?)` records a click target; `y` defaults to the row's first line (multi-line rows pass it). */
-function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number) => void, comp: [m.Composer, boolean] | null = null): number {
+export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number) => void, comp: [m.Composer, boolean] | null = null): number {
   const p = a.pal;
   const it = row.item;
   const k = m.kind(it);
@@ -1486,7 +1494,7 @@ function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: bo
   }
   if (k === "text" && it.wrap === true) {
     const lines = wrapText(clean2(it.text), Math.max(1, r.w - indent));
-    const [fg, attr] = p.style(it.style ?? "muted");
+    const [fg, attr] = labelStyle(p, it, "muted");
     lines.slice(0, r.h).forEach((l, j) => {
       if (selected) buf.fillRect(r.x, r.y + j, r.w, 1, p.maybe("selection") ?? p.bg);
       const inverse = selected && !p.maybe("selection");
@@ -1508,9 +1516,7 @@ function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: bo
     });
     return 1;
   }
-  let [fg, attr] = p.style(it.style ?? (it.disabled ? "dim" : k === "text" ? "muted" : null));
-  if (k === "header") { fg = p.color("heading"); attr = TextAttributes.BOLD; }
-  if (it.current === true) { fg = p.color("accent"); attr |= TextAttributes.BOLD; }
+  let [fg, attr] = labelStyle(p, it, it.disabled ? "dim" : k === "text" ? "muted" : null);
   let bg: RGBA | undefined;
   if (selected) {
     bg = p.maybe("selection") ?? undefined;

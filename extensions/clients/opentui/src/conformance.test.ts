@@ -1,6 +1,6 @@
 // The TypeScript client model against the shared base-profile fixtures (D29), the same files the Rust model
 // (tests/client_conformance.rs) and the Python model (tests/test_client_conformance.py) pass. `bun test`.
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { join } from "path";
 import * as m from "./model";
 
@@ -231,5 +231,36 @@ test("composer", async () => {
       outcomes.push(outcome);
     }
     expect({ outcomes, text: comp.editor.string(), cursor: comp.editor.cursor, args }, c.name).toEqual(c.expect);
+  }
+});
+
+test("current labels retain bold in wrapped and ordinary renderer paths, including selection", async () => {
+  // Exercise the real drawRow and Palette without installing/starting the optional native renderer.
+  // Opaque stand-in colours/bits only check that symbolic palette values and attributes are forwarded.
+  const attributes = { NONE: 0, BOLD: 1, INVERSE: 2, UNDERLINE: 4 };
+  mock.module("@opentui/core", () => ({
+    Renderable: class {}, EmbeddedTerminalRenderable: class {}, TextAttributes: attributes,
+    RGBA: {
+      fromIndex: (n: number) => `index:${n}`, fromHex: (s: string) => `hex:${s}`,
+      defaultForeground: () => "foreground", defaultBackground: () => "background",
+    },
+  }));
+  const { drawRow } = await import("./app");
+  const { Palette } = await import("./theme");
+  for (const style of [undefined, "bold"]) for (const wrapped of [true, false]) {
+    for (const selected of [false, true]) for (const themedSelection of [false, true]) {
+      const pal = new Palette(themedSelection ? { palette: { selection: "blue", selection_text: "white" } } : {}, false);
+      const value = m.markCurrent({ items: [{ type: wrapped ? "text" : "item", text: "workspace label",
+        wrap: wrapped, style, current_when: { layout: "main" } }] }, "main");
+      const row = m.rows(value)[0];
+      const writes: { fg: unknown; attr: number }[] = [];
+      const buf = { drawText: (_s: string, _x: number, _y: number, fg: unknown, _bg: unknown, attr: number) => writes.push({ fg, attr }), fillRect: () => {} };
+      drawRow({ pal } as any, buf as any, { x: 0, y: 0, w: 8, h: 4 }, row, selected, 0, () => {});
+      expect(writes.length).toBeGreaterThan(0);
+      for (const write of writes) {
+        expect(write.fg).toBe(pal.color(selected && themedSelection ? "selection_text" : "accent"));
+        expect(write.attr).toBe(attributes.BOLD | (selected && !themedSelection ? attributes.INVERSE : 0));
+      }
+    }
   }
 });

@@ -715,3 +715,6 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   remain unchanged. TUI/OpenTUI labels are accent and bold; the plain text client appends ` *` instead.
 - Shared window fixtures cover existing styles, badges, nested rows, toolbar/page rows and window switches.
   RED-first tests also check actual TUI cells and the text client's visible mark. No installation or live UI change.
+- OpenTUI follow-up: wrapped and ordinary labels share current-style resolution before selection overlays.
+  A dependency-free renderer oracle executes actual drawRow/Palette code with native interfaces stubbed, checking
+  wrapped/current/originally-bold labels and both inverse and themed selection attributes; no native UI claim.
