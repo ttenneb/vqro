@@ -29,6 +29,7 @@ parser.add_argument("--reject-model-read", action="store_true", help="fixture-on
 parser.add_argument("--ignore-model-override", action="store_true", default=os.environ.get("CODEX_FAKE_IGNORE_MODEL")=="1")
 parser.add_argument("--omit-model-readback", action="store_true")
 parser.add_argument("--exit-after-init", action="store_true")
+parser.add_argument("--oversized-history", action="store_true", help="fixture-only legal >1MiB optional history replies")
 parser.add_argument("--control", type=Path, help="K1 private control socket; enables controlled mode")
 parser.add_argument("--script", type=Path)
 parser.add_argument("--harness-root", type=Path, help="fixture-only path to K1 tests while branches differ")
@@ -90,6 +91,19 @@ def handle(request):
         record(request)
         return
     record(request)
+    if args.oversized_history and (method in ('thread/turns/list', 'thread/items/list')
+            or (method == 'thread/read' and params.get('includeTurns') is True)
+            or (method == 'thread/resume' and params.get('excludeTurns') is not True)):
+        if method in ('thread/turns/list', 'thread/items/list'):
+            result = {'data': [{'id': 'past-turn', 'items': [], 'itemsView': 'notLoaded',
+                               'status': 'failed', 'error': {'message': 'x' * (1200 * 1024)}}]}
+        else:
+            items = [{'id': 'm' + str(i), 'type': 'agentMessage', 'text': 'x' * 1200} for i in range(1024)]
+            result = {'thread': {'id': params.get('threadId'), 'status': {'type': 'idle'},
+                                 'turns': [{'id': 'past-turn', 'items': items}]}}
+        assert len(json.dumps(result).encode()) > 1024 * 1024
+        reply(request, result)
+        return
     if method == "initialize":
         reply(request, {"userAgent": "fake-codex/fixture-1", "platformFamily": "test", "platformOs": "test"})
         if args.exit_after_init:

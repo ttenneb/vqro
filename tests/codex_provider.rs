@@ -608,6 +608,37 @@ async fn core_reconnect_keeps_native_process_session_and_late_receipt_without_re
 }
 
 #[tokio::test]
+async fn registered_resume_never_reads_history_and_native_control_pipe_stays_open() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(root.path().join("core.sock")).unwrap();
+    let mut child = bridge(&root, 1, 0, &["--oversized-history"]);
+    let mut core = Core::accept(&listener, 1, "bootstrap").await;
+    core.wait(|facts| facts.len() == 1).await; // actual provider registration/sync completed
+    let created = core.effect("history-new", "endpoint-1", "agent.session",
+        json!({"v":0,"action":"new"}), 2000).await;
+    assert_eq!(created["outcome"], "observed");
+    let session = core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["session"]["id"].clone();
+    let resumed = core.effect("history-resume", "endpoint-1", "agent.session",
+        json!({"v":0,"action":"resume","session":session}), 3000).await;
+    assert_eq!(resumed["outcome"], "observed");
+    assert!(child.try_wait().unwrap().is_none(), "resumed bridge must stay running");
+    assert_eq!(core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["state"], "idle");
+    // A further provider effect must cross the same native pipe and return.
+    let listed = core.effect("history-list-after-resume", "endpoint-1", "agent.session",
+        json!({"v":0,"action":"list"}), 2000).await;
+    assert_eq!(listed["outcome"], "observed");
+    let log = std::fs::read_to_string(root.path().join("native.jsonl")).unwrap();
+    let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let resume_at = rows.iter().position(|r| r["method"] == "thread/resume").unwrap();
+    assert_eq!(rows[resume_at]["params"]["excludeTurns"], true);
+    assert!(rows[resume_at + 1..].iter().any(|r| r["method"] == "thread/list"));
+    assert!(!rows.iter().any(|r| matches!(r["method"].as_str(), Some("thread/turns/list" | "thread/items/list" | "turn/start" | "turn/steer"))
+        || (r["method"] == "thread/read" && r["params"]["includeTurns"] == true)));
+    finish(child).await;
+    core.close().await;
+}
+
+#[tokio::test]
 async fn session_observed_reply_waits_for_confirmed_core_facts() {
     let root = tempfile::tempdir().unwrap();
     let listener = UnixListener::bind(root.path().join("core.sock")).unwrap();
