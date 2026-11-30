@@ -386,6 +386,8 @@ class TextClient:
             return "\n".join((first if i == 0 else pad + "     ") + l for i, l in enumerate(shown))
         icon = self.icon(item.get("icon"))
         text = (icon + " " if icon else "") + text_of(item.get("text"))
+        if item.get("current") is True:
+            text += " *"  # This client has no colour: keep the per-window mark visible without a badge.
         if k == "header":
             return f"{pad}    ## {text}"
         if k == "chips":

@@ -106,19 +106,15 @@ pub fn reply_layout(command: &str, reply: &Value) -> Option<String> {
     reply["client"]["layout"].as_str().map(String::from).or_else(|| (command == "vqro.layout.reset").then(|| "main".to_string()))
 }
 
-/// Mark rows that are current in this window: a row with `current_when: {"layout": name}` gets the accent style
-/// (unless it has one) and a leading "current" badge while the window shows layout `name`. Panel content is
-/// shared by every window, so the mark is the window's, not the extension's.
+/// Mark rows that are current in this window: `current_when: {"layout": name}` overrides the row's style with
+/// accent and sets a client-local `current` annotation for bold/text rendering, without adding a badge.
+/// Panel content is shared by every window, so the mark is the window's, not the extension's.
 pub fn mark_current(v: &mut Value, layout: Option<&str>) {
     fn rows(items: Option<&mut Value>, layout: Option<&str>) {
         for row in items.and_then(Value::as_array_mut).into_iter().flatten() {
             if layout.is_some() && row["current_when"]["layout"].as_str() == layout {
-                if row["style"].is_null() {
-                    row["style"] = json!("accent");
-                }
-                let mut badges = vec![json!({"text": "current", "style": "accent"})];
-                badges.extend(row["badges"].as_array().cloned().unwrap_or_default());
-                row["badges"] = json!(badges);
+                row["style"] = json!("accent");
+                row["current"] = json!(true);
             }
             rows(row.get_mut("children"), layout);
         }

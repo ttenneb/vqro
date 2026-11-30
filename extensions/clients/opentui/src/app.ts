@@ -1510,6 +1510,7 @@ function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: bo
   }
   let [fg, attr] = p.style(it.style ?? (it.disabled ? "dim" : k === "text" ? "muted" : null));
   if (k === "header") { fg = p.color("heading"); attr = TextAttributes.BOLD; }
+  if (it.current === true) { fg = p.color("accent"); attr |= TextAttributes.BOLD; }
   let bg: RGBA | undefined;
   if (selected) {
     bg = p.maybe("selection") ?? undefined;

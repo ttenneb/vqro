@@ -707,3 +707,11 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - RED-first regressions: minimal 120-worktree snapshot shape, both openers, fewer restoration, late opened place,
   oversized tab, closed lazy publication, unrelated update, snapshot and nested/detail state. Quick gate: 9/9 passed,
   zero skips; no live session, backend, installation or full-gate claim.
+
+## Current layout row without a tag (2026-11-30)
+
+- Per-window `current_when` marking no longer inserts a "current" badge. All three client models override the
+  matching row's style to accent and add a client-local current annotation; published content and other badges
+  remain unchanged. TUI/OpenTUI labels are accent and bold; the plain text client appends ` *` instead.
+- Shared window fixtures cover existing styles, badges, nested rows, toolbar/page rows and window switches.
+  RED-first tests also check actual TUI cells and the text client's visible mark. No installation or live UI change.

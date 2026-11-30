@@ -27,6 +27,17 @@ PANEL = {"title": "Provides", "facets": [{"key": "kind", "label": "Show"}], "sor
 
 
 class TextPanels(unittest.TestCase):
+    def test_current_row_has_a_text_marker_without_a_current_badge(self):
+        c = client({"items": [
+            {"text": "vqro", "style": "bold", "current_when": {"layout": "main"}, "badges": [{"text": "main"}]},
+            {"text": "other", "current_when": {"layout": "other"}}]})
+        c.ws.entries["layout/main"] = {"view": "p"}
+        lines = "\n".join(c.handle("view p"))
+        self.assertIn("vqro *  [main]", lines)
+        self.assertNotIn("[current]", lines)
+        self.assertIn("other", lines)
+        self.assertNotIn("other *", lines)
+
     def test_terminal_command_fallback_is_unknown_not_empty(self):
         c = client({})
         c.ws.entries["view/t"] = {"kind": "terminal", "resource": "r1"}

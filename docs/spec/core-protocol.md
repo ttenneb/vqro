@@ -1194,8 +1194,10 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   context with `label_context` (`layout`, `layout_title`: the shown layout's `doc/layout/<name>.title`, else its
   name), so each window shows its own value; `label` stays the fallback for clients without it.
 - **Per-window marks (`current_when`).** Several windows share one panel's content, so a row can't say which
-  layout is "current" for everyone. A row with `current_when: {"layout": name}` is drawn as current (accent,
-  a leading "current" badge) in a window that shows layout `name`, and plainly elsewhere and in clients
+  layout is "current" for everyone. A row with `current_when: {"layout": name}` is highlighted in accent and
+  bold in a window that shows layout `name`, overriding the row's own style without adding a "current" badge.
+  The plain text client appends ` *` to its label instead. This is a client-local mark (`current: true` in the
+  client models), not published state. Rows retain their original style elsewhere and in clients
   without the feature (`current_when` in `requires` if a panel depends on it).
 
 ### Fallbacks (D29)

@@ -192,6 +192,8 @@ pub fn height(v: &Value, st: &State, width: u16, icons: &Icons) -> u16 {
 }
 
 fn text_style(item: &Value, pal: &Palette) -> Style {
+    // `current` is the window model's annotation, not another published badge or palette role.
+    if item["current"] == true { return pal.style(Some("accent")).add_modifier(Modifier::BOLD); }
     match item["style"].as_str() {
         None if item["disabled"] == true => pal.style(Some("dim")),
         s => pal.style(s),
@@ -1265,6 +1267,28 @@ mod tests {
         let area=Rect::new(0,0,120,24);let mut buf=Buffer::empty(area);render(&mut buf,area,&value,&mut st,true,&Palette::default(),&Icons::new(None,false),None);
         let text=(0..24).map(|y|(0..120).map(|x|buf[(x,y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n");assert!(text.contains("1 of 2"));assert!(text.contains("One detail"));
         let mut plain=(*value).clone();plain.as_object_mut().unwrap().remove("list_detail");assert!(missing(&plain).is_empty());assert_eq!(super::rows(&plain,&State::default()).len(),3);
+    }
+
+    #[test]
+    fn current_rows_are_accent_and_bold_without_a_current_badge() {
+        let mut value = json!({"items":[
+            {"text":"vqro", "style":"bold", "current_when":{"layout":"main"}, "badges":[{"text":"main"}]},
+            {"text":"other", "style":"bold", "current_when":{"layout":"elsewhere"}}
+        ]});
+        crate::ui_model::window::mark_current(&mut value, Some("main"));
+        let value = Arc::new(value);
+        let area = Rect::new(0, 0, 40, 4);
+        let mut buffer = Buffer::empty(area);
+        let palette = Palette::default();
+        render(&mut buffer, area, &value, &mut State::default(), false, &palette, &Icons::new(None, false), None);
+        let line = |y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        assert!(!line(0).contains("current"), "no current chip consumes label space");
+        let x = (0..40).find(|x| buffer[(*x, 0)].symbol() == "v").unwrap();
+        assert_eq!(buffer[(x, 0)].fg, palette.accent, "the workspace's bold style must not hide its current colour");
+        assert!(buffer[(x, 0)].modifier.contains(Modifier::BOLD));
+        let x = (0..40).find(|x| buffer[(*x, 1)].symbol() == "o").unwrap();
+        assert_ne!(buffer[(x, 1)].fg, palette.accent, "non-current rows retain their own style");
+        assert!(buffer[(x, 1)].modifier.contains(Modifier::BOLD));
     }
 
     #[test]
