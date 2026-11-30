@@ -54,10 +54,10 @@ class FakeCore:
                 self.entries[op["key"]] = {"value": copy.deepcopy(op["value"]), "version": self.version(op["key"])+1}
         return {}
 
-    def contribute(self, entries):
+    def contribute(self, entries, exclusive=None):
         wanted = {k: dict(v, owner=self.name) for k, v in entries.items()}
         ops = [{"op": "set", "key": k, "value": v} for k, v in wanted.items() if self.value(k) != v]
-        if not self.contributed:
+        if exclusive is True or (exclusive is None and not self.contributed):
             ops += [{"op": "delete", "key": k} for k, e in self.entries.items()
                     if k.startswith(("menu/", "binding/", "view/")) and e["value"].get("owner") == self.name and k not in wanted]
         self.contributed = True

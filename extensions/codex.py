@@ -15,6 +15,7 @@ from vqro_ext import Extension, VqroError
 from vqro_display import label
 from account_credentials import choose as choose_account, environment as account_environment, runtime_environment, require_fresh, snapshot, fact, selection_problem
 from codex_cutover import Cutover
+from agent_restore import launch_metadata
 from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes
 
 SETTINGS = 'doc/settings/codex'
@@ -99,7 +100,8 @@ class Codex:
             self.bind_current_account(agent,account)
             session.update(self.initialize_session(agent, cwd))
             return route
-        result = launch(self.ext, params, brand='Codex', initialize_route=prepare, expected_agents=1)
+        result = launch(self.ext, params, brand='Codex', initialize_route=prepare, expected_agents=1,
+                        restore=launch_metadata(self.ext, runtime, account))
         result['principal'] = principal
         if session: result['session'] = session
         return result

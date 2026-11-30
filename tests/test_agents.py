@@ -26,6 +26,28 @@ class AgentsTests(unittest.TestCase):
     def native(self):
         return [(m, p) for m, p in self.core.calls if m.startswith("resource.")]
 
+    def test_bind_existing_view_follows_agent_without_new_tab(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        self.core.apply([{'op': 'set', 'key': 'view/custom-agent', 'value': {
+            'kind': 'panel', 'owner': 'agents', 'title': 'Previous agent'}}], 'fixture')
+        result = self.command('bind', view='custom-agent', resource='r2')
+        self.assertTrue(result['bound'])
+        self.assertEqual(self.core.value('view/custom-agent')['resource'], 'r2')
+        self.assertTrue(self.core.value('view/custom-agent')['agent_binding'])
+        self.assertEqual(self.core.live['custom-agent'], self.core.live['agents-r2'])
+        self.assertFalse(any(method in ('resource.spawn', 'command.invoke') and
+                             params.get('name') == 'tabs.show' for method, params in self.core.calls))
+        Agents(self.core)
+        self.assertEqual(self.core.value('view/custom-agent')['resource'], 'r2')
+
+    def test_bind_refuses_other_extensions_view(self):
+        self.core.add_agent()
+        self.core.apply([{'op': 'set', 'key': 'view/other', 'value': {
+            'kind': 'panel', 'owner': 'other'}}], 'fixture')
+        with self.assertRaises(VqroError):
+            self.command('bind', view='other', resource='r2')
+
     def test_orphan_owned_panels_are_pruned_only_after_layout_references_disappear(self):
         self.core.add_agent()
         self.agents.event("resource", {"id": "r2"})

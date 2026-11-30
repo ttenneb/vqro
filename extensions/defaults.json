@@ -81,6 +81,11 @@
       "argv": ["python3", "accounts.py"]
     },
     {
+      "name": "agent-restore",
+      "since": 15,
+      "argv": ["python3", "agent_restore.py"]
+    },
+    {
       "name": "agents",
       "argv": [
         "python3",

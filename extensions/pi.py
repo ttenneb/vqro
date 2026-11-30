@@ -13,6 +13,7 @@ from vqro_display import label
 from account_credentials import choose as choose_account, environment as account_environment, provider_argv, runtime_environment, require_fresh, snapshot, selection_problem
 from accounts_pi import history_file, membership_revision
 import accounts_policy as policy
+from agent_restore import launch_metadata
 from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes, valid_argv
 
 SETTINGS = "doc/settings/pi"
@@ -104,7 +105,7 @@ class Pi:
         if cwd:
             params["cwd"] = cwd
         answer = launch(self.ext, params, brand="Pi", initialize_route=self.initialize_request_route,
-                        show_terminal=self.terminal)
+                        show_terminal=self.terminal, restore=launch_metadata(self.ext, runtime, account))
         if testing:
             try:
                 rows = self.ext.vqro.call("resource.list", {"id": answer.get("agent")})["resources"] if answer.get("agent") else []

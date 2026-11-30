@@ -80,7 +80,8 @@ def terminal(ext, host):
         ext.notify('Terminal ' + host + ' still exists; tabs unavailable. Use the resource picker.', 'warn')
 
 
-def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None):
+def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None, restore=None,
+           show_agent=None):
     result = ext.vqro.call('resource.spawn', params)  # exactly once; never retried
     if not isinstance(result, dict) or not isinstance(result.get('resource'), dict) or not isinstance(result['resource'].get('id'), str):
         raise VqroError('Launch result is unconfirmed; do not blindly retry.', 'indeterminate')
@@ -106,11 +107,19 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
             resource = found[0]
             route = initialize_route(resource['id'])
             try:
-                shown = ext.invoke('agents.show', {'resource': resource['id']})
+                shown = show_agent(resource['id']) if show_agent else ext.invoke('agents.show', {'resource': resource['id']})
             except VqroError as error:
                 if error.kind not in ('unavailable', 'not_found'):
                     ext.notify(brand + ' agent ' + resource['id'] + ' exists; view unavailable (' + error.kind + ').', 'warn')
                 shown = show_terminal(host)
+            # Persist only observed launches, using the authenticated command caller.
+            # Recording failure must never replay a successfully spawned runtime.
+            try:
+                from agent_restore import record_launch
+                if show_agent is None:
+                    record_launch(ext, resource, (shown or {}).get('view') or 'agents-' + resource['id'], brand, restore)
+            except VqroError as error:
+                ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
             ext.notify(brand + ' agent ' + resource['id'] + ' created (observed); no prompt sent.', 'ok')
             answer = {'outcome': result['outcome'], 'host': host, 'agent': resource['id'],
                       'client': dict((shown or {}).get('client') or {}, close=True)}

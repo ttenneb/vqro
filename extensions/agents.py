@@ -494,6 +494,7 @@ class Agents:
         self.open_pane, self.published_pane = set(), {}
         self.open_tools, self.published_tools = {}, {}  # rid -> the run its open tools table shows; last published  # ⚙ popups shown (republished as the view or agent changes)
         self.published = {}  # Only current agents; suppress unchanged derived panel RPCs.
+        self.published_aliases = {}
         # Conversations from item streams; a worker attaches, reattaches and republishes (coalesced).
         self.conversations, self.conv_lock, self.conv_event = {}, threading.Lock(), threading.Event()
         self.conv_dirty, self.conv_attach = set(), set()
@@ -505,6 +506,7 @@ class Agents:
         self.tier1_dirty = self.tier1_publishing = False
         ext.command("agents.status", "Report a tier-1 agent's state for its terminal (args: terminal, app, state, seq, facts?)")(self.report_status)
         for name, fn, title in [("list", self.list_agents, "Show agents"), ("show", self.show, "Show an agent in a tab"),
+                                ("bind", self.bind, "Bind an agent to an existing agent view (args: view, resource)"),
                                 ("child_view", self.child_view, "Open an observed child's endpoint or read-only scoped view"),
                                 ("config", self.settings, "Agent settings and commands (popup)"),
                                 ("configure", self.configure, "Change an agent setting (args: id, value)"),
@@ -1137,6 +1139,20 @@ class Agents:
         self.publish_panel(r)
         result = self.ext.invoke("tabs.show", {"view": view(r["id"]), "title": label(r.get("name") or "Agent")+" "+r["id"]})
         return {"resource": r["id"], "view": view(r["id"]), "tab": result, "client": {"close": True, "focus": {"view": view(r["id"])}}}
+
+    def bind(self, args):
+        """Generic same-view binding; no layout edits, spawn, input or gate changes."""
+        self.ext.fresh()
+        target = args.get('view')
+        entry = self.ext.value('view/' + str(target))
+        if not isinstance(entry, dict) or entry.get('kind') != 'panel' or entry.get('owner') != 'agents':
+            raise VqroError('Bind requires an existing agents panel', 'invalid')
+        resource = self.agent({'resource': args.get('resource')}, inspect=True)
+        value = dict(entry, resource=resource['id'], agent_binding=True)
+        self.ext.contribute({'view/' + target: value}, exclusive=False)
+        self.published_aliases.pop(target, None)
+        self.publish_panel(resource)
+        return {'view': target, 'resource': resource['id'], 'bound': True}
 
     @staticmethod
     def view_ready(c, r):
@@ -2033,7 +2049,9 @@ class Agents:
                                          "items": rows or [{"type": "text", "text": "No agents observed."}]})
 
     def declarations(self, resources=None):
-        entries = {}
+        entries = {key: dict(entry['value']) for key, entry in self.ext.entries.items()
+                   if key.startswith('view/') and isinstance(entry.get('value'), dict)
+                   and entry['value'].get('owner') == 'agents' and entry['value'].get('agent_binding') is True}
         for r in list(self.ext.resources.values()) if resources is None else resources:
             if r.get("kind") != "agent":
                 continue
@@ -2100,6 +2118,12 @@ class Agents:
 
     def publish_panel(self, resource):
         rid = resource["id"]
+        # The restart extension owns the paused card; don't race its publication
+        # with the ordinary disconnected/ended panel.
+        from agent_restore import PREFIX, restart_candidate
+        restore_record = self.ext.value(PREFIX + view(rid))
+        if restore_record and (restore_record.get('resource') != rid or restart_candidate(restore_record, self.ext.resources)):
+            return
         # Commands (agents.show after its snapshot) and events both publish this panel. Read the
         # resource from the cache inside the lock, so the last publication always uses the newest
         # facts: an older copy can never overwrite the embedded native view with the fallback.
@@ -2117,6 +2141,15 @@ class Agents:
             if self.published.get(rid) != content:
                 self.ext.publish(view(rid), content)
                 self.published[rid] = content
+            # Alias bindings are normal agent panels backed by the same bounded
+            # item stream, not another runtime or conversation attachment.
+            for key, entry in list(self.ext.entries.items()):
+                value = entry.get('value') or {}
+                if key.startswith('view/') and value.get('agent_binding') is True and value.get('resource') == rid:
+                    alias = key[5:]
+                    if self.published_aliases.get(alias) != content:
+                        self.ext.publish(alias, content)
+                        self.published_aliases[alias] = content
             if rid in self.open_children:
                 self.ext.publish("agents-children-" + rid, self.child_panel(resource, self.open_children[rid]))
             if rid in self.open_tools:

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError
 from vqro_display import label
 from account_credentials import choose as choose_account, environment as account_environment, runtime_environment, require_fresh, credential_backend
+from agent_restore import launch_metadata
 from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes
 SETTINGS = 'doc/settings/claude-code'
 DEFAULTS = {'runtimes': [{'name': 'claude', 'argv': ['claude']}]}
@@ -95,7 +96,8 @@ class ClaudeCode:
         if cwd:
             params['cwd'] = cwd
         result = launch(self.ext, params, brand='Claude',
-                        initialize_route=lambda agent: initialize_request_route(self.ext, agent, brand='Claude'), expected_agents=1)
+                        initialize_route=lambda agent: initialize_request_route(self.ext, agent, brand='Claude'), expected_agents=1,
+                        restore=launch_metadata(self.ext, runtime, account))
         result['principal'] = principal
         return result
 
