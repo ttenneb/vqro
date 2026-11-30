@@ -2853,10 +2853,11 @@ impl App {
                 true
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let Some((view, _, _)) = self.hit.leaves.iter().find(|(_, outer, _)| outer.contains(pos)).cloned() else { return false };
+                let Some((view, _, inner)) = self.hit.leaves.iter().find(|(_, outer, _)| outer.contains(pos)).cloned() else { return false };
                 let up = m.kind == MouseEventKind::ScrollUp;
                 match self.view_kind(&view).as_str() {
                     "terminal" => {
+                        if !inner.contains(pos) { return false; } // notice and border are not stream input
                         if self.forward_mouse(&view, &m) {
                             return false;
                         }
@@ -2887,7 +2888,7 @@ impl App {
                 }
             }
             MouseEventKind::Moved => {
-                if let Some((view, _, _)) = self.hit.leaves.iter().find(|(_, o, _)| o.contains(pos)).cloned() {
+                if let Some((view, _, _)) = self.hit.leaves.iter().find(|(_, _, inner)| inner.contains(pos)).cloned() {
                     self.forward_mouse(&view, &m);
                 }
                 false
@@ -4910,6 +4911,56 @@ mod tests {
                     assert_eq!(B64.decode(params["data"].as_str().unwrap()).unwrap(), expected);
                 }
                 assert_eq!(app.ws.entries[&format!("view/{shown}")], stored);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_notice_rejects_fresh_wheel_motion_but_keeps_owned_drag_release() {
+        async fn input(incoming: &mut mpsc::UnboundedReceiver<Incoming>) -> Vec<u8> {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap().unwrap();
+            let Incoming::Notification { method, params } = next else { panic!("stream input expected") };
+            assert_eq!(method, "stream.input"); assert_eq!(params["stream"], 41);
+            B64.decode(params["data"].as_str().unwrap()).unwrap()
+        }
+        for tracking in [true, false] {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+            let (client, _) = Peer::spawn(ar, aw); let (_server, mut incoming) = Peer::spawn(br, bw);
+            let (tx, _) = mpsc::unbounded_channel();
+            let mut app = App::new(client, tx);
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/t":{"value":{"kind":"terminal","resource":"r1"}},
+                "doc/settings/tui":{"value":{"terminal_engine":"vt100","wheel_arrows":true}}},
+                "resources":[{"id":"r1","kind":"terminal","state":"live"}],
+                "live":{"t":{"notice":{"text":"read-only notice"}}}}));
+            app.connected = false; app.overlay = None; app.leaves = vec!["t".into()];
+            app.hit.leaves.push(("t".into(),Rect::new(0,0,60,6),Rect::new(1,1,58,4)));
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60,6)).unwrap();
+            terminal.draw(|f| { app.draw_view(f,"t",Rect::new(0,0,60,6),true,&Palette::default(),&Icons::new(None,false)); }).unwrap();
+            let term = app.terms.get_mut("t").unwrap(); term.stream = Some(41);
+            term.emu.process(if tracking { b"\x1b[?1003h\x1b[?1006h" } else { b"\x1b[?1049h" });
+            let event = |kind, row| MouseEvent {kind,column:1,row,modifiers:KeyModifiers::NONE};
+            for kind in [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown, MouseEventKind::Moved] {
+                app.on_mouse(event(kind, 1)); // read-only notice, before the stream's first row
+            }
+            assert!(app.typed.is_none(), "notice generated no mouse bytes or alternate-screen arrow input");
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(50), incoming.recv()).await.is_err());
+            app.on_mouse(event(MouseEventKind::ScrollDown, 2));
+            let wheel = input(&mut incoming).await;
+            if tracking {
+                assert!(wheel.starts_with(b"\x1b[<65;1;1"));
+                app.on_mouse(event(MouseEventKind::Moved, 2));
+                assert!(input(&mut incoming).await.starts_with(b"\x1b[<"));
+                app.on_mouse(event(MouseEventKind::Down(MouseButton::Left), 2));
+                input(&mut incoming).await;
+                assert_eq!(app.mouse_owner.as_deref(), Some("t"));
+                app.on_mouse(event(MouseEventKind::Drag(MouseButton::Left), 1));
+                assert!(input(&mut incoming).await.starts_with(b"\x1b[<"), "owned drag still clamps onto stream");
+                app.on_mouse(event(MouseEventKind::Up(MouseButton::Left), 1));
+                assert!(input(&mut incoming).await.ends_with(b"m"), "owned release is delivered");
+                assert!(app.mouse_owner.is_none());
+            } else {
+                assert_eq!(wheel, b"\x1b[B\x1b[B\x1b[B", "inner alternate-screen wheel still sends arrows");
             }
         }
     }
