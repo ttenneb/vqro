@@ -6,7 +6,7 @@ reading Claude transcripts or discovering native history paths.
 
 ## Native evidence
 
-Installed Pi source under `~/.local/share/pi1/node_modules/@earendil-works/pi-coding-agent/dist/`:
+Pi package `@earendil-works/pi-coding-agent`, paths relative to its installed `dist/` directory:
 
 - `modes/rpc/rpc-types.d.ts:132` declares bare `get_messages` without paging/limit fields.
 - `modes/rpc/rpc-mode.js:556-557` returns `{messages: session.messages}` in one response.
@@ -38,7 +38,7 @@ on resume and never changes its delivery gate.
 
 `tests/pi_history.rs` uses an actual private native subprocess whose `get_messages` would emit
 1024 messages (over1MiB). Before the correction, requesting it killed/disconnected native RPC
-(RED log: scratch/restore-pi-history-red.log). The corrected production loader reads the bounded
+(the RED log is retained with private fixture evidence outside the repository). The corrected production loader reads the bounded
 file tail, returns128 messages +896 omitted, and a subsequent real `get_state` succeeds; the
 native ledger contains only two `get_state` calls. Other tests cover abandoned branches,
 compaction boundaries, unknown counts/formats, unreadable files and a single >512KiB message.

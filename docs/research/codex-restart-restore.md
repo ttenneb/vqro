@@ -32,8 +32,8 @@ optional output deferral for successful command/MCP output only. It does not
 bound message text. `schema/v2/ThreadItemsListResponse.json:1151` describes native
 assistant text as a plain string without a byte/length bound. Turns `summary`
 still uses the same unrestricted `ThreadItem` schema; `notLoaded` explicitly
-omits items (`schema/v2/ThreadTurnsListResponse.json:2309`). Schema root:
-the generated public app-server schema, kept outside the repository.
+omits items (`schema/v2/ThreadTurnsListResponse.json:2309`). Paths are relative to
+the pinned Codex 0.170.0 generated public app-server schema.
 
 Even `notLoaded` is unsafe: `Turn.error.message` and `additionalDetails` have no
 length bounds (`schema/v2/ThreadTurnsListResponse.json:2272-2301`). The initially
