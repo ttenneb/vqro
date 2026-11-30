@@ -40,9 +40,15 @@ otherwise it is `could_not_resume` with a reason and any observed resource/host 
 session-attempt fence also prevents concurrent or uncertain launch replay during this extension lifetime.
 The account-cutover claim admission is unchanged and cannot authorize this path.
 
-On native resume, the bridge requests RPC `get_messages` before registration and projects a bounded tail
-as final historical message/tool items (`historical:true`). No native transcript file is read. Native
-history retrieval failure is reported as `incomplete:history`; item coverage stays `tail`, not a claim of
-complete reconstruction. Historical items never create an input receipt or a live turn.
+On native resume, the bridge reads Pi's published `sessionFile` read-only on the execution host:
+a header of at most4KiB and a tail of at most512KiB, retaining at most4096 entries and128 historical
+message/tool items (`historical:true`). Session-v3 header/id validation and parent-id traversal exclude
+abandoned branches within the window; traversal stops at a compaction boundary. It never opens an
+unbounded `get_messages` RPC (Pi provides no paging/limit), so large history cannot overflow and close
+the native transport. Native `messageCount` supplies the visible “N earlier messages not shown” note;
+unknown counts are not invented. Unreadable/unknown format or an unrepresentable tail shows
+“earlier conversation too large to show here”. Omissions mark `incomplete:history`; coverage stays
+`tail`, not a claim of complete reconstruction. Historical items never create an input receipt or a
+live turn; the runtime remains running and its delivery gate stays closed.
 
 Tests use fake Pi, an independent non-Pi provider, and private real core/backend/TUI services. Real provider-backed prompts, multiline editor UI, Windows and remote relay are not claimed.

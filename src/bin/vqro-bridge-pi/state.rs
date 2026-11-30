@@ -305,7 +305,12 @@ impl Agent {
         }
         value
     }
-    /// Project only the bounded tail supplied by native RPC, never read session files.
+    pub fn historical_notice(&mut self,text:&str) {
+        self.incomplete.insert("history".into());
+        self.store("notice","history",json!({"text":text,"severity":"info"}),true);
+    }
+
+    /// Project only the bounded tail selected by the read-only session-file loader.
     pub fn historical_messages(&mut self,data:&Value) {
         let Some(messages)=data["messages"].as_array() else {self.incomplete.insert("history".into());return;};
         for message in messages.iter().skip(messages.len().saturating_sub(ENTITY_COUNT / 2)) {

@@ -1,5 +1,6 @@
 //! Headless Pi agent-v0 provider. Backends own the bridge; this bridge owns one native child.
 mod native;
+mod history;
 mod admission;
 mod contract;
 mod state;
@@ -147,9 +148,21 @@ async fn main()->Result<()> {
         anyhow::bail!("native Pi did not confirm startup/account binding; no agent endpoint registered");
     }
     if resuming {
-        match native.call("get_messages",json!({}),Duration::from_secs(5)).await {
-            Ok(reply) if reply.success=>shared.agent.lock().unwrap().historical_messages(&reply.data),
-            _=>{shared.agent.lock().unwrap().incomplete.insert("history".into());}
+        // Pi get_messages has no paging and can kill the native transport at MAX_RECORD.
+        // Read only its published session file, with bounded IO, on the execution host.
+        let metadata=startup.as_ref().unwrap().data.clone();
+        let tail=tokio::time::timeout(Duration::from_secs(2),tokio::task::spawn_blocking(move||history::load(&metadata)))
+            .await.ok().and_then(Result::ok).flatten();
+        let mut agent=shared.agent.lock().unwrap();
+        if let Some(tail)=tail {
+            agent.historical_messages(&tail.messages);
+            match tail.omitted {
+                Some(n) if n>0=>agent.historical_notice(&format!("{n} earlier messages not shown")),
+                None=>agent.historical_notice("earlier messages not shown"),
+                _=>{}
+            }
+        } else {
+            agent.historical_notice("earlier conversation too large to show here");
         }
     }
     // Real Pi uses a commands/models container, older fixtures may return the array directly.

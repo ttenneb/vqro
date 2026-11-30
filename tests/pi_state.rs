@@ -35,6 +35,9 @@ fn resumed_history_is_bounded_final_and_not_a_live_turn() {
     assert_eq!(last["value"]["content"][0]["text"],"past 399");
     assert_eq!(a.state(),"idle");
     assert!(a.receipts.is_empty());
+    a.historical_notice("272 earlier messages not shown");
+    assert_eq!(a.journal.entity("notice","history").unwrap().1["text"],"272 earlier messages not shown");
+    assert_eq!(a.state(),"idle");
 }
 
 /// #119 P2 (vqro-lead-secondary's control): a correlated origin belongs to the one entity its user message_start
