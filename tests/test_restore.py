@@ -251,6 +251,16 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(self.records.get("v")["kind"], "agent")
         self.assertFalse(self.methods("resource.spawn"))
 
+    def test_durable_agent_view_family_skips_shell_restore_without_live_facts(self):
+        self.ext.entries['doc/agent-restore/views/v'] = {'version': 1, 'value': {}}
+        self.ext.entries['doc/agent-restore/other'] = {'version': 1, 'value': {}}
+        self.assertEqual(restore.agent_restore_views(self.ext), {'v'})
+        self.end_restart()
+        self.run_pass()
+        self.assertEqual(self.records.get('v')['kind'], 'agent')
+        self.assertFalse(self.methods('resource.spawn'))
+        self.assertFalse(self.methods('resource.forget'))
+
     def test_plain_osc_status_is_not_agent_ownership(self):
         self.ext.resources["r1"]["status"] = {"app": "build", "state": "working"}
         self.end_restart()

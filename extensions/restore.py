@@ -70,8 +70,10 @@ class Records:
 
 
 def agent_restore_views(ext):
-    """Slice 3 adds its durable document lookup together with its owning manifest."""
-    return set()
+    """Key presence reserves these views for native agent restart policy."""
+    prefix = "doc/agent-restore/views/"
+    with ext.cache_lock:
+        return {key[len(prefix):] for key in ext.entries if key.startswith(prefix)}
 
 
 def agent_hosts(entries, resources, live):
