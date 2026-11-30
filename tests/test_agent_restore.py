@@ -648,13 +648,14 @@ class Tests(unittest.TestCase):
         self.assertIn('subagents separately', notices[0]['text'])
         action = notices[0]['chips'][0]
         self.assertEqual(action['command'], 'agent-restore.unpause')
+        expected_binding = self.ext.version('view/agents-r2')
         result = self.policy.unpause(action['args'])
         self.assertEqual(result['state'], 'accepted')
         self.assertEqual([row['scope'] for row in self.resumes], ['agent:r3'])
         self.assertTrue(all(args['scope'] == 'agent:r3' for name, args in self.invokes if name == 'coord.scope'))
         self.assertEqual(self.attempts.get('agents-r2')['state'], 'unpaused')
         self.assertIsNone(self.ext.value('menu/agent-restore.unpause.agents-r2'))
-        self.assertIn(('agents.bind', {'view': 'agents-r2', 'resource': 'r3', 'notice_items': []}), self.invokes)
+        self.assertIn(('agents.bind', {'view': 'agents-r2', 'resource': 'r3', 'expect': expected_binding, 'notice_items': []}), self.invokes)
         self.assertFalse(self.launches + self.pauses + self.ext.effects)
 
     def test_non_owner_unpause_does_not_invoke_coordination_or_launch(self):
@@ -663,6 +664,44 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(VqroError, 'workspace owner'):
             self.policy.unpause({'view': 'agents-r2'})
         self.assertFalse(self.invokes + self.launches + self.resumes)
+
+    def test_unpause_rejects_fresh_binding_even_if_local_cache_is_stale(self):
+        from types import SimpleNamespace
+        self.confirmed_restored_agent()
+        row = copy.deepcopy(self.ext.entries['view/agents-r2'])
+        row['version'] += 1
+        row['value']['resource'] = 'r8'
+        original = self.ext.call
+        def call(name, args):
+            if name == 'workspace.get' and args.get('key') == 'view/agents-r2':
+                return copy.deepcopy(row)
+            return original(name, args)
+        self.ext.vqro = SimpleNamespace(call=call)
+        with self.assertRaisesRegex(VqroError, 'binding changed'):
+            self.policy.unpause({'view': 'agents-r2'})
+        self.assertFalse(self.resumes + self.launches)
+
+    def test_unpause_inflight_scope_preserves_a_new_public_binding(self):
+        self.confirmed_restored_agent()
+        human = dict(copy.deepcopy(self.agent), id='r8', state='live', available=True)
+        human['data']['agent']['session'] = {'id': 'human-session', 'native': {'file': '/human/history'}}
+        self.ext.resources['r8'] = human
+        record_launch(self.ext, human, 'agents-r8', 'pi', {'configuration': 'selected', 'account': None})
+        original = self.ext.invoke
+        def invoke(name, args):
+            result = original(name, args)
+            if name == 'coord.scope' and args.get('action') == 'resume':
+                entry = dict(self.ext.value('view/agents-r2'), resource='r8', agent_binding=True, publication_paused=False)
+                self.ext.apply([{'op': 'set', 'key': 'view/agents-r2', 'value': entry}], 'concurrent public bind')
+            return result
+        self.ext.invoke = invoke
+        result = self.policy.unpause({'view': 'agents-r2'})
+        self.assertEqual(result['state'], 'accepted')
+        self.assertEqual([row['scope'] for row in self.resumes], ['agent:r3'])
+        self.assertEqual(self.ext.value('view/agents-r2')['resource'], 'r8')
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['resource'], 'r8')
+        self.assertFalse(self.launches)
+        self.assertTrue(any('previous agent' in notice[0] for notice in self.ext.notices))
 
     def test_unpause_refused_or_uncertain_scope_is_not_retried(self):
         self.confirmed_restored_agent()

@@ -545,16 +545,20 @@ class Restore:
         if not owner or (self.ext.caller() or {}).get('principal') != owner:
             raise VqroError('Only the human workspace owner can unpause a restored agent.', 'not_authorized')
         view = args.get('view') or (args.get('context') or {}).get('view')
-        record = self.ext.value(PREFIX + str(view))
+        saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + str(view)})
+        record = (saved or {}).get('value')
         attempt = self.attempts.get(str(view)) or {}
         if not isinstance(record, dict) or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
             raise VqroError('No confirmed restored runtime is available; use Start fresh.', 'unavailable')
         if record.get('account_unknown'):
             raise VqroError('cannot unpause: account binding unknown after a switch', 'unavailable')
         rid = record['resource']
-        entry = self.ext.value('view/' + view) or {}
-        if not entry or (not entry.get('publication_paused') and entry.get('resource') != rid):
-            raise VqroError('Restored view binding changed; nothing unpaused.', 'conflict')
+        try:
+            binding = self.binding_snapshot(view, record)
+            if binding['value'].get('resource') != rid:
+                raise ViewSuperseded()
+        except ViewSuperseded as error:
+            raise VqroError('Restored view binding changed; nothing unpaused.', 'conflict') from error
         rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
         resource = next((row for row in rows if row.get('id') == rid), {})
         if resource.get('kind') != 'agent' or resource.get('state') != 'live' or not resource.get('available') \
@@ -568,14 +572,23 @@ class Restore:
             raise VqroError('Unpause was not confirmed; no automatic retry.', 'unavailable')
         self.attempts.put(view, dict(attempt, state='unpaused'))
         try:
+            self.binding_snapshot(view, record, binding['version'])
             if view in self.cards:
                 self.ext.publish(view, None)
-            self.ext.invoke('agents.bind', {'view': view, 'resource': rid, 'notice_items': []})
+            try:
+                self.ext.invoke('agents.bind', {'view': view, 'resource': rid, 'expect': binding['version'], 'notice_items': []})
+            except VqroError as error:
+                if error.kind == 'conflict':
+                    raise ViewSuperseded() from error
+                raise
             self.cards.discard(view)
             self.menu(view, False)
+            self.ext.notify('Unpaused this agent only; unpause subagents separately for now.', 'ok')
+        except ViewSuperseded:
+            self.superseded(view, record, self.ext.epoch)
+            self.ext.notify('Unpause accepted for the previous agent; the current pane was preserved.', 'warn')
         except VqroError:
             self.ext.notify('Unpause accepted; pane refresh unconfirmed. Do not replay the command.', 'warn')
-        self.ext.notify('Unpaused this agent only; unpause subagents separately for now.', 'ok')
         return result
 
     def fresh(self, args):
