@@ -59,15 +59,23 @@ class AgentsTests(unittest.TestCase):
                 self.assertEqual([effect['resource'] for effect in effects],['r2'])
 
     def test_agents_popup_rows_keep_selected_resource_not_origin_pane(self):
+        self.check_popup_row_target('agents-r2')
+
+    def test_agents_popup_from_bound_agents_list_keeps_selected_row(self):
+        self.check_popup_row_target('agents-list')
+
+    def check_popup_row_target(self, origin_view):
         self.stoppable()
         self.declare_settings()
         self.core.resources['r8'] = copy.deepcopy(self.core.resources['r2'])
         self.core.resources['r8']['id'] = 'r8'
         self.agents.event('resource', {'id': 'r2'})
         self.agents.event('resource', {'id': 'r8'})
-        origin = {'view': 'agents-r2', 'resource': 'r2', 'resource_kind': 'agent'}
+        if origin_view == 'agents-list':
+            self.command('bind', view=origin_view, resource='r2')
+        origin = {'view': origin_view, 'resource': 'r2', 'resource_kind': 'agent'}
         popup = self.command('list', context=origin)['client']['popup']['view']
-        row = next(item for item in self.core.live[popup]['items'] if item.get('args') == {'resource': 'r8'})
+        row = next(item for item in self.core.live[popup]['items'] if item.get('args', {}).get('resource') == 'r8')
         context = dict(origin, panel=popup, panel_view=popup)
         selected = []
         original = self.agents.agent
@@ -479,7 +487,7 @@ class AgentsTests(unittest.TestCase):
         self.assertEqual(self.core.live["agents-r2"]["items"][0]["command"], "agents.config", "panel row opens it too")
         self.command("list")
         row = self.core.live["agents-list"]["items"][0]
-        self.assertIn({"label": "Agent settings…", "command": "agents.config", "args": {"resource": "r2"}}, row["menu"])
+        self.assertIn({"label": "Agent settings…", "command": "agents.config", "args": {"resource": "r2", "selected_resource": "r2"}}, row["menu"])
         popup = self.command("config", context={"view": "agents-r2"})
         panel = self.core.live[popup["client"]["popup"]["view"]]
         model = next(r for r in panel["items"] if r.get("type") == "select" and r["text"] == "Model")
@@ -613,17 +621,17 @@ class AgentsTests(unittest.TestCase):
     def test_agents_list_rows_offer_stop_and_forget_only_when_unavailable(self):
         self.stoppable()
         self.command("list")
-        row = next(row for row in self.core.live["agents-list"]["items"] if row.get("args") == {"resource": "r2"})
-        self.assertIn({"label": "Stop agent…", "command": "agents.stop", "args": {"resource": "r2"}}, row["menu"])
+        row = next(row for row in self.core.live["agents-list"]["items"] if row.get("args", {}).get("resource") == "r2")
+        self.assertIn({"label": "Stop agent…", "command": "agents.stop", "args": {"resource": "r2", "selected_resource": "r2"}}, row["menu"])
         self.assertNotIn("agents.forget", json.dumps(row["menu"]))
         self.core.resources["r2"]["available"] = False
         self.command("list")
-        row = next(row for row in self.core.live["agents-list"]["items"] if row.get("args") == {"resource": "r2"})
-        self.assertIn({"label": "Forget agent", "command": "agents.forget", "args": {"resource": "r2"}}, row["menu"])
+        row = next(row for row in self.core.live["agents-list"]["items"] if row.get("args", {}).get("resource") == "r2")
+        self.assertIn({"label": "Forget agent", "command": "agents.forget", "args": {"resource": "r2", "selected_resource": "r2"}}, row["menu"])
         self.assertEqual(row["badges"], [{"text": "unknown", "style": "warn"}])
         del self.core.resources["r2"]["host"]  # no bridge terminal: Stop is not offered, Forget still is
         self.command("list")
-        row = next(row for row in self.core.live["agents-list"]["items"] if row.get("args") == {"resource": "r2"})
+        row = next(row for row in self.core.live["agents-list"]["items"] if row.get("args", {}).get("resource") == "r2")
         self.assertEqual([item["label"] for item in row["menu"]], ["Show", "Forget agent"])
 
     def test_disconnected_agents_say_unknown_since_or_that_their_bridge_is_dead(self):
@@ -721,6 +729,23 @@ class AgentV0Tests(unittest.TestCase):
             self.command("send", resource="r2", mode="boundary", text="x")
         self.assertEqual(caught.exception.kind, "unsupported")
         self.assertEqual(len(self.native()), 1)
+
+    def test_bound_agents_list_pane_queue_menu_uses_current_binding(self):
+        for rid in ('r8', 'r9'):
+            self.core.resources[rid] = copy.deepcopy(self.core.resources['r2'])
+            self.core.resources[rid]['id'] = rid
+            self.core.resources[rid]['data']['agent']['queue'] = [{'mode': 'settle', 'preview': rid}]
+            self.agents.event('resource', {'id': rid})
+        self.command('bind', view='agents-list', resource='r8')
+        queue = next(row for row in self.agents.bottom_rows(self.core.resources['r8']) if row.get('id') == 'queue')
+        action = queue['menu'][0]
+        context = {'view': 'agents-list', 'panel': 'agents-list', 'panel_view': 'agents-list',
+                   'resource': 'r8', 'resource_kind': 'agent'}
+        self.command('bind', view='agents-list', resource='r9')
+        self.core.calls.clear()
+        self.core.handlers[action['command']](dict(action['args'], context=context))
+        self.core.handlers[action['command']](dict(action['args'], selected_resource='r2', context=context))
+        self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r9', 'r9'])
 
     def test_interrupt_and_queue_clear_use_v0_ops(self):
         self.command("abort", resource="r2")

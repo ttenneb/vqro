@@ -1118,7 +1118,8 @@ class Agents:
         target = context.get('view')
         panel = context.get('panel_view')
         # Popup/list rows name their own target; view still names the originating pane.
-        selected_row = bool(args.get('resource') and panel and (panel == 'agents-list' or panel != target))
+        selected_row = bool(args.get('resource') and
+                            (args.get('selected_resource') == args['resource'] or (panel and panel != target)))
         if isinstance(target, str) and target and not selected_row:
             key = 'view/' + target
             cached = self.ext.value(key) or {}
@@ -2076,16 +2077,18 @@ class Agents:
         return {"client": {"popup": {"view": "agents-list", "width": 80}}}
 
     def publish_list(self):
+        def row_args(r):
+            return {"resource": r["id"], "selected_resource": r["id"]}
         rows = [{"text": label(r.get("name") or "Agent")+" "+r["id"], "description": status(r),
-                 "command": "agents.show", "args": {"resource": r["id"]},
+                 "command": "agents.show", "args": row_args(r),
                  "badges": [{"text": "ended", "style": "dim"}] if ended(r) else
                            [] if r.get("available") else [unknown_badge(self.ext, r)],
-                 "menu": [{"label": "Show", "command": "agents.show", "args": {"resource": r["id"]}},
-                          *([{"label": "Agent settings…", "command": "agents.config", "args": {"resource": r["id"]}}]
+                 "menu": [{"label": "Show", "command": "agents.show", "args": row_args(r)},
+                          *([{"label": "Agent settings…", "command": "agents.config", "args": row_args(r)}]
                             if self.has_settings(r) and r.get("available") else []),
-                          *([{"label": "Stop agent…", "command": "agents.stop", "args": {"resource": r["id"]}}]
+                          *([{"label": "Stop agent…", "command": "agents.stop", "args": row_args(r)}]
                             if self.can_stop(r) else []),
-                          *([{"label": "Forget agent", "command": "agents.forget", "args": {"resource": r["id"]}}]
+                          *([{"label": "Forget agent", "command": "agents.forget", "args": row_args(r)}]
                             if not r.get("available") and not ended(r) else [])]}
                 for r in self.ext.resources.values() if r.get("kind") == "agent"]
         count = len(rows)
