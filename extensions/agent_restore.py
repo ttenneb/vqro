@@ -296,7 +296,7 @@ class Restore:
         try:
             self.menu(view, False)
             value = mapping((row or {}).get('value'))
-            if value.get('resource'):
+            if value.get('resource') and value.get('publication_paused') is not True:
                 self.ext.invoke('agents.bind', {'view': view, 'resource': value['resource'], 'expect': row['version'],
                                                'notice_items': value.get('agent_notice') or []})
         except VqroError:

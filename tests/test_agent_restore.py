@@ -533,6 +533,33 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.launches)
         self.assert_human_binding_preserved(core)
 
+    def test_newer_public_bind_then_null_stays_suspended_before_and_during_restore(self):
+        for when in ('before', 'inflight'):
+            with self.subTest(when=when):
+                self.setUp()
+                controller, core = self.public_binding_harness()
+                def suspend():
+                    self.human_rebind(controller)
+                    controller.bind({'view': 'agents-r2', 'resource': None})
+                    self.assertTrue(core.value('view/agents-r2')['publication_paused'])
+                if when == 'before':
+                    suspend()
+                else:
+                    self.resumed = True
+                    original = self.ext.invoke
+                    def invoke(name, args):
+                        if name == 'pi.restore':
+                            suspend()
+                        return original(name, args)
+                    self.ext.invoke = invoke
+                self.done()
+                self.policy.reconcile()
+                self.assertEqual(core.value('view/agents-r2')['resource'], 'r8')
+                self.assertTrue(core.value('view/agents-r2')['publication_paused'])
+                self.assertNotIn('agents-r2', core.live)
+                self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['resource'], 'r8')
+                self.assertFalse(any(row['scope'] == 'agent:r8' for row in self.pauses))
+
     def test_public_bind_during_pending_launch_does_not_replace_live_human_agent(self):
         controller, core = self.public_binding_harness()
         self.resumed = True
