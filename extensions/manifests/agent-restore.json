@@ -7,6 +7,7 @@
   "provides": ["doc/agent-restore/views/*", "command/agent-restore.unpause", "command/agent-restore.fresh", "command/agent-restore.close"],
   "needs": [{"cap": "ability/vqro.operational-domains@1", "why": "Durable bounded restore no-replay claims"}],
   "works_with": [
+    {"cap": "command/claude-code.restore", "suggest": "claude-code", "without": "Claude restore remains unavailable; Start fresh stays explicit."},
     {"cap": "data/restore.pass", "suggest": "restore", "without": "Cards wait until the shell restore pass publishes completion or disabled status."},
     {"cap": "ability/vqro.resource.forget", "suggest": "herdr", "without": "Finished bridge terminals remain retained."},
     {"cap": "doc/settings/accounts", "suggest": "accounts", "without": "Named account restore is unavailable."},
