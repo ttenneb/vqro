@@ -15,6 +15,15 @@ fn state() -> State {
     s
 }
 #[test]
+fn restore_history_notice_does_not_invent_native_session_or_messages() {
+    let mut s = State::new("boot".into());
+    s.restored_history_notice();
+    assert_eq!(s.journal.entity("notice", "restore-history").unwrap().1["text"], "earlier messages are not shown");
+    assert!(s.session.is_none());
+    s.refresh();
+    assert!(s.journal.entity("notice", "restore-history").is_some());
+}
+#[test]
 fn completed_content_blocks_sharing_api_id_do_not_overwrite_each_other() {
     let mut s = state();
     for (uuid, text) in [("a1", "first"), ("a2", "second")] {

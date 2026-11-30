@@ -28,6 +28,9 @@ struct Args {
     /// Private named subscription descriptor; only an opaque keychain reference, never a token.
     #[arg(long)]
     launch_credential: Option<String>,
+    /// Exact reboot resume, separate from account-cutover admission. No input is sent.
+    #[arg(long)]
+    restore_session: Option<String>,
     #[arg(last = true, required = true)]
     native: Vec<String>,
 }
@@ -144,6 +147,10 @@ async fn run(args: Args) -> Result<()> {
         .unwrap_or(std::env::current_dir()?)
         .canonicalize()?;
     let argv = launch::controlled(args.native).map_err(anyhow::Error::msg)?;
+    // Validate before backend registration, credential lookup or native spawn.
+    if let Some(session) = &args.restore_session {
+        launch::resume(Vec::new(), session).map_err(anyhow::Error::msg)?;
+    }
     let shared = Shared::new(boot, name.clone(), instance.clone());
     let mut life = lifetime(&shared)?;
     shared.set_lifetime(life.clone());
@@ -159,6 +166,9 @@ async fn run(args: Args) -> Result<()> {
         let mut state = shared.state.lock().unwrap();
         state.account = account;
         state.principal = args.endpoint_principal;
+        if args.restore_session.is_some() {
+            state.restored_history_notice();
+        }
     }
     let env: HashMap<_, _> = std::env::vars().collect();
     // A restart/resume must not request the native interrupted-turn rescue path. A later explicit
@@ -207,6 +217,10 @@ async fn run(args: Args) -> Result<()> {
         startup
     } else {
         argv.clone()
+    };
+    let startup_argv = match args.restore_session {
+        Some(session) => launch::resume(startup_argv, &session).map_err(anyhow::Error::msg)?,
+        None => startup_argv,
     };
     // Only the child startup argv is wrapped. Restart config retains canonical native argv.
     shared

@@ -7,11 +7,12 @@ and native user settings remain in the backend-owned, explicit Claude executable
 import json
 from pathlib import Path
 import sys
+import time
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError
 from vqro_display import label
-from account_credentials import choose as choose_account, environment as account_environment, runtime_environment, require_fresh, credential_backend
+from account_credentials import snapshot as account_snapshot, choose as choose_account, environment as account_environment, runtime_environment, require_fresh, credential_backend
 from agent_restore import launch_metadata
 from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes
 SETTINGS = 'doc/settings/claude-code'
@@ -38,7 +39,9 @@ def bridge_argv(runtime, principal, account=None):
 class ClaudeCode:
     def __init__(self, ext):
         self.ext = ext
+        self._restore_attempts = set()
         for name, fn, title in [('new', self.new, 'New Claude Code agent (headless)'),
+                                ('restore', self.restore, 'Restore exact Claude Code session (paused)'),
                                 ('settings', self.settings, 'Claude Code headless runtime settings'),
                                 ('configure', self.configure, 'Configure Claude Code executable/options')]:
             ext.command('claude-code.' + name, title)(self.guarded(fn))
@@ -100,6 +103,80 @@ class ClaudeCode:
                         restore=launch_metadata(self.ext, runtime, account))
         result['principal'] = principal
         return result
+
+    def restore(self, args):
+        """One reboot attempt; never use cutover admission or open coordination permits."""
+        host = None
+        def failed(reason):
+            return {'outcome': 'could_not_resume', 'reason': reason,
+                    **({'host': host} if host else {})}
+        try:
+            view, record = args.get('view'), args.get('record')
+            if not isinstance(view, str) or not view or '/' in view or not isinstance(record, dict):
+                return failed('invalid restore record')
+            entry = self.ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view})
+            if not entry or entry.get('value') != record or record.get('runtime') != 'claude-code':
+                return failed('durable restore record changed')
+            session = (record.get('session') or {}).get('id')
+            if not isinstance(session, str) or not session or len(session) > 128 or session.startswith('-') or any(ord(c) < 32 for c in session):
+                return failed('invalid exact native session')
+            resources = self.ext.vqro.call('resource.list', {}).get('resources', [])
+            for row in resources:
+                data = row.get('data', {}).get('agent', {})
+                if row.get('kind') == 'agent' and row.get('available') and (data.get('session') or {}).get('id') == session:
+                    return failed('native session already attached')
+            configured = self.ext.vqro.call('workspace.get', {'key': SETTINGS})
+            options = runtimes(configured['value'] if configured else DEFAULTS)
+            runtime = next((r for r in options if r['name'] == record.get('configuration')), None)
+            if runtime is None:
+                return failed('recorded runtime configuration unavailable')
+            provider, cwd, principal = (record.get(k) for k in ('provider', 'cwd', 'principal'))
+            if not all(isinstance(v, str) and v for v in (provider, cwd, principal)):
+                return failed('recorded backend, cwd or principal missing')
+            account = None
+            binding = record.get('account')
+            if binding is not None:
+                rows, revision = account_snapshot(self.ext)
+                account = next((r for r in rows if r['id'] == binding.get('account')), None)
+                if account is None or revision != binding.get('revision') or binding.get('ref') != {'secret_ref': account.get('secret_ref'), 'host': account.get('host')}:
+                    return failed('recorded account binding changed')
+                if account['kind'] != 'subscription' or account.get('host') != provider:
+                    return failed('recorded account/backend unsupported')
+                credential_backend(self.ext, provider)
+            env = account_environment(account, runtime_environment('claude', runtime))
+            env['VQRO_PRINCIPAL'] = principal
+            argv = bridge_argv(runtime, principal, account)
+            at = argv.index('--')
+            argv[at:at] = ['--restore-session', session]
+            model = record.get('model') or {}
+            for field, flag in (('id', '--model'), ('effort', '--effort')):
+                if model.get(field):
+                    argv.extend([flag, model[field]])
+            attempts = getattr(self, '_restore_attempts', set())
+            self._restore_attempts = attempts
+            if session in attempts:
+                return failed('resume already attempted; inspect existing host, do not retry')
+            attempts.add(session)  # retained even if spawn/confirmation is uncertain
+            result = self.ext.vqro.call('resource.spawn', {'bridge': True,
+                'name': 'claude-code-restore-' + uuid.uuid4().hex[:12], 'argv': argv,
+                'env': env, 'provider': provider, 'cwd': cwd})
+            host = result.get('resource', {}).get('id')
+            if not host:
+                return failed('launch outcome unconfirmed; do not retry')
+            # Fresh endpoints have no permit (coordination_engine Engine.permits starts empty).
+            # Neither route initialization nor coord.scope resume is invoked here.
+            end = time.monotonic() + 12
+            while True:
+                rows = self.ext.vqro.call('resource.list', {'host': host}).get('resources', [])
+                for row in rows:
+                    data = row.get('data', {}).get('agent', {})
+                    if row.get('kind') == 'agent' and row.get('available') and (data.get('session') or {}).get('id') == session:
+                        return {'outcome': 'resumed', 'resource': row['id'], 'host': host}
+                if time.monotonic() >= end:
+                    return failed('native resume not confirmed; no prompt sent; do not retry')
+                time.sleep(.1)
+        except VqroError as error:
+            return failed(str(error) + '; no automatic retry')
 
     def settings(self, args):
         self.ext.fresh()

@@ -1,0 +1,96 @@
+"""Reboot restore uses fake public primitives, no login or native files."""
+import copy
+import unittest
+from unittest.mock import patch
+from test_claude_code_launcher import MODULE, launcher
+
+
+class RestoreTests(unittest.TestCase):
+    def setUp(self):
+        self.obj = launcher([{'name': 'claude', 'argv': ['claude']}])
+        self.record = {'runtime': 'claude-code', 'configuration': 'claude',
+                       'provider': 'private', 'cwd': '/work', 'principal': 'p:restored',
+                       'session': {'id': 'exact-session'}, 'account': None,
+                       'model': {'id': 'model', 'effort': 'high'}}
+        self.durable = copy.deepcopy(self.record)
+        self.calls = []
+        self.existing = []
+        self.confirm = True
+        self.obj.ext.vqro.call = self.call
+
+    def call(self, method, args):
+        self.calls.append((method, args))
+        if method == 'workspace.get':
+            if args['key'].startswith('doc/agent-restore/'):
+                return {'value': self.durable}
+            return {'value': {'runtimes': [{'name': 'claude', 'argv': ['claude']}]}}
+        if method == 'resource.spawn':
+            return {'resource': {'id': 'host-new'}}
+        if method == 'resource.list':
+            if not args:
+                return {'resources': self.existing}
+            return {'resources': [{'id': 'agent-new', 'kind': 'agent', 'available': True,
+                     'data': {'agent': {'session': {'id': 'exact-session' if self.confirm else 'wrong'}}}}]}
+        raise AssertionError(method)
+
+    def restore(self):
+        return self.obj.restore({'view': 'agents-r1', 'record': self.record})
+
+    def test_exact_resume_no_delivery_or_gate_open(self):
+        self.assertEqual(self.restore(), {'outcome': 'resumed', 'resource': 'agent-new', 'host': 'host-new'})
+        params = next(args for method, args in self.calls if method == 'resource.spawn')
+        self.assertEqual(params['provider'], 'private')
+        self.assertEqual(params['env']['VQRO_PRINCIPAL'], 'p:restored')
+        argv = params['argv']
+        self.assertEqual(argv[argv.index('--restore-session') + 1], 'exact-session')
+        self.assertEqual(argv[-4:], ['--model', 'model', '--effort', 'high'])
+        self.assertEqual(sum(m == 'resource.spawn' for m, _ in self.calls), 1)
+        self.assertTrue(all(m in ('workspace.get', 'resource.list', 'resource.spawn') for m, _ in self.calls))
+
+    def test_repeated_attempt_never_spawns_a_second_host(self):
+        self.restore()
+        self.assertEqual(self.restore()['outcome'], 'could_not_resume')
+        self.assertEqual(sum(m == 'resource.spawn' for m, _ in self.calls), 1)
+
+    def test_changed_record_cannot_spawn(self):
+        self.durable['cwd'] = '/other'
+        self.assertEqual(self.restore()['outcome'], 'could_not_resume')
+        self.assertFalse(any(m == 'resource.spawn' for m, _ in self.calls))
+
+    def test_existing_session_cannot_spawn(self):
+        self.existing = [{'kind': 'agent', 'available': True,
+                          'data': {'agent': {'session': self.record['session']}}}]
+        self.assertEqual(self.restore()['outcome'], 'could_not_resume')
+        self.assertFalse(any(m == 'resource.spawn' for m, _ in self.calls))
+
+    def test_named_account_exact_binding_uses_existing_named_launch(self):
+        binding = {'account': 'named', 'ref': {'secret_ref': 'a' * 32, 'host': 'private'}, 'revision': 7}
+        self.record['account'] = binding
+        self.durable = copy.deepcopy(self.record)
+        account = {'id': 'named', 'kind': 'subscription', 'runtime': 'claude', 'provider': 'anthropic',
+                   'label': 'Private', 'secret_ref': 'a' * 32, 'host': 'private'}
+        with patch.object(MODULE, 'account_snapshot', return_value=([account], 7)), \
+             patch.object(MODULE, 'credential_backend') as backend:
+            self.assertEqual(self.restore()['outcome'], 'resumed')
+        backend.assert_called_once_with(self.obj.ext, 'private')
+        params = next(a for m, a in self.calls if m == 'resource.spawn')
+        self.assertIn('--launch-credential', params['argv'])
+
+    def test_named_account_revision_change_refuses_without_spawn(self):
+        self.record['account'] = {'account': 'named', 'ref': {}, 'revision': 6}
+        self.durable = copy.deepcopy(self.record)
+        with patch.object(MODULE, 'account_snapshot', return_value=([], 7)):
+            self.assertEqual(self.restore()['outcome'], 'could_not_resume')
+        self.assertFalse(any(m == 'resource.spawn' for m, _ in self.calls))
+
+    def test_wrong_native_readback_is_not_success_or_retried(self):
+        self.confirm = False
+        with patch.object(MODULE.time, 'monotonic', side_effect=[0, 13]):
+            result = self.restore()
+        self.assertEqual(result['outcome'], 'could_not_resume')
+        self.assertEqual(result['host'], 'host-new')
+        self.assertEqual(sum(m == 'resource.spawn' for m, _ in self.calls), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

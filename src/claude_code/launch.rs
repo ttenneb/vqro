@@ -61,6 +61,17 @@ pub fn controlled(mut argv: Vec<String>) -> Result<Vec<String>, &'static str> {
     );
     Ok(argv)
 }
+/// Add an exact reboot resume after controlled launch validation, never a prompt or continuation.
+pub fn resume(mut argv: Vec<String>, session: &str) -> Result<Vec<String>, &'static str> {
+    if session.is_empty() || session.len() > 128 || session.starts_with('-')
+        || session.chars().any(char::is_control)
+    {
+        return Err("invalid exact native resume session");
+    }
+    argv.extend(["--resume".into(), session.into()]);
+    Ok(argv)
+}
+
 /// Private launch descriptor: opaque reference only, never a token or authenticated identity.
 #[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +155,16 @@ pub fn credential_host_supported(named: bool, windows: bool) -> Result<(), &'sta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_restore_adds_only_resume_and_refuses_ambiguous_session() {
+        let base = super::controlled(vec!["claude".into()]).unwrap();
+        let resumed = super::resume(base.clone(), "native-exact").unwrap();
+        assert_eq!(&resumed[..base.len()], base);
+        assert_eq!(&resumed[base.len()..], ["--resume", "native-exact"]);
+        for session in ["", "--continue", "bad\nvalue"] {
+            assert!(super::resume(base.clone(), session).is_err());
+        }
+    }
     #[test]
     fn windows_named_launch_refuses_before_bootstrap_or_effects() {
         assert_eq!(

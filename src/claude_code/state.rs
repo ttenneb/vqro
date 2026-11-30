@@ -283,6 +283,9 @@ impl State {
         self.incomplete.insert("items".into());
         false
     }
+    pub fn restored_history_notice(&mut self) {
+        self.put("notice", "restore-history", json!({"text":"earlier messages are not shown"}));
+    }
     pub fn refresh(&mut self) {
         let caps = self.declarations(false);
         if self.last_caps != caps {
