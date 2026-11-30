@@ -507,10 +507,10 @@ existing status consumers and partial resource events (`src/events.rs`) work unc
   `data.restart {id: opaque string, previous_argv?: string[]|null}`. This is observed event evidence, not a
   survival guarantee or an inferred restart from disconnect/generation. Optional opaque `data.execution` identifies
   the terminal's root execution independently of resource incarnation; only compare within the same resource
-  identity. A changed value evidences replacement, never survival or completion. Herdr currently qualifies it for
-  direct local Linux connections using native process and OS boot/start observations (no PID-only fallback);
-  wrappers, remote/other platforms and failed observations omit it. A restart before subscription with no prior
-  execution observation is a known notice gap. Optional `data.foreground {name,argv}` reports a bounded native
+  identity. A changed value evidences replacement, never survival or completion. Herdr currently omits it on
+  every transport: native pid, stable core.id and terminal created_ms cannot rule out pid reuse through native
+  restarts. No local OS probe, executable-name heuristic or PID-only identity is substituted. A kept restart
+  completed before subscription is therefore a known notice gap. Optional `data.foreground {name,argv}` reports a bounded native
   foreground-program observation (herdr); absence means unknown. It does not change creation `argv` or root
   execution identity. Unknown facts remain opaque.
   An empty `argv` means the provider's default shell for its host (`$SHELL` on Unix, `%ComSpec%` or PowerShell on

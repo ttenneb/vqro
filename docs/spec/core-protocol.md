@@ -560,10 +560,10 @@ native restart counter; a restart completed before subscription is not fabricate
 An optional provider-defined `data.execution` string identifies the terminal's current root execution, independently
 of the resource incarnation. It is opaque and comparable only within that resource identity. A changed observation
 is replacement evidence, not proof of survival/completion; absence stays unknown. The herdr adapter currently
-qualifies it on direct local Linux connections from the native root process plus OS boot/process-start facts.
-Remote/wrapped connections, other hosts/platforms and failed OS reads omit it. No guessed reconnect counter or
-PID-only identity is substituted. The restore extension can then say the previous program ended while vqro was
-not connected; without both observations and without a restart event, the notice is an explicit known gap.
+omits it on every transport because native pid, stable core.id and terminal created_ms do not rule out pid reuse
+through native restarts. No local OS probe, executable-name heuristic, guessed reconnect counter or PID-only
+identity is substituted. Another provider with native root-execution identity can support an offline replacement
+notice; herdr's kept restarts completed before subscription are an explicit known notice gap.
 
 `terminal.exit {exit_code:true|false}` declares whether numeric exit codes are natively reportable; absent/unknown
 parameters imply no numeric-code guarantee. Never manufacture a code from an unknown reason.

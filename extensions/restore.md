@@ -38,11 +38,11 @@ opaque `data.execution` observation changed while disconnected, the wording is o
 `new shell while vqro was not connected`. Native foreground argv, when available, names the previous
 program; otherwise only recorded creation argv/name is known.
 
-The current execution observation is qualified only for **direct local Linux hc connections**:
-native root process plus OS boot and process-start evidence. Remote/wrapped connections, other
-platforms or failed OS reads omit it. Without both saved/current observations and without an
-observed restart event there is no notice: reconnect or backend generation alone is not evidence
-that a new shell replaced a kept program. Equal execution observations never promise survival.
+Herdr currently omits execution observations on every transport: hc's native pid, stable core.id
+and terminal created_ms do not rule out pid reuse through native restarts. No local OS probe or
+executable-name heuristic is used. A kept restart completed before subscription is a known notice
+gap; herdr notices require an observed native restarted event. Other providers may report native
+execution identity; equal observations never promise survival.
 
 ## Bounds and recovery
 
