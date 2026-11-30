@@ -65,6 +65,27 @@ class AgentsTests(unittest.TestCase):
         Agents(self.core)
         self.assertTrue(self.core.value('view/agents-r3')['publication_paused'])
 
+    def test_retained_old_endpoint_cannot_publish_over_rebound_canonical(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        self.core.resources['r2'].update(state='finished', exit={'reason': 'stopped_by_restart'})
+        self.core.resources['r3'] = dict(self.core.resources['r2'], id='r3', state='live', exit=None)
+        self.command('bind', view='agents-r2', resource='r3')
+        expected = copy.deepcopy(self.core.live['agents-r2'])
+        self.core.apply([{'op': 'set', 'key': 'view/old-alias', 'value': {
+            'kind': 'panel', 'owner': 'agents'}}], 'fixture')
+        self.command('bind', view='old-alias', resource='r2')
+        self.agents.published.pop('r2', None)
+        self.agents.publish_panel(self.core.resources['r2'])
+        self.assertEqual(self.core.live['agents-r2'], expected)
+        self.assertEqual(self.core.live['old-alias'], self.agents.panel(self.core.resources['r2']))
+        replacement = Agents(self.core)
+        expected = copy.deepcopy(self.core.live['agents-r2'])
+        replacement.published.pop('r2', None)
+        replacement.publish_panel(self.core.resources['r2'])
+        replacement.publish_gone('r2')
+        self.assertEqual(self.core.live['agents-r2'], expected)
+
     def test_restore_record_alone_does_not_hide_gone_panel(self):
         self.core.add_agent()
         self.agents.event('resource', {'id': 'r2'})

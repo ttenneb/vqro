@@ -2129,10 +2129,12 @@ class Agents:
 
     def publish_panel(self, resource):
         rid = resource["id"]
-        # Presentation suspension is explicit and generic. A durable restore
-        # record alone must not suppress the ordinary unavailable/gone panel.
-        if (self.ext.value('view/' + view(rid)) or {}).get('publication_paused'):
-            return
+        # Canonical placement is only one presentation of this resource. A
+        # retained old endpoint must not overwrite a view explicitly rebound to
+        # another resource, but its other aliases/popups still follow its facts.
+        target = self.ext.value('view/' + view(rid)) or {}
+        canonical = not target.get('publication_paused') and \
+                    (not target.get('agent_binding') or target.get('resource') == rid)
         # Commands (agents.show after its snapshot) and events both publish this panel. Read the
         # resource from the cache inside the lock, so the last publication always uses the newest
         # facts: an older copy can never overwrite the embedded native view with the fallback.
@@ -2147,7 +2149,7 @@ class Agents:
                     raise
                 self.log_failure(rid, "pane", error)
                 content = broken_panel(resource, error)
-            if self.published.get(rid) != content:
+            if canonical and self.published.get(rid) != content:
                 self.ext.publish(view(rid), content)
                 self.published[rid] = content
             # Alias bindings are normal agent panels backed by the same bounded
@@ -2197,7 +2199,9 @@ class Agents:
         self.open_children.pop(rid, None)
         self.published_tools.pop(rid, None)
         entry = self.ext.entries.get("view/"+view(rid), {})
-        if entry.get('value', {}).get('publication_paused'):
+        value = entry.get('value', {})
+        if value.get('publication_paused') or (value.get('agent_binding') and
+                value.get('resource') != rid and value.get('resource') in self.ext.resources):
             return
         if entry.get("value", {}).get("owner") == "agents":
             self.ext.publish(view(rid), {"items": [{"type": "text", "style": "warn", "text": "Agent gone (facts not currently available); no operation sent. Close this tab or use Close ended tabs."}]})
