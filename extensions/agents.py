@@ -1344,6 +1344,8 @@ class Agents:
         self.ext.fresh()
         r = self.agent(args, inspect=True)
         rid, name = r["id"], label(r.get("name") or "Agent")
+        if args.get('confirm') is True and args.get('resource') != rid:
+            raise VqroError('agent identity changed since Stop was shown; nothing sent', 'stale')
         how = args.get("how")
         auto = how == "auto"
         if args.get("confirm") is True and how not in ("auto", "graceful", "host_kill"):

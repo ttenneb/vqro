@@ -751,6 +751,27 @@ class AgentV0Tests(unittest.TestCase):
                 self.command("answer", resource="r2", epoch="e7", revision=1, **bad)
         self.assertEqual(len(self.native()), 3)
 
+    def test_stop_confirmation_never_retargets_after_origin_pane_rebind(self):
+        for marker in (True, False):
+            with self.subTest(popup_marker=marker):
+                self.setUp()
+                self.core.resources['r8'] = copy.deepcopy(self.core.resources['r2'])
+                self.core.resources['r8']['id'] = 'r8'  # same revision/coverage, different identity
+                self.agents.event('resource', {'id': 'r8'})
+                origin = {'view': 'agents-r2', 'resource': 'r2', 'resource_kind': 'agent'}
+                popup = self.command('stop', resource='r2', context=origin)['client']['popup']['view']
+                button = next(row for row in self.core.live[popup]['items'] if row.get('command') == 'agents.stop')
+                self.command('bind', view='agents-r2', resource='r8')
+                context = dict(origin, **({'panel_view': popup, 'panel': popup} if marker else {}))
+                self.core.calls.clear()
+                if marker:
+                    self.command('stop', **dict(button['args'], context=context))
+                    self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r2'])
+                else:
+                    with self.assertRaisesRegex(VqroError, 'identity'):
+                        self.command('stop', **dict(button['args'], context=context))
+                    self.assertFalse(self.native())
+
     def test_graceful_stop_is_offered_without_a_host_and_asks_first(self):
         popup = self.command("stop", resource="r2")
         self.assertEqual(self.native(), [])
