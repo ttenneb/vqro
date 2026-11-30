@@ -953,6 +953,45 @@ impl Runtime {
         }
     }
 
+    fn start_history_read(self: &Arc<Self>, index: usize, session: String, epoch: String) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            // Public Codex 0.170 ThreadItemsListParams: descending count-limited
+            // page. The opt-in Peer handles an over-cap record before decoding.
+            let read = this.native.call_optional_singleflight("thread/items/list",
+                json!({"threadId":session,"limit":128,"sortDirection":"desc"}),
+                Duration::from_secs(3)).await;
+            let mut endpoint = this.slots[index].endpoint.lock().unwrap();
+            if endpoint.lifecycle == "ended" || endpoint.epoch != epoch || endpoint.session.as_deref() != Some(&session) { return; }
+            let mut changes = Vec::new();
+            let notice = if endpoint.state != "idle" || !endpoint.own_inputs_quiescent() {
+                "Earlier messages could not be shown because new activity began.".to_owned()
+            } else {
+                match read {
+                    Ok(page) => match page["data"].as_array().filter(|items| items.len() <= 128) {
+                        Some(items) => {
+                            let values: Vec<_> = items.iter().rev().map(|entry| entry["item"].clone()).collect();
+                            changes.extend(endpoint.historical_items(&json!({"thread":{"id":session,"turns":[{"items":values}]}})));
+                            let omitted = !page["nextCursor"].is_null() || changes.len() != items.len()
+                                || changes.iter().any(|c| c.value["incomplete"] == true)
+                                || items.iter().any(|entry| entry["outputDeferred"] == true);
+                            if omitted { "Some earlier messages could not be shown (count unknown).".to_owned() }
+                            else { "Earlier conversation loaded.".to_owned() }
+                        }
+                        None => "Earlier messages could not be shown: native history page unavailable.".to_owned(),
+                    },
+                    Err(error) if error.kind() == "too_large" => "Earlier messages could not be shown: native history reply is too large.".to_owned(),
+                    Err(error) if error.message.contains("still loading earlier messages") => "Earlier messages could not be shown: still loading earlier messages.".to_owned(),
+                    Err(_) => "Earlier messages could not be shown.".to_owned(),
+                }
+            };
+            changes.push(Change::new("message", "resume-history-notice", json!({
+                "role":"system","content":[{"type":"text","text":notice}],"final":true
+            })));
+            this.emit(index, &endpoint, changes, false);
+        });
+    }
+
     async fn configure(
         self: &Arc<Self>,
         index: usize,
@@ -1077,9 +1116,8 @@ impl Runtime {
             .call_with_timeout(method, params, remaining(deadline))
             .await
             .map_err(Fault::Unknown)?;
-        // Codex 0.170 has no byte-bounded history read. Even notLoaded turns
-        // may carry unbounded error text. No optional history request is safe
-        // against the native Peer's fixed record cap; preserve the resumed RPC.
+        // Resume metadata stays bounded separately; optional history runs only
+        // after the session/idle observation is published, never on this path.
         let mut endpoint = self.slots[index].endpoint.lock().unwrap();
         let next_epoch = unique_epoch(&self.incarnation);
         let mut changes = endpoint
@@ -1095,13 +1133,19 @@ impl Runtime {
             .map_err(Fault::Unknown)?;
         if action == "resume" {
             changes.push(Change::new("message", "resume-history-notice", json!({
-                "role":"system", "content":[{"type":"text","text":"Earlier messages are not shown after a restart."}], "final":true
+                "role":"system", "content":[{"type":"text","text":"Loading earlier messages…"}], "final":true
             })));
         }
         let session = endpoint.session_info();
+        let history_epoch = endpoint.epoch.clone();
         self.emit(index, &endpoint, changes, true);
         drop(endpoint);
         self.start_startup_reads(index);
+        if action == "resume" {
+            if let Some(id) = session["id"].as_str() {
+                self.start_history_read(index, id.to_owned(), history_epoch);
+            }
+        }
         Ok(Outcome::Observed(Some(json!({"session":session}))))
     }
 }

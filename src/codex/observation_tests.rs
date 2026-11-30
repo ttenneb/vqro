@@ -27,8 +27,8 @@ fn resume_history_is_bounded_historical_and_uses_live_item_identity() {
     let items: Vec<_> = (0..300).map(|n| json!({"type":"agentMessage","id":format!("m{n}"),"text":format!("past {n}")})).collect();
     let response = json!({"thread":{"id":"native","turns":[{"items":items}]}});
     let history = endpoint.historical_items(&response);
-    assert_eq!(history.len(), 256);
-    assert_eq!(history[0].value["content"][0]["text"], "past 44");
+    assert_eq!(history.len(), 128);
+    assert_eq!(history[0].value["content"][0]["text"], "past 172");
     assert!(history.iter().all(|change| change.value["historical"] == true && change.value["final"] == true));
     let live = endpoint.notification("item/completed", &json!({"threadId":"native","item":{"type":"agentMessage","id":"m299","text":"past 299"}}));
     assert_eq!(history.last().unwrap().id, live[0].id);

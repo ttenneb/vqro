@@ -133,6 +133,106 @@ impl Core {
     }
 }
 
+#[tokio::test]
+async fn restored_native_page_shows_historical_tail_without_a_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(root.path().join("core.sock")).unwrap();
+    let child = bridge(&root, 1, 0, &["--small-history"]);
+    let mut core = Core::accept(&listener, 1, "bootstrap").await;
+    core.wait(|facts| facts.len() == 1).await;
+    core.new_session("history-new").await;
+    let session = core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["session"]["id"].clone();
+    let resumed = core.effect("history-resume", "endpoint-1", "agent.session",
+        json!({"v":0,"action":"resume","session":session}), 1000).await;
+    assert_eq!(resumed["outcome"], "observed");
+    core.open_items(71, Value::Null, 262144).await;
+    core.credit(71);
+    core.wait_items(|c| String::from_utf8_lossy(&c.bytes(71)).contains("historical fixture 9")).await;
+    let bytes = core.bytes(71);
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("historical fixture 0"));
+    assert!(text.contains("\"historical\":true"));
+    core.wait_items(|c| c.view(71).entity("message", "resume-history-notice")
+        .is_some_and(|(_, value)| value["content"][0]["text"].as_str().is_some_and(|s| s.contains("Some earlier messages")))).await;
+    let log = std::fs::read_to_string(root.path().join("native.jsonl")).unwrap();
+    let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(rows.iter().filter(|r| r["method"] == "thread/items/list").count(), 1);
+    assert!(!rows.iter().any(|r| matches!(r["method"].as_str(), Some("turn/start" | "turn/steer"))));
+    finish(child).await; core.close().await;
+}
+
+#[tokio::test]
+async fn oversized_history_page_is_omitted_and_same_native_control_pipe_survives() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(root.path().join("core.sock")).unwrap();
+    let mut child = bridge(&root, 1, 0, &["--oversized-history"]);
+    let mut core = Core::accept(&listener, 1, "bootstrap").await;
+    core.wait(|facts| facts.len() == 1).await;
+    core.new_session("large-new").await;
+    let session = core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["session"]["id"].clone();
+    assert_eq!(core.effect("large-resume", "endpoint-1", "agent.session",
+        json!({"v":0,"action":"resume","session":session}), 1000).await["outcome"], "observed");
+    core.open_items(72, Value::Null, 262144).await; core.credit(72);
+    core.wait_items(|c| c.view(72).entity("message", "resume-history-notice")
+        .is_some_and(|(_, value)| value["content"][0]["text"].as_str().is_some_and(|s| s.contains("too large")))).await;
+    assert!(child.try_wait().unwrap().is_none());
+    assert_eq!(core.effect("large-list", "endpoint-1", "agent.session", json!({"v":0,"action":"list"}), 1000).await["outcome"], "observed");
+    let log = std::fs::read_to_string(root.path().join("native.jsonl")).unwrap();
+    let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(rows.iter().filter(|r| r["method"] == "thread/items/list").count(), 1);
+    assert!(!rows.iter().any(|r| matches!(r["method"].as_str(), Some("turn/start" | "turn/steer"))));
+    finish(child).await; core.close().await;
+}
+
+#[tokio::test]
+async fn late_oversized_history_after_timeout_does_not_disconnect_the_next_control() {
+    let root = tempfile::tempdir().unwrap();
+    let gate = root.path().join("release-history");
+    let listener = UnixListener::bind(root.path().join("core.sock")).unwrap();
+    let child = bridge(&root, 1, 0, &["--oversized-history", "--history-gate", gate.to_str().unwrap()]);
+    let mut core = Core::accept(&listener, 1, "bootstrap").await;
+    core.wait(|facts| facts.len() == 1).await; core.new_session("late-new").await;
+    let session = core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["session"]["id"].clone();
+    assert_eq!(core.effect("late-resume", "endpoint-1", "agent.session", json!({"v":0,"action":"resume","session":session}), 1000).await["outcome"], "observed");
+    core.open_items(73, Value::Null, 262144).await; core.credit(73);
+    core.wait_items(|c| c.view(73).entity("message", "resume-history-notice")
+        .is_some_and(|(_, value)| value["content"][0]["text"].as_str().is_some_and(|s| s.contains("still loading earlier messages")))).await;
+    let incarnation = core.facts.lock().unwrap()["endpoint-1"]["incarnation"].clone();
+    let blocked = core.peer.call_with_timeout("effect.invoke", json!({"generation":core.generation,"effect":"blocked-control",
+        "author":"client:test","actor":"actor:test","principal":"p:test","initiator":"caller:original",
+        "ref":"endpoint-1","incarnation":incarnation,"op":"agent.session","args":{"v":0,"action":"list"},"deadline_ms":50}), Duration::from_secs(1)).await.unwrap_err();
+    assert!(blocked.message.contains("still loading earlier messages"), "{blocked}");
+    std::fs::write(&gate, b"release").unwrap();
+    assert_eq!(core.effect("late-list", "endpoint-1", "agent.session", json!({"v":0,"action":"list"}), 2000).await["outcome"], "observed");
+    finish(child).await; core.close().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn process_stop_bypasses_a_hung_history_read_and_reaps_owned_native_child() {
+    let root = tempfile::tempdir().unwrap();
+    let gate = root.path().join("never-release-history");
+    let listener = UnixListener::bind(root.path().join("core.sock")).unwrap();
+    let child = bridge(&root, 1, 0, &["--small-history", "--history-gate", gate.to_str().unwrap()]);
+    let mut core = Core::accept(&listener, 1, "bootstrap").await;
+    core.wait(|facts| facts.len() == 1).await; core.new_session("stop-new").await;
+    let session = core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["session"]["id"].clone();
+    assert_eq!(core.effect("stop-resume", "endpoint-1", "agent.session", json!({"v":0,"action":"resume","session":session}), 1000).await["outcome"], "observed");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if std::fs::read_to_string(root.path().join("native.jsonl")).unwrap_or_default().contains("thread/items/list") { break; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    let pid = child.id().unwrap();
+    let native = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap();
+    let native_pid = native.split_whitespace().next().expect("owned native child").to_owned();
+    // The bridge's shutdown-only stdin is a process-level stop, not native RPC.
+    tokio::time::timeout(Duration::from_secs(5), finish(child)).await.expect("Stop cannot wait behind optional history");
+    assert!(!std::path::Path::new(&format!("/proc/{native_pid}")).exists(), "native child reaped on Stop");
+    core.close().await;
+}
+
 fn completed_run(fact: &Value, run: &str) -> bool {
     fact["data"]["agent"]["state"] == "idle"
         && fact["data"]["agent"]["completion"]["id"].as_str() == Some(run)

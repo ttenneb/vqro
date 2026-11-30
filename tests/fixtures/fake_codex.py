@@ -30,6 +30,8 @@ parser.add_argument("--ignore-model-override", action="store_true", default=os.e
 parser.add_argument("--omit-model-readback", action="store_true")
 parser.add_argument("--exit-after-init", action="store_true")
 parser.add_argument("--oversized-history", action="store_true", help="fixture-only legal >1MiB optional history replies")
+parser.add_argument("--small-history", action="store_true", help="fixture-only paged prior items")
+parser.add_argument("--history-gate", type=Path, help="fixture-only blocked history reply until this file exists")
 parser.add_argument("--control", type=Path, help="K1 private control socket; enables controlled mode")
 parser.add_argument("--script", type=Path)
 parser.add_argument("--harness-root", type=Path, help="fixture-only path to K1 tests while branches differ")
@@ -91,10 +93,21 @@ def handle(request):
         record(request)
         return
     record(request)
+    if method == 'thread/items/list':
+        while args.history_gate and not args.history_gate.exists():
+            time.sleep(0.005)
+        if args.small_history:
+            assert params == {'threadId': 'thread-1', 'limit': 128, 'sortDirection': 'desc'}
+            reply(request, {'data': [{'turnId': 'past-turn', 'item': {'id': 'old-' + str(i), 'type': 'agentMessage',
+                            'text': 'historical fixture ' + str(i)}} for i in range(9, -1, -1)], 'nextCursor': 'older'})
+            return
     if args.oversized_history and (method in ('thread/turns/list', 'thread/items/list')
             or (method == 'thread/read' and params.get('includeTurns') is True)
             or (method == 'thread/resume' and params.get('excludeTurns') is not True)):
-        if method in ('thread/turns/list', 'thread/items/list'):
+        if method == 'thread/items/list':
+            result = {'data': [{'turnId': 'past-turn', 'item': {'id': 'huge-' + str(i),
+                               'type': 'agentMessage', 'text': 'x' * 10000}} for i in range(128)], 'nextCursor': None}
+        elif method == 'thread/turns/list':
             result = {'data': [{'id': 'past-turn', 'items': [], 'itemsView': 'notLoaded',
                                'status': 'failed', 'error': {'message': 'x' * (1200 * 1024)}}]}
         else:

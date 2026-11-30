@@ -1132,7 +1132,7 @@ impl Endpoint {
             .filter_map(|turn| turn["items"].as_array())
             .flat_map(|items| items.iter().rev())
             .filter(|item| matches!(item["type"].as_str(), Some("userMessage" | "agentMessage" | "reasoning" | "commandExecution" | "fileChange" | "webSearch" | "dynamicToolCall" | "collabAgentToolCall" | "contextCompaction")))
-            .take(256).collect();
+            .take(128).collect();
         let mut changes = Vec::new();
         let mut bytes = 0;
         for item in items {
@@ -1142,7 +1142,8 @@ impl Endpoint {
                 change.id = id;
                 change.create = true; // historical final items have no earlier live item/started
                 change.value["historical"] = json!(true);
-                let size = serde_json::to_vec(&change.value).map_or(0, |v| v.len());
+                // Reserve per-record identity/position/envelope headroom too.
+                let size = serde_json::to_vec(&change.value).map_or(0, |v| v.len()) + 1024;
                 if bytes + size > 512 * 1024 { continue; }
                 bytes += size;
                 changes.push(change);

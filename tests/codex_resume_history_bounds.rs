@@ -65,7 +65,7 @@ async fn oversized_saved_history_is_not_requested_and_resumed_rpc_survives() {
     assert!(!log.iter().any(|r| matches!(r["method"].as_str(), Some("thread/turns/list" | "thread/items/list"))));
     drop(log);
     let changes = records.lock().unwrap();
-    assert!(changes.iter().any(|c| c.kind == "message" && c.value["content"][0]["text"].as_str().is_some_and(|s| s.contains("Earlier messages are not shown after a restart"))));
+    assert!(changes.iter().any(|c| c.kind == "message" && c.value["content"][0]["text"].as_str().is_some_and(|s| s.contains("Earlier messages could not be shown"))));
     assert!(changes.iter().any(|c| c.kind == "state" && c.value["state"] == "idle"));
     drop(changes);
     peer.close();

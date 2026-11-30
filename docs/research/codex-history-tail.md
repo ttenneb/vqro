@@ -1,0 +1,73 @@
+# Codex restored history tail (#167)
+
+This follows the transport-safe paused-agent release: native resume still uses
+`excludeTurns:true`. No transcript/rollout file, credential, login, or model is
+read or invoked by this work. The native app-server is the only history source.
+
+## Native request and projection
+
+After publishing the exact resumed session and idle facts, a background task
+requests ONE `thread/items/list {threadId,limit:128,sortDirection:"desc"}` page.
+Pinned Codex 0.170 schema evidence:
+`schema/ClientRequest.json:5956` (private evidence kept outside the repository)
+(`ThreadItemsListParams`, count limit/direction) and
+`schema/v2/ThreadItemsListResponse.json:1977` (`ThreadItemEntry.item`, `turnId`),
+`:2356` (`data`, `nextCursor`). It does not guess a byte-limit field or read files.
+
+The newest page is projected chronologically, using native scoped item identities,
+with `historical:true`, at most 128 items and 512 KiB including conservative
+per-record headroom. Oversized individual projected entities remain visibly
+incomplete. A further native cursor, projection omission, deferred output or an
+incomplete item produces a neutral omission notice; no omitted count is invented.
+A too-large native reply produces a size notice and no partial decoded history.
+An endpoint epoch/session change or new activity fences the late projection.
+
+Registration and the observed session/idle reply never wait for history. The
+optional caller waits at most three seconds. Ordinary controls have their own
+existing deadlines, including time waiting for native admission.
+
+## Native-only transport mechanism
+
+Only the Codex native Peer opts in. Generic/core/provider links retain their old
+fail-closed record framing. Ordinary native calls take shared admission; optional
+history takes exclusive admission. Native notifications do not become model input.
+
+When an optional record exceeds the existing cap, the reader keeps at most its
+bounded prefix and drains through the next newline without JSON decoding or
+allocating for the remainder. It attributes the discard only to the sole marked
+optional pending request, returning typed `too_large`. Missing/ambiguous membership,
+nonoptional or concurrent calls, EOF inside a discarded record, and normal framing
+failures remain fail-closed. The record cap is unchanged.
+
+A bounded caller timeout/cancellation MUST NOT remove the marked native request:
+a worker retains its single-flight tombstone/admission until the native record
+arrives or the link closes. Otherwise a late oversized history response could be
+mistaken for a subsequent control and disconnect it. A hung history can therefore
+delay native controls; their timeout reason is `still loading earlier messages`,
+not a silent retry or generic timeout. This is an explicit owner-approved trade-off.
+
+Process-level Stop/close never takes native admission. Codex has no adapter
+`agent.stop` capability: the agents extension uses the owning terminal's kill
+capability. The bridge's shutdown-only stdin separately calls `native.close()`
+directly, waits for its owned native child, then kills/reaps it after the existing
+three-second grace if necessary. This behavior is not a new backend lifetime claim.
+
+## Evidence
+
+- Peer tests cover oversized fragmented replies and subsequent control, late
+  oversized reply after caller timeout, clear bounded control failure behind a
+  tombstone, native close during a hung read, and concurrent/nonoptional requests
+  retaining fail-closed behavior. Recovery-disabled fault control returns
+  `disconnected` instead of the expected `too_large` (RED).
+- Production bridge/provider-wire tests register first, resume through actual
+  `agent.session`, show a small historical tail through the credited canonical item
+  stream (RED before history integration), and verify a >1 MiB legal native page
+  is omitted while the SAME bridge/native control pipe still answers session list.
+- A gated native page arrives after the three-second history timeout; a queued
+  control gets the explicit loading reason, then the gate releases a >1 MiB page
+  and the next native control succeeds without reconnect.
+- A hung native history reply cannot block bridge process Stop; the private fake
+  native PID is observed reaped within the existing stop grace. RPC ledgers assert
+  zero turn/start, turn/steer or resent input.
+- Tests use synthetic native children and private core/provider stubs only. No
+  real runtime/login/model smoke is part of this follow-up.

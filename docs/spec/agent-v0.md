@@ -98,9 +98,14 @@ independently resumable vqro endpoints.
 The fallback panel has stable metadata/content and action areas, showing title, runtime, cwd,
 account and last session. Later history projection changes WHAT it shows, not its structure.
 Pi alone may read its own published session file in a bounded read-only tail (approved exception);
-it never fetches unbounded `get_messages`. Codex resume excludes turns and reads no history,
-turns or items, showing an unconditional earlier-messages-not-shown notice. Claude transcript
-files are never read. Only after successful replacement may the old explicitly
+it never fetches unbounded `get_messages`. Codex resume excludes turns; after session/idle
+publication an optional native descending item page projects at most 128 historical items / 512 KiB.
+Its native-only, single-flight transport discards over-cap replies without decoding them; unavailable,
+oversized or omitted history gets a neutral notice (no invented omitted count). The caller wait is
+bounded; an unresolved reply retains its admission tombstone until it drains, so native controls may
+fail with `still loading earlier messages` at their own deadline. Process-level Stop bypasses this gate.
+Native peers without this optional discard support retain the earlier-messages-not-shown fallback.
+Claude transcript files are never read. Only after successful replacement may the old explicitly
 finished-by-restart bridge terminal be forgotten; a live terminal is never removed. A durable
 per-epoch plan plus pre-dispatch claims prevents automatic replay of uncertain launches after an
 extension restart. One worker restores visible panes first, with concurrency one and a 1024-view

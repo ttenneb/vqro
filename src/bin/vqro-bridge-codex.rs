@@ -140,6 +140,7 @@ async fn run(args: Args) -> Result<(), String> {
     native
         .set_max_record_bytes(1 << 20)
         .map_err(|e| e.to_string())?;
+    native.enable_optional_record_discard();
     let stderr = child.stderr.take().unwrap();
     let stderr_drain = tokio::spawn(async move {
         // Do not retain arbitrary native diagnostics (which can include authentication material).

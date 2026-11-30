@@ -608,7 +608,7 @@ async fn core_reconnect_keeps_native_process_session_and_late_receipt_without_re
 }
 
 #[tokio::test]
-async fn registered_resume_never_reads_history_and_native_control_pipe_stays_open() {
+async fn registered_resume_excludes_bulk_history_and_native_control_pipe_stays_open() {
     let root = tempfile::tempdir().unwrap();
     let listener = UnixListener::bind(root.path().join("core.sock")).unwrap();
     let mut child = bridge(&root, 1, 0, &["--oversized-history"]);
@@ -632,7 +632,7 @@ async fn registered_resume_never_reads_history_and_native_control_pipe_stays_ope
     let resume_at = rows.iter().position(|r| r["method"] == "thread/resume").unwrap();
     assert_eq!(rows[resume_at]["params"]["excludeTurns"], true);
     assert!(rows[resume_at + 1..].iter().any(|r| r["method"] == "thread/list"));
-    assert!(!rows.iter().any(|r| matches!(r["method"].as_str(), Some("thread/turns/list" | "thread/items/list" | "turn/start" | "turn/steer"))
+    assert!(!rows.iter().any(|r| matches!(r["method"].as_str(), Some("thread/turns/list" | "turn/start" | "turn/steer"))
         || (r["method"] == "thread/read" && r["params"]["includeTurns"] == true)));
     finish(child).await;
     core.close().await;

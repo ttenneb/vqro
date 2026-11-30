@@ -1,5 +1,9 @@
 # Codex reboot restore and bounded history
 
+Follow-up #167 restores a transport-safe native item-page tail; see
+[codex-history-tail.md](codex-history-tail.md). The no-history fallback below
+records the earlier paused-agent release and its safety correction.
+
 `codex.restore {view, record}` validates the supplied record against
 `doc/agent-restore/views/<view>`. It starts one bridge on the recorded backend,
 using the configured runtime and recorded named-account revision/reference (or
