@@ -180,6 +180,21 @@ class TerminalRestore(unittest.TestCase):
         request = next(args for name, args in self.calls if name == 'tier1.restore')
         self.assertEqual(request['record']['session']['id'], 'last-native')
 
+    def test_known_pre_spawn_account_refusal_falls_back_with_visible_reason(self):
+        original = self.ext.invoke
+
+        def refused(name, args):
+            if name == 'tier1.restore':
+                raise VqroError('Pi account b native account extension unavailable; nothing launched', 'unsupported')
+            return original(name, args)
+
+        self.ext.invoke = refused
+        self.stopped()
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'shell-1')
+        self.assertTrue(any('account b' in text for text, _ in self.ext.notices))
+        self.assertIsNone(self.ext.value(PREFIX + 'pane'))
+
     def test_missing_pause_grant_preserves_default_denied_and_explicit_unpause(self):
         original = self.ext.invoke
 

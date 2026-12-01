@@ -390,6 +390,18 @@ class Tier1Tests(unittest.TestCase):
             self.assertIn('account b unavailable', str(caught.exception))
         self.assertEqual(self.spawns(), [])
 
+    def test_restore_missing_named_pi_plugin_is_known_pre_spawn_refusal(self):
+        account = {'id': 'b', 'label': 'B', 'runtime': 'pi', 'kind': 'subscription',
+                   'provider': 'fake-base', 'native_provider': 'vqro_b'}
+        self.core.apply([{'op': 'set', 'key': 'doc/settings/accounts', 'value': {'accounts': [account]}}], 'accounts')
+        descriptor = tier1.account_descriptor(self.core, account)
+        with tempfile.TemporaryDirectory(prefix='missing-tier1-account-') as directory, \
+                patch.object(tier1, 'HERE', Path(directory)), self.assertRaises(VqroError) as caught:
+            self.restore(self.record(account=descriptor))
+        self.assertEqual(caught.exception.kind, 'unsupported')
+        self.assertIn('account extension unavailable', str(caught.exception))
+        self.assertFalse(self.spawns())
+
     def test_restore_absent_receive_is_warning_not_native_resume_failure(self):
         self.refuse.add('coord.grants')
         with patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': self.record()['session']}):

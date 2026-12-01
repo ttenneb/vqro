@@ -304,7 +304,8 @@ class Tier1:
             if account:
                 alias_plugin=HERE / 'pi_accounts' / 'index.mjs'
                 if not alias_plugin.is_file():
-                    raise VqroError('Pi native account extension unavailable; nothing launched','unavailable')
+                    raise VqroError('Pi native account extension unavailable; nothing launched',
+                                    'unsupported' if restoring else 'unavailable')
                 metadata={key:account[key] for key in ('id','label','provider','native_provider')}
                 argv=[*argv,'-e',str(alias_plugin),'--vqro-account',
                       json.dumps(metadata,ensure_ascii=False,separators=(',',':'))]
