@@ -279,6 +279,29 @@ def check_gate(core, oracle):
                  and status["integration"].get("state") == "fail", status)
     core.notice(oracle, "failed Integration remains visible", segment="")
 
+    # Reboot the private core with actual recorded Unit/Integration evidence.
+    # A failure is still current evidence: reboot must preserve verdict and finish assessment.
+    before_restart = core.stable_status()
+    core.stop()
+    core.start()
+    core.settled({"ctl-pass": "running", "ctl-gap": "running", "test-unit": "running"})
+    after_restart = core.stable_status()
+    oracle.check("identical restart preserves setup identity", after_restart.get("setup_id") == before_restart.get("setup_id"), after_restart)
+    for suite in ("unit", "integration"):
+        oracle.check("identical restart preserves current " + suite,
+                     after_restart[suite].get("current") is True
+                     and after_restart[suite].get("receipt") == before_restart[suite].get("receipt")
+                     and after_restart[suite].get("state") == before_restart[suite].get("state"), after_restart)
+    oracle.check("identical restart preserves finish_ok", after_restart.get("finish_ok") == before_restart.get("finish_ok"), after_restart)
+    core.stop()
+    with (core.ext / "ctl-pass.py").open("a") as stream:
+        stream.write("\n# one stopped-core byte change\n")
+    core.start()
+    core.settled({"ctl-pass": "running", "ctl-gap": "running", "test-unit": "running"})
+    after_change = core.stable_status()
+    oracle.check("stopped byte change makes both receipts stale", all(after_change[suite].get("state") == "stale"
+                 for suite in ("unit", "integration")) and after_change.get("finish_ok") is False, after_change)
+
     # Compact status is product policy, not an aggregate of every non-green
     # detail. Off is quiet except for a current functional Unit/Integration fail.
     core.set_value(POLICY, False)

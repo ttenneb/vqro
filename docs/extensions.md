@@ -174,7 +174,16 @@ never blocks finish. Status-query exit 0 means an assessment was read, not that 
 errors return exit 2 and NOT VERIFIED.
 
 Fingerprint version 2 covers `extension/*` declarations, `doc/settings/*` values, recursive installed packages,
-tests/scenarios and assets, and each declaration's resolved executable/script bytes. It excludes runtime
+tests/scenarios and assets (including undeclared files), and each declaration's resolved argv executable and
+recognized Python script bytes. Declaration-referenced manifests/scripts outside the installed tree are included.
+It also hashes the CLI-selected core executable, with its resolved path and SHA-256: PATH lookup first, then
+`.local/bin/vqro` on Unix or `%LOCALAPPDATA%/vqro/bin/vqro.exe` on Windows. The core protocol currently supplies no
+running executable path. This closes the install-byte change gap without core changes; it is configured-byte
+evidence, not attestation of the running image. An unavailable/unreadable core is a special coverage limitation:
+`core binary not covered` appears in status and receipts, but does not null the remaining comparable setup_id
+or independently prevent finish. A found executable's path/hash (or unavailable marker) participates in identity,
+so appearance, disappearance or any hashed byte change invalidates old evidence. Server/version metadata is
+included, too. It excludes runtime
 receipts/logs/results and caches, including the checker's own state. Limits are 10,000 entries, 32 MiB per asset,
 256 MiB per executable, 512 MiB total and depth 64. A disabled declaration's missing or unresolvable
 program/script is deterministically fingerprinted with its declaration bytes and an `absent` marker; it does not
@@ -184,11 +193,23 @@ Appearance of that input changes identity, and enabling an unresolved declaratio
 identity unknown. Existing files that cannot be read (even for disabled declarations), oversized inputs and
 unresolved enabled inputs make identity unknown (`setup_id: null`), never a successful empty digest. External directory links and an overlapping
 state/extensions root are unsupported inputs. Hashes describe configured bytes, not verified loaded images or
-arbitrary unmanaged imports. Selected endpoint/state/extensions paths and the core epoch bind the evidence.
+arbitrary unmanaged imports. Pi's runtime, Node, external dependencies/libraries, backend binaries and the
+running vqro image are not independently hashed unless they are a declared executable or installed asset.
+Selected endpoint/state/extensions paths bind the identity; the core epoch is recorded provenance, not part
+of the byte fingerprint. Existing fingerprints from before this change are conservatively stale.
 
 Unit fingerprints before and after checking. Concurrent changes make closure unverified. Observed entry changes,
 including change/revert, increment the persisted generation while armed or explicitly recording; armed
-restart/missed events invalidate prior evidence and rescan. OFF assessments use read-only previews, not a
+missed events and observer restarts within one core epoch invalidate prior evidence and rescan. A core restart
+always freshly rescans inputs. Complete receipts carry across epochs only with a known, byte-identical setup_id,
+identical endpoint/state/extensions paths, valid original closure/verdict/tests-enabled rules, and no observed
+change since startup (generation still at the startup baseline). The recorded generation and observer must
+still match; no receipt is rewritten. Unknown identities never carry over. Entry-version counters may reset on
+restart; within-epoch version changes, including change/revert, still invalidate. Pending runs never carry over.
+Owner exceptions use the same rule as their bound Unit receipt, including matching setup_id and receipt digest:
+reboot alone is not a reason to revoke an unchanged acknowledgement; any observed change revokes it. Integration
+skip explanations likewise survive only an identical, known restart at the unchanged generation.
+OFF assessments use read-only previews, not a
 persisted observer. Filesystem changes are detected on explicit status checks and while armed evidence is pending. This does
 not claim perfect detection of unobserved transient external file edits. Live notices use only `view.publish`:
 `testing.status`, a status-menu item, and `settings.page.testing`. The unscoped/unconfirmed RPC caveat is retained

@@ -535,7 +535,7 @@ def extension_main():
                     "menu/testing.status": {"where": "status", "label": "Testing", "view": "testing.status", "command": "test.unit.show", "order": 6}})
     if policy_on():
         try:
-            tracker.invalidate("testing observer restarted; current evidence requires reconciliation")
+            tracker.restart(ext.info.get("epoch"))
         except Exception as failure:
             last["observer_error"] = str(failure)
     refresh()

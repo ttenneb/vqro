@@ -131,13 +131,31 @@ class SetupStore:
             state["exception"] = state["skip"] = None
             write_receipt(state, self.path)
 
+    def restart(self, epoch):
+        # An extension-only restart still loses observation within an epoch. A new
+        # core epoch is assessed by preview's fresh fingerprint, not invalidated blindly.
+        previous = self.read().get("instance", {}).get("epoch")
+        if epoch is None or previous is None or epoch == previous:
+            self.invalidate("testing observer restarted within the core epoch")
+
     def preview(self, value, snapshot):
         """Read-only assessment while policy is OFF: no recorder lock or state writes."""
         entries = relevant_entries(snapshot)
         versions = {key: entry.get("version") for key, entry in entries.items()}
         signature = digest([canonical({key: value.get(key) for key in ("setup_id", "declarations", "settings", "extensions", "executables", "instance", "unknown")})])
         state = self.read()
-        changed = signature != state.get("signature") or versions != state.get("versions")
+        previous_instance = state.get("instance", {})
+        restarted = (previous_instance.get("epoch") is not None
+                     and value["instance"].get("epoch") is not None
+                     and previous_instance["epoch"] != value["instance"]["epoch"])
+        unchanged_restart = (restarted and value.get("setup_id") is not None
+                             and value["setup_id"] == state.get("setup_id")
+                             and all(previous_instance.get(key) == value["instance"].get(key)
+                                     for key in ("socket", "state_dir", "extensions_dir"))
+                             and not state.get("dirty"))
+        changed = not unchanged_restart and (signature != state.get("signature") or versions != state.get("versions"))
+        if restarted:
+            state["startup_generation"] = state["generation"] if unchanged_restart else None
         if changed and not state.get("dirty"):
             state.update(generation=state["generation"] + 1, changed_at=utc_now())
             state["exception"] = state["skip"] = None
@@ -189,7 +207,8 @@ class SetupStore:
         directory = self.directory if suite == "unit" else self.state_dir / ("test-perf" if suite == "perf" else "test-integration")
         paths = sorted(directory.glob("receipt-*.json"), key=lambda path: path.name, reverse=True)[:40]
         pending = state.get("pending", {}).get(suite)
-        current_pending = pending and pending.get("setup_id") == state.get("setup_id") and pending.get("generation") == state["generation"]
+        current_pending = (pending and pending.get("instance") == state.get("instance")
+                           and pending.get("setup_id") == state.get("setup_id") and pending.get("generation") == state["generation"])
         if current_pending:
             pending_path = Path(pending["receipt"])
             if not pending_path.exists():
@@ -232,8 +251,17 @@ class SetupStore:
                 if suite == "unit" and result.get("verdict") == "pass" and not any(r["id"].startswith("status/") and r["status"] == "pass" for r in result["rows"]):
                     raise ValueError("Unit pass has no observed running extension")
                 closure = result.get("closure") or {}
+                recorded_instance = result.get("instance") or {}
+                current_instance = state.get("instance") or {}
+                same_instance = recorded_instance == current_instance
+                carried_instance = (recorded_instance.get("epoch") is not None
+                                    and current_instance.get("epoch") is not None
+                                    and recorded_instance["epoch"] != current_instance["epoch"]
+                                    and state.get("startup_generation") == state["generation"]
+                                    and all(recorded_instance.get(key) == current_instance.get(key)
+                                            for key in ("socket", "state_dir", "extensions_dir")))
                 matched = (state.get("setup_id") is not None and result.get("setup_id") == state["setup_id"]
-                           and type(result.get("generation")) is int and result["generation"] == state["generation"] and result.get("instance") == state.get("instance")
+                           and type(result.get("generation")) is int and result["generation"] == state["generation"] and (same_instance or carried_instance)
                            and result.get("setup_observer") == state["observer"] and closure.get("matched") is True
                            and closure.get("before") == closure.get("after") == state["setup_id"]
                            and type(closure.get("before_generation")) is int and type(closure.get("after_generation")) is int
@@ -279,7 +307,7 @@ class SetupStore:
         required = snapshot.get("entries", {}).get(POLICY_KEY, {}).get("value", False) is True
         state = self.observe(value, snapshot) if required else self.preview(value, snapshot)
         unit, integration, performance = (self.receipt(suite, state) for suite in ("unit", "integration", "perf"))
-        reasons = list(value.get("unknown", []))
+        reasons = list(value.get("unknown", [])) + list(value.get("not_covered", []))
         scope_notice = rpc_rule_notice(snapshot, rpc_principal)
         if scope_notice:
             reasons.insert(0, scope_notice)
@@ -291,6 +319,7 @@ class SetupStore:
         exception = state.get("exception")
         if not (isinstance(exception, dict) and exception.get("scope") == "unit"
                 and isinstance(exception.get("reason"), str) and bool(exception["reason"].strip())
+                and state.get("setup_id") is not None and unit.get("current") is True
                 and exception.get("setup_id") == state.get("setup_id") and type(exception.get("generation")) is int and exception["generation"] == state["generation"]
                 and exception.get("receipt_sha256") == unit.get("receipt_sha256")
                 and exception.get("accepted_by") == snapshot.get("entries", {}).get("doc/principals/owner", {}).get("value")):
@@ -298,7 +327,7 @@ class SetupStore:
         unit["exception"] = exception
         skip = state.get("skip")
         integration["skip_reason"] = None
-        if (isinstance(skip, dict) and isinstance(skip.get("reason"), str) and skip["reason"].strip()
+        if (state.get("setup_id") is not None and isinstance(skip, dict) and isinstance(skip.get("reason"), str) and skip["reason"].strip()
                 and skip.get("setup_id") == state.get("setup_id") and type(skip.get("generation")) is int and skip["generation"] == state["generation"]
                 and not integration.get("current") and integration["state"] != "pending"):
             previous = self.receipt("integration", {**state, "pending": {}})
@@ -373,6 +402,7 @@ def bind_start(result, value, snapshot, state_dir, suite, destination=None):
     scope_notice = rpc_rule_notice(snapshot)
     if scope_notice:
         result.setdefault("not_covered", []).append(scope_notice)
+    result.setdefault("not_covered", []).extend(value.get("not_covered", []))
     store = SetupStore(state_dir)
     context = store.context(store.observe(value, snapshot))
     result["started_at"] = utc_now()

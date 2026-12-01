@@ -54,7 +54,9 @@ class HealthChecks(unittest.TestCase):
         self.assertEqual(result["source"], "live")
         self.assertEqual([c.args[0] for c in self.client.call.call_args_list],
                          ["hello", "extension.list", "workspace.snapshot", "workspace.snapshot"])
-        self.assertEqual(result["fingerprint"]["vqro"], {"server": "vqro", "version": "fixture-v1"})
+        self.assertEqual({key: result["fingerprint"]["vqro"][key] for key in ("server", "version")},
+                         {"server": "vqro", "version": "fixture-v1"})
+        self.assertIn("core", result["fingerprint"]["vqro"])
         self.assertEqual(result["not_covered"][1], "sample: no tests installed: no coverage")
         self.assertEqual(self.rows(result)["tests/sample"]["status"], "skip")
 

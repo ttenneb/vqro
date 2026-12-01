@@ -50,7 +50,10 @@ def main():
         (ext / "defaults.json").write_text(json.dumps(defaults))
         for name in ("home", "state", "run", "config", "tmp"):
             (root / name).mkdir()
-        env = {"HOME": str(root / "home"), "PATH": os.environ["PATH"], "VQRO_SOCKET": str(root / "p.sock"),
+        installed = root / "home" / ".local" / "bin" / "vqro"
+        installed.parent.mkdir(parents=True)
+        shutil.copy2(args.vqro, installed)
+        env = {"HOME": str(root / "home"), "PATH": str(installed.parent) + os.pathsep + os.environ["PATH"], "VQRO_SOCKET": str(root / "p.sock"),
                "VQRO_STATE_DIR": str(state), "VQRO_EXTENSIONS_DIR": str(ext), "VQRO_HERDR": '["/bin/false"]',
                "HC_SOCKET": str(root / "h.sock"), "HC_SESSION": "policy-fixture", "XDG_RUNTIME_DIR": str(root / "run"),
                "XDG_CONFIG_HOME": str(root / "config"), "TMPDIR": str(root / "tmp")}

@@ -69,7 +69,10 @@ def main():
         (ext / "manifests/rpc-fixture.json").write_text('{"name":"rpc-fixture","kind":"provider","provides":["vqro.terminals"]}')
         for directory in ("home", "state", "run", "config", "xstate", "pi", "bin", "tmp"):
             (root / directory).mkdir()
-        env = {"HOME": str(root / "home"), "PATH": os.environ["PATH"], "VQRO_SOCKET": str(root / "p.sock"),
+        installed = root / "home" / ".local" / "bin" / "vqro"
+        installed.parent.mkdir(parents=True)
+        shutil.copy2(args.vqro, installed)
+        env = {"HOME": str(root / "home"), "PATH": str(installed.parent) + os.pathsep + os.environ["PATH"], "VQRO_SOCKET": str(root / "p.sock"),
                "VQRO_STATE_DIR": str(state), "VQRO_EXTENSIONS_DIR": str(ext), "VQRO_HERDR": '["/bin/false"]',
                "XDG_RUNTIME_DIR": str(root / "run"), "XDG_STATE_HOME": str(root / "xstate"),
                "XDG_CONFIG_HOME": str(root / "config"), "HC_SOCKET": str(root / "h.sock"), "HC_SESSION": "rpc-fixture",

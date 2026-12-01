@@ -161,6 +161,11 @@ class PrivateCore:
                     "HC_SESSION": "unit-controls", "VQRO_STATE_DIR": str(self.state),
                     "VQRO_SOCKET": str(self.sock), "VQRO_EXTENSIONS_DIR": str(self.ext),
                     "VQRO_HERDR": '["/bin/false"]', "PYTHONDONTWRITEBYTECODE": "1"}
+        # The fingerprint deliberately hashes the private installed core, never the live install.
+        installed = self.root / "home" / ".local" / "bin" / "vqro"
+        installed.parent.mkdir(parents=True)
+        shutil.copy2(self.binary, installed)
+        self.env["PATH"] = str(installed.parent) + os.pathsep + self.env["PATH"]
         self.proc = None
         self.log = None
 

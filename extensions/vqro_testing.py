@@ -272,6 +272,19 @@ def relevant_entries(snapshot):
     return {key: entry for key, entry in snapshot.get("entries", {}).items() if is_setup_key(key)}
 
 
+def core_program():
+    """Configured CLI executable, not a claim about the running core image."""
+    found = shutil.which("vqro")
+    if found:
+        return Path(found).resolve()
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA")
+        default = Path(base) / "vqro" / "bin" / "vqro.exe" if base else None
+    else:
+        default = Path.home() / ".local" / "bin" / "vqro"
+    return default.resolve() if default is not None and default.is_file() else None
+
+
 def fingerprint(extensions_dir, declarations, hello, *, settings=None, state_dir=None, endpoint=None):
     root = Path(extensions_dir).resolve()
     runtime = Path(state_dir).resolve() if state_dir is not None else None
@@ -414,14 +427,25 @@ def fingerprint(extensions_dir, declarations, hello, *, settings=None, state_dir
     selected_settings = settings or {}
     assets_hash = digest([canonical(files)]) if assets_complete else None
     instance = setup_instance(root, state_dir, hello, endpoint)
+    # The protocol reports no executable path. Rescan the CLI-selected installed
+    # core each time. An unavailable core is an explicit coverage gap, not unknown assets.
+    core_path = core_program()
+    prior_unknown = len(unknown)
+    core_hash = file_hash(core_path, IMAGE_FILE_BYTES) if core_path is not None else None
+    core_errors = unknown[prior_unknown:]
+    del unknown[prior_unknown:]
+    core = {"path": str(core_path) if core_path is not None else None, "sha256": core_hash}
+    core_gaps = [] if core_hash is not None else ["core binary not covered: " + ("; ".join(core_errors) or "vqro executable not found")]
+
     identity = {"version": FINGERPRINT_VERSION, "assets": assets_hash, "declarations": declarations,
                 "settings": selected_settings, "executables": executables, "extensions": individual,
-                "vqro": {"server": hello.get("server"), "version": hello.get("version")}, "instance": instance}
+                "vqro": {"server": hello.get("server"), "version": hello.get("version"), "core": core},
+                "instance": {key: value for key, value in instance.items() if key != "epoch"}}
     return {"version": FINGERPRINT_VERSION, "setup_id": digest([canonical(identity)]) if not unknown else None,
             "vqro": identity["vqro"], "extensions_dir": assets_hash,
             "declarations": digest([canonical(declarations)]), "settings": digest([canonical(selected_settings)]),
             "extensions": individual, "executables": executables, "instance": instance,
-            "unknown": list(dict.fromkeys(unknown)),
+            "unknown": list(dict.fromkeys(unknown)), "not_covered": core_gaps,
             "scope": {"installed_assets": "recursive, including packages/tests/scenarios", "asset_count": len(files),
                       "bytes_hashed": total[0], "excluded": sorted(CACHE_DIRS | RESULT_DIRS),
                       "limit": "configured executable bytes, not loaded images or unmanaged external imports"}}
@@ -453,7 +477,7 @@ def receipt(rows, *, source, started_at, started, fingerprint_value, inputs, not
     result = {"kind": "vqro.test-receipt", "version": 1, "suite": "unit", "verdict": verdict,
               "source": source, "started_at": started_at, "elapsed_ms": round((time.monotonic() - started) * 1000),
               "fingerprint": fingerprint_value, "inputs": inputs, "rows": rows, "counts": counts,
-              "not_covered": not_covered,
+              "not_covered": list(dict.fromkeys(not_covered + fingerprint_value.get("not_covered", []))),
               "skipped": [{"id": r["id"], "why": r["evidence"]} for r in rows if r["status"] == "skip" ]}
     if len(json.dumps(result, ensure_ascii=False, indent=2).encode()) > RECEIPT_BYTES:
         # Never publish a partial report as a successful complete run.

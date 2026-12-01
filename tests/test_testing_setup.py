@@ -16,6 +16,8 @@ import testing_setup as setup
 import testing_unit as unit
 import vqro_testing as shared
 
+CORE_PROGRAM = shared.core_program
+
 
 class SetupTests(unittest.TestCase):
     def setUp(self):
@@ -42,6 +44,13 @@ class SetupTests(unittest.TestCase):
         self.client = Mock()
         self.client.call.side_effect = self.call
         self.store = setup.SetupStore(self.state)
+        home = self.root / "home"
+        self.core_image = home / ".local" / "bin" / ("vqro.exe" if sys.platform == "win32" else "vqro")
+        self.core_image.parent.mkdir(parents=True)
+        self.core_image.write_bytes(b"private installed core fixture")
+        core_patch = patch.object(shared, "core_program", return_value=self.core_image)
+        core_patch.start()
+        self.addCleanup(core_patch.stop)
 
     def call(self, method, *args):
         return {"hello": self.hello, "workspace.snapshot": self.snapshot, "extension.list": {"extensions": self.facts}}[method]
@@ -115,6 +124,106 @@ class SetupTests(unittest.TestCase):
                     self.assertGreater(recovered["generation"], before["generation"])
                     self.assertFalse(recovered["finish_ok"], recovered)
                     self.assertNotEqual(recovered["unit"]["state"], "pass")
+
+    def restart(self):
+        self.snapshot["epoch"] = self.hello["epoch"] = "restarted-" + self.snapshot["epoch"]
+        self.store = setup.SetupStore(self.state)
+        self.store.restart(self.hello["epoch"])
+        return self.status()
+
+    def test_identical_restart_retains_both_receipts_and_finish(self):
+        self.record()
+        self.record(suite="integration")
+        before = self.status()
+        for _ in range(2):
+            after = self.restart()
+            self.assertEqual(after["setup_id"], before["setup_id"])
+            self.assertEqual(after["generation"], before["generation"])
+            self.assertEqual(after["unit"]["state"], "pass", after)
+            self.assertEqual(after["integration"]["state"], "pass", after)
+            self.assertEqual(after["finish_ok"], before["finish_ok"])
+        # Once a change is observed, reverting the bytes cannot revive old evidence.
+        self.store.invalidate("observed change/revert")
+        self.assertEqual(self.status()["unit"]["state"], "stale")
+        self.assertEqual(self.restart()["unit"]["state"], "stale")
+
+    def test_restart_byte_changes_or_unknown_never_carry(self):
+        mutations = {
+            "extension": lambda: (self.ext / "sample.py").write_text("# byte change\n"),
+            "setting": lambda: self.snapshot["entries"].update({"doc/settings/changed": {"version": 1, "value": True}}),
+            "executable": lambda: self.image.write_bytes(b"changed executable"),
+            "core": lambda: self.core_image.write_bytes(b"changed core"),
+            "unknown": lambda: self.snapshot["entries"]["extension/sample"]["value"].update(argv=["/missing/executable"]),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name):
+                # Each new receipt binds the current bytes; mutations accumulate deliberately.
+                self.record()
+                self.record(suite="integration")
+                mutate()
+                after = self.restart()
+                self.assertNotEqual(after["unit"]["state"], "pass", after)
+                self.assertEqual(after["integration"]["state"], "stale", after)
+                self.assertFalse(after["finish_ok"])
+
+    def test_restart_different_locations_never_carry(self):
+        self.record()
+        self.record(suite="integration")
+        self.snapshot["epoch"] = self.hello["epoch"] = "other-epoch"
+        for field in ("socket", "state_dir", "extensions_dir"):
+            with self.subTest(field=field):
+                value = self.value()
+                value["instance"][field] += "-different"
+                # Even a supplied equal identity cannot bypass the independent location check.
+                status = self.store.status(value, self.snapshot)
+                self.assertEqual(status["unit"]["state"], "stale", status)
+                self.assertFalse(status["finish_ok"])
+
+    def test_core_resolution_uses_path_then_platform_default(self):
+        # Exercise the real resolver, not setUp's private-image stub.
+        with patch.object(shared.shutil, "which", return_value=str(self.image)):
+            self.assertEqual(CORE_PROGRAM(), self.image.resolve())
+        unix_core = self.root / "home/.local/bin/vqro"
+        unix_core.write_bytes(b"unix fixture")
+        with patch.object(shared.shutil, "which", return_value=None), patch.object(shared.sys, "platform", "linux"), patch.object(shared.Path, "home", return_value=self.root / "home"):
+            self.assertEqual(CORE_PROGRAM(), unix_core.resolve())
+        with patch.object(shared.shutil, "which", return_value=None), patch.object(shared.sys, "platform", "win32"), patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / "local")}):
+            windows_core = self.root / "local/vqro/bin/vqro.exe"
+            windows_core.parent.mkdir(parents=True)
+            windows_core.write_bytes(b"windows fixture")
+            self.assertEqual(CORE_PROGRAM(), windows_core.resolve())
+
+    def test_unavailable_core_is_visible_comparable_coverage_gap(self):
+        for unavailable in (None, self.root / "missing-core"):
+            with self.subTest(path=unavailable), patch.object(shared, "core_program", return_value=unavailable):
+                value = self.value()
+                self.assertIsNotNone(value["setup_id"], value)
+                self.assertTrue(any("core binary not covered" in note for note in value["not_covered"]))
+                self.record()
+                self.record(suite="integration")
+                before = self.status()
+                after = self.restart()
+                self.assertEqual(after["setup_id"], before["setup_id"])
+                self.assertTrue(after["finish_ok"], after)
+                self.assertTrue(any("core binary not covered" in note for note in after["not_verified_reasons"]))
+                report = {"not_covered": []}
+                setup.bind_start(report, value, self.snapshot, self.state, "integration")
+                self.assertTrue(any("core binary not covered" in note for note in report["not_covered"]))
+                report = unit.collect(self.state, self.ext, client=self.client, hello=self.hello, record=False)
+                self.assertTrue(any("core binary not covered" in note for note in report["not_covered"]))
+
+    def test_restart_exception_requires_same_current_receipt(self):
+        self.record(verdict="fail")
+        self.record(suite="integration")
+        caller = {"actor": "human", "principal": "human"}
+        self.store.accept(self.value(), self.snapshot, "owner reason", caller, "human")
+        after = self.restart()
+        self.assertTrue(after["unit"]["exception"], after)
+        self.assertTrue(after["finish_ok"], after)
+        self.core_image.write_bytes(b"new core")
+        after = self.restart()
+        self.assertIsNone(after["unit"]["exception"])
+        self.assertFalse(after["finish_ok"])
 
     def test_in_app_invalidation_error_reads_fresh_policy_not_cached_on(self):
         handlers = {}
