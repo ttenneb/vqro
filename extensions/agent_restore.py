@@ -158,9 +158,9 @@ def launch_record(ext, resource, runtime, metadata=None):
     return copy.deepcopy(record)
 
 
-def record_launch(ext, resource, view, runtime, metadata=None):
+def record_launch(ext, resource, view, runtime, metadata=None, *, create=False):
     """Called inside the authenticated launcher command, never from supplied args."""
-    put_record(ext, view, launch_record(ext, resource, runtime, metadata))
+    put_record(ext, view, launch_record(ext, resource, runtime, metadata), create=create)
 
 
 def observed_configuration(ext, resource, runtime):

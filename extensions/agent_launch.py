@@ -130,7 +130,7 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
                     view = (shown or {}).get('view') or 'agents-' + resource['id']
                     for attempt in range(2):
                         try:
-                            record_launch(ext, observed, view, brand, metadata)
+                            record_launch(ext, observed, view, brand, metadata, create=attempt > 0)
                             break
                         except VqroError:
                             if attempt:
@@ -145,7 +145,8 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
                                 # the warning even for matching in-memory state;
                                 # never replay an adopted or newer record.
                                 raise
-                            ext.entries.pop(PREFIX + view, None)
+                            # The retry's absent-key CAS is independent of cache
+                            # updates arriving after this read. Never erase them.
             except VqroError as error:
                 ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
             ext.notify(brand + ' agent ' + resource['id'] + ' created (observed); no prompt sent.', 'ok')

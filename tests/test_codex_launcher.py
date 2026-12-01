@@ -195,6 +195,27 @@ class CodexLauncherTests(unittest.TestCase):
         self.assertIsNotNone(self.core.value('doc/agent-restore/views/agents-r2'))
         self.assertTrue(any('restart record unconfirmed' in text for text, _ in self.core.notices))
 
+    def test_retry_cannot_overwrite_winner_inserted_after_absent_readback(self):
+        from agent_restore import record_launch, launch_record
+        attempts = []
+        winner = {}
+        key = 'doc/agent-restore/views/agents-r2'
+        def concurrent_writer(ext, observed, view, brand, metadata, **kwargs):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise VqroError('write refused', 'io')
+            record = launch_record(ext, observed, brand, metadata)
+            record.update(adopted=True, session={'id': 'newer-native-session'})
+            ext.apply([{'op': 'set', 'key': key, 'value': record, 'expect': 0}], 'concurrent adoption')
+            winner.update(copy.deepcopy(ext.entries[key]))
+            return record_launch(ext, observed, view, brand, metadata, **kwargs)
+        with patch('agent_restore.record_launch', side_effect=concurrent_writer):
+            self.new()
+        self.assertEqual(self.core.entries[key], winner)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(self.spawns()), 1)
+        self.assertTrue(any('restart record unconfirmed' in text for text, _ in self.core.notices))
+
     def test_persistent_record_failure_keeps_warning_without_respawn(self):
         with patch('agent_restore.record_launch', side_effect=VqroError('refused', 'io')) as save:
             self.new()
