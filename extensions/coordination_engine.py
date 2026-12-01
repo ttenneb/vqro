@@ -865,10 +865,8 @@ class Coordinator:
                 raise CoordinationError('invalid', 'only must be a unique subset of the selected scope')
             targets, skipped = [], []
             for order, agent in enumerate(scope_targets):
-                resource = policy.resources.get(agent, {})
                 why = ('not_selected' if agent not in only else 'unavailable'
-                       if args.get('available_only') is True and not (resource.get('kind') == 'agent'
-                           and resource.get('available') is True and resource.get('state') == 'live') else None)
+                       if args.get('available_only') is True and not policy.live_endpoint(agent) else None)
                 if why:
                     skipped.append({'agent': agent, 'order': order, 'reason': why,
                                     'pause_reason': self._gate_state(control, agent)['reason']})

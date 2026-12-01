@@ -456,7 +456,9 @@ inspected list (bounded; oversized is rejected before any change).
   restore, revert, adapter registration or an old epoch's result never create permits; a non-revertible
   `control_revision` makes stale requests fail.
 - **Optional resume narrowing.** `only:[rN,...]` must be a unique subset of the selected scope;
-  `available_only:true` further excludes endpoints that are not live available agents at mutation time.
+  `available_only:true` further excludes endpoints that are not live and available at mutation time: either
+  an agent resource or a terminal with a valid tier-1 pull declaration (§7). Membership re-key uses the same
+  endpoint predicate for destinations and previously re-keyed references; ordinary terminals do not qualify.
   Neither can widen a scope. Both are resume-only; absent fields preserve the original all-member
   behavior exactly. Authorization and mutation apply only to the remaining targets, in parent-first
   scope order. Excluded targets are not opened or otherwise changed. Bounded `skipped` entries give
@@ -650,6 +652,12 @@ A terminal (tier-1) agent receives messages only by pull, through an in-agent pl
 use it too. The plugin needs the `receive` right on its agent and never reads or writes the runtime's input editor.
 vqro never types into an agent's terminal by default; guarded typing is an optional extension that needs fresh
 editor-empty evidence, reports `dispatched`, labels the mode unverified and obeys the gate.
+
+For live-availability scope narrowing and membership re-key, a terminal qualifies as an endpoint only with
+`state:"live"`, `available:true` and `doc/agents/terminals/<rN>.pull`: `points` is a map of point descriptors with
+`precision:"exact"|"approximate"`, `insert` is `user|context`, and `evidence` is `entry|none`. Missing/malformed
+declarations, unavailable/finished terminals and ordinary terminals never qualify. This observation grants no
+send, receive, pause or membership authority and never reopens a gate by itself.
 
 - **Declaration** `pull {points, insert, evidence, framing}` and a `consumer` incarnation id per load. `points`
   is a map `{<point>: {precision: "exact" | "approximate"}}`, not a list. Point names: `turn` (tool results

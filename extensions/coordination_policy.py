@@ -246,6 +246,21 @@ class Policy:
     def _version(self, key):
         return self.entries.get(key, {}).get("version", 0)
 
+    def live_endpoint(self, rid):
+        """Current native availability, shared by narrowed scopes and membership re-key."""
+        resource = self.resources.get(rid, {})
+        if resource.get('state') != 'live' or resource.get('available') is not True:
+            return False
+        if resource.get('kind') == 'agent':
+            return True
+        declaration = self._value(TERMINALS + rid)
+        pull = declaration.get('pull') if isinstance(declaration, dict) else None
+        points = pull.get('points') if isinstance(pull, dict) else None
+        return (resource.get('kind') == 'terminal' and isinstance(points, dict)
+                and all(isinstance(point, dict) and point.get('precision') in ('exact', 'approximate')
+                        for point in points.values())
+                and pull.get('insert') in ('user', 'context') and pull.get('evidence') in ('entry', 'none'))
+
     @staticmethod
     def _validate_forest(members):
         done = set()
@@ -662,9 +677,8 @@ class Policy:
             self.require(principal, 'membership.rekey', source)
             if target in self.members:
                 _fail('conflict', 'membership target is already configured')
-            resource = self.resources.get(target, {})
-            if resource.get('kind') != 'agent' or resource.get('available') is not True or resource.get('state') != 'live':
-                _fail('unavailable', 'membership target is not a live agent')
+            if not self.live_endpoint(target):
+                _fail('unavailable', 'membership target is not a live endpoint')
             pairs[source] = target
             destinations.add(target)
         references = [_agent(rid) for rid in references]
@@ -677,13 +691,12 @@ class Policy:
             rid = _agent(rid)
             row = candidate.get(rid, {})
             marker = row.get('rekey', {})
-            resource = self.resources.get(rid, {})
             if not marker or (marker.get('by') != principal and principal != self.owner):
                 _fail('no_grant', 'reference is not a prior rekey by this principal')
             if not self._has_scope(principal, 'membership.rekey', 'agent:' + marker['source']):
                 _fail('no_grant', 'rekey right missing on reference source')
-            if resource.get('kind') != 'agent' or resource.get('available') is not True or resource.get('state') != 'live':
-                _fail('unavailable', 'membership reference is not a live agent')
+            if not self.live_endpoint(rid):
+                _fail('unavailable', 'membership reference is not a live endpoint')
             selected.add(rid)
         for source, target in pairs.items():
             old = candidate[source]
