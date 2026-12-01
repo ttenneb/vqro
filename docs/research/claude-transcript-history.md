@@ -34,7 +34,7 @@ Byte offsets identify the inspected embedded JavaScript, not a stable API:
   `(hAt() ?? join(O(), ".claude")).normalize("NFC")`, where `hAt()` returns the raw
   `CLAUDE_CONFIG_DIR` environment value. `Ym()` and `aA()` use Node path joining, which
   normalizes lexical dot segments. Rather than emulate NFC or choose a different candidate,
-  this reader **refuses** explicit empty config, every non-ASCII config/home/cwd, any literal
+  this reader **refuses** explicit empty config, every non-ASCII config directory, home or cwd, any literal
   `.` or `..` path component, and repeated separators before opening a file. The supported
   ASCII subset is already NFC. Cwd comes from the bridge's canonical launch directory.
   All Windows transcript paths are currently unqualified and refused, including ASCII paths;
