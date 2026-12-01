@@ -150,8 +150,9 @@ freshness. Missing/ambiguous leaves or interior parent holes show no
 messages; a chain reaching an evidenced window edge shows a notice for the missing remainder. Unknown format,
 missing/ambiguous paths, read errors or a two-second timeout produce a visible notice, never raw JSON,
 input or model calls. New activity, a changed epoch or a replaced process discards a late result.
-Historical messages may carry a plain `history_label`; clients render them distinctly from live messages,
-and projection must never replace an existing live entity. See [recognition evidence](../research/claude-transcript-history.md).
+Historical messages may carry a plain `history_label`; clients render them distinctly from live messages.
+The State publishes the resume cut with ordered negative integer `position`s before the positive live
+timeline; existing entity values and positions are never replaced or renumbered by history projection. See [recognition evidence](../research/claude-transcript-history.md).
 Only after successful replacement may the old explicitly
 finished-by-restart bridge terminal be forgotten; a live terminal is never removed. A durable
 per-epoch plan plus pre-dispatch claims prevents automatic replay of uncertain launches after an

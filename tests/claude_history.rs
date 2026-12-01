@@ -4,6 +4,93 @@ use serde_json::json;
 use std::collections::HashMap;
 use vqro::claude_code::history::{MAX_BYTES, Request, read};
 use vqro::claude_code::state::State;
+#[path = "support/python.rs"]
+mod test_python;
+
+#[test]
+fn projected_history_survives_publication_root_filter_and_pane_rows_before_live_items() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use vqro::native_process::Event;
+
+    let (dir, req) = fixture();
+    let user = row(&req, "past-user", "earlier question");
+    let mut assistant: serde_json::Value =
+        serde_json::from_str(&linked(&req, "past-assistant", Some("past-user"))).unwrap();
+    assistant["type"] = json!("assistant");
+    assistant["message"] = json!({"role":"assistant","content":[
+        {"type":"text","text":"earlier answer"},
+        {"type":"tool_use","id":"old-tool","name":"Read","input":{}}]});
+    std::fs::write(&req.path, user + &assistant.to_string() + "\n").unwrap();
+    let mut state = State::new("boot".into());
+    let live = |id: &str, content| {
+        Event::Record(json!({"type":"assistant","uuid":id,
+        "session_id":req.session,"message":{"content":content}}))
+    };
+    state.observe(&live(
+        "live-first",
+        json!([{"type":"text","text":"live before load"}]),
+    ));
+    state.observe(&live(
+        "live-tool",
+        json!([{"type":"tool_use","id":"live-tool",
+        "name":"Read","input":{}}]),
+    ));
+    let before = state
+        .journal
+        .entity("message", "live-first.0")
+        .unwrap()
+        .1
+        .clone();
+    let tool_before = state
+        .journal
+        .entity("tool", "tool-live-tool")
+        .unwrap()
+        .1
+        .clone();
+    let fence = state.history_activity;
+    assert!(state.apply_transcript_history(&req.session, fence, read(&req, "2.1.329").unwrap()));
+    // Reapplication cannot revise an already-published position or touch live entities.
+    assert!(state.apply_transcript_history(&req.session, fence, read(&req, "2.1.329").unwrap()));
+    assert_eq!(
+        state.journal.entity("message", "live-first.0").unwrap().1,
+        &before
+    );
+    assert_eq!(
+        state.journal.entity("tool", "tool-live-tool").unwrap().1,
+        &tool_before
+    );
+    state.observe(&live(
+        "live-last",
+        json!([{"type":"text","text":"live after load"}]),
+    ));
+
+    // Consume the actual wire snapshot, not a hand-positioned Python history fixture.
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut child = Command::new(test_python::python())
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("PATH", "/usr/bin:/bin")
+        .arg(repo.join("tests/claude_history_pane.py"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&state.journal.snapshot())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
 
 fn fixture() -> (tempfile::TempDir, Request) {
     let dir = tempfile::tempdir().unwrap();

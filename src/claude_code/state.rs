@@ -301,8 +301,13 @@ impl State {
         {
             return false;
         }
-        for (id, value) in tail.items {
+        // This bounded resume cut precedes the live timeline (which starts at 1).
+        // Signed positions let it arrive after live entities without moving any of
+        // their fixed positions. Existing ids, including history ids, stay untouched.
+        let start = -(tail.items.len() as i64);
+        for (index, (id, mut value)) in tail.items.into_iter().enumerate() {
             if self.journal.entity("message", &id).is_none() {
+                value["position"] = json!(start + index as i64);
                 self.put("message", &id, value);
             }
         }
