@@ -746,8 +746,15 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   Foundation 91852a18 passed independent component review, not whole-slice acceptance.
 - Slice 4 export delta adds two bounded frozen plans, durable export/explicit-existing-file confirmation, no
   repeated I/O on op replay, and atomic marker/catalogue/free. Confirmed project-digest marker remains within
-  1 KiB: worst complete conservative encoding 1010 B. Focused funding/export/fault tests pass; public command glue
-  and independent export review follow. No task lifecycle/native effects or live export qualification claimed.
+  1 KiB: worst complete conservative encoding 1010 B. Internal export delta e5bd3db6 passed independent review,
+  including uncertainty/authority/funding probes; not lifecycle or whole-slice acceptance.
+- Slice 4 public glue adds disabled-by-default `tasking` status/get/list/op/export commands and standard SDK
+  `run(on_ready=...)` startup ordering. Recovery commands register before autonomous 16 MiB registration/epoch
+  recovery; core caller attribution/live proofs, never body identity, authorize writes. Forty-two tasking component
+  tests, 27 SDK regressions and manifest dependency checks pass. A private actual-core smoke confirms 16 MiB /
+  8192 records, attributed refusal receipts and unchanged workspace undo history; copied Python/core hashes are
+  captured by `scripts/probes/tasking_storage.py`. Public-glue review and background quick gate pending; no lifecycle,
+  native effects, installation, live use or maximum-load/interference qualification claimed.
 
 ## Current layout row without a tag (2026-11-30)
 

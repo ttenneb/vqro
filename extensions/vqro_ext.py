@@ -518,7 +518,8 @@ class Extension:
 
         return self.retrying(attempt)
 
-    def run(self):
+    def run(self, *, on_ready=None):
+        """Register recovery surfaces before optional nonblocking startup work."""
         for name, title in self.titles.items():
             self.vqro.call("command.register", {"name": name, "title": title})
         sub = {"from": self.seq, "epoch": self.epoch, "partial_resources": True}
@@ -532,6 +533,8 @@ class Extension:
             if e.kind != "conflict":
                 raise  # `conflict`: an earlier attempt that timed out did subscribe
         self.vqro.patient = False  # running: later calls report timeouts to their callers
+        if on_ready is not None:
+            on_ready()
         threading.Event().wait()
 
     # -- workspace helpers --------------------------------------------------------------------

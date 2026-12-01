@@ -5,6 +5,15 @@ shows a checkbox, title/name, short summary and runtime badge. Select a row to r
 when it is turned off. Static information remains available when the extension is off, failed or stopped by safe
 mode. A missing/bad manifest affects information, not whether the program is permitted to run.
 
+## Startup after public registration
+
+Python extensions may call `ext.run(on_ready=start)` to register every declared command and subscribe to events
+before starting autonomous initialization. `start` should return promptly (for example, start one owned bootstrap
+thread). The default `ext.run()` remains unchanged. This hook lets status/recovery stay callable while protected
+storage registration/recovery waits; it does not add retries, effect replay or a new execution host. Standard
+`ext.caller()` supplies the core callback attribution and the SDK forwards its live invocation proof on writes.
+Never infer authority from command arguments.
+
 ## Runtime Python
 
 Supervised extensions with literal `python3` argv[0] use core interpreter discovery. On Unix, the core

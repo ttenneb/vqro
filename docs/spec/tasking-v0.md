@@ -193,3 +193,28 @@ export with exact readback and unchanged frozen task versions can atomically rep
 markers, insert the catalogue entry and release the plan. Invalid/lowered settings do not consume previously
 funded free space. Missing/corrupt archives, CAS conflicts and uncertain metadata commits never authorize retry,
 source erasure or native effects. Abort releases the freeze only; it never deletes source or an uncertain file.
+
+## 7. Opt-in storage/recovery commands (slice 4)
+
+The `tasking` extension is **disabled by default** until explicit opt-in/safety qualification. Its recovery
+commands register before autonomous domain/bootstrap writes. Missing/unsupported/aggregate-full capacity leaves
+status and raw get available without creating empty authority, workspace fallback or repeated registration.
+`status` reports unknown occupancy as null while authority is unavailable, not a misleading empty board.
+The standard SDK caller/proof is required for writes; body identities and incomplete old callback metadata confer
+no task rights. Background boot records the extension actor, never an invented initiating worker.
+
+| Command | Storage surface (not task lifecycle) |
+|---|---|
+| `tasking.status {}` | readiness/diagnostics, operation epoch, authority incarnation/revision, configured/effective/hard bounds and physical declaration |
+| `tasking.get {id}` | `{entry: {version,value} or null}`; full task or compact marker, read never consumes |
+| `tasking.list {after?,revision?,limit?:64,project?}` | bounded rows plus revision/next; changed revision conflicts |
+| `tasking.op {op}` | caller's compact recorded fingerprint/outcome, unknown current id or expired old id; never proof of absence |
+| `tasking.export {action,op?,project?,...}` | `inspect {plan}` is read-only and returns `{plan: entry or null}`; other actions require exact project, fresh op and `task.recover` |
+
+Export actions: `freeze` takes `tasks:[{id,expect}]`, explicit existing absolute `destination` and authority `host`
+label. `export`, `confirm`, `free`, `abort` take the returned `plan` and its exact current `expect` version.
+Fetch inspect/status after any uncertainty; never invent a retry id automatically. Create/assignment/claims/results/
+acceptance commands are not registered yet. No board, inbox notification, scheduler, native object call or agent
+input is introduced by this storage surface. The private actual-core probe `scripts/probes/tasking_storage.py`
+checks SDK bootstrap/status, 16 MiB declaration, attributed refusal receipts and unchanged workspace undo history;
+this does not qualify maximum-load/interference or lifecycle conformance.

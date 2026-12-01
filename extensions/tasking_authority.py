@@ -243,6 +243,8 @@ class TaskAuthority:
                     not isinstance(after, str) or len(after.encode()) > 512 or
                     (revision is not None and type(revision) is not int)):
                 fail("invalid")
+            if project is not None:
+                _string(project, "task project")
             rows = self.store.view()
             current = rows["meta"]["value"]["revision"]
             if revision is not None and revision != current:
