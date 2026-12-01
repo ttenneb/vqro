@@ -38,6 +38,18 @@ class SchemaTests(unittest.TestCase):
         self.w.action("close", who=lifecycle.OWNER, action="seal", reason_digest="f" * 64)
         self.validate()
 
+    def test_superseded_reopen_preserves_exact_historical_candidate_and_link(self):
+        self.w.complete("one")
+        self.w.action("close", who=lifecycle.OWNER, action="supersede", reason_digest="f" * 64,
+                      graph=self.w.engine.status()["graph"], successor=self.w.create_args("next"))
+        self.validate()
+        self.w.action("close", who=lifecycle.OWNER, action="reopen", reason="Keep explicit supersession history")
+        self.validate()
+        task = self.w.row("one")["value"]
+        self.assertEqual(task["history"][0]["candidate"], task["history"][0]["acceptance"][2])
+        self.assertEqual(task["superseded_by"], "next")
+        self.assertTrue(self.w.tasks.inspect("one")["derived"]["superseded"])
+
     def test_corrupt_full_state_is_rejected_without_mutation(self):
         self.w.complete("one")
         self.w.create("two")
@@ -93,6 +105,53 @@ class SchemaTests(unittest.TestCase):
         self.assertLess(len(canonical(ready)), 256 * 1024)
         self.w.rejects("conflict", self.w.tasks.list, {"revision": ready["revision"] - 1})
         self.assertEqual(self.w.engine.store.view(), before)
+
+
+class CandidateCouplingTests(unittest.TestCase):
+    @staticmethod
+    def corrupt(historical):
+        w = lifecycle.LifecycleTests()
+        w.setUp()
+        w.complete("one")
+        if historical:
+            w.action("close", who=lifecycle.OWNER, action="reopen", reason="Preserve historical result")
+        rows = w.engine.store.view()
+        task = rows[task_key("one")]["value"]
+        if historical:
+            task["history"][0]["candidate"] = digest("not-a-retained-report")
+        else:
+            other = copy.deepcopy(task["reports"][0])
+            other["id"] = "different-valid-candidate"
+            task["reports"].append(other)
+            task["acceptance"][2], task["acceptance"][3] = digest(other["id"]), digest(other)
+        return rows
+
+    def test_current_acceptance_must_identify_exact_selected_candidate(self):
+        with self.assertRaises(PolicyError) as caught:
+            Tasks.validate_records(self.corrupt(False))
+        self.assertEqual(caught.exception.kind, "authority_invalid")
+
+    def test_historical_candidate_must_identify_exact_retained_accepted_report(self):
+        with self.assertRaises(PolicyError) as caught:
+            Tasks.validate_records(self.corrupt(True))
+        self.assertEqual(caught.exception.kind, "authority_invalid")
+
+    def test_either_mismatch_refuses_boot_before_epoch_without_erasing_source(self):
+        for historical in (False, True):
+            with self.subTest(historical=historical):
+                f = glue.ServiceTests()
+                f.setUp()
+                rows = self.corrupt(historical)
+                f.ext.vqro.store.apply([{"op": "set", "key": key, "value": row["value"], "expect": 0}
+                                       for key, row in rows.items()], control=True)
+                before = f.ext.vqro.store.snapshot()
+                f.service.bootstrap()
+                status = f.callback("status", {})
+                self.assertFalse(status["available"])
+                self.assertEqual(status["error"]["kind"], "authority_invalid")
+                self.assertIsNone(status["occupancy"])
+                self.assertEqual(f.ext.vqro.store.snapshot(), before)
+                self.assertEqual(f.callback("get", {"id": "one"})["entry"], before[task_key("one")])
 
 
 class PublicSchemaTests(unittest.TestCase):

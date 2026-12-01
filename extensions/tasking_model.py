@@ -80,14 +80,16 @@ class Tasks:
             _string(value[5], "successor", 64)
 
     @classmethod
-    def _schema_acceptance(cls, value, basis, reports, definition_digest):
+    def _schema_acceptance(cls, value, basis, reports, definition_digest, candidate):
         if not isinstance(value, list) or len(value) != 8 or type(value[0]) is not int or value[0] != 0:
             fail("authority_invalid")
         principal(value[1]); _integer(value[6], "acceptance time", 0, MAX)
         for sha in value[2:6]:
             cls._sha(sha)
         text(value[7], "acceptance reason", 256, empty=False)
-        if len(canonical(value[7])) > 256 or value[4] != definition_digest or value[5] != digest(basis):
+        cls._sha(candidate)
+        if (len(canonical(value[7])) > 256 or value[2] != candidate or
+                value[4] != definition_digest or value[5] != digest(basis)):
             fail("authority_invalid")
         report = next((row for row in reports if digest(row["id"]) == value[2]), None)
         if report is None or report["outcome"] != "candidate" or digest(report) != value[3]:
@@ -171,7 +173,7 @@ class Tasks:
         elif task["candidate"] is not None:
             fail("authority_invalid")
         if task["state"] == "accepted":
-            cls._schema_acceptance(task["acceptance"], task["basis"], task["reports"], task["definition_digest"])
+            cls._schema_acceptance(task["acceptance"], task["basis"], task["reports"], task["definition_digest"], task["candidate"])
         elif task["acceptance"] is not None:
             fail("authority_invalid")
         for prior in task["history"]:
@@ -180,7 +182,9 @@ class Tasks:
             cls._schema_basis(prior["basis"]); cls._schema_closure(prior["closure"])
             _integer(prior["generation"], "historical generation", 0, task["attempt_generation"])
             if prior["acceptance"] is not None:
-                cls._schema_acceptance(prior["acceptance"], prior["basis"], task["reports"], prior["acceptance"][4])
+                cls._schema_acceptance(prior["acceptance"], prior["basis"], task["reports"], prior["acceptance"][4], prior["candidate"])
+            elif prior["candidate"] is not None:
+                fail("authority_invalid")
         for change in task["changes"]:
             if (not isinstance(change, list) or len(change) != 7 or type(change[0]) is not int or change[0] != 0 or
                     change[1] not in ("definition", "reviewer", "owner", "request_changes", "cancel", "reopen", "basis")):

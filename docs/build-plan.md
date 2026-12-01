@@ -789,7 +789,10 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   schemas, accepted report identities, claim/basis coupling, same-project links and known DAGs before a new task
   epoch. Invalid state keeps source/raw get and unknown occupancy. Derived get/list readiness, stale-claim and
   historical dependency warnings never transact; filtered byte/row-bounded pages preserve continuation.
-  Seven additional tests cover these controls (84 tasking tests total; 28 manifests pass dependency checks).
+  Seven initial tests cover these controls; independent public review found F1: current/historical selected
+  candidate was not coupled to its accepted report. Correction adds exact coupling and pre-epoch rejection
+  controls for both mismatches, plus valid reopened/superseded history (88 tasking tests; 28 manifests pass).
+  Corrected exact-pin closure and quick are pending; the earlier 84 positive tests did not close F1.
   Actual-core/private SDK probe now uses real public create/cancel preconditions and separate worker/reviewer
   principals for claim→submit→no-self-accept→reviewer transfer→accept→restart→explicit reconciliation. Existing
   distinct export-phase cuts and corrupt marker controls still pass. Copied/hash-recorded compatible probe binary,
