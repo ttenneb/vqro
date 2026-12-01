@@ -133,11 +133,13 @@ def close(args):
         # close the pane in the layout as it is now, as long as it still shows the same view there; a write that
         # lands between reading and closing is retried on the newer layout.
         def attempt():
-            now = copy.deepcopy(ext.value(key))
+            with ext.cache_lock:
+                now_version = ext.version(key)
+                now = copy.deepcopy(ext.value(key))
             if now is None or (node_at(now, ctx["path"]) or {}).get("view") != view:
                 raise VqroError("stopped it, but the pane moved meanwhile; close it again", "invalid")
             close_targets(ext, [view] if view else [], guarded, after_stop=True)
-            return remove_pane(args, ctx, key, ext.version(key), now, guards)
+            return remove_pane(args, ctx, key, now_version, now, guards)
         ext.fresh()
         reply = ext.retrying(attempt) or {"client": {}}
     else:
