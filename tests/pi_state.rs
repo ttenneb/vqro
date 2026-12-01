@@ -448,6 +448,18 @@ fn testing_plugin_description_requires_the_admitted_path_and_native_loaded_evide
     assert_eq!(own["description"],"vqro testing checks: adds vqro's setup-policy notes to Pi's instructions");
     assert!(own.get("transforms").is_none());
     assert!(entries.iter().filter(|entry|entry["path"]!=json!(path)).all(|entry|entry.get("description").is_none()));
+    let mut stale=vec![];
+    for invalid in [
+        json!({"type":"response","command":"get_commands","success":false,"error":"inventory unavailable"}),
+        json!({"type":"response","command":"get_commands","success":true,"data":{"commands":"malformed"}}),
+    ] {
+        report(&mut a,rows.clone());
+        assert!(inventory(&a).iter().any(|entry|entry.get("description").is_some()),"reverified before each loss");
+        event(&mut a,invalid.clone());
+        assert_eq!(a.testing_plugin.as_ref().unwrap().fact()["state"],"unverified");
+        if inventory(&a).iter().any(|entry|entry.get("description").is_some()){stale.push(invalid);}
+    }
+    assert!(stale.is_empty(),"description must withdraw in the same publication as verification loss: {stale:?}");
 }
 
 #[test]

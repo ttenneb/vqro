@@ -77,12 +77,14 @@ impl Startup {
         self.set("extensions",json!(extensions),"rpc:get_commands");self.mark("extensions");
         for field in cut {self.mark(field);}
     }
-    /// Add a description from our admitted plugin declaration, never a filename or hook inference.
-    pub fn describe_extension(&mut self,path:&str,description:&str){
-        if description.len()>DESCRIPTION{return;}
+    /// Reconcile our admitted plugin's description with current load evidence, including withdrawal.
+    /// Never infer behavior from a filename or another extension's hooks.
+    pub fn describe_extension(&mut self,path:&str,description:Option<&str>){
+        let description=description.filter(|text|text.len()<=DESCRIPTION);
         if let Some(entries)=self.fields.get_mut("extensions").and_then(Value::as_array_mut){
             for entry in entries.iter_mut().filter(|entry|entry["path"].as_str()==Some(path)){
-                entry["description"]=json!(description);
+                if let Some(description)=description{entry["description"]=json!(description);}
+                else if let Some(entry)=entry.as_object_mut(){entry.remove("description");}
             }
         }
     }
