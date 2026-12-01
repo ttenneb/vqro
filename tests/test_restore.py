@@ -111,11 +111,36 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(self.ext.value("view/v")["title"], "my pane")
         self.assertEqual(self.ext.entries["layout/main"], layout)
         self.assertEqual(self.methods("resource.forget"), [{"resource": "r1"}])
-        self.assertIn("new shell", self.ext.live["v"]["notice"]["text"])
-        self.assertIn("vim file", self.ext.live["v"]["notice"]["text"])
+        self.assertNotIn("v", self.ext.live)
         self.run_pass()
         self.assertEqual(len(self.methods("resource.spawn")), 1)
         self.assertFalse(any(m.startswith("stream.") for m, _ in self.ext.calls))
+
+    def test_cleanup_failure_after_adoption_stays_quiet(self):
+        self.end_restart()
+        call = self.ext.call
+
+        def fail_cleanup(method, params):
+            if method == "resource.forget":
+                raise VqroError("cleanup unknown", "timeout")
+            return call(method, params)
+
+        with patch.object(self.ext, "call", side_effect=fail_cleanup):
+            self.run_pass()
+        self.assertEqual(self.ext.value("view/v")["resource"], "r21")
+        self.assertIn("r1", self.ext.resources)
+        self.assertFalse(self.records.get("v")["uncertain"])
+        self.assertNotIn("v", self.ext.live)
+
+    def test_legacy_success_note_observations_are_discarded(self):
+        self.run_pass()
+        legacy = self.records.rows[restore.PREFIX + "v"]["value"]
+        for field in ("execution", "root_process", "restart", "keep", "argv", "name"):
+            legacy[field] = "old observation"
+        self.run_pass()
+        for field in ("execution", "root_process", "restart", "keep", "argv", "name"):
+            self.assertNotIn(field, self.records.get("v"))
+        self.assertNotIn("v", self.ext.live)
 
     def test_user_coded_exit_and_kill_stay_finished(self):
         for reason in ("exited", "killed", "unknown"):
@@ -124,28 +149,25 @@ class RestoreTests(unittest.TestCase):
         self.assertFalse(self.methods("resource.spawn"))
         self.assertEqual(self.ext.value("view/v")["resource"], "r1")
 
-    def test_kept_restart_same_resource_notice_and_no_spawn(self):
+    def test_kept_restart_same_resource_no_notice_and_no_spawn(self):
         self.ext.resources["r1"]["data"] = {"keep": True, "execution": "e1"}
         self.run_pass()
         self.ext.resources["r1"]["data"] = {"keep": True, "execution": "e2", "restart": {"id": "a", "previous_argv": ["vim"]}}
         self.run_pass()
         self.assertFalse(self.methods("resource.spawn"))
-        self.assertIn("after restart", self.ext.live["v"]["notice"]["text"])
+        self.assertNotIn("v", self.ext.live)
         self.assertEqual(self.ext.value("view/v")["resource"], "r1")
-        self.now += 31
-        self.run_pass()
-        self.assertIsNone(self.ext.live["v"]["notice"])
 
-    def test_execution_change_without_event_does_not_claim_observed_restart(self):
+    def test_execution_change_without_event_stays_quiet(self):
         self.ext.resources["r1"]["data"] = {"keep": True, "execution": "e1"}
         self.run_pass()
         self.ext.resources["r1"]["data"]["execution"] = "e2"
         self.ext.epoch = "boot-2"
         self.run_pass()
-        self.assertIn("while vqro was not connected", self.ext.live["v"]["notice"]["text"])
-        self.assertNotIn("after restart", self.ext.live["v"]["notice"]["text"])
+        self.assertNotIn("v", self.ext.live)
+        self.assertNotIn("execution", self.records.get("v"))
 
-    def test_native_root_process_difference_is_one_way_replacement_evidence(self):
+    def test_native_root_process_difference_stays_quiet(self):
         self.ext.resources["r1"]["data"] = {"keep": True, "root_process": "hc-root-process-v1:31"}
         self.run_pass()
         self.ext.epoch = "boot-2"
@@ -153,8 +175,8 @@ class RestoreTests(unittest.TestCase):
         self.assertNotIn("v", self.ext.live, "equal process identifier never claims survival or replacement")
         self.ext.resources["r1"]["data"]["root_process"] = "hc-root-process-v1:32"
         self.run_pass()
-        self.assertIn("while vqro was not connected", self.ext.live["v"]["notice"]["text"])
-        self.assertEqual(self.records.get("v")["root_process"], "hc-root-process-v1:32")
+        self.assertNotIn("v", self.ext.live)
+        self.assertNotIn("root_process", self.records.get("v"))
 
     def test_live_kept_repoint_starts_identity_baseline_without_false_program_end(self):
         for observation, before, after in (("root_process", "hc-root-process-v1:31", "hc-root-process-v1:32"),
@@ -176,8 +198,8 @@ class RestoreTests(unittest.TestCase):
                 self.assertFalse(self.methods("resource.spawn"))
                 self.assertEqual(self.records.get("v")["resource"], "r2")
                 self.assertEqual(self.records.get("v")["incarnation"], "born-2")
-                self.assertEqual(self.records.get("v")[observation], after)
-                self.assertEqual(self.records.get("v")["argv"], ["bash"])
+                self.assertNotIn(observation, self.records.get("v"))
+                self.assertNotIn("argv", self.records.get("v"))
                 self.assertEqual(len(self.records.rows), 1, "existing pane still consumes one record at the bound")
 
     def test_unknown_recorded_incarnation_starts_fresh_observations(self):
@@ -188,7 +210,7 @@ class RestoreTests(unittest.TestCase):
         self.run_pass()
         self.run_pass()
         self.assertNotIn("v", self.ext.live, "without an incarnation the historical observation is not comparable")
-        self.assertEqual(self.records.get("v")["root_process"], "hc-root-process-v1:32")
+        self.assertNotIn("root_process", self.records.get("v"))
 
     def test_unknown_recorded_incarnation_never_erases_an_uncertain_attempt(self):
         self.run_pass()
@@ -298,6 +320,7 @@ class RestoreTests(unittest.TestCase):
         self.ext.providers["h"]["connected"] = True
         self.run_pass()
         self.assertEqual(len(self.methods("resource.spawn")), 1)
+        self.assertIsNone(self.ext.live["v"]["notice"], "backend wait note clears after restoration")
 
     def test_removed_provider_falls_back_only_after_bound(self):
         self.run_pass()
@@ -311,7 +334,7 @@ class RestoreTests(unittest.TestCase):
         self.now += 61
         self.run_pass()
         self.assertEqual(self.methods("resource.spawn")[0]["provider"], "default")
-        self.assertIn("backend h is gone", self.ext.live["v"]["notice"]["text"])
+        self.assertNotIn("v", self.ext.live)
 
     def test_another_backend_generation_may_restore_once_not_repeatedly(self):
         self.end_restart()

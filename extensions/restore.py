@@ -138,11 +138,6 @@ def fenced_attempt(attempts, resource, incarnation, epoch, provider):
     return None
 
 
-def program(record):
-    argv = record.get("argv")
-    return label(" ".join(argv) if isinstance(argv, list) and argv else record.get("name") or "unknown program", 256)
-
-
 class Restore:
     def __init__(self, ext, records, clock=time.monotonic):
         self.ext, self.records, self.clock = ext, records, clock
@@ -158,6 +153,13 @@ class Restore:
             return
         self.ext.publish(view, {"notice": value})
         self.notices[view] = (value, None if persistent else self.clock() + NOTICE_SECONDS)
+
+    def clear_waiting(self, view):
+        self.waiting.pop(view, None)
+        notice = self.notices.get(view)
+        if notice and notice[0]["text"].startswith("waiting for "):
+            self.ext.publish(view, {"notice": None})
+            del self.notices[view]
 
     def take_slot(self, cost=1):
         now = self.clock()
@@ -223,27 +225,20 @@ class Restore:
             if resource and resource.get("kind") != "terminal":
                 continue
             same_resource = old.get("resource") == rid
-            incarnation = resource.get("incarnation") if resource else old.get("incarnation")
-            history = old if same_resource and incarnation and old.get("incarnation") == incarnation else {}
-            # Keep raw old for record-count accounting, but never compare another identity's history.
             rec = copy.deepcopy(old) if same_resource else {}
-            if resource and not history:
-                for observation in ("execution", "root_process", "restart", "keep", "argv"):
-                    rec.pop(observation, None)  # start observations afresh, never erase no-replay fences
+            # Discard legacy success-note observations, never no-replay fences.
+            for observation in ("execution", "root_process", "restart", "keep", "argv", "name"):
+                rec.pop(observation, None)
             rec.update(resource=rid, kind="agent" if is_agent else "shell", attempts=attempts)
             if rid in self.removals:
                 rec["user_ended"] = True
             if resource:
                 provider = providers.get(resource.get("provider"), {})
-                # Retain the last known folder/command through finished/absent facts.
+                # Retain the last known folder through finished/absent facts.
                 rec.update(provider=resource.get("provider"), instance=resource.get("instance"),
                            incarnation=resource.get("incarnation"), generation=provider.get("generation"), epoch=epoch)
                 if resource.get("cwd"):
                     rec["cwd"] = resource["cwd"]
-                if resource.get("argv") is not None:
-                    foreground = (resource.get("data") or {}).get("foreground") or {}
-                    rec["argv"] = [str(arg)[:512] for arg in (foreground.get("argv") or resource["argv"])[:16]]
-                rec["name"] = resource.get("name")
                 rec["state"] = resource.get("state")
                 if resource.get("state") == "finished" and (resource.get("exit") or {}).get("reason") not in RESTART_REASONS:
                     rec["user_ended"] = True
@@ -264,25 +259,7 @@ class Restore:
                 continue
             if resource and resource.get("available") and resource.get("state") == "live":
                 data = resource.get("data") or {}
-                restart = data.get("restart") or {}
-                execution = data.get("execution")
-                changed_execution = history.get("execution") and execution and history["execution"] != execution
-                root_process = data.get("root_process")
-                changed_process = history.get("root_process") and root_process and history["root_process"] != root_process
-                event_restart = restart.get("id") and restart["id"] != history.get("restart")
-                if event_restart or (history.get("keep") is True and data.get("keep") is True and (changed_execution or changed_process)):
-                    previous = dict(history or rec)
-                    if event_restart and restart.get("previous_argv") is not None:
-                        previous["argv"] = restart["previous_argv"]
-                    wording = "after restart" if event_restart else "while vqro was not connected"
-                    self.note(view, f"new shell {wording}; the previous program ({program(previous)}) ended")
-                if execution:
-                    rec["execution"] = execution
-                if root_process:
-                    rec["root_process"] = root_process
-                if restart.get("id"):
-                    rec["restart"] = restart["id"]
-                rec["keep"] = data.get("keep")
+                self.clear_waiting(view)
                 if "terminal.keep" in provider.get("capabilities", {}) and data.get("keep") is not True:
                     pending += not self.set_keep(view, entries["view/" + view], rec, resource, provider, True)
                 continue
@@ -321,7 +298,7 @@ class Restore:
                 else:
                     pending += 1
                 continue
-            self.waiting.pop(view, None)
+            self.clear_waiting(view)
             attempt = {"resource": rid, "incarnation": rec.get("incarnation"), "epoch": epoch,
                        "generation": provider.get("generation"), "instance": provider.get("instance"), "uncertain": True}
             key = attempt_key(attempt)
@@ -361,7 +338,6 @@ class Restore:
             return True  # keep the durable attempt fence, but do not act on a changed pane
         try:
             self.ext.vqro.call("resource.invoke", {"resource": resource["id"], "op": "terminal.keep", "args": {"on": on}})
-            rec["keep"] = on
         except VqroError as error:
             self.note(view, f"Could not change native keep ({label(error.kind)}); restart fallback remains available")
         return True
@@ -372,11 +348,8 @@ class Restore:
         cwd = rec.get("cwd")
         destination = provider.get("name") or rec["provider"]
         params = {"provider": destination}
-        folder_note = ""
         if isinstance(cwd, str) and cwd:
             params["cwd"] = cwd  # host path stays opaque, including foreign syntax
-        if destination != rec["provider"]:
-            folder_note += f"; backend {label(rec['provider'])} is gone, using {label(destination)}"
         if provider.get("capabilities", {}).get("terminal.spawn", {}).get("keep") is True:
             params["keep"] = True
             rec["managed_keep"] = True
@@ -406,8 +379,6 @@ class Restore:
                 self.note(view, f"New shell {new['id']} exists; pane replacement not confirmed ({label(error.kind)})", True)
                 return
         observed_cwd = new.get("cwd") or params.get("cwd")
-        location = label(observed_cwd, 160) if observed_cwd else "the provider's default folder"
-        self.note(view, f"new shell after restart in {location}; the previous program ({program(rec)}) ended" + folder_note)
         # Forget only after observed adoption, and never while another layout/view still shows the old resource.
         self.ext.fresh()
         with self.ext.cache_lock:
@@ -425,13 +396,12 @@ class Restore:
         if cleanup and not referenced and "resource.forget" in provider.get("capabilities", {}):
             try:
                 self.ext.vqro.call("resource.forget", {"resource": rec["resource"]})
-            except VqroError as error:
-                self.note(view, f"new shell restored; old terminal cleanup not confirmed ({label(error.kind)})")
+            except VqroError:
+                pass  # adoption succeeded; cleanup uncertainty does not need a pane notice
         key = attempt_key({"resource": rec["resource"], "incarnation": rec.get("incarnation"), "epoch": rec["attempt_epoch"]})
         if key in rec["attempts"]:
             rec["attempts"][key]["uncertain"] = False  # observed adoption, not just an observed spawn
-        rec.update(resource=new["id"], provider=destination, instance=new.get("instance"), incarnation=new.get("incarnation"), cwd=observed_cwd, execution=(new.get("data") or {}).get("execution"),
-                   root_process=(new.get("data") or {}).get("root_process"), keep=(new.get("data") or {}).get("keep"), uncertain=False)
+        rec.update(resource=new["id"], provider=destination, instance=new.get("instance"), incarnation=new.get("incarnation"), cwd=observed_cwd, uncertain=False)
         self.records.put_many({view: rec})
 
 

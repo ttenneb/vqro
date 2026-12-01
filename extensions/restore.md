@@ -36,24 +36,17 @@ must land together. This slice never resumes agents or changes their pane slots.
 
 ## Notices and evidence
 
-Live `notice` content is shown by clients supporting `terminal_notice`; it expires after 30 seconds.
-Older clients and the OpenTUI trial ignore it without losing the terminal.
-An observed native `restarted` event says `new shell after restart`. When the same kept resource's
-opaque `data.execution` observation changed while disconnected, the wording is only
-`new shell while vqro was not connected`. Native foreground argv, when available, names the previous
-program; otherwise only recorded creation argv/name is known.
+Successful restoration is silent, whether the backend restarts a kept terminal or fallback
+spawns and repoints a new shell. No previous-program wording or cleanup-uncertainty note is shown.
+Restore does not compare or retain execution/root-process/restart observations for success notices;
+those optional provider facts remain available to other consumers.
 
-Herdr omits stronger execution identity on every transport: hc's native pid, stable core.id
-and terminal created_ms do not rule out pid reuse. Instead it reports opaque `data.root_process`
-from hc's native terminal root pid, never foreground/holder pid. For the same resource identity,
-a DIFFERENT observation proves replacement, enabling the offline note on local or remote hc.
-Observations, keep and previous-program attribution are compared only for the same resource id
-and recorded incarnation. Repointing a pane starts a fresh baseline, not a program-end notice;
-legacy records without an incarnation also rebaseline without erasing durable no-replay fences.
-An equal observation makes no claim: pid reuse can hide a note, not invent one. Missing/reused
-native observations and a restart completed before subscription remain a known notice gap.
-No local OS probe or executable-name heuristic is used. Other providers may report native
-execution identity; equal observations never promise survival.
+Live `notice` content is shown by clients supporting `terminal_notice`. Older clients and the
+OpenTUI trial ignore it without losing the terminal. The persistent `waiting for <backend>` note
+clears when the backend returns. Failure notices remain: unknown restore outcome (no automatic
+retry), record/attempt limits, a changed pane that was not repointed, an unconfirmed restore or
+pane replacement, and failure to change native keep. Keep failures expire after 30 seconds;
+the other failure notices persist.
 
 ## Bounds and recovery
 
@@ -68,7 +61,7 @@ resource id, incarnation and epoch form the tombstone key `(view, resource, inca
 While a matching UNKNOWN exists, restore admission is refused with `Restore outcome is unknown;
 no automatic retry`. Layout undo/recreation and extension/core replacement do not erase these
 claims. Observation records retain
-provider, incarnation, cwd, kind, execution/root-process and restart evidence, plus no-replay claims;
+provider, incarnation, cwd, kind and no-replay claims;
 there is no terminal output.
 A durable claim precedes spawn, and an observed replacement is recorded before the view transaction.
 Each pane separately retains at most 16 target-attempt fences, keyed by original resource id,
