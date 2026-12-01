@@ -17,8 +17,16 @@ async fn oversized_saved_history_is_not_requested_and_resumed_rpc_survives() {
     let requests = ledger.clone();
     let records = Arc::new(Mutex::new(Vec::<Change>::new()));
     let observed = records.clone();
+    let (notice_sent, notice_observed) = tokio::sync::oneshot::channel();
+    let notice_sent = Mutex::new(Some(notice_sent));
     let runtime = Runtime::new(peer.clone(), 1, "inc".into(), Some(Arc::new(move |_, _, changes, _| {
+        let fallback_notice = changes.iter().any(|change| change.kind == "message"
+            && change.id == "resume-history-notice"
+            && change.value["content"][0]["text"] == "Earlier messages could not be shown.");
         observed.lock().unwrap().extend(changes);
+        if fallback_notice {
+            if let Some(sent) = notice_sent.lock().unwrap().take() { let _ = sent.send(()); }
+        }
     })));
     let drain_runtime = runtime.clone();
     let drain = tokio::spawn(async move { drain_runtime.drain_native(incoming).await; });
@@ -57,6 +65,10 @@ async fn oversized_saved_history_is_not_requested_and_resumed_rpc_survives() {
         json!({"v":0,"action":"resume","session":"native-thread"}),
         tokio::time::Instant::now() + Duration::from_secs(5)).await.unwrap();
     assert!(matches!(result, Outcome::Observed(_)));
+    // Session ACK and an unrelated RPC are not a join with detached history.
+    tokio::time::timeout(Duration::from_secs(2), notice_observed).await
+        .expect("detached history must publish its explicit fallback notice")
+        .expect("fallback-notice observer must remain alive");
     let alive = peer.call_with_timeout("fixture/alive", json!({}), Duration::from_secs(2)).await;
     assert_eq!(alive.expect("optional oversized history must not close resumed native RPC"), json!({"connected":true}));
     let log = ledger.lock().unwrap();
