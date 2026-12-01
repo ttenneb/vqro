@@ -158,7 +158,7 @@ impl Agent {
                 "availability":if self.exit.is_some(){None}else{self.availability.as_ref()},
                 // agent-v0 7: whether extensions are loaded is a launch fact for the process's life. With them, Pi names
                 // only the command-bearing ones: "may" with incomplete names; launched without them: "none".
-                "input_transform":if self.expanders_on{json!({"state":"may","names":self.startup.extension_paths(),"names_complete":false})}else{json!({"state":"none"})},
+                "input_transform":if self.expanders_on{json!({"state":"may","names_complete":false})}else{json!({"state":"none"})},
                 "host":{"id":format!("{}.child",self.boot),"provider":provider,"instance":self.instance,"incarnation":"","kind":"process","owns_lifecycle":true},
                 "session":if self.session_pending {None}else{self.session.as_ref()},
                 "tool_principal":if self.tool_principal_env{std::env::var("VQRO_PRINCIPAL").ok()}else{None},"epoch":self.epoch(),"caps":self.caps,"completion":self.completion,"queue":self.queue,"requests":self.request_summaries(),"background":null,

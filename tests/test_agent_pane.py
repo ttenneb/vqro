@@ -1010,6 +1010,19 @@ class AgentPane(unittest.TestCase):
         self.assertNotIn('r2', self.agents.conv_dirty)
         self.assertIn('r2', self.agents.settings_inventory)
 
+    def test_pi_loaded_extensions_do_not_claim_transform_hooks(self):
+        self.feed(snapshot({('startup', 'current'): {'extensions': [
+            {'name': 'commands-only', 'state': 'loaded', 'kind': 'extension'}],
+            'incomplete': ['extensions'], 'sources': {'extensions': 'rpc:get_commands'}}}))
+        resource = self.core.resources['r2']
+        resource['data']['agent'] = {'input_transform': {'state': 'may', 'names_complete': False}}
+        shown = json.dumps(self.agents.settings_panel(resource))
+        self.assertIn('commands-only', shown)
+        self.assertIn('loaded', shown)
+        for unsupported in ('may change input', 'may change tool calls', 'may change system prompt'):
+            self.assertNotIn(unsupported, shown)
+        self.assertNotIn('rewrite your messages', self.agents.frame(resource)['title'])
+
     def test_customizations_are_read_only_and_show_native_extension_limits(self):
         self.feed(snapshot({('startup', 'current'): {'extensions': [
             {'name': 'rewrite', 'state': 'active', 'transforms': ['input']}],
@@ -1022,14 +1035,14 @@ class AgentPane(unittest.TestCase):
             self.assertIn(expected, shown)
         self.assertFalse(any('command' in row for row in panel['items']))
 
-    def test_frame_discloses_incomplete_transform_names_as_unknown(self):
+    def test_frame_discloses_only_named_native_transform_evidence(self):
         resource = self.core.resources['r2']
         resource['data']['agent'] = {'input_transform': {'state': 'may', 'names': ['rewrite']}}
         self.assertIn('Extensions can rewrite your messages before the model sees them: rewrite and others', self.agents.frame(resource)['title'])
         resource['data']['agent']['input_transform']['names_complete'] = True
         self.assertIn('Extensions can rewrite your messages before the model sees them: rewrite', self.agents.frame(resource)['title'])
         resource['data']['agent']['input_transform'] = {'state': 'may'}
-        self.assertIn('before the model sees them: names not reported', self.agents.frame(resource)['title'])
+        self.assertNotIn('rewrite your messages', self.agents.frame(resource)['title'])
         resource['data']['agent']['input_transform'] = {'state': 'none'}
         self.assertNotIn('rewrite your messages', self.agents.frame(resource)['title'])
 

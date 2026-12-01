@@ -69,17 +69,13 @@ impl Startup {
             if extensions.len()>=LIST {break;}
             if path.is_empty() || path.len()>NAME {continue;}
             let name=path.clone();
-            let mut entry=json!({"name":name,"kind":"extension","path":path,"state":"active",
-                "transforms":["input","tool_calls","system_prompt"]}); // Pi extension API: input, tool_call, before_agent_start
+            // A registered command evidences a loaded extension, not which hooks it registered.
+            let mut entry=json!({"name":name,"kind":"extension","path":path,"state":"loaded"});
             if let Ok(Some(scope))=bounded(&row["sourceInfo"]["scope"],64) {if matches!(scope.as_str(),"user"|"project"){entry["scope"]=json!(scope);}}
             extensions.push(entry);
         }
         self.set("extensions",json!(extensions),"rpc:get_commands");self.mark("extensions");
         for field in cut {self.mark(field);}
-    }
-    /// The extension paths Pi reports (command-bearing only): the input_transform names.
-    pub fn extension_paths(&self)->Vec<Value>{
-        self.fields.get("extensions").and_then(Value::as_array).map(|list|list.iter().map(|e|e["path"].clone()).collect()).unwrap_or_default()
     }
     /// An inventory that errored: its field is absent and named incomplete.
     pub fn failed(&mut self,fields:&[&str]){for field in fields {self.fields.remove(*field);self.sources.remove(*field);self.mark(field);}}

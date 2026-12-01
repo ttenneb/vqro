@@ -601,10 +601,11 @@ concatenated.
   `"unknown"` (partially known names stay in the
   agent fact and its UI, never as a receipt list that could read as complete). It is fixed at native dispatch, never
   recomputed at a later acknowledgement, and never `[]` or "not changed" from an absent or later state. It reports a
-  possibility, never that the input "was not changed". The bundled agent pane discloses this standing possibility
-  once in its title ("Extensions can rewrite your messages before the model sees them: <names>", or "names not
-  reported"), not as a note under every message. `may_transform` is not evidence that a particular message was
-  changed; v0 has no actual-change receipt field.
+  possibility, never that the input "was not changed". The bundled agent pane discloses named native input-hook
+  evidence once in its title ("Extensions can rewrite your messages before the model sees them: <names>"), not
+  under every message. Unknown hooks do not produce a title claim. Pi's command-bearing extension inventory shows
+  loaded extensions only, not inferred `transforms` or `input_transform.names`: its RPC does not report their hooks.
+  `may_transform` is not evidence that a particular message was changed; v0 has no actual-change receipt field.
 - A native acknowledgement maps to `admitted` unless the runtime evidences more; never to `inserted`, a run start or
   completion. `handled` needs an explicit witness; `handled: none` (Pi) means it is never reported.
 - **Start preflight.** An unresolved native start preflight counts as busy; an idle-looking snapshot is not a start
@@ -787,7 +788,7 @@ reasoning the runtime exposes for display):
   - `prompts?: [{name, description?, path?}]`; `commands?: [{name, description?, path?, kind?}]`;
   - `plugins?: [{name, enabled?, version?, path?}]`; `mcp?: [{name, status}]` (`status` the runtime's own word);
   - `extensions?: [{name, kind?: extension | plugin | mod | hook, path?, scope?: user | project | session,
-    state?: available | installed | enabled | active, transforms?: [input | tool_calls | system_prompt]}]`: code
+    state?: available | installed | loaded | enabled | active, transforms?: [input | tool_calls | system_prompt]}]`: code
     that runs inside the runtime (Pi extensions, Codex hooks/plugins, Claude hooks/mods), only as the runtime reports
     it; `transforms` is what that kind of item can change by the runtime's own documentation, absent = unknown. An
     adapter that sees only part of them (Pi lists only extensions that register commands) says so in `incomplete`;

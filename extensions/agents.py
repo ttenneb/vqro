@@ -915,11 +915,12 @@ class Agents:
         note = []
         if isinstance(transform, dict) and transform.get("state") == "may":
             names = agent_transcript.transform_names(transform.get("names"))
-            if names == "extensions (unknown which)":
-                names = "names not reported"
-            elif transform.get("names_complete") is not True:
-                names += " and others"
-            note = ["Extensions can rewrite your messages before the model sees them: " + names]
+            # Unknown hooks do not identify any extension as an input rewriter (Pi's command inventory
+            # only proves those extensions loaded). Keep named native hook evidence from other runtimes.
+            if names != "extensions (unknown which)":
+                if transform.get("names_complete") is not True:
+                    names += " and others"
+                note = ["Extensions can rewrite your messages before the model sees them: " + names]
         return {"title": " · ".join([name] + ([head(plain(folder), 80)] if folder else []) + note),
                 "title_right": "● " + state, "title_right_style": style}
 

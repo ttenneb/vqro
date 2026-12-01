@@ -428,14 +428,14 @@ fn customization_facts_follow_the_launch_and_pis_own_inventory() {
     let agent=|a:&Agent|a.facts("p","/w")["data"]["agent"].clone();
     assert_eq!(a.caps()["agent.send"]["literal"],"none");
     assert_eq!(a.caps()["agent.customize"]["extension"],json!({"ops":["list"],"effective":"now"}));
-    assert_eq!(agent(&a)["input_transform"],json!({"state":"may","names":[],"names_complete":false}));
+    assert_eq!(agent(&a)["input_transform"],json!({"state":"may","names_complete":false}));
     event(&mut a,json!({"type":"response","id":"c","command":"get_commands","success":true,"data":{"commands":[
         {"name":"deploy","source":"extension","sourceInfo":{"path":"/home/u/.pi/agent/extensions/deploy.ts","scope":"user"}},
         {"name":"undeploy","source":"extension","sourceInfo":{"path":"/home/u/.pi/agent/extensions/deploy.ts","scope":"user"}}]}}));
-    assert_eq!(agent(&a)["input_transform"]["names"],json!(["/home/u/.pi/agent/extensions/deploy.ts"]));
+    assert!(agent(&a)["input_transform"].get("names").is_none(),"command-bearing does not evidence input hooks");
     let startup=entities(&a,"startup").into_iter().find(|r|r["id"]=="current").unwrap()["value"].clone();
     assert_eq!(startup["extensions"],json!([{"name":"/home/u/.pi/agent/extensions/deploy.ts","kind":"extension","path":"/home/u/.pi/agent/extensions/deploy.ts",
-        "state":"active","scope":"user","transforms":["input","tool_calls","system_prompt"]}]));
+        "state":"loaded","scope":"user"}]));
     assert!(startup["incomplete"].as_array().unwrap().contains(&json!("extensions")),"Pi lists only command-bearing extensions");
     // as-reviewer / secondary P3: Pi names no extension, so the name is its path (native identifier); a path over the
     // name bound is omitted, never given a derived or invented name.
