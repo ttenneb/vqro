@@ -443,6 +443,19 @@ inspected list (bounded; oversized is rejected before any change).
   capacity is rejected before any change. Live permits exist only after acceptance is confirmed durable; replay,
   restore, revert, adapter registration or an old epoch's result never create permits; a non-revertible
   `control_revision` makes stale requests fail.
+- **Optional resume narrowing.** `only:[rN,...]` must be a unique subset of the selected scope;
+  `available_only:true` further excludes endpoints that are not live available agents at mutation time.
+  Neither can widen a scope. Both are resume-only; absent fields preserve the original all-member
+  behavior exactly. Authorization and mutation apply only to the remaining targets, in parent-first
+  scope order. Excluded targets are not opened or otherwise changed. Bounded `skipped` entries give
+  the exact agent, `reason` (`not_selected` or `unavailable`) and its current `pause_reason`, with
+  `skipped_count`/`skipped_next`; `action:result` accepts `skipped_page` to retrieve further entries.
+- **Gate provenance.** An optional nonempty `reason` (at most128 UTF-8 bytes) accompanies a scope
+  action. Inspect/preview includes `gates` with each selected agent's current `open`, reason, last
+  action `receipt` and effective principal. Pause/resume, stop and retire update that provenance;
+  the default-closed gate has no receipt. It describes admission state, not native execution. A
+  caller may compare its own prior pause receipt, then use the preview's control revision to avoid
+  overriding a later pause by another actor. Reason text alone never confers authority.
 - **Pause evidence.** The live accepted pause reply includes `outstanding: [{agent, attempts: [id, …]}, …]`,
   `outstanding_count`, `outstanding_hash` and `outstanding_incomplete: false`, captured at the selection point across
   the whole frozen target set (even when `targets` has a next page). These are claimed or unresolved unknown input

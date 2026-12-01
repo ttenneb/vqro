@@ -843,7 +843,31 @@ class Coordinator:
             if (expect.get("control_epoch") != self.control_epoch or expect.get("control_revision") != control["revision"]
                     or expect.get("membership_revision") != self._membership_cut(policy)):
                 raise CoordinationError("conflict", "scope preview is stale")
-            targets = policy.scope(args.get("scope"))
+            scope_targets = policy.scope(args.get("scope"))
+            narrowed = 'only' in args or 'available_only' in args
+            if narrowed and action != 'resume':
+                raise CoordinationError('invalid', 'scope narrowing is only available for resume')
+            if 'available_only' in args and type(args['available_only']) is not bool:
+                raise CoordinationError('invalid', 'available_only must be boolean')
+            only = args.get('only', scope_targets)
+            if (not isinstance(only, list) or len(only) > SCOPE_CAPACITY
+                    or any(not isinstance(rid, str) for rid in only) or len(set(only)) != len(only)
+                    or not set(only) <= set(scope_targets)):
+                raise CoordinationError('invalid', 'only must be a unique subset of the selected scope')
+            targets, skipped = [], []
+            for order, agent in enumerate(scope_targets):
+                resource = policy.resources.get(agent, {})
+                why = ('not_selected' if agent not in only else 'unavailable'
+                       if args.get('available_only') is True and not (resource.get('kind') == 'agent'
+                           and resource.get('available') is True and resource.get('state') == 'live') else None)
+                if why:
+                    skipped.append({'agent': agent, 'order': order, 'reason': why,
+                                    'pause_reason': self._gate_state(control, agent)['reason']})
+                else:
+                    targets.append(agent)
+            reason = args.get('reason', action)
+            if not isinstance(reason, str) or not reason or len(reason.encode('utf-8')) > 128:
+                raise CoordinationError('invalid', 'scope reason must be bounded text')
             for agent in targets:
                 policy.require(context["principal"], action, agent)
             outstanding, grouped = [], {}
@@ -860,9 +884,10 @@ class Coordinator:
                 outstanding = [{"agent": agent, "attempts": sorted(attempts)} for agent, attempts in sorted(grouped.items())]
             summary = {"count": sum(len(item["attempts"]) for item in outstanding),
                        "sha256": digest(outstanding), "incomplete": True}
+            receipt = digest([context["principal"], args["op"]])
             for agent in targets:
                 self._ensure_agent(work, agent, policy)
-                control["gates"][agent] = action == "resume"
+                self._mark_gate(control, agent, action == 'resume', context, reason, receipt)
             control["revision"] += 1
             work.put("control", control)
             def release():
@@ -871,32 +896,54 @@ class Coordinator:
                     self._wake_many(targets)  # one records() pass for all targets, not one per target
                 else:
                     self.permits.difference_update(targets)
-            receipt = digest([context["principal"], args["op"]])
             retained = sorted((key for key in work.rows if key.startswith("scope/")),
                               key=lambda key: work.rows[key]["value"]["control_revision"])
             for key in retained[:-15] if len(retained) >= 16 else []:
                 work.delete(key)
             work.put("scope/" + receipt, {"targets": targets, "control_revision": control["revision"],
                      "membership_revision": self._membership_cut(policy),
+                     **({'skipped': skipped} if narrowed else {}),
                      **({"outstanding": summary} if action == "pause" else {})})
             page = bounded_page([{"agent": agent, "order": order} for order, agent in enumerate(targets)],
                                 revision=receipt, key=lambda row: row["order"])
             return {"state": "accepted", "action": action, "targets": [row["agent"] for row in page["items"]],
                     "selected": len(targets), "receipt": receipt, "next": page["next"], "control_revision": control["revision"],
                     "execution": "not_asserted", "_after": release,
+                    **(self._skipped_page(skipped, receipt) if narrowed else {}),
                     **({"outstanding": outstanding, "outstanding_count": summary["count"],
                         "outstanding_hash": summary["sha256"], "outstanding_incomplete": False} if action == "pause" else {}),
                     "_uncertain": lambda: self.permits.difference_update(targets) if action == "pause" else None}
         return self._mutate("inbox.scope", args, context, apply, control=True)
 
+    @staticmethod
+    def _mark_gate(control, agent, opened, context, reason, receipt):
+        control['gates'][agent] = opened
+        control.setdefault('gate_marks', {})[agent] = {
+            'receipt': receipt, 'reason': reason, 'principal': context['principal'],
+            'revision': control['revision'] + 1}
+
+    @staticmethod
+    def _gate_state(control, agent):
+        opened = control['gates'].get(agent, False)
+        marker = control.get('gate_marks', {}).get(agent, {})
+        return {'open': opened, 'reason': marker.get('reason') or ('unspecified' if opened else 'default_closed'),
+                'receipt': marker.get('receipt'), 'principal': marker.get('principal')}
+
+    @staticmethod
+    def _skipped_page(skipped, receipt, page=None):
+        result = bounded_page(skipped, page=page, revision=receipt, key=lambda item: item['order'])
+        return {'skipped': [{k:v for k,v in row.items() if k != 'order'} for row in result['items']],
+                'skipped_count': len(skipped), 'skipped_next': result['next']}
+
     def scope_preview(self, scope):
         policy = self.policy()
         control = self.store.get("control")["value"]
-        return {"targets": policy.scope(scope), "expect": {
+        targets = policy.scope(scope)
+        return {"targets": targets, 'gates': {agent:self._gate_state(control, agent) for agent in targets}, "expect": {
             "control_epoch": self.control_epoch, "control_revision": control["revision"],
             "membership_revision": self._membership_cut(policy)}}
 
-    def scope_result(self, receipt, page=None):
+    def scope_result(self, receipt, page=None, skipped_page=None):
         row = self.store.get("scope/" + str(receipt))
         if not row:
             return {"state": "unknown", "receipt": receipt}
@@ -906,6 +953,7 @@ class Coordinator:
         summary = row["value"].get("outstanding")
         return {"state": "accepted", "receipt": receipt, "targets": [item["agent"] for item in result["items"]],
                 "selected": len(targets), "next": result["next"],
+                **(self._skipped_page(row['value']['skipped'], receipt, skipped_page) if 'skipped' in row['value'] else {}),
                 **({"outstanding_count": summary["count"], "outstanding_hash": summary["sha256"],
                     "outstanding_incomplete": True} if summary is not None else {})}
 
@@ -1634,7 +1682,7 @@ class Coordinator:
                 stone.update(lifecycle="retired", retired={"by": context["principal"], "reason": reason})
                 self._agent_put(work, agent, stone)
                 control = work.get("control")
-                control["gates"][agent] = False
+                self._mark_gate(control, agent, False, context, action, digest([context['principal'], args['op']]))
                 control["revision"] += 1
                 work.put("control", control)
                 close = lambda: self.permits.discard(agent)
@@ -1658,7 +1706,7 @@ class Coordinator:
             self._ensure_agent(work, agent, policy)
             if action in ("stop", "retire"):
                 control = work.get("control")
-                control["gates"][agent] = False
+                self._mark_gate(control, agent, False, context, action, digest([context['principal'], args['op']]))
                 control["revision"] += 1
                 work.put("control", control)
             method, target = operation, agent
@@ -1678,7 +1726,7 @@ class Coordinator:
                 for endpoint in close_gates:
                     policy.require(context["principal"], "stop", endpoint)
                     self._ensure_agent(work, endpoint, policy)
-                    control["gates"][endpoint] = False
+                    self._mark_gate(control, endpoint, False, context, action, digest([context['principal'], args['op']]))
                 work.put("control", control)
                 method, target, native_args = "terminal.kill", confirmation["resource"], {}
             elif operation is not None and operation not in caps:

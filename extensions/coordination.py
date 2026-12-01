@@ -423,7 +423,7 @@ class CoordinationService:
             policy = engine.policy()
             return engine.request_route(policy.resolve_target(args.get("agent")), policy)
         if command == "scope" and args.get("action") == "result":
-            return engine.scope_result(args.get("receipt"), args.get("page"))
+            return engine.scope_result(args.get("receipt"), args.get("page"), args.get('skipped_page'))
         if command == "inbox.archive":
             return engine.archive(args, context)
         actions = {"inbox.send": engine.send, "inbox.edit": engine.edit, "inbox.take": engine.take,
