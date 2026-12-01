@@ -26,6 +26,10 @@ STATUSES = ("pass", "warn", "fail", "skip", "unverified")
 HEALTHY = '''from vqro_ext import Extension
 ext = Extension(event_types=[])
 ext.contribute({})
+# Registration is the last startup action of each healthy control.
+@ext.command(ext.name + ".ready", "Control ready")
+def ready(args):
+    return {}
 ext.run()
 '''
 PASS_TEST = '''import unittest
@@ -47,6 +51,7 @@ class Control(unittest.TestCase):
 class Oracle:
     def __init__(self):
         self.checks = []
+        self.settle_proof = None
 
     def check(self, label, condition, actual=None):
         row = {"check": label, "ok": bool(condition)}
@@ -195,11 +200,71 @@ class PrivateCore:
                   "note": "independent private test control"})
 
     def settled(self, desired):
-        def probe():
-            extensions = self.call("extension.list")["extensions"]
-            return extensions if all(extensions.get(n, {}).get("display_status") == s
-                                     for n, s in desired.items()) else None
-        return wait_for(probe, "extension status " + json.dumps(desired))
+        """Fence startup facts, not elapsed quiet time or display_status alone.
+
+        The supervisor emits running at spawn AND at the end of its startup-notice
+        window (src/ext.rs). Both have identical state. Replay from this private
+        core's birth so even an already-running process must have both events for
+        its current generation/spec. Fixture registrations fence their own startup
+        work; test-unit's test.unit registration does the same for the reporter.
+        """
+        snapshot = self.call("workspace.snapshot")
+        running = {}
+        deadline = time.monotonic() + 60
+        last = None
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(10)
+            connection.connect(str(self.sock))
+            with connection.makefile("rwb", buffering=0) as stream:
+                def send(ident, method, params):
+                    stream.write((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method,
+                                              "params": params}) + "\n").encode())
+                send(1, "hello", {"client": "independent-settle-barrier"})
+                json.loads(stream.readline())
+                send(2, "events.subscribe", {"from": 0, "epoch": snapshot["epoch"]})
+                subscribed = False
+                while time.monotonic() < deadline:
+                    connection.settimeout(max(0.001, deadline - time.monotonic()))
+                    try:
+                        message = json.loads(stream.readline())
+                    except socket.timeout as error:
+                        raise RuntimeError(f"settle deadline: {desired}; last={last}") from error
+                    if message.get("error") or message.get("method") == "missed":
+                        raise RuntimeError(f"settle event proof unavailable: {message}")
+                    if message.get("id") == 2:
+                        subscribed = True
+                    if message.get("method") == "event":
+                        event = message["params"]
+                        if event["epoch"] != snapshot["epoch"]:
+                            raise RuntimeError("core restarted during settle barrier")
+                        if event.get("type") == "extension":
+                            data = event["data"]
+                            state = data.get("state", {})
+                            if state.get("status") == "running":
+                                key = (data["name"], state["generation"], state["spec_version"])
+                                running.setdefault(key, set()).add(event["seq"])
+                    if not subscribed:
+                        continue
+                    extensions = self.call("extension.list")["extensions"]
+                    commands = {c["name"] for c in self.call("workspace.snapshot").get("commands", [])}
+                    last = {name: extensions.get(name) for name in desired}
+                    ready = True
+                    for name, status in desired.items():
+                        state = extensions.get(name, {})
+                        ready &= state.get("display_status") == status
+                        if status == "running":
+                            key = (name, state.get("generation"), state.get("spec_version"))
+                            ready &= (state.get("running") is True and state.get("crashes_total") == 0
+                                      and len(running.get(key, ())) == 2
+                                      and ("test.unit" if name == "test-unit" else name + ".ready") in commands)
+                        elif status == "failed":
+                            ready &= (state.get("running") is False and state.get("crashes_total") == 3
+                                      and state.get("failure", {}).get("kind") == "crash_budget")
+                        elif status == "off":
+                            ready &= state.get("running") is False
+                    if ready:
+                        return extensions
+        raise RuntimeError(f"settle deadline: {desired}; last={last}")
 
     def enable_reporter(self):
         self.call("workspace.apply", {"ops": [{"op": "set", "key": "extension/test-unit",
@@ -285,6 +350,42 @@ def decode(oracle, label, process):
         return {}
 
 
+def settle_control(core, oracle):
+    """Deterministic RED: the old status-only barrier accepts an early mark."""
+    core.start()
+    gate = core.state / "release-control"
+    delayed = '''import os, pathlib, time
+while not (pathlib.Path(os.environ["VQRO_STATE_DIR"]) / "release-control").exists():
+    time.sleep(0.01)
+''' + HEALTHY
+    core.seed("ctl-delayed", script=delayed)
+    # Exactly the former settled() predicate, deliberately before registration.
+    wait_for(lambda: core.call("extension.list")["extensions"].get("ctl-delayed", {}).get(
+        "display_status") == "running", "old status-only barrier")
+    early = core.snapshot()
+    oracle.check("settle RED: old barrier accepts unregistered control", not any(
+        c.get("name") == "ctl-delayed.ready" for c in early[0].get("commands", [])))
+    gate.touch()
+    core.settled({"ctl-delayed": "running"})
+    settled = core.snapshot()
+    red = Oracle()
+    readonly(red, "early mark", early, settled, core)
+    rejected = [row["check"] for row in red.checks if not row["ok"]]
+    oracle.check("settle RED: unchanged read-only oracle rejects early lifecycle event",
+                 rejected == ["early mark: sequence changes are own report publications only"], red.checks)
+    oracle.check("settle RED: late running event crossed early mark", any(
+        e.get("type") == "extension" and e.get("data", {}).get("name") == "ctl-delayed"
+        for e in core.events_between(early[0], settled[0])))
+    # The same strict oracle succeeds when its mark follows the event barrier.
+    process = core.cli()
+    oracle.check("settle GREEN: control CLI exits 0", process.returncode == 0, process.stderr)
+    after = core.snapshot()
+    readonly(oracle, "settle GREEN read-only", settled, after, core)
+    oracle.settle_proof = {"early_mark": early[0]["seq"], "settled_mark": settled[0]["seq"],
+                           "after_readonly": after[0]["seq"], "red_rejections": rejected,
+                           "events_crossing_early_mark": core.events_between(early[0], settled[0])}
+
+
 def negative(core, oracle):
     core.start()
     core.seed("ctl-ok", test=PASS_TEST)
@@ -306,12 +407,14 @@ def negative(core, oracle):
                      control.stdout + control.stderr)
     core.seed("ctl-needs", needs=True)
     core.seed("ctl-off", enabled=False)
-    core.settled({"ctl-ok": "running", "ctl-crash": "failed", "ctl-missing": "failed",
-                  "ctl-badmanifest": "running", "ctl-traceback": "running", "ctl-failtest": "running",
-                  "ctl-envleak": "running", "ctl-needs": "running", "ctl-off": "off"})
+    desired = {"ctl-ok": "running", "ctl-crash": "failed", "ctl-missing": "failed",
+               "ctl-badmanifest": "running", "ctl-traceback": "running", "ctl-failtest": "running",
+               "ctl-envleak": "running", "ctl-needs": "running", "ctl-off": "off"}
+    core.settled(desired)
     wait_for(lambda: (core.state / "ext-ctl-traceback.log").exists() and
              "Traceback" in (core.state / "ext-ctl-traceback.log").read_text(), "traceback captured in log")
     core.enable_reporter()
+    core.settled(dict(desired, **{"test-unit": "running"}))
     expected = {"status/ctl-ok": "pass", "tests/ctl-ok": "pass", "status/ctl-crash": "fail",
                 "manifest/ctl-badmanifest": "warn", "argv/ctl-missing": "fail", "log/ctl-traceback": "warn",
                 "tests/ctl-failtest": "fail", "tests/ctl-envleak": "pass", "deps/ctl-needs": "fail",
@@ -412,7 +515,8 @@ def main():
             raise RuntimeError(f"build missing: {args.vqro}")
         if not (REPO / "extensions/testing_unit.py").is_file():
             raise RuntimeError("implementation not yet present: extensions/testing_unit.py")
-        for scenario, run in (("neg", lambda c: negative(c, oracle)),
+        for scenario, run in (("settle", lambda c: settle_control(c, oracle)),
+                              ("neg", lambda c: negative(c, oracle)),
                               ("ok", lambda c: self_control(c, oracle, False)),
                               ("off", lambda c: self_control(c, oracle, True)),
                               ("unknown", lambda c: unknown_inputs(c, oracle))):
@@ -444,7 +548,8 @@ def main():
     oracle.check("cleanup: no private sockets left", not leftovers, leftovers)
     failed = [c for c in oracle.checks if not c["ok"]]
     summary = {"ok": not failed, "checks": len(oracle.checks), "failures": failed,
-               "leftovers": leftovers, "evidence_root": str(root) if failed else None}
+               "leftovers": leftovers, "evidence_root": str(root) if failed else None,
+               "settle_proof": oracle.settle_proof}
     if not failed:
         shutil.rmtree(root)
     print(json.dumps(summary, indent=2))
