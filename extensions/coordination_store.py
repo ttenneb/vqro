@@ -28,7 +28,8 @@ class StoreError(RuntimeError):
 
 class MemoryStore:
     """Private fake, not an alternative product persistence path."""
-    def __init__(self, *, entries=None, byte_limit=DOMAIN_BYTES, record_limit=DOMAIN_RECORDS):
+    def __init__(self, *, entries=None, byte_limit=DOMAIN_BYTES, record_limit=DOMAIN_RECORDS, domain=DOMAIN):
+        self.prefix = f"operational/{domain}/"
         self.lock = threading.RLock()
         self.entries = copy.deepcopy(entries or {})
         self.revision = max((row["version"] for row in self.entries.values()), default=0)
@@ -37,7 +38,7 @@ class MemoryStore:
         self.writes = []
 
     def charge(self, rows):
-        return encoded({"operational/coord/" + key: row for key, row in rows.items()}) + 65536
+        return encoded({self.prefix + key: row for key, row in rows.items()}) + 65536
 
     def view(self):
         """Internal immutable-row snapshot; writers replace rows, never mutate them."""
@@ -93,8 +94,9 @@ class MemoryStore:
 
 class OperationalStore:
     """C1 wire adapter. A missing operational API fails closed, never workspace.apply."""
-    def __init__(self, call, *, domain=DOMAIN):
+    def __init__(self, call, *, domain=DOMAIN, requested_bytes=DOMAIN_BYTES):
         self.call, self.domain = call, domain
+        self.requested_bytes = requested_bytes
         self.prefix = f"operational/{domain}/"
         self.byte_limit, self.record_limit = DOMAIN_BYTES, DOMAIN_RECORDS
         self._entries = None
@@ -111,7 +113,7 @@ class OperationalStore:
             raise StoreError(kind, str(error)) from error
 
     def register(self):
-        result = self._call("operational.register", {"name": self.domain, "bytes": DOMAIN_BYTES})
+        result = self._call("operational.register", {"name": self.domain, "bytes": self.requested_bytes})
         # Size negotiation is intentionally isolated here while C1 pins the API.
         with self._cache_lock:
             self._entries = None

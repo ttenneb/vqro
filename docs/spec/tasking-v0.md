@@ -1,6 +1,7 @@
 # Shared tasking v0 — direction and admission contract
 
-**Slices 1–3, 2026-12-01: direction/fixtures, shared grants and generic capacity; no task authority or board implemented.**
+**Slices 1–4, 2026-12-01: direction/fixtures, shared grants, generic capacity and storage foundation in progress;
+no task lifecycle or board implemented.**
 The human authorized building shared tasks, including capacity configurable **up as well as down**.
 The human selected option A below after independent capacity review; subsequent slices may now proceed.
 This document does not change the implemented [core protocol](core-protocol.md) or silently remove
@@ -143,6 +144,34 @@ portability or runtime conformance claim follows from arithmetic or existing coo
   does not enforce task lifecycle/worker/reviewer rules by itself. Existing `has`/`require` remain agent-target
   coordination checks and cannot authorize task rights. All consumers must upgrade together before task grants
   are seeded; no grant seeding, task transitions or adapter changes occur in slice 2.
-- Task lifecycle/graph/report/acceptance/export implementation, CLI/Pi access and board are later slices.
-  Verified export/free must retain source on uncertain I/O; no evidence eviction to make admission fit.
+- Task lifecycle/graph/report/acceptance, CLI/Pi access and board are later slices. Storage/export work is slice 4;
+  verified export/free must retain source on uncertain I/O; no evidence eviction to make admission fit.
 - No merge, push, install, live session mutation or second-implementation stability claim is authorized by this slice.
+
+## 6. Storage foundation (slice 4, in progress)
+
+`tasking_authority.py` uses the existing operational-store adapter with an explicit 16 MiB `tasking` declaration,
+never workspace authority or a private database. Coordination's default declaration remains unchanged. One queue
+captures a fresh common Policy snapshot, checks the recorded project right, then commits task/metadata/receipt CAS
+operations together. Internal mutation planners are not a public raw task-write command; lifecycle validation is
+still required in slice 5. The recorded decision carries the exact configuration stamp and authority incarnation.
+
+Logical keys are `meta`, `task/<SHA256-of-canonical-id>`, `op/<0..1023>`, and bounded export/catalogue keys. The full
+id stays in each task/marker; ids are never inferred from a hash. Operation receipts are caller/op/fingerprint
+hashes plus a bounded result/refusal, at most 512 encoded bytes including worst future version/key overhead.
+They are not execution receipts. A retained repeat returns its original result, changed payload conflicts, and
+unknown old-epoch ids cannot mutate. A completed 1024-operation window rotates its epoch atomically; restart
+confirms a new epoch before admission, preserving all evidence. Authority incarnation changes only on restart,
+not on window rotation, so later claim reconciliation can distinguish these cases. No automatic effect follows.
+Store failure or adopted uncertainty stops mutation admission until confirmed restart; reads/operation inspection
+remain available and no automatic retry invents an id. Unknown/corrupt authority is never reset to empty.
+
+Full tasks reserve 12 KiB, markers 1 KiB, operation slots 512 B, metadata 256 KiB and two export plans/future funding
+128 KiB. These are future-growth envelopes, not current-payload estimates. Ordinary edits of retained funded work
+remain possible under invalid/lowered admission settings; new admissions fail visibly. Lists are at most 64 rows /
+256 KiB and bind the logical mutation revision, rejecting changed cuts instead of silently mixing pages.
+
+**Confirmed marker extension:** retain the recorded project SHA256 as well as the task identity and export digests.
+Manage/recover/late-link on a freed task require a caller-supplied exact project whose digest matches; missing or
+mismatched digest refuses, never infer from an unavailable archive. Keep the complete marker inside 1 KiB even at
+worst-case encoding; no separate project index is funded. Export/free implementation and encoding tests follow.

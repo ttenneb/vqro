@@ -15,10 +15,10 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def bundle(archive, records):
+def bundle(archive, records, *, identity="delivery"):
     body_hash = hashlib.sha256(canonical(records)).hexdigest()
     manifest = {"archive": archive, "content_hash": body_hash,
-                "records": [{"delivery": row["delivery"], "version": row["version"]} for row in records]}
+                "records": [{identity: row[identity], "version": row["version"]} for row in records]}
     return {"manifest": manifest, "records": records}
 
 
@@ -32,7 +32,28 @@ def verify(locator, expected):
     return hashlib.sha256(data).hexdigest()
 
 
-def export(destination, archive, records):
+def confirm(locator, expected):
+    """Explicitly confirm an existing export; never create a missing destination."""
+    if os.name == "nt":
+        raise OSError("durable archive confirmation is not supported on native Windows yet")
+    path = Path(locator)
+    digest = verify(path, expected)
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if verify(path, expected) != digest:
+        raise ValueError("archive changed during confirmation; source retained")
+    return digest
+
+
+def export(destination, archive, records, *, identity="delivery"):
     # Do not claim durable evidence without confirming the new directory entry.
     if os.name == "nt":
         raise OSError("archive export is not supported on native Windows yet; source evidence retained")
@@ -41,7 +62,7 @@ def export(destination, archive, records):
         raise ValueError("archive destination must be an explicit existing absolute directory")
     if not archive or any(character not in "0123456789abcdef" for character in archive):
         raise ValueError("invalid archive identifier")
-    document = bundle(archive, records)
+    document = bundle(archive, records, identity=identity)
     data = canonical(document)
     if len(data) > MAX_ARCHIVE_BYTES:
         raise ValueError("archive exceeds declared export bound")

@@ -736,8 +736,14 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   Unit/RPC tests cover growth from 8 MiB, >8 MiB file recovery, capped requests/pages, 8192 record admission,
   unchanged domain/aggregate bounds and invalid recovery files. `scripts/probes/operational_capacity.py` exercises
   explicit new/old/new test-core binaries against both an empty 16 MiB declaration and >8 MiB persisted payload,
-  requiring old-reader fail-closed behavior and unchanged authority bytes. Focused tests, reviews and gates pending;
-  maximum-file interference/tasking live qualification is not claimed.
+  requiring old-reader fail-closed behavior and unchanged authority bytes. Candidate 8c83f6f1 passed quick 9/9,
+  rev-a source plus independent compatibility rerun, platform ACCEPT and secondary scoped SOURCE PASS. One full
+  gate is queued on that frozen pin from a short detached checkout; receipt pending. Maximum-file interference /
+  tasking live qualification is not claimed.
+- Slice 4 starts with the shared operational-store adapter parameterized for the explicit tasking declaration,
+  one queue/fresh shared-policy snapshot, atomic bounded receipts and restart/window no-recreation fences. Nine
+  authority component tests and existing seven store/five archive tests pass; lifecycle and board remain absent.
+  Project-digest marker extension confirmed, still within the 1 KiB envelope; export/free and command glue follow.
 
 ## Current layout row without a tag (2026-11-30)
 
