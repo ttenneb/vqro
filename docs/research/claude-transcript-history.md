@@ -61,6 +61,13 @@ claim that ignored nested data was understood. Format additions require new evid
 Only one exact candidate file is inspected; no directory/session enumeration. Missing, non-regular
 or ambiguous candidates fail visibly. The reader seeks from the end and reads at most 512 KiB,
 drops a partial first line, validates the whole remaining tail, then keeps at most 128 items.
+Only the active parent chain is projected, never a flat append tree: the latest explicit
+`last-prompt.leafUuid` checkpoint (writer at byte 320284355) selects the leaf. Without such a
+checkpoint, the graph must have exactly one leaf (necessarily the newest message in a valid
+append order). An absent/ambiguous leaf, stale non-leaf checkpoint, cycle, out-of-order parent,
+or interior missing parent rejects the whole projection. A missing parent is accepted only for
+the oldest message in an explicitly truncated byte window; the pane then says earlier messages
+could not be shown beyond that window. No branch is inferred from titles, timestamps or text.
 Text and per-message projected block counts are independently bounded; the normal item journal
 adds its own byte/entity limits. A notice says when content was omitted.
 

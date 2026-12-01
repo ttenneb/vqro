@@ -140,7 +140,10 @@ Native peers without this optional discard support retain the earlier-messages-n
 Claude may additionally show earlier messages from its own exact transcript file as a labelled **extra**,
 not a native history capability: the internal format can change. The version-qualified read-only reader
 uses only the restored session and launch config/home/cwd, never enumerates sessions, reads at most the
-last 512 KiB (dropping a partial first line), and projects at most 128 historical items. Unknown format,
+last 512 KiB (dropping a partial first line), and projects at most 128 historical items from the active
+parent chain only. The newest explicit native leaf checkpoint selects that chain; without one, only
+an unambiguous single leaf is usable. Missing/ambiguous leaves or interior parent holes show no
+messages; a chain reaching an evidenced window edge shows a notice for the missing remainder. Unknown format,
 missing/ambiguous paths, read errors or a two-second timeout produce a visible notice, never raw JSON,
 input or model calls. New activity, a changed epoch or a replaced process discards a late result.
 Historical messages may carry a plain `history_label`; clients render them distinctly from live messages,

@@ -307,7 +307,7 @@ impl State {
             }
         }
         self.put("notice", "restore-history", json!({"text":if tail.omitted {
-            "Earlier messages from Claude's transcript (extra; internal format). Showing a bounded tail; other content is not shown."
+            "Earlier messages from Claude's transcript (extra; internal format). Showing a bounded tail; earlier messages could not be shown beyond these limits."
         } else {"Earlier messages from Claude's transcript (extra; internal format, not native history API)."}}));
         true
     }

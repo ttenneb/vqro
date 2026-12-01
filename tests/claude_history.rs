@@ -97,13 +97,100 @@ fn bounded_tail_drops_partial_first_line_and_caps_items() {
     let (_dir, req) = fixture();
     let mut data = "x".repeat(MAX_BYTES + 300) + "\n";
     for i in 0..160 {
-        data.push_str(&row(&req, &format!("u{i}"), "small"));
+        let parent = (i > 0).then(|| format!("u{}", i - 1));
+        data.push_str(&linked(&req, &format!("u{i}"), parent.as_deref()));
     }
     std::fs::write(&req.path, data).unwrap();
     let tail = read(&req, "2.1.329").unwrap();
     assert_eq!(tail.items.len(), 128);
     assert!(tail.omitted);
     assert!(tail.bytes_read <= MAX_BYTES);
+}
+fn linked(req: &Request, id: &str, parent: Option<&str>) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(&row(req, id, id)).unwrap();
+    value["parentUuid"] = json!(parent);
+    value.to_string() + "\n"
+}
+#[test]
+fn divergent_branches_show_only_the_explicit_active_leaf_chain() {
+    let (_dir, req) = fixture();
+    let data = linked(&req, "root", None)
+        + &linked(&req, "inactive", Some("root"))
+        + &linked(&req, "active", Some("root"))
+        + &json!({"type":"last-prompt","sessionId":req.session,"leafUuid":"active"}).to_string()
+        + "\n";
+    std::fs::write(&req.path, data).unwrap();
+    let tail = read(&req, "2.1.329").unwrap();
+    assert_eq!(
+        tail.items
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["transcript-history:root", "transcript-history:active"]
+    );
+}
+#[test]
+fn ambiguous_missing_or_interior_hole_leaf_fails_without_guessing() {
+    let (_dir, req) = fixture();
+    let branches = linked(&req, "root", None)
+        + &linked(&req, "left", Some("root"))
+        + &linked(&req, "right", Some("root"));
+    for data in [
+        branches.clone(),
+        branches
+            + &json!({"type":"last-prompt","sessionId":req.session,"leafUuid":"missing"})
+                .to_string()
+            + "\n",
+        linked(&req, "root", None) + &linked(&req, "hole", Some("absent")),
+    ] {
+        std::fs::write(&req.path, data).unwrap();
+        assert!(
+            read(&req, "2.1.329")
+                .unwrap_err()
+                .contains("earlier messages could not be shown")
+        );
+    }
+}
+#[test]
+fn truncated_window_edge_is_disclosed_but_interior_parent_holes_fail() {
+    let (_dir, req) = fixture();
+    let prefix = "x".repeat(MAX_BYTES + 100) + "\n";
+    std::fs::write(
+        &req.path,
+        prefix.clone() + &linked(&req, "edge", Some("outside-window")),
+    )
+    .unwrap();
+    let tail = read(&req, "2.1.329").unwrap();
+    assert_eq!(tail.items.len(), 1);
+    assert!(tail.omitted);
+    let interior = prefix
+        + &linked(&req, "oldest", None)
+        + &linked(&req, "bad", Some("hole"))
+        + &json!({"type":"last-prompt","sessionId":req.session,"leafUuid":"bad"}).to_string()
+        + "\n";
+    std::fs::write(&req.path, interior).unwrap();
+    assert!(read(&req, "2.1.329").is_err());
+}
+#[test]
+fn latest_explicit_checkpoint_selects_only_its_branch() {
+    let (_dir, req) = fixture();
+    let marker = |leaf: &str| {
+        json!({"type":"last-prompt","sessionId":req.session,"leafUuid":leaf}).to_string() + "\n"
+    };
+    let data = linked(&req, "root", None)
+        + &linked(&req, "left", Some("root"))
+        + &marker("left")
+        + &linked(&req, "right", Some("root"))
+        + &marker("right");
+    std::fs::write(&req.path, data).unwrap();
+    let tail = read(&req, "2.1.329").unwrap();
+    assert_eq!(tail.items.last().unwrap().0, "transcript-history:right");
+    assert!(
+        !tail
+            .items
+            .iter()
+            .any(|(id, _)| id == "transcript-history:left")
+    );
 }
 #[test]
 fn any_unknown_or_garbled_record_discards_projection() {

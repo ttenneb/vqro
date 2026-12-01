@@ -212,9 +212,6 @@ fn recognize(
     } else {
         return Err(FORMAT.into());
     }
-    if blocks.is_empty() {
-        return Ok(None);
-    }
     // Dedicated ids cannot collide with native UUID message identities. State also checks live entities.
     Ok(Some((
         format!("transcript-history:{id}"),
@@ -273,26 +270,97 @@ pub fn read(req: &Request, version: &str) -> Result<Tail, String> {
     };
     let raw = std::str::from_utf8(slice).map_err(|_| FORMAT.to_string())?;
     let mut omitted = start > 0;
-    let mut items = std::collections::VecDeque::new();
-    let mut ids = std::collections::BTreeSet::new();
-    for line in raw.lines() {
+    struct Node {
+        parent: Option<String>,
+        order: usize,
+        item: (String, Value),
+    }
+    let mut nodes = std::collections::BTreeMap::<String, Node>::new();
+    let mut explicit_leaf = None;
+    for (order, line) in raw.lines().enumerate() {
         if line.is_empty() {
             return Err(FORMAT.into());
         }
         let row: Value = serde_json::from_str(line).map_err(|_| FORMAT.to_string())?;
-        if let Some(item) = recognize(&row, req, &mut omitted)? {
-            if !ids.insert(item.0.clone()) {
-                return Err(FORMAT.into());
+        let projected = recognize(&row, req, &mut omitted)?;
+        if row["type"] == "last-prompt" {
+            if let Some(leaf) = row.get("leafUuid") {
+                let leaf = leaf
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                    .ok_or(FORMAT)?;
+                // Append-only checkpoint snapshots: the newest explicit marker supersedes older markers.
+                explicit_leaf = Some((leaf.to_owned(), order));
             }
-            items.push_back(item);
-            if items.len() > MAX_ITEMS {
-                items.pop_front();
-                omitted = true;
+        }
+        if let Some(item) = projected {
+            let id = row["uuid"].as_str().ok_or(FORMAT)?.to_owned();
+            let parent = match row.get("parentUuid") {
+                Some(Value::Null) => None,
+                Some(Value::String(id))
+                    if !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control) =>
+                {
+                    Some(id.clone())
+                }
+                _ => return Err(FORMAT.into()),
+            };
+            if nodes
+                .insert(
+                    id,
+                    Node {
+                        parent,
+                        order,
+                        item,
+                    },
+                )
+                .is_some()
+            {
+                return Err(FORMAT.into());
             }
         }
     }
+    let branch_error = "earlier messages could not be shown (Claude transcript active branch missing or ambiguous)";
+    let parents: std::collections::BTreeSet<_> =
+        nodes.values().filter_map(|n| n.parent.as_deref()).collect();
+    let leaf = if let Some((leaf, marker_order)) = explicit_leaf {
+        let node = nodes.get(&leaf).ok_or(branch_error)?;
+        if parents.contains(leaf.as_str()) || node.order > marker_order {
+            return Err(branch_error.into());
+        }
+        leaf
+    } else {
+        let mut candidates = nodes.keys().filter(|id| !parents.contains(id.as_str()));
+        let leaf = candidates.next().ok_or(branch_error)?.clone();
+        if candidates.next().is_some() {
+            return Err(branch_error.into());
+        }
+        leaf
+    };
+    let first_order = nodes.values().map(|n| n.order).min().ok_or(branch_error)?;
+    let mut selected = Vec::new();
+    let mut current = nodes.get(&leaf).ok_or(branch_error)?;
+    loop {
+        selected.push(&current.item);
+        match &current.parent {
+            None => break,
+            Some(parent) => match nodes.get(parent) {
+                Some(ancestor) if ancestor.order < current.order => current = ancestor,
+                None if start > 0 && current.order == first_order => {
+                    omitted = true;
+                    break;
+                }
+                _ => return Err(branch_error.into()),
+            },
+        }
+    }
+    if selected.len() > MAX_ITEMS {
+        omitted = true;
+    }
+    // Walk leaf-first but publish oldest-first, retaining only the most recent bounded chain.
+    selected.truncate(MAX_ITEMS);
+    selected.reverse();
     Ok(Tail {
-        items: items.into(),
+        items: selected.into_iter().cloned().collect(),
         omitted,
         bytes_read,
     })
