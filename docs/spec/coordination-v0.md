@@ -186,6 +186,26 @@ than guessed authority. Untouched malformed rows still refuse the whole result; 
 the generic public workspace recovery path. No prior grants, gates or inbox effects are rewritten. Undo/revert
 may restore invalid ordinary membership, which is again reported; external-intent history never replays a repair.
 
+**Identity re-key.** `coord.membership.set {op,action:"rekey",membership_revision,
+moves:[{from:"r1",to:"r11"}],references:["r12"]}` renames exact configured source identities without
+changing their project. Each source needs its own owner-issued grant containing ONLY
+`membership.rekey` on exact `agent:<old-id>`; broad membership rights do not substitute. New targets
+must be distinct, live available agents with no existing membership. Invalid forests must be repaired
+first. All checks and the shared membership-revision plus touched-row CAS apply in ONE ordinary
+caller-attributed coordination transaction; a conflict is not silently retried.
+
+New rows carry optional generic `rekey:{source,by,aliases}` provenance (at most64 prior aliases),
+not a claim about runtime execution or any particular extension. `references` explicitly selects
+live prior re-key rows of the same principal (owner may select any), with still-valid exact source
+grants, whose parent references should follow renamed identities. Normal membership edits replace
+this provenance, so later identity re-keying cannot silently override a new public relationship.
+Unselected edges remain in the old forest. Old identities are removed only when no edge references
+them and the caller has the exact source right; otherwise they remain configured. Thus a caller can
+move identities incrementally in either parent/child order without attaching unrelated or unavailable
+members to the new tree. Duplicate/ambiguous provenance, an existing target or missing authority
+refuses the entire transaction. Callers reconcile a committed result by reading ordinary membership,
+not by blindly replaying an uncertain write.
+
 **Grants.** Coordination, not security. Rights come only from the owner rule and explicit additive grants (union of
 matching unexpired grants; no denies, no order), changed through `coord.grants` (attributed).
 
@@ -200,7 +220,7 @@ matching unexpired grants; no denies, no order), changed through `coord.grants` 
   the original handle may remain a display label. `team:` and `project:` selectors stay dynamic over recorded
   membership, not over names.
 - Rights: `send:<mode>`, `send:*`, `send:interrupt_then_start`, `receive` (pull and report), `interrupt`, `answer`,
-  `queue`, `session`, `configure`, `command`, `inbox.edit_any`, `recover`, `handover`, `names`, `membership`,
+  `queue`, `session`, `configure`, `command`, `inbox.edit_any`, `recover`, `handover`, `names`, `membership`, `membership.rekey`,
   `pause`, `resume`, `stop`, `grants.manage`. Acting for another principal is not a right here: it is a core
   delegation row (§3).
 - `grants.manage` on X grants or revokes rights on X only, never on a wider `on`, never rights it does not hold.

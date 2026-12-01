@@ -26,7 +26,7 @@ AGENT = re.compile(r"r[1-9][0-9]*\Z")
 MODES = frozenset(("start", "boundary", "settle", "preempt", "admit"))
 RIGHTS = frozenset(("send:*", "send:interrupt_then_start", "receive", "interrupt",
                     "answer", "queue", "session", "configure", "command",
-                    "inbox.edit_any", "recover", "handover", "names", "membership",
+                    "inbox.edit_any", "recover", "handover", "names", "membership", "membership.rekey",
                     "pause", "resume", "stop", "grants.manage")) | {"send:" + m for m in MODES}
 OPEN = frozenset(("recorded", "held", "claimed", "unknown"))
 MAX_CONFIG = 16384
@@ -93,7 +93,21 @@ def _member(value):
         _string(project, "project")
     if parent is not None:
         _agent(parent)
-    return {"project": project, "reports_to": parent}
+    result = {"project": project, "reports_to": parent}
+    if 'rekey' in value:
+        marker = value['rekey']
+        if not isinstance(marker, dict):
+            _fail('invalid', 'membership rekey provenance must be an object')
+        source = _agent(marker.get('source'))
+        by = _string(marker.get('by'), 'rekey principal', 256)
+        aliases = marker.get('aliases', [])
+        if not isinstance(aliases, list) or len(aliases) > 64:
+            _fail('invalid', 'membership rekey alias limit')
+        aliases = [_agent(rid) for rid in aliases]
+        if len(set(aliases)) != len(aliases) or source in aliases:
+            _fail('invalid', 'duplicate membership rekey alias')
+        result['rekey'] = {'source': source, 'by': by, 'aliases': sorted(aliases)}
+    return result
 
 
 @dataclass(frozen=True)
@@ -368,6 +382,8 @@ class Policy:
             _fail("invalid", "unknown coordination right")
         if len(set(rights)) != len(rights):
             _fail("invalid", "duplicate grant right")
+        if 'membership.rekey' in rights and (len(rights) != 1 or not row.get('on', '').startswith('agent:')):
+            _fail('invalid', 'membership.rekey needs its own exact source-agent grant')
         if row.get("until_ms") is not None:
             _integer(row["until_ms"], "until_ms")
 
@@ -596,6 +612,107 @@ class Policy:
     def names_ops(self, principal, handle, agent, *, expect, endpoint_principal=None):
         return self._names_ops({"handle": handle, "agent": agent, "expect": expect,
                                 "principal": endpoint_principal}, principal)
+
+    def rekey_ops(self, principal, moves, *, references, membership_revision):
+        """Rename bounded source identities, retaining the old forest for unmoved references.
+
+        Provenance is generic coordination data, not an assertion about runtime restoration.
+        The caller selects its prior renamed references explicitly; unrelated rows never move.
+        """
+        if self.membership_error:
+            _fail('membership_invalid', 'repair membership before re-keying')
+        if membership_revision != self.membership_revision:
+            _fail('conflict', 'membership selection changed')
+        if not isinstance(moves, list) or not 1 <= len(moves) <= MAX_MEMBERS:
+            _fail('invalid', 'bounded membership moves required')
+        if not isinstance(references, list) or len(references) > MAX_MEMBERS:
+            _fail('invalid', 'bounded membership references required')
+        pairs, destinations = {}, set()
+        for move in moves:
+            if not isinstance(move, dict):
+                _fail('invalid', 'membership move must be an object')
+            source, target = _agent(move.get('from')), _agent(move.get('to'))
+            if source in pairs or target in destinations:
+                _fail('invalid', 'membership move identities must be unique')
+            if source not in self.members:
+                _fail('not_found', 'membership source is not configured')
+            self.require(principal, 'membership.rekey', source)
+            if target in self.members:
+                _fail('conflict', 'membership target is already configured')
+            resource = self.resources.get(target, {})
+            if resource.get('kind') != 'agent' or resource.get('available') is not True or resource.get('state') != 'live':
+                _fail('unavailable', 'membership target is not a live agent')
+            pairs[source] = target
+            destinations.add(target)
+        references = [_agent(rid) for rid in references]
+        if len(set(references)) != len(references):
+            _fail('invalid', 'membership references must be unique')
+        candidate = copy.deepcopy(self.members)
+        selected = set(destinations)
+        cleanup = set(pairs)
+        for rid in references:
+            rid = _agent(rid)
+            row = candidate.get(rid, {})
+            marker = row.get('rekey', {})
+            resource = self.resources.get(rid, {})
+            if not marker or (marker.get('by') != principal and principal != self.owner):
+                _fail('no_grant', 'reference is not a prior rekey by this principal')
+            if not self._has_scope(principal, 'membership.rekey', 'agent:' + marker['source']):
+                _fail('no_grant', 'rekey right missing on reference source')
+            if resource.get('kind') != 'agent' or resource.get('available') is not True or resource.get('state') != 'live':
+                _fail('unavailable', 'membership reference is not a live agent')
+            selected.add(rid)
+        for source, target in pairs.items():
+            old = candidate[source]
+            previous = old.get('rekey', {})
+            aliases = set(previous.get('aliases', []))
+            if previous:
+                aliases.add(previous['source'])
+            aliases.discard(source)
+            if len(aliases) > 64:
+                _fail('quota', 'membership rekey alias history is full')
+            candidate[target] = {'project': old['project'], 'reports_to': old['reports_to'],
+                                 'rekey': {'source': source, 'by': principal, 'aliases': sorted(aliases)}}
+        # A retained source can itself be a prior renamed node. Only the newest
+        # identity represents its aliases; old rows remain as forest shadows.
+        retired = set()
+        for row in candidate.values():
+            marker = row.get('rekey', {})
+            if marker:
+                retired.update([marker['source'], *marker.get('aliases', [])])
+        aliases = {}
+        for rid, row in candidate.items():
+            marker = row.get('rekey', {})
+            if rid in retired or not marker or (marker['by'] != principal and principal != self.owner):
+                continue
+            for source in [marker['source'], *marker.get('aliases', [])]:
+                if source in aliases and aliases[source] != rid:
+                    _fail('conflict', 'ambiguous membership rekey provenance')
+                aliases[source] = rid
+        for rid in selected:
+            row = candidate[rid]
+            row['reports_to'] = aliases.get(row['reports_to'], row['reports_to'])
+            cleanup.update([row['rekey']['source'], *row['rekey'].get('aliases', [])])
+        # Only remove authorized, now-unreferenced old identities. A failed or
+        # unrestored child leaves its original ancestors configured and isolated.
+        changed = True
+        while changed:
+            changed = False
+            parents = {row['reports_to'] for row in candidate.values()}
+            for source in sorted(cleanup):
+                if (source in candidate and source not in selected and source not in parents
+                        and self._has_scope(principal, 'membership.rekey', 'agent:' + source)):
+                    del candidate[source]
+                    changed = True
+        if len(candidate) > MAX_MEMBERS:
+            _fail('quota', 'membership row limit')
+        self._validate_forest(candidate)
+        revision = hashlib.sha256(encoded(sorted(candidate.items()))).hexdigest()
+        ops = [self._cas(MEMBERSHIP_REVISION, {'revision': revision}, self._version(MEMBERSHIP_REVISION))]
+        for rid in sorted(set(self.members) | set(candidate)):
+            if self.members.get(rid) != candidate.get(rid):
+                ops.append(self._cas(MEMBERS + rid, candidate.get(rid), self._version(MEMBERS + rid)))
+        return ops
 
     def membership_ops(self, principal, agent, project, reports_to, *, expect, membership_revision=None):
         return self._membership_ops({"agent": agent, "project": project,

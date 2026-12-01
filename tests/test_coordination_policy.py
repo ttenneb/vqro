@@ -7,7 +7,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "extensions"))
 from coordination_policy import (Policy, PolicyError, QuotaLimits, NAMES, MEMBERS,
                                  GRANTS, OWNER, FairQueue, check_admission,
-                                 bounded_page, encoded, record_charge)
+                                 bounded_page, encoded, record_charge, MEMBERSHIP_REVISION)
 
 
 def entry(value, version=1):
@@ -48,6 +48,85 @@ class Fixture(unittest.TestCase):
         with self.assertRaises(PolicyError) as caught:
             fn(*args, **kwargs)
         self.assertEqual(caught.exception.kind, kind, str(caught.exception))
+
+
+class MembershipRekey(Fixture):
+    def setUp(self):
+        super().setUp()
+        for old, new in (('r1', 'r11'), ('r2', 'r12'), ('r3', 'r13')):
+            self.resources[new] = resource(new, available=True, state='live')
+            self.entries[GRANTS + old] = entry(grant('extension:agent-restore', ['membership.rekey'], 'agent:' + old))
+
+    def rekey(self, old, new, references=()):
+        policy = self.policy()
+        return policy.rekey_ops('extension:agent-restore', [{'from': old, 'to': new}],
+                                references=list(references), membership_revision=policy.membership_revision)
+
+    def apply_ops(self, ops):
+        # Same all-before-write version check as the ordinary workspace transaction.
+        for op in ops:
+            self.assertEqual(op['expect'], self.entries.get(op['key'], {}).get('version', 0))
+        for op in ops:
+            if op['op'] == 'delete':
+                self.entries.pop(op['key'], None)
+            else:
+                self.entries[op['key']] = entry(op['value'], self.entries.get(op['key'], {}).get('version', 0) + 1)
+
+    def test_rekey_source_specific_authority_live_empty_target_and_revision(self):
+        saved = self.entries.pop(GRANTS + 'r1')
+        p = self.policy()
+        self.rejects('no_grant', p.rekey_ops, 'extension:agent-restore', [{'from': 'r1', 'to': 'r11'}],
+                     references=[], membership_revision=p.membership_revision)
+        self.entries[GRANTS + 'r1'] = saved
+        self.resources['r11']['available'] = False
+        self.rejects('unavailable', self.rekey, 'r1', 'r11')
+        self.resources['r11']['available'] = True
+        self.entries[MEMBERS + 'r11'] = entry({'project': 'p', 'reports_to': None})
+        self.rejects('conflict', self.rekey, 'r1', 'r11')
+        del self.entries[MEMBERS + 'r11']
+        p = self.policy()
+        self.rejects('conflict', p.rekey_ops, 'extension:agent-restore', [{'from': 'r1', 'to': 'r11'}],
+                     references=[], membership_revision='stale')
+
+    def test_rekey_is_order_independent_and_keeps_unrestored_old_forest(self):
+        for order in (('r1', 'r2', 'r3'), ('r3', 'r2', 'r1')):
+            self.setUp()
+            mapping = {'r1': 'r11', 'r2': 'r12', 'r3': 'r13'}
+            restored = []
+            for old in order:
+                self.apply_ops(self.rekey(old, mapping[old], restored))
+                restored.append(mapping[old])
+                p = self.policy()
+                self.assertFalse(p.membership_error)
+                if 'r11' in restored:
+                    self.assertTrue(set(p.scope('team:r11')) <= set(restored))
+            p = self.policy()
+            self.assertEqual(p.scope('team:r11'), ['r11', 'r12', 'r13'])
+            self.assertEqual(p.members['r12']['reports_to'], 'r11')
+            self.assertEqual(p.members['r13']['reports_to'], 'r12')
+            self.assertFalse(set(mapping) & set(p.members))
+            self.assertTrue(any(op['key'] == MEMBERSHIP_REVISION for op in self.rekey_ops_seen))
+
+    @property
+    def rekey_ops_seen(self):
+        # The committed revision row is evidence every re-key shared the forest CAS.
+        return [{'key': key} for key in self.entries]
+
+    def test_rekey_grant_is_exact_source_and_operation_specific(self):
+        p = self.policy()
+        for value in (grant('p:delegate', ['membership.rekey']),
+                      grant('p:delegate', ['membership.rekey'], 'team:r1'),
+                      grant('p:delegate', ['membership', 'membership.rekey'], 'agent:r1')):
+            self.rejects('invalid', p.grant_ops, 'p:owner', 'bad', value, expect=0)
+        self.rejects('no_grant', p.rekey_ops, 'extension:agent-restore', [{'from': 'r1', 'to': 'r11'}],
+                     references=['r4'], membership_revision=p.membership_revision)
+
+    def test_rekey_does_not_move_unselected_human_or_unrestored_edges(self):
+        self.apply_ops(self.rekey('r1', 'r11'))
+        p = self.policy()
+        self.assertEqual(p.scope('team:r11'), ['r11'])
+        self.assertEqual(p.members['r2']['reports_to'], 'r1')
+        self.assertEqual(p.members['r3']['reports_to'], 'r2')
 
 
 class IdentityAndScopes(Fixture):

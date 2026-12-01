@@ -1562,6 +1562,9 @@ class Coordinator:
             principal = context["principal"]
             if command == "names":
                 ops = policy.names_ops(principal, args.get("handle"), args.get("agent"), expect=args.get("expect"), endpoint_principal=args.get("endpoint_principal"))
+            elif command == "membership" and args.get('action') == 'rekey':
+                ops = policy.rekey_ops(principal, args.get('moves'), references=args.get('references', []),
+                                       membership_revision=args.get('membership_revision'))
             elif command == "membership" and args.get('action') == 'repair':
                 ops = policy.config_ops('coord.membership.set', args, principal)
             elif command == "membership":
