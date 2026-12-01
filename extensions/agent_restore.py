@@ -559,7 +559,18 @@ class Restore:
             key = (rec.get('runtime'), (rec.get('session') or {}).get('id'))
             if prior and prior.get('epoch') == plan['epoch']:
                 reserved.add(key)
-                if prior.get('state') not in ('resumed', 'unpaused', 'superseded'):
+                # Completion is durable before the separate identity-map write. Recover only
+                # those protected facts after a crash; never dispatch another native resume.
+                completed = prior.get('state') in ('resumed', 'unpaused') or prior.get('confirmed_restore') is True
+                if (completed and prior.get('resource') == rec.get('resource') and prior.get('source')
+                        and prior.get('session') == (rec.get('session') or {}).get('id')
+                        and prior['resource'] not in self.restored_claims()):
+                    rows = self.ext.vqro.call('resource.list', {'id': prior['resource']}).get('resources', [])
+                    current = next((row for row in rows if row.get('id') == prior['resource']), {})
+                    if current.get('kind') == 'agent' and session(current).get('id') == prior['session']:
+                        self.remember_restore(view, {'resource': prior['source']}, rec,
+                                              {'receipt': prior.get('pause_receipt')})
+                if not completed and prior.get('state') != 'superseded':
                     self.notice(view, rec, prior.get('reason') or 'Restore previously attempted; no automatic replay.',
                                 prior.get('binding_version'))
                 return
@@ -613,7 +624,7 @@ class Restore:
                     claim = self.notice(view, rec, 'paused for restart; pause could not be recorded', claim['version'])
                     self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
                         'source': original['resource'], 'binding_version': claim['version'],
-                        'session': (rec.get('session') or {}).get('id'),
+                        'session': (rec.get('session') or {}).get('id'), 'confirmed_restore': True,
                         'reason': 'paused for restart; pause could not be recorded'})
                     self.remember_restore(view, original, rec)
                     return

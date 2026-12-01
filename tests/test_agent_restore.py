@@ -667,6 +667,24 @@ class Tests(unittest.TestCase):
         self.assertTrue(all(row['op'].startswith('w:') and ':agent-restore-' in row['op'] for row in operations))
         self.assertFalse(ledger)
 
+    def test_restart_recovers_mapping_after_completed_attempt_before_map_write(self):
+        self.agent.update(state='finished', available=False, exit={'reason':'stopped_by_restart'})
+        self.resumed = True
+        self.done()
+        def crash(*args, **kwargs):
+            raise SystemExit('crash after completed attempt before mapping')
+        self.policy.remember_restore = crash
+        with self.assertRaises(SystemExit):
+            self.policy.reconcile()
+        self.assertIsNone(self.attempts.get('membership'))
+        self.assertEqual(self.attempts.get('agents-r2')['state'], 'resumed')
+        self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        self.policy.reconcile()
+        claim = self.policy.restored_claims()['r3']
+        self.assertEqual((claim['source'], claim['session']), ('r2','s1'))
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(len(self.pauses), 1)
+
     def confirmed_restored_agent(self):
         record = self.ext.value(PREFIX + 'agents-r2')
         record.update(resource='r3', pause_reason='restart')
