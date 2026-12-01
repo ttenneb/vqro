@@ -2782,6 +2782,7 @@ impl App {
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
                     self.panel_press = None;
+                    self.prune_hidden_panel_selections();
                     if let Some(selected) = self.panel_selections.get(&key) {
                         if selected.range.dragged || selected.range.unit != scrollback::Unit::Cell {
                             let text = selected.text.selected(&selected.range);
@@ -3050,6 +3051,19 @@ impl App {
             }
         }
         self.panel_click(key, view, pos, button, ctx);
+    }
+
+    /// Hidden panels never keep text snapshots. Keep the press tombstone until release so cancellation cannot
+    /// turn into activation of a replacement row.
+    fn prune_hidden_panel_selections(&mut self) {
+        let panels = &self.hit.panels;
+        let leaves = &self.leaves;
+        let overlay = &self.overlay;
+        self.panel_selections.retain(|key, selected| {
+            panels.contains_key(key) && if key == "@popup" {
+                matches!(overlay, Some(Overlay::Popup { view, .. }) if view == &selected.view)
+            } else { leaves.contains(key) }
+        });
     }
 
     /// A changed viewport, layout or text must never leave a selection naming different cells.
@@ -3436,6 +3450,7 @@ impl App {
         }
         self.draw_status(f, status, &pal, &icons);
         self.draw_overlay(f, main, &pal, &icons);
+        self.prune_hidden_panel_selections();
         self.draw_toast(f, main, &pal);
         if let (Some(c), None) = (cursor, &self.overlay) {
             f.set_cursor_position(c);
@@ -4323,6 +4338,71 @@ mod tests {
         draw_test_panel(&mut app);
         assert!(!app.panel_selections.contains_key("p"));
         assert!(app.copied.is_empty());
+    }
+
+    fn draw_test_workspace(app: &mut App) -> Buffer {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn replace_test_layout(app: &mut App, seq: u64, view: &str) {
+        app.on_event_record(&json!({"epoch":"e","seq":seq,"type":"entries","data":{"changes":[
+            {"key":"layout/main","value":{"view":view},"version":seq}
+        ]}}));
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_layout_replacement_cancels_drag_without_copy_or_activation() {
+        for redraw in [true, false] {
+            let (mut app, _) = app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{
+                "layout/main":{"value":{"view":"p"}},
+                "view/p":{"value":{"kind":"panel","items":[{"text":"old text","command":"client.copy","args":{"text":"old activation"}}]}},
+                "view/q":{"value":{"kind":"panel","items":[{"text":"new text","command":"client.copy","args":{"text":"new activation"}}]}}
+            }}));
+            draw_test_workspace(&mut app);
+            let line = app.hit.panels["p"].text.lines[0].rect;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x, line.y);
+            panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), line.x + 3, line.y);
+            replace_test_layout(&mut app, 2, "q");
+            if redraw {
+                draw_test_workspace(&mut app);
+                assert_eq!(app.leaves, ["q"]);
+                assert!(!app.panel_selections.contains_key("p"));
+                assert!(app.panel_press.is_some(), "cancelled release must still be consumed");
+            } else {
+                // Independently exercise release-time validation of the current panel hit map.
+                app.hit.panels.remove("p");
+            }
+            let message = app.message.clone();
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 3, line.y);
+            assert!(app.copied.is_empty(), "hidden panel text or a row command reached OSC 52");
+            assert_eq!(app.message, message, "release must not activate either row");
+            assert!(app.panel_press.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_hide_and_show_never_restores_an_old_highlight() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{
+            "layout/main":{"value":{"view":"p"}},
+            "view/p":{"value":{"kind":"panel","items":[{"type":"text","text":"old text"}]}},
+            "view/q":{"value":{"kind":"panel","items":[{"type":"text","text":"new text"}]}}
+        }}));
+        let before = draw_test_workspace(&mut app);
+        let line = app.hit.panels["p"].text.lines[0].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x, line.y);
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), line.x + 3, line.y);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 3, line.y);
+        assert_ne!(draw_test_workspace(&mut app)[(line.x, line.y)].modifier, before[(line.x, line.y)].modifier);
+        replace_test_layout(&mut app, 2, "q");
+        draw_test_workspace(&mut app);
+        replace_test_layout(&mut app, 3, "p");
+        let shown = draw_test_workspace(&mut app);
+        assert!(!app.panel_selections.contains_key("p"));
+        assert_eq!(shown[(line.x, line.y)].modifier, before[(line.x, line.y)].modifier);
     }
 
     #[tokio::test]
