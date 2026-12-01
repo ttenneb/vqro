@@ -889,6 +889,9 @@ KiB encoded (legal maximum 1,989 B), so `N` = 4096 entries is 8 MiB.
 
 ## 11. Out of scope (v0)
 
+The separate [shared tasking draft](tasking-v0.md) records authorized direction and slice 1 admission
+fixtures, not an implemented task engine or a change to this coordination contract.
+
 Operation permissions and sandboxing; security against same-user processes; task engines and automatic task
 completion; automatic agent activation; physical suspension; cross-workspace or cross-host delivery (D23);
 exactly-once; read markers; priority aging; blocking waits for agents (send, end the turn, the

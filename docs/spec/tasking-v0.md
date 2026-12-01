@@ -1,0 +1,132 @@
+# Shared tasking v0 — direction and admission contract
+
+**Slice 1, 2026-12-01: design/fixtures only; no task authority or board implemented.**
+The human authorized building shared tasks, including capacity configurable **up as well as down**.
+Only this documentation/fixture slice is proceeding while the upward-capacity analysis is pending.
+This document does not change the implemented [core protocol](core-protocol.md) or silently remove
+[coordination-v0 §11](coordination-v0.md#11-out-of-scope-v0)'s task-engine exclusion.
+
+## 1. Settled direction
+
+- Build vqro's own shared board, workspace-readable, not a private per-agent todo or an external tracker.
+  Project filters organize data; they do not provide confidentiality.
+- Default admission: **1024 retained full tasks** (unfinished and finished together), **256 online archive
+  summaries/markers**. Both settings must be raisable above defaults, within an explicitly declared,
+  qualified hard bound. **OPEN: the upward bound and its storage mechanism. Do not choose a ceiling yet.**
+- Workers do not accept their own results by default. An explicit human override must be attributed and reasoned.
+  Coordinator/reviewer acceptance refers to an exact submitted report and definition, not a runtime completion.
+- No automatic takeover of silent workers. Inspect evidence and explicitly reconcile or reassign.
+- Check authority from a fresh configuration snapshot at the serialized task mutation queue head immediately
+  before authorization; record its epoch/sequence. An already-authorized change may finish committing after
+  later revocation. This is not grant-at-commit atomicity across domains.
+
+A shared task is an attributed deliverable agreement, not an execution, inbox receipt, personal plan or tool
+permission. Assignment and explicit claims are distinct. Claims fence task writes, not filesystem/process work;
+restart requires explicit reconciliation rather than inferred failure or reassignment. Native completion, personal
+Todo completion and delivered notifications never imply shared acceptance. No scheduler, automatic invocation,
+input replay, background archive or native-plan synchronization is included.
+
+## 2. Admission settings and invariants
+
+Proposed ordinary attributed configuration:
+`doc/settings/tasking.limits = {retained_tasks:1024, archive_markers:256}`.
+Absent settings use defaults; malformed present settings must not silently fall back. Each present value must
+be an integer (not boolean), at least 1 and no greater than the corresponding qualified hard bound.
+The names are proposed extension settings, not shipped protocol methods.
+
+Report configured values, effective admission values, occupancy, hard bounds, declared physical capacity and
+any refusal separately. Invalid/over-hard-bound settings visibly block new admissions; they never recreate an
+empty authority, overwrite evidence or manufacture a usable default. Already-funded completion and recovery
+remain available under the previous recorded funding. A partial/malformed object is invalid, not a reset.
+
+Lowering below occupancy retains every record, owner, claim, report, acceptance, operation fence and funded
+completion/export allocation. New admissions in that class refuse until occupancy drops below the new limit.
+Raising within the qualified hard bound changes admission only; raising above the default is required, not an
+optional future feature. At equality a new record refuses. Retained-task and marker admissions are independent
+but both must pass encoded byte/record funding preflight; class limits do not promise physical space exists.
+Undoing settings changes admission, not protected task evidence. No physical shrink, migration, archive,
+reassignment or claim reset follows a setting change.
+
+The declarative scenarios in `tests/fixtures/tasking/admission.json` cover these obligations. Their `hard` and
+`above_default` references deliberately leave actual upward ceilings unresolved. Slice 1 checks fixture integrity
+and budget arithmetic only, **not runtime admission conformance**. A later task authority must execute the full
+ordered scenario, compare public results/status and verify retained authority/evidence after every step.
+
+## 3. Measured existing mechanism (source audit, not a live registry measurement)
+
+At this slice's source pin the limits are:
+
+| Mechanism | Actual limit | Evidence |
+|---|---:|---|
+| Operational default | 2,097,152 B / 1024 records | `src/operational.rs:10–11,22` |
+| Per-domain minimum | 131,072 B / 64 records | `src/operational.rs:14,21–22` |
+| Per-domain maximum | 8,388,608 B / 4096 records | `src/operational.rs:12,21–22` |
+| Domain count / aggregate declaration | 16 / 33,554,432 B (32 MiB) | `src/operational.rs:9,13,183–185` |
+| Owners | One domain per supervised extension owner | `src/operational.rs:166–185` |
+| Normal lane | Declared bytes/records minus ceil(10%); control may use reserve | `src/operational.rs:112–113` |
+| Header/audit reservation | 65,536 B inside declared allocation | `src/operational.rs:17,53,65` |
+| Record key+entry | 258,048 B; key at most 512 UTF-8 bytes | `src/operational.rs:18,94–104` |
+| Batch/page | 64 items / 262,144 B; mixed domains reject | `src/operational.rs:15–16,85–86,94` |
+| Recovery read | Max domain + 65,536 B; header/allocation checked | `src/operational.rs:19,56–66` |
+| Persist | Whole encoded document, no larger than declaration | `src/operational.rs:119–124` |
+
+Declared capacity, not current payload size, is charged against the aggregate. Four maximum-sized domains fill
+32 MiB; sixteen default-sized domains also fill it. The actual loaded declarations on a user's server are
+**unmeasured**; do not inspect or infer them from source. The bundled coordination adapter requests 4 MiB
+(`extensions/coordination_store.py:11–13,114`); this is not evidence of any particular live declaration.
+A hypothetical 16 MiB task domain plus that 4 MiB declaration leaves 12 MiB for every other owner, not 12 MiB
+per domain. Registration must visibly refuse if aggregate headroom is unavailable; no fallback store.
+
+Workspace storage is a different budget: current entries 16 MiB / individual entry 1 MiB
+(`src/limits.rs:16–17`), undo history 500 transactions / 8 MiB (`src/store.rs:38–39`). It is not spare operational
+capacity and must never become task authority fallback. Operational persistence uses the store's durable writer
+and process-held lifetime fence (`src/operational.rs:140–141,169`; `src/store.rs:606–617`). Ordinary undo/import must
+not resurrect protected authority; corrupt files remain retained and fail closed (`src/operational.rs:157,168`).
+
+## 4. Baseline 16 MiB design and what it needs
+
+**Design baseline, not a final upward-capacity decision:** one bounded protected non-undo domain, owned by the
+replaceable tasking extension, with all task/graph/receipt/acceptance changes in the same atomic transaction.
+No task schema or policy in core. Sharding currently needs owner-limit changes and cross-domain consistency;
+pretend extension owners and private persistence are not alternatives. Keep using generic primitives.
+
+The proposed default funding, in encoded bytes including keys/envelopes/index allocations:
+
+| Allocation | Bytes | Records |
+|---|---:|---:|
+| 1024 task slots × 12 KiB (including funded completion) | 12,582,912 | 1024 |
+| 1024 operation/refusal slots × 512 B | 524,288 | 1024 |
+| 256 markers × 1 KiB | 262,144 | 256 |
+| Graph/query/submission/archive catalogue metadata | 262,144 | 256 |
+| Two export plans / future completion funding | 131,072 | 16 |
+| Header/audit | 65,536 | — |
+| 10% generic recovery reserve at 16 MiB / 8192 records | 1,677,722 | 820 |
+| **Total** | **15,505,818** | **3396** |
+
+Pre-reserve allocation is 13,828,096 B, below a 16 MiB normal ceiling of 15,099,494 B. This arithmetic fits
+16,777,216 B / 8192 proportionally scaled records, but **does not fit today's 8 MiB maximum**: tasks alone need
+12 MiB. A setting cannot bypass that maximum. These are funding envelopes, not measured task encodings or proof
+that all proposed task definitions fit; encoded preflight and maximum-encoding fixtures are still required.
+
+A generic 16 MiB declaration would need coordinated changes to per-domain validation/reporting and bounded file
+recovery, tests for grow/reopen/crash/aggregate refusal, and a snapshot/transport/whole-file rewrite audit. Preserve
+the generic 2 MiB default, one-owner rule, request/record bounds and 32 MiB aggregate unless a separately reviewed
+capacity design changes them. No such core change is made here. A 16 MiB reader is not backwards compatible with
+an 8 MiB reader: downgrade requires verified export/offline migration, never shrink/reinterpretation/replay.
+
+Before live use: private maximum-funded rewrite/recovery/full-snapshot/slow-reader tests alongside layout and
+interrupt/answer traffic against an unloaded baseline, with numeric memory/latency budgets approved **before**
+execution. Require zero adopted-write loss/duplication, bounded explicit overload, no starvation/unbounded growth
+and independent exact-pin review. The later 200-writer/600-reader qualification is not a substitute. No performance,
+portability or runtime conformance claim follows from arithmetic or existing coordination tests.
+
+## 5. Open work and release boundary
+
+- **OPEN: configurable up.** Capacity analysis must supply achievable hard ceilings, aggregate interaction,
+  required generic storage changes, qualifications and a revised estimate. Defaults must not become hard ceilings.
+  Keep this open until that result is reviewed; do not freeze or advance beyond slice 1 first.
+- Shared task grant vocabulary/project-target authorization must be upgraded consistently across coordination
+  consumers before any task rights are seeded. Reuse common grant semantics, not task-side copies.
+- Task lifecycle/graph/report/acceptance/export implementation, CLI/Pi access and board are later slices.
+  Verified export/free must retain source on uncertain I/O; no evidence eviction to make admission fit.
+- No merge, push, install, live session mutation or second-implementation stability claim is authorized by this slice.

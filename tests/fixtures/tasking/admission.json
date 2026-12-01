@@ -1,0 +1,86 @@
+{
+  "version": 0,
+  "status": "contract-fixtures-not-runtime-conformance",
+  "defaults": {"retained_tasks": 1024, "archive_markers": 256},
+  "hard_bounds": null,
+  "symbols": {
+    "above_default": "A qualified integer strictly above this class default and at most its hard bound",
+    "hard": "The separately chosen qualified hard bound for this class",
+    "over_hard": "hard + 1"
+  },
+  "preserve_after_settings": [
+    "task_ids", "owners", "claims", "reports", "acceptances", "operation_fences",
+    "funded_completion", "funded_export", "physical_declaration"
+  ],
+  "classes": ["retained_tasks", "archive_markers"],
+  "scenarios_per_class": [
+    {
+      "id": "lower-below-occupancy-and-raise",
+      "initial_occupancy": 2,
+      "steps": [
+        {"action": "configure", "value": 1, "expect": "valid"},
+        {"action": "admit", "expect": "quota"},
+        {"action": "funded_complete", "expect": "available"},
+        {"action": "recover", "expect": "available"},
+        {"action": "configure", "value": "default", "expect": "valid"},
+        {"action": "admit", "expect": "admitted"}
+      ]
+    },
+    {
+      "id": "raise-above-default-and-undo",
+      "initial_occupancy": "default",
+      "steps": [
+        {"action": "admit", "expect": "quota"},
+        {"action": "configure", "value": "above_default", "expect": "valid"},
+        {"action": "admit", "expect": "admitted"},
+        {"action": "undo_settings", "expect": "valid"},
+        {"action": "admit", "expect": "quota"},
+        {"action": "recover", "expect": "available"}
+      ]
+    },
+    {
+      "id": "hard-bound-equality",
+      "initial_occupancy": "hard",
+      "steps": [
+        {"action": "configure", "value": "hard", "expect": "valid"},
+        {"action": "admit", "expect": "quota"},
+        {"action": "funded_complete", "expect": "available"},
+        {"action": "recover", "expect": "available"}
+      ]
+    },
+    {
+      "id": "invalid-refuses-without-reset",
+      "initial_occupancy": 2,
+      "invalid_values": [null, true, false, 0, -1, 1.5, "1024", [], {}, "over_hard"],
+      "steps_per_value": [
+        {"action": "configure_invalid", "expect": "visible_refusal"},
+        {"action": "admit", "expect": "invalid_settings"},
+        {"action": "funded_complete", "expect": "available"},
+        {"action": "recover", "expect": "available"},
+        {"action": "configure", "value": "default", "expect": "valid"}
+      ]
+    }
+  ],
+  "invalid_objects": [null, [], true, {}, {"retained_tasks": 1}, {"archive_markers": 1}],
+  "cross_class_requirements": [
+    "Lowering one class never changes the other class admission limit",
+    "An admission also requires encoded-byte and record funding even below its class limit",
+    "An unavailable physical declaration visibly refuses; no workspace or external fallback",
+    "No automatic archive, acceptance, takeover or input replay follows configuration"
+  ],
+  "default_funding": {
+    "domain_bytes": 16777216,
+    "domain_records": 8192,
+    "allocations": [
+      {"name": "tasks", "count": 1024, "unit_bytes": 12288, "records": 1024},
+      {"name": "operations", "count": 1024, "unit_bytes": 512, "records": 1024},
+      {"name": "markers", "count": 256, "unit_bytes": 1024, "records": 256},
+      {"name": "metadata", "count": 1, "unit_bytes": 262144, "records": 256},
+      {"name": "export", "count": 1, "unit_bytes": 131072, "records": 16},
+      {"name": "audit", "count": 1, "unit_bytes": 65536, "records": 0}
+    ],
+    "expected_pre_reserve_bytes": 13828096,
+    "expected_total_bytes": 15505818,
+    "expected_total_records": 3396
+  }
+}

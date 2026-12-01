@@ -708,6 +708,17 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   oversized tab, closed lazy publication, unrelated update, snapshot and nested/detail state. Quick gate: 9/9 passed,
   zero skips; no live session, backend, installation or full-gate claim.
 
+## Shared tasking slice 1 (2026-12-01, in progress)
+
+- `spec/tasking-v0.md` records the authorized shared-board direction, default 1024 retained tasks / 256 archive
+  markers, no default worker self-acceptance, no automatic takeover, workspace-wide reads and queue-head authority cut.
+- Admission fixtures and four integrity/arithmetic checks cover lower/raise (including above default), invalid
+  settings, evidence preservation and funded recovery. These are a test skeleton, not runtime conformance.
+- Source audit: current per-domain maximum 8 MiB / 4096 records; 16 domains / 32 MiB aggregate. Baseline 16 MiB
+  funding totals 15,505,818 B including recovery reserve; current core cannot admit it. No core changes here.
+- **OPEN:** upward ceilings/storage choice pending capacity analysis review and human communication. No slice beyond
+  this one proceeds yet. Quick gate and independent review pending; no install or live-state measurement.
+
 ## Current layout row without a tag (2026-11-30)
 
 - Per-window `current_when` marking no longer inserts a "current" badge. All three client models override the
