@@ -297,4 +297,29 @@ owner override permits it. The tuple stores exact report-id/report/definition/ba
 principal, time and bounded reason. A replacement reviewer gains no implicit grant and can inspect the SAME
 submitted report without rewriting it. Request-changes preserves reports and requires a new claim/report.
 Funded release remains legal at the maximum generation without wrapping a token; new claim then requires a
-successor. Terminal closure/successor and public registration are the remaining slice 5 work.
+successor.
+
+## 10. Terminal escape and explicit replacement (slice 5 internal planners)
+
+Manage rights plus exact task CAS authorize cancel/reopen/revalidate/seal/supersede. Cancel is not native failure
+or process interruption. Reopen preserves the prior acceptance/basis/candidate/closure as labelled history and
+keeps reports; if the funded history cannot hold it, refuse `successor_required` without erasure. Revalidation
+requires a reason and fresh accepted basis; it does not rewrite an historical downstream acceptance. Changed
+prerequisites on active/submitted work require explicit revalidation or a reasoned definition/edge edit; accepted
+downstream results remain accepted with a derived warning, never automatic undo.
+
+`seal` takes an explicit lowercase `reason_digest` and uses only the reserved 768 B closure tuple
+`[0,actor_sha256,old_generation,new_generation,reason_sha256,successor_id_or_null]`. It clears claim/candidate and
+terminalizes nonterminal work as cancelled while preserving every report/administrative decision. Generation
+never wraps, including at 2^53−1. The full successor id is funded in this closure, not duplicated into the tight
+base partition; readers/exporters derive the replacement link from it.
+
+`supersede` atomically creates one explicit fresh successor and links the exact source. It needs manage AND create
+rights in the same recorded project, caller-chosen new id/submission, current graph CAS and expect-absent target;
+no grants or dependencies are redirected. Already accepted/cancelled sources retain their outcome/acceptance.
+At full task admission the combined operation refuses whole; standalone seal→verified export/free→explicit
+create/link from the retained marker remains legal. A later link preserves the original sealing reason and the
+new successor records its own link reason/cut. Marker links keep the pinned free-witness index unchanged; a
+superseded accepted prerequisite remains unsatisfied even if its archive is unavailable after restart.
+Public command/schema/bootstrap integration is the remaining slice 5 work; these component planners are not a
+live-use or portability qualification.

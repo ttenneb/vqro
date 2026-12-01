@@ -9,8 +9,8 @@ import json
 from pathlib import Path
 
 from coordination_archive import MAX_ARCHIVE_BYTES
-from coordination_policy import _string, _integer
-from tasking_authority import canonical, digest, fail, marker, phase_cut, record_bytes, task_key
+from coordination_policy import PolicyError, _string, _integer
+from tasking_authority import canonical, digest, fail, marker, phase_cut, record_bytes, successor_id, task_key
 
 MAX = 2**53 - 1
 TERMINAL = ("accepted", "cancelled")
@@ -218,7 +218,7 @@ class Tasks:
                 if value[5] != "accepted" or value[6]:
                     fail("blocked")
                 value = self._resolve(tx, identifier, task["project"], cache)
-            if value["project"] != task["project"] or value["state"] != "accepted" or value.get("superseded_by"):
+            if value["project"] != task["project"] or value["state"] != "accepted" or successor_id(value):
                 fail("blocked")
             acceptance = value.get("acceptance")
             if not isinstance(acceptance, list) or len(acceptance) != 8 or acceptance[4] != value["definition_digest"]:
@@ -234,13 +234,16 @@ class Tasks:
         task["changes"].append([0, kind, decision["principal"], reason, before,
                                 after if after is not None else digest(definition(task)), decision["at_ms"]])
 
-    def _create(self, tx, policy, decision, args, project):
+    def _create(self, tx, policy, decision, args, project, *, supersedes=None, supersedes_reason=None):
         identifier = _string(args.get("id"), "task id", 64)
+        if type(args.get("expect", 0)) is not int or args.get("expect", 0) != 0:
+            fail("conflict")
         submission = _string(args.get("submission"), "submission", 256)
         if not submission.startswith(tx.get("meta")["epoch"] + ":"):
             fail("expired_submission")
         admission = digest([decision["principal"], submission])
-        fingerprint = digest({key: value for key, value in args.items() if key not in ("op", "graph")})
+        fingerprint = digest({"request": {key: value for key, value in args.items() if key not in ("op", "graph")},
+                              "supersedes": supersedes, "supersedes_reason": supersedes_reason})
         for key, row in tx.rows.items():
             if not key.startswith("task/"):
                 continue
@@ -262,7 +265,8 @@ class Tasks:
                 "native_refs": args.get("native_refs", []), "owner": principal(args.get("owner"), optional=True),
                 "reviewer": principal(args.get("reviewer")), "state": "open", "attempt_generation": 0,
                 "claim": None, "reports": [], "history": [], "candidate": None, "acceptance": None,
-                "basis": [0, []], "changes": [], "supersedes": None, "superseded_by": None, "closure": None,
+                "basis": [0, []], "changes": [], "supersedes": supersedes, "supersedes_reason": supersedes_reason,
+                "superseded_by": None, "closure": None,
                 "decision": phase_cut("create", decision)}
         self._fields(task)
         task["definition_digest"] = digest(definition(task))
@@ -337,7 +341,12 @@ class Tasks:
         return claim
 
     def _current_basis(self, tx, task):
-        basis = self._basis(tx, task)
+        try:
+            basis = self._basis(tx, task)
+        except PolicyError as error:
+            if error.kind == "blocked":
+                fail("dependency_changed")
+            raise
         if basis != task["basis"]:
             fail("dependency_changed")
         return basis
@@ -507,14 +516,129 @@ class Tasks:
         tx.put(key, task, expect=args["expect"])
         return {"state": task["state"], **({"acceptance_sha256": digest(task["acceptance"])} if action == "accept" else {})}
 
+    @staticmethod
+    def _reason_digest(args):
+        value = args.get("reason_digest")
+        if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+            fail("invalid")
+        return value
+
+    def _seal(self, task, decision, reason_digest, successor=None):
+        if successor_id(task) is not None:
+            fail("conflict")
+        old = task["attempt_generation"]
+        if task["closure"] is None:
+            task["closure"] = [0, digest(decision["principal"]), old, min(MAX, old + 1), reason_digest, successor]
+            task["attempt_generation"] = min(MAX, old + 1)
+        elif task["closure"][5] is None and successor is not None:
+            # A later explicit link retains the original sealing decision/reason;
+            # the new successor retains its own link reason and current cut.
+            task["closure"][5] = successor
+        else:
+            fail("conflict")
+        if task["state"] not in TERMINAL:
+            task.update(state="cancelled", claim=None, candidate=None)
+        self._touch(task, decision, "supersede" if successor is not None else "seal")
+
+    def _supersede(self, tx, policy, decision, args, project):
+        key = task_key(args.get("id"))
+        source = tx.get(key)
+        if source is None:
+            fail("not_found")
+        if type(args.get("expect")) is not int or tx.version(key) != args["expect"]:
+            fail("conflict")
+        source_id = source[1] if marker(source) else source["id"]
+        if marker(source):
+            if source[10] != digest(project):
+                fail("project_mismatch")
+            if source[6] or source[7] is not None:
+                fail("conflict")
+        else:
+            if source["project"] != project:
+                fail("project_mismatch")
+            if successor_id(source) is not None:
+                fail("conflict")
+        payload = args.get("successor")
+        if not isinstance(payload, dict) or payload.get("project", project) != project:
+            fail("invalid")
+        identifier = _string(payload.get("id"), "successor id", 64)
+        if identifier == source_id or tx.get(task_key(identifier)) is not None:
+            fail("conflict")
+        reason = self._reason_digest(args)
+        policy.require_task(decision["principal"], "task.create", project)
+        request = dict(payload, op=args["op"], graph=args.get("graph"), project=project)
+        self._create(tx, policy, decision, request, project, supersedes=source_id, supersedes_reason=reason)
+        successor = tx.get(task_key(identifier))
+        self._touch(successor, decision, "supersede")
+        self._fit(successor, policy)
+        tx.put(task_key(identifier), successor, expect=0)
+        if marker(source):
+            # Preserve the accepted/cancelled outcome and pinned free witness.
+            source[6], source[7] = True, digest(identifier)
+        else:
+            self._seal(source, decision, reason, identifier)
+            self._fit(source, policy, future=False)
+        tx.put(key, source, expect=args["expect"])
+        return {"state": "superseded"}
+
+    def _close(self, tx, policy, decision, args, project):
+        action = args.get("action")
+        if action == "supersede":
+            return self._supersede(tx, policy, decision, args, project)
+        key, task = self._task(tx, args, project)
+        if action == "seal":
+            if "successor" in args or "successor_id" in args:
+                fail("invalid")
+            if task["state"] in TERMINAL:
+                fail("conflict")
+            self._seal(task, decision, self._reason_digest(args))
+            self._fit(task, policy, future=False)
+        elif action == "cancel":
+            if task["state"] in TERMINAL or task["closure"] is not None:
+                fail("conflict")
+            before = digest(task["state"])
+            task.update(state="cancelled", claim=None, candidate=None,
+                        attempt_generation=min(MAX, task["attempt_generation"] + 1))
+            self._change(task, decision, args.get("reason"), before, kind="cancel", after=digest("cancelled"))
+            self._touch(task, decision, "cancel")
+            self._fit(task, policy, future=False)
+        elif action == "reopen":
+            if task["state"] not in TERMINAL:
+                fail("conflict")
+            prior = {"state": task["state"], "acceptance": task["acceptance"], "basis": task["basis"],
+                     "candidate": task["candidate"], "generation": task["attempt_generation"], "closure": task["closure"]}
+            # Do not clear supersession to make a prerequisite appear satisfied.
+            task["superseded_by"] = successor_id(task)
+            task["history"].append(prior)
+            task.update(state="open", acceptance=None, candidate=None, claim=None, closure=None,
+                        attempt_generation=increment(task["attempt_generation"]))
+            self._change(task, decision, args.get("reason"), digest(prior), kind="reopen", after=digest("open"))
+            self._touch(task, decision, "reopen")
+            self._fit(task, policy)
+        elif action == "revalidate":
+            if task["state"] not in ("active", "submitted") or task["closure"] is not None:
+                fail("conflict")
+            self._graph_revision(tx, args)
+            before = digest(task["basis"])
+            task["basis"] = self._basis(tx, task)
+            if task["claim"] is not None:
+                task["claim"]["basis_sha256"] = digest(task["basis"])
+            self._change(task, decision, args.get("reason"), before, kind="basis", after=digest(task["basis"]))
+            self._touch(task, decision, "revalidate")
+            self._fit(task, policy)
+        else:
+            fail("invalid")
+        tx.put(key, task, expect=args["expect"])
+        return {"state": "sealed" if action == "seal" else task["state"]}
+
     def run(self, command, args, context):
         if not isinstance(args, dict):
             fail("invalid")
         project = _string(args.get("project"), "task project")
         if command == "create":
             right, handler = "task.create", self._create
-        elif command in ("edit", "assign"):
-            right, handler = "task.manage", {"edit": self._edit, "assign": self._assign}[command]
+        elif command in ("edit", "assign", "close"):
+            right, handler = "task.manage", {"edit": self._edit, "assign": self._assign, "close": self._close}[command]
         elif command in ("claim", "release", "reconcile", "report", "submit"):
             right = "task.work"
             handler = {"claim": self._claim, "release": self._release, "reconcile": self._reconcile,
@@ -525,4 +649,4 @@ class Tasks:
             fail("invalid")
         return self.authority.mutate("tasking." + command, args, context, right=right, project=project,
                                      plan=lambda tx, policy, decision: handler(tx, policy, decision, args, project),
-                                     control=command in ("release", "reconcile", "submit", "decide"))
+                                     control=command in ("release", "reconcile", "submit", "decide", "close"))

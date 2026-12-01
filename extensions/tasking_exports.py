@@ -9,7 +9,7 @@ import uuid
 
 from coordination_archive import bundle, export, confirm, verify
 from coordination_policy import _string
-from tasking_authority import digest, fail, marker, phase_cut, record_bytes, task_key
+from tasking_authority import digest, fail, marker, phase_cut, record_bytes, successor_id, task_key
 
 
 def make_marker(task, archive, manifest_hash, *, free_cut=0):
@@ -21,8 +21,8 @@ def make_marker(task, archive, manifest_hash, *, free_cut=0):
     else:
         report_hash = acceptance_hash = None
     return [0, task["id"], digest([task.get("created_by"), task.get("submission")]),
-            report_hash, acceptance_hash, task["state"], bool(task.get("superseded_by")),
-            digest(task["superseded_by"]) if task.get("superseded_by") else None,
+            report_hash, acceptance_hash, task["state"], bool(successor_id(task)),
+            digest(successor_id(task)) if successor_id(task) else None,
             archive, manifest_hash, digest(task["project"]), free_cut]
 
 

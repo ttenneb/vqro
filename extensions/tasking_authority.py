@@ -99,6 +99,12 @@ def marker(value):
     return isinstance(value, list) and len(value) == 12 and type(value[0]) is int and value[0] == 0
 
 
+def successor_id(task):
+    """Full successor id is funded in the fixed closure, not duplicated at seal."""
+    closure = task.get("closure")
+    return task.get("superseded_by") or (closure[5] if isinstance(closure, list) and len(closure) == 6 else None)
+
+
 def record_bytes(key, value):
     # Include worst future u64 version and complete key/pair punctuation.
     return len(canonical("operational/tasking/" + key)) + len(canonical(

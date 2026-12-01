@@ -779,7 +779,12 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   reports/submission and exact acceptance/request-changes with no default self-acceptance. Ten lifecycle component
   tests pass, including two-claim race, restart/old-token fencing, late evidence after transfer, no automatic rights
   transfer, immutable report identity, owner-only explicit override and funded max-generation release. Public
-  callback/boot schema/terminal escape are not yet complete; no native effects, installation, live use or
+  callbacks/boot schema are not yet complete; internal worker/reviewer delta 287ff289 passed independent review.
+- Slice 5 terminal planners add cancel/reopen/revalidate and funded seal/atomic successor, deriving the full
+  replacement id from the reserved closure rather than duplicating it into the base budget. Seven focused tests
+  pass: both report/admin ceilings, full-board seal→export→marker late-link, accepted-source supersession with
+  missing archive/restart, historical downstream acceptance, revalidation and max-generation closure. Public
+  callback/schema integration and delta review remain pending; no native effects, installation, live use or
   maximum-load/interference qualification claimed.
 
 ## Current layout row without a tag (2026-11-30)
