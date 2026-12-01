@@ -238,6 +238,7 @@ pub struct Endpoint {
     pub completion: Option<Value>,
     pub lifecycle: String,
     pub caps_rev: u64,
+    history_activity: Option<u64>,
     included_usage: Option<included_usage::IncludedUsage>,
     model: Option<Value>,
     startup: startup::Startup,
@@ -286,6 +287,7 @@ impl Endpoint {
             completion: None,
             lifecycle: "live".into(),
             caps_rev: 1,
+            history_activity: Some(0),
             included_usage: None,
             model: None,
             startup: startup::Startup::default(),
@@ -998,6 +1000,11 @@ impl Endpoint {
         if self.lifecycle == "ended" {
             return Vec::new();
         }
+        if p["threadId"].as_str().is_some_and(|thread| self.observes_thread(thread))
+            && (method.starts_with("turn/") || method.starts_with("item/")
+                || (method == "thread/status/changed" && p["status"]["type"] != "idle")) {
+            self.note_history_activity();
+        }
         if method == "account/updated" {
             let had_limits = self.usage_limits.facts().is_some() || self.usage_limits.incomplete;
             self.usage_limits = usage_limits::UsageLimits::default();
@@ -1119,6 +1126,11 @@ impl Endpoint {
             "thread/goal/updated" | "thread/goal/cleared" => self.goal(method, p, None),
             _ => vec![],
         }
+    }
+
+    pub(super) fn note_history_activity(&mut self) {
+        // Overflow disables history rather than allowing a repeated fence value.
+        self.history_activity = self.history_activity.and_then(|value| value.checked_add(1));
     }
 
     /// Project a bounded tail supplied by the native read API, never transcript files.

@@ -170,6 +170,10 @@ impl Projection {
     }
     fn put(&mut self, kind: &str, id: &str, mut value: Value, create: bool) -> bool {
         let old = self.journal.entity(kind, id).map(|(_, v)| v.clone());
+        // History is weaker than already observed live content, never a replacement.
+        if value["historical"] == true && old.as_ref().is_some_and(|v| v["historical"] != true) {
+            return false;
+        }
         if old.is_none() && !create {
             self.incomplete();
             return false;

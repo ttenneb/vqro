@@ -2,6 +2,8 @@
 //! The shared SDK item producer is supplied as a callback; no second item reducer lives here.
 mod startup;
 mod cutover;
+#[cfg(test)]
+mod history_tests;
 
 use super::{Change, Endpoint, SendContext, configuration, provider_capabilities};
 use crate::provider_client::{Outcome, ProviderError};
@@ -29,6 +31,14 @@ struct StartupRead {
     epoch: String,
     field: &'static str,
     response: Option<Value>,
+}
+
+struct HistoryRead {
+    index: usize,
+    thread: String,
+    epoch: String,
+    activity: Option<u64>,
+    response: Result<Value, RpcError>,
 }
 
 struct Slot {
@@ -59,6 +69,8 @@ pub struct Runtime {
     availability_results: Mutex<Option<tokio::sync::mpsc::Receiver<AvailabilityRead>>>,
     startup_completed: tokio::sync::mpsc::Sender<StartupRead>,
     startup_results: Mutex<Option<tokio::sync::mpsc::Receiver<StartupRead>>>,
+    history_completed: tokio::sync::mpsc::Sender<HistoryRead>,
+    history_results: Mutex<Option<tokio::sync::mpsc::Receiver<HistoryRead>>>,
     startup_reads: Arc<Semaphore>,
     startup_initialized: AtomicBool,
 }
@@ -142,6 +154,7 @@ impl Runtime {
         let host = format!("codex:{incarnation}");
         let (availability_completed, availability_results) = tokio::sync::mpsc::channel(1);
         let (startup_completed, startup_results) = tokio::sync::mpsc::channel(1);
+        let (history_completed, history_results) = tokio::sync::mpsc::channel(1);
         let (cutover_sync, cutover_sync_results) = tokio::sync::mpsc::channel(1);
         let runtime = Arc::new(Self {
             native,
@@ -181,6 +194,8 @@ impl Runtime {
             availability_results: Mutex::new(Some(availability_results)),
             startup_completed,
             startup_results: Mutex::new(Some(startup_results)),
+            history_completed,
+            history_results: Mutex::new(Some(history_results)),
             startup_reads: Arc::new(Semaphore::new(4)),
             startup_initialized: AtomicBool::new(false),
         });
@@ -300,6 +315,7 @@ impl Runtime {
             .take()
             .expect("one startup result drain");
         let mut sync = self.cutover_sync_results.lock().unwrap().take().expect("one cutover sync drain");
+        let mut history = self.history_results.lock().unwrap().take().expect("one history result drain");
         loop {
             tokio::select! {
                 biased;
@@ -331,6 +347,17 @@ impl Runtime {
                     let changes = endpoint.finish_startup_inventory(&result.thread, &result.epoch, result.field, result.response.as_ref());
                     if !changes.is_empty() { self.emit(result.index, &endpoint, changes, false); }
                 }
+                result = history.recv() => {
+                    let Some(result) = result else { break; };
+                    loop {
+                        match incoming.try_recv() {
+                            Ok(message) => self.incoming(message),
+                            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return,
+                        }
+                    }
+                    self.finish_history_read(result);
+                },
                 result = completed.recv() => {
                     let Some(result) = result else { break; };
                     loop {
@@ -537,6 +564,7 @@ impl Runtime {
                         .position(|slot| slot.endpoint.lock().unwrap().observes_thread(thread))))
                 {
                     let mut endpoint = self.slots[index].endpoint.lock().unwrap();
+                    endpoint.note_history_activity();
                     match endpoint.request(id.clone(), &method, &params) {
                         Ok(change) => self.emit(index, &endpoint, vec![change], false),
                         // A reused outstanding native id is a protocol fault, not another answer
@@ -953,43 +981,48 @@ impl Runtime {
         }
     }
 
-    fn start_history_read(self: &Arc<Self>, index: usize, session: String, epoch: String) {
+    fn start_history_read(self: &Arc<Self>, index: usize, session: String, epoch: String, activity: Option<u64>) {
         let this = self.clone();
         tokio::spawn(async move {
-            // Public Codex 0.170 ThreadItemsListParams: descending count-limited
-            // page. The opt-in Peer handles an over-cap record before decoding.
-            let read = this.native.call_optional_singleflight("thread/items/list",
+            // Read only; application belongs to the ordered native drain.
+            let response = this.native.call_optional_singleflight("thread/items/list",
                 json!({"threadId":session,"limit":128,"sortDirection":"desc"}),
                 Duration::from_secs(3)).await;
-            let mut endpoint = this.slots[index].endpoint.lock().unwrap();
-            if endpoint.lifecycle == "ended" || endpoint.epoch != epoch || endpoint.session.as_deref() != Some(&session) { return; }
-            let mut changes = Vec::new();
-            let notice = if endpoint.state != "idle" || !endpoint.own_inputs_quiescent() {
-                "Earlier messages could not be shown because new activity began.".to_owned()
-            } else {
-                match read {
-                    Ok(page) => match page["data"].as_array().filter(|items| items.len() <= 128) {
-                        Some(items) => {
-                            let values: Vec<_> = items.iter().rev().map(|entry| entry["item"].clone()).collect();
-                            changes.extend(endpoint.historical_items(&json!({"thread":{"id":session,"turns":[{"items":values}]}})));
-                            let omitted = !page["nextCursor"].is_null() || changes.len() != items.len()
-                                || changes.iter().any(|c| c.value["incomplete"] == true)
-                                || items.iter().any(|entry| entry["outputDeferred"] == true);
-                            if omitted { "Some earlier messages could not be shown (count unknown).".to_owned() }
-                            else { "Earlier conversation loaded.".to_owned() }
-                        }
-                        None => "Earlier messages could not be shown: native history page unavailable.".to_owned(),
-                    },
-                    Err(error) if error.kind() == "too_large" => "Earlier messages could not be shown: native history reply is too large.".to_owned(),
-                    Err(error) if error.message.contains("still loading earlier messages") => "Earlier messages could not be shown: still loading earlier messages.".to_owned(),
-                    Err(_) => "Earlier messages could not be shown.".to_owned(),
-                }
-            };
-            changes.push(Change::new("message", "resume-history-notice", json!({
-                "role":"system","content":[{"type":"text","text":notice}],"final":true
-            })));
-            this.emit(index, &endpoint, changes, false);
+            let _ = this.history_completed.send(HistoryRead { index, thread: session, epoch, activity, response }).await;
         });
+    }
+
+    fn finish_history_read(&self, result: HistoryRead) {
+        let mut endpoint = self.slots[result.index].endpoint.lock().unwrap();
+        if endpoint.lifecycle == "ended" || endpoint.epoch != result.epoch
+            || endpoint.session.as_deref() != Some(&result.thread) { return; }
+        let mut changes = Vec::new();
+        let notice = if result.activity.is_none() || endpoint.history_activity != result.activity
+            || endpoint.state != "idle" || !endpoint.own_inputs_quiescent() {
+            "Earlier messages could not be shown because new activity began.".to_owned()
+        } else {
+            match result.response {
+                Ok(page) => match page["data"].as_array().filter(|items| items.len() <= 128) {
+                    Some(items) => {
+                        let values: Vec<_> = items.iter().rev().map(|entry| entry["item"].clone()).collect();
+                        changes.extend(endpoint.historical_items(&json!({"thread":{"id":result.thread,"turns":[{"items":values}]}})));
+                        let omitted = !page["nextCursor"].is_null() || changes.len() != items.len()
+                            || changes.iter().any(|c| c.value["incomplete"] == true)
+                            || items.iter().any(|entry| entry["outputDeferred"] == true);
+                        if omitted { "Some earlier messages could not be shown (count unknown).".to_owned() }
+                        else { "Earlier conversation loaded.".to_owned() }
+                    }
+                    None => "Earlier messages could not be shown: native history page unavailable.".to_owned(),
+                },
+                Err(error) if error.kind() == "too_large" => "Earlier messages could not be shown: native history reply is too large.".to_owned(),
+                Err(error) if error.message.contains("still loading earlier messages") => "Earlier messages could not be shown: still loading earlier messages.".to_owned(),
+                Err(_) => "Earlier messages could not be shown.".to_owned(),
+            }
+        };
+        changes.push(Change::new("message", "resume-history-notice", json!({
+            "role":"system","content":[{"type":"text","text":notice}],"final":true
+        })));
+        self.emit(result.index, &endpoint, changes, false);
     }
 
     async fn configure(
@@ -1138,12 +1171,13 @@ impl Runtime {
         }
         let session = endpoint.session_info();
         let history_epoch = endpoint.epoch.clone();
+        let history_activity = endpoint.history_activity;
         self.emit(index, &endpoint, changes, true);
         drop(endpoint);
         self.start_startup_reads(index);
         if action == "resume" {
             if let Some(id) = session["id"].as_str() {
-                self.start_history_read(index, id.to_owned(), history_epoch);
+                self.start_history_read(index, id.to_owned(), history_epoch, history_activity);
             }
         }
         Ok(Outcome::Observed(Some(json!({"session":session}))))

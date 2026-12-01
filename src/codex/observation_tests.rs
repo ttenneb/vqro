@@ -42,6 +42,19 @@ fn resume_history_is_bounded_historical_and_uses_live_item_identity() {
 }
 
 #[test]
+fn historical_put_never_replaces_an_existing_live_entity() {
+    let mut projection = Projection::new("epoch".into());
+    projection.apply(vec![Change::new("message", "shared", json!({"role":"assistant","content":[{"type":"text","text":"live answer"}],"final":true}))]);
+    let before = projection.journal.entity("message", "shared").unwrap();
+    let before = (before.0, before.1.clone());
+    projection.apply(vec![Change::new("message", "shared", json!({"role":"assistant","content":[{"type":"text","text":"stale answer"}],"historical":true,"final":true}))]);
+    let after = projection.journal.entity("message", "shared").unwrap();
+    assert_eq!(after.0, before.0);
+    assert_eq!(after.1, &before.1);
+    assert_ne!(after.1["historical"], true);
+}
+
+#[test]
 fn native_first_delta_creates_a_typed_base_and_final_put_keeps_position() {
     let mut endpoint = Endpoint::new("s".into(), "i".into(), "h".into(), "e".into());
     endpoint

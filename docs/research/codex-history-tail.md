@@ -32,7 +32,12 @@ per-record headroom. Oversized individual projected entities remain visibly
 incomplete. A further native cursor, projection omission, deferred output or an
 incomplete item produces a neutral omission notice; no omitted count is invented.
 A too-large native reply produces a size notice and no partial decoded history.
-An endpoint epoch/session change or new activity fences the late projection.
+History captures a monotonic activity generation together with the resumed session/epoch.
+Owned-input admission and native turn/item activity advance it; returning to idle with
+an empty input ledger does not restore the old generation. Completion is applied
+through the native drain, after all earlier queued notifications, and is discarded
+with a neutral notice if the generation changed. Historical puts additionally never
+replace an already-live entity, preserving its content, position and revision.
 
 Registration and the observed session/idle reply never wait for history. The
 optional caller waits at most three seconds. Ordinary controls have their own
@@ -88,7 +93,18 @@ three-second grace if necessary. This behavior is not a new backend lifetime cla
   control gets the explicit loading reason, then the gate releases a >1 MiB page
   and the next native control succeeds without reconnect.
 - A hung native history reply cannot block bridge process Stop; the private fake
-  native PID is observed reaped within the existing stop grace. RPC ledgers assert
-  zero turn/start, turn/steer or resent input.
+  native PID is observed reaped within the existing stop grace. History-only RPC
+  ledgers assert zero turn/start, turn/steer or resent input; the completed-cycle
+  oracle separately permits exactly one explicit synthetic public-send turn.
+- Completed-cycle regression holds a history completion, performs a public synthetic
+  send through native completion back to empty idle, then applies the late result:
+  no historical changes are emitted and a neutral activity notice replaces it.
+  Bypassing the activity fence fails that oracle (RED).
+- A real-Peer queued-notification regression queues an entire native activity cycle
+  BEFORE the history response and starts the runtime drain only afterward. The old
+  detached-application source fails the explicit notice barrier (RED); the ordered
+  completion source passes. Normal idle history still displays the tail.
+- A projection regression proves a historical put cannot replace existing live
+  content/position/revision; suppressing that guard fails the oracle (RED).
 - Tests use synthetic native children and private core/provider stubs only. No
   real runtime/login/model smoke is part of this follow-up.
