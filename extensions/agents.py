@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runtime-neutral agent panels and native capability-driven controls. No launcher."""
 import collections
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -481,6 +482,30 @@ def broken_panel(r, error):
          + label(f"{type(error).__name__}: {error}", 300) + "). Other agents are unaffected; it redraws on the next update."}]}
 
 
+def selected_panel(content):
+    """Pin dialog actions to their displayed resource without interpreting view names.
+
+    Walk panel structure only, never command args/option values or other user data.
+    Inline pane content is not passed here: its actions follow the current binding.
+    """
+    content = copy.deepcopy(content)
+    def mark(node):
+        if isinstance(node, list):
+            for item in node:
+                mark(item)
+        elif isinstance(node, dict):
+            args = node.get('args')
+            if (str(node.get('command') or '').startswith('agents.') and isinstance(args, dict)
+                    and isinstance(args.get('resource'), str) and args['resource']):
+                node['args'] = dict(args, selected_resource=args['resource'])
+            for key in ('items', 'children', 'menu', 'actions', 'toolbar', 'options', 'fallback',
+                        'rows', 'pages', 'buttons', 'chips', 'title_actions', 'composer_buttons'):
+                if key in node:
+                    mark(node[key])
+    mark(content)
+    return content
+
+
 class Agents:
     def __init__(self, ext):
         self.ext, self.lock = ext, threading.RLock()
@@ -818,7 +843,7 @@ class Agents:
                           "args": {"resource": rid, "value": "bridge"}})
         if self.can_stop(r):
             items.append({"text": "Stop agent…", "style": "warn", "command": "agents.stop", "args": {"resource": rid}})
-        return {"title": label(r.get("name") or "Agent") + " " + rid, "requires": ["menu"], "items": items}
+        return selected_panel({"title": label(r.get("name") or "Agent") + " " + rid, "requires": ["menu"], "items": items})
 
     def pane_menu(self, args):
         """agents.pane {resource}: open the ⚙ popup; {value: bridge}: show the agent's bridge terminal (from it)."""
@@ -858,7 +883,7 @@ class Agents:
             return {"title": title, "items": [{"type": "text", "style": "dim", "text": "This agent doesn't stream its conversation."}]}
         with c.lock:
             run = agent_transcript.tool_runs(agent_work.transcript_entities(c.view.entities)).get(run_id, [])
-        return agent_transcript.tools_table(run, title, session.get("cwd") if isinstance(session.get("cwd"), str) else None)
+        return selected_panel(agent_transcript.tools_table(run, title, session.get("cwd") if isinstance(session.get("cwd"), str) else None))
 
     def tools_table(self, args):
         """agents.tools {resource, run}: open the turn's tools table (republished while open, like the ⚙ popup)."""
@@ -1116,10 +1141,9 @@ class Agents:
         context = args.get("context") or {}
         rid = args.get("resource") or context.get("resource")
         target = context.get('view')
-        panel = context.get('panel_view')
-        # Popup/list rows name their own target; view still names the originating pane.
-        selected_row = bool(args.get('resource') and
-                            (args.get('selected_resource') == args['resource'] or (panel and panel != target)))
+        # Only a producer's displayed-resource marker denotes an explicit selection.
+        # Popup ids and origin ids can legally equal any publicly bound pane id.
+        selected_row = bool(args.get('resource') and args.get('selected_resource') == args['resource'])
         if isinstance(target, str) and target and not selected_row:
             key = 'view/' + target
             cached = self.ext.value(key) or {}
@@ -1261,7 +1285,7 @@ class Agents:
             if kind == "request" and isinstance(request, dict) and request.get("child") == child:
                 rows.append({"type": "text", "style": "warn", "text": "Request: " + label(request.get("title") or eid)})
         rows += agent_work.work_rows(entities, r["id"], scope=child)
-        return {"title": name + " · scoped child", "follow": True, "search": True, "items": rows}
+        return selected_panel({"title": name + " · scoped child", "follow": True, "search": True, "items": rows})
 
     def child_view(self, args):
         """Observe native child scope; opening a view confers no parent/child control authority."""
@@ -1441,7 +1465,7 @@ class Agents:
                       {"text": "Stop agent "+rid+" (kill terminal "+hid+")", "style": "error", "command": "agents.stop",
                        "args": {"resource": rid, "how": "host_kill", "host": hid, "serves": served, "confirm": True}}]
         items.append({"type": "text", "style": "warn", "text": "Undo can't bring it back, and nothing is resent. Esc cancels."})
-        self.ext.publish("agents-stop-"+rid, {"title": "Stop "+name+" "+rid+"?", "items": items})
+        self.ext.publish("agents-stop-"+rid, selected_panel({"title": "Stop "+name+" "+rid+"?", "items": items}))
         return {"client": {"popup": {"view": "agents-stop-"+rid, "width": 76}}}
 
     def forget(self, args):
@@ -1545,8 +1569,8 @@ class Agents:
             if mode == "start" and busy(r) and descriptor.get("busy") == "reject":
                 row["description"] = "the agent is busy: the runtime will refuse this"
             items.append(row)
-        self.ext.publish(target, {"title": "Send to "+label(r.get("name") or "Agent")+" "+rid, "requires": ["menu", "input"],
-                                  "items": items})
+        self.ext.publish(target, selected_panel({"title": "Send to "+label(r.get("name") or "Agent")+" "+rid, "requires": ["menu", "input"],
+                                  "items": items}))
         return {"client": {"popup": {"view": target, "width": 76}}}
 
     def invocation_inventory(self, r):
@@ -1767,7 +1791,7 @@ class Agents:
                        + " can't be answered from this panel; Cancel stays available.")}
             groups.append((shown + [row], {"text": "Cancel "+label(q["request"]), "command": "agents.answer",
                                            "args": {**args, "cancelled": True}}))
-        return bounded_requests(rid, items, groups)
+        return selected_panel(bounded_requests(rid, items, groups))
 
     def answer_v0(self, r, args):
         """agent.respond with the request's epoch and revision: a stale answer is refused by the adapter."""
@@ -1849,7 +1873,7 @@ class Agents:
                 row = {"type": "text", "text": label("Unsupported request kind: "+str(kind)), "style": "warn"}
             groups.append((shown + [row], {"text": "Cancel "+label(request["id"]), "command": "agents.answer",
                                            "args": {**args, "cancelled": True}}))
-        return bounded_requests(r["id"], items, groups)
+        return selected_panel(bounded_requests(r["id"], items, groups))
 
     def answer(self, args):
         """Answer a pending request. Approval needs the whole question to have been showable (disclosure)."""
@@ -1930,7 +1954,7 @@ class Agents:
             items = [{"type": "text", "text": "This agent declares no settings or commands."}]
         if not r.get("available") or ended(r):
             items.insert(0, {"type": "text", "style": "warn", "text": "Agent unavailable; nothing will be sent."})
-        return {"title": "Agent settings: "+label(r.get("name") or "Agent")+" "+rid, "requires": ["menu", "input"], "items": items}
+        return selected_panel({"title": "Agent settings: "+label(r.get("name") or "Agent")+" "+rid, "requires": ["menu", "input"], "items": items})
 
     def settings(self, args):
         self.ext.fresh()

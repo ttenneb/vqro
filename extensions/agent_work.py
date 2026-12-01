@@ -84,9 +84,9 @@ def work_rows(entities, resource, scope=None):
         return rows
 
     def navigation(row, eid):
-        row.update(command='agents.child_view', args={'resource': resource, 'child': eid},
+        row.update(command='agents.child_view', args={'resource': resource, 'selected_resource': resource, 'child': eid},
                    actions=[{'text': 'Open view', 'command': 'agents.child_view',
-                             'args': {'resource': resource, 'child': eid}}])
+                             'args': {'resource': resource, 'selected_resource': resource, 'child': eid}}])
 
     child_rows, seen = [], set()
     allowed_child = ('pending', 'running', 'waiting', 'completed', 'failed', 'cancelled', 'unknown')

@@ -38,7 +38,7 @@ class WorkRows(unittest.TestCase):
         review = next(row for row in all_rows if row.get('id') == 'work:child:review')
         research = next(row for row in flatten(review['children']) if row.get('id') == 'work:child:research')
         self.assertEqual(research['command'], 'agents.child_view')
-        self.assertEqual(research['args'], {'resource': 'r2', 'child': 'research'})
+        self.assertEqual(research['args'], {'resource': 'r2', 'selected_resource': 'r2', 'child': 'research'})
         self.assertIn('running', review['text'])
         self.assertFalse(any(row.get('command') in ('agents.send', 'agents.stop') for row in all_rows))
 

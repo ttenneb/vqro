@@ -134,6 +134,8 @@ class SidebarTests(unittest.TestCase):
         menu = lambda r: [m["command"] for m in module["term_row"]("r2", r)["menu"]]
         self.assertNotIn("agents.config", menu(plain))
         self.assertIn("agents.config", menu(declared))
+        action = next(row for row in module['term_row']('r2', declared)['menu'] if row['command'] == 'agents.config')
+        self.assertEqual(action['args'], {'resource': 'r2', 'selected_resource': 'r2'})
         self.assertNotIn("agents.config", menu(dict(declared, state="finished")))
 
     def test_agent_rows_offer_stop_and_say_why_they_are_unavailable(self):
@@ -145,8 +147,8 @@ class SidebarTests(unittest.TestCase):
         herdr = {"herdr": {"capabilities": {"terminal.kill": {}}}}
         ext.providers = {"pi-1": {"connected": False, "since": 1_800_000_000_000}, **herdr}
         agent = next(row for row in module["build"]() if row.get("args", {}).get("resource") == "r2")
-        self.assertIn({"label": "Stop agent…", "command": "agents.stop", "args": {"resource": "r2"}}, agent["menu"])
-        self.assertIn({"label": "Forget agent", "command": "agents.forget", "args": {"resource": "r2"}}, agent["menu"])
+        self.assertIn({"label": "Stop agent…", "command": "agents.stop", "args": {"resource": "r2", "selected_resource": "r2"}}, agent["menu"])
+        self.assertIn({"label": "Forget agent", "command": "agents.forget", "args": {"resource": "r2", "selected_resource": "r2"}}, agent["menu"])
         self.assertEqual(len(agent["badges"]), 1)
         self.assertTrue(agent["badges"][0]["text"].startswith("unknown since "), agent["badges"])
         ext.providers = herdr

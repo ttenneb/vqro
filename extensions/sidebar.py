@@ -197,15 +197,15 @@ def term_row(rid, r, where=False):
             *([{"label": "Stop", "command": "sidebar.kill", "args": {"resource": rid}}]
               if r.get("kind", "terminal") == "terminal" and live else []),
             # Agents declaring data.agent config/commands (agent v0 6.3); the agents extension owns the popup.
-            *([{"label": "Agent settings…", "command": "agents.config", "args": {"resource": rid}}]
+            *([{"label": "Agent settings…", "command": "agents.config", "args": {"resource": rid, "selected_resource": rid}}]
               if r.get("kind") == "agent" and live and isinstance((r.get("data") or {}).get("agent"), dict)
               and (r["data"]["agent"].get("config") or r["data"]["agent"].get("commands")) else []),
             # Agents with a killable bridge terminal, or that declare agent.stop themselves (agent v0), can be
             # stopped from vqro; the agents extension asks first.
-            *([{"label": "Stop agent…", "command": "agents.stop", "args": {"resource": rid}}]
+            *([{"label": "Stop agent…", "command": "agents.stop", "args": {"resource": rid, "selected_resource": rid}}]
               if r.get("kind") == "agent" and not ended(r) and (host_killable(r) or declares_stop(r)) else []),
             # Explicit only: retention never forgets an agent by time.
-            *([{"label": "Forget agent", "command": "agents.forget", "args": {"resource": rid}}]
+            *([{"label": "Forget agent", "command": "agents.forget", "args": {"resource": rid, "selected_resource": rid}}]
               if r.get("kind") == "agent" and not ended(r) and not r.get("available", True) else []),
         ],
     }

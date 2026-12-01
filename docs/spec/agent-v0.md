@@ -63,10 +63,13 @@ publication; the replacing author must release its own live content BEFORE that 
 Optional `notice_items` (at most four standard panel items / 4 KiB) adds per-bound-view notices
 without another publisher or stream; rebinding with an empty list removes them. Notices are
 preserved through refresh/restart and composed only into that view, not other agent aliases.
-Agent list rows carry `selected_resource` equal to their explicit `resource` argument, distinguishing
-that displayed selection from the originating pane. A mismatched marker is ignored. Pane-generated
-actions carry no selection marker and resolve the current persisted binding; a view's name alone
-never identifies it as a list or popup (including a bound view named `agents-list`).
+Agent list rows and every resource-pinned dialog action carry `selected_resource` equal to their
+explicit `resource` argument, including downstream settings/model/account/customization choices,
+send modes, request answers, Stop confirmation and pane/child/tool dialogs. The producer stamps
+panel action structure, never literal option values or command argument data. A mismatched marker
+is ignored. Inline current-pane controls carry no selection marker and resolve the current persisted
+binding; historical Activity/Table and child navigation retain their displayed resource. View names
+or differences between popup/origin ids never determine target authority.
 The shared pass binds
 the new agent into the SAME view. It captures the persisted binding/version before claim, card
 and launch, checks it again before dispatch and completion, and atomically commits record plus

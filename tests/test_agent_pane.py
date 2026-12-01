@@ -517,7 +517,7 @@ class TranscriptRows(unittest.TestCase):
         self.assertTrue(all(c.get("align") == "right" for c in group["child_table"]["columns"][3:]))
         self.assertEqual(group["id"], "g:t1", "the run is named by its first tool")
         self.assertEqual(group["suffix_position"], "after_text", "summary chips stay beside their Activity label")
-        self.assertEqual(group["actions"], [{"text": "Table", "command": "agents.tools", "args": {"run": "t1"}}])
+        self.assertEqual(group["actions"], [{"text": "Table", "command": "agents.tools", "args": {"run": "t1", "resource": "r2", "selected_resource": "r2"}}])
         self.assertEqual(group["menu"][0]["command"], "agents.tools")
         runs = agent_transcript.tool_runs({k: (1, v) for k, v in CONVERSATION.items()})
         self.assertEqual({k: [e for e, _ in v] for k, v in runs.items()}, {"t1": ["t1", "t2"]})
@@ -673,6 +673,18 @@ class AgentPane(unittest.TestCase):
         self.timers = []  # delayed reattaches, fired by elapse() instead of real timers
         self.agents.later = lambda delay, rid: self.timers.append((delay, rid))
         self.agents.flush_conversations()
+
+    def test_gear_make_defaults_keeps_displayed_agent_when_popup_matches_bound_origin(self):
+        self.feed(snapshot(CONVERSATION))
+        self.core.handlers['agents.view']({'resource': 'r2', 'set': 'density', 'value': 'compact'})
+        target = 'agents-pane-r2'
+        self.core.handlers['agents.bind']({'view': target, 'resource': 'r7'})
+        origin = {'view': target, 'resource': 'r7', 'resource_kind': 'agent'}
+        opened = self.core.handlers['agents.pane']({'resource': 'r2', 'selected_resource': 'r2', 'context': origin})
+        self.assertEqual(opened['client']['popup']['view'], target)
+        row = next(row for row in self.core.live[target]['items'] if row.get('args', {}).get('set') == 'defaults')
+        self.core.handlers[row['command']](dict(row['args'], context=dict(origin, panel_view=target)))
+        self.assertEqual(self.core.value(agents_module.VIEW_DEFAULTS)['view']['density'], 'compact')
 
     def test_native_work_and_scoped_child_popup_follow_item_only_updates(self):
         values = {

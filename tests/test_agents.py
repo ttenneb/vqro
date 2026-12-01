@@ -61,6 +61,46 @@ class AgentsTests(unittest.TestCase):
     def test_agents_popup_rows_keep_selected_resource_not_origin_pane(self):
         self.check_popup_row_target('agents-r2')
 
+    def test_list_settings_choice_keeps_selected_agent_when_popup_matches_origin(self):
+        self.declare_settings()
+        self.core.resources['r2']['data']['agent']['config'].append({'id': 'account', 'label': 'Account', 'type': 'select',
+            'value': 'a', 'rev': 1, 'choices': [{'value': 'a'}, {'value': 'b'}]})
+        for rid in ('r8', 'r9'):
+            self.core.resources[rid] = copy.deepcopy(self.core.resources['r2'])
+            self.core.resources[rid]['id'] = rid
+            self.agents.event('resource', {'id': rid})
+        target = 'agents-settings-r8'
+        self.command('bind', view=target, resource='r9')
+        origin = {'view': target, 'resource': 'r9', 'resource_kind': 'agent'}
+        popup = self.command('list', context=origin)['client']['popup']['view']
+        row = next(row for row in self.core.live[popup]['items'] if row.get('args', {}).get('resource') == 'r8')
+        settings = next(action for action in row['menu'] if action['command'] == 'agents.config')
+        opened = self.core.handlers[settings['command']](dict(settings['args'], context=dict(origin, panel_view=popup)))
+        self.assertEqual(opened['client']['popup']['view'], target)
+        choices = [row for row in self.core.live[target]['items'] if row.get('command') == 'agents.configure']
+        self.core.calls.clear()
+        for choice in choices:
+            self.core.handlers[choice['command']](dict(choice['args'], value=choice['options'][-1]['value'],
+                                                      context=dict(origin, panel_view=target)))
+        command = next(row for row in self.core.live[target]['items'] if row.get('command') == 'agents.command')
+        self.core.handlers[command['command']](dict(command['args'], text='private fake only',
+                                                  context=dict(origin, panel_view=target)))
+        self.assertEqual(len(choices), 3)  # model, boolean configuration, native account selector
+        self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r8'] * 4)
+
+    def test_selection_marker_does_not_rewrite_user_values_or_shared_input(self):
+        from agents import selected_panel
+        literal = {'command': 'agents.stop', 'args': {'resource': 'not-a-dialog-action'}}
+        content = {'items': [{'command': 'agents.configure', 'args': {'resource': 'r8', 'value': literal},
+                             'options': [{'label': 'Literal', 'value': literal}],
+                             'menu': [{'command': 'agents.stop', 'args': {'resource': 'r9'}}]}]}
+        marked = selected_panel(content)
+        self.assertEqual(marked['items'][0]['args']['selected_resource'], 'r8')
+        self.assertEqual(marked['items'][0]['menu'][0]['args']['selected_resource'], 'r9')
+        self.assertEqual(marked['items'][0]['args']['value'], literal)
+        self.assertEqual(marked['items'][0]['options'][0]['value'], literal)
+        self.assertNotIn('selected_resource', content['items'][0]['args'])
+
     def test_agents_popup_from_bound_agents_list_keeps_selected_row(self):
         self.check_popup_row_target('agents-list')
 
@@ -492,7 +532,7 @@ class AgentsTests(unittest.TestCase):
         panel = self.core.live[popup["client"]["popup"]["view"]]
         model = next(r for r in panel["items"] if r.get("type") == "select" and r["text"] == "Model")
         self.assertEqual((model["value"], [o["value"] for o in model["options"]]), ("p/a", ["p/a", "p/b"]))
-        self.assertEqual(model["args"], {"resource": "r2", "id": "model", "rev": 3}, "a stale popup choice is rejected, not applied")
+        self.assertEqual(model["args"], {"resource": "r2", "id": "model", "rev": 3, "selected_resource": "r2"}, "a stale popup choice is rejected, not applied")
         compact = next(r for r in panel["items"] if r.get("text") == "/compact")
         self.assertEqual((compact["command"], compact["input"]), ("agents.command", "Instructions"))
 
@@ -759,7 +799,7 @@ class AgentV0Tests(unittest.TestCase):
         items = self.core.live["agents-requests-r2"]["items"]
         self.assertTrue(any("can't be approved" in row.get("text", "") for row in items))
         shown = {(row["args"]["request"], bool(row["args"].get("cancelled"))): row["args"] for row in items if row.get("command")}
-        self.assertEqual(shown[("q1", False)], {"resource": "r2", "request": "q1", "epoch": "e7", "revision": 2})
+        self.assertEqual(shown[("q1", False)], {"resource": "r2", "request": "q1", "epoch": "e7", "revision": 2, "selected_resource": "r2"})
         self.command("answer", **shown[("q1", False)], value=True)
         self.command("answer", **shown[("q2", False)], value="allow_once")
         self.command("answer", **shown[("q3", True)])
@@ -793,9 +833,40 @@ class AgentV0Tests(unittest.TestCase):
                     self.command('stop', **dict(button['args'], context=context))
                     self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r2'])
                 else:
+                    unmarked = dict(button['args'])
+                    unmarked.pop('selected_resource', None)
                     with self.assertRaisesRegex(VqroError, 'identity'):
-                        self.command('stop', **dict(button['args'], context=context))
+                        self.command('stop', **dict(unmarked, context=context))
                     self.assertFalse(self.native())
+
+    def test_resource_pinned_dialog_choices_keep_target_with_same_named_bound_origin(self):
+        for dialog in ('send', 'requests', 'stop'):
+            with self.subTest(dialog=dialog):
+                self.setUp()
+                for rid in ('r8', 'r9'):
+                    self.core.resources[rid] = copy.deepcopy(self.core.resources['r2'])
+                    self.core.resources[rid]['id'] = rid
+                    self.agents.event('resource', {'id': rid})
+                target = {'send': 'agents-send-r8', 'requests': 'agents-requests-r8', 'stop': 'agents-stop-r8'}[dialog]
+                self.command('bind', view=target, resource='r9')
+                if dialog == 'send':
+                    self.agents.choose_mode(self.core.resources['r8'], 'private fake only')
+                    command, extra = 'agents.send', {}
+                elif dialog == 'requests':
+                    self.command('answer', resource='r8', selected_resource='r8')
+                    command, extra = 'agents.answer', {'value': True}
+                else:
+                    self.command('stop', resource='r8', selected_resource='r8')
+                    command, extra = 'agents.stop', {}
+                def rows(items):
+                    for row in items:
+                        yield row
+                        yield from rows(row.get('children', []))
+                button = next(row for row in rows(self.core.live[target]['items']) if row.get('command') == command)
+                context = {'view': target, 'panel_view': target, 'resource': 'r9', 'resource_kind': 'agent'}
+                self.core.calls.clear()
+                self.core.handlers[command](dict(button['args'], context=context, **extra))
+                self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r8'])
 
     def test_graceful_stop_is_offered_without_a_host_and_asks_first(self):
         popup = self.command("stop", resource="r2")

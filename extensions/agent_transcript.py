@@ -512,7 +512,7 @@ def thought_step(eid, text):
     return row
 
 
-def group_row(steps, cwd=None):
+def group_row(steps, cwd=None, resource=None):
     """A run of tool calls as one Activity line (Pi style, collapsed): count, total time, failures; each tool with its
     status on the right. The agent's thinking between its calls (steps with no text of their own) sits inside, in order."""
     tools = [(eid, value) for eid, value in steps if "__thought__" not in value]
@@ -562,7 +562,8 @@ def group_row(steps, cwd=None):
     badges = [{"text": f"{icon} {name}" + (f" ×{n}" if n > 1 else ""), "style": "error" if icon == "✗" else "ok" if icon == "✓" else "info" if icon == "…" else "dim"}
               for (icon, name), n in list(tally.items())[:6]]
     run = tools[0][0]
-    table = [{"text": "Table", "command": "agents.tools", "args": {"run": run}}]  # this turn's tools as a table
+    table = [{"text": "Table", "command": "agents.tools", "args": {"run": run,
+              **({"resource": resource, "selected_resource": resource} if resource else {})}}]  # this turn's tools as a table
     return {"id": "g:" + run, "text": "Activity · " + " · ".join(summary), "badges": badges,
             "suffix_position": "after_text",
             "actions": table, "menu": [{"label": "Tools of this turn as a table…", **{k: table[0][k] for k in ("command", "args")}}],
@@ -1036,7 +1037,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
                 work([thought_step(eid, text) for eid, text in thoughts])
         else:
             flush_hidden()
-            group = group_row(tools, cwd)  # collapsed by default (the human's choice, reply-13)
+            group = group_row(tools, cwd, names.agent)  # collapsed by default (the human's choice, reply-13)
             if mode == "summary":
                 real = [v for _, v in tools if "__thought__" not in v]
                 group["text"], group["style"] = summary_text("Activity", real, view["summary"], len(real)), "dim"
