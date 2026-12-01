@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, first_tabs, node_at, views_in  # noqa: E402
-from vqro_views import busy, close_targets, confirm_popup, ended, stop, terminal_target, title, view_resource
+from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
 
@@ -165,7 +165,9 @@ def close_tab(args):
     if not 0 <= i < len(tabs["tabs"]):
         raise VqroError("that tab is gone", "conflict")
     closing = views_in(tabs["tabs"][i]["node"])
-    targets = close_targets(ext, closing, args)
+    with ext.cache_lock:
+        targets = close_targets(ext, closing, args)
+        guards = close_guards(ext, closing)
     guarded = dict(args, _close_targets=targets)
     others = [v for k, e in ext.entries.items() if k.startswith("layout/") for v in views_in(e["value"])]
     for v in closing:
@@ -173,7 +175,7 @@ def close_tab(args):
             others.remove(v)
     still = {view_resource(ext, v) for v in others}
     ending = [] if args.get("keep") else list(dict.fromkeys(
-        rid for rid in (view_resource(ext, v) for v in closing) if rid and rid not in still and not ended(ext.resources.get(rid))))
+        rid for rid in targets['resources'] if rid not in still and not ended(ext.resources.get(rid))))
     name = tabs["tabs"][i].get("title") or "tab"
     confirm = dict(title_=f"Close tab \"{name}\"?", command="tabs.close", args={'_close_targets': targets},
                    stop_label="Close and stop them", keep_label="Keep them running, close the tab")
@@ -188,13 +190,13 @@ def close_tab(args):
             return confirm_popup(ext, CLOSE_CONFIRM, reasons=[], problem=f"Couldn't stop {rid}: {error}", **confirm)
     shell = Shell()  # shared by retries: one new shell at most
     try:
-        return remove_tab(args, key, ver, root, tabs, i, shell) if not ending else close_after_stop(guarded, closing, shell)
+        return remove_tab(args, key, ver, root, tabs, i, shell, guards) if not ending else close_after_stop(guarded, closing, shell, guards)
     except VqroError as error:
         shell.orphaned(error)  # only says something when a new shell was started but not shown
         raise
 
 
-def close_after_stop(args, closing, shell):
+def close_after_stop(args, closing, shell, guards):
     # Stopping changes the layout too, later (this extension marks a tab ended once the exit is seen), so close the
     # tab in the layout as it is now, as long as the same tab is still there; a write that lands between reading
     # and closing is retried on the newer layout.
@@ -205,12 +207,12 @@ def close_after_stop(args, closing, shell):
         if not 0 <= i < len(tabs["tabs"]) or views_in(tabs["tabs"][i]["node"]) != closing:
             raise VqroError("stopped its programs, but the tab moved meanwhile; close it again", "invalid")
         close_targets(ext, closing, args, after_stop=True)
-        return remove_tab(args, key, ver, root, tabs, i, shell)
+        return remove_tab(args, key, ver, root, tabs, i, shell, guards)
     ext.fresh()
     return ext.retrying(attempt)
 
 
-def remove_tab(args, key, ver, root, tabs, i, shell):
+def remove_tab(args, key, ver, root, tabs, i, shell, guards):
     removed = views_in(tabs["tabs"].pop(i)["node"])
     if not tabs["tabs"]:
         if ver is not None and ext.version(key) != ver:
@@ -221,7 +223,7 @@ def remove_tab(args, key, ver, root, tabs, i, shell):
         tabs["active"] = min(a - 1 if a >= i and a > 0 else a, len(tabs["tabs"]) - 1)
     ops = shell.ops([root]) + [{"op": "set", "key": key, "value": root, "expect": ver}]
     ops += orphan_view_deletes(removed, {key: root})
-    result = ext.apply(ops, "tabs: close")
+    result = ext.apply(guard_close_ops(ops, guards), "tabs: close")
     client = {"focus": {"view": f"term-{shell.resource['id']}"}} if shell.resource is not None else {}
     if args.get("stop") or args.get("keep"):
         client["close"] = True  # from the popup

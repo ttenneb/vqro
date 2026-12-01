@@ -74,6 +74,36 @@ class CloseAgentBinding(unittest.TestCase):
                     else:fixture.close(**action['args'])
                 self.assertFalse(any(name in ('agents.stop','resource.kill','resource.spawn') for name,_ in core.calls))
 
+    def test_public_bind_just_before_apply_cannot_delete_or_hide_replacement(self):
+        for kind in ('panes','tabs'):
+            for retained in (False,True):
+                with self.subTest(kind=kind,retained=retained):
+                    core,view,context,close=self.fixture(kind)
+                    if retained:
+                        core.apply([{'op':'set','key':'layout/other','value':{'view':view}}],'retained fixture')
+                        chosen={'context':context}  # no stop: another pane still shows it
+                    else:
+                        result=close({'context':context});popup=core.live[result['client']['popup']['view']]
+                        action=next(row for row in popup['items'] if row.get('args',{}).get('stop'))
+                        chosen=dict(action['args'],context=context)
+                    apply=core.apply
+                    expected_version=core.version('view/'+view)
+                    def rebind_before_apply(ops,note):
+                        if note==kind+': close' and not rebind_before_apply.done:
+                            view_ops=[op for op in ops if op['key']=='view/'+view]
+                            self.assertEqual(len(view_ops),1)
+                            self.assertEqual(view_ops[0]['expect'],expected_version)
+                            self.assertEqual(view_ops[0]['op'],'set' if retained else 'delete')
+                            rebind_before_apply.done=True
+                            core.handlers['agents.bind']({'view':view,'resource':'r10'})
+                        return apply(ops,note)
+                    rebind_before_apply.done=False;core.apply=rebind_before_apply;core.calls.clear()
+                    with self.assertRaises(VqroError):close(chosen)
+                    self.assertTrue(rebind_before_apply.done)
+                    self.assertEqual(core.value('view/'+view)['resource'],'r10')
+                    self.assertIn(view,str(core.value('layout/main')))
+                    self.assertNotIn('r10',[args['resource'] for name,args in core.calls if name=='agents.stop'])
+
     def test_idle_direct_close_also_preserves_replacement_if_stop_rebinds(self):
         for kind in ('panes','tabs'):
             with self.subTest(kind=kind):

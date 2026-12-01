@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, node_at, replace_at, views_in  # noqa: E402
 
-from vqro_views import busy, close_targets, confirm_popup, ended, graceful, stop, terminal_target, title, view_resource
+from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, graceful, guard_close_ops, stop, terminal_target, title, view_resource
 
 ext = Extension("panes", event_types=["entries", "resource", "resource.removed"])
 
@@ -101,9 +101,11 @@ def close(args):
     if ctx.get('view') and ctx['view'] != view:
         raise VqroError('pane changed; reopen close confirmation; nothing stopped or closed', 'stale')
     ctx = dict(ctx, view=view)
-    targets = close_targets(ext, [view] if view else [], args)
+    with ext.cache_lock:
+        targets = close_targets(ext, [view] if view else [], args)
+        guards = close_guards(ext, [view] if view else [])
     guarded = dict(args, _close_targets=targets)
-    rid = view_resource(ext, view) if view else None
+    rid = targets['bindings'].get(view)
     elsewhere = [v for k, e in ext.entries.items() if k.startswith("layout/") for v in views_in(e["value"])]
     if view in elsewhere:
         elsewhere.remove(view)  # this pane
@@ -135,17 +137,17 @@ def close(args):
             if now is None or (node_at(now, ctx["path"]) or {}).get("view") != view:
                 raise VqroError("stopped it, but the pane moved meanwhile; close it again", "invalid")
             close_targets(ext, [view] if view else [], guarded, after_stop=True)
-            return remove_pane(args, ctx, key, ext.version(key), now)
+            return remove_pane(args, ctx, key, ext.version(key), now, guards)
         ext.fresh()
         reply = ext.retrying(attempt) or {"client": {}}
     else:
-        reply = remove_pane(args, ctx, key, ver, root) or {"client": {}}
+        reply = remove_pane(args, ctx, key, ver, root, guards) or {"client": {}}
     if args.get("stop") or args.get("keep"):
         reply["client"]["close"] = True  # from the popup
     return reply if reply["client"] else None
 
 
-def remove_pane(args, ctx, key, ver, root):
+def remove_pane(args, ctx, key, ver, root, guards):
     path = ctx["path"]
     shell = None
     parent = node_at(root, path[:-1]) if path else None
@@ -178,7 +180,7 @@ def remove_pane(args, ctx, key, ver, root):
     if view and view not in used:
         ops.append({"op": "delete", "key": f"view/{view}"})
     try:
-        ext.apply(ops, "panes: close")
+        ext.apply(guard_close_ops(ops, guards), "panes: close")
     except VqroError as error:
         if shell:
             ext.notify(f"New shell {shell['id']} started but not shown ({error.kind}); open it from the sidebar", "warn")

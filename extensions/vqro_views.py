@@ -141,6 +141,26 @@ def close_targets(ext, views, args, after_stop=False):
     return snapshot
 
 
+def close_guards(ext, views):
+    """Caller holds cache_lock while capturing identities and exact view versions."""
+    return {'view/' + view: {'expect': ext.version('view/' + view), 'value': ext.value('view/' + view)}
+            for view in set(views)}
+
+
+def guard_close_ops(ops, guards):
+    """Fence every touched view in the SAME transaction as the layout edit."""
+    guarded = [dict(op) for op in ops]
+    indexed = {op['key']: op for op in guarded}
+    for key, captured in guards.items():
+        if key in indexed:
+            indexed[key]['expect'] = captured['expect']
+        elif captured['value'] is None:
+            guarded.append({'op': 'delete', 'key': key, 'expect': captured['expect']})
+        else:
+            guarded.append({'op': 'set', 'key': key, 'value': captured['value'], 'expect': captured['expect']})
+    return guarded
+
+
 def confirm_popup(ext, view, title_, reasons, command, args, stop_label, keep_label, problem=None):
     """Publish the close confirmation: what is running, then mouse-only choices. Each runs `command` again with
     `stop`, `keep` or `cancel` (and the popup's own context, so it acts on the same pane or tab)."""

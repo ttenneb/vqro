@@ -55,6 +55,7 @@ def fixture(ext):
     ext.resources["r3"] = term("r3", cwd=WS + "/src")
     ext.resources["r5"] = {"id": "r5", "kind": "agent", "name": "Pi", "host": "r6", "state": "live", "cwd": WS}
     views = {f"term-{rid}": {"kind": "terminal", "resource": rid} for rid in ("r1", "r2", "r7")}
+    views['agents-r5'] = {'kind':'panel','owner':'agents','resource':'r5'}
     layouts = {
         "ws-a": {"split": "h", "children": [{"view": "sidebar"}, {"tabs": [
             {"title": "edit", "node": {"split": "h", "children": [{"view": "term-r1"}, {"view": "agents-r5"}]}},
