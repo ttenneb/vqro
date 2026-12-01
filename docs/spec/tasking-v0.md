@@ -244,3 +244,31 @@ refusal phases using two explicit synthetic terminal storage preconditions. Dist
 core/extension restart in receipts and the pinned marker/catalogue; task mutations do not enter workspace undo,
 and restart does not replay export. Callback/store controls separately cover during-I/O revocation and adopted
 finish uncertainty. These checks do not qualify maximum-load/interference or lifecycle conformance.
+
+## 8. Task definitions and graph foundation (slice 5, internal planners)
+
+`tasking_model.py` adds internal create/edit planners; these are not registered public lifecycle commands yet.
+A caller supplies an exact opaque `id` (at most 64 UTF-8 bytes), current-epoch `submission`, explicit project,
+reviewer and graph revision; owner may be null. Creation is open, attributed to the actual effective caller and
+never invokes an agent. Repeating the same current submission/definition deduplicates; changed admission payload
+conflicts, expired submissions never recreate work under a new op, and retained full tasks/markers prevent id reuse.
+`graph` is a separate monotone CAS counter reported by status, not the per-mutation/list revision.
+
+Definitions contain title/description/criteria, optional parent, at most 32 exact same-project prerequisites,
+optional explicitly authored hold/next action/check time and at most four bounded native references. Missing,
+self, duplicate or cross-project edges and cycles refuse whole; hierarchy is validated independently. A hold's
+check time never schedules or releases anything. Native completion/reference fields remain assertions and cannot
+set shared state/acceptance. Archived outgoing edges and prerequisite basis tuples require verified archive
+access; unavailable history is never guessed to be an empty graph or a satisfied basis.
+
+Definition edits record attributed bounded reason/digests, increment definition/generation and invalidate active
+claims/candidates. A reasoned reviewer-only transfer preserves the submitted result/definition while task CAS
+and the new exact reviewer fence old decisions. It grants no acceptance right to the replacement principal.
+
+Task partitions remain 3840 B definition/owner/claim/admin, 2304 B prerequisite basis, 3072 B next acceptance,
+2048 B reports/previous acceptance, 768 B fixed closure and 256 B key/envelope. Preflight funds future claim,
+candidate, exact reviewer/owner acceptance and a maximum-width latest decision cut within those SAME envelopes.
+The task retains its latest decision witness beyond receipt eviction; historical operation retention remains
+bounded. Count/text maxima do not promise every combination fits. Oversize definitions refuse without truncation;
+report/admin history overflow requires an explicit successor rather than deleting evidence. Assignment, claims,
+reports, acceptance and terminal escape are the remaining slice 5 planners, not inferred completed by this step.

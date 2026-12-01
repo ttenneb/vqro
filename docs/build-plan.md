@@ -769,8 +769,13 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   that locally valid indices could point to freeze/outside the catalogue. Correction validates the full pinned
   catalogue identity/manifest hash/index/terminal-free link at startup and preflight. Corruption controls (including
   actual-core index 0/7 restart fixtures) refuse before a new task authority epoch; source values are not repaired.
-  Corrected F1 review/frozen quick pending; slice 5 remains paused outside the checkout.
-  No lifecycle, native effects, installation, live use or maximum-load/interference qualification claimed.
+  Corrected F1 b631cef3 passed independent and secondary source reviews and quick 9/9. Integrated as main
+  300b05a9; the lead owns its full gate. No duplicate replay/gate is needed.
+- Slice 5 resumes from 300b05a9 with bounded internal create/edit/definition and graph planners. Sixty tasking tests
+  pass, including opposite-edge CAS race, separate parent cycles, 32 maximum-length prerequisite ids, submission
+  no-recreation, latest cut persistence and reviewer-only transfer preserving a submitted fixture. Public lifecycle
+  commands, claims/results/acceptance and terminal escape remain in progress. No native effects, installation,
+  live use or maximum-load/interference qualification claimed.
 
 ## Current layout row without a tag (2026-11-30)
 

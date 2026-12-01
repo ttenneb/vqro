@@ -301,7 +301,7 @@ class TaskAuthority:
             rows = self.store.view()
             return {"available": self.available, "epoch": rows["meta"]["value"]["epoch"],
                     "incarnation": rows["meta"]["value"]["incarnation"],
-                    "revision": rows["meta"]["value"]["revision"],
+                    "revision": rows["meta"]["value"]["revision"], "graph": rows["meta"]["value"]["graph"],
                     "occupancy": self.occupancy(rows), "limits": self.limits(entries),
                     "physical": {"bytes": self.store.byte_limit, "records": self.store.record_limit},
                     "configuration": stamp, "lifecycle": "not_implemented"}
