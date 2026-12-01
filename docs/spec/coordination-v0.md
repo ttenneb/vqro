@@ -452,7 +452,7 @@ inspected list (bounded; oversized is rejected before any change).
   `skipped_count`/`skipped_next`; `action:result` accepts `skipped_page` to retrieve further entries.
 - **Gate provenance.** An optional nonempty `reason` (at most128 UTF-8 bytes) accompanies a scope
   action. Inspect/preview includes `gates` with each selected agent's current `open`, reason, last
-  action `receipt` and effective principal. Pause/resume, stop and retire update that provenance;
+  action `receipt` and effective principal. Pause/resume, stop, retire and handover update that provenance;
   the default-closed gate has no receipt. It describes admission state, not native execution. A
   caller may compare its own prior pause receipt, then use the preview's control revision to avoid
   overriding a later pause by another actor. Reason text alone never confers authority.

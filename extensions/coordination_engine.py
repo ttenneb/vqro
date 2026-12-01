@@ -1868,7 +1868,7 @@ class Coordinator:
                 record.update(state="held", reason="handover_pending", handover_plan=plan_id)
                 work.put("message/" + delivery, record)
             control = work.get("control")
-            control["gates"][source["agent"]] = False
+            self._mark_gate(control, source['agent'], False, context, 'handover', digest([context['principal'], args['op']]))
             control["revision"] += 1
             work.put("control", control)
             self._ensure_agent(work, destination["agent"], policy)

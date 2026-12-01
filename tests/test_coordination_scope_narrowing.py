@@ -60,6 +60,19 @@ class ScopeNarrowing(unittest.TestCase):
         self.assertEqual(retired['reason'], 'retire')
         self.assertNotEqual(retired['receipt'], after['receipt'])
 
+    def test_handover_invalidates_the_old_restart_pause_receipt(self):
+        sent = self.f.send()
+        paused = self.scope('pause', reason='restart')
+        self.f.resources['r1']['data']['agent']['lifecycle'] = 'ended'
+        self.f.resources['r2']['data']['agent']['session'] = {'id':'s2'}
+        self.f.engine.handover({'op':self.f.op(), 'from':{'agent':'r1','incarnation':'i1'},
+            'to':{'agent':'r2','incarnation':'i1'}, 'deliveries':[sent['delivery']]}, fixtures.OWNER)
+        current = self.f.engine.scope_preview('agent:r1')['gates']['r1']
+        self.assertFalse(current['open'])
+        self.assertEqual(current['reason'], 'handover')
+        self.assertNotEqual(current['receipt'], paused['receipt'])
+        self.assertFalse(self.f.ledger)
+
     def test_availability_is_checked_at_mutation_not_only_preview(self):
         preview = self.f.engine.scope_preview('team:r1')
         self.f.resources['r2']['available'] = False
