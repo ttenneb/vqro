@@ -100,10 +100,11 @@ The proposed default funding, in encoded bytes including keys/envelopes/index al
 | Graph/query/submission/archive catalogue metadata | 262,144 | 256 |
 | Two export plans / future completion funding | 131,072 | 16 |
 | Header/audit | 65,536 | — |
+| Complete entry-map punctuation | 2 | — |
 | 10% generic recovery reserve at 16 MiB / 8192 records | 1,677,722 | 820 |
-| **Total** | **15,505,818** | **3396** |
+| **Total** | **15,505,820** | **3396** |
 
-Pre-reserve allocation is 13,828,096 B, below a 16 MiB normal ceiling of 15,099,494 B. This arithmetic fits
+Pre-reserve allocation is 13,828,098 B, below a 16 MiB normal ceiling of 15,099,494 B. This arithmetic fits
 16,777,216 B / 8192 proportionally scaled records, but **does not fit today's 8 MiB maximum**: tasks alone need
 12 MiB. A setting cannot bypass that maximum. These are funding envelopes, not measured task encodings or proof
 that all proposed task definitions fit; encoded preflight and maximum-encoding fixtures are still required.
@@ -122,9 +123,18 @@ portability or runtime conformance claim follows from arithmetic or existing coo
 
 ## 5. Open work and release boundary
 
-- **OPEN: configurable up.** Capacity analysis must supply achievable hard ceilings, aggregate interaction,
-  required generic storage changes, qualifications and a revised estimate. Defaults must not become hard ceilings.
-  Keep this open until that result is reviewed; do not freeze or advance beyond slice 1 first.
+- **OPEN: configurable up — human choice/communication pending.** Independently reviewed capacity analysis
+  recommends a bounded 1100-task / 512-marker rectangle in the same proposed 16 MiB domain, defaults unchanged.
+  With unchanged other envelopes and complete-map punctuation, this needs 16,701,852 B / 3728 reserved records,
+  leaving only 75,364 B. Index/catalogue/graph funding must be re-derived at both maxima together; arithmetic is
+  not encoded-capacity or performance qualification. The provisional full-program estimate becomes 15 hours agent
+  work + 7.5 hours build/test/review waits (previously 14 + 7); no comparable measured implementation throughput
+  supports these bottom-up forecasts. The modest approximately 7% task increase may not meet the human's intended
+  growth. An explicit larger alternative, 2048 tasks / 512 markers, needs a proposed 32 MiB domain and 64 MiB
+  generic aggregate ceiling (30,028,598 B funding), forecast 17 hours work + 9 hours waits. These are alternatives,
+  not selected bounds or authorized core changes. Do not silently choose the smaller option. The lead must
+  communicate capacity/design/estimate to the human before proceeding beyond slice 1. Until the chosen bounds
+  land, fixture ceilings stay symbolic; the default funding table remains a baseline, not the maximum test load.
 - Shared task grant vocabulary/project-target authorization must be upgraded consistently across coordination
   consumers before any task rights are seeded. Reuse common grant semantics, not task-side copies.
 - Task lifecycle/graph/report/acceptance/export implementation, CLI/Pi access and board are later slices.

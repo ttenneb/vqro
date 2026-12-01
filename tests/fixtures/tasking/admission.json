@@ -77,10 +77,11 @@
       {"name": "markers", "count": 256, "unit_bytes": 1024, "records": 256},
       {"name": "metadata", "count": 1, "unit_bytes": 262144, "records": 256},
       {"name": "export", "count": 1, "unit_bytes": 131072, "records": 16},
-      {"name": "audit", "count": 1, "unit_bytes": 65536, "records": 0}
+      {"name": "audit", "count": 1, "unit_bytes": 65536, "records": 0},
+      {"name": "map_envelope", "count": 1, "unit_bytes": 2, "records": 0}
     ],
-    "expected_pre_reserve_bytes": 13828096,
-    "expected_total_bytes": 15505818,
+    "expected_pre_reserve_bytes": 13828098,
+    "expected_total_bytes": 15505820,
     "expected_total_records": 3396
   }
 }

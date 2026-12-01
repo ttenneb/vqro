@@ -60,6 +60,8 @@ class TaskingAdmissionContractTests(unittest.TestCase):
     def test_default_funding_fits_proposed_16_mib_not_current_8_mib(self):
         budget = self.contract["default_funding"]
         allocations = budget["allocations"]
+        envelope = next(row for row in allocations if row["name"] == "map_envelope")
+        self.assertEqual(envelope, {"name": "map_envelope", "count": 1, "unit_bytes": 2, "records": 0})
         subtotal = sum(row["count"] * row["unit_bytes"] for row in allocations)
         reserve = (budget["domain_bytes"] + 9) // 10
         record_reserve = (budget["domain_records"] + 9) // 10

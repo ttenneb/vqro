@@ -715,9 +715,13 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Admission fixtures and four integrity/arithmetic checks cover lower/raise (including above default), invalid
   settings, evidence preservation and funded recovery. These are a test skeleton, not runtime conformance.
 - Source audit: current per-domain maximum 8 MiB / 4096 records; 16 domains / 32 MiB aggregate. Baseline 16 MiB
-  funding totals 15,505,818 B including recovery reserve; current core cannot admit it. No core changes here.
-- **OPEN:** upward ceilings/storage choice pending capacity analysis review and human communication. No slice beyond
-  this one proceeds yet. Quick gate and independent review pending; no install or live-state measurement.
+  funding totals 15,505,820 B including complete-map punctuation/recovery reserve; current core cannot admit it.
+  No core changes here. Independent review caught the omitted 2-byte map envelope; corrected with explicit funding.
+- Reviewed capacity analysis recommends 1100 tasks / 512 markers in 16 MiB (15 h work + 7.5 h waits), or explicitly
+  2048 / 512 with proposed 32 MiB domain / 64 MiB aggregate (17 h + 9 h). Neither is selected or qualified.
+  **OPEN:** upward ceilings/storage choice pending lead-to-human communication; symbolic fixture ceilings remain.
+  No slice beyond this one proceeds yet. Quick gate awaited shared admission for 12 minutes then timed out before
+  running; independent corrected-pin recheck pending. No install or live-state measurement.
 
 ## Current layout row without a tag (2026-11-30)
 
