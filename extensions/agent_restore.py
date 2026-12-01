@@ -784,6 +784,10 @@ class Restore:
                 or claim.get('state') in ('claimed', 'unknown'):
             self.terminal_shell(view, rec, record_version, binding, epoch)
             return
+        commands = self.ext.vqro.call('command.list', {}).get('commands', [])
+        if not any(command.get('name') == 'tier1.restore' for command in commands):
+            self.terminal_shell(view, rec, record_version, binding, epoch)
+            return
         reserved.add(key)
         self.binding_snapshot(view, rec, binding['version'])
         self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'source': rec['resource'], 'state': 'claimed'})
@@ -792,7 +796,7 @@ class Restore:
             result = self.ext.invoke('tier1.restore', {'view': view, 'record': rec})
         except VqroError as error:
             # Only an explicit pre-effect refusal can authorize a separate shell spawn.
-            if error.kind in ('invalid', 'unsupported', 'not_found', 'not_authorized'):
+            if error.kind == 'restore_pre_spawn_refused':
                 self.ext.notify('Terminal resume unavailable: ' + label(str(error), 256) + '; trying the plain-shell fallback.', 'warn')
                 self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'state': 'failed'})
                 self.terminal_shell(view, rec, record_version, binding, epoch)

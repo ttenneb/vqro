@@ -30,6 +30,8 @@ class TerminalRestore(unittest.TestCase):
         self.ext.call = self.call
 
     def call(self, name, args):
+        if name == 'command.list':
+            return {'commands': [{'name': 'tier1.restore'}]}
         if name == 'resource.spawn':
             self.shells.append(copy.deepcopy(args))
             rid = 'shell-' + str(len(self.shells))
@@ -185,7 +187,7 @@ class TerminalRestore(unittest.TestCase):
 
         def refused(name, args):
             if name == 'tier1.restore':
-                raise VqroError('Pi account b native account extension unavailable; nothing launched', 'unsupported')
+                raise VqroError('Pi account b native account extension unavailable; nothing launched', 'restore_pre_spawn_refused')
             return original(name, args)
 
         self.ext.invoke = refused
@@ -194,6 +196,36 @@ class TerminalRestore(unittest.TestCase):
         self.assertEqual(self.ext.value('view/pane')['resource'], 'shell-1')
         self.assertTrue(any('account b' in text for text, _ in self.ext.notices))
         self.assertIsNone(self.ext.value(PREFIX + 'pane'))
+
+    def test_missing_launcher_is_observed_before_any_native_command_and_gets_shell(self):
+        original = self.ext.call
+
+        def absent(name, args):
+            return {'commands': []} if name == 'command.list' else original(name, args)
+
+        self.ext.call = absent
+        self.stopped()
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'shell-1')
+        self.assertFalse(any(name == 'tier1.restore' for name, _ in self.calls))
+
+    def test_generic_errors_never_assert_that_no_native_effect_happened(self):
+        for kind in ('unavailable', 'unsupported', 'not_found', 'invalid', 'io', 'timeout'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                original = self.ext.invoke
+
+                def uncertain(name, args):
+                    if name == 'tier1.restore':
+                        raise VqroError('native launch outcome not evidenced', kind)
+                    return original(name, args)
+
+                self.ext.invoke = uncertain
+                self.stopped()
+                self.policy.reconcile()
+                self.assertFalse(self.shells)
+                self.assertEqual(self.ext.value('view/pane')['resource'], 'old')
+                self.assertEqual(self.attempts.get('pane')['state'], 'claimed')
 
     def test_missing_pause_grant_preserves_default_denied_and_explicit_unpause(self):
         original = self.ext.invoke
