@@ -205,7 +205,8 @@ always freshly rescans inputs. Complete receipts carry across epochs only with a
 identical endpoint/state/extensions paths, valid original closure/verdict/tests-enabled rules, and no observed
 change since startup (generation still at the startup baseline). The recorded generation and observer must
 still match; no receipt is rewritten. Unknown identities never carry over. Entry-version counters may reset on
-restart; within-epoch version changes, including change/revert, still invalidate. Pending runs never carry over.
+restart; within-epoch version changes, including change/revert, still invalidate. A never-completed run from an earlier epoch remains an explicit interrupted/unverified barrier: reboot cannot
+resurrect an older pass behind it. Complete a fresh recorded run to supersede that barrier; no run is replayed.
 Owner exceptions use the same rule as their bound Unit receipt, including matching setup_id and receipt digest:
 reboot alone is not a reason to revoke an unchanged acknowledgement; any observed change revokes it. Integration
 skip explanations likewise survive only an identical, known restart at the unchanged generation.

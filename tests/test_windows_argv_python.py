@@ -12,6 +12,13 @@ import vqro_testing as shared
 
 
 class PythonSelection(unittest.TestCase):
+    def setUp(self):
+        # These simulate Windows interpreter lookup on any host. Core selection
+        # is a separate boundary and must not call the host's platform-specific which.
+        core = patch.object(shared, "core_program", return_value=None)
+        core.start()
+        self.addCleanup(core.stop)
+
     def test_windows_directory_order_and_launcher_preference_match_core(self):
         first, second = Path("first"), Path("second")
         for present, expected in [

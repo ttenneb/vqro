@@ -147,6 +147,23 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.status()["unit"]["state"], "stale")
         self.assertEqual(self.restart()["unit"]["state"], "stale")
 
+    def test_restart_interrupted_unit_does_not_revive_older_pass(self):
+        self.record()
+        self.record(suite="integration")
+        self.assertTrue(self.status()["finish_ok"])
+        self.store.begin(self.store.observe(self.value(), self.snapshot))
+        self.assertEqual(self.status()["unit"]["state"], "pending")
+        for _ in range(2):
+            after = self.restart()
+            self.assertEqual(after["unit"]["state"], "unverified", after)
+            self.assertIn("interrupted", after["unit"]["why"])
+            self.assertFalse(after["finish_ok"])
+        with patch.object(unit, "tests_row", return_value=shared.row("tests", "sample", "pass", "fresh suite")):
+            result = unit.collect(self.state, self.ext, client=self.client, hello=self.hello, record=True)
+        shared.write_receipt(result, result["receipt"])
+        self.assertEqual(self.status()["unit"]["state"], "pass")
+        self.assertTrue(self.status()["finish_ok"])
+
     def test_restart_byte_changes_or_unknown_never_carry(self):
         mutations = {
             "extension": lambda: (self.ext / "sample.py").write_text("# byte change\n"),

@@ -67,6 +67,7 @@ class PortableSelection(unittest.TestCase):
         try:
             with patch.object(sys, "platform", "win32"), \
                     patch.object(health_fixture.unit, "resolve_program", return_value=Path(sys.executable)), \
+                    patch("vqro_testing.core_program", return_value=None), \
                     patch.object(health_fixture.stat, "S_IMODE", return_value=0o666) as mode:
                 fixture.test_cli_offline_json_and_out()
                 mode.assert_not_called()

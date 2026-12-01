@@ -207,11 +207,23 @@ class SetupStore:
         directory = self.directory if suite == "unit" else self.state_dir / ("test-perf" if suite == "perf" else "test-integration")
         paths = sorted(directory.glob("receipt-*.json"), key=lambda path: path.name, reverse=True)[:40]
         pending = state.get("pending", {}).get(suite)
-        current_pending = (pending and pending.get("instance") == state.get("instance")
-                           and pending.get("setup_id") == state.get("setup_id") and pending.get("generation") == state["generation"])
+        pending_setup = (pending and state.get("setup_id") is not None
+                         and pending.get("setup_id") == state["setup_id"] and pending.get("generation") == state["generation"])
+        pending_instance = (pending.get("instance") or {}) if pending else {}
+        current_instance = state.get("instance") or {}
+        interrupted = (pending_setup and pending_instance.get("epoch") is not None
+                       and current_instance.get("epoch") is not None
+                       and pending_instance["epoch"] != current_instance["epoch"]
+                       and state.get("startup_generation") == state["generation"]
+                       and all(pending_instance.get(key) == current_instance.get(key)
+                               for key in ("socket", "state_dir", "extensions_dir")))
+        current_pending = pending_setup and (pending_instance == current_instance or interrupted)
         if current_pending:
             pending_path = Path(pending["receipt"])
             if not pending_path.exists():
+                if interrupted:
+                    return {"state": "unverified", "receipt": str(pending_path), "verdict": None,
+                            "why": "recorded run interrupted by core restart; complete a fresh run"}
                 identity = process_identity(pending["pid"])
                 recorded_identity = pending.get("process_identity")
                 running = identity and recorded_identity and identity[0] == recorded_identity[0] and identity[1] != "Z"
