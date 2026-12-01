@@ -19,6 +19,7 @@ pub struct Shared {
     pub state: Mutex<State>,
     process: Mutex<Option<(u64, Process)>>,
     restart_config: Mutex<Option<Arc<super::restart::Config>>>,
+    transcript_history: Mutex<Option<super::history::Request>>,
     lifetime: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
     pub changed: Notify,
     outgoing: Notify,
@@ -36,6 +37,9 @@ pub struct Shared {
     pub name: String,
     pub instance: String,
 }
+#[cfg(test)]
+#[path = "runtime_history_tests.rs"]
+mod history_tests;
 #[cfg(test)]
 #[path = "runtime_restart_tests.rs"]
 mod restart_tests;
@@ -86,6 +90,7 @@ impl Shared {
             state: Mutex::new(State::new(boot)),
             process: Mutex::new(None),
             restart_config: Mutex::new(None),
+            transcript_history: Mutex::new(None),
             lifetime: Mutex::new(None),
             changed: Notify::new(),
             outgoing: Notify::new(),
@@ -122,6 +127,104 @@ impl Shared {
         state.restart_configured = !cfg!(windows);
         state.refresh();
         Ok(())
+    }
+    pub fn configure_transcript_history(&self, request: Result<super::history::Request, String>) {
+        match request {
+            Ok(request) => {
+                *self.transcript_history.lock().unwrap() = Some(request);
+            }
+            Err(reason) => {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .transcript_history_failed(&reason);
+            }
+        }
+    }
+    fn start_transcript_history(self: &Arc<Self>) {
+        self.start_transcript_history_with(super::history::read, Duration::from_secs(2));
+    }
+    fn start_transcript_history_with<F>(self: &Arc<Self>, reader: F, budget: Duration)
+    where
+        F: FnOnce(&super::history::Request, &str) -> Result<super::history::Tail, String>
+            + Send
+            + 'static,
+    {
+        let Some(request) = self.transcript_history.lock().unwrap().take() else {
+            return;
+        };
+        let (version, epoch, generation) = {
+            let mut state = self.state.lock().unwrap();
+            if state.history_activity != 0 {
+                state.transcript_history_failed(
+                    "Earlier messages were not shown: new activity arrived after resume.",
+                );
+                drop(state);
+                self.wake();
+                return;
+            }
+            if state
+                .session
+                .as_deref()
+                .is_some_and(|id| id != request.session)
+            {
+                state.transcript_history_failed(
+                    "earlier messages could not be shown (native session changed)",
+                );
+                drop(state);
+                self.wake();
+                return;
+            }
+            (
+                state.version.clone().unwrap_or_default(),
+                state.epoch().to_owned(),
+                state.generation,
+            )
+        };
+        let session = request.session.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // Detached OS thread: slow disk never occupies a runtime worker or delays child shutdown.
+        let started = std::thread::Builder::new()
+            .name("claude-history".into())
+            .spawn(move || {
+                let _ = tx.send(reader(&request, &version));
+            });
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let result = if started.is_err() {
+                Err("earlier messages could not be shown (reader unavailable)".into())
+            } else {
+                match tokio::time::timeout(budget, rx).await {
+                    Ok(Ok(result)) => result,
+                    _ => Err("earlier messages could not be shown (transcript read unavailable or too slow)".into()),
+                }
+            };
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let mut state = shared.state.lock().unwrap();
+            if state.generation != generation || state.epoch() != epoch || state.exit.is_some() {
+                return;
+            }
+            if state.history_activity != 0 {
+                state.transcript_history_failed(
+                    "Earlier messages were not shown: new activity arrived after resume.",
+                );
+            } else {
+                match result {
+                    Ok(tail) => {
+                        if !state.apply_transcript_history(&session, 0, tail) {
+                            state.transcript_history_failed(
+                                "earlier messages could not be shown (native session changed)",
+                            );
+                        }
+                    }
+                    Err(reason) => state.transcript_history_failed(&reason),
+                }
+            }
+            drop(state);
+            shared.wake();
+        });
     }
     pub fn set_lifetime(&self, lifetime: tokio::sync::watch::Receiver<bool>) {
         *self.lifetime.lock().unwrap() = Some(lifetime);
@@ -240,8 +343,15 @@ impl Shared {
             return;
         };
         if !self.initialize_primary(&native, generation).await {
+            if self.transcript_history.lock().unwrap().is_some() {
+                self.state.lock().unwrap().transcript_history_failed(
+                    "earlier messages could not be shown (native version unavailable)",
+                );
+                self.wake();
+            }
             return;
         }
+        self.start_transcript_history();
         self.probe_background(&native, generation).await;
     }
     async fn initialize_primary(&self, native: &Process, generation: u64) -> bool {
@@ -694,6 +804,11 @@ impl Shared {
                 "old owned process stopped; deadline before replacement, no retry",
             ));
         }
+        self.configure_transcript_history(super::history::Request::from_launch(
+            &request.session,
+            &config.cwd,
+            &config.environment,
+        ));
         let launch = config.launch(&request);
         let next = self
             .spawn_native_admitted(&launch, &config.cwd, &config.environment)
@@ -711,6 +826,7 @@ impl Shared {
                 "replacement control initialization not confirmed; no retry or input replay",
             ));
         }
+        self.start_transcript_history();
         // Best-effort metadata level only, bounded by the SAME effect deadline. No extra task or
         // supervisor survives the request; unknown background still refuses future default restart.
         tokio::select! {_=tokio::time::timeout_at(effect.deadline,self.probe_background(&next,generation))=>{},_=self.lifetime_ending()=>{next.stop();return Err(ProviderError::new("backend","bridge lifetime ended after replacement start"));}};

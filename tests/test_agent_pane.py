@@ -220,6 +220,16 @@ class TranscriptRows(unittest.TestCase):
                         "an empty message with a delivery receipt keeps its line, without a redundant suffix")
         self.assertIn("Pi · writing…", texts, "a message still arriving keeps its line")
 
+    def test_historical_extra_is_labelled_and_visually_distinct(self):
+        names = agent_transcript.Names({}, "r2")
+        value = {"role": "assistant", "content": text("past answer"), "historical": True,
+                 "history_label": "Claude transcript history (extra)"}
+        rows = agent_transcript.message_rows("old", value, names, {})
+        self.assertIn("Claude transcript history (extra)", rows[0]["text"])
+        self.assertTrue(all(row.get("style") == "dim" for row in rows))
+        live = agent_transcript.message_rows("live", {"role": "assistant", "content": text("new")}, names, {})
+        self.assertNotEqual(live[0].get("style"), "dim")
+
     def test_receipt_labels_are_plain_and_do_not_claim_uncertain_delivery(self):
         names = agent_transcript.Names({"r2": {"name": "Pi"}}, "r2", owner="owner")
         value = {"role": "user", "origin": {"principal": "owner"}, "delivery": "d", "content": text("hi")}

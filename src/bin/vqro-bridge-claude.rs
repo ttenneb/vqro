@@ -171,6 +171,11 @@ async fn run(args: Args) -> Result<()> {
         }
     }
     let env: HashMap<_, _> = std::env::vars().collect();
+    if let Some(session) = &args.restore_session {
+        shared.configure_transcript_history(vqro::claude_code::history::Request::from_launch(
+            session, &cwd, &env,
+        ));
+    }
     // A restart/resume must not request the native interrupted-turn rescue path. A later explicit
     // continuation is a NEW attributed delivery, never an automatic replay of old user content.
     let private_config = if let Some(helper) = args.restart_helper {

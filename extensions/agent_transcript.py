@@ -280,7 +280,10 @@ def transform_names(names):
 
 def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinking="show", fields=("time",)):
     sender, style, _ = names.sender(value)
+    historical = value.get("historical") is True
     head = [sender]
+    if historical:
+        head.append(clip(plain(str(value.get("history_label") or "history")), 128))
     if show_time and when(value.get("at_ms")):
         head.append(when(value["at_ms"]))
     delivery = value.get("delivery")
@@ -300,12 +303,12 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
         head.append("writing…")
     # The sender line is selectable and copies the whole message (client.copy, bound to y in the pane).
     whole = copyable(text_of(value))
-    rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": " · ".join(head), "style": style or "bold",
+    rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": " · ".join(head), "style": "dim" if historical else style or "bold",
              **({"copy": whole} if whole else {})}]
     quoted = value.get("quoted")
     if isinstance(quoted, dict) and quoted.get("label"):
         rows.append({"type": "text", "style": "dim", "text": "quoting " + clip(plain(str(quoted["label"])), 256) + " (claimed)"})
-    body_style = "dim" if value.get("role") in ("thought", "system") else None
+    body_style = "dim" if historical or value.get("role") in ("thought", "system") else None
     reasoning = thought_text(value) if value.get("role") != "thought" else ""
     if reasoning and thinking == "show":
         body = thought_rows(eid, reasoning)
