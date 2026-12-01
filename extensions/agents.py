@@ -916,10 +916,10 @@ class Agents:
         if isinstance(transform, dict) and transform.get("state") == "may":
             names = agent_transcript.transform_names(transform.get("names"))
             if names == "extensions (unknown which)":
-                names = "extensions (not named)"
+                names = "names not reported"
             elif transform.get("names_complete") is not True:
                 names += " and others"
-            note = ["input may be changed by: " + names]
+            note = ["Extensions can rewrite your messages before the model sees them: " + names]
         return {"title": " · ".join([name] + ([head(plain(folder), 80)] if folder else []) + note),
                 "title_right": "● " + state, "title_right_style": style}
 

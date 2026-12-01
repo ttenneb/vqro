@@ -209,6 +209,24 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual([r["text"] for r in agent_transcript.rows({}, names, "tail")], ["No messages in the recent history this agent reported."])
         self.assertEqual(agent_transcript.rows({}, names, "all_retained"), [], "complete and empty: the pane says No messages yet")
 
+    def test_unfinished_originless_user_after_reply_is_not_a_typing_row(self):
+        entities = {
+            ('message', 'you'): {'position': 1, 'role': 'user', 'content': text('Hello'), 'final': True,
+                               'origin': {'principal': 'owner', 'actor': 'owner'}},
+            ('message', 'reply'): {'position': 2, 'role': 'assistant', 'content': text('Hello!'), 'final': True},
+            ('message', 'stray'): {'position': 3, 'role': 'user', 'content': [], 'final': False},
+        }
+        for content in ([], text('native input')):
+            entities[('message', 'stray')]['content'] = content
+            self.assertNotIn('User · writing…', json.dumps(self.rows(entities), ensure_ascii=False))
+        # An unfinished message from another sender is never suppressed.
+        entities[('message', 'stray')]['origin'] = {'kind': 'agent', 'agent': 'r7', 'principal': 'p:lead'}
+        self.assertIn('Message from vqro-lead', json.dumps(self.rows(entities)))
+        # Nor is a real finalized native message without recorded origin.
+        entities[('message', 'stray')].pop('origin')
+        entities[('message', 'stray')]['final'] = True
+        self.assertIn('native input', json.dumps(self.rows(entities)))
+
     def test_a_finished_empty_message_shows_no_bare_label(self):
         empty = {("message", "s1"): {"position": 1, "role": "system", "content": [], "final": True},
                  ("message", "m1"): {"position": 2, "role": "assistant", "content": [], "final": False}}
@@ -1007,13 +1025,13 @@ class AgentPane(unittest.TestCase):
     def test_frame_discloses_incomplete_transform_names_as_unknown(self):
         resource = self.core.resources['r2']
         resource['data']['agent'] = {'input_transform': {'state': 'may', 'names': ['rewrite']}}
-        self.assertIn('input may be changed by: rewrite and others', self.agents.frame(resource)['title'])
+        self.assertIn('Extensions can rewrite your messages before the model sees them: rewrite and others', self.agents.frame(resource)['title'])
         resource['data']['agent']['input_transform']['names_complete'] = True
-        self.assertIn('input may be changed by: rewrite', self.agents.frame(resource)['title'])
+        self.assertIn('Extensions can rewrite your messages before the model sees them: rewrite', self.agents.frame(resource)['title'])
         resource['data']['agent']['input_transform'] = {'state': 'may'}
-        self.assertIn('by: extensions (not named)', self.agents.frame(resource)['title'])
+        self.assertIn('before the model sees them: names not reported', self.agents.frame(resource)['title'])
         resource['data']['agent']['input_transform'] = {'state': 'none'}
-        self.assertNotIn('input may', self.agents.frame(resource)['title'])
+        self.assertNotIn('rewrite your messages', self.agents.frame(resource)['title'])
 
     def test_receipt_transform_and_invocation_labels_survive_card_fallback(self):
         entities = dict(CONVERSATION)
@@ -1022,14 +1040,14 @@ class AgentPane(unittest.TestCase):
         names = agent_transcript.Names(self.core.resources, 'r2')
         rows = agent_transcript.rows({k: (1, v) for k, v in entities.items()}, names)
         for shown in (json.dumps(rows), json.dumps(base(rows))):
-            self.assertIn('may have been changed by extensions (unknown which)', shown)
+            self.assertNotIn('may have been changed', shown)
             self.assertIn('ran template review', shown)
         notes = [r for r in rows if r.get('id') == 'transform:m1']
-        self.assertEqual(len(notes), 1)
-        self.assertEqual(notes[0]['style'], 'dim')
+        self.assertEqual(notes, [])
         entities[('receipt', 'd:1')]['may_transform'] = ['rewrite']
         named = json.dumps(agent_transcript.rows({k: (1, v) for k, v in entities.items()}, names))
-        self.assertIn('may have been changed by rewrite', named)
+        self.assertNotIn('may have been changed', named)
+        self.assertIn('ran template review', named)
 
     def elapse(self):
         """The backoff waits pass: fire every pending delayed reattach."""

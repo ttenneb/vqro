@@ -287,15 +287,13 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     if show_time and when(value.get("at_ms")):
         head.append(when(value["at_ms"]))
     delivery = value.get("delivery")
-    transform_note = None
     if isinstance(delivery, str) and delivery in receipts:
         receipt = receipts[delivery]
         stage = RECEIPT.get(receipt.get("stage") if isinstance(receipt, dict) else receipt, "delivery status unknown")
         if stage:
             head.append(stage)
-        if isinstance(receipt, dict):
-            if "may_transform" in receipt:
-                transform_note = "may have been changed by " + transform_names(receipt["may_transform"])
+        # may_transform is a standing possibility, not evidence this message changed.
+        # The pane title discloses it once; receipts still retain the original facts.
     invoked = value.get("invoked")
     if isinstance(invoked, dict) and invoked.get("kind") in ("skill", "template", "command") and isinstance(invoked.get("name"), str):
         head.append("ran " + invoked["kind"] + " " + clip(plain(invoked["name"]), 128))
@@ -322,8 +320,6 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     if fold and len(body) > fold:  # long messages fold (compact view, other senders); the sender and quote stay
         body = body[:fold] + [{"id": "f:" + eid, "text": f"{len(body) - fold} more {plural(len(body) - fold)}", "style": "dim",
                                "children": body[fold:], "expanded": False}]
-    if transform_note:
-        rows.append({"type": "text", "id": "transform:" + eid, "style": "dim", "text": transform_note})
     return rows + body
 
 
@@ -348,8 +344,7 @@ def framed(eid, value, plain_rows, own=False, fold=OTHER_FOLD):
              **({} if own else {"frame": True}),
              **({"copy": head["copy"]} if head.get("copy") else {}), **({"style": head["style"]} if head.get("style") not in (None, "bold") else {}),
              "requires": ["message", "card"] + (["fold"] if fold else []) if own else ["message", "fold"],
-             "fallback": [r for r in plain_rows if not str(r.get("id", "")).startswith("transform:")]}] + [
-                 r for r in plain_rows if str(r.get("id", "")).startswith("transform:")]
+             "fallback": plain_rows}]
 
 
 PRIMARY = {"bash": "command", "shell": "command", "read": "path", "edit": "path", "write": "path", "grep": "pattern",
@@ -1059,6 +1054,11 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
             continue
         if run_goes_on(kind, eid, value):
             continue  # nothing to show: it doesn't end the Activity either (the same rule as tool_runs)
+        # An unfinished native user echo without recorded origin is not a typing indicator.
+        # Keep the entity, so its finalized message remains visible; never suppress an attributed sender.
+        if kind == "message" and value.get("role") == "user" and value.get("final") is False \
+                and names.sender(value)[2] == "user":
+            continue
         end_tools()
         if kind == "message":
             if value.get("final") is not False and not content_rows(value.get("content")) and not thought_text(value) \

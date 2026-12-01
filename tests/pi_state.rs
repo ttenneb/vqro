@@ -23,6 +23,37 @@ fn make()->Agent {let mut agent=Agent::new("private".into(),Signals::new());meta
 fn entities(agent:&Agent,kind:&str)->Vec<Value> {String::from_utf8(agent.journal.snapshot()).unwrap().lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).filter(|row|row["op"]=="put" && row["kind"]==kind).collect()}
 fn message(agent:&mut Agent,text:&str,reason:&str) {event(agent,json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":text}],"stopReason":reason}}));}
 
+/// Replay Pi's native user start/end pairs around an assistant reply, for direct and queued input.
+/// The bridge has one user entity per native pair, not a second composer-owned "You" entity.
+#[test]
+fn user_echo_and_queued_followup_finalize_without_duplicate_entities() {
+    for queued in [false,true] {
+        let mut a=make();
+        let origin=json!({"principal":"p:owner","kind":"human","actor":"extension:agents"});
+        a.origins.arm(origins::Entry::new("d-hello",&origin,&json!({"message":"Hello"})));
+        if queued {
+            event(&mut a,json!({"type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}));
+            event(&mut a,json!({"type":"queue_update","steering":[],"followUp":["Hello"]}));
+            message(&mut a,"Previous reply","stop");
+            event(&mut a,json!({"type":"queue_update","steering":[],"followUp":[]}));
+        } else {
+            event(&mut a,json!({"type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}));
+        }
+        let user=json!({"role":"user","content":[{"type":"text","text":"Hello"}],"timestamp":1000});
+        event(&mut a,json!({"type":"message_start","message":user}));
+        event(&mut a,json!({"type":"message_end","message":user}));
+        message(&mut a,"Hello!","stop");
+        event(&mut a,json!({"type":"agent_settled"}));
+        let messages=entities(&a,"message");
+        let users:Vec<_>=messages.iter().filter(|row|row["value"]["role"]=="user").collect();
+        assert_eq!(users.len(),1,"queued={queued}: {messages:?}");
+        assert_eq!(users[0]["value"]["final"],true);
+        assert_eq!(users[0]["value"]["content"][0]["text"],"Hello");
+        assert!(messages.iter().all(|row|row["value"]["final"]==true),"no unfinished echo after reply: {messages:?}");
+        assert_eq!(users[0]["value"]["origin"],origin);
+    }
+}
+
 #[test]
 fn resumed_history_is_bounded_final_and_not_a_live_turn() {
     let mut a=make();

@@ -601,7 +601,10 @@ concatenated.
   `"unknown"` (partially known names stay in the
   agent fact and its UI, never as a receipt list that could read as complete). It is fixed at native dispatch, never
   recomputed at a later acknowledgement, and never `[]` or "not changed" from an absent or later state. It reports a
-  possibility, never that the input "was not changed".
+  possibility, never that the input "was not changed". The bundled agent pane discloses this standing possibility
+  once in its title ("Extensions can rewrite your messages before the model sees them: <names>", or "names not
+  reported"), not as a note under every message. `may_transform` is not evidence that a particular message was
+  changed; v0 has no actual-change receipt field.
 - A native acknowledgement maps to `admitted` unless the runtime evidences more; never to `inserted`, a run start or
   completion. `handled` needs an explicit witness; `handled: none` (Pi) means it is never reported.
 - **Start preflight.** An unresolved native start preflight counts as busy; an idle-looking snapshot is not a start
