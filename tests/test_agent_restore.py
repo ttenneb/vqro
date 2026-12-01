@@ -150,6 +150,136 @@ class Tests(unittest.TestCase):
     def done(self, **updates):
         self.ext.live['restore.pass'] = {'data': dict(epoch=self.ext.epoch, done=True, **updates)}
 
+    def unrecorded(self, runtime='pi'):
+        self.ext.entries.pop(PREFIX + 'agents-r2')
+        self.ext.writes.clear()
+        self.agent['provider'] = 'runtime-fixture'
+        self.agent['principal'] = 'p:observed'
+        self.ext.providers = {'runtime-fixture': {'role': 'runtime', 'software': {
+            'name': {'pi': 'vqro-bridge-pi', 'codex': 'vqro-bridge-codex',
+                     'claude-code': 'vqro-bridge-claude'}[runtime]}}}
+
+    def test_adopts_observed_runtime_once_across_extension_restart(self):
+        for runtime in ('pi', 'codex', 'claude-code'):
+            with self.subTest(runtime=runtime):
+                self.setUp()
+                expected = copy.deepcopy(self.ext.value(PREFIX + 'agents-r2'))
+                self.unrecorded(runtime)
+                self.agent['name'] = 'not runtime evidence'
+                self.policy.reconcile()
+                rec = self.ext.value(PREFIX + 'agents-r2')
+                self.assertIsNotNone(rec)
+                self.assertTrue(rec['adopted'])
+                self.assertEqual(rec['runtime'], runtime)
+                for key in ('resource', 'host', 'session', 'cwd', 'provider', 'model'):
+                    self.assertEqual(rec[key], expected[key])
+                self.assertEqual(rec['principal'], 'p:observed')
+                self.assertIsNone(rec['account'])
+                self.policy.reconcile()
+                Restore(self.ext, self.attempts, asynchronous=False).reconcile()
+                self.assertEqual(len(self.ext.writes), 1)
+
+    def test_adoption_requires_live_agent_view_session_and_runtime_provider(self):
+        for invalid in ('terminal', 'session', 'finished', 'provider', 'view'):
+            with self.subTest(invalid=invalid):
+                self.setUp()
+                self.unrecorded()
+                if invalid == 'terminal': self.agent['kind'] = 'terminal'
+                if invalid == 'session': self.agent['data']['agent']['session'] = {}
+                if invalid == 'finished': self.agent['state'] = 'finished'
+                if invalid == 'provider': self.ext.providers.clear()
+                if invalid == 'view': self.ext.entries['view/agents-r2']['value']['owner'] = 'tier1'
+                self.policy.reconcile()
+                self.assertIsNone(self.ext.value(PREFIX + 'agents-r2'))
+                self.assertFalse(self.launches)
+
+    def test_existing_record_is_not_adopted_over(self):
+        before = copy.deepcopy(self.ext.value(PREFIX + 'agents-r2'))
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r2'), before)
+        self.assertEqual(len(self.ext.writes), 1)
+
+    def test_new_live_view_adopted_after_epoch_pass(self):
+        self.done()
+        self.policy.reconcile()
+        self.unrecorded()
+        self.policy.reconcile('resource', {'id': 'r2'})
+        self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['adopted'])
+
+    def test_adoption_configuration_requires_unique_exact_native_argv(self):
+        for rows, argv, expected in (([{'name': 'chosen', 'argv': ['pi', '--mode', 'rpc']}],
+                                      ['bridge', '--', 'pi', '--mode', 'rpc'], 'chosen'),
+                                     ([{'name': 'only', 'argv': ['other']}], ['bridge', '--', 'pi'], None),
+                                     ([{'name': 'a', 'argv': ['pi']}, {'name': 'b', 'argv': ['pi']}],
+                                      ['bridge', '--', 'pi'], None),
+                                     ([{'name': 'only', 'argv': ['pi']}], None, None)):
+            with self.subTest(rows=rows, argv=argv):
+                self.setUp()
+                self.unrecorded()
+                self.ext.entries['doc/settings/pi'] = {'version': 1, 'value': {'runtimes': rows}}
+                self.ext.resources['r1']['argv'] = argv
+                self.policy.reconcile()
+                self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['configuration'], expected)
+
+    def test_adopted_agent_uses_same_paused_restore_path(self):
+        self.unrecorded()
+        self.ext.entries['doc/settings/pi'] = {'version': 1, 'value': {
+            'runtimes': [{'name': 'chosen', 'argv': ['pi']}]}}
+        self.ext.resources['r1']['argv'] = ['bridge', '--', 'pi']
+        self.policy.reconcile()
+        self.ext.resources.pop('r2')
+        self.ext.epoch = 'next-core'
+        self.resumed = True
+        self.done()
+        self.policy.reconcile()
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r2')['resource'], 'r3')
+        self.assertEqual(len(self.pauses), 1)
+        self.assertFalse(self.resumes)
+
+    def test_unknown_adopted_configuration_requires_explicit_owner_choice(self):
+        self.unrecorded()
+        self.ext.entries['doc/settings/pi'] = {'version': 1, 'value': {
+            'runtimes': [{'name': 'chosen', 'argv': ['pi']}]}}
+        self.policy.reconcile()
+        self.ext.resources.pop('r2')
+        self.done()
+        self.resumed = True
+        self.policy.reconcile()
+        self.assertFalse(self.launches)
+        self.assertTrue(any('restart settings unknown for this adopted agent' in str(content)
+                            for _, content in self.ext.published))
+        self.ext.actor = 'not-owner'
+        with self.assertRaises(VqroError):
+            self.policy.configure({'view': 'agents-r2', 'configuration': 'chosen'})
+        self.ext.actor = 'p:owner'
+        result = self.policy.configure({'view': 'agents-r2', 'configuration': 'chosen'})
+        self.assertEqual(result['state'], 'resumed')
+        self.assertEqual(len(self.launches), 1)
+        with self.assertRaises(VqroError):
+            self.policy.configure({'view': 'agents-r2', 'configuration': 'chosen'})
+        self.assertFalse(self.resumes)
+
+    def test_adoption_preserves_record_created_after_cached_snapshot(self):
+        saved = copy.deepcopy(self.ext.entries[PREFIX + 'agents-r2'])
+        self.unrecorded()
+        original = self.ext.call
+        self.ext.call = lambda name, args: copy.deepcopy(saved) if name == 'workspace.get' \
+            and args['key'] == PREFIX + 'agents-r2' else original(name, args)
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value(PREFIX + 'agents-r2'), saved['value'])
+        self.assertFalse(self.ext.writes)
+
+    def test_adoption_without_session_is_revisited_after_session_appears(self):
+        self.unrecorded()
+        native = self.agent['data']['agent']['session']
+        self.agent['data']['agent']['session'] = {}
+        self.policy.reconcile()
+        self.assertIsNone(self.ext.value(PREFIX + 'agents-r2'))
+        self.agent['data']['agent']['session'] = native
+        self.policy.reconcile()
+        self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['adopted'])
+
     def test_record_once_and_no_churn(self):
         record_launch(self.ext, self.agent, 'agents-r2', 'Pi')
         for i in range(20):

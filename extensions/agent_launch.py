@@ -2,6 +2,7 @@
 
 Runtime selection, authentication and request-routing defaults remain launcher policy.
 """
+import copy
 import time
 import uuid
 
@@ -124,7 +125,26 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
                         observed = next((row for row in current.get('resources', []) if row.get('id') == resource['id']), resource)
                     except VqroError:
                         observed = resource  # session observer can fill a delayed ref
-                    record_launch(ext, observed, (shown or {}).get('view') or 'agents-' + resource['id'], brand, restore)
+                    observed = copy.deepcopy(observed)
+                    metadata = copy.deepcopy(restore)
+                    view = (shown or {}).get('view') or 'agents-' + resource['id']
+                    for attempt in range(2):
+                        try:
+                            record_launch(ext, observed, view, brand, metadata)
+                            break
+                        except VqroError:
+                            if attempt:
+                                raise
+                            # A lost write reply is not a clean failure. Inspect
+                            # the exact record before a bounded CAS-only retry;
+                            # never repeat spawn, routing or native session setup.
+                            from agent_restore import PREFIX, launch_record
+                            saved = ext.vqro.call('workspace.get', {'key': PREFIX + view})
+                            if saved is not None:
+                                if saved.get('value') == launch_record(ext, observed, brand, metadata):
+                                    break
+                                raise  # preserve a newer/adopted record
+                            ext.entries.pop(PREFIX + view, None)
             except VqroError as error:
                 ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
             ext.notify(brand + ' agent ' + resource['id'] + ' created (observed); no prompt sent.', 'ok')

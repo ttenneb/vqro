@@ -42,7 +42,7 @@ def session(resource):
     return value if isinstance(value, dict) else {}
 
 
-def put_record(ext, view, record):
+def put_record(ext, view, record, *, create=False):
     record = copy.deepcopy(record)
     if len(json.dumps(record).encode()) > MAX_BYTES:
         raise VqroError('Agent restore record exceeds 16 KiB', 'too_large')
@@ -51,7 +51,7 @@ def put_record(ext, view, record):
         raise VqroError('Agent restore record limit reached', 'too_large')
     if ext.value(key) == record:
         return
-    result = ext.apply([{'op': 'set', 'key': key, 'value': record, 'expect': ext.version(key)}],
+    result = ext.apply([{'op': 'set', 'key': key, 'value': record, 'expect': 0 if create else ext.version(key)}],
                        'agent-restore: launch/session changed')
     for change in result.get('changes', []):
         if change['key'] == key:
@@ -137,8 +137,8 @@ def switched_binding(ext, record, observed):
             'configuration': record['configuration'], 'account_unknown': False, 'account_observation': observed}
 
 
-def record_launch(ext, resource, view, runtime, metadata=None):
-    """Called inside the authenticated launcher command, never from supplied args."""
+def launch_record(ext, resource, runtime, metadata=None):
+    """Build from observed facts; never derive identity from a title or view name."""
     metadata = metadata or {}
     observed_account = account_observation(resource)
     binding_unknown = binding_conflicts(metadata.get('account'), observed_account)
@@ -154,7 +154,61 @@ def record_launch(ext, resource, view, runtime, metadata=None):
               'model': native.get('model'),
               'principal': resource.get('principal') or facts(resource).get('principal') or facts(resource).get('tool_principal'),
               'title': resource.get('title') or native.get('title') or resource.get('name') or runtime}
-    put_record(ext, view, record)
+    return copy.deepcopy(record)
+
+
+def record_launch(ext, resource, view, runtime, metadata=None):
+    """Called inside the authenticated launcher command, never from supplied args."""
+    put_record(ext, view, launch_record(ext, resource, runtime, metadata))
+
+
+def observed_configuration(ext, resource, runtime):
+    """Compare literal native argv after the bridge's -- with configured argv.
+
+    Unknown argv, wrappers without --, or multiple matches never select settings.
+    No executable basename, title, environment or lone-entry inference is used.
+    """
+    argv = mapping(ext.resources.get(resource.get('host'))).get('argv')
+    if not isinstance(argv, list) or '--' not in argv:
+        return None
+    native_argv = argv[argv.index('--') + 1:]
+    settings = {'pi': 'pi', 'codex': 'codex', 'claude-code': 'claude-code'}[runtime]
+    rows = mapping(ext.value('doc/settings/' + settings)).get('runtimes')
+    matches = [row.get('name') for row in rows if isinstance(row, dict)
+               and row.get('argv') == native_argv and isinstance(row.get('name'), str) and row['name']] if isinstance(rows, list) else []
+    return matches[0] if len(matches) == 1 else None
+
+
+def adopt_live_views(ext):
+    """Only bridge-backed, live agent panels with an observed native session."""
+    software_runtimes = {'vqro-bridge-pi': 'pi', 'pi-rpc': 'pi',
+                         'vqro-bridge-codex': 'codex', 'vqro-bridge-claude': 'claude-code'}
+    for key, entry in list(ext.entries.items()):
+        if not key.startswith('view/agents-'):
+            continue
+        view = key[len('view/'):]
+        value = mapping(entry.get('value'))
+        if PREFIX + view in ext.entries or value.get('owner') != 'agents' or value.get('kind') != 'panel':
+            continue
+        resource = ext.resources.get(value.get('resource'), {})
+        native_id = session(resource).get('id')
+        provider = mapping(getattr(ext, 'providers', {}).get(resource.get('provider')))
+        runtime = software_runtimes.get(mapping(provider.get('software')).get('name'))
+        if resource.get('kind') != 'agent' or resource.get('state') != 'live' or not resource.get('host') \
+                or provider.get('role') != 'runtime' or not runtime \
+                or not isinstance(native_id, str) or not native_id:
+            continue
+        # Re-read the exact key before create: a restarted observer must not
+        # overwrite a launch record absent from its older event cache.
+        existing = ext.vqro.call('workspace.get', {'key': PREFIX + view})
+        if existing is not None:
+            ext.entries[PREFIX + view] = existing
+            continue
+        record = dict(launch_record(ext, resource, runtime,
+                      {'configuration': observed_configuration(ext, resource, runtime)}), adopted=True)
+        if record['account_unknown']:
+            record.update(switched_binding(ext, record, record['account_observation']))
+        put_record(ext, view, record, create=True)  # never adopt over a concurrent launch
 
 
 def restart_candidate(record, resources):
@@ -207,6 +261,14 @@ class Restore:
         for title, command in [('Unpause', 'agent-restore.unpause'), ('Start fresh', 'agent-restore.fresh'),
                                ('Close', 'agent-restore.close')]:
             items.append({'text': title, 'command': command, 'args': {'view': view}})
+        if rec.get('adopted') and (not rec.get('configuration') or 'restart settings unknown' in reason):
+            settings = 'doc/settings/' + str(rec.get('runtime'))
+            rows = mapping(self.ext.value(settings)).get('runtimes')
+            for row in rows if isinstance(rows, list) else []:
+                if isinstance(row, dict) and isinstance(row.get('name'), str) and row['name']:
+                    items.append({'text': 'Resume with ' + label(row['name'], 64),
+                                  'command': 'agent-restore.configure',
+                                  'args': {'view': view, 'configuration': row['name']}})
         return {'kind': 'panel', 'title': label(rec.get('title') or 'Agent', 512), 'items': items,
                 'data': {'paused': True, 'reason': 'restart'}}
 
@@ -478,6 +540,7 @@ class Restore:
     def reconcile(self, *_):
         with self.lock:
             ext = self.ext
+            adopt_live_views(ext)
             for view in sorted(agent_restore_views(ext))[:MAX_RECORDS]:
                 rec = ext.value(PREFIX + view)
                 if not isinstance(rec, dict):
@@ -562,10 +625,10 @@ class Restore:
         if self.ext.epoch == plan['epoch']:
             self.rekey_memberships()  # extension restart can inspect a committed re-key without resending it
 
-    def restore_view(self, view, rec, record_version, binding, plan, reserved):
+    def restore_view(self, view, rec, record_version, binding, plan, reserved, selected=False):
             prior = self.attempts.get(view)
             key = (rec.get('runtime'), (rec.get('session') or {}).get('id'))
-            if prior and prior.get('epoch') == plan['epoch']:
+            if prior and prior.get('epoch') == plan['epoch'] and not (selected and prior.get('state') == 'settings_unknown'):
                 reserved.add(key)
                 # Completion is durable before the separate identity-map write. Recover only
                 # those protected facts after a crash; never dispatch another native resume.
@@ -592,6 +655,12 @@ class Restore:
                 return
             reserved.add(key)
             native = rec.get('session') or {}
+            if rec.get('adopted') and not rec.get('configuration'):
+                reason = 'restart settings unknown for this adopted agent'
+                claim = self.notice(view, rec, reason, binding['version'])
+                self.attempts.put(view, {'epoch': plan['epoch'], 'state': 'settings_unknown',
+                                         'binding_version': claim['version'], 'reason': reason})
+                return
             if rec.get('account_unknown'):
                 claim = self.notice(view, rec, 'cannot resume: account binding unknown after a switch; use Start fresh.', binding['version'])
                 self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
@@ -668,6 +737,42 @@ class Restore:
             except Exception:
                 # Keep the no-replay claim; don't abandon the rest of the bounded queue.
                 self.notice(view, rec, 'Restore unconfirmed; no automatic replay.', claim['version'])
+
+    def configure(self, args):
+        """Explicit owner selection only before any native restore was attempted."""
+        if not self.ext.owner() or (self.ext.caller() or {}).get('principal') != self.ext.owner():
+            raise VqroError('Only the human workspace owner can choose restart settings.', 'not_authorized')
+        with self.lock:
+            view = args.get('view')
+            saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + str(view)})
+            rec = copy.deepcopy((saved or {}).get('value'))
+            prior = self.attempts.get(view) or {}
+            if not isinstance(rec, dict) or not rec.get('adopted') \
+                    or prior.get('epoch') != self.ext.epoch or prior.get('state') != 'settings_unknown':
+                raise VqroError('No unattempted adopted agent needs restart settings.', 'unavailable')
+            binding = self.binding_snapshot(view, rec, prior.get('binding_version'))
+            settings = self.ext.vqro.call('workspace.get', {'key': 'doc/settings/' + str(rec.get('runtime'))})
+            rows = mapping((settings or {}).get('value')).get('runtimes')
+            matches = [row for row in rows if isinstance(row, dict) and row.get('name') == args.get('configuration')] if isinstance(rows, list) else []
+            if len(matches) != 1 or not isinstance(args.get('configuration'), str):
+                raise VqroError('Choose an available runtime configuration.', 'invalid')
+            rec['configuration'] = args['configuration']
+            self.ext.entries[PREFIX + view] = saved
+            put_record(self.ext, view, rec)
+            reserved = {(row.get('runtime'), mapping(row.get('session')).get('id'))
+                        for other in agent_restore_views(self.ext) if other != view
+                        and isinstance((row := self.ext.value(PREFIX + other)), dict)
+                        and ((self.ext.resources.get(row.get('resource')) or {}).get('state') == 'live'
+                             or (self.attempts.get(other) or {}).get('epoch') == self.ext.epoch)}
+            plan = {'epoch': self.ext.epoch}
+            try:
+                self.restore_view(view, rec, self.ext.version(PREFIX + view), binding, plan, reserved, selected=True)
+            except ViewSuperseded:
+                self.superseded(view, rec, self.ext.epoch, self.pending_results.get(view))
+            finally:
+                self.pending_results.pop(view, None)
+            self.rekey_memberships()
+            return {'state': (self.attempts.get(view) or {}).get('state', 'unconfirmed')}
 
     def cleanup(self, rec):
         host = self.ext.resources.get(rec.get('host'), {})
@@ -841,6 +946,7 @@ def main():
                     view_content={'names': [PASS_VIEW]})
     policy = Restore(ext, Attempts(ext))
     for name, title, handler in [('unpause', 'Unpause agent', policy.unpause),
+                                  ('configure', 'Choose adopted agent restart settings', policy.configure),
                                   ('fresh', 'Start fresh agent', policy.fresh),
                                   ('close', 'Close paused agent', policy.close)]:
         ext.command('agent-restore.' + name, title)(handler)

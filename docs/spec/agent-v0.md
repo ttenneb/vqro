@@ -70,6 +70,25 @@ panel action structure, never literal option values or command argument data. A 
 is ignored. Inline current-pane controls carry no selection marker and resolve the current persisted
 binding; historical Activity/Table and child navigation retain their displayed resource. View names
 or differences between popup/origin ids never determine target authority.
+The restore observer also adopts unrecorded, live bridge-hosted Pi, Codex and route-1
+Claude agents in agents-owned `agents-*` panels, once a native session id is observed.
+Tier-1 terminal agents are excluded. Runtime identity comes from the registered runtime
+provider's software, never an agent name/title. An `adopted:true` record has the same observed
+resource, host, session, cwd, provider, model, principal and account observation as a launch
+record. Account binding requires the existing positive native-reference checks; missing or
+conflicting evidence never becomes a guessed account. Creation is absent-key CAS only, so
+extension restarts and concurrent launch recording cannot replace an existing record.
+Configuration is adopted only when the host's literal `argv` after the bridge's `--` equals
+exactly one configured runtime entry's `argv`; no basename or lone-entry inference is made.
+Unknown/ambiguous settings still produce a record, but restart shows “restart settings unknown
+for this adopted agent” without a native launch. The owner may explicitly choose a listed
+configuration with `agent-restore.configure {view,configuration}`; that resumes paused through
+the same guarded path, never Unpauses. Existing records and `reports_to` edges are untouched.
+A failed launch-record write gets one bounded CAS-only retry using the same observations;
+an uncertain reply is inspected first, never blindly overwritten. Continued failure keeps the
+visible restart-record warning, and the adoption observer can cover it later. Spawn, native
+session creation, route setup and input are never replayed by this retry.
+
 The shared pass binds
 the new agent into the SAME view. It captures the persisted binding/version before claim, card
 and launch, checks it again before dispatch and completion, and atomically commits record plus

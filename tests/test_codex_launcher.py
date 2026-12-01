@@ -167,6 +167,41 @@ class CodexLauncherTests(unittest.TestCase):
         with patch.object(self.core, 'call', side_effect=call), patch('agent_launch.time.sleep'): self.new()
         self.assertEqual(len(count), 2); self.assertEqual(len(self.spawns()), 1)
 
+    def test_failed_record_write_is_retried_without_respawn(self):
+        from agent_restore import record_launch
+        calls = []
+        def fail_once(*args, **kwargs):
+            calls.append(copy.deepcopy(args[1]))
+            if len(calls) == 1:
+                raise VqroError('write refused', 'io')
+            return record_launch(*args, **kwargs)
+        with patch('agent_restore.record_launch', side_effect=fail_once):
+            self.new()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])
+        self.assertEqual(len(self.spawns()), 1)
+        self.assertIsNotNone(self.core.value('doc/agent-restore/views/agents-r2'))
+        self.assertFalse(any('restart record unconfirmed' in text for text, _ in self.core.notices))
+
+    def test_lost_record_reply_is_inspected_not_replayed(self):
+        from agent_restore import record_launch
+        def adopted_then_lost(*args, **kwargs):
+            record_launch(*args, **kwargs)
+            raise VqroError('reply lost after adoption', 'durability_unconfirmed')
+        with patch('agent_restore.record_launch', side_effect=adopted_then_lost) as save:
+            self.new()
+        self.assertEqual(save.call_count, 1)
+        self.assertEqual(len(self.spawns()), 1)
+        self.assertIsNotNone(self.core.value('doc/agent-restore/views/agents-r2'))
+        self.assertFalse(any('restart record unconfirmed' in text for text, _ in self.core.notices))
+
+    def test_persistent_record_failure_keeps_warning_without_respawn(self):
+        with patch('agent_restore.record_launch', side_effect=VqroError('refused', 'io')) as save:
+            self.new()
+        self.assertEqual(save.call_count, 2)
+        self.assertEqual(len(self.spawns()), 1)
+        self.assertTrue(any('restart record unconfirmed' in text for text, _ in self.core.notices))
+
     def test_unknown_spawn_is_attempted_only_once(self):
         original = self.core.call
         def call(method, args):
