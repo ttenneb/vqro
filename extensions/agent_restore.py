@@ -318,12 +318,14 @@ class Attempts:
 
 
 class Restore:
-    def __init__(self, ext, attempts, asynchronous=True):
+    def __init__(self, ext, attempts, asynchronous=True, retry_delay=0.5, retry_max=5.0):
         self.ext, self.attempts = ext, attempts
         self.asynchronous = asynchronous
         self.epoch = None
         self.running = False
         self.dirty = False
+        self.retry_delay, self.retry_max = retry_delay, retry_max
+        self.retry_next, self.retry_epoch, self.retry_timer = retry_delay, ext.epoch, None
         self.lock = threading.RLock()
         self.cards = set()
         self.pending_results = {}
@@ -630,6 +632,9 @@ class Restore:
                 self.dirty = True
                 return
             ext = self.ext
+            if self.retry_epoch != ext.epoch:
+                self.cancel_terminal_retry()
+                self.retry_epoch, self.retry_next = ext.epoch, self.retry_delay
             adopt_live_views(ext, self.adoption_failures)
             adopt_tier1_views(ext, self.adoption_failures)
             for view in sorted(agent_restore_views(ext))[:MAX_RECORDS]:
@@ -695,6 +700,7 @@ class Restore:
                     return
                 plan = dict(plan, views=pending)
             self.epoch = ext.epoch
+            self.cancel_terminal_retry()
             self.running = True
             # One worker gives bounded concurrency=1 even for 200+ panes. Never
             # run this queue on the SDK event thread or make one thread per pane.
@@ -732,6 +738,45 @@ class Restore:
         if self.attempts.get(view) != value:
             self.attempts.put(view, value)
 
+    def cancel_terminal_retry(self):
+        with self.lock:
+            timer, self.retry_timer = self.retry_timer, None
+            if timer:
+                timer.cancel()
+
+    def schedule_terminal_retry(self):
+        """One capped-backoff readiness wake, never a retry of a dispatched effect."""
+        with self.lock:
+            if self.running:
+                return
+            plan = self.attempts.get('pass') or {}
+            pending = plan.get('epoch') == self.ext.epoch and any(
+                'view/' + view in self.ext.entries and is_tier1(mapping(self.ext.value(PREFIX + view)))
+                and self.terminal_pending(view, self.ext.epoch) for view in plan.get('views', []))
+            if not pending:
+                self.cancel_terminal_retry()
+                self.retry_next = self.retry_delay
+                return
+            if self.retry_timer:
+                return
+            epoch = self.ext.epoch
+
+            def wake():
+                with self.lock:
+                    if self.retry_timer is not timer:
+                        return
+                    self.retry_timer = None
+                    if self.ext.epoch != epoch:
+                        return
+                self.reconcile()
+                self.schedule_terminal_retry()
+
+            timer = threading.Timer(self.retry_next, wake)
+            timer.daemon = True
+            self.retry_timer = timer
+            self.retry_next = min(self.retry_max, self.retry_next * 2)
+            timer.start()
+
     def run_pass(self, plan):
         try:
             self._run_pass(plan)
@@ -741,6 +786,7 @@ class Restore:
                 dirty, self.dirty = self.dirty, False
             if dirty:
                 self.reconcile()  # consume facts that arrived while the single worker was active
+            self.schedule_terminal_retry()
 
     def _run_pass(self, plan):
         terminal_records = [mapping(self.ext.value(PREFIX + view)) for view in agent_restore_views(self.ext)]
@@ -814,6 +860,8 @@ class Restore:
         if not self.terminal_provider_ready(rec, inventory):
             self.defer_terminal(view, rec, epoch)
             return
+        if self.observe_terminal_source(view, rec, epoch, inventory):
+            return
         self.attempts.put(view, {'epoch': epoch, 'state': 'shell_claimed', 'source': rec['resource']})
         params = {}
         if rec.get('provider'):
@@ -838,6 +886,17 @@ class Restore:
         self.menu(view, False)
         self.ext.publish(view, None)  # no fallback note
 
+    def observe_terminal_source(self, view, record, epoch, inventory):
+        source = inventory['resources'].get(record['resource'])
+        if source and source.get('state') != 'finished' and not (
+                source.get('state') == 'live' and source.get('available') is True):
+            self.defer_terminal(view, record, epoch)
+            return True
+        if not restart_candidate(record, inventory['resources']):
+            self.attempts.put(view, {'epoch': epoch, 'source': record['resource'], 'state': 'source_observed'})
+            return True
+        return False
+
     def restore_terminal(self, view, rec, record_version, binding, plan, reserved, inventory):
         epoch = plan['epoch']
         prior = self.attempts.get(view) or {}
@@ -853,14 +912,7 @@ class Restore:
         if not self.terminal_provider_ready(rec, inventory):
             self.defer_terminal(view, rec, epoch)
             return
-        resources = inventory['resources']
-        source = resources.get(rec.get('resource'))
-        if source and source.get('state') != 'finished' and not (
-                source.get('state') == 'live' and source.get('available') is True):
-            self.defer_terminal(view, rec, epoch)
-            return
-        if not restart_candidate(rec, resources):
-            self.attempts.put(view, {'epoch': epoch, 'source': rec['resource'], 'state': 'source_observed'})
+        if self.observe_terminal_source(view, rec, epoch, inventory):
             return
         native = mapping(rec.get('session'))
         key = restore_key(rec)

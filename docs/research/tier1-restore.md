@@ -24,7 +24,10 @@ The pass waits for the shell-restore epoch receipt. Tier-1 views defer per host 
 reports that provider connected with its inventory synced; cached live/unavailable sources remain deferred.
 Authoritatively live sources are left running, while absent/restart-ended sources can resume. Deferred/unclaimed
 views are reconsidered on provider/resource facts, with one worker and no second attempt for a dispatched view
-in the same epoch. Facts arriving during that worker are consumed afterwards rather than lost.
+in the same epoch. Facts arriving during that worker are consumed afterwards rather than lost. A single coalesced
+readiness timer also wakes deferred/unclaimed views after transient reads, without requiring another external
+event: delays back off from 0.5 to 5 seconds, never run a second worker, and stop when no eligible view remains.
+Claimed/unknown native effects are never eligible for this scheduled retry.
 
 The pass claims each native runtime/session in the existing operational domain before any native effect. It starts a new backend terminal, with fresh principal and
 per-launch hook/plugin wiring, using literal `claude --resume <id>` or `pi --session <file>`. No input is sent.
@@ -33,7 +36,9 @@ A live/disconnected original terminal or an already-running matching native sess
 Known validation/preparation refusals use `restore_pre_spawn_refused`, only before `resource.spawn` is called.
 Generic dispatch errors are never reclassified as evidence that nothing spawned. The helper also reads a fresh
 provider snapshot before its attempt fence: `restore_provider_not_ready` means no native spawn was attempted,
-so only that view's own un-dispatched claims can defer for a later ready inventory. Both helper-only kinds are
+so only that view's own un-dispatched claims can defer for a later ready inventory. Source/same-session exclusion
+uses that same synced snapshot, not an earlier list. The plain-shell fallback rechecks source liveness in its
+last fresh inventory too; a live source is preserved without a shell spawn or pane rebind. Both helper-only kinds are
 demoted to `indeterminate` if returned by native spawn dispatch, never trusted as lower-layer proof.
 Claude and Pi tier-1 keys share the corresponding structured runtime's de-duplication identity.
 

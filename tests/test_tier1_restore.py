@@ -1,5 +1,6 @@
 """Tier-1 terminal restore policy; synthetic public primitives only."""
 import copy
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -22,6 +23,7 @@ class TerminalRestore(unittest.TestCase):
         tier1_record_launch(self.ext, self.ext.resources['old'], 'pane', 'claude', ['claude'], '/launch')
         self.attempts = MemoryAttempts()
         self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        self.addCleanup(self.policy.cancel_terminal_retry)
         self.ext.invoke = self.invoke
         self.calls = []
         self.gates = {}
@@ -198,6 +200,88 @@ class TerminalRestore(unittest.TestCase):
             invocation['target'](*invocation['args'])
             self.assertEqual(worker.call_count, 1)
         self.assertFalse(self.policy.running)
+        self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
+
+    def test_fallback_last_inventory_live_source_prevents_shell_and_rebind(self):
+        self.stopped()
+        self.ext.entries['doc/agents/terminals/old']['value']['session'] = {}
+        self.ext.entries[PREFIX + 'pane']['value']['session'] = {}
+        original = self.ext.call
+        reads = 0
+
+        def source_returns(name, args):
+            nonlocal reads
+            result = original(name, args)
+            if name == 'workspace.snapshot':
+                reads += 1
+                if reads >= 2:
+                    result['resources'] = [dict(self.ext.resources['old'], state='live', available=True, exit=None)]
+            return result
+
+        self.ext.call = source_returns
+        self.policy.reconcile()
+        self.assertGreaterEqual(reads, 2)
+        self.assertFalse(self.shells)
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'old')
+        self.assertEqual(self.attempts.get('pane')['state'], 'source_observed')
+
+    def test_readiness_snapshot_transient_recovers_without_any_external_event(self):
+        for failure in ('policy', 'helper'):
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.stopped()
+                self.policy.retry_delay, self.policy.retry_next, self.policy.retry_max = .01, .01, .02
+                original_call, original_invoke = self.ext.call, self.ext.invoke
+                failed = False
+                finished = threading.Event()
+                original_pass = self.policy.run_pass
+
+                def done(plan):
+                    original_pass(plan)
+                    if self.ext.value('view/pane')['resource'] == 'new':
+                        finished.set()
+
+                def transient_snapshot(name, args):
+                    nonlocal failed
+                    if failure == 'policy' and name == 'workspace.snapshot' and not failed:
+                        failed = True
+                        raise VqroError('transient snapshot timeout', 'timeout')
+                    return original_call(name, args)
+
+                def transient_helper(name, args):
+                    nonlocal failed
+                    if failure == 'helper' and name == 'tier1.restore' and not failed:
+                        failed = True
+                        raise VqroError('snapshot unavailable before dispatch', 'restore_provider_not_ready')
+                    return original_invoke(name, args)
+
+                self.ext.call, self.ext.invoke = transient_snapshot, transient_helper
+                self.policy.run_pass = done
+                self.policy.reconcile()  # the LAST external event; only scheduled readiness reads follow
+                self.assertTrue(finished.wait(1), 'readiness retry must wake without another provider event')
+                self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
+                self.assertEqual(self.attempts.get('pane')['state'], 'resumed')
+                self.assertIsNone(self.policy.retry_timer)
+
+    def test_readiness_retry_is_coalesced_and_uses_a_bounded_delay(self):
+        self.stopped()
+        self.inventory_providers['fake']['synced'] = False
+        with patch('agent_restore.threading.Timer') as timer:
+            self.policy.reconcile()
+            self.policy.schedule_terminal_retry()
+            self.policy.schedule_terminal_retry()
+            self.assertEqual(timer.call_count, 1)
+            self.assertLessEqual(timer.call_args.args[0], self.policy.retry_max)
+            self.assertTrue(timer.return_value.daemon)
+        self.policy.cancel_terminal_retry()
+
+    def test_uncertain_dispatch_is_never_eligible_for_scheduled_readiness_retry(self):
+        self.stopped()
+        self.outcome = 'raise'
+        with patch('agent_restore.threading.Timer') as timer:
+            self.policy.reconcile()
+            self.policy.schedule_terminal_retry()
+            self.assertFalse(timer.called)
         self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
 
     def test_launch_reservation_and_first_report_are_durable_before_restart(self):

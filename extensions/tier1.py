@@ -231,19 +231,6 @@ class Tier1:
         cwd = session.get('cwd') or record.get('cwd')
         if not native_string(cwd):
             raise VqroError('native session folder is unavailable', PRE_SPAWN_REFUSED)
-        # A durable record is not authorization to duplicate a still-running native session.
-        for resource in self.ext.vqro.call('resource.list', {}).get('resources', []):
-            if resource.get('state') == 'finished':
-                continue
-            if resource.get('id') == record.get('resource'):
-                raise VqroError('original tier-1 terminal may still be running', 'conflict')
-            if resource.get('kind') == 'terminal':
-                declaration = self.ext.vqro.call('workspace.get', {'key': 'doc/agents/terminals/' + resource['id']})
-                native = ((declaration or {}).get('value') or {}).get('session') or {}
-            else:
-                native = ((resource.get('data') or {}).get('agent') or {}).get('session') or {}
-            if native.get('id') == session['id']:
-                raise VqroError('native session may still be running elsewhere', 'conflict')
         settings = self.ext.value(SETTINGS, DEFAULTS)
         if not native_string(record.get('provider')):
             raise VqroError('recorded backend is unavailable', PRE_SPAWN_REFUSED)
@@ -251,7 +238,21 @@ class Tier1:
         with self.restore_lock:
             if attempt in self.restore_attempted:
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
-        self.require_restore_provider(record['provider'])
+        inventory = self.require_restore_provider(record['provider'])
+        # Provider readiness and source/session exclusion use the SAME authoritative cut.
+        # A pre-sync list or the extension's cache cannot supply negative liveness evidence.
+        for resource in inventory.get('resources', []):
+            if resource.get('state') == 'finished':
+                continue
+            if resource.get('id') == record.get('resource'):
+                raise VqroError('original tier-1 terminal may still be running', 'conflict')
+            if resource.get('kind') == 'terminal':
+                declaration = (inventory.get('entries') or {}).get('doc/agents/terminals/' + resource['id'])
+                native = ((declaration or {}).get('value') or {}).get('session') or {}
+            else:
+                native = ((resource.get('data') or {}).get('agent') or {}).get('session') or {}
+            if native.get('id') == session['id']:
+                raise VqroError('native session may still be running elsewhere', 'conflict')
         with self.restore_lock:
             if attempt in self.restore_attempted:
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
@@ -285,7 +286,7 @@ class Tier1:
         if not readiness['connected'] or not readiness['synced'] or not epoch_matches:
             raise VqroError('restore provider ' + label(provider, 80) + ' is not connected and synced in the current epoch',
                             PROVIDER_NOT_READY, data=readiness)
-        return readiness
+        return snapshot
 
     def confirm_restore(self, rid, expected_session):
         """A spawn is not a native resume. Unknown effects are never permission for a duplicate fallback."""

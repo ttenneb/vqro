@@ -52,7 +52,10 @@ class Tier1Tests(unittest.TestCase):
                 self.core.calls.append((method, copy.deepcopy(params)))
                 if self.snapshot_error:
                     raise self.snapshot_error
-                return copy.deepcopy(self.provider_snapshot)
+                snapshot = copy.deepcopy(self.provider_snapshot)
+                snapshot.setdefault('resources', copy.deepcopy(list(self.core.resources.values())))
+                snapshot.setdefault('entries', copy.deepcopy(self.core.entries))
+                return snapshot
             return original_call(method, params)
         self.core.call = call
         self.coord_calls, self.refuse = [], set()
@@ -345,8 +348,8 @@ class Tier1Tests(unittest.TestCase):
                 self.core.entries['doc/agents/terminals/other'] = {'version': 1, 'value': {'session': {'id': 'native-session'}}}
 
                 def observed(method, params):
-                    if method == 'resource.list':
-                        return {'resources': [resource]}
+                    if method == 'workspace.snapshot':
+                        return dict(original(method, params), resources=[resource])
                     return original(method, params)
 
                 with patch.object(self.core.vqro, 'call', side_effect=observed), self.assertRaises(VqroError) as error:
@@ -358,8 +361,8 @@ class Tier1Tests(unittest.TestCase):
         original = self.core.vqro.call
 
         def observed(method, params):
-            if method == 'resource.list':
-                return {'resources': [{'id': 'old', 'kind': 'terminal', 'state': 'finished'}]}
+            if method == 'workspace.snapshot':
+                return dict(original(method, params), resources=[{'id': 'old', 'kind': 'terminal', 'state': 'finished'}])
             return original(method, params)
 
         with patch.object(self.core.vqro, 'call', side_effect=observed), \
@@ -445,6 +448,61 @@ class Tier1Tests(unittest.TestCase):
             self.assertEqual(self.restore(self.record())['outcome'], 'resumed')
         self.assertEqual(len(self.spawns()), 1)
         self.assertEqual(self.ext.restore_attempted, {('pi', 'native-session')})
+
+    def test_restore_checks_source_and_same_session_after_ready_inventory_arrives(self):
+        for kind in ('original', 'terminal', 'structured'):
+            with self.subTest(kind=kind):
+                ready_seen = False
+                original = self.core.vqro.call
+                resource = {'id': 'old' if kind == 'original' else 'other',
+                            'kind': 'agent' if kind == 'structured' else 'terminal', 'state': 'live'}
+                if kind == 'structured':
+                    resource['data'] = {'agent': {'session': {'id': 'native-session'}}}
+                self.core.entries['doc/agents/terminals/other'] = {'version': 1,
+                    'value': {'session': {'id': 'native-session'}}}
+
+                def arriving(method, params):
+                    nonlocal ready_seen
+                    if method == 'workspace.snapshot':
+                        ready_seen = True
+                        snapshot = original(method, params)
+                        return dict(snapshot, resources=[resource])
+                    if method == 'resource.list':
+                        return {'resources': [resource] if ready_seen else []}
+                    return original(method, params)
+
+                with patch.object(self.core.vqro, 'call', side_effect=arriving), self.assertRaises(VqroError) as caught:
+                    self.restore(self.record())
+                self.assertEqual(caught.exception.kind, 'conflict')
+                self.assertTrue(ready_seen)
+                self.assertEqual(self.ext.restore_attempted, set())
+                self.assertFalse(self.spawns())
+
+    def test_restore_honors_live_source_in_synced_snapshot_not_another_empty_list(self):
+        for kind in ('original', 'terminal', 'structured'):
+            with self.subTest(kind=kind):
+                original = self.core.vqro.call
+                resource = {'id': 'old' if kind == 'original' else 'other',
+                            'kind': 'agent' if kind == 'structured' else 'terminal', 'state': 'live'}
+                if kind == 'structured':
+                    resource['data'] = {'agent': {'session': {'id': 'native-session'}}}
+                self.core.entries['doc/agents/terminals/other'] = {'version': 1,
+                    'value': {'session': {'id': 'native-session'}}}
+
+                def coherent(method, params):
+                    if method == 'workspace.snapshot':
+                        return dict(original(method, params), resources=[resource])
+                    if method == 'resource.list':
+                        return {'resources': []}
+                    return original(method, params)
+
+                with patch.object(self.core.vqro, 'call', side_effect=coherent), \
+                        patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed'}), \
+                        self.assertRaises(VqroError) as caught:
+                    self.restore(self.record())
+                self.assertEqual(caught.exception.kind, 'conflict')
+                self.assertFalse(self.spawns())
+                self.assertEqual(self.ext.restore_attempted, set())
 
     def test_restore_provider_snapshot_unavailable_does_not_dispatch_or_fence_and_can_retry(self):
         for kind in ('unavailable', 'timeout', 'indeterminate'):
