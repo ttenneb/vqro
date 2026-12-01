@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, first_tabs, node_at, views_in  # noqa: E402
-from vqro_views import busy, confirm_popup, ended, stop, terminal_target, title, view_resource
+from vqro_views import busy, close_targets, confirm_popup, ended, stop, terminal_target, title, view_resource
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
 
@@ -158,10 +158,14 @@ def close_tab(args):
     left alone; if one won't stop, nothing closes and the popup says why."""
     if args.get("cancel"):
         return {"client": {"close": True}}
+    ext.fresh()
     key, ver, root, tabs, i = tab_target(args)
+    if ver is not None and ext.version(key) != ver:
+        raise VqroError('layout changed; reopen close confirmation; nothing stopped or closed', 'conflict')
     if not 0 <= i < len(tabs["tabs"]):
         raise VqroError("that tab is gone", "conflict")
     closing = views_in(tabs["tabs"][i]["node"])
+    targets = close_targets(ext, closing, args)
     others = [v for k, e in ext.entries.items() if k.startswith("layout/") for v in views_in(e["value"])]
     for v in closing:
         if v in others:
@@ -170,7 +174,7 @@ def close_tab(args):
     ending = [] if args.get("keep") else list(dict.fromkeys(
         rid for rid in (view_resource(ext, v) for v in closing) if rid and rid not in still and not ended(ext.resources.get(rid))))
     name = tabs["tabs"][i].get("title") or "tab"
-    confirm = dict(title_=f"Close tab \"{name}\"?", command="tabs.close", args={},
+    confirm = dict(title_=f"Close tab \"{name}\"?", command="tabs.close", args={'_close_targets': targets},
                    stop_label="Close and stop them", keep_label="Keep them running, close the tab")
     if ending and not args.get("stop"):
         reasons = [why for why in (busy(ext, rid) for rid in ending) if why]
@@ -199,6 +203,7 @@ def close_after_stop(args, closing, shell):
         key, ver, root, tabs, i = tab_target(dict(args, context=ctx))
         if not 0 <= i < len(tabs["tabs"]) or views_in(tabs["tabs"][i]["node"]) != closing:
             raise VqroError("stopped its programs, but the tab moved meanwhile; close it again", "invalid")
+        close_targets(ext, closing, args, after_stop=True)
         return remove_tab(args, key, ver, root, tabs, i, shell)
     ext.fresh()
     return ext.retrying(attempt)

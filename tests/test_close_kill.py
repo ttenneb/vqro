@@ -40,6 +40,7 @@ class ClosePane(unittest.TestCase):
         }
         views = {"term-r1": "r1", "term-r3": "r3", "term-r4": "r4"}
         self.core.apply([{"op": "set", "key": f"view/{v}", "value": {"kind": "terminal", "resource": r}} for v, r in views.items()]
+                        + [{'op':'set','key':'view/agents-'+rid,'value':{'kind':'panel','owner':'agents','resource':rid}} for rid in ('r5','r6')]
                         + [{"op": "set", "key": "layout/main", "value": {"split": "h", "children": [
                             {"view": "term-r1"}, {"view": "term-r3"}, {"view": "term-r4"}, {"view": "agents-r5"}, {"view": "agents-r6"}]}}],
                        "fixture")
@@ -110,7 +111,8 @@ class ClosePane(unittest.TestCase):
         self.assertIsNone(self.close(3, "agents-r6"), "after r5's pane closed, r6's is the fourth")
         self.assertEqual(stops(self.core), ["r5", "r6"])
         self.core.resources["r6"]["status"]["state"] = "blocked"
-        self.core.apply([{"op": "set", "key": "layout/main", "value": {"split": "h", "children": [{"view": "term-r1"}, {"view": "agents-r6"}]}}], "fixture")
+        self.core.apply([{'op':'set','key':'view/agents-r6','value':{'kind':'panel','owner':'agents','resource':'r6'}},
+                         {"op": "set", "key": "layout/main", "value": {"split": "h", "children": [{"view": "term-r1"}, {"view": "agents-r6"}]}}], "fixture")
         self.close(1, "agents-r6")
         self.assertEqual(self.core.live["panes.close-confirm"]["items"][0]["text"],
                          "Codex r6 is blocked. Closing stops it. vqro will kill its terminal.", "no graceful stop declared")

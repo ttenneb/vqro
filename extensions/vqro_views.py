@@ -46,9 +46,14 @@ def view_resource(ext, view):
     value = ext.value("view/" + view) or {}
     if value.get("kind") == "terminal":
         return value.get("resource")
-    for prefix in ("agents-", "agent-"):
-        if view.startswith(prefix) and view[len(prefix):].startswith("r") and view[len(prefix)+1:].isdigit():
-            return view[len(prefix):]
+    if value.get('kind') == 'panel' and (value.get('owner') == 'agents' or value.get('agent_binding') is True):
+        return None if value.get('publication_paused') is True else value.get('resource')
+    # Native fallback panels have no agents-owned binding. Use the runtime's explicit
+    # published view association, never a resource id inferred from the view name.
+    if value.get('kind') == 'panel' and isinstance(value.get('bridge'), dict):
+        matches = [r['id'] for r in ext.resources.values() if r.get('kind') == 'agent'
+                   and view in (r.get('data') or {}).get('views', [])]
+        return matches[0] if len(matches) == 1 else None
     return None
 
 
@@ -123,6 +128,17 @@ def shown_resources(ext, layouts):
     roots = {k: e["value"] for k, e in ext.entries.items() if k.startswith("layout/")}
     roots.update(layouts)
     return {view_resource(ext, v) for root in roots.values() if root for v in views_in(root)} - {None}
+
+
+def close_targets(ext, views, args, after_stop=False):
+    """Pin shown endpoint ids and per-view bindings across a close confirmation."""
+    bindings = {view: view_resource(ext, view) for view in sorted(set(views))}
+    snapshot = {'bindings': bindings, 'resources': sorted({rid for rid in bindings.values() if rid})}
+    if '_close_targets' in args and args['_close_targets'] != snapshot:
+        outcome = ('stop was already requested for the original programs; nothing else stopped or closed'
+                   if after_stop else 'nothing stopped or closed')
+        raise VqroError('view binding or shown programs changed; reopen close confirmation; ' + outcome, 'stale')
+    return snapshot
 
 
 def confirm_popup(ext, view, title_, reasons, command, args, stop_label, keep_label, problem=None):

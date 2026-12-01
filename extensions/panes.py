@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, node_at, replace_at, views_in  # noqa: E402
 
-from vqro_views import busy, confirm_popup, ended, graceful, stop, terminal_target, title, view_resource
+from vqro_views import busy, close_targets, confirm_popup, ended, graceful, stop, terminal_target, title, view_resource
 
 ext = Extension("panes", event_types=["entries", "resource", "resource.removed"])
 
@@ -92,9 +92,16 @@ def close(args):
     says why."""
     if args.get("cancel"):
         return {"client": {"close": True}}
+    ext.fresh()
     ctx, key, ver, root = target(args)
+    if ver is not None and ext.version(key) != ver:
+        raise VqroError('layout changed; reopen close confirmation; nothing stopped or closed', 'conflict')
     root = copy.deepcopy(root)
-    view = ctx.get("view")
+    view = (node_at(root, ctx['path']) or {}).get('view')
+    if ctx.get('view') and ctx['view'] != view:
+        raise VqroError('pane changed; reopen close confirmation; nothing stopped or closed', 'stale')
+    ctx = dict(ctx, view=view)
+    targets = close_targets(ext, [view] if view else [], args)
     rid = view_resource(ext, view) if view else None
     elsewhere = [v for k, e in ext.entries.items() if k.startswith("layout/") for v in views_in(e["value"])]
     if view in elsewhere:
@@ -103,7 +110,7 @@ def close(args):
     ending = rid if rid and not ended(ext.resources.get(rid)) and not still_shown and not args.get("keep") else None
     agent = (ext.resources.get(ending) or {}).get("kind") == "agent" if ending else False
     # An agent pane uses agent-standard-coord's wording, OKed by the human (batch 6).
-    confirm = dict(title_="Close pane?", command="panes.close", args={},
+    confirm = dict(title_="Close pane?", command="panes.close", args={'_close_targets': targets},
                    stop_label="Stop and close" if agent else "Close and stop it",
                    keep_label="Keep running, just close the pane" if agent else "Keep it running, close the pane")
     if ending and not args.get("stop"):
@@ -126,6 +133,7 @@ def close(args):
             now = copy.deepcopy(ext.value(key))
             if now is None or (node_at(now, ctx["path"]) or {}).get("view") != view:
                 raise VqroError("stopped it, but the pane moved meanwhile; close it again", "invalid")
+            close_targets(ext, [view] if view else [], args, after_stop=True)
             return remove_pane(args, ctx, key, ext.version(key), now)
         ext.fresh()
         reply = ext.retrying(attempt) or {"client": {}}

@@ -36,6 +36,8 @@ def load(name):
         module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "extensions" / (name+".py")))
     core.resources = {"r1": {"id": "r1", "kind": "terminal", "name": "Bridge", "state": "live"}}
     core.add_agent()
+    core.apply([{'op':'set','key':'view/agents-r2','value':{
+        'kind':'panel','owner':'agents','resource':'r2'}}], 'agent pane fixture')
     return module, core
 
 
@@ -192,6 +194,8 @@ class ResourceViews(unittest.TestCase):
         module, core = load("tabs")
         core.resources["r3"] = {"id": "r3", "kind": "terminal", "state": "finished"}
         core.apply([{"op": "set", "key": "view/term-r3", "value": {"kind": "terminal", "resource": "r3"}}], "fixture")
+        core.apply([{'op':'set','key':'view/agent-r99','value':{
+            'kind':'panel','owner':'agents','resource':'r99'}}], 'gone agent binding fixture')
         root = {"tabs": [{"title": "gone", "node": {"view": "agent-r99"}},
                          {"title": "ended", "node": {"view": "term-r3"}},
                          {"title": "mixed", "node": {"split": "h", "children": [{"view": "term-r3"}, {"view": "agents-r2"}]}}], "active": 1}
