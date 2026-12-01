@@ -258,8 +258,15 @@ class PrivateCore:
                                       and len(running.get(key, ())) == 2
                                       and ("test.unit" if name == "test-unit" else name + ".ready") in commands)
                         elif status == "failed":
-                            ready &= (state.get("running") is False and state.get("crashes_total") == 3
-                                      and state.get("failure", {}).get("kind") == "crash_budget")
+                            # The finish-gate suite also uses this helper for an
+                            # unresolvable executable: startup failure is terminal
+                            # without any child exits. Crash fixtures must still
+                            # exhaust their budget, never settle between retries.
+                            kind = (state.get("failure") or {}).get("kind")
+                            budget = kind == "crash_budget" and state.get("crashes_total") == 3
+                            startup = kind == "startup" and state.get("crashes_total") == 0
+                            ready &= (state.get("running") is False and (budget or startup)
+                                      and (budget if name in ("ctl-crash", "ctl-missing") else True))
                         elif status == "off":
                             ready &= state.get("running") is False
                     if ready:
@@ -353,6 +360,16 @@ def decode(oracle, label, process):
 def settle_control(core, oracle):
     """Deterministic RED: the old status-only barrier accepts an early mark."""
     core.start()
+    core.call("workspace.apply", {"ops": [{"op": "set", "key": "extension/ctl-absent",
+              "value": {"argv": ["vqro-control-not-installed", "absent.py"]}}]})
+    startup = core.settled({"ctl-absent": "failed"})["ctl-absent"]
+    oracle.check("settle: unresolved executable is terminal without crashes",
+                 startup.get("failure", {}).get("kind") == "startup"
+                 and startup.get("crashes_total") == 0 and startup.get("running") is False, startup)
+    # Keep the delayed healthy control's CLI verdict independent of this failure.
+    core.call("workspace.apply", {"ops": [{"op": "set", "key": "extension/ctl-absent",
+              "value": {"argv": ["vqro-control-not-installed", "absent.py"], "enabled": False}}]})
+    core.settled({"ctl-absent": "off"})
     gate = core.state / "release-control"
     delayed = '''import os, pathlib, time
 while not (pathlib.Path(os.environ["VQRO_STATE_DIR"]) / "release-control").exists():
