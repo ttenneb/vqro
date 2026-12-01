@@ -83,16 +83,28 @@ agent's existing restore metadata, or explicit unknown/unresumable metadata when
 login. Another pane cannot resume a reserved session; it gets an explicit fresh-agent fallback.
 Unsupported/missing launchers show “restore for <runtime> not available yet” with Start fresh/Close.
 A visible **Unpause** action is present in the restored agent's notice and pane menu. Only the
-human workspace owner can invoke it; it inspects then calls existing `coord.scope resume` with
-exact `agent:<new-resource-id>`, using the authenticated human caller's authority. It launches
-nothing and has **no cascade**. The notice explicitly says subagents are unpaused separately
-for now. Missing/changed native state or unknown account binding refuses without opening a gate;
-an uncertain response is never automatically retried. After accepted resume, the notice/menu
-are removed. Start fresh remains explicitly unavailable in this slice.
+human workspace owner can invoke it, using the authenticated human caller's authority. It launches
+nothing. Protected current-epoch confirmed old/new identity receipts authorize the restore extension's
+use of generic `coord.membership.set action:rekey`, under an owner-issued `membership.rekey` grant
+on each exact old source. Coordination verifies that narrow authority, live empty unique targets
+and atomic membership revision/row CAS, not native restore receipts. Either restoration order
+produces the same reporting tree; failed/unrestored reports and necessary shadow ancestors stay in
+the old forest. No unrelated membership or project edit is overwritten. Missing authority or a
+conflict leaves individual Unpause working, with the reporting re-key failure visible. An uncertain
+re-key is inspected after extension restart, never blindly resent.
 
-The later team-control slice will re-key old/new membership edges under explicit scoped authority
-before using existing `coord.scope resume team:<rN>` with `reports_to`, parent first
-(coordination-v0 §5.9). Runtime-native children remain inside their runtime, not invented
+Unpause of any restored node selects only its linked **`reports_to` transitive subtree**, parent
+first, never parents, siblings or `launched_by` children. It uses `coord.scope resume team:<new-id>`
+with an explicit `only` subset and `available_only:true` (coordination-v0 §5.9). The subset contains
+only confirmed restores whose native session and current binding still match, and whose gate is
+still default-closed or closed by this pass's exact `restart` pause receipt. A newer human or
+coordinator pause, even with the same reason text, stays closed and is reported skipped. Missing
+or changed native state, unknown account binding and publication suspension also fail closed.
+Without a linked reporting membership, the same checks apply to `agent:<new-id>` only. Outcomes
+include accepted members and bounded per-agent skipped/failed-report reasons. Only accepted
+members lose their notice/menu, and captured binding CAS preserves newer pane changes even after
+accepted admission. No uncertain response is automatically retried; no input is resent. Start fresh
+remains explicitly unavailable. Runtime-native children remain inside their runtime, not invented
 independently resumable vqro endpoints.
 
 The fallback panel has stable metadata/content and action areas, showing title, runtime, cwd,

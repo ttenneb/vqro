@@ -102,6 +102,7 @@ class Tests(unittest.TestCase):
         self.pauses = []
         self.resumes = []
         self.invokes = []
+        self.scope_gates = {}
 
     def invoke(self, name, args):
         self.invokes.append((name, copy.deepcopy(args)))
@@ -116,11 +117,17 @@ class Tests(unittest.TestCase):
                 self.pauses.append(args)
                 if not self.pause_granted:
                     raise VqroError('Pause grant missing', 'not_authorized')
-                return {'state': 'accepted'}
+                receipt = 'pause-' + str(len(self.pauses))
+                rid = args['scope'].split(':',1)[1]
+                self.scope_gates[rid] = {'open':False, 'reason':args.get('reason', 'pause'),
+                                        'receipt':receipt, 'principal':'extension:agent-restore'}
+                return {'state': 'accepted', 'receipt':receipt}
             if args.get('action') == 'resume':
                 self.resumes.append(args)
                 return {'state': 'accepted', 'targets': ['r3'], 'selected': 1}
-            return {'expect': {'control_epoch': self.ext.epoch + ':owner'}}
+            targets = [args['scope'].split(':',1)[1]] if args.get('scope','').startswith('agent:') else []
+            return {'targets':targets, 'gates':{rid:self.scope_gates.get(rid, {'open':False, 'reason':'default_closed', 'receipt':None}) for rid in targets},
+                    'expect': {'control_epoch': self.ext.epoch + ':owner'}}
         if name in ('pi.restore', 'codex.restore', 'claude-code.restore'):
             self.launches.append(args)
             if self.resumed:
@@ -665,7 +672,7 @@ class Tests(unittest.TestCase):
         record.update(resource='r3', pause_reason='restart')
         self.ext.resources['r3'] = dict(copy.deepcopy(self.agent), id='r3', available=True)
         self.ext.entries['view/agents-r2']['value'].update(resource='r3', agent_binding=True)
-        self.attempts.put('agents-r2', {'epoch': self.ext.epoch, 'resource': 'r3', 'state': 'resumed'})
+        self.attempts.put('agents-r2', {'epoch': self.ext.epoch, 'resource': 'r3', 'session':'s1', 'state': 'resumed'})
 
     def test_visible_unpause_resumes_only_confirmed_agent_with_owner_authority(self):
         self.confirmed_restored_agent()

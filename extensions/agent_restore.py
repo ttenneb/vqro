@@ -14,6 +14,8 @@ MAX_BYTES = 16384
 RESTART_REASONS = {'stopped_by_restart', 'holder_lost', 'server_stop', 'host_shutdown'}
 COMMANDS = {'pi': 'pi.restore', 'codex': 'codex.restore', 'claude-code': 'claude-code.restore'}
 ATTEMPTS = 'operational/agent-restore/'
+MEMBERS = 'doc/agents/members/'
+RESTORE_PRINCIPAL = 'extension:agent-restore'
 PASS_VIEW = 'restore.pass'
 MENU_PREFIX = 'menu/agent-restore.unpause.'
 SUPERSEDED = 'this pane now shows another agent; restore skipped'
@@ -197,7 +199,7 @@ class Restore:
         items = [{'type': 'text', 'text': label(rec.get('title') or 'Agent', 512), 'style': 'bold'},
                  {'type': 'text', 'text': 'paused (restart)', 'style': 'warn'},
                  {'type': 'text', 'text': label(reason, 1024), 'style': 'dim'},
-                 {'type': 'text', 'text': 'Unpause affects this agent only; unpause subagents separately for now.', 'style': 'warn'}]
+                 {'type': 'text', 'text': 'Unpause opens available restored reports when reporting membership is linked; otherwise this agent only.', 'style': 'warn'}]
         for title, value in [('Runtime', rec.get('runtime')), ('Folder', rec.get('cwd')),
                              ('Account', account if account is not None else 'shared login'),
                              ('Last session', native.get('id') or 'not observed')]:
@@ -208,10 +210,16 @@ class Restore:
         return {'kind': 'panel', 'title': label(rec.get('title') or 'Agent', 512), 'items': items,
                 'data': {'paused': True, 'reason': 'restart'}}
 
-    @staticmethod
-    def notice_items(view):
+    def notice_items(self, view, claim=None):
+        if claim is None:
+            rid = mapping(self.ext.value(PREFIX + view)).get('resource')
+            claim = self.restored_claims().get(rid) or {}
+        text = ('Restored after restart. Unpause available restored reports, parent first; other pauses stay closed.'
+                if claim.get('linked') else 'Restored after restart. Unpause subagents separately for now.')
+        if claim.get('reason'):
+            text += ' Reporting membership not linked: ' + label(claim['reason'], 128) + '.'
         return [{'type': 'chips', 'id': 'restart-unpause', 'pin': 'bottom', 'style': 'warn',
-                 'text': 'Restored after restart. Unpause subagents separately for now.',
+                 'text': text,
                  'chips': [{'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}]}]
 
     def menu(self, view, present):
@@ -272,15 +280,19 @@ class Restore:
             version = versions.get(op['key']) or self.ext.version(op['key'])
             if self.ext.version(op['key']) <= version:
                 self.ext.entries[op['key']] = {'value': op['value'], 'version': version}
+        pause = None
         try:
-            self.pause_resource(rid)
+            pause = self.pause_resource(rid)
         except VqroError:
             self.ext.notify('Restored agent remains default-denied; explicit pause could not be recorded.', 'warn')
-        self.attempts.put(view, {'epoch': epoch, 'resource': rid, 'state': 'resumed', 'reason': 'restart'})
+        self.attempts.put(view, {'epoch': epoch, 'resource': rid, 'source': record['resource'],
+                                 'pause_receipt': (pause or {}).get('receipt'), 'session': (updated.get('session') or {}).get('id'),
+                                 'state': 'resumed', 'reason': 'restart'})
         self.ext.invoke('agents.bind', {'view': view, 'resource': rid, 'expect': versions.get('view/' + view) or self.ext.version('view/' + view),
                                        'notice_items': notices})
         self.menu(view, True)
         self.ext.invoke('tabs.show', {'view': view, 'title': presentation['title']})
+        self.remember_restore(view, record, updated, pause)
         self.cleanup(record)
 
     def superseded(self, view, record, epoch, restored=None):
@@ -322,7 +334,7 @@ class Restore:
         self.menu(view, True)
         prior = self.attempts.get(view)
         if prior and prior.get('epoch') == self.ext.epoch:
-            self.attempts.put(view, dict(prior, binding_version=claimed['version']))
+            self.attempts.put(view, dict(prior, binding_version=claimed['version'], reason=label(str(reason), 256)))
         return claimed
 
     def commit_binding(self, view, record, record_version, claim, result):
@@ -343,6 +355,98 @@ class Restore:
                 self.ext.entries[op['key']] = {'value': op['value'], 'version': version}
         return updated, self.binding_snapshot(view, updated, versions.get('view/' + view) or self.ext.version('view/' + view))
 
+    def remember_restore(self, view, original, restored, pause=None):
+        """Protected identity receipts only: membership remains ordinary coordination data."""
+        state = self.attempts.get('membership') or {}
+        if state.get('epoch') != self.ext.epoch:
+            state = {'epoch': self.ext.epoch, 'entries': {}}
+        previous = copy.deepcopy(state['entries'])
+        rid = restored['resource']
+        state['entries'][rid] = {'source': original['resource'], 'view': view,
+                                 'session': (restored.get('session') or {}).get('id'),
+                                 'pause_receipt': (pause or {}).get('receipt'), 'linked': False}
+        self.attempts.put('membership', state)
+        self.rekey_memberships()
+        for target, claim in self.restored_claims().items():
+            old = previous.get(target) or {}
+            if (claim.get('linked'), claim.get('reason')) == (old.get('linked'), old.get('reason')):
+                continue
+            target_view = claim['view']
+            record = mapping(self.ext.value(PREFIX + target_view))
+            if record.get('resource') != target or (self.attempts.get(target_view) or {}).get('state') == 'unpaused':
+                continue
+            try:
+                binding = self.binding_snapshot(target_view, record)
+                if binding['value'].get('resource') != target:
+                    continue
+                existing = binding['value'].get('agent_notice') or []
+                notices = [item for item in existing if item.get('id') != 'restart-unpause'] + self.notice_items(target_view, claim)
+                if existing != notices:
+                    self.ext.invoke('agents.bind', {'view': target_view, 'resource': target,
+                        'expect': binding['version'], 'notice_items': notices})
+            except (VqroError, ViewSuperseded):
+                pass  # a newer explicit binding or publication suspension owns the pane
+
+    def rekey_memberships(self):
+        state = self.attempts.get('membership') or {}
+        if state.get('epoch') != self.ext.epoch:
+            return
+        moves, references = [], []
+        for rid, claim in state.get('entries', {}).items():
+            current = self.ext.vqro.call('workspace.get', {'key': MEMBERS + rid})
+            value = mapping((current or {}).get('value'))
+            marker = mapping(value.get('rekey'))
+            if marker.get('source') == claim['source'] and marker.get('by') == RESTORE_PRINCIPAL:
+                claim.update(linked=True, reason=None)
+                if self.ext.resources.get(rid, {}).get('available') is True:
+                    references.append(rid)
+                continue
+            claim['linked'] = False
+            if current:
+                claim['reason'] = 'membership was changed publicly; not replaced'
+                continue
+            old = self.ext.vqro.call('workspace.get', {'key': MEMBERS + claim['source']})
+            if not old:
+                claim['reason'] = 'no previous reporting membership'
+                continue
+            moves.append({'from': claim['source'], 'to': rid})
+        if not moves:
+            self.attempts.put('membership', state)
+            return
+        fingerprint = json.dumps(sorted((move['from'], move['to']) for move in moves))
+        last = state.get('last') or {}
+        if last.get('fingerprint') == fingerprint and last.get('state') in ('claimed', 'unknown', 'rejected'):
+            for move in moves:
+                state['entries'][move['to']]['reason'] = last.get('reason') or 'membership re-key unconfirmed'
+            self.attempts.put('membership', state)
+            return  # inspect may confirm a lost reply, but an uncertain effect is never retried
+        try:
+            status = self.ext.invoke('coord.status', {})
+            revision = (status.get('configuration') or {}).get('membership_revision')
+            if not revision:
+                raise VqroError('Coordination membership re-key is unavailable', 'unavailable')
+            op = self.scope_operation('membership-rekey')
+            state['last'] = {'fingerprint': fingerprint, 'op': op, 'state': 'claimed'}
+            self.attempts.put('membership', state)
+            result = self.ext.invoke('coord.membership.set', {'action': 'rekey', 'op': op,
+                'moves': moves, 'references': references, 'membership_revision': revision})
+            outcome = result.get('state', 'unknown')
+            state['last'].update(state=outcome, reason='membership re-key ' + outcome)
+            for move in moves:
+                claim = state['entries'][move['to']]
+                claim.update(linked=outcome == 'accepted', reason=None if outcome == 'accepted' else 'membership re-key ' + outcome)
+        except VqroError as error:
+            state['last'] = {'fingerprint': fingerprint,
+                             'state': 'unknown' if error.kind in ('timeout', 'io', 'unknown') else 'rejected',
+                             'reason': 'membership re-key unavailable (' + error.kind + ')'}
+            for move in moves:
+                state['entries'][move['to']]['reason'] = state['last']['reason']
+        self.attempts.put('membership', state)
+
+    def restored_claims(self):
+        state = self.attempts.get('membership') or {}
+        return state.get('entries', {}) if state.get('epoch') == self.ext.epoch else {}
+
     def scope_operation(self, action):
         window = self.ext.invoke('coord.inbox.window', {})
         epoch = window.get('epoch') if isinstance(window, dict) else None
@@ -353,7 +457,10 @@ class Restore:
     def pause_resource(self, rid):
         scope = 'agent:' + rid
         preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
-        result = self.ext.invoke('coord.scope', {'action': 'pause', 'scope': scope,
+        current = mapping(preview.get('gates')).get(rid) or {}
+        if current.get('receipt') and (current.get('reason') != 'restart' or current.get('principal') != RESTORE_PRINCIPAL):
+            return {'state': 'preserved', 'reason': current.get('reason'), 'receipt': None}
+        result = self.ext.invoke('coord.scope', {'action': 'pause', 'scope': scope, 'reason': 'restart',
             'expect': preview['expect'], 'op': self.scope_operation('pause')})
         if result.get('state') != 'accepted':
             raise VqroError('Pause was not confirmed', 'unavailable')
@@ -412,7 +519,8 @@ class Restore:
                 candidates = [view for view in agent_restore_views(ext)
                               if 'view/' + view in ext.entries and restart_candidate(ext.value(PREFIX + view), ext.resources)]
                 candidates.sort(key=lambda view: (view not in visible, view))
-                plan = {'epoch': ext.epoch, 'views': candidates[:MAX_RECORDS]}
+                plan = {'epoch': ext.epoch, 'views': candidates[:MAX_RECORDS],
+                        'sources': {view: ext.value(PREFIX + view)['resource'] for view in candidates[:MAX_RECORDS]}}
                 self.attempts.put('pass', plan)
             self.epoch = ext.epoch
             # One worker gives bounded concurrency=1 even for 200+ panes. Never
@@ -443,6 +551,8 @@ class Restore:
                 self.ext.notify('Restore unconfirmed (' + error.kind + '); no automatic replay.', 'warn')
             finally:
                 self.pending_results.pop(view, None)
+        if self.ext.epoch == plan['epoch']:
+            self.rekey_memberships()  # extension restart can inspect a committed re-key without resending it
 
     def restore_view(self, view, rec, record_version, binding, plan, reserved):
             prior = self.attempts.get(view)
@@ -480,7 +590,7 @@ class Restore:
             # The durable claim precedes even an unsupported command. Never retry
             # an uncertain native launch after extension/core disconnection.
             self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
-                                     'reason': 'Restore attempted; no automatic replay.'})
+                                     'source': rec['resource'], 'reason': 'Restore attempted; no automatic replay.'})
             try:
                 self.binding_snapshot(view, rec, claim['version'])
                 if not command:
@@ -496,12 +606,16 @@ class Restore:
                 # pause through the normal, revocable pause-only grant; failure
                 # cannot grant admission or cause another native launch.
                 rec, claim = self.commit_binding(view, rec, record_version, claim, result)
+                pause = None
                 try:
-                    self.pause_resource(result['resource'])
+                    pause = self.pause_resource(result['resource'])
                 except VqroError:
                     claim = self.notice(view, rec, 'paused for restart; pause could not be recorded', claim['version'])
                     self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
-                        'binding_version': claim['version'], 'reason': 'paused for restart; pause could not be recorded'})
+                        'source': original['resource'], 'binding_version': claim['version'],
+                        'session': (rec.get('session') or {}).get('id'),
+                        'reason': 'paused for restart; pause could not be recorded'})
+                    self.remember_restore(view, original, rec)
                     return
                 # Live content has a single author. Release BEFORE agents.bind
                 # synchronously publishes, never after it has claimed the view.
@@ -517,7 +631,9 @@ class Restore:
                 self.cards.discard(view)
                 self.menu(view, True)
                 self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
-                    'reason': 'restart', 'state': 'resumed'})
+                    'source': original['resource'], 'pause_receipt': (pause or {}).get('receipt'),
+                    'session': (rec.get('session') or {}).get('id'), 'reason': 'restart', 'state': 'resumed'})
+                self.remember_restore(view, original, rec, pause)
                 self.cleanup(original)
             except ViewSuperseded:
                 raise
@@ -548,7 +664,8 @@ class Restore:
         saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + str(view)})
         record = (saved or {}).get('value')
         attempt = self.attempts.get(str(view)) or {}
-        if not isinstance(record, dict) or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
+        if not isinstance(record, dict) or attempt.get('epoch') != self.ext.epoch \
+                or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
             raise VqroError('No confirmed restored runtime is available; use Start fresh.', 'unavailable')
         if record.get('account_unknown'):
             raise VqroError('cannot unpause: account binding unknown after a switch', 'unavailable')
@@ -564,32 +681,127 @@ class Restore:
         if resource.get('kind') != 'agent' or resource.get('state') != 'live' or not resource.get('available') \
                 or session(resource).get('id') != (record.get('session') or {}).get('id'):
             raise VqroError('Restored agent is unavailable or its session changed; nothing unpaused.', 'unavailable')
-        scope = 'agent:' + rid  # never team:/workspace: and never a runtime launch
-        preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
-        result = self.ext.invoke('coord.scope', {'action': 'resume', 'scope': scope,
-            'expect': preview['expect'], 'op': self.scope_operation('unpause')})
-        if result.get('state') != 'accepted':
-            raise VqroError('Unpause was not confirmed; no automatic retry.', 'unavailable')
-        self.attempts.put(view, dict(attempt, state='unpaused'))
+        claims = self.restored_claims()
+        root = claims.get(rid) or {'view': view, 'source': attempt.get('source'),
+                                  'pause_receipt': attempt.get('pause_receipt'), 'session': attempt.get('session')}
+        current = self.ext.vqro.call('workspace.get', {'key': MEMBERS + rid})
+        marker = mapping(mapping((current or {}).get('value')).get('rekey'))
+        linked = root.get('linked') and marker.get('source') == root.get('source') and marker.get('by') == RESTORE_PRINCIPAL
+        scope = ('team:' if linked else 'agent:') + rid
+        try:
+            preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
+        except VqroError:
+            if not linked:
+                raise
+            scope = 'agent:' + rid
+            preview = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': scope})
+        if not isinstance(preview.get('gates'), dict):
+            raise VqroError('Coordination pause provenance unavailable; nothing unpaused.', 'unavailable')
+        selected, skipped, captures = [], [], {}
+        for target in preview.get('targets', [rid]):
+            claim = root if target == rid else claims.get(target)
+            gate = preview['gates'].get(target) or {}
+            why = None
+            if not claim:
+                why = 'not confirmed restored by this pass'
+            elif gate.get('open'):
+                why = 'already open'
+            elif gate.get('receipt'):
+                if (gate.get('receipt') != claim.get('pause_receipt') or gate.get('reason') != 'restart'
+                        or gate.get('principal') != RESTORE_PRINCIPAL):
+                    why = 'later pause: ' + str(gate.get('reason') or 'unspecified')
+            elif gate.get('reason') != 'default_closed':
+                why = 'pause provenance unknown'
+            if not why:
+                target_view = claim['view']
+                target_record = record if target == rid else mapping((self.ext.vqro.call('workspace.get', {'key': PREFIX + target_view}) or {}).get('value'))
+                try:
+                    target_binding = binding if target == rid else self.binding_snapshot(target_view, target_record)
+                    if target_record.get('resource') != target or target_binding['value'].get('resource') != target:
+                        raise ViewSuperseded()
+                    if target_record.get('account_unknown'):
+                        why = 'account binding unknown'
+                    target_rows = self.ext.vqro.call('resource.list', {'id': target}).get('resources', [])
+                    target_resource = next((row for row in target_rows if row.get('id') == target), {})
+                    expected_session = claim.get('session')
+                    if not expected_session or session(target_resource).get('id') != expected_session \
+                            or (target_record.get('session') or {}).get('id') != expected_session:
+                        why = 'session changed or unavailable'
+                    if not why:
+                        captures[target] = (target_view, target_record, target_binding)
+                except ViewSuperseded:
+                    why = 'view binding changed or publication suspended'
+            if why:
+                skipped.append({'agent': target, 'state': 'skipped', 'reason': label(why, 128)})
+            else:
+                selected.append(target)
+        result = {'state': 'accepted', 'targets': [], 'selected': 0}
+        if selected:
+            result = self.ext.invoke('coord.scope', {'action': 'resume', 'scope': scope, 'only': selected,
+                'available_only': True, 'expect': preview['expect'], 'op': self.scope_operation('unpause')})
+            if result.get('state') != 'accepted':
+                raise VqroError('Unpause was not confirmed; no automatic retry.', 'unavailable')
+        accepted = list(result.get('targets') or [])
+        cursor = result.get('next')
+        while cursor:
+            page = self.ext.invoke('coord.scope', {'action': 'result', 'receipt': result['receipt'], 'page': cursor})
+            accepted.extend(page.get('targets') or [])
+            cursor = page.get('next')
+        outcomes = {row['agent']: row for row in skipped}
+        for target in selected:
+            if target not in accepted:
+                outcomes[target] = {'agent': target, 'state': 'skipped', 'reason': 'unavailable at gate mutation'}
+                continue
+            target_view, target_record, target_binding = captures[target]
+            target_attempt = self.attempts.get(target_view) or {}
+            self.attempts.put(target_view, dict(target_attempt, state='unpaused'))
+            self.finish_unpause(target_view, target_record, target_binding)
+            outcomes[target] = {'agent': target, 'state': 'unpaused'}
+        # Unlinked/failed reports remain in the old forest; expose their hold reason rather than hiding them.
+        if root.get('source'):
+            try:
+                old = self.ext.invoke('coord.scope', {'action': 'inspect', 'scope': 'team:' + root['source']})
+                old_targets = set(old.get('targets') or []) - {root['source']}
+            except VqroError:
+                old_targets = set()
+            known_sources = {claim['source']: (target, claim) for target, claim in claims.items()}
+            plan = self.attempts.get('pass') or {}
+            for target_view, source in (plan.get('sources') or {}).items():
+                if source not in old_targets:
+                    continue
+                target, claim = known_sources.get(source, (source, {}))
+                if target in outcomes:
+                    continue
+                previous = self.attempts.get(target_view) or {}
+                why = claim.get('reason') or previous.get('reason') or 'not restored yet'
+                outcomes[target] = {'agent': target, 'state': 'skipped', 'reason': label(why, 128)}
+        result['members'] = list(outcomes.values())[:MAX_RECORDS]
+        message = 'Unpaused ' + str(len(accepted)) + ' restored agent(s); ' + str(len(outcomes) - len(accepted)) + ' skipped.'
+        reasons = [row['agent'] + ': ' + row['reason'] for row in outcomes.values() if row.get('reason')]
+        if reasons:
+            message += ' ' + '; '.join(reasons[:4])
+        self.ext.notify(label(message, 512), 'ok' if accepted else 'warn')
+        return result
+
+    def finish_unpause(self, view, record, binding):
         try:
             self.binding_snapshot(view, record, binding['version'])
             if view in self.cards:
                 self.ext.publish(view, None)
             try:
-                self.ext.invoke('agents.bind', {'view': view, 'resource': rid, 'expect': binding['version'], 'notice_items': []})
+                self.ext.invoke('agents.bind', {'view': view, 'resource': record['resource'],
+                                               'expect': binding['version'], 'notice_items': []})
             except VqroError as error:
                 if error.kind == 'conflict':
                     raise ViewSuperseded() from error
                 raise
             self.cards.discard(view)
             self.menu(view, False)
-            self.ext.notify('Unpaused this agent only; unpause subagents separately for now.', 'ok')
         except ViewSuperseded:
             self.superseded(view, record, self.ext.epoch)
             self.ext.notify('Unpause accepted for the previous agent; the current pane was preserved.', 'warn')
         except VqroError:
             self.ext.notify('Unpause accepted; pane refresh unconfirmed. Do not replay the command.', 'warn')
-        return result
 
     def fresh(self, args):
         raise VqroError('Start fresh is not available yet.', 'unavailable')
