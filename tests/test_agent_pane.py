@@ -771,6 +771,28 @@ class AgentPane(unittest.TestCase):
         self.assertIn('NEW EPOCH', current)
         self.assertNotIn('OLD EPOCH', current)
 
+    def test_hidden_unfinished_user_keeps_activity_actions_and_tool_tables_coherent(self):
+        values = {
+            ('tool', 'a'): {'position': 1, 'title': 'read', 'status': 'completed', 'input': {'path': 'A'}},
+            ('message', 'hidden'): {'position': 2, 'role': 'user', 'content': [], 'final': False},
+            ('tool', 'b'): {'position': 3, 'title': 'read', 'status': 'completed', 'input': {'path': 'B'}},
+        }
+        self.feed(snapshot(values))
+        rows = self.core.live['agents-r2']['items']
+        self.assertNotIn('User · writing…', json.dumps(rows, ensure_ascii=False))
+        groups = [row for row in rows if row.get('id', '').startswith('g:')]
+        runs = agent_transcript.tool_runs({key: (1, value) for key, value in values.items()})
+        for group in groups:
+            action = next(action for action in group['actions'] if action['command'] == 'agents.tools')
+            run_id = action['args']['run']
+            inline = [row['id'] for row in group['children'] if row.get('id', '').startswith('t:')]
+            self.assertEqual(inline, ['t:' + eid for eid, _ in runs[run_id]],
+                             'the Table action must name exactly the tools drawn in its Activity')
+            popup = self.agents.tools_panel(self.core.resources['r2'], run_id)
+            self.assertEqual(inline, [row['id'] for row in popup['items'] if row.get('id', '').startswith('t:')])
+        self.assertEqual([group['id'] for group in groups], ['g:a', 'g:b'],
+                         'a suppressed user entry still delimits native tool runs')
+
     def test_parent_tool_table_and_scoped_inline_tools_do_not_cross_scopes(self):
         self.feed(snapshot({
             ('child', 'review'): {'parent': None, 'items': 'scoped'},

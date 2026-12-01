@@ -1054,12 +1054,13 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
             continue
         if run_goes_on(kind, eid, value):
             continue  # nothing to show: it doesn't end the Activity either (the same rule as tool_runs)
+        end_tools()
         # An unfinished native user echo without recorded origin is not a typing indicator.
+        # It still ends the tool run, as in tool_runs(), so each Table action matches its Activity.
         # Keep the entity, so its finalized message remains visible; never suppress an attributed sender.
         if kind == "message" and value.get("role") == "user" and value.get("final") is False \
                 and names.sender(value)[2] == "user":
             continue
-        end_tools()
         if kind == "message":
             if value.get("final") is not False and not content_rows(value.get("content")) and not thought_text(value) \
                     and not (isinstance(value.get("delivery"), str) and value["delivery"] in receipts):
