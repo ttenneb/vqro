@@ -774,8 +774,13 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Slice 5 resumes from 300b05a9 with bounded internal create/edit/definition and graph planners. Sixty tasking tests
   pass, including opposite-edge CAS race, separate parent cycles, 32 maximum-length prerequisite ids, submission
   no-recreation, latest cut persistence and reviewer-only transfer preserving a submitted fixture. Public lifecycle
-  commands, claims/results/acceptance and terminal escape remain in progress. No native effects, installation,
-  live use or maximum-load/interference qualification claimed.
+  command registration and terminal escape remain in progress.
+- Slice 5 worker/reviewer planners add assignment, explicit no-expiry claim/release/reconcile, immutable compact
+  reports/submission and exact acceptance/request-changes with no default self-acceptance. Ten lifecycle component
+  tests pass, including two-claim race, restart/old-token fencing, late evidence after transfer, no automatic rights
+  transfer, immutable report identity, owner-only explicit override and funded max-generation release. Public
+  callback/boot schema/terminal escape are not yet complete; no native effects, installation, live use or
+  maximum-load/interference qualification claimed.
 
 ## Current layout row without a tag (2026-11-30)
 

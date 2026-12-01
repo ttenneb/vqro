@@ -270,5 +270,31 @@ Task partitions remain 3840 B definition/owner/claim/admin, 2304 B prerequisite 
 candidate, exact reviewer/owner acceptance and a maximum-width latest decision cut within those SAME envelopes.
 The task retains its latest decision witness beyond receipt eviction; historical operation retention remains
 bounded. Count/text maxima do not promise every combination fits. Oversize definitions refuse without truncation;
-report/admin history overflow requires an explicit successor rather than deleting evidence. Assignment, claims,
-reports, acceptance and terminal escape are the remaining slice 5 planners, not inferred completed by this step.
+report/admin history overflow requires an explicit successor rather than deleting evidence.
+
+## 9. Explicit worker and reviewer planners (slice 5, not registered yet)
+
+Assignment requires manage rights, records a reason, clears claim/candidate and fences the prior generation;
+ownership survives worker disappearance and release. Work rights do not imply assignment or acceptance rights.
+An assigned owner (or authorized self-claim of null ownership) explicitly claims ready open work. Claims do not
+expire. Normal worker writes carry exact task CAS, generation, authority incarnation and any recorded binding.
+Bindings are asserted endpoint/session references, not physical execution exclusion or authenticated native route
+proof. Transfer never stops an already-running worker; it only fences canonical task writes. Late evidence is
+explicitly labelled and cannot select a candidate or acquire a claim.
+
+Restart preserves old claims/results, requiring explicit owner confirmation under a NEW generation/incarnation
+(or reasoned manager transfer). It never resumes inbox gates or invokes an agent. Holds, unsatisfied prerequisites
+and changed accepted-result bases block submit/accept; an open task records its current accepted basis on claim.
+
+Reports are immutable attributed compact assertions, at most eight and within the 2048 B shared reports/history
+partition. A manifest reference requires explicit host/locator and lowercase SHA256; its presence does not prove
+an artifact exists or a validation ran. Failed/blocked reports do not complete/cancel a task. Submit selects one
+current-generation/current-definition candidate and clears the claim; it is not acceptance.
+
+Acceptance requires the recorded reviewer plus task.accept, exact current task/candidate/definition and accepted
+prerequisite basis. Worker self-acceptance is denied even with accept rights; only a reasoned explicit workspace
+owner override permits it. The tuple stores exact report-id/report/definition/basis digests, actual accepting
+principal, time and bounded reason. A replacement reviewer gains no implicit grant and can inspect the SAME
+submitted report without rewriting it. Request-changes preserves reports and requires a new claim/report.
+Funded release remains legal at the maximum generation without wrapping a token; new claim then requires a
+successor. Terminal closure/successor and public registration are the remaining slice 5 work.

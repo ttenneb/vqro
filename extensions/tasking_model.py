@@ -304,15 +304,225 @@ class Tasks:
             self._graph(tx, task["id"], project)
         return {"state": task["state"], "definition_rev": task["definition_rev"]}
 
+    @staticmethod
+    def _binding(args):
+        value = args.get("binding")
+        if value is None:
+            return None
+        if not isinstance(value, dict) or len(canonical(value)) > 256:
+            fail("too_large")
+        shallow_json(value)
+        return {"value": copy.deepcopy(value), "provenance": "asserted"}
+
+    @staticmethod
+    def _touch(task, decision, action):
+        task["updated_ms"] = decision["at_ms"]
+        task["decision"] = phase_cut(action, decision)
+
+    def _require_claim(self, tx, task, args, decision):
+        if task["owner"] != decision["principal"]:
+            fail("not_owner")
+        claim = task["claim"]
+        if task["state"] != "active" or not isinstance(claim, dict):
+            fail("stale_claim")
+        if (type(args.get("generation")) is not int or args["generation"] != task["attempt_generation"] or
+                args["generation"] != claim["generation"] or claim["principal"] != decision["principal"]):
+            fail("stale_claim")
+        if claim["incarnation"] != tx.get("meta")["incarnation"]:
+            fail("reconciliation_required")
+        if args.get("incarnation") != claim["incarnation"]:
+            fail("stale_claim")
+        if claim["binding"] is not None and self._binding(args) != claim["binding"]:
+            fail("stale_binding")
+        return claim
+
+    def _current_basis(self, tx, task):
+        basis = self._basis(tx, task)
+        if basis != task["basis"]:
+            fail("dependency_changed")
+        return basis
+
+    def _assign(self, tx, policy, decision, args, project):
+        key, task = self._task(tx, args, project)
+        if task["state"] in TERMINAL or task["closure"] is not None:
+            fail("conflict")
+        before = digest(task["owner"])
+        task.update(owner=principal(args.get("owner"), optional=True), claim=None, candidate=None, state="open",
+                    attempt_generation=increment(task["attempt_generation"]))
+        self._change(task, decision, args.get("reason"), before, kind="owner", after=digest(task["owner"]))
+        self._touch(task, decision, "assign")
+        self._fit(task, policy)
+        tx.put(key, task, expect=args["expect"])
+        return {"state": "open", "generation": task["attempt_generation"]}
+
+    def _claim(self, tx, policy, decision, args, project):
+        key, task = self._task(tx, args, project)
+        if task["state"] != "open" or task["closure"] is not None:
+            fail("conflict")
+        if task["owner"] not in (None, decision["principal"]):
+            fail("not_owner")
+        task["basis"] = self._basis(tx, task)
+        task["owner"] = decision["principal"]
+        task["attempt_generation"] = increment(task["attempt_generation"])
+        task["claim"] = {"principal": decision["principal"], "generation": task["attempt_generation"],
+                         "claimed_ms": decision["at_ms"], "incarnation": tx.get("meta")["incarnation"],
+                         "basis_sha256": digest(task["basis"]), "binding": self._binding(args)}
+        task.update(state="active", candidate=None)
+        self._touch(task, decision, "claim")
+        self._fit(task, policy)
+        tx.put(key, task, expect=args["expect"])
+        return {"state": "active", "generation": task["attempt_generation"], "incarnation": task["claim"]["incarnation"]}
+
+    def _release(self, tx, policy, decision, args, project):
+        key, task = self._task(tx, args, project)
+        self._require_claim(tx, task, args, decision)
+        task.update(claim=None, state="open", candidate=None, attempt_generation=min(MAX, task["attempt_generation"] + 1))
+        self._touch(task, decision, "release")
+        self._fit(task, policy)
+        tx.put(key, task, expect=args["expect"])
+        return {"state": "open", "generation": task["attempt_generation"]}
+
+    def _reconcile(self, tx, policy, decision, args, project):
+        key, task = self._task(tx, args, project)
+        claim = task["claim"]
+        if args.get("action") != "confirm" or task["state"] != "active" or not isinstance(claim, dict):
+            fail("conflict")
+        if task["owner"] != decision["principal"] or claim["principal"] != decision["principal"]:
+            fail("not_owner")
+        if (type(args.get("generation")) is not int or args["generation"] != claim["generation"] or
+                args.get("incarnation") != claim["incarnation"]):
+            fail("stale_claim")
+        if claim["incarnation"] == tx.get("meta")["incarnation"]:
+            fail("conflict")
+        self._current_basis(tx, task)
+        task["attempt_generation"] = increment(task["attempt_generation"])
+        claim.update(generation=task["attempt_generation"], incarnation=tx.get("meta")["incarnation"],
+                     claimed_ms=decision["at_ms"], basis_sha256=digest(task["basis"]))
+        if "binding" in args:
+            claim["binding"] = self._binding(args)
+        self._touch(task, decision, "reconcile")
+        self._fit(task, policy)
+        tx.put(key, task, expect=args["expect"])
+        return {"state": "active", "generation": task["attempt_generation"], "incarnation": claim["incarnation"]}
+
+    def _append_report(self, tx, task, args, decision, *, submitted=False):
+        body = args.get("report")
+        if not isinstance(body, dict):
+            fail("invalid")
+        identifier = _string(body.get("id"), "report id", 64)
+        outcome = body.get("outcome", "candidate" if submitted else None)
+        if outcome not in ("candidate", "blocked", "failed", "late") or (submitted and outcome != "candidate"):
+            fail("invalid")
+        late = outcome == "late"
+        if not late:
+            self._require_claim(tx, task, args, decision)
+            if type(args.get("definition_rev")) is not int or args["definition_rev"] != task["definition_rev"]:
+                fail("conflict")
+            if outcome == "candidate":
+                self._current_basis(tx, task)
+        generation = _integer(args.get("generation"), "report generation", 0, task["attempt_generation"])
+        revision = _integer(args.get("definition_rev"), "report definition", 1, task["definition_rev"])
+        manifest = body.get("manifest")
+        if not isinstance(manifest, dict):
+            fail("invalid")
+        sha = manifest.get("sha256")
+        if not isinstance(sha, str) or len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+            fail("invalid")
+        evidence = {"sha256": sha, "host": text(manifest.get("host"), "manifest host", 256, empty=False),
+                    "locator": text(manifest.get("locator"), "manifest locator", 4096, empty=False)}
+        report = {"v": 0, "id": identifier, "author": decision["principal"], "definition_rev": revision,
+                  "generation": generation, "outcome": outcome,
+                  "summary": text(body.get("summary"), "report summary", 1024, empty=False),
+                  "manifest": evidence, "at_ms": decision["at_ms"]}
+        if len(canonical(report)) > 2048 or len(task["reports"]) >= 8:
+            fail("successor_required")
+        if any(digest(old["id"]) == digest(identifier) for old in task["reports"]):
+            fail("conflict")
+        task["reports"].append(report)
+        return report
+
+    def _report(self, tx, policy, decision, args, project):
+        key, task = self._task(tx, args, project)
+        report = self._append_report(tx, task, args, decision)
+        self._touch(task, decision, "report")
+        self._fit(task, policy)
+        tx.put(key, task, expect=args["expect"])
+        return {"state": "recorded", "report_sha256": digest(report)}
+
+    def _submit(self, tx, policy, decision, args, project):
+        key, task = self._task(tx, args, project)
+        self._require_claim(tx, task, args, decision)
+        self._current_basis(tx, task)
+        if type(args.get("definition_rev")) is not int or args["definition_rev"] != task["definition_rev"]:
+            fail("conflict")
+        if "report_id" in args:
+            if "report" in args:
+                fail("invalid")
+            identifier = _string(args["report_id"], "report id", 64)
+            report = next((row for row in task["reports"] if row["id"] == identifier), None)
+            if report is None:
+                fail("not_found")
+        else:
+            report = self._append_report(tx, task, args, decision, submitted=True)
+        if (report["outcome"] != "candidate" or report["author"] != decision["principal"] or
+                report["generation"] != task["attempt_generation"] or report["definition_rev"] != task["definition_rev"]):
+            fail("stale_report")
+        task.update(state="submitted", candidate=digest(report["id"]), claim=None)
+        self._touch(task, decision, "submit")
+        self._fit(task, policy)
+        tx.put(key, task, expect=args["expect"])
+        return {"state": "submitted", "candidate": task["candidate"]}
+
+    def _decide(self, tx, policy, decision, args, project):
+        key, task = self._task(tx, args, project)
+        if (task["state"] != "submitted" or args.get("candidate") != task["candidate"] or
+                type(args.get("definition_rev")) is not int or args["definition_rev"] != task["definition_rev"]):
+            fail("conflict")
+        override = args.get("override") is True and decision["principal"] == policy.owner
+        if decision["principal"] != task["reviewer"] and not override:
+            fail("not_reviewer")
+        report = next((row for row in task["reports"] if digest(row["id"]) == task["candidate"]), None)
+        if report is None or report["outcome"] != "candidate" or report["definition_rev"] != task["definition_rev"]:
+            fail("stale_report")
+        reason = text(args.get("reason"), "review reason", 256, empty=False)
+        if len(canonical(reason)) > 256:
+            fail("too_large")
+        action = args.get("action")
+        if action == "request_changes":
+            old = task["candidate"]
+            task.update(state="open", candidate=None, claim=None,
+                        attempt_generation=min(MAX, task["attempt_generation"] + 1))
+            self._change(task, decision, reason, old, kind="request_changes", after=digest(reason))
+        elif action == "accept":
+            if decision["principal"] in (task["owner"], report["author"]) and not override:
+                fail("self_accept")
+            self._current_basis(tx, task)
+            task["acceptance"] = [0, decision["principal"], digest(report["id"]), digest(report),
+                                  task["definition_digest"], digest(task["basis"]), decision["at_ms"], reason]
+            task.update(state="accepted", claim=None)
+        else:
+            fail("invalid")
+        self._touch(task, decision, "request_changes" if action == "request_changes" else "accept")
+        self._fit(task, policy)
+        tx.put(key, task, expect=args["expect"])
+        return {"state": task["state"], **({"acceptance_sha256": digest(task["acceptance"])} if action == "accept" else {})}
+
     def run(self, command, args, context):
         if not isinstance(args, dict):
             fail("invalid")
         project = _string(args.get("project"), "task project")
         if command == "create":
             right, handler = "task.create", self._create
-        elif command == "edit":
-            right, handler = "task.manage", self._edit
+        elif command in ("edit", "assign"):
+            right, handler = "task.manage", {"edit": self._edit, "assign": self._assign}[command]
+        elif command in ("claim", "release", "reconcile", "report", "submit"):
+            right = "task.work"
+            handler = {"claim": self._claim, "release": self._release, "reconcile": self._reconcile,
+                       "report": self._report, "submit": self._submit}[command]
+        elif command == "decide":
+            right, handler = "task.accept", self._decide
         else:
             fail("invalid")
         return self.authority.mutate("tasking." + command, args, context, right=right, project=project,
-                                     plan=lambda tx, policy, decision: handler(tx, policy, decision, args, project))
+                                     plan=lambda tx, policy, decision: handler(tx, policy, decision, args, project),
+                                     control=command in ("release", "reconcile", "submit", "decide"))
