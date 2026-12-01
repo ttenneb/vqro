@@ -105,6 +105,7 @@ def close(args):
         targets = close_targets(ext, [view] if view else [], args)
         guards = close_guards(ext, [view] if view else [])
     guarded = dict(args, _close_targets=targets)
+    replacement = {}  # one known successful fallback shell, retained outside CAS retries
     rid = targets['bindings'].get(view)
     elsewhere = [v for k, e in ext.entries.items() if k.startswith("layout/") for v in views_in(e["value"])]
     if view in elsewhere:
@@ -139,24 +140,26 @@ def close(args):
             if now is None or (node_at(now, ctx["path"]) or {}).get("view") != view:
                 raise VqroError("stopped it, but the pane moved meanwhile; close it again", "invalid")
             close_targets(ext, [view] if view else [], guarded, after_stop=True)
-            return remove_pane(args, ctx, key, now_version, now, guards)
+            return remove_pane(args, ctx, key, now_version, now, guards, replacement)
         ext.fresh()
         reply = ext.retrying(attempt) or {"client": {}}
     else:
-        reply = remove_pane(args, ctx, key, ver, root, guards) or {"client": {}}
+        reply = remove_pane(args, ctx, key, ver, root, guards, replacement) or {"client": {}}
     if args.get("stop") or args.get("keep"):
         reply["client"]["close"] = True  # from the popup
     return reply if reply["client"] else None
 
 
-def remove_pane(args, ctx, key, ver, root, guards):
+def remove_pane(args, ctx, key, ver, root, guards, replacement):
     path = ctx["path"]
     shell = None
     parent = node_at(root, path[:-1]) if path else None
     i = path[-1] if path else None
     if not path or ("tabs" in parent and len(parent["tabs"]) <= 1):
         # The only pane (or the last tab's whole content): replace it with a new shell, as tabs.open would.
-        shell, view_id = new_shell(key, ver, ext.layout_folder(args))
+        if not replacement:
+            replacement['resource'], replacement['view'] = new_shell(key, ver, ext.layout_folder(args))
+        shell, view_id = replacement['resource'], replacement['view']
         if not path:
             root = {"view": view_id}
         else:
