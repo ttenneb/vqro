@@ -25,6 +25,8 @@ operational domain before any native effect. It starts a new backend terminal, w
 per-launch hook/plugin wiring, using literal `claude --resume <id>` or `pi --session <file>`. No input is sent.
 A live terminal plus the requested native session report is confirmation; terminal spawn alone is not.
 A live/disconnected original terminal or an already-running matching native session refuses another launch.
+Known validation/preparation refusals use `restore_pre_spawn_refused`, only before `resource.spawn` is called.
+Generic dispatch errors are never reclassified as evidence that nothing spawned.
 Claude and Pi tier-1 keys share the corresponding structured runtime's de-duplication identity.
 
 The original terminal view is CAS-repointed, never typed into or replaced with an agent panel. Known
@@ -45,6 +47,8 @@ A newer unrelated pause stays closed. Reporting re-key and cascades reuse the ex
   exact native confirmation and failed/unknown outcomes.
 - `tests/test_tier1_restore.py`: reservations/adoption, same-pane binding, session de-duplication, owned shell
   fallback, across-epoch no-replay, explicit Unpause and concurrent pane edits.
+- `tests/test_tier1_restore_connector.py`: actual launcher-to-policy missing-account-plugin refusal,
+  owned shell fallback and visible cause, without mocking the native restore helper.
 - `tests/tier1_restore_e2e.py`: private core/tmux and fake native Claude/Pi CLIs, persisted native reports,
   backend/core restart, same pane/session/folder, closed restart gates and owner Unpause. The fake Pi runtime
   emits the documented native observation shape; actual plugin hooks are tested separately above. This is not
