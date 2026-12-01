@@ -753,8 +753,11 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   recovery; core caller attribution/live proofs, never body identity, authorize writes. Forty-two tasking component
   tests, 27 SDK regressions and manifest dependency checks pass. A private actual-core smoke confirms 16 MiB /
   8192 records, attributed refusal receipts and unchanged workspace undo history; copied Python/core hashes are
-  captured by `scripts/probes/tasking_storage.py`. Public-glue review and background quick gate pending; no lifecycle,
-  native effects, installation, live use or maximum-load/interference qualification claimed.
+  captured by `scripts/probes/tasking_storage.py`. Public glue 9d2444fe passed independent review and an independent
+  private actual-core smoke. Its quick gate found a stale 27-manifest test expectation (now 28; tasking is explicitly
+  disabled) and cached Rust test artifacts referencing the removed short checkout. The count assertion is corrected;
+  package artifacts must be rebuilt at the current checkout before rerun. No lifecycle, native effects,
+  installation, live use or maximum-load/interference qualification claimed.
 
 ## Current layout row without a tag (2026-11-30)
 
