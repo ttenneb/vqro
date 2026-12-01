@@ -58,7 +58,7 @@ def main():
 
     try:
         ext, state = root / "ext", root / "state"
-        shutil.copytree(REPO / "extensions", ext, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(REPO / "extensions", ext, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
         shutil.copytree(REPO / "integrations/pi", ext / "tier1", dirs_exist_ok=True)
         defaults = json.loads((ext / "defaults.json").read_text())
         for declaration in defaults["extensions"]:

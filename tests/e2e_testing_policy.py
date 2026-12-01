@@ -43,7 +43,7 @@ def main():
         raise TimeoutError(str(last))
     try:
         ext, state = root / "ext", root / "state"
-        shutil.copytree(REPO / "extensions", ext, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(REPO / "extensions", ext, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
         defaults = json.loads((ext / "defaults.json").read_text())
         for declaration in defaults["extensions"]:
             declaration["enabled"] = False
