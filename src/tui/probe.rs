@@ -112,7 +112,7 @@ mod tests {
     use crate::rpc::Incoming;
 
     fn attached(connection: u64) -> super::super::Msg {
-        super::super::Msg::Attached { connection, view:"idle".into(), resource:"r1".into(), result:Ok(7) }
+        super::super::Msg::Attached { connection, attachment:0, view:"idle".into(), resource:"r1".into(), result:Ok(7) }
     }
 
     #[test]

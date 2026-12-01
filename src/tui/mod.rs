@@ -92,6 +92,8 @@ struct Term {
     emu: Emulator,
     size: (u16, u16),
     attaching: bool,
+    /// Identity of this attach attempt, including across removal and restoration of the same view/resource.
+    attachment: u64,
     closed: Option<String>,
     retry_at: Option<std::time::Instant>,
     /// Extended key reporting the program asked for (kitty protocol, modifyOtherKeys), from its output.
@@ -202,7 +204,7 @@ impl Item {
 }
 
 enum Msg {
-    Attached { connection: u64, view: String, resource: String, result: Result<u64, String> },
+    Attached { connection: u64, attachment: u64, view: String, resource: String, result: Result<u64, String> },
     Info(String),
     /// A command finished: say so unless something newer took the status line.
     Done(String),
@@ -219,7 +221,7 @@ enum Msg {
     ShowLayout(String),
     /// A stream's ordered input sender found its queue empty after `n` items: if nothing was queued
     /// since, its input can go direct again.
-    InputIdle(String, u64),
+    InputIdle { connection: u64, view: String, stream: u64, done: u64 },
 }
 
 /// Where things were drawn last frame, for mouse hit-testing.
@@ -315,6 +317,8 @@ struct App {
     under: Option<Overlay>,
     /// Streams with a paste in progress: all their input goes through this ordered sender until idle.
     input_queues: HashMap<String, (mpsc::UnboundedSender<Vec<u8>>, u64)>,
+    input_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
+    next_attachment: u64,
     /// Each terminal view's current stream, shared with paste senders so a paste interrupted by a
     /// reattach (a gap ends a stream) continues on the view's new stream.
     view_streams: Arc<Mutex<HashMap<String, u64>>>,
@@ -652,7 +656,7 @@ impl App {
             leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
-            under: None, input_queues: HashMap::new(), view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
+            under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None,
             quit: false, connected: true, connection: 0,
             generation: 0, resyncing: false, buffered: Vec::new(), buffered_bytes: 0, recovery_only: false, retry_snapshot: None, snapshot_retries: 0,
@@ -662,6 +666,9 @@ impl App {
     fn disconnected(&mut self) {
         self.message = "core disconnected, reconnecting…".into();
         self.connected = false;
+        for (_, task) in self.input_tasks.drain() { task.abort(); }
+        self.input_queues.clear();
+        self.view_streams.lock().unwrap().clear();
         self.connection += 1;
         self.generation += 1;
         self.resyncing = false;
@@ -675,6 +682,9 @@ impl App {
         self.peer = peer;
         self.connected = true;
         self.typed = None; // stream ids belong to a connection
+        for (_, task) in self.input_tasks.drain() { task.abort(); }
+        self.input_queues.clear();
+        self.view_streams.lock().unwrap().clear();
         self.terms.clear();
         self.stream_view.clear();
         self.early.clear();
@@ -725,6 +735,7 @@ impl App {
         self.panel_dependencies.lock().unwrap().clear();
         for state in self.pstate.values_mut() { state.prepared = None; }
         let was_safe = self.ws.load(snap);
+        self.retire_stale_terminals();
         self.resync_lazy_panels(None);
         self.safe_mode_changed(self.ws.safe_mode, was_safe);
         self.settle_pending_popup();
@@ -835,7 +846,10 @@ impl App {
     }
 
     fn on_event_record(&mut self, ev: &Value) {
-        for change in self.ws.apply(ev) {
+        let changes = self.ws.apply(ev);
+        // Resolve after the whole transaction, once: fallback ancestors can change any leaf's target.
+        if changes.iter().any(|change| matches!(change, Change::View(_))) { self.retire_stale_terminals(); }
+        for change in changes {
             match change {
                 Change::Resync => return self.resync(),
                 Change::View(view) => {
@@ -933,11 +947,12 @@ impl App {
                 self.zoomed = None;
                 self.pending_focus = Some(view);
             }
-            Msg::InputIdle(view, done) => {
-                // Everything queued was sent: dropping the sender ends the task, and input goes direct
-                // again without overtaking anything.
-                if self.input_queues.get(&view).is_some_and(|(_, queued)| *queued == done) {
+            Msg::InputIdle { connection, view, stream, done } => {
+                // Ignore completion from a retired queue, including across reconnect.
+                if connection == self.connection && self.stream_view.get(&stream) == Some(&view)
+                    && self.input_queues.get(&view).is_some_and(|(_, queued)| *queued == done) {
                     self.input_queues.remove(&view);
+                    self.input_tasks.remove(&view);
                 }
             }
             Msg::ClosePopup => {
@@ -945,21 +960,13 @@ impl App {
                     self.overlay = None;
                 }
             }
-            Msg::Attached { connection, view, resource, result } => {
+            Msg::Attached { connection, attachment, view, resource, result } => {
                 // Stream ids are scoped to a connection. Never close or adopt a stale id on the new peer.
                 if connection != self.connection || !self.connected {
                     return;
                 }
-                let Some(t) = self.terms.get_mut(&view) else {
-                    if let Ok(sid) = result {
-                        self.early.remove(&sid);
-                        self.early_closed.remove(&sid);
-                        self.peer.notify("stream.close", json!({"stream": sid}));
-                    }
-                    return;
-                };
-                t.attaching = false;
-                if t.resource != resource {
+                if !self.is_current_terminal(&view, &resource)
+                    || !self.terms.get(&view).is_some_and(|t| t.resource == resource && t.attachment == attachment) {
                     if let Ok(sid) = result {
                         self.early.remove(&sid);
                         self.early_closed.remove(&sid);
@@ -967,6 +974,8 @@ impl App {
                     }
                     return;
                 }
+                let t = self.terms.get_mut(&view).unwrap();
+                t.attaching = false;
                 match result {
                     Ok(sid) => {
                         if let Some(reason) = self.early_closed.remove(&sid) {
@@ -1024,6 +1033,7 @@ impl App {
 
     fn send_to_focused(&mut self, bytes: Vec<u8>) {
         let Some(view) = self.leaves.get(self.focus).cloned() else { return };
+        if !self.current_terminal_input(&view) { return; }
         if let Some(t) = self.terms.get_mut(&view) {
             t.emu.set_scroll_offset(0);
             if let Some(sid) = t.stream {
@@ -1043,8 +1053,16 @@ impl App {
     /// Input for a stream, in order. Direct, unless a paste is still being sent on that stream: then
     /// it queues behind the paste so keys never overtake it.
     fn send_input(&mut self, sid: u64, bytes: Vec<u8>) {
+        let Some(view) = self.stream_view.get(&sid).cloned() else {
+            self.message = "not sent: this terminal stream is no longer current".into();
+            return;
+        };
+        if !self.current_terminal_input(&view) { return; }
+        if self.terms.get(&view).and_then(|t| t.stream) != Some(sid) {
+            self.message = "not sent: this terminal stream is no longer current".into();
+            return;
+        }
         self.typed = Some((sid, std::time::Instant::now()));
-        let view = self.stream_view.get(&sid).cloned().unwrap_or_default();
         if let Some((tx, queued)) = self.input_queues.get_mut(&view) {
             if tx.send(bytes.clone()).is_ok() {
                 *queued += 1;
@@ -1061,6 +1079,7 @@ impl App {
     /// nothing is sent. A failure part-way says how much was sent; nothing is resent after an error.
     fn paste(&mut self, text: &str) {
         let Some(view) = self.leaves.get(self.focus).cloned() else { return };
+        if !self.current_terminal_input(&view) { return; }
         let Some(t) = self.terms.get_mut(&view) else { return };
         let Some(sid) = t.stream else {
             self.message = "paste not sent: the terminal is not attached".into();
@@ -1081,14 +1100,16 @@ impl App {
         let _ = tx.send(bytes);
         self.input_queues.insert(view.clone(), (tx, 1));
         let (peer, msgs, streams) = (self.peer.clone(), self.tx.clone(), self.view_streams.clone());
-        tokio::spawn(async move {
+        let connection = self.connection;
+        let task_view = view.clone();
+        let task = tokio::spawn(async move {
             let mut done: u64 = 0;
             let mut sid = sid;
             loop {
                 let item = match rx.try_recv() {
                     Ok(item) => item,
                     Err(mpsc::error::TryRecvError::Empty) => {
-                        let _ = msgs.send(Msg::InputIdle(view.clone(), done));
+                        let _ = msgs.send(Msg::InputIdle { connection, view: view.clone(), stream: sid, done });
                         match rx.recv().await {
                             Some(item) => item,
                             None => break,
@@ -1135,6 +1156,7 @@ impl App {
                 }
             }
         });
+        self.input_tasks.insert(task_view, task);
     }
 
     fn on_key(&mut self, k: KeyEvent) {
@@ -1197,6 +1219,46 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Only the currently resolved terminal authorizes effects; a cached emulator is not authority.
+    fn terminal_resource(&self, view: &str) -> Option<&str> {
+        let shown = self.shown_view(view).0?;
+        let value = self.ws.entries.get(&format!("view/{shown}"))?;
+        (value["kind"] == "terminal").then(|| value["resource"].as_str()).flatten()
+    }
+
+    fn is_current_terminal(&self, view: &str, resource: &str) -> bool {
+        self.terminal_resource(view) == Some(resource)
+    }
+
+    fn current_terminal_input(&mut self, view: &str) -> bool {
+        if self.terms.get(view).is_some_and(|t| self.is_current_terminal(view, &t.resource)) { return true; }
+        self.message = "not sent: this view is no longer that terminal".into();
+        false
+    }
+
+    fn retire_terminal(&mut self, view: &str) {
+        // Cancel the worker, not just its sender: it may already be sending a large queued paste.
+        if let Some(task) = self.input_tasks.remove(view) { task.abort(); }
+        self.input_queues.remove(view);
+        self.view_streams.lock().unwrap().remove(view);
+        let term = self.terms.remove(view);
+        let mut streams: HashSet<_> = self.stream_view.iter().filter(|(_, v)| v.as_str() == view).map(|(sid, _)| *sid).collect();
+        streams.extend(term.and_then(|t| t.stream));
+        for sid in streams {
+            self.stream_view.remove(&sid);
+            self.early.remove(&sid);
+            self.early_closed.remove(&sid);
+            if self.typed.is_some_and(|(typed, _)| typed == sid) { self.typed = None; }
+            self.peer.notify("stream.close", json!({"stream":sid}));
+        }
+        if self.mouse_owner.as_deref() == Some(view) { self.mouse_owner = None; }
+    }
+
+    fn retire_stale_terminals(&mut self) {
+        let stale: Vec<_> = self.terms.iter().filter(|(view, t)| !self.is_current_terminal(view, &t.resource)).map(|(view, _)| view.clone()).collect();
+        for view in stale { self.retire_terminal(&view); }
     }
 
     /// The kind actually drawn for a view: its own, or its fallback's when this client can't render it.
@@ -3071,9 +3133,9 @@ impl App {
         let row = m.row.saturating_sub(inner.y).min(inner.height.saturating_sub(1));
         let (mode, encoding) = t.emu.mouse();
         let Some(bytes) = mouse::encode(m, col, row, mode, encoding) else { return false };
-        if let Some(sid) = t.stream {
-            self.send_input(sid, bytes);
-        }
+        let sid = t.stream;
+        if !self.current_terminal_input(view) { return false; }
+        if let Some(sid) = sid { self.send_input(sid, bytes); }
         true
     }
 
@@ -3270,14 +3332,7 @@ impl App {
         self.autofocus();
         // Drop terminals no longer shown.
         let gone: Vec<String> = self.terms.keys().filter(|v| !self.leaves.contains(v)).cloned().collect();
-        for v in gone {
-            if let Some(t) = self.terms.remove(&v) {
-                if let Some(sid) = t.stream {
-                    self.stream_view.remove(&sid);
-                    self.peer.notify("stream.close", json!({"stream": sid}));
-                }
-            }
-        }
+        for v in gone { self.retire_terminal(&v); }
         let mut cursor = None;
         let leaves = hit.leaves.clone();
         self.hit = hit;
@@ -3358,6 +3413,7 @@ impl App {
                     emu: Emulator::with_engine(engine, inner.width, inner.height, lines),
                     size: (inner.width, inner.height),
                     attaching: false,
+                    attachment: 0,
                     closed: None,
                     retry_at: None, modes: Default::default(),
                 });
@@ -3368,7 +3424,7 @@ impl App {
                         self.stream_view.remove(&sid);
                         self.peer.notify("stream.close", json!({"stream": sid}));
                     }
-                    *t = Term { resource: rid.clone(), stream: None, emu: Emulator::with_engine(engine, inner.width, inner.height, lines), size: (inner.width, inner.height), attaching: false, closed: None, retry_at: None, modes: Default::default() };
+                    *t = Term { resource: rid.clone(), stream: None, emu: Emulator::with_engine(engine, inner.width, inner.height, lines), size: (inner.width, inner.height), attaching: false, attachment: 0, closed: None, retry_at: None, modes: Default::default() };
                 }
                 if let Some(why) = t.emu.fallback() {
                     // Say once per reason that the chosen engine isn't running (the pane still works on vt100).
@@ -3400,6 +3456,9 @@ impl App {
                 }
                 if self.connected && t.can_attach(live, std::time::Instant::now()) {
                     t.begin_attach();
+                    self.next_attachment += 1;
+                    t.attachment = self.next_attachment;
+                    let attachment = t.attachment;
                     let (peer, tx, view, rid) = (self.peer.clone(), self.tx.clone(), view.to_string(), rid.clone());
                     let (cols, rows) = (inner.width, inner.height);
                     let connection = self.connection;
@@ -3410,7 +3469,7 @@ impl App {
                             .await
                             .map(|r| r["stream"].as_u64().unwrap_or(0))
                             .map_err(|e| e.to_string());
-                        let _ = tx.send(Msg::Attached { connection, view, resource: rid, result });
+                        let _ = tx.send(Msg::Attached { connection, attachment, view, resource: rid, result });
                     });
                 }
                 t.emu.draw(f.buffer_mut(), inner);
@@ -4106,7 +4165,7 @@ mod tests {
         app.load(&json!({"epoch":"e","seq":1,"entries":{"view/v":{"value":{"kind":"terminal","resource":"r1"}}},"resources":[{"id":"r1","kind":"terminal","state":"live"}]}));
         let mut emu = Emulator::new(20, 3, 100);
         emu.process(b"one alpha\r\ntwo /tmp/x.log\r\nthree alpha\r\nfour\r\nfive alpha");
-        app.terms.insert("v".into(), Term { resource: "r1".into(), stream: None, emu, size: (20, 3), attaching: false, closed: None, retry_at: None, modes: Default::default() });
+        app.terms.insert("v".into(), Term { resource: "r1".into(), stream: None, emu, size: (20, 3), attaching: false, attachment: 0, closed: None, retry_at: None, modes: Default::default() });
         app.leaves = vec!["v".into()];
         let inner = Rect::new(1, 1, 20, 3);
         app.hit.leaves = vec![("v".into(), Rect::new(0, 0, 22, 5), inner)];
@@ -5022,6 +5081,7 @@ mod tests {
             terminal.draw(|f| { app.draw_view(f,"t",Rect::new(0,0,60,6),true,&Palette::default(),&Icons::new(None,false)); }).unwrap();
             let term = app.terms.get_mut("t").unwrap(); term.stream = Some(41);
             term.emu.process(if tracking { b"\x1b[?1003h\x1b[?1006h" } else { b"\x1b[?1049h" });
+            app.stream_view.insert(41, "t".into());
             let event = |kind, row| MouseEvent {kind,column:1,row,modifiers:KeyModifiers::NONE};
             for kind in [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown, MouseEventKind::Moved] {
                 app.on_mouse(event(kind, 1)); // read-only notice, before the stream's first row
@@ -5634,7 +5694,7 @@ mod tests {
         let (mut app, _) = app();
         app.load(&snapshot(1, "x"));
         app.on_incoming(resource_event(2, json!({"id": "r1", "state": "live", "available": true, "status": null}), false));
-        app.terms.insert("view".into(), Term { resource: "r1".into(), stream: Some(9), emu: new_parser(80, 24), size: (80, 24), attaching: false, closed: None, retry_at: None, modes: Default::default() });
+        app.terms.insert("view".into(), Term { resource: "r1".into(), stream: Some(9), emu: new_parser(80, 24), size: (80, 24), attaching: false, attachment: 0, closed: None, retry_at: None, modes: Default::default() });
         app.stream_view.insert(9, "view".into());
         app.on_incoming(resource_event(3, json!({"id": "r1", "available": false, "stale": true}), true));
         assert!(app.terms["view"].stream.is_none());
@@ -5670,12 +5730,202 @@ mod tests {
         assert!(app.quit);
     }
 
+    fn terminal_input_app() -> (App, mpsc::UnboundedReceiver<Msg>, Peer, crate::rpc::IncomingReceiver) {
+        let (a, b) = tokio::io::duplex(65536);
+        let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+        let (peer, _) = Peer::spawn(ar, aw); let (server, incoming) = Peer::spawn(br, bw);
+        let (tx, messages) = mpsc::unbounded_channel();
+        let mut app = App::new(peer, tx);
+        app.load(&json!({"epoch":"boot","seq":1,"entries":{
+            "workspace/active":{"value":{"layout":"main"}},
+            "layout/main":{"value":{"view":"t"}},
+            "view/t":{"value":{"kind":"terminal","resource":"r1"}}
+        },"resources":[{"id":"r1","kind":"terminal","state":"live","available":true}]}));
+        (app, messages, server, incoming)
+    }
+
+    fn change_terminal_view(app: &mut App, value: Value) {
+        app.on_event_record(&json!({"epoch":"boot","seq":app.ws.seq+1,"type":"entries","data":{
+            "author":"test","txn":app.ws.seq+1,"changes":[{"key":"view/t","version":app.ws.seq+1,"value":value}]
+        }}));
+    }
+
+    async fn next_terminal_call(incoming: &mut crate::rpc::IncomingReceiver) -> Incoming {
+        tokio::time::timeout(std::time::Duration::from_secs(1), incoming.recv()).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn terminal_view_retirement_closes_input_and_attaches_fresh_when_restored() {
+        for replacement in [json!({"kind":"panel","items":[{"type":"text","text":"plain panel"}]}), Value::Null,
+            json!({"kind":"terminal","resource":"r2"})] {
+            let (mut app, mut messages, server, mut incoming) = terminal_input_app();
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let Incoming::Request { id, method, .. } = next_terminal_call(&mut incoming).await else { panic!("attach request") };
+            assert_eq!(method, "resource.attach"); server.respond(id, Ok(json!({"stream":17})));
+            app.on_msg(messages.recv().await.unwrap());
+            app.on_event(Event::Paste("normal".into()));
+            let Incoming::Notification { method, params } = next_terminal_call(&mut incoming).await else { panic!("input notification") };
+            assert_eq!(method, "stream.input"); assert_eq!(params["stream"], 17); assert_eq!(params["data"], B64.encode("normal"));
+            change_terminal_view(&mut app, replacement);
+            assert!(!app.terms.contains_key("t"), "retire on the transaction, before drawing");
+            assert!(!app.stream_view.contains_key(&17));
+            assert!(!app.view_streams.lock().unwrap().contains_key("t"));
+            assert!(!app.input_queues.contains_key("t"));
+            terminal.draw(|f| app.draw(f)).unwrap();
+            app.on_event(Event::Paste("must not reach r1".into()));
+            let Incoming::Notification { method, params } = next_terminal_call(&mut incoming).await else { panic!("close notification") };
+            assert_eq!(method, "stream.close"); assert_eq!(params["stream"], 17);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(20), incoming.recv()).await.is_err(), "no stale input");
+            change_terminal_view(&mut app, json!({"kind":"terminal","resource":"r1"}));
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let Incoming::Request { method, params, .. } = next_terminal_call(&mut incoming).await else { panic!("fresh attach") };
+            assert_eq!(method, "resource.attach"); assert_eq!(params["resource"], "r1");
+            assert!(app.terms["t"].stream.is_none(), "old stream is never reused");
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_view_retirement_rejects_late_attach_and_snapshot_changes() {
+        for snapshot in [false, true] {
+            let (mut app, mut messages, server, mut incoming) = terminal_input_app();
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let Incoming::Request { id, .. } = next_terminal_call(&mut incoming).await else { panic!("attach request") };
+            if snapshot {
+                app.load(&json!({"epoch":"boot","seq":2,"entries":{
+                    "workspace/active":{"value":{"layout":"main"}},"layout/main":{"value":{"view":"t"}},
+                    "view/t":{"value":{"kind":"panel","items":[]}}
+                }}));
+            } else { change_terminal_view(&mut app, json!({"kind":"panel","items":[]})); }
+            terminal.draw(|f| app.draw(f)).unwrap();
+            server.respond(id, Ok(json!({"stream":19})));
+            app.on_msg(messages.recv().await.unwrap());
+            app.on_event(Event::Paste("late".into()));
+            assert!(!app.terms.contains_key("t"));
+            assert!(!app.stream_view.contains_key(&19));
+            let Incoming::Notification { method, params } = next_terminal_call(&mut incoming).await else { panic!("close late stream") };
+            assert_eq!(method, "stream.close"); assert_eq!(params["stream"], 19);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(20), incoming.recv()).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_view_retirement_cancels_an_inflight_paste_without_replay() {
+        let (mut app, mut messages, server, mut incoming) = terminal_input_app();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let Incoming::Request { id, .. } = next_terminal_call(&mut incoming).await else { panic!("attach") };
+        server.respond(id, Ok(json!({"stream":17}))); app.on_msg(messages.recv().await.unwrap());
+        app.on_event(Event::Paste("x".repeat(PASTE_CHUNK * 3)));
+        let Incoming::Request { id, method, .. } = next_terminal_call(&mut incoming).await else { panic!("first paste chunk") };
+        assert_eq!(method, "stream.input");
+        app.send_to_focused(b"queued key".to_vec());
+        change_terminal_view(&mut app, json!({"kind":"panel","items":[]}));
+        assert!(app.input_queues.is_empty() && app.input_tasks.is_empty());
+        server.respond(id, Ok(json!({}))); // A reply to an already dispatched chunk cannot release later chunks.
+        let Incoming::Notification { method, .. } = next_terminal_call(&mut incoming).await else { panic!("close") };
+        assert_eq!(method, "stream.close");
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(30), incoming.recv()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn terminal_view_retirement_rejects_an_old_attach_after_restoration() {
+        let (mut app, mut messages, server, mut incoming) = terminal_input_app();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let Incoming::Request { id: old, .. } = next_terminal_call(&mut incoming).await else { panic!("old attach") };
+        change_terminal_view(&mut app, json!({"kind":"panel","items":[]}));
+        change_terminal_view(&mut app, json!({"kind":"terminal","resource":"r1"}));
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let Incoming::Request { id: new, .. } = next_terminal_call(&mut incoming).await else { panic!("new attach") };
+        server.respond(old, Ok(json!({"stream":17}))); app.on_msg(messages.recv().await.unwrap());
+        assert!(app.terms["t"].attaching && app.terms["t"].stream.is_none());
+        let Incoming::Notification { method, params } = next_terminal_call(&mut incoming).await else { panic!("close stale attach") };
+        assert_eq!(method, "stream.close"); assert_eq!(params["stream"], 17);
+        server.respond(new, Ok(json!({"stream":18}))); app.on_msg(messages.recv().await.unwrap());
+        assert_eq!(app.terms["t"].stream, Some(18));
+    }
+
+    #[tokio::test]
+    async fn terminal_input_guard_checks_resolved_kind_resource_and_fallback_before_drawing() {
+        for replacement in [json!({"kind":"panel","items":[]}), json!({"kind":"terminal","resource":"r2"}), Value::Null] {
+            let (mut app, mut messages, server, mut incoming) = terminal_input_app();
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let Incoming::Request { id, .. } = next_terminal_call(&mut incoming).await else { panic!("attach") };
+            server.respond(id, Ok(json!({"stream":17}))); app.on_msg(messages.recv().await.unwrap());
+            app.terms.get_mut("t").unwrap().feed(b"\x1b[?1000h\x1b[?1006h");
+            // Bypass event retirement deliberately to exercise each independent effect guard.
+            app.ws.entries.insert("view/t".into(), replacement);
+            app.send_to_focused(b"key".to_vec());
+            app.on_event(Event::Paste("paste".into()));
+            app.send_input(17, b"direct".to_vec());
+            let mouse = MouseEvent { kind:MouseEventKind::Down(MouseButton::Left), column:2, row:2, modifiers:KeyModifiers::NONE };
+            assert!(!app.forward_mouse("t", &mouse));
+            assert!(app.message.contains("not sent"));
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(20), incoming.recv()).await.is_err());
+        }
+        let (mut app, mut messages, server, mut incoming) = terminal_input_app();
+        app.ws.entries.insert("view/t".into(), json!({"kind":"x.unknown","fallback":"f"}));
+        app.ws.entries.insert("view/f".into(), json!({"kind":"terminal","resource":"r1"}));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let Incoming::Request { id, .. } = next_terminal_call(&mut incoming).await else { panic!("fallback attach") };
+        server.respond(id, Ok(json!({"stream":17}))); app.on_msg(messages.recv().await.unwrap());
+        app.on_event_record(&json!({"epoch":"boot","seq":2,"type":"entries","data":{"changes":[
+            {"key":"view/f","value":{"kind":"panel","items":[]},"version":2}
+        ]}}));
+        assert!(!app.terms.contains_key("t"), "a changed fallback also retires its dependent terminal");
+    }
+
+    #[tokio::test]
+    async fn public_view_transaction_retires_input_while_leaf_and_resource_stay_alive() {
+        use crate::server::{start, Backend};
+        for late in [false, true] {
+            let dir = tempfile::Builder::new().prefix("pr").tempdir().unwrap();
+            let socket = crate::transport::test_endpoint(dir.path());
+            let core = start(socket.clone(), dir.path().join("state"), false, Backend::Fake, None).unwrap();
+            let (owner, mut events, _) = client::connect(&socket, "test").await.unwrap();
+            owner.call("resource.spawn", json!({"argv":["sh"]})).await.unwrap();
+            owner.call("workspace.apply", json!({"ops":[
+                {"op":"set","key":"workspace/active","value":{"layout":"main"}},
+                {"op":"set","key":"layout/main","value":{"view":"t"}},
+                {"op":"set","key":"view/t","value":{"kind":"terminal","resource":"r1"}}
+            ]})).await.unwrap();
+            let snap = owner.call("workspace.snapshot", Value::Null).await.unwrap();
+            owner.call("events.subscribe", json!({"epoch":snap["epoch"],"from":snap["seq"]})).await.unwrap();
+            let (mut app, mut messages, server, mut incoming) = terminal_input_app();
+            app.load(&snap);
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let Incoming::Request { id, .. } = next_terminal_call(&mut incoming).await else { panic!("attach") };
+            if !late { server.respond(id.clone(), Ok(json!({"stream":17}))); app.on_msg(messages.recv().await.unwrap()); }
+            owner.call("workspace.apply", json!({"ops":[{"op":"set","key":"view/t","value":{
+                "kind":"panel","items":[{"type":"text","text":"plain panel"}]
+            }}]})).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while app.ws.entries["view/t"]["kind"] != "panel" { app.on_incoming(events.recv().await.unwrap()); }
+            }).await.unwrap();
+            assert_eq!(app.ws.entries["layout/main"]["view"], "t");
+            assert_eq!(app.ws.resources["r1"]["state"], "live");
+            terminal.draw(|f| app.draw(f)).unwrap();
+            if late { server.respond(id, Ok(json!({"stream":17}))); app.on_msg(messages.recv().await.unwrap()); }
+            app.on_event(Event::Paste("must not send".into()));
+            let Incoming::Notification { method, params } = next_terminal_call(&mut incoming).await else { panic!("close") };
+            assert_eq!(method, "stream.close"); assert_eq!(params["stream"], 17);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(20), incoming.recv()).await.is_err());
+            crate::server::shutdown(&core).await;
+        }
+    }
+
     #[tokio::test]
     async fn a_key_for_a_terminal_without_a_stream_says_it_was_not_sent() {
         // scale-rca: send_to_focused dropped such keys silently. Never queued for later (no replay).
         let (mut app, _) = app();
         app.leaves = vec!["view".into()];
-        app.terms.insert("view".into(), Term { resource:"r1".into(), stream:None, emu:new_parser(80,24), size:(80,24), attaching:true, closed:None, retry_at:None, modes:Default::default() });
+        app.ws.entries.insert("view/view".into(), json!({"kind":"terminal","resource":"r1"}));
+        app.terms.insert("view".into(), Term { resource:"r1".into(), stream:None, emu:new_parser(80,24), size:(80,24), attaching:true, attachment:0, closed:None, retry_at:None, modes:Default::default() });
         app.send_to_focused(b"x".to_vec());
         assert_eq!(app.message, "not sent: still attaching to this terminal");
         app.terms.get_mut("view").unwrap().closed = Some("slow_consumer".into());
@@ -5687,12 +5937,13 @@ mod tests {
     #[tokio::test]
     async fn early_attach_buffer_overflow_is_a_gap_not_retained_bytes() {
         let (mut app, _) = app();
-        app.terms.insert("view".into(), Term { resource:"r1".into(), stream:None, emu:new_parser(80,24), size:(80,24), attaching:true, closed:None, retry_at:None, modes:Default::default() });
+        app.ws.entries.insert("view/view".into(), json!({"kind":"terminal","resource":"r1"}));
+        app.terms.insert("view".into(), Term { resource:"r1".into(), stream:None, emu:new_parser(80,24), size:(80,24), attaching:true, attachment:0, closed:None, retry_at:None, modes:Default::default() });
         let bytes = B64.encode(vec![b'x'; 65536]);
         for _ in 0..256 { app.on_incoming(Incoming::Notification { method:"stream.data".into(), params:json!({"stream":1,"data":bytes}) }); }
         assert!(!app.early.contains_key(&1));
         assert_eq!(app.early_closed[&1], "slow_consumer");
-        app.on_msg(Msg::Attached { connection:app.connection, view:"view".into(), resource:"r1".into(), result:Ok(1) });
+        app.on_msg(Msg::Attached { connection:app.connection, attachment:0, view:"view".into(), resource:"r1".into(), result:Ok(1) });
         assert_eq!(app.terms["view"].stream, None);
         assert!(app.terms["view"].retry_at.is_some());
     }
@@ -5838,18 +6089,19 @@ mod tests {
         let (reader, writer) = tokio::io::split(local);
         let (peer, _) = Peer::spawn(reader, writer);
         app.reconnected(peer, &snapshot(1, "current"));
+        app.ws.entries.insert("view/view".into(), json!({"kind":"terminal","resource":"r1"}));
         app.terms.insert("view".into(), Term {
             resource: "r1".into(), stream: None, emu: new_parser(80, 24),
-            size: (80, 24), attaching: true, closed: None, retry_at: None, modes: Default::default(),
+            size: (80, 24), attaching: true, attachment: 0, closed: None, retry_at: None, modes: Default::default(),
         });
-        app.on_msg(Msg::Attached { connection: old_connection, view: "view".into(), resource: "r1".into(), result: Ok(1) });
+        app.on_msg(Msg::Attached { connection: old_connection, attachment: 0, view: "view".into(), resource: "r1".into(), result: Ok(1) });
         assert!(app.terms["view"].attaching);
         assert_eq!(app.terms["view"].stream, None);
         // Even a removed view's stale successful reply must not close the same id on the new peer.
-        app.on_msg(Msg::Attached { connection: old_connection, view: "removed".into(), resource: "r1".into(), result: Ok(1) });
+        app.on_msg(Msg::Attached { connection: old_connection, attachment: 0, view: "removed".into(), resource: "r1".into(), result: Ok(1) });
         let mut lines = tokio::io::BufReader::new(remote).lines();
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), lines.next_line()).await.is_err());
-        app.on_msg(Msg::Attached { connection: app.connection, view: "view".into(), resource: "r1".into(), result: Ok(1) });
+        app.on_msg(Msg::Attached { connection: app.connection, attachment: 0, view: "view".into(), resource: "r1".into(), result: Ok(1) });
         assert_eq!(app.terms["view"].stream, Some(1));
     }
 
@@ -5867,7 +6119,7 @@ mod tests {
         let (mut app, mut messages) = app();
         app.terms.insert("term-r1".into(), Term {
             resource: "r1".into(), stream: Some(99), emu: new_parser(80, 24),
-            size: (80, 24), attaching: false, closed: None, retry_at: None, modes: Default::default(),
+            size: (80, 24), attaching: false, attachment: 0, closed: None, retry_at: None, modes: Default::default(),
         });
         app.stream_view.insert(99, "term-r1".into());
         app.early.insert(99, vec![b"stale".to_vec()]);
@@ -5914,12 +6166,13 @@ mod tests {
     #[tokio::test]
     async fn closure_before_attach_reply_cannot_adopt_a_closed_stream() {
         let (mut app, _) = app();
+        app.ws.entries.insert("view/view".into(), json!({"kind":"terminal","resource":"r1"}));
         app.terms.insert("view".into(), Term {
             resource: "r1".into(), stream: None, emu: new_parser(80, 24),
-            size: (80, 24), attaching: true, closed: None, retry_at: None, modes: Default::default(),
+            size: (80, 24), attaching: true, attachment: 0, closed: None, retry_at: None, modes: Default::default(),
         });
         app.on_incoming(Incoming::Notification { method: "stream.closed".into(), params: json!({"stream": 7, "reason": {"reason": "slow_consumer"}}) });
-        app.on_msg(Msg::Attached { connection: app.connection, view: "view".into(), resource: "r1".into(), result: Ok(7) });
+        app.on_msg(Msg::Attached { connection: app.connection, attachment: 0, view: "view".into(), resource: "r1".into(), result: Ok(7) });
         assert!(app.terms["view"].stream.is_none());
         assert_eq!(app.terms["view"].closed.as_deref(), Some("slow_consumer"));
         assert!(app.early_closed.is_empty());
@@ -5929,7 +6182,7 @@ mod tests {
     fn closed_live_terminal_retries_without_a_resource_event_and_resets_parser() {
         let mut term = Term {
             resource: "r1".into(), stream: Some(1), emu: new_parser(80, 24),
-            size: (80, 24), attaching: false, closed: None, retry_at: None, modes: Default::default(),
+            size: (80, 24), attaching: false, attachment: 0, closed: None, retry_at: None, modes: Default::default(),
         };
         term.emu.process(b"old\x1b[");
         term.close("slow_consumer".into());
@@ -6055,6 +6308,9 @@ mod tests {
         let (mut app, _) = app();
         let data = |sid: u64| Incoming::Notification { method: "stream.data".into(), params: json!({"stream": sid, "data": "eA=="}) };
         assert!(!app.echo(&data(7)), "nothing typed yet");
+        app.ws.entries.insert("view/view".into(), json!({"kind":"terminal","resource":"r1"}));
+        app.terms.insert("view".into(), Term { resource:"r1".into(), stream:Some(7), emu:new_parser(80,24), size:(80,24), attaching:false, attachment:0, closed:None, retry_at:None, modes:Default::default() });
+        app.stream_view.insert(7, "view".into());
         app.send_input(7, b"x".to_vec());
         assert!(app.echo(&data(7)));
         assert!(!app.echo(&data(8)), "another pane's output stays background");
