@@ -50,7 +50,7 @@ def put_record(ext, view, record, *, create=False):
     key = PREFIX + view
     if not ext.version(key) and len(agent_restore_views(ext)) >= MAX_RECORDS:
         raise VqroError('Agent restore record limit reached', 'too_large')
-    if ext.value(key) == record:
+    if not create and ext.value(key) == record:
         return
     result = ext.apply([{'op': 'set', 'key': key, 'value': record, 'expect': 0 if create else ext.version(key)}],
                        'agent-restore: launch/session changed')

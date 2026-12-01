@@ -216,6 +216,38 @@ class CodexLauncherTests(unittest.TestCase):
         self.assertEqual(len(self.spawns()), 1)
         self.assertTrue(any('restart record unconfirmed' in text for text, _ in self.core.notices))
 
+    def test_create_retry_repairs_absent_store_despite_equal_stale_cache(self):
+        key = 'doc/agent-restore/views/agents-r2'
+        store, writes = {}, []
+        original_apply, original_call = self.core.apply, self.core.call
+        def apply(ops, note):
+            if len(ops) != 1 or ops[0]['key'] != key:
+                return original_apply(ops, note)
+            op = copy.deepcopy(ops[0])
+            self.assertEqual(op['expect'], store.get(key, {}).get('version', 0))
+            writes.append(op)
+            row = {'version': len(writes), 'value': op['value']}
+            store[key] = copy.deepcopy(row)
+            if len(writes) == 1:
+                # Adopted entry event reaches the cache, but its write reply fails.
+                self.core.entries[key] = copy.deepcopy(row)
+                raise VqroError('adopted but durability unconfirmed', 'durability_unconfirmed')
+            return {'changes': [{'key': key, 'version': row['version']}]}
+        def call(method, args):
+            if method == 'workspace.get' and args.get('key') == key:
+                # A public delete is authoritative before readback; its event
+                # has not yet removed the equal bytes from the launch cache.
+                store.pop(key, None)
+                self.assertIsNotNone(self.core.value(key))
+                return None
+            return original_call(method, args)
+        with patch.object(self.core, 'apply', side_effect=apply), patch.object(self.core, 'call', side_effect=call):
+            self.new()
+        self.assertIn(key, store)
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(writes[1]['expect'], 0)
+        self.assertEqual(len(self.spawns()), 1)
+
     def test_persistent_record_failure_keeps_warning_without_respawn(self):
         with patch('agent_restore.record_launch', side_effect=VqroError('refused', 'io')) as save:
             self.new()
