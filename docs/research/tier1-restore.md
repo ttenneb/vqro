@@ -20,13 +20,21 @@ there is no core runtime classifier, transcript discovery, input replay or proce
 
 ## Restore
 
-The pass waits for the shell-restore epoch receipt, then claims each native runtime/session in the existing
-operational domain before any native effect. It starts a new backend terminal, with fresh principal and
+The pass waits for the shell-restore epoch receipt. Tier-1 views defer per host until a fresh workspace snapshot
+reports that provider connected with its inventory synced; cached live/unavailable sources remain deferred.
+Authoritatively live sources are left running, while absent/restart-ended sources can resume. Deferred/unclaimed
+views are reconsidered on provider/resource facts, with one worker and no second attempt for a dispatched view
+in the same epoch. Facts arriving during that worker are consumed afterwards rather than lost.
+
+The pass claims each native runtime/session in the existing operational domain before any native effect. It starts a new backend terminal, with fresh principal and
 per-launch hook/plugin wiring, using literal `claude --resume <id>` or `pi --session <file>`. No input is sent.
 A live terminal plus the requested native session report is confirmation; terminal spawn alone is not.
 A live/disconnected original terminal or an already-running matching native session refuses another launch.
 Known validation/preparation refusals use `restore_pre_spawn_refused`, only before `resource.spawn` is called.
-Generic dispatch errors are never reclassified as evidence that nothing spawned.
+Generic dispatch errors are never reclassified as evidence that nothing spawned. The helper also reads a fresh
+provider snapshot before its attempt fence: `restore_provider_not_ready` means no native spawn was attempted,
+so only that view's own un-dispatched claims can defer for a later ready inventory. Both helper-only kinds are
+demoted to `indeterminate` if returned by native spawn dispatch, never trusted as lower-layer proof.
 Claude and Pi tier-1 keys share the corresponding structured runtime's de-duplication identity.
 
 The original terminal view is CAS-repointed, never typed into or replaced with an agent panel. Known

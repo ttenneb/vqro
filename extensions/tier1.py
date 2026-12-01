@@ -44,6 +44,7 @@ TITLES = {"claude": "Claude", "pi": "Pi"}
 ROUTES = "doc/agents/request-routes/"
 RESTORE_CONFIRM_S = 10
 PRE_SPAWN_REFUSED = 'restore_pre_spawn_refused'
+PROVIDER_NOT_READY = 'restore_provider_not_ready'
 
 
 def state_dir():
@@ -250,7 +251,11 @@ class Tier1:
         with self.restore_lock:
             if attempt in self.restore_attempted:
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
-            self.restore_attempted.add(attempt)  # fence even an uncertain spawn reply
+        self.require_restore_provider(record['provider'])
+        with self.restore_lock:
+            if attempt in self.restore_attempted:
+                raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
+            self.restore_attempted.add(attempt)  # only a ready provider can reach the native dispatch fence
         try:
             resumed_argv = [*provider_argv(argv, account), '--resume' if runtime == 'claude' else '--session', target]
         except VqroError as error:
@@ -261,6 +266,26 @@ class Tier1:
         return {**observed, "resource": result['resource'], "principal": result['principal'],
                 "cwd": observed.get('session', {}).get('cwd') or cwd,
                 **({'problems': result['problems']} if result['problems'] else {})}
+
+    def require_restore_provider(self, provider):
+        """A fresh core snapshot, never the extension's cached provider map, admits dispatch."""
+        readiness = {'provider': provider, 'epoch': None, 'connected': False, 'synced': False}
+        try:
+            snapshot = self.ext.vqro.call('workspace.snapshot', {})
+        except VqroError as error:
+            raise VqroError('restore provider readiness unavailable: ' + str(error), PROVIDER_NOT_READY,
+                            data=readiness) from None
+        providers = snapshot.get('providers')
+        row = providers.get(provider) if isinstance(providers, dict) else None
+        if isinstance(row, dict):
+            readiness.update(connected=row.get('connected') is True, synced=row.get('synced') is True)
+        readiness['epoch'] = snapshot.get('epoch')
+        expected_epoch = getattr(self.ext, 'epoch', None)
+        epoch_matches = not expected_epoch or readiness['epoch'] == expected_epoch
+        if not readiness['connected'] or not readiness['synced'] or not epoch_matches:
+            raise VqroError('restore provider ' + label(provider, 80) + ' is not connected and synced in the current epoch',
+                            PROVIDER_NOT_READY, data=readiness)
+        return readiness
 
     def confirm_restore(self, rid, expected_session):
         """A spawn is not a native resume. Unknown effects are never permission for a duplicate fallback."""
@@ -343,7 +368,7 @@ class Tier1:
         except VqroError as error:
             # Providers may return arbitrary kinds. Only our preparation boundary can
             # assert this marker: a colliding dispatch reply is not no-effect evidence.
-            if restoring and error.kind == PRE_SPAWN_REFUSED:
+            if restoring and error.kind in (PRE_SPAWN_REFUSED, PROVIDER_NOT_READY):
                 raise VqroError(str(error), 'indeterminate',
                                 data={'outcome': 'indeterminate', 'native_kind': error.kind}) from None
             raise

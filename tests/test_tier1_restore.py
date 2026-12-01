@@ -1,6 +1,7 @@
 """Tier-1 terminal restore policy; synthetic public primitives only."""
 import copy
 import unittest
+from unittest.mock import patch
 
 from test_agent_restore import Fake, MemoryAttempts
 from agent_restore import PREFIX, Restore, tier1_record_launch
@@ -14,7 +15,7 @@ class TerminalRestore(unittest.TestCase):
         self.ext.entries['view/pane'] = {'version': 1, 'value': {'kind': 'terminal', 'resource': 'old'}}
         self.ext.entries['layout/main'] = {'version': 1, 'value': {'view': 'pane'}}
         self.ext.resources['old'] = {'id': 'old', 'kind': 'terminal', 'state': 'live',
-                                     'provider': 'fake', 'principal': 'p:old', 'cwd': '/work'}
+                                     'provider': 'fake', 'principal': 'p:old', 'cwd': '/work', 'available': True}
         self.ext.entries['doc/agents/terminals/old'] = {'version': 1, 'value': {
             'app': 'claude', 'pull': {'v': 0}, 'launch': 'old-launch',
             'launcher': {'argv': ['claude']}, 'session': {'id': 'native', 'cwd': '/work'}}}
@@ -28,8 +29,14 @@ class TerminalRestore(unittest.TestCase):
         self.shells = []
         self.saved_call = self.ext.call
         self.ext.call = self.call
+        self.ext.providers = {'fake': {'connected': True, 'synced': True}}
+        self.inventory_providers = copy.deepcopy(self.ext.providers)
+        self.inventory_resources = None
 
     def call(self, name, args):
+        if name == 'workspace.snapshot':
+            return {'epoch': self.ext.epoch, 'providers': copy.deepcopy(self.inventory_providers),
+                    'resources': copy.deepcopy(list((self.ext.resources if self.inventory_resources is None else self.inventory_resources).values()))}
         if name == 'command.list':
             return {'commands': [{'name': 'tier1.restore'}]}
         if name == 'resource.spawn':
@@ -60,7 +67,7 @@ class TerminalRestore(unittest.TestCase):
             return {'state': 'accepted', 'targets': [rid]}
         if name == 'tier1.restore':
             # A protected session claim and pane claim must precede native spawn.
-            self.assertEqual(self.attempts.get('pane')['state'], 'claimed')
+            self.assertEqual(self.attempts.get(args['view'])['state'], 'claimed')
             self.assertTrue(any(key.startswith('session-') for key in self.attempts.rows))
             if self.outcome == 'raise':
                 raise VqroError('lost native reply', 'timeout')
@@ -73,6 +80,125 @@ class TerminalRestore(unittest.TestCase):
     def stopped(self):
         self.ext.resources['old'].update(state='finished', exit={'reason': 'stopped_by_restart'})
         self.ext.live['restore.pass'] = {'data': {'epoch': self.ext.epoch, 'done': True}}
+
+    def test_delayed_inventory_live_source_never_duplicates_or_uses_stale_cache(self):
+        self.inventory_providers['fake']['synced'] = False
+        self.ext.resources['old']['available'] = False
+        self.ext.live['restore.pass'] = {'data': {'epoch': self.ext.epoch, 'done': True}}
+        self.policy.reconcile()
+        self.assertFalse(any(name == 'tier1.restore' for name, _ in self.calls))
+        self.inventory_providers['fake']['synced'] = True
+        self.inventory_resources = {'old': dict(self.ext.resources['old'], available=True)}
+        self.policy.reconcile('provider', {'name': 'fake'})
+        self.ext.resources.pop('old')  # stale removal must not override fresh authoritative inventory
+        self.policy.reconcile('resource.removed', {'id': 'old'})
+        self.assertFalse(any(name == 'tier1.restore' for name, _ in self.calls))
+        self.assertFalse(self.shells)
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'old')
+
+    def test_delayed_finished_inventory_restores_once_after_sync_even_with_cached_live_source(self):
+        self.inventory_providers['fake']['synced'] = False
+        self.ext.resources['old']['available'] = False
+        self.ext.live['restore.pass'] = {'data': {'epoch': self.ext.epoch, 'done': True}}
+        self.policy.reconcile()
+        self.assertFalse(any(name == 'tier1.restore' for name, _ in self.calls))
+        self.inventory_providers['fake']['synced'] = True
+        self.inventory_resources = {'old': dict(self.ext.resources['old'], state='finished',
+                                               exit={'reason': 'stopped_by_restart'})}
+        self.policy.reconcile('provider', {'name': 'fake'})
+        self.policy.reconcile('resource', {'id': 'old'})
+        self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
+
+    def test_unknown_source_after_sync_is_deferred_until_authoritative_removal(self):
+        self.ext.resources['old']['available'] = False
+        self.ext.live['restore.pass'] = {'data': {'epoch': self.ext.epoch, 'done': True}}
+        self.policy.reconcile()
+        self.inventory_resources = {}
+        self.policy.reconcile('resource.removed', {'id': 'old'})
+        self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
+
+    def test_provider_not_ready_before_dispatch_defers_without_a_permanent_fence(self):
+        self.stopped()
+        original = self.ext.invoke
+        first = True
+
+        def not_ready(name, args):
+            nonlocal first
+            if name == 'tier1.restore' and first:
+                first = False
+                raise VqroError('provider inventory is not ready; no spawn attempted', 'restore_provider_not_ready')
+            return original(name, args)
+
+        self.ext.invoke = not_ready
+        self.policy.reconcile()
+        self.assertFalse(self.shells)
+        self.assertEqual(self.attempts.get('pane')['state'], 'deferred')
+        claims = [value for key, value in self.attempts.rows.items() if key.startswith('session-')]
+        self.assertEqual(claims[0]['state'], 'deferred')
+        self.policy.reconcile('provider', {'name': 'fake'})
+        self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
+
+    def test_unsynced_host_does_not_block_a_ready_independent_host(self):
+        self.stopped()
+        self.inventory_providers['fake']['synced'] = False
+        self.inventory_providers['other'] = {'connected': True, 'synced': True}
+        record = copy.deepcopy(self.ext.value(PREFIX + 'pane'))
+        record.update(resource='other-old', host='other-old', provider='other', session={'id': 'other-native'})
+        self.ext.entries[PREFIX + 'v2'] = {'version': 1, 'value': record}
+        self.ext.entries['view/v2'] = {'version': 1, 'value': {'kind': 'terminal', 'resource': 'other-old'}}
+        self.ext.resources['other-old'] = dict(self.ext.resources['old'], id='other-old', provider='other')
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value('view/v2')['resource'], 'new')
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'old')
+        self.assertFalse(self.shells)
+
+    def test_old_frozen_plan_adds_only_unclaimed_terminal_views(self):
+        self.stopped()
+        self.attempts.put('pass', {'epoch': self.ext.epoch, 'views': [], 'sources': {}})
+        self.policy.epoch = self.ext.epoch
+        self.policy.reconcile('provider', {'name': 'fake'})
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
+        self.assertEqual(self.attempts.get('pass')['views'], ['pane'])
+        self.policy.reconcile()
+        self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
+
+    def test_provider_fact_arriving_during_worker_is_consumed_after_worker_not_lost(self):
+        self.stopped()
+        self.inventory_providers['fake']['synced'] = False
+        original = self.ext.call
+        first = True
+
+        def arriving(name, args):
+            nonlocal first
+            result = original(name, args)
+            if name == 'workspace.snapshot' and first:
+                first = False
+                self.inventory_providers['fake']['synced'] = True
+                self.policy.reconcile('provider', {'name': 'fake'})
+            return result
+
+        self.ext.call = arriving
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
+        self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
+        self.assertFalse(self.policy.running)
+
+    def test_provider_events_cannot_create_overlapping_workers(self):
+        self.stopped()
+        self.policy.asynchronous = True
+        with patch('agent_restore.threading.Thread') as worker:
+            self.policy.reconcile()
+            self.policy.reconcile('provider', {'name': 'fake'})
+            self.policy.reconcile('resource', {'id': 'old'})
+            self.assertEqual(worker.call_count, 1)
+            invocation = worker.call_args.kwargs
+            invocation['target'](*invocation['args'])
+            self.assertEqual(worker.call_count, 1)
+        self.assertFalse(self.policy.running)
+        self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
 
     def test_launch_reservation_and_first_report_are_durable_before_restart(self):
         self.assertEqual(self.ext.value(PREFIX + 'pane')['runtime'], 'tier1-claude')

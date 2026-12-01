@@ -50,6 +50,11 @@ class RefusalConnector(unittest.TestCase):
         self.assertTrue(any('account extension unavailable' in text for text, _ in ext.notices))
 
     def test_reserved_refusal_kind_from_native_dispatch_cannot_authorize_second_spawn(self):
+        for marker in ('restore_pre_spawn_refused', 'restore_provider_not_ready'):
+            with self.subTest(marker=marker):
+                self.dispatch_marker_cannot_authorize_second_spawn(marker)
+
+    def dispatch_marker_cannot_authorize_second_spawn(self, marker):
         fixture = policy_fixture.TerminalRestore()
         fixture.setUp()
         ext = fixture.ext
@@ -69,12 +74,13 @@ class RefusalConnector(unittest.TestCase):
         def dispatched(method, args):
             result = original_call(method, args)
             if method == 'resource.spawn':
-                raise VqroError('adapter returned a colliding error kind after dispatch', tier1.PRE_SPAWN_REFUSED)
+                raise VqroError('adapter returned a colliding error kind after dispatch', marker)
             return result
 
         ext.invoke, ext.call = invoke, dispatched
         fixture.stopped()
         fixture.policy.reconcile()
+        fixture.policy.reconcile('provider', {'name': 'fake'})
         self.assertEqual(len(fixture.shells), 1, 'one native dispatch, never a plain-shell second spawn')
         self.assertIn('argv', fixture.shells[0])
         self.assertEqual(ext.value('view/pane')['resource'], 'old')

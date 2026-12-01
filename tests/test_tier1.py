@@ -1,4 +1,5 @@
 """tier1 launcher extension (extensions/tier1.py) and its terminal wrapper (extensions/tier1_run.py), with a fake core."""
+import copy
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,19 @@ class Tier1Tests(unittest.TestCase):
             return run_hook([sys.executable, *argv])
         self.core = FakeCore("tier1")
         self.core.make_agent = False
+        self.core.epoch = 'core-current'
+        self.provider_snapshot = {'epoch': self.core.epoch, 'providers': {
+            'private-backend': {'connected': True, 'synced': True}}}
+        self.snapshot_error = None
+        original_call = self.core.call
+        def call(method, params):
+            if method == 'workspace.snapshot':
+                self.core.calls.append((method, copy.deepcopy(params)))
+                if self.snapshot_error:
+                    raise self.snapshot_error
+                return copy.deepcopy(self.provider_snapshot)
+            return original_call(method, params)
+        self.core.call = call
         self.coord_calls, self.refuse = [], set()
         original = self.core.invoke
 
@@ -412,6 +426,81 @@ class Tier1Tests(unittest.TestCase):
         self.assertEqual(result['outcome'], 'resumed')
         self.assertIn('inbox default-denied', result['problems'][0])
         self.assertEqual(self.coord_calls, [])
+
+    def test_restore_provider_must_be_authoritatively_connected_and_synced_before_fencing(self):
+        self.core.providers['private-backend'] = {'connected': True, 'synced': True}  # stale cache is not authority
+        for row in (None, {'connected': False, 'synced': False}, {'connected': True, 'synced': False},
+                    {'connected': False, 'synced': True}, {'connected': 1, 'synced': True}):
+            self.provider_snapshot['providers'] = {} if row is None else {'private-backend': row}
+            with self.subTest(row=row), self.assertRaises(VqroError) as deferred:
+                self.restore(self.record())
+            self.assertEqual(deferred.exception.kind, tier1.PROVIDER_NOT_READY)
+            self.assertEqual(deferred.exception.data['provider'], 'private-backend')
+            self.assertEqual(deferred.exception.data['epoch'], 'core-current')
+            self.assertEqual(self.ext.restore_attempted, set())
+            self.assertEqual(self.spawns(), [])
+        self.provider_snapshot['providers'] = {'private-backend': {'connected': True, 'synced': True}}
+        self.core.providers['private-backend'] = {'connected': False, 'synced': False}  # current snapshot wins
+        with patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': self.record()['session']}):
+            self.assertEqual(self.restore(self.record())['outcome'], 'resumed')
+        self.assertEqual(len(self.spawns()), 1)
+        self.assertEqual(self.ext.restore_attempted, {('pi', 'native-session')})
+
+    def test_restore_provider_snapshot_unavailable_does_not_dispatch_or_fence_and_can_retry(self):
+        for kind in ('unavailable', 'timeout', 'indeterminate'):
+            self.snapshot_error = VqroError('snapshot unavailable', kind)
+            with self.subTest(kind=kind), self.assertRaises(VqroError) as deferred:
+                self.restore(self.record())
+            self.assertEqual(deferred.exception.kind, tier1.PROVIDER_NOT_READY)
+            self.assertEqual(deferred.exception.data,
+                             {'provider': 'private-backend', 'epoch': None, 'connected': False, 'synced': False})
+            self.assertEqual(self.ext.restore_attempted, set())
+            self.assertEqual(self.spawns(), [])
+        self.snapshot_error = None
+        with patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': self.record()['session']}):
+            self.assertEqual(self.restore(self.record())['outcome'], 'resumed')
+        self.assertEqual(len(self.spawns()), 1)
+
+    def test_restore_provider_snapshot_must_match_current_epoch_when_known(self):
+        for epoch in ('previous-core', None):
+            self.provider_snapshot['epoch'] = epoch
+            with self.subTest(epoch=epoch), self.assertRaises(VqroError) as deferred:
+                self.restore(self.record())
+            self.assertEqual(deferred.exception.kind, tier1.PROVIDER_NOT_READY)
+            self.assertEqual(deferred.exception.data['epoch'], epoch)
+            self.assertEqual(self.ext.restore_attempted, set())
+        self.assertEqual(self.spawns(), [])
+        self.provider_snapshot['epoch'] = self.core.epoch
+        with patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': self.record()['session']}):
+            self.assertEqual(self.restore(self.record())['outcome'], 'resumed')
+        self.assertEqual(len(self.spawns()), 1)
+
+    def test_restore_both_helper_marker_collisions_after_dispatch_are_indeterminate_and_fenced(self):
+        original = self.core.call
+        for marker in (tier1.PRE_SPAWN_REFUSED, tier1.PROVIDER_NOT_READY):
+            def call(method, params):
+                if method == 'resource.spawn':
+                    self.core.calls.append((method, params))
+                    raise VqroError('colliding provider reply after dispatch', marker)
+                return original(method, params)
+            record = self.record(session={'id': marker, 'cwd': '/project', 'file': '/session.jsonl'})
+            self.provider_snapshot['providers'] = {'private-backend': {'connected': True, 'synced': True}}
+            with self.subTest(marker=marker), patch.object(self.core, 'call', side_effect=call):
+                with self.assertRaises(VqroError) as uncertain:
+                    self.restore(record)
+                self.assertEqual(uncertain.exception.kind, 'indeterminate')
+                self.assertEqual(uncertain.exception.data['native_kind'], marker)
+                self.provider_snapshot['providers'] = {}  # not-ready cannot erase an already uncertain dispatch
+                with self.assertRaises(VqroError) as repeated:
+                    self.restore(record)
+                self.assertEqual(repeated.exception.kind, 'conflict')
+        self.assertEqual(len(self.spawns()), 2, 'one dispatch per session; neither marker authorizes replay')
+
+    def test_initial_launch_does_not_use_restore_provider_readiness(self):
+        self.provider_snapshot['providers'] = {}
+        self.launch('pi')
+        self.assertEqual(len(self.spawns()), 1)
+        self.assertFalse(any(method == 'workspace.snapshot' for method, _ in self.core.calls))
 
     def test_restore_missing_hook_is_explicit_pre_spawn_refusal(self):
         with patch.object(tier1, 'find_hook', return_value=None), self.assertRaises(VqroError) as caught:

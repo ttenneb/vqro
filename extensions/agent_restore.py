@@ -322,6 +322,8 @@ class Restore:
         self.ext, self.attempts = ext, attempts
         self.asynchronous = asynchronous
         self.epoch = None
+        self.running = False
+        self.dirty = False
         self.lock = threading.RLock()
         self.cards = set()
         self.pending_results = {}
@@ -624,6 +626,9 @@ class Restore:
 
     def reconcile(self, *_):
         with self.lock:
+            if self.running:
+                self.dirty = True
+                return
             ext = self.ext
             adopt_live_views(ext, self.adoption_failures)
             adopt_tier1_views(ext, self.adoption_failures)
@@ -654,8 +659,7 @@ class Restore:
             state = ((ext.live.get(PASS_VIEW) or {}).get('data') or {})
             if state.get('epoch') != ext.epoch or not (state.get('done') is True or state.get('enabled') is False):
                 return
-            if self.epoch == ext.epoch:
-                return
+            repeat = self.epoch == ext.epoch
             try:
                 if not self.coordination_ready():
                     return
@@ -668,12 +672,30 @@ class Restore:
                 if active:
                     visible = set(views_in(ext.value('layout/' + active) or {}))
                 candidates = [view for view in agent_restore_views(ext)
-                              if 'view/' + view in ext.entries and restart_candidate(ext.value(PREFIX + view), ext.resources)]
+                              if 'view/' + view in ext.entries and
+                              (is_tier1(mapping(ext.value(PREFIX + view))) or restart_candidate(ext.value(PREFIX + view), ext.resources))]
                 candidates.sort(key=lambda view: (view not in visible, view))
                 plan = {'epoch': ext.epoch, 'views': candidates[:MAX_RECORDS],
                         'sources': {view: ext.value(PREFIX + view)['resource'] for view in candidates[:MAX_RECORDS]}}
                 self.attempts.put('pass', plan)
+            # A prior observer may have frozen a plan before delayed terminal facts
+            # arrived. Add only unclaimed tier-1 views; completed/unknown effects stay fenced.
+            additions = [view for view in sorted(agent_restore_views(ext))
+                         if view not in plan['views'] and 'view/' + view in ext.entries
+                         and is_tier1(mapping(ext.value(PREFIX + view))) and self.terminal_pending(view, ext.epoch)]
+            additions = additions[:max(0, MAX_RECORDS - len(plan['views']))]
+            if additions:
+                plan = dict(plan, views=plan['views'] + additions,
+                            sources={**plan.get('sources', {}), **{view: ext.value(PREFIX + view)['resource'] for view in additions}})
+                self.attempts.put('pass', plan)
+            if repeat:
+                pending = [view for view in plan['views']
+                           if is_tier1(mapping(ext.value(PREFIX + view))) and self.terminal_pending(view, ext.epoch)]
+                if not pending:
+                    return
+                plan = dict(plan, views=pending)
             self.epoch = ext.epoch
+            self.running = True
             # One worker gives bounded concurrency=1 even for 200+ panes. Never
             # run this queue on the SDK event thread or make one thread per pane.
             if self.asynchronous:
@@ -681,11 +703,60 @@ class Restore:
             else:
                 self.run_pass(plan)
 
+    def terminal_pending(self, view, epoch):
+        prior = self.attempts.get(view) or {}
+        if prior.get('state') in ('claimed', 'shell_claimed', 'shell_observed', 'observed', 'unknown'):
+            return False
+        return prior.get('epoch') != epoch or prior.get('state') == 'deferred'
+
+    def terminal_inventory(self):
+        snapshot = self.ext.vqro.call('workspace.snapshot', {})
+        if snapshot.get('epoch') != self.ext.epoch:
+            raise VqroError('Core epoch changed during terminal inventory read.', 'stale_generation')
+        return {'providers': mapping(snapshot.get('providers')),
+                'resources': {row['id']: row for row in snapshot.get('resources', [])}}
+
+    @staticmethod
+    def terminal_provider_ready(record, inventory):
+        provider = mapping(mapping(inventory).get('providers')).get(record.get('provider')) or {}
+        return provider.get('connected') is True and provider.get('synced') is True
+
+    def defer_terminal(self, view, record, epoch, claim_key=None):
+        if claim_key:
+            claim = self.attempts.get(claim_key) or {}
+            if (claim.get('epoch') == epoch and claim.get('view') == view
+                    and claim.get('source') == record['resource'] and claim.get('state') == 'claimed'):
+                self.attempts.put(claim_key, dict(claim, state='deferred'))
+        value = {'epoch': epoch, 'source': record['resource'], 'state': 'deferred',
+                 'reason': 'waiting for authoritative backend inventory'}
+        if self.attempts.get(view) != value:
+            self.attempts.put(view, value)
+
     def run_pass(self, plan):
-        reserved = {restore_key(rec)
-                    for view in agent_restore_views(self.ext)
-                    if isinstance((rec := self.ext.value(PREFIX + view)), dict)
-                    and (self.ext.resources.get(rec.get('resource')) or {}).get('state') == 'live'}
+        try:
+            self._run_pass(plan)
+        finally:
+            with self.lock:
+                self.running = False
+                dirty, self.dirty = self.dirty, False
+            if dirty:
+                self.reconcile()  # consume facts that arrived while the single worker was active
+
+    def _run_pass(self, plan):
+        terminal_records = [mapping(self.ext.value(PREFIX + view)) for view in agent_restore_views(self.ext)]
+        inventory = None
+        if any(is_tier1(rec) for rec in terminal_records):
+            try:
+                inventory = self.terminal_inventory()
+            except VqroError:
+                pass  # no fresh inventory means no terminal dispatch or claim; later facts can re-plan
+        reserved = set()
+        for rec in terminal_records:
+            resource = (mapping(inventory).get('resources') or {}).get(rec.get('resource'), {}) if is_tier1(rec) else \
+                       self.ext.resources.get(rec.get('resource'), {})
+            if resource.get('state') == 'live' and (not is_tier1(rec) or
+                    (resource.get('available') is True and self.terminal_provider_ready(rec, inventory))):
+                reserved.add(restore_key(rec))
         views = list(plan['views'])
         planned = set(views)
         for view in sorted(agent_restore_views(self.ext))[:MAX_RECORDS]:
@@ -703,7 +774,7 @@ class Restore:
             try:
                 binding = self.binding_snapshot(view, rec)
                 if is_tier1(rec):
-                    self.restore_terminal(view, rec, row['version'], binding, plan, reserved)
+                    self.restore_terminal(view, rec, row['version'], binding, plan, reserved, inventory)
                 else:
                     self.restore_view(view, rec, row['version'], binding, plan, reserved)
             except ViewSuperseded:
@@ -736,6 +807,13 @@ class Restore:
     def terminal_shell(self, view, rec, record_version, binding, epoch):
         """A reserved pane belongs to us even when no native resume can apply."""
         self.binding_snapshot(view, rec, binding['version'])
+        try:
+            inventory = self.terminal_inventory()
+        except VqroError:
+            inventory = None
+        if not self.terminal_provider_ready(rec, inventory):
+            self.defer_terminal(view, rec, epoch)
+            return
         self.attempts.put(view, {'epoch': epoch, 'state': 'shell_claimed', 'source': rec['resource']})
         params = {}
         if rec.get('provider'):
@@ -760,10 +838,10 @@ class Restore:
         self.menu(view, False)
         self.ext.publish(view, None)  # no fallback note
 
-    def restore_terminal(self, view, rec, record_version, binding, plan, reserved):
+    def restore_terminal(self, view, rec, record_version, binding, plan, reserved, inventory):
         epoch = plan['epoch']
         prior = self.attempts.get(view) or {}
-        if prior.get('epoch') == epoch:
+        if prior.get('epoch') == epoch and prior.get('state') != 'deferred':
             if (prior.get('state') in ('resumed', 'unpaused') and prior.get('resource') == rec.get('resource')
                     and prior.get('source') and prior['resource'] not in self.restored_claims()
                     and terminal_session(self.ext, {'id': prior['resource']}, fresh=True).get('id') == prior.get('session')):
@@ -772,7 +850,17 @@ class Restore:
             return
         if prior.get('state') in ('claimed', 'shell_claimed', 'shell_observed', 'observed', 'unknown'):
             return  # an uncertain effect remains fenced across core epochs too
-        if not restart_candidate(rec, self.ext.resources):
+        if not self.terminal_provider_ready(rec, inventory):
+            self.defer_terminal(view, rec, epoch)
+            return
+        resources = inventory['resources']
+        source = resources.get(rec.get('resource'))
+        if source and source.get('state') != 'finished' and not (
+                source.get('state') == 'live' and source.get('available') is True):
+            self.defer_terminal(view, rec, epoch)
+            return
+        if not restart_candidate(rec, resources):
+            self.attempts.put(view, {'epoch': epoch, 'source': rec['resource'], 'state': 'source_observed'})
             return
         native = mapping(rec.get('session'))
         key = restore_key(rec)
@@ -780,7 +868,7 @@ class Restore:
         claim = self.attempts.get(claim_key) or {}
         known = isinstance(native.get('id'), str) and bool(native['id'])
         resumable = known and rec.get('argv') and (rec['runtime'] != 'tier1-pi' or native.get('file'))
-        if not resumable or key in reserved or claim.get('epoch') == epoch \
+        if not resumable or key in reserved or (claim.get('epoch') == epoch and claim.get('state') != 'deferred') \
                 or claim.get('state') in ('claimed', 'unknown'):
             self.terminal_shell(view, rec, record_version, binding, epoch)
             return
@@ -795,7 +883,11 @@ class Restore:
         try:
             result = self.ext.invoke('tier1.restore', {'view': view, 'record': rec})
         except VqroError as error:
-            # Only an explicit pre-effect refusal can authorize a separate shell spawn.
+            # Only helper-origin pre-dispatch evidence can release these claims.
+            if error.kind == 'restore_provider_not_ready':
+                self.defer_terminal(view, rec, epoch, claim_key)
+                reserved.discard(key)
+                return
             if error.kind == 'restore_pre_spawn_refused':
                 self.ext.notify('Terminal resume unavailable: ' + label(str(error), 256) + '; trying the plain-shell fallback.', 'warn')
                 self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'state': 'failed'})
