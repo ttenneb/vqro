@@ -106,6 +106,35 @@ class Cascade(unittest.TestCase):
         self.assertEqual(self.f.engine.permits, {'r11','r13','r14'})
         self.assertIn('human review', next(row['reason'] for row in result['members'] if row['agent']=='r12'))
 
+    def test_same_core_coordinator_restart_preserves_later_closed_pause_provenance(self):
+        for principal, reason in (('p:owner','human review'), (RESTORE_PRINCIPAL,'restart')):
+            with self.subTest(principal=principal, reason=reason):
+                self.setUp()
+                for n in (1,2,4): self.restored(n)
+                self.ext.actor = 'p:owner'
+                self.invoke('coord.scope', {'op':self.f.op(), 'scope':'agent:r14', 'action':'resume',
+                    'expect':self.f.engine.scope_preview('agent:r14')['expect']})
+                self.ext.actor = principal
+                paused = self.invoke('coord.scope', {'op':self.f.op(), 'scope':'agent:r12', 'action':'pause', 'reason':reason,
+                    'expect':self.f.engine.scope_preview('agent:r12')['expect']})
+                self.assertEqual(self.f.engine.permits, {'r14'})
+                previous_epoch = self.f.engine.control_epoch
+                observed = []
+                for _ in range(2):
+                    self.f.engine = self.f.make_engine()
+                    self.assertNotEqual(self.f.engine.control_epoch, previous_epoch)
+                    previous_epoch = self.f.engine.control_epoch
+                    self.assertFalse(self.f.engine.permits)
+                    gate = self.f.engine.scope_preview('agent:r12')['gates']['r12']
+                    observed.append(gate)
+                result = self.unpause(1)
+                self.assertEqual(self.f.engine.permits, {'r11','r14'})
+                for gate in observed:
+                    self.assertFalse(gate['open'])
+                    self.assertEqual((gate['reason'],gate['receipt']), (reason,paused['receipt']))
+                self.assertIn('later pause: '+reason, next(row['reason'] for row in result['members'] if row['agent']=='r12'))
+                self.assertFalse(self.f.ledger)
+
     def test_same_reason_but_new_pause_receipt_is_preserved(self):
         self.restored(1); self.restored(2)
         self.invoke('coord.scope', {'op':self.f.op(), 'scope':'agent:r12', 'action':'pause', 'reason':'restart',

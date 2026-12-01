@@ -93,6 +93,7 @@ class Coordinator:
         self.config_apply = config_apply
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.wake = wake or (lambda agent, count: None)
+        self.core_epoch = core_epoch
         self.control_epoch = core_epoch + ":" + (owner_incarnation or nonce("owner:"))
         self.lock = threading.RLock()
         self.permits = set()
@@ -217,8 +218,16 @@ class Coordinator:
         meta.update(window_epoch=nonce("w:"), window_count=0)
         work.put("meta", meta)
         prior = work.get("control", {})
+        # A same-core owner restart closes admission, but must not erase a known
+        # later pause into indistinguishable default-denied state. Carry only
+        # closed provenance, never open gates or live execution permits.
+        closed_marks = {}
+        if prior.get('epoch', '').startswith(self.core_epoch + ':'):
+            closed_marks = {agent: marker for agent, marker in prior.get('gate_marks', {}).items()
+                            if prior.get('gates', {}).get(agent) is False}
         work.put("control", {"epoch": self.control_epoch, "revision": prior.get("revision", 0) + 1,
-                             "gates": {}, "consumers": {}})
+                             "gates": {agent: False for agent in closed_marks},
+                             "gate_marks": closed_marks, "consumers": {}})
         work.commit(control=True)
         self.refusal_epoch = meta["window_epoch"]
 

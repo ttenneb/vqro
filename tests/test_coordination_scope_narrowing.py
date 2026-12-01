@@ -2,7 +2,7 @@
 import copy
 import unittest
 import test_coordination_engine as fixtures
-from coordination_engine import CoordinationError
+from coordination_engine import CoordinationError, Coordinator
 from coordination_policy import MEMBERS
 
 
@@ -71,6 +71,18 @@ class ScopeNarrowing(unittest.TestCase):
         self.assertFalse(current['open'])
         self.assertEqual(current['reason'], 'handover')
         self.assertNotEqual(current['receipt'], paused['receipt'])
+        self.assertFalse(self.f.ledger)
+
+    def test_new_core_boot_does_not_carry_old_pause_marks_or_permits(self):
+        self.scope('pause', reason='restart')
+        self.scope(only=['r1'])
+        restarted = Coordinator(self.f.store, config=lambda:self.f.config, resources=lambda:self.f.resources,
+                                core_epoch='different-core', owner_incarnation='next')
+        self.assertFalse(restarted.permits)
+        for gate in restarted.scope_preview('team:r1')['gates'].values():
+            self.assertFalse(gate['open'])
+            self.assertEqual(gate['reason'], 'default_closed')
+            self.assertIsNone(gate['receipt'])
         self.assertFalse(self.f.ledger)
 
     def test_availability_is_checked_at_mutation_not_only_preview(self):
