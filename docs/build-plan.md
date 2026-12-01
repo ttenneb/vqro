@@ -743,7 +743,11 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Slice 4 starts with the shared operational-store adapter parameterized for the explicit tasking declaration,
   one queue/fresh shared-policy snapshot, atomic bounded receipts and restart/window no-recreation fences. Nine
   authority component tests and existing seven store/five archive tests pass; lifecycle and board remain absent.
-  Project-digest marker extension confirmed, still within the 1 KiB envelope; export/free and command glue follow.
+  Foundation 91852a18 passed independent component review, not whole-slice acceptance.
+- Slice 4 export delta adds two bounded frozen plans, durable export/explicit-existing-file confirmation, no
+  repeated I/O on op replay, and atomic marker/catalogue/free. Confirmed project-digest marker remains within
+  1 KiB: worst complete conservative encoding 1010 B. Focused funding/export/fault tests pass; public command glue
+  and independent export review follow. No task lifecycle/native effects or live export qualification claimed.
 
 ## Current layout row without a tag (2026-11-30)
 

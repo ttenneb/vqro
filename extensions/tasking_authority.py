@@ -40,6 +40,10 @@ def task_key(identifier):
     return "task/" + digest(_string(identifier, "task id", 64))
 
 
+def marker(value):
+    return isinstance(value, list) and len(value) == 11 and type(value[0]) is int and value[0] == 0
+
+
 def record_bytes(key, value):
     # Include worst future u64 version and complete key/pair punctuation.
     return len(canonical("operational/tasking/" + key)) + len(canonical(
@@ -123,8 +127,8 @@ class TaskAuthority:
         for key, row in rows.items():
             value = row.get("value") if isinstance(row, dict) else None
             if key == "meta":
-                if (not isinstance(value, dict) or value.get("v") != 0 or
-                        not isinstance(value.get("epoch"), str) or
+                if (not isinstance(value, dict) or type(value.get("v")) is not int or value["v"] != 0 or
+                        not isinstance(value.get("epoch"), str) or not value["epoch"].startswith("tw:") or
                         type(value.get("revision")) is not int or value["revision"] < 0 or
                         not isinstance(value.get("incarnation"), str) or
                         type(value.get("graph")) is not int or value["graph"] < 0 or
@@ -135,26 +139,48 @@ class TaskAuthority:
                         not isinstance(value, list) or len(value) != 5 or value[0] != 0 or
                         any(not isinstance(item, str) or len(item) != 64 or
                             any(c not in "0123456789abcdef" for c in item) for item in value[1:4]) or
-                        not isinstance(value[4], dict) or record_bytes(key, value) > RECEIPT_BYTES):
+                        not isinstance(value[4], dict) or set(value[4]) not in ({"result"}, {"error"}) or
+                        ("error" in value[4] and not isinstance(value[4]["error"], str)) or
+                        record_bytes(key, value) > RECEIPT_BYTES):
                     fail("authority_invalid")
             elif key.startswith("task/"):
-                if not isinstance(value, dict) or value.get("kind") not in ("task", "marker"):
+                if marker(value):
+                    if (value[5] not in ("accepted", "cancelled") or type(value[6]) is not bool or
+                            (value[5] == "accepted" and (value[3] is None or value[4] is None))):
+                        fail("authority_invalid")
+                    for n in (2, 3, 4, 7, 8, 9, 10):
+                        item = value[n]
+                        if item is None and n in (3, 4, 7):
+                            continue
+                        if not isinstance(item, str) or len(item) != 64 or any(c not in "0123456789abcdef" for c in item):
+                            fail("authority_invalid")
+                    identifier, ceiling = value[1], MARKER_BYTES
+                elif isinstance(value, dict) and value.get("kind") == "task":
+                    identifier, ceiling = value.get("id"), TASK_BYTES
+                    _string(value.get("project"), "task project")
+                else:
                     fail("authority_invalid")
-                if key != task_key(value.get("id")):
+                if key != task_key(identifier):
                     fail("authority_invalid")
-                ceiling = TASK_BYTES if value["kind"] == "task" else MARKER_BYTES
                 if record_bytes(key, value) > ceiling:
                     fail("too_large")
-                if value["kind"] == "task":
-                    _string(value.get("project"), "task project")
-            elif not key.startswith(("export/", "archive/")):
+            elif key.startswith("export/"):
+                if (not isinstance(value, dict) or value.get("v") != 0 or
+                        value.get("state") not in ("frozen", "exporting", "exported") or
+                        not isinstance(value.get("frozen"), dict) or not 1 <= len(value["frozen"]) <= 16):
+                    fail("authority_invalid")
+                _string(value.get("project"), "export project")
+            elif key.startswith("archive/"):
+                if not isinstance(value, dict) or record_bytes(key, value) > 4096:
+                    fail("authority_invalid")
+            else:
                 fail("authority_invalid")
 
     @staticmethod
     def occupancy(rows):
         values = [row["value"] for key, row in rows.items() if key.startswith("task/")]
-        return {"retained_tasks": sum(row["kind"] == "task" for row in values),
-                "archive_markers": sum(row["kind"] == "marker" for row in values)}
+        return {"retained_tasks": sum(not marker(row) for row in values),
+                "archive_markers": sum(marker(row) for row in values)}
 
     @staticmethod
     def limits(entries):
@@ -213,7 +239,9 @@ class TaskAuthority:
 
     def list(self, *, after="", revision=None, limit=64, project=None):
         with self.lock:
-            if type(limit) is not int or not 1 <= limit <= 64:
+            if (type(limit) is not int or not 1 <= limit <= 64 or
+                    not isinstance(after, str) or len(after.encode()) > 512 or
+                    (revision is not None and type(revision) is not int)):
                 fail("invalid")
             rows = self.store.view()
             current = rows["meta"]["value"]["revision"]
@@ -224,8 +252,10 @@ class TaskAuthority:
                 if not key.startswith("task/") or key <= after:
                     continue
                 value = row["value"]
-                if project is not None and (value.get("project") != project and value.get("project_sha256") != digest(project)):
-                    continue
+                if project is not None:
+                    recorded = value[10] == digest(project) if marker(value) else value.get("project") == project
+                    if not recorded:
+                        continue
                 item = {"key": key, "entry": row}
                 charge = len(canonical(item))
                 if len(result) == limit or size + charge > 250 * 1024:
@@ -246,6 +276,42 @@ class TaskAuthority:
                     return copy.deepcopy(receipt)
             epoch = rows["meta"]["value"]["epoch"]
             return {"state": "unknown" if isinstance(operation, str) and operation.startswith(epoch + ":") else "expired"}
+
+    def require_project(self, identifier, project):
+        """A marker never grants scope from an absent/corrupt archive."""
+        row = self.get(identifier)
+        if not row:
+            fail("not_found")
+        value = row["value"]
+        if (marker(value) and value[10] != digest(project)) or (not marker(value) and value["project"] != project):
+            fail("project_mismatch")
+        return row
+
+    def finish(self, principal, operation, result, plan):
+        """Finish one admitted external operation, never allocate/replay a new id.
+
+        The caller holds this authority's queue lock across its external I/O.
+        Its already-recorded queue-head authorization remains the authority cut.
+        """
+        rows = self.store.view()
+        transaction = Transaction(rows)
+        key = next((key for key, row in rows.items() if key.startswith("op/") and
+                    row["value"][1:3] == [digest(principal), digest(operation)]), None)
+        if key is None:
+            fail("expired_operation")
+        receipt = transaction.get(key)
+        receipt[4] = {"result": result}
+        if record_bytes(key, receipt) > RECEIPT_BYTES:
+            fail("too_large")
+        transaction.put(key, receipt)
+        plan(transaction)
+        meta = transaction.get("meta")
+        meta["revision"] += 1
+        transaction.put("meta", meta)
+        entries, _, _ = self.snapshot()
+        self._preflight(transaction.prospective(), rows, entries, funded=True)
+        self._apply(transaction.ops(), control=True, note="tasking admitted export outcome; no replay")
+        return result
 
     def _receipt(self, transaction, principal, operation, fingerprint, result):
         meta = transaction.get("meta")
@@ -291,8 +357,8 @@ class TaskAuthority:
                             "at_ms": self.clock(), "incarnation": rows["meta"]["value"]["incarnation"]}
                 result = plan(transaction, policy, decision)
                 if not funded:
-                    frozen = {key for key, row in rows.items() if key.startswith("export/")
-                              for key in row["value"].get("frozen", {})}
+                    frozen = {frozen_key for key, row in rows.items() if key.startswith("export/")
+                              for frozen_key in row["value"].get("frozen", {})}
                     if frozen.intersection(transaction.changes):
                         fail("frozen")
                 self._receipt(transaction, principal, operation, fingerprint, {"result": result})

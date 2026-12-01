@@ -173,5 +173,23 @@ remain possible under invalid/lowered admission settings; new admissions fail vi
 
 **Confirmed marker extension:** retain the recorded project SHA256 as well as the task identity and export digests.
 Manage/recover/late-link on a freed task require a caller-supplied exact project whose digest matches; missing or
-mismatched digest refuses, never infer from an unavailable archive. Keep the complete marker inside 1 KiB even at
-worst-case encoding; no separate project index is funded. Export/free implementation and encoding tests follow.
+mismatched digest refuses, never infer from an unavailable archive. The stored compact tuple is
+`[0,id,creator_submission_sha256,report_sha256_or_null,acceptance_sha256_or_null,terminal_state,superseded,
+successor_id_sha256_or_null,archive_sha256,manifest_sha256,project_sha256]`. Its worst conservative complete
+key+entry encoding is 1010 B, including a 64-byte maximally JSON-escaped id, seven full digests, longest terminal
+state, u64 version and pair punctuation. No separate project index is funded.
+
+`tasking_exports.py` implements explicit same-project plans of at most 16 terminal tasks; at most two plans
+reserve marker/catalogue capacity before any file write. Frozen exact task versions cannot be edited until
+free or explicit abort. Archive catalogue entries are at most 4096 encoded B and 32 records. Locators include
+an explicitly supplied authority-host label (operator assertion, never a guessed native/client identity).
+Native Windows export/confirmation refuses until qualified.
+
+Export records a durable `exporting` intent/operation receipt before external I/O and records its observed
+result afterwards under the same admitted operation/authority cut. Repeating the op never repeats I/O. Unknown
+export retains all frozen source, permits read-only inspection, and requires a new explicit `confirm` operation
+which only verifies/fsyncs the exact existing file/directory; it never creates a missing export. Only a confirmed
+export with exact readback and unchanged frozen task versions can atomically replace source tasks by compact
+markers, insert the catalogue entry and release the plan. Invalid/lowered settings do not consume previously
+funded free space. Missing/corrupt archives, CAS conflicts and uncertain metadata commits never authorize retry,
+source erasure or native effects. Abort releases the freeze only; it never deletes source or an uncertain file.
