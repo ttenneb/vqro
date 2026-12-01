@@ -33,11 +33,15 @@ fail-closed record framing. Ordinary native calls take shared admission; optiona
 history takes exclusive admission. Native notifications do not become model input.
 
 When an optional record exceeds the existing cap, the reader keeps at most its
-bounded prefix and drains through the next newline without JSON decoding or
-allocating for the remainder. It attributes the discard only to the sole marked
-optional pending request, returning typed `too_large`. Missing/ambiguous membership,
-nonoptional or concurrent calls, EOF inside a discarded record, and normal framing
-failures remain fail-closed. The record cap is unchanged.
+bounded prefix and drains through the next newline without materializing JSON or
+allocating for the remainder. A fixed-size structural tokenizer validates strings,
+escapes/Unicode, literals, numbers and bounded nesting, retaining only TOP-LEVEL
+numeric `id` and top-level `method` presence (keys may follow the huge content).
+Only an exact match to the sole optional request/tombstone, with NO method,
+returns typed `too_large`. Duplicated/missing/nonmatching ids, unsolicited records,
+invalid syntax, ambiguous membership, nonoptional/concurrent calls and EOF inside
+a discarded record retain fail-closed behavior. Ordinary-request tombstones are
+not introduced. The record cap is unchanged.
 
 A bounded caller timeout/cancellation MUST NOT remove the marked native request:
 a worker retains its single-flight tombstone/admission until the native record
@@ -59,6 +63,11 @@ three-second grace if necessary. This behavior is not a new backend lifetime cla
   tombstone, native close during a hung read, and concurrent/nonoptional requests
   retaining fail-closed behavior. Recovery-disabled fault control returns
   `disconnected` instead of the expected `too_large` (RED).
+- Envelope regressions cover id after a >1 MiB result, nested/string id text,
+  escaped quotes/keys, invalid UTF-8/escapes/grammar/depth, and oversized unsolicited
+  requests/notifications or late ordinary replies. Against the original 7a726a83
+  pin the latter three frames wrongly return history `too_large` (RED); corrected
+  envelope attribution fails them closed and keeps matching-history recovery.
 - Production bridge/provider-wire tests register first, resume through actual
   `agent.session`, show a small historical tail through the credited canonical item
   stream (RED before history integration), and verify a >1 MiB legal native page

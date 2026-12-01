@@ -14,6 +14,8 @@ use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use std::time::Duration;
 use crate::queue;
 
+mod envelope;
+
 pub const OUTBOUND_BYTES: usize = 5 * 1024 * 1024;
 pub const STREAM_OUTBOUND_BYTES: usize = 1024 * 1024;
 pub const CONTROL_BYTES: usize = OUTBOUND_BYTES - STREAM_OUTBOUND_BYTES;
@@ -179,7 +181,7 @@ enum Record { Data(Vec<u8>), Discarded(u64) }
 async fn read_record<R: AsyncBufRead + Unpin>(reader: &mut R, limit: &AtomicUsize,
     recover: impl Fn() -> Option<u64>) -> std::io::Result<Option<Record>> {
     let mut line = Vec::new();
-    let mut discarded = None;
+    let mut discarded: Option<(u64, envelope::Envelope)> = None;
     loop {
         let buf = reader.fill_buf().await?;
         if buf.is_empty() {
@@ -190,15 +192,24 @@ async fn read_record<R: AsyncBufRead + Unpin>(reader: &mut R, limit: &AtomicUsiz
         let count = if discarded.is_some() { end.unwrap_or(buf.len()) } else {
             end.unwrap_or(buf.len()).min(limit.load(Ordering::Acquire).saturating_sub(line.len()) + 1)
         };
-        if discarded.is_none() { line.extend_from_slice(&buf[..count]); }
+        if let Some((_, envelope)) = &mut discarded {
+            if !envelope.feed(&buf[..count]) { return Err(std::io::Error::other("invalid oversized envelope")); }
+        } else { line.extend_from_slice(&buf[..count]); }
         reader.consume(count);
         if discarded.is_none() && line.len() > limit.load(Ordering::Acquire) {
-            discarded = Some(recover().ok_or_else(|| std::io::Error::other("record exceeds framing limit"))?);
-            // No decoding, and no growth while draining subsequent chunks.
+            let id = recover().ok_or_else(|| std::io::Error::other("record exceeds framing limit"))?;
+            let mut envelope = envelope::Envelope::new();
+            if !envelope.feed(&line) { return Err(std::io::Error::other("invalid oversized envelope")); }
+            discarded = Some((id, envelope));
+            // No content decoding, and no growth while draining subsequent chunks.
             line.clear();
         }
         if end == Some(count) {
-            return Ok(Some(match discarded { Some(id) => Record::Discarded(id), None => Record::Data(line) }));
+            let record = if let Some((id, envelope)) = discarded {
+                if envelope.response_id() != Some(id) { return Err(std::io::Error::other("oversized record does not identify optional reply")); }
+                Record::Discarded(id)
+            } else { Record::Data(line) };
+            return Ok(Some(record));
         }
     }
 }
