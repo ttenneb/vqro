@@ -245,6 +245,62 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(self.methods("resource.invoke")[-1]["args"], {"on": False})
         self.assertFalse(self.ext.live[restore.PASS_VIEW]["data"]["enabled"])
 
+    def test_backend_wait_clears_when_live_kept_terminal_becomes_agent_owned(self):
+        for marker in ("doc/agents/terminals/r1", "doc/agent-restore/views/v"):
+            for managed in (False, True):
+                with self.subTest(marker=marker, managed=managed):
+                    self.setUp()
+                    self.ext.providers["h"]["capabilities"]["terminal.keep"] = {}
+                    self.ext.resources["r1"]["data"]["keep"] = not managed
+                    self.run_pass()
+                    self.end_restart()
+                    self.ext.providers["h"]["connected"] = False
+                    self.run_pass()
+                    self.now += 61
+                    self.run_pass()
+                    self.assertEqual(self.ext.live["v"]["notice"]["text"], "waiting for h")
+                    self.ext.providers["h"]["connected"] = True
+                    self.ext.resources["r1"].update(state="live", data={"keep": True})
+                    self.ext.entries[marker] = {"version": 1, "value": {}}
+                    self.run_pass()
+                    self.run_pass()
+                    self.assertIsNone(self.ext.live["v"]["notice"])
+                    self.assertNotIn("v", self.policy.waiting)
+                    expected = [{"on": True}, {"on": False}] if managed else []
+                    self.assertEqual([call["args"] for call in self.methods("resource.invoke")], expected)
+                    self.assertFalse(self.methods("resource.spawn") + self.methods("resource.forget"))
+
+    def test_relinquishing_wait_preserves_failure_notices_and_unknown_fences(self):
+        for mode in ("tier1", "reservation", "disabled", "hidden", "panel"):
+            for failure in (False, True):
+                with self.subTest(mode=mode, failure=failure):
+                    self.setUp()
+                    self.end_restart()
+                    self.ext.fail_spawn = "timeout"
+                    self.run_pass()
+                    attempts = copy.deepcopy(self.records.get("v")["attempts"])
+                    self.policy.waiting["v"] = self.now
+                    text = "Restore outcome is unknown; no automatic retry" if failure else "waiting for h"
+                    self.policy.note("v", text, True)
+                    if mode == "tier1":
+                        self.ext.entries["doc/agents/terminals/r1"] = {"version": 1, "value": {}}
+                    elif mode == "reservation":
+                        self.ext.entries["doc/agent-restore/views/v"] = {"version": 1, "value": {}}
+                    elif mode == "disabled":
+                        self.ext.entries[restore.SETTINGS] = {"version": 1, "value": {"enabled": False}}
+                    elif mode == "hidden":
+                        self.ext.entries["layout/main"]["value"] = {"tabs": []}
+                    else:
+                        self.ext.entries["view/v"]["value"] = {"kind": "panel"}
+                    self.run_pass()
+                    if failure:
+                        self.assertEqual(self.ext.live["v"]["notice"]["text"], text)
+                    else:
+                        self.assertIsNone(self.ext.live["v"]["notice"])
+                    self.assertNotIn("v", self.policy.waiting)
+                    self.assertEqual(self.records.get("v")["attempts"], attempts)
+                    self.assertEqual(len(self.methods("resource.spawn")), 1, "UNKNOWN effect is never replayed")
+
     def test_managed_keep_hands_off_once_to_new_agent_ownership(self):
         for marker in ("doc/agents/terminals/r1", "doc/agent-restore/views/v"):
             with self.subTest(marker=marker):

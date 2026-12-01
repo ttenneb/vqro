@@ -50,7 +50,9 @@ those optional provider facts remain available to other consumers.
 
 Live `notice` content is shown by clients supporting `terminal_notice`. Older clients and the
 OpenTUI trial ignore it without losing the terminal. The persistent `waiting for <backend>` note
-clears when the backend returns. Failure notices remain: unknown restore outcome (no automatic
+clears when the backend returns or restore relinquishes the pane (including agent ownership,
+disabling restoration, hiding the pane or changing its view kind). Only restore's waiting state
+is cleared; genuine failure notices and no-replay fences remain. Failure notices remain: unknown restore outcome (no automatic
 retry), record/attempt limits, a changed pane that was not repointed, an unconfirmed restore or
 pane replacement, and failure to change native keep. Keep failures expire after 30 seconds;
 the other failure notices persist.

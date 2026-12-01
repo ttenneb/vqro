@@ -204,6 +204,7 @@ class Restore:
         changes = {}
         for key, row in self.records.rows.items():
             if key.startswith(PREFIX) and key[len(PREFIX):] not in shown:
+                self.clear_waiting(key[len(PREFIX):])
                 unresolved = {claim: attempt for claim, attempt in attempts_for(row.get("value", {}), epoch).items()
                               if attempt.get("uncertain")}
                 # Undo/recreating a layout is not permission to replay an UNKNOWN spawn.
@@ -215,6 +216,7 @@ class Restore:
         for view in sorted(shown):
             value = entries.get("view/" + view, {}).get("value", {})
             if value.get("kind") != "terminal":
+                self.clear_waiting(view)
                 continue
             rid = value.get("resource")
             old = self.records.get(view)
@@ -250,6 +252,8 @@ class Restore:
             if not old:
                 record_count += 1
             changes[view] = rec
+            if is_agent or not enabled:
+                self.clear_waiting(view)  # we no longer manage this pane's backend wait
             if is_agent:
                 handoff = view in agent_views or "doc/agents/terminals/" + str(rid) in entries
                 if handoff and rec.get("managed_keep") and resource and resource.get("state") == "live":
