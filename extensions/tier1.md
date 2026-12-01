@@ -38,6 +38,21 @@ command, never its arguments), the same transaction as the declaration records `
 rewritten, and nothing is retried; a refused write is named in the launch notice. A launch by another principal
 records no route (missing means human); coordinator-launched routing is the coordination layer's.
 
+## Native session observations
+
+The Claude hook writes `session: {id, cwd?}` on its existing `doc/agents/terminals/<rN>` declaration at
+`SessionStart` and `UserPromptSubmit`, using the launcher's principal. These are only the native hook's
+`session_id` and `cwd`, not a title, argv guess or transcript lookup. New observations replace the session
+object while preserving the launcher fields. An unchanged observation makes no write; a missing declaration
+is not created, and a refused or uncertain CAS is not retried. Subagent hooks do not report a parent session.
+
+Claude's [CLI reference](https://code.claude.com/docs/en/cli-reference#cli-flags) specifies that `--fork-session`
+creates a new ID **instead of reusing the original** with `--resume`/`--continue`: ordinary `--resume <id>`
+therefore retains that ID. This is upstream documentation, not a new real-runtime measurement. The hook always
+records the ID actually reported, including a new ID after `/clear` (the existing real-TUI evidence is in
+`docs/research/claude-code-hooks.md`). No model or real login is needed for the synthetic session-report tests
+in `tests/test_tier1_claude_session.py`.
+
 ## Settings
 
 `doc/settings/tier1` holds `{claude?: argv, pi?: argv, hook?: path}`. The default argv is `["claude"]` and `["pi"]`;

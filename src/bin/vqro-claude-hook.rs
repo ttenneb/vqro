@@ -294,6 +294,9 @@ mod unix {
             Ok(c) => c,
             Err(e) => return ctx.log("core_unavailable", json!({"hook": event, "error": e})),
         };
+        if matches!(event.as_str(), "SessionStart" | "UserPromptSubmit") {
+            report_session(ctx, &mut core);
+        }
         // Evidence first: anything handed over earlier may now be visible in the transcript.
         advance_evidence(ctx, &mut core);
         match event.as_str() {
@@ -361,6 +364,30 @@ mod unix {
     fn emit(output: &Value) -> bool {
         let mut out = std::io::stdout();
         out.write_all(output.to_string().as_bytes()).is_ok() && out.flush().is_ok()
+    }
+
+    /// Persist only native hook facts, preserving the launcher's declaration. A missing row, CAS refusal or
+    /// uncertain write is not retried: a later native hook can report its then-current facts independently.
+    fn report_session(ctx: &Ctx, core: &mut Core) {
+        let Some(id) = ctx.input.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else { return };
+        let mut session = json!({"id": id});
+        if let Some(cwd) = ctx.input.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            session["cwd"] = json!(cwd);
+        }
+        let key = format!("doc/agents/terminals/{}", ctx.agent);
+        let result = (|| -> Result<(), String> {
+            let row = core.call("workspace.get", json!({"key": key}))?;
+            let Some(version) = row.get("version").and_then(Value::as_u64) else { return Ok(()) };
+            let Some(mut value) = row.get("value").filter(|v| v.is_object()).cloned() else { return Ok(()) };
+            if value.get("session") == Some(&session) { return Ok(()) }
+            value["session"] = session;
+            core.call("workspace.apply", json!({"ops": [{"op": "set", "key": key,
+                "expect": version, "value": value}], "note": "Claude hook native session report"}))?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            ctx.log("session_report_failed", json!({"error": error}));
+        }
     }
 
     fn session_start(ctx: &Ctx, core: &mut Core) {
