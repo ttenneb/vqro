@@ -156,8 +156,8 @@ impl Agent {
             "status":{"state":phase,"app":"pi"},
             "data":{"agent":{"v":0,"state":self.state(),"lifecycle":if self.exit.is_some(){"ended"}else{"live"},
                 "availability":if self.exit.is_some(){None}else{self.availability.as_ref()},
-                // agent-v0 7: whether extensions are loaded is a launch fact for the process's life. With them, Pi names
-                // only the command-bearing ones: "may" with incomplete names; launched without them: "none".
+                // agent-v0 7: extensions may transform input, but Pi's command inventory does not report hooks.
+                // Keep the conservative "may" without guessing names; controlled launches without them use "none".
                 "input_transform":if self.expanders_on{json!({"state":"may","names_complete":false})}else{json!({"state":"none"})},
                 "host":{"id":format!("{}.child",self.boot),"provider":provider,"instance":self.instance,"incarnation":"","kind":"process","owns_lifecycle":true},
                 "session":if self.session_pending {None}else{self.session.as_ref()},
