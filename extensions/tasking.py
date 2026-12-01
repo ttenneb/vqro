@@ -1,4 +1,4 @@
-"""Opt-in shared task storage/recovery extension; lifecycle/board are later slices.
+"""Opt-in shared task authority/recovery extension; board is a later slice.
 
 Public commands register before autonomous bootstrap. No agent invocation, input,
 notifications, native object calls or workspace-authority fallback are present.
@@ -11,22 +11,24 @@ from coordination_policy import PolicyError, _string
 from coordination_store import OperationalStore, StoreError
 from tasking_authority import TaskAuthority, DOMAIN_BYTES, task_key, cut_view
 from tasking_exports import TaskExports
+from tasking_model import Tasks
 
-COMMANDS = ("status", "get", "list", "op", "export")
+LIFECYCLE = ("create", "edit", "assign", "claim", "release", "reconcile", "report", "submit", "decide", "close")
+COMMANDS = ("status", "get", "list", "op", "export") + LIFECYCLE
 
 
 class TaskingService:
     def __init__(self, ext):
         self.ext = ext
         self.store = OperationalStore(self.rpc, domain="tasking", requested_bytes=DOMAIN_BYTES)
-        self.engine = self.exports = None
+        self.engine = self.exports = self.model = None
         self.stage = "pending"
         self.error = None
         self._start_lock = threading.Lock()
         self._started = False
         self.done = threading.Event()
         for name in COMMANDS:
-            ext.command("tasking." + name, "Task storage: " + name)(
+            ext.command("tasking." + name, "Shared tasking: " + name)(
                 lambda args, command=name: self.dispatch(command, args))
 
     def rpc(self, method, params=None):
@@ -51,9 +53,12 @@ class TaskingService:
         self.stage = "registering"
         try:
             self.store.register()
+            self.stage = "validating"
+            Tasks.validate_records(self.store.view())  # Before any new task authority epoch is written.
             self.stage = "recovering"
             engine = TaskAuthority(self.store, snapshot=self.snapshot)
             self.exports = TaskExports(engine)
+            self.model = Tasks(engine)
             self.engine = engine  # Publish only after confirmed restart fencing.
             self.stage = "ready"
         except Exception as error:
@@ -74,24 +79,28 @@ class TaskingService:
             if command == "status":
                 if self.engine is None:
                     return {"available": False, "stage": self.stage, "error": self.error,
-                            "occupancy": None, "lifecycle": "not_implemented"}
-                return dict(self.engine.status(), stage=self.stage, error=self.error)
+                            "occupancy": None, "lifecycle": "unavailable"}
+                return dict(self.engine.status(), stage=self.stage, error=self.error, lifecycle="v0")
             if command == "get":
-                row = self.engine.get(args.get("id")) if self.engine else self.store.get(task_key(args.get("id")))
-                return {"entry": row}
+                if self.engine is not None:
+                    return self.model.inspect(args.get("id"))
+                return {"entry": self.store.get(task_key(args.get("id")))}
             if self.engine is None:
                 # No query silently creates or resets authority. Raw protected
                 # core reads remain the recovery surface for malformed stores.
                 raise PolicyError("unavailable", "tasking bootstrap has not confirmed authority; inspect raw operational state")
             if command == "list":
-                return self.engine.list(after=args.get("after", ""), revision=args.get("revision"),
-                                        limit=args.get("limit", 64), project=args.get("project"))
+                return self.model.list(args)
             if command == "op":
                 receipt = self.engine.operation(context["principal"], _string(args.get("op"), "operation id", 256))
                 if isinstance(receipt, list):
                     return {"state": "recorded", "fingerprint": receipt[3], "outcome": receipt[4],
                             "cut": dict(cut_view(receipt[5]), principal_sha256=receipt[1])}
                 return receipt
+            if command in LIFECYCLE:
+                if getattr(self.ext.vqro._command_context, "invocation", None) is None:
+                    raise PolicyError("no_grant", "task writes require a live core invocation proof")
+                return self.model.run(command, args, context)
             if command == "export":
                 if args.get("action") != "inspect" and getattr(self.ext.vqro._command_context, "invocation", None) is None:
                     raise PolicyError("no_grant", "task writes require a live core invocation proof")

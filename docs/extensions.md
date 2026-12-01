@@ -14,6 +14,11 @@ storage registration/recovery waits; it does not add retries, effect replay or a
 `ext.caller()` supplies the core callback attribution and the SDK forwards its live invocation proof on writes.
 Never infer authority from command arguments.
 
+The disabled-by-default experimental `tasking` extension uses this hook for protected 16 MiB authority and
+pre-epoch task-schema validation. Its public lifecycle/read/recovery commands are documented in
+[shared tasking v0](spec/tasking-v0.md); they never dispatch agents or infer completion from native runtime facts.
+Dedicated board/CLI/Pi presentation and maximum-load/platform qualification remain separate work.
+
 ## Runtime Python
 
 Supervised extensions with literal `python3` argv[0] use core interpreter discovery. On Unix, the core

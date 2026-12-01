@@ -310,7 +310,7 @@ class TaskAuthority:
                     "revision": rows["meta"]["value"]["revision"], "graph": rows["meta"]["value"]["graph"],
                     "occupancy": self.occupancy(rows), "limits": self.limits(entries),
                     "physical": {"bytes": self.store.byte_limit, "records": self.store.record_limit},
-                    "configuration": stamp, "lifecycle": "not_implemented"}
+                    "configuration": stamp}
 
     def get(self, identifier):
         with self.lock:

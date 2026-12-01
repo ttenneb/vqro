@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Private actual-core/SDK storage smoke with persisted multi-phase cut witnesses.
 
-Explicit binaries/source/output only; no defaults or live provider. Two synthetic
-terminal storage records are preconditions, NOT lifecycle conformance. All tested
-freeze/export/confirm/free/abort/refusal operations use registered public commands.
+Explicit binaries/source/output only; no defaults or live provider. Task lifecycle
+and all freeze/export/confirm/free/abort/refusal preconditions use registered public
+commands. Distinct private RPC principals exercise explicit worker/reviewer roles;
+no agent runtime execution or native completion is requested.
 """
 import argparse
 import collections
@@ -19,6 +20,8 @@ import time
 from operational_oracle import Peer, Refusal
 
 PRINCIPAL = "p:tasking-private-probe"
+WORKER = "p:tasking-private-worker"
+REVIEWER = "p:tasking-private-reviewer"
 
 
 def digest(value):
@@ -31,14 +34,17 @@ def sha(path):
 
 
 class Client(Peer):
-    def __init__(self, path):
+    def __init__(self, path, principal=PRINCIPAL):
         self.s = socket.socket(socket.AF_UNIX)
         self.s.settimeout(30)
         self.s.connect(str(path))
         self.f = self.s.makefile("rb")
         self.n, self.events = 0, collections.deque(maxlen=512)
         self.epoch = self.call("hello", {"client": "tasking-private-probe",
-                                      "identity": {"kind": "principal", "principal": PRINCIPAL}})["epoch"]
+                                      "identity": {"kind": "principal", "principal": principal}})["epoch"]
+
+    def run(self, name, args=None):
+        return self.call("command.invoke", {"name": "tasking." + name, "args": args or {}})
 
 
 class PrivateCore:
@@ -82,6 +88,12 @@ class PrivateCore:
     def run(self, name, args=None):
         return self.peer.call("command.invoke", {"name": "tasking." + name, "args": args or {}})
 
+    def create(self, identifier, *, owner=PRINCIPAL, reviewer=PRINCIPAL):
+        status = self.run("status")
+        return self.run("create", {"op": status["epoch"] + ":create-" + identifier, "id": identifier,
+                   "project": "fixture", "expect": 0, "graph": status["graph"], "title": identifier,
+                   "submission": status["epoch"] + ":submission-" + identifier, "owner": owner, "reviewer": reviewer})
+
     def inspect(self, plan):
         return self.run("export", {"action": "inspect", "plan": plan})["plan"]
 
@@ -112,16 +124,14 @@ def check(core, extensions, out):
         shutil.copy2(source, out / "ext" / source.name)
     workspace = {"rev": 1, "next_txn": 2, "history": [], "entries": {
         "doc/principals/owner": {"version": 1, "value": PRINCIPAL},
+        "doc/agents/grants/worker": {"version": 1, "value": {"who": WORKER, "can": ["task.work", "task.accept"], "on": "project:fixture"}},
+        "doc/agents/grants/reviewer": {"version": 1, "value": {"who": REVIEWER, "can": ["task.accept"], "on": "project:fixture"}},
         "extension/tasking": {"version": 1, "value": {"enabled": True,
             "argv": [sys.executable, str(out / "ext" / "tasking.py")]}}}}
     (out / "state" / "workspace.json").write_text(json.dumps(workspace))
     (out / "state" / "operational").mkdir()
     entries = {"operational/tasking/meta": {"version": 1, "value": {
         "v": 0, "epoch": "tw:" + "0" * 32, "count": 0, "graph": 0, "revision": 1, "incarnation": "0" * 32}}}
-    for identifier in ("terminal-one", "terminal-two"):
-        entries["operational/tasking/task/" + digest(identifier)] = {"version": 1, "value": {
-            "kind": "task", "id": identifier, "project": "fixture", "state": "cancelled",
-            "created_by": "p:fixture-worker", "submission": "explicit-terminal-fixture"}}
     document = {"format": 1, "domain": "tasking", "owner": "tasking", "max_bytes": 16777216,
                 "revision": 1, "entries": entries, "last": None}
     (out / "state" / "operational" / "tasking.json").write_text(json.dumps(document, separators=(",", ":")))
@@ -129,10 +139,48 @@ def check(core, extensions, out):
         endpoint = Path(sockets) / "p"
         first = PrivateCore(core, out, endpoint)
         cuts, operations = {}, {}
+        worker = reviewer = None
         try:
             assert first.status["physical"] == {"bytes": 16777216, "records": 8192}
-            assert first.status["occupancy"] == {"retained_tasks": 2, "archive_markers": 0}
+            assert first.status["occupancy"] == {"retained_tasks": 0, "archive_markers": 0}
+            assert first.status["lifecycle"] == "v0"
             epoch = first.status["epoch"]
+            for identifier in ("terminal-one", "terminal-two"):
+                first.create(identifier)
+                first.run("close", {"op": epoch + ":cancel-" + identifier, "id": identifier, "project": "fixture",
+                           "expect": first.run("get", {"id": identifier})["entry"]["version"], "action": "cancel",
+                           "reason": "Explicit private terminal precondition"})
+            worker, reviewer = Client(endpoint, WORKER), Client(endpoint, REVIEWER)
+            first.create("work", owner=WORKER, reviewer=WORKER)
+            claimed = worker.run("claim", {"op": epoch + ":worker-claim", "id": "work", "project": "fixture",
+                                          "expect": first.run("get", {"id": "work"})["entry"]["version"]})
+            row = first.run("get", {"id": "work"})["entry"]
+            worker.run("submit", {"op": epoch + ":worker-submit", "id": "work", "project": "fixture", "expect": row["version"],
+                       "generation": claimed["generation"], "incarnation": claimed["incarnation"], "definition_rev": 1,
+                       "report": {"id": "candidate", "outcome": "candidate", "summary": "Private asserted result, no native validation",
+                                  "manifest": {"sha256": "f" * 64, "host": "private", "locator": "assertion:private-result"}}})
+            row = first.run("get", {"id": "work"})["entry"]
+            assert row["value"]["state"] == "submitted" and row["value"]["acceptance"] is None
+            decision = {"op": epoch + ":self-accept", "id": "work", "project": "fixture", "expect": row["version"],
+                        "definition_rev": 1, "candidate": row["value"]["candidate"], "action": "accept", "reason": "Exact private review"}
+            try:
+                worker.run("decide", decision)
+                raise AssertionError("worker self-acceptance unexpectedly allowed")
+            except Refusal as error:
+                assert error.kind == "self_accept", error
+            first.run("edit", {"op": epoch + ":reviewer-transfer", "id": "work", "project": "fixture", "expect": row["version"],
+                      "graph": first.run("status")["graph"], "changes": {"reviewer": REVIEWER}, "reason": "Independent explicit reviewer"})
+            row = first.run("get", {"id": "work"})["entry"]
+            accept_op = epoch + ":reviewer-accept"
+            reviewer.run("decide", dict(decision, op=accept_op, expect=row["version"]))
+            accepted = first.run("get", {"id": "work"})["entry"]
+            assert accepted["value"]["state"] == "accepted"
+            assert accepted["value"]["acceptance"][1] == REVIEWER
+            assert accepted["value"]["reports"][0]["author"] == WORKER
+            assert reviewer.run("op", {"op": accept_op})["cut"]["principal_sha256"] == digest(REVIEWER)
+            first.create("restart-work", owner=WORKER, reviewer=REVIEWER)
+            stale_claim = worker.run("claim", {"op": epoch + ":restart-claim", "id": "restart-work", "project": "fixture",
+                                     "expect": first.run("get", {"id": "restart-work"})["entry"]["version"]})
             def phase(name, action, fields, *, error=None):
                 # Deliberate distinct ordinary-config changes establish separate
                 # admission snapshots. Task phases themselves never enter undo.
@@ -186,6 +234,10 @@ def check(core, extensions, out):
             archive_path = Path(catalogue["value"]["locator"])
             archive_hash, archive_mtime = sha(archive_path), archive_path.stat().st_mtime_ns
         finally:
+            if worker is not None:
+                worker.close()
+            if reviewer is not None:
+                reviewer.close()
             first.close()
         second = PrivateCore(core, out, endpoint)
         try:
@@ -195,12 +247,27 @@ def check(core, extensions, out):
             assert second.run("get", {"id": "terminal-one"})["entry"] == marker
             assert second.raw("archive/" + plan) == catalogue
             assert sha(archive_path) == archive_hash and archive_path.stat().st_mtime_ns == archive_mtime
+            assert second.run("get", {"id": "work"})["entry"] == accepted
+            active = second.run("get", {"id": "restart-work"})
+            assert active["derived"]["claim_attention"] == "reconciliation_required"
+            restarted_worker = Client(endpoint, WORKER)
+            try:
+                current_epoch = second.run("status")["epoch"]
+                reconciled = restarted_worker.run("reconcile", {"op": current_epoch + ":reconcile", "id": "restart-work",
+                      "project": "fixture", "expect": active["entry"]["version"], "action": "confirm",
+                      "generation": stale_claim["generation"], "incarnation": stale_claim["incarnation"]})
+                assert reconciled["generation"] > stale_claim["generation"]
+                assert reconciled["incarnation"] != stale_claim["incarnation"]
+            finally:
+                restarted_worker.close()
             evidence = {"result": "pass", "core_sha256": sha(core), "attribution": attribution,
                         "physical": first.status["physical"], "phase_cuts": cuts,
                         "marker_free_cut_index": marker["value"][11], "cut_witnesses_survive_restart": True,
+                        "public_create_claim_submit_review_restart": True, "worker_self_accept_refused": True,
+                        "accepted_by": REVIEWER, "report_author": WORKER, "restart_requires_explicit_reconcile": True,
                         "task_mutations_excluded_from_history": True, "restart_replayed_export": False,
                         "source_sha256": {name: sha(out / "ext" / name) for name in (
-                            "tasking.py", "tasking_authority.py", "tasking_exports.py", "vqro_ext.py",
+                            "tasking.py", "tasking_authority.py", "tasking_exports.py", "tasking_model.py", "vqro_ext.py",
                             "coordination_store.py", "coordination_archive.py", "coordination_policy.py")},
                         "native_effects": "none_requested"}
         finally:

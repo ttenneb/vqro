@@ -1,7 +1,7 @@
 # Shared tasking v0 — direction and admission contract
 
-**Slices 1–4, 2026-12-01: direction/fixtures, shared grants, generic capacity and storage foundation in progress;
-no task lifecycle or board implemented.**
+**Slices 1–5, 2026-12-01: shared grants, generic capacity, protected storage and explicit task lifecycle are
+implemented as opt-in candidates; final slice 5 review/gates remain pending. No board or live-use qualification.**
 The human authorized building shared tasks, including capacity configurable **up as well as down**.
 The human selected option A below after independent capacity review; subsequent slices may now proceed.
 This document does not change the implemented [core protocol](core-protocol.md) or silently remove
@@ -144,17 +144,18 @@ portability or runtime conformance claim follows from arithmetic or existing coo
   does not enforce task lifecycle/worker/reviewer rules by itself. Existing `has`/`require` remain agent-target
   coordination checks and cannot authorize task rights. All consumers must upgrade together before task grants
   are seeded; no grant seeding, task transitions or adapter changes occur in slice 2.
-- Task lifecycle/graph/report/acceptance, CLI/Pi access and board are later slices. Storage/export work is slice 4;
+- Task lifecycle/graph/report/acceptance is slice 5 below; dedicated CLI/Pi access and board remain later slices.
+  Storage/export work is slice 4;
   verified export/free must retain source on uncertain I/O; no evidence eviction to make admission fit.
 - No merge, push, install, live session mutation or second-implementation stability claim is authorized by this slice.
 
-## 6. Storage foundation (slice 4, in progress)
+## 6. Storage foundation (slice 4)
 
 `tasking_authority.py` uses the existing operational-store adapter with an explicit 16 MiB `tasking` declaration,
 never workspace authority or a private database. Coordination's default declaration remains unchanged. One queue
 captures a fresh common Policy snapshot, checks the recorded project right, then commits task/metadata/receipt CAS
-operations together. Internal mutation planners are not a public raw task-write command; lifecycle validation is
-still required in slice 5. The recorded decision carries the exact configuration stamp and authority incarnation.
+operations together. Internal mutation planners are not a public raw task-write command; slice 5 layers validated
+lifecycle transitions over this authority. The recorded decision carries the exact configuration stamp and authority incarnation.
 
 Logical keys are `meta`, `task/<SHA256-of-canonical-id>`, `op/<0..1023>`, and bounded export/catalogue keys. The full
 id stays in each task/marker; ids are never inferred from a hash. Operation receipts are caller/op/fingerprint
@@ -236,18 +237,19 @@ no task rights. Background boot records the extension actor, never an invented i
 
 Export actions: `freeze` takes `tasks:[{id,expect}]`, explicit existing absolute `destination` and authority `host`
 label. `export`, `confirm`, `free`, `abort` take the returned `plan` and its exact current `expect` version.
-Fetch inspect/status after any uncertainty; never invent a retry id automatically. Create/assignment/claims/results/
-acceptance commands are not registered yet. No board, inbox notification, scheduler, native object call or agent
-input is introduced by this storage surface. The private actual-core probe `scripts/probes/tasking_storage.py`
-checks SDK bootstrap/status and a 16 MiB declaration, then actual registered freeze/export/confirm/free/abort/
-refusal phases using two explicit synthetic terminal storage preconditions. Distinct configuration cuts survive
-core/extension restart in receipts and the pinned marker/catalogue; task mutations do not enter workspace undo,
-and restart does not replay export. Callback/store controls separately cover during-I/O revocation and adopted
-finish uncertainty. These checks do not qualify maximum-load/interference or lifecycle conformance.
+Fetch inspect/status after any uncertainty; never invent a retry id automatically. The slice 5 lifecycle commands
+below now accompany this storage surface; no board, inbox notification, scheduler, native object call or agent
+input is introduced. The private actual-core probe `scripts/probes/tasking_storage.py` checks SDK bootstrap/status,
+16 MiB declaration and public create/claim/submit/reviewer-transfer/accept/restart/reconcile with distinct private
+RPC principals. Terminal export preconditions now use real public create/cancel, not synthetic task bodies.
+Distinct freeze/export/confirm/free/abort/refusal configuration cuts survive core/extension restart in receipts
+and pinned marker/catalogue; task mutations do not enter workspace undo and restart does not replay export.
+Callback/store controls separately cover during-I/O revocation and adopted finish uncertainty. These checks are
+not a second agent-runtime/backend implementation, native completion proof or maximum-load qualification.
 
-## 8. Task definitions and graph foundation (slice 5, internal planners)
+## 8. Task definitions and graph foundation (slice 5)
 
-`tasking_model.py` adds internal create/edit planners; these are not registered public lifecycle commands yet.
+`tasking_model.py` supplies validated create/edit planners through the public commands in §11.
 A caller supplies an exact opaque `id` (at most 64 UTF-8 bytes), current-epoch `submission`, explicit project,
 reviewer and graph revision; owner may be null. Creation is open, attributed to the actual effective caller and
 never invokes an agent. Repeating the same current submission/definition deduplicates; changed admission payload
@@ -272,7 +274,7 @@ The task retains its latest decision witness beyond receipt eviction; historical
 bounded. Count/text maxima do not promise every combination fits. Oversize definitions refuse without truncation;
 report/admin history overflow requires an explicit successor rather than deleting evidence.
 
-## 9. Explicit worker and reviewer planners (slice 5, not registered yet)
+## 9. Explicit worker and reviewer planners (slice 5)
 
 Assignment requires manage rights, records a reason, clears claim/candidate and fences the prior generation;
 ownership survives worker disappearance and release. Work rights do not imply assignment or acceptance rights.
@@ -299,7 +301,7 @@ submitted report without rewriting it. Request-changes preserves reports and req
 Funded release remains legal at the maximum generation without wrapping a token; new claim then requires a
 successor.
 
-## 10. Terminal escape and explicit replacement (slice 5 internal planners)
+## 10. Terminal escape and explicit replacement (slice 5)
 
 Manage rights plus exact task CAS authorize cancel/reopen/revalidate/seal/supersede. Cancel is not native failure
 or process interruption. Reopen preserves the prior acceptance/basis/candidate/closure as labelled history and
@@ -321,5 +323,35 @@ At full task admission the combined operation refuses whole; standalone seal→v
 create/link from the retained marker remains legal. A later link preserves the original sealing reason and the
 new successor records its own link reason/cut. Marker links keep the pinned free-witness index unchanged; a
 superseded accepted prerequisite remains unsatisfied even if its archive is unavailable after restart.
-Public command/schema/bootstrap integration is the remaining slice 5 work; these component planners are not a
-live-use or portability qualification.
+These planners are not a live-use or portability qualification.
+
+## 11. Public lifecycle and read models (slice 5 candidate)
+
+All commands use standard `command.invoke`, core-resolved caller identity and the SDK live invocation proof;
+there is no raw-state write endpoint. Every mutation takes `op` and recorded `project`; existing work takes exact
+`id`/`expect`. A generation token is not a physical execution lock or an assertion that an agent has stopped.
+
+| Command | Additional arguments / authority |
+|---|---|
+| `tasking.create` | task.create; caller-chosen fresh id, current `submission`, `graph`, title, reviewer, optional owner/definition fields; target must be absent (`expect` absent or 0) |
+| `tasking.edit` | task.manage; nonempty `changes`, reason; result-affecting edits require graph CAS and invalidate claim/candidate; reviewer-only transfer preserves them |
+| `tasking.assign` | task.manage; owner (possibly null), reason; never an implicit grant or native stop |
+| `tasking.claim` | task.work; open ready work assigned to caller or null, optional asserted binding |
+| `tasking.release` | task.work; exact current generation/incarnation/binding; ownership remains |
+| `tasking.reconcile` | task.work; `action:confirm`, exact old generation/incarnation; explicitly confirms a stale claim under a new token |
+| `tasking.report` | task.work; compact report, current definition/generation/incarnation/binding, except explicitly labelled late evidence |
+| `tasking.submit` | task.work; current claim/definition/basis and a new `report` or existing exact `report_id` candidate |
+| `tasking.decide` | task.accept; exact definition/candidate, `action:accept` or `request_changes`, reason; explicit owner `override:true` only |
+| `tasking.close` | task.manage; `action:cancel/reopen/revalidate/seal/supersede`; reason or seal/supersede reason_digest; supersede takes fresh `successor` payload and graph CAS and also requires task.create |
+
+Before a new task authority epoch, bootstrap validates persisted full-task fields, versions/counters, current and
+historical report/acceptance identities, claim/basis coupling, closure and same-project retained references, and
+known full-node DAGs. Archived edges are verified on demand, never assumed empty because unavailable. Invalid
+state fails visibly before new fencing metadata; raw protected get remains available without rewriting source.
+
+`get` adds `derived` readiness, reconciliation attention, supersession and historical dependency warnings; these
+are not transactions and never change accepted history. `list` accepts exact owner (null means unassigned), state
+and boolean ready filters, adds the same projections and retains revision CAS, 64-row/byte bounds. `ready` means
+structurally claim-ready open work, not a permission grant. An empty FILTERED page may have a continuation;
+consume `next` before claiming all-clear. Unknown/missing archive evidence is reported, never inferred success.
+Dedicated CLI/Pi wrappers, board presentation and wakeups are not implemented by this slice.

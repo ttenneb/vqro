@@ -10,7 +10,7 @@ from pathlib import Path
 
 from coordination_archive import MAX_ARCHIVE_BYTES
 from coordination_policy import PolicyError, _string, _integer
-from tasking_authority import canonical, digest, fail, marker, phase_cut, record_bytes, successor_id, task_key
+from tasking_authority import Transaction, canonical, cut_view, digest, fail, marker, phase_cut, record_bytes, successor_id, task_key
 
 MAX = 2**53 - 1
 TERMINAL = ("accepted", "cancelled")
@@ -55,6 +55,246 @@ def increment(value):
 class Tasks:
     def __init__(self, authority):
         self.authority = authority
+
+    @staticmethod
+    def _sha(value):
+        if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+            fail("authority_invalid")
+
+    @classmethod
+    def _schema_basis(cls, value):
+        if not isinstance(value, list) or len(value) != 2 or type(value[0]) is not int or value[0] != 0 or not isinstance(value[1], list) or len(value[1]) > 32:
+            fail("authority_invalid")
+        for sha in value[1]:
+            cls._sha(sha)
+
+    @classmethod
+    def _schema_closure(cls, value):
+        if value is None:
+            return
+        if not isinstance(value, list) or len(value) != 6 or type(value[0]) is not int or value[0] != 0:
+            fail("authority_invalid")
+        cls._sha(value[1]); cls._sha(value[4])
+        _integer(value[2], "old generation", 0, MAX); _integer(value[3], "new generation", value[2], MAX)
+        if value[5] is not None:
+            _string(value[5], "successor", 64)
+
+    @classmethod
+    def _schema_acceptance(cls, value, basis, reports, definition_digest):
+        if not isinstance(value, list) or len(value) != 8 or type(value[0]) is not int or value[0] != 0:
+            fail("authority_invalid")
+        principal(value[1]); _integer(value[6], "acceptance time", 0, MAX)
+        for sha in value[2:6]:
+            cls._sha(sha)
+        text(value[7], "acceptance reason", 256, empty=False)
+        if len(canonical(value[7])) > 256 or value[4] != definition_digest or value[5] != digest(basis):
+            fail("authority_invalid")
+        report = next((row for row in reports if digest(row["id"]) == value[2]), None)
+        if report is None or report["outcome"] != "candidate" or digest(report) != value[3]:
+            fail("authority_invalid")
+
+    @classmethod
+    def _schema_task(cls, task):
+        required = {"v", "kind", "id", "project", "created_by", "submission", "admission_sha256", "created_ms", "updated_ms",
+                    "definition_rev", "definition_digest", "owner", "reviewer", "state", "attempt_generation", "claim",
+                    "reports", "history", "candidate", "acceptance", "basis", "changes", "supersedes", "supersedes_reason",
+                    "superseded_by", "closure", "decision", *DEFINITION}
+        if not isinstance(task, dict) or not required <= set(task) or type(task["v"]) is not int or task["v"] != 0 or task["kind"] != "task":
+            fail("authority_invalid")
+        _string(task["id"], "task id", 64); _string(task["project"], "project")
+        principal(task["created_by"]); principal(task["owner"], optional=True); principal(task["reviewer"])
+        _string(task["submission"], "submission", 256); cls._sha(task["admission_sha256"])
+        for field in ("created_ms", "updated_ms", "attempt_generation"):
+            _integer(task[field], field, 0, MAX)
+        _integer(task["definition_rev"], "definition revision", 1, MAX)
+        if task["state"] not in ("open", "active", "submitted", "accepted", "cancelled"):
+            fail("authority_invalid")
+        checked = copy.deepcopy(task)
+        cls._fields(checked)
+        if checked["blocked_by"] != task["blocked_by"] or digest(definition(task)) != task["definition_digest"]:
+            fail("authority_invalid")
+        cls._schema_basis(task["basis"]); cls._schema_closure(task["closure"])
+        if task["closure"] is not None and (task["state"] not in TERMINAL or task["closure"][3] != task["attempt_generation"]):
+            fail("authority_invalid")
+        for field in ("supersedes", "superseded_by"):
+            if task[field] is not None:
+                _string(task[field], field, 64)
+                if task[field] == task["id"]:
+                    fail("authority_invalid")
+        if task["supersedes"] is not None:
+            cls._sha(task["supersedes_reason"])
+        elif task["supersedes_reason"] is not None:
+            fail("authority_invalid")
+        if task["superseded_by"] and task["closure"] and task["closure"][5] not in (None, task["superseded_by"]):
+            fail("authority_invalid")
+        claim = task["claim"]
+        if task["state"] == "active":
+            if (task["owner"] is None or not isinstance(claim, dict) or claim.get("principal") != task["owner"] or
+                    claim.get("generation") != task["attempt_generation"] or type(claim.get("generation")) is not int):
+                fail("authority_invalid")
+            _integer(claim["generation"], "claim generation", 1, MAX)
+            _integer(claim["claimed_ms"], "claim time", 0, MAX)
+            if not isinstance(claim["incarnation"], str) or len(claim["incarnation"]) != 32 or any(c not in "0123456789abcdef" for c in claim["incarnation"]):
+                fail("authority_invalid")
+            if claim["basis_sha256"] != digest(task["basis"]):
+                fail("authority_invalid")
+            if claim["binding"] is not None and cls._binding({"binding": claim["binding"]["value"]}) != claim["binding"]:
+                fail("authority_invalid")
+        elif claim is not None:
+            fail("authority_invalid")
+        if task["state"] in ("active", "submitted", "accepted") and len(task["basis"][1]) != len(task["blocked_by"]):
+            fail("authority_invalid")
+        if not isinstance(task["reports"], list) or not isinstance(task["history"], list) or not isinstance(task["changes"], list):
+            fail("authority_invalid")
+        ids = set()
+        for report in task["reports"]:
+            if type(report.get("v")) is not int or report["v"] != 0:
+                fail("authority_invalid")
+            _string(report["id"], "report id", 64); principal(report["author"])
+            _integer(report["definition_rev"], "report definition", 1, task["definition_rev"])
+            _integer(report["generation"], "report generation", 0, task["attempt_generation"])
+            _integer(report["at_ms"], "report time", 0, MAX)
+            if (report["outcome"] not in ("candidate", "blocked", "failed", "late") or
+                    (report["outcome"] != "late" and report["generation"] == 0) or report["id"] in ids or len(canonical(report)) > 2048):
+                fail("authority_invalid")
+            ids.add(report["id"])
+            text(report["summary"], "report summary", 1024, empty=False)
+            cls._sha(report["manifest"]["sha256"])
+            text(report["manifest"]["host"], "manifest host", 256, empty=False)
+            text(report["manifest"]["locator"], "manifest locator", 4096, empty=False)
+        if task["state"] in ("submitted", "accepted"):
+            cls._sha(task["candidate"])
+            selected = next((row for row in task["reports"] if digest(row["id"]) == task["candidate"]), None)
+            if (selected is None or selected["outcome"] != "candidate" or selected["definition_rev"] != task["definition_rev"] or
+                    selected["author"] != task["owner"] or (task["state"] == "submitted" and selected["generation"] != task["attempt_generation"])):
+                fail("authority_invalid")
+        elif task["candidate"] is not None:
+            fail("authority_invalid")
+        if task["state"] == "accepted":
+            cls._schema_acceptance(task["acceptance"], task["basis"], task["reports"], task["definition_digest"])
+        elif task["acceptance"] is not None:
+            fail("authority_invalid")
+        for prior in task["history"]:
+            if prior["state"] not in TERMINAL or (prior["state"] == "accepted") != (prior["acceptance"] is not None):
+                fail("authority_invalid")
+            cls._schema_basis(prior["basis"]); cls._schema_closure(prior["closure"])
+            _integer(prior["generation"], "historical generation", 0, task["attempt_generation"])
+            if prior["acceptance"] is not None:
+                cls._schema_acceptance(prior["acceptance"], prior["basis"], task["reports"], prior["acceptance"][4])
+        for change in task["changes"]:
+            if (not isinstance(change, list) or len(change) != 7 or type(change[0]) is not int or change[0] != 0 or
+                    change[1] not in ("definition", "reviewer", "owner", "request_changes", "cancel", "reopen", "basis")):
+                fail("authority_invalid")
+            principal(change[2]); text(change[3], "decision reason", 256, empty=False)
+            cls._sha(change[4]); cls._sha(change[5]); _integer(change[6], "decision time", 0, MAX)
+        decision = task["decision"]
+        if not isinstance(decision, list) or len(decision) != 4 or decision[0] not in ("create", "edit", "assign", "claim", "release", "reconcile", "report", "submit", "accept", "request_changes", "cancel", "reopen", "revalidate", "seal", "supersede"):
+            fail("authority_invalid")
+        cls._sha(decision[1]); cls._sha(decision[2])
+        if cut_view(decision[3])["at_ms"] != task["updated_ms"]:
+            fail("authority_invalid")
+        cls._fit(task, None, future=False)
+
+    @classmethod
+    def validate_records(cls, rows):
+        try:
+            full = {key: row["value"] for key, row in rows.items() if key.startswith("task/") and not marker(row["value"])}
+            for task in full.values():
+                cls._schema_task(task)
+            for task in full.values():
+                refs = task["blocked_by"] + ([task["parent"]] if task["parent"] else [])
+                refs += [value for value in (task["supersedes"], successor_id(task)) if value is not None]
+                for identifier in refs:
+                    target = rows.get(task_key(identifier), {}).get("value")
+                    if target is None or (target[10] != digest(task["project"]) if marker(target) else target["project"] != task["project"]):
+                        fail("authority_invalid")
+                if task["supersedes"]:
+                    old = rows[task_key(task["supersedes"])]["value"]
+                    linked = old[7] == digest(task["id"]) if marker(old) else successor_id(old) == task["id"]
+                    if not linked:
+                        fail("authority_invalid")
+                if successor_id(task):
+                    target = rows[task_key(successor_id(task))]["value"]
+                    if not marker(target) and target["supersedes"] != task["id"]:
+                        fail("authority_invalid")
+            # Verify known full-node DAGs without inventing archived edges or
+            # requiring every remote archive to be online merely to recover.
+            for field in ("blocked_by", "parent"):
+                done, active = set(), set()
+                for root in full:
+                    pending = [(root, False)]
+                    while pending:
+                        key, leaving = pending.pop()
+                        if leaving:
+                            active.remove(key); done.add(key)
+                            continue
+                        if key in active:
+                            fail("authority_invalid")
+                        if key in done or key not in full:
+                            continue
+                        active.add(key); pending.append((key, True))
+                        value = full[key]
+                        edges = value["blocked_by"] if field == "blocked_by" else ([value["parent"]] if value["parent"] else [])
+                        pending.extend((task_key(edge), False) for edge in reversed(edges))
+        except (KeyError, TypeError, ValueError, AttributeError, RecursionError, PolicyError):
+            fail("authority_invalid")
+
+    def inspect(self, identifier):
+        with self.authority.lock:
+            row = self.authority.get(identifier)
+            if row is None:
+                return {"entry": None}
+            value = row["value"]
+            if marker(value):
+                target = self.authority.store.get("task/" + value[7]) if value[7] else None
+                successor = (target["value"][1] if marker(target["value"]) else target["value"]["id"]) if target else None
+                return {"entry": row, "derived": {"superseded": value[6], "successor": successor, "successor_sha256": value[7],
+                        "successor_reason": "unavailable" if value[6] and successor is None else None}}
+            tx = Transaction(self.authority.store.view())
+            ready, reason, changed = False, None, False
+            try:
+                basis = self._basis(tx, value)
+                ready = True
+                changed = value["state"] in ("active", "submitted", "accepted") and basis != value["basis"]
+            except PolicyError as error:
+                reason = error.kind
+                changed = error.kind == "blocked" and value["state"] in ("active", "submitted", "accepted")
+            stale = value["claim"] is not None and value["claim"]["incarnation"] != tx.get("meta")["incarnation"]
+            return {"entry": row, "derived": {"ready": ready and value["state"] == "open" and value["closure"] is None,
+                    "prerequisites_ready": ready, "reason": reason, "dependency_changed": changed,
+                    "historical_dependency_warning": changed and value["state"] == "accepted",
+                    "claim_attention": "reconciliation_required" if stale else None,
+                    "superseded": bool(successor_id(value)), "successor": successor_id(value)}}
+
+    def list(self, args):
+        if "owner" in args:
+            principal(args["owner"], optional=True)
+        if "ready" in args and type(args["ready"]) is not bool:
+            fail("invalid")
+        if "state" in args and args["state"] not in ("open", "active", "submitted", "accepted", "cancelled"):
+            fail("invalid")
+        with self.authority.lock:
+            page = self.authority.list(after=args.get("after", ""), revision=args.get("revision"),
+                                       limit=args.get("limit", 64), project=args.get("project"))
+            result, size, last = [], 0, args.get("after", "")
+            for item in page["items"]:
+                value = item["entry"]["value"]
+                identifier = value[1] if marker(value) else value["id"]
+                inspected = self.inspect(identifier)
+                state = value[5] if marker(value) else value["state"]
+                matches = ("state" not in args or args["state"] == state)
+                matches &= "owner" not in args or (not marker(value) and args["owner"] == value["owner"])
+                matches &= "ready" not in args or args["ready"] == inspected["derived"].get("ready", False)
+                if matches:
+                    enriched = dict(item, derived=inspected["derived"])
+                    charge = len(canonical(enriched))
+                    if size + charge > 249 * 1024:
+                        return {"revision": page["revision"], "items": result, "next": last}
+                    result.append(enriched)
+                    size += charge
+                last = item["key"]
+            # An empty filtered page can still have a continuation: never all-clear.
+            return {"revision": page["revision"], "items": result, "next": page["next"]}
 
     def _task(self, tx, args, project):
         key = task_key(args.get("id"))
@@ -168,6 +408,10 @@ class Tasks:
                 task.get("state") != value[5]):
             fail("dependency_unavailable")
         if value[5] == "accepted" and (digest(task.get("acceptance")) != value[4] or task["acceptance"][3] != value[3]):
+            fail("dependency_unavailable")
+        try:
+            self._schema_task(task)
+        except (KeyError, TypeError, ValueError, AttributeError, PolicyError):
             fail("dependency_unavailable")
         return task
 

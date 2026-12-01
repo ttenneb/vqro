@@ -773,19 +773,28 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   300b05a9; the lead owns its full gate. No duplicate replay/gate is needed.
 - Slice 5 resumes from 300b05a9 with bounded internal create/edit/definition and graph planners. Sixty tasking tests
   pass, including opposite-edge CAS race, separate parent cycles, 32 maximum-length prerequisite ids, submission
-  no-recreation, latest cut persistence and reviewer-only transfer preserving a submitted fixture. Public lifecycle
-  command registration and terminal escape remain in progress.
+  no-recreation, latest cut persistence and reviewer-only transfer preserving a submitted fixture. Definition/graph
+  delta 69f93a26 passed independent component review.
 - Slice 5 worker/reviewer planners add assignment, explicit no-expiry claim/release/reconcile, immutable compact
   reports/submission and exact acceptance/request-changes with no default self-acceptance. Ten lifecycle component
   tests pass, including two-claim race, restart/old-token fencing, late evidence after transfer, no automatic rights
-  transfer, immutable report identity, owner-only explicit override and funded max-generation release. Public
-  callbacks/boot schema are not yet complete; internal worker/reviewer delta 287ff289 passed independent review.
+  transfer, immutable report identity, owner-only explicit override and funded max-generation release. Internal
+  worker/reviewer delta 287ff289 passed independent component review.
 - Slice 5 terminal planners add cancel/reopen/revalidate and funded seal/atomic successor, deriving the full
   replacement id from the reserved closure rather than duplicating it into the base budget. Seven focused tests
   pass: both report/admin ceilings, full-board seal→export→marker late-link, accepted-source supersession with
-  missing archive/restart, historical downstream acceptance, revalidation and max-generation closure. Public
-  callback/schema integration and delta review remain pending; no native effects, installation, live use or
-  maximum-load/interference qualification claimed.
+  missing archive/restart, historical downstream acceptance, revalidation and max-generation closure. Terminal
+  delta c3391410 passed independent component review.
+- Slice 5 public candidate registers 15 commands using standard caller/proof and validates full persisted task
+  schemas, accepted report identities, claim/basis coupling, same-project links and known DAGs before a new task
+  epoch. Invalid state keeps source/raw get and unknown occupancy. Derived get/list readiness, stale-claim and
+  historical dependency warnings never transact; filtered byte/row-bounded pages preserve continuation.
+  Seven additional tests cover these controls (84 tasking tests total; 28 manifests pass dependency checks).
+  Actual-core/private SDK probe now uses real public create/cancel preconditions and separate worker/reviewer
+  principals for claim→submit→no-self-accept→reviewer transfer→accept→restart→explicit reconciliation. Existing
+  distinct export-phase cuts and corrupt marker controls still pass. Copied/hash-recorded compatible probe binary,
+  not an independent exact core rebuild claim. Final public-delta review/exact quick gate remain pending; dedicated
+  CLI/Pi wrappers/board are later slices. No native effects, installation, live use or maximum-load qualification.
 
 ## Current layout row without a tag (2026-11-30)
 

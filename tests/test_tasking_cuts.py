@@ -23,18 +23,14 @@ class CutTests(unittest.TestCase):
         self.counter = 0
         self.root = tempfile.TemporaryDirectory()
         self.addCleanup(self.root.cleanup)
-        # Storage slice has no public lifecycle. Seed only terminal preconditions;
-        # every operation whose cut is asserted below uses REGISTERED callbacks.
+        # Terminal preconditions now use the real registered lifecycle too.
         for identifier in ("one", "two"):
-            args = {"op": self.op()}
-            self.f.service.engine.mutate("fixture.terminal", args, self.f.caller, right="task.create", project="p",
-                plan=lambda tx, policy, decision, identifier=identifier: self.seed(tx, identifier))
-
-    @staticmethod
-    def seed(tx, identifier):
-        tx.put(task_key(identifier), {"kind": "task", "id": identifier, "project": "p", "state": "cancelled",
-                                     "created_by": "p:worker", "submission": "fixture"}, expect=0)
-        return {"state": "fixture"}
+            status = self.f.callback("status", {})
+            self.f.callback("create", {"op": self.op(), "id": identifier, "project": "p", "graph": status["graph"],
+                                      "submission": status["epoch"] + ":submission-" + identifier,
+                                      "title": identifier, "owner": "p:owner", "reviewer": "p:owner"})
+            self.f.callback("close", {"op": self.op(), "id": identifier, "project": "p", "action": "cancel",
+                                     "expect": self.f.service.engine.get(identifier)["version"], "reason": "Private terminal precondition"})
 
     def op(self):
         self.counter += 1

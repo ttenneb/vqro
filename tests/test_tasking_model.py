@@ -176,11 +176,15 @@ class DefinitionTests(TaskFixture):
 
     def test_archived_parent_edges_are_verified_not_treated_as_an_empty_graph(self):
         self.create("one")
-        self.create("two", parent="one")
-        row = self.row("two")
-        task = row["value"]
-        task.update(state="accepted", acceptance=[0, "p:reviewer", "1" * 64, "2" * 64, task["definition_digest"], "3" * 64, 1000, "fixture"])
-        self.engine.store.apply([{"op": "set", "key": task_key("two"), "value": task, "expect": row["version"]}], control=True)
+        self.create("two", parent="one", owner="p:owner", reviewer="p:owner")
+        claimed = self.tasks.run("claim", {"op": self.op(), "id": "two", "project": "p", "expect": self.row("two")["version"]}, OWNER)
+        self.tasks.run("submit", {"op": self.op(), "id": "two", "project": "p", "expect": self.row("two")["version"],
+                                  "generation": claimed["generation"], "incarnation": claimed["incarnation"], "definition_rev": 1,
+                                  "report": {"id": "exact-report", "summary": "Private fixture result", "outcome": "candidate",
+                                             "manifest": {"sha256": "f" * 64, "host": "fixture", "locator": "assertion:result"}}}, OWNER)
+        self.tasks.run("decide", {"op": self.op(), "id": "two", "project": "p", "expect": self.row("two")["version"],
+                                  "definition_rev": 1, "candidate": self.row("two")["value"]["candidate"], "action": "accept",
+                                  "reason": "Explicit private owner review", "override": True}, OWNER)
         exports = TaskExports(self.engine)
         with tempfile.TemporaryDirectory() as directory:
             plan = exports.run({"op": self.op(), "project": "p", "action": "freeze", "tasks": [{"id": "two", "expect": self.row("two")["version"]}],
