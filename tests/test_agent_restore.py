@@ -311,6 +311,37 @@ class Tests(unittest.TestCase):
         self.policy.reconcile()
         self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['adopted'])
 
+    def test_running_observer_receives_new_runtime_provider_before_adoption(self):
+        from unittest.mock import patch
+        from vqro_ext import Extension
+        import agent_restore
+        self.unrecorded()
+        provider = self.ext.providers.pop('runtime-fixture')
+        self.ext.seq = 0
+        self.ext.command = lambda *_: lambda handler: handler
+        self.ext.on_event = lambda listener: setattr(self.ext, 'listener', listener)
+        subscription = []
+        def extension(*args, **kwargs):
+            subscription.extend(kwargs['event_types'])
+            return self.ext
+        def run():
+            # The real SDK only sees provider notifications requested at main().
+            # The runtime registered after the observer's initial snapshot.
+            events = [('provider', {'name': 'runtime-fixture', 'state': provider}),
+                      ('resource', copy.deepcopy(self.agent))]
+            for seq, (kind, data) in enumerate(events, 1):
+                if kind in subscription:
+                    event = Extension._notification(self.ext, 'event', {
+                        'epoch': self.ext.epoch, 'seq': seq, 'type': kind, 'data': data})
+                    if event:
+                        self.ext.listener(*event)
+        self.ext.run = run
+        with patch.object(agent_restore, 'Extension', side_effect=extension), \
+                patch.object(agent_restore, 'Attempts', return_value=self.attempts):
+            agent_restore.main()
+        self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['adopted'])
+        self.assertIn('provider', subscription)
+
     def test_record_once_and_no_churn(self):
         record_launch(self.ext, self.agent, 'agents-r2', 'Pi')
         for i in range(20):

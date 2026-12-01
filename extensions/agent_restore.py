@@ -950,7 +950,7 @@ class Restore:
 
 
 def main():
-    ext = Extension('agent-restore', event_types=['entries', 'resource', 'resource.removed', 'view.content', 'command'],
+    ext = Extension('agent-restore', event_types=['entries', 'resource', 'resource.removed', 'provider', 'view.content', 'command'],
                     view_content={'names': [PASS_VIEW]})
     policy = Restore(ext, Attempts(ext))
     for name, title, handler in [('unpause', 'Unpause agent', policy.unpause),
