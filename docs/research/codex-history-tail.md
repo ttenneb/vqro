@@ -8,11 +8,23 @@ read or invoked by this work. The native app-server is the only history source.
 
 After publishing the exact resumed session and idle facts, a background task
 requests ONE `thread/items/list {threadId,limit:128,sortDirection:"desc"}` page.
-Pinned Codex 0.170 schema evidence:
-`schema/ClientRequest.json:5956` (private evidence kept outside the repository)
-(`ThreadItemsListParams`, count limit/direction) and
-`schema/v2/ThreadItemsListResponse.json:1977` (`ThreadItemEntry.item`, `turnId`),
-`:2356` (`data`, `nextCursor`). It does not guess a byte-limit field or read files.
+Public source: [openai/codex tag `rust-v0.170.0`](https://github.com/openai/codex/tree/rust-v0.170.0),
+commit `29eb79e9866b3262a777fdf8195c1b9e63684c91`, under
+`codex-rs/app-server-protocol/schema/json/`:
+
+- [`ClientRequest.json:7322`](https://github.com/openai/codex/blob/29eb79e9866b3262a777fdf8195c1b9e63684c91/codex-rs/app-server-protocol/schema/json/ClientRequest.json#L7322)
+  declares `thread/items/list`; `:5052` defines `ThreadItemsListParams`.
+- [`v2/ThreadItemsListParams.json:75`](https://github.com/openai/codex/blob/29eb79e9866b3262a777fdf8195c1b9e63684c91/codex-rs/app-server-protocol/schema/json/v2/ThreadItemsListParams.json#L75)
+  defines `limit`; `:84` defines `sortDirection`; `:95` defines `threadId`.
+- [`v2/ThreadItemsListResponse.json:1977`](https://github.com/openai/codex/blob/29eb79e9866b3262a777fdf8195c1b9e63684c91/codex-rs/app-server-protocol/schema/json/v2/ThreadItemsListResponse.json#L1977)
+  defines `ThreadItemEntry` (`item`, `turnId`); `:2352` defines `data`; `:2358` defines `nextCursor`.
+
+The `thread/items/list` method and the fields vqro uses carry no `EXPERIMENTAL`
+marker in these pinned public tag files. Separately, the bridge initializes the
+native session with `capabilities.experimentalApi:true`
+(`src/bin/vqro-bridge-codex.rs:222`): the session runs with that capability enabled,
+even though this call and its used fields do not depend on it.
+The request does not guess a byte-limit field or read files.
 
 The newest page is projected chronologically, using native scoped item identities,
 with `historical:true`, at most 128 items and 512 KiB including conservative
