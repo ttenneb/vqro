@@ -1374,6 +1374,18 @@ New row types, components and view kinds are progressive enhancements: every cli
 
 ### Copy and search (D29)
 
+The Rust TUI supports mouse text selection in every panel, including sidebar panels, list/detail panes and
+popups (client behaviour, not a new extension feature). Press-drag-release selects the visible rendered text,
+with a reverse highlight; release copies it through the same OSC 52 path and status notice as terminal selection
+when `doc/settings/tui.copy_on_select` is on (default). A double click selects a word, a triple click a line
+(joined across plain-text wraps). Plain clicks still select/activate rows and controls; a drag never activates
+the row it started on. Copy uses the rendered text, not source markdown or a row's `copy` override, omitting
+panel borders, scrollbars, message frames and ordinary row icons/buttons. Plain-text wraps join with spaces
+(or no space within a split word), paragraphs and rendered markdown lines with newlines. Selection is limited
+to the current visible pane and clears when its content or viewport changes; dragging does not autoscroll.
+Other clients may ignore mouse text selection. Ctrl-C is not a copy binding; an outer terminal's own selection
+can usually be reached with Shift-drag when mouse capture is enabled.
+
 - **`client.copy {text?}`** (client-local): copies `text`, or the selected row's `copy` field (else its `text`), to
   the clipboard through the terminal (OSC 52). Terminals report nothing back, so the notice says what was sent
   ("sent N characters … some terminals ignore it"), or that the terminal did not report support and nothing was

@@ -718,3 +718,15 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - OpenTUI follow-up: wrapped and ordinary labels share current-style resolution before selection overlays.
   A dependency-free renderer oracle executes actual drawRow/Palette code with native interfaces stubbed, checking
   wrapped/current/originally-bold labels and both inverse and themed selection attributes; no native UI claim.
+
+## Mouse copying from panels (2026-12-01)
+
+- The Rust TUI now selects rendered panel text on a drag, with a reverse highlight and the terminal selection's
+  OSC 52 copy/status path, respecting `copy_on_select`. Double/triple clicks select words/logical plain-text lines.
+  Ordinary clicks still activate rows and buttons; dragging never activates its starting row.
+- Applies to panel panes, sidebars, list/detail panes and popups without an extension feature or wire change.
+  Copies visible rendered text, omits ordinary frame/icon/button chrome, joins plain-text wraps and invalidates
+  selections on content/viewport changes. Visible-pane only; no selection autoscroll or other-client claim.
+- RED-first mouse regressions cover drag/copy, clicks/buttons and content invalidation; cell tests cover frames,
+  cards, markdown, wraps and Unicode. The existing provider TUI harness checks actual panel OSC 52 bytes and clicks.
+  No live UI, backend or installation changed.

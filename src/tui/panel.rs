@@ -59,9 +59,11 @@ pub struct Hits {
     pub latest: Option<Rect>,
     /// Inline row buttons (`actions`): rect, row index, action index.
     pub actions: Vec<(Rect, usize, usize)>,
+    /// Copyable text from the same rendered cells, excluding panel chrome.
+    pub text: super::panel_selection::Text,
 }
 
-fn wrap_text(text:&str,width:u16)->Vec<String> {
+pub(super) fn wrap_text(text:&str,width:u16)->Vec<String> {
     let width=width.max(1);let mut out=Vec::new();
     for paragraph in text.split('\n') {
         let mut line=String::new();let mut used=0;
@@ -433,6 +435,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
             let r = Rect { x: body.right() - w - 1, y: body.bottom() - 1, width: w, height: 1 };
             buf.set_string(r.x, r.y, hint, pal.badge(Some("control")));
             hits.latest = Some(r);
+            hits.text.cover_tail(r);
         }
     }
     if scrollbar {
@@ -756,6 +759,11 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
     let frame = if item["style"].is_string() { text_style(item, pal) } else { pal.style(Some("heading")) };
     let base = if message || item["format"] == "markdown" { Style::new().fg(pal.text) } else if item["style"].is_string() { text_style(item, pal) } else { pal.style(Some("muted")) };
     if selectable(item) { hits.rows.push((row, i)); }
+    let body_width = row.width.saturating_sub(indent + if framed { 2 } else { 0 } + 2 * pad).max(1);
+    let joins = if item["format"] != "markdown" && (message || item["wrap"] == true) {
+        super::panel_selection::wrapped_joins(if message { item["body"].as_str().or(item["text"].as_str()) } else { item["text"].as_str() }.unwrap_or(""), body_width)
+    } else { Vec::new() };
+    let body_start = usize::from(card) + usize::from(message);
     for (dy, (line, part)) in block_lines(item, row.width, r.depth, open).into_iter().skip(skip as usize).take(row.height as usize).enumerate() {
         let y = row.y + dy as u16;
         let mut x = x0;
@@ -769,6 +777,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
                 let own = if item["style"].is_string() { text_style(item, pal) } else { Style::new().fg(pal.text) };
                 let style = if selected { pal.selected() } else { own.add_modifier(Modifier::BOLD) };
                 buf.set_string(x, y, truncate(title, w as usize), style);
+                hits.text.capture(buf, Rect::new(x, y, w, 1), "\n");
                 continue;
             }
             "top" => {
@@ -778,6 +787,8 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
                 buf.set_string(x, y, &t, style);
                 let used = icons::width(&t);
                 if used < w { buf.set_string(x + used, y, "━".repeat((w - used) as usize), frame); }
+                let title_width = if icons::width(title).saturating_add(4) > w { w.saturating_sub(3) } else { icons::width(title) };
+                hits.text.capture(buf, Rect::new((x + 3).min(right), y, title_width, 1), "\n");
                 continue;
             }
             "bottom" => { buf.set_string(x, y, format!("┗{}", "━".repeat(w.saturating_sub(1) as usize)), frame); continue; }
@@ -791,6 +802,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
             }
             _ => {}
         }
+        let text_x = x;
         for (t, st) in line {
             let style = match st { "h" => base.patch(pal.style(Some("heading"))).add_modifier(Modifier::BOLD), "b" => base.add_modifier(Modifier::BOLD), "c" | "pre" => base.patch(pal.style(Some("muted"))), _ => base };
             let style = if selected && !message { style.patch(pal.selected()) } else { style };
@@ -799,11 +811,34 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
             buf.set_string(x, y, truncate(&t, room), style);
             x = x.saturating_add(icons::width(&t));
         }
+        let body_line = (skip as usize + dy).saturating_sub(body_start);
+        hits.text.capture(buf, Rect::new(text_x, y, right.saturating_sub(text_x), 1), joins.get(body_line).copied().unwrap_or("\n"));
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
+    draw_row_inner(buf, row, r, selected, chip, i, skip, hits, pal, icons, comp, open);
+    let item = &r.item;
+    let kind = kind(item);
+    if kind == "message" || fold(item).is_some() || kind == "separator" { return; }
+    let joins = if kind == "text" && item["wrap"] == true && item["format"] != "markdown" {
+        super::panel_selection::wrapped_joins(item["text"].as_str().unwrap_or(""), row.width.saturating_sub((r.depth * 2) as u16))
+    } else { Vec::new() };
+    let drawn = if kind == "text" {
+        body_lines(item, row.width.saturating_sub((r.depth * 2) as u16)).len().min(u16::MAX as usize) as u16
+    } else if kind == "composer" { row.height } else { lines(item, row.width, icons) };
+    for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
+        let prefix = if kind == "composer" { 1 } else if matches!(kind, "text" | "header") { (r.depth * 2) as u16 } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
+        let x = row.x.saturating_add(prefix).min(row.right());
+        let right = hits.actions.iter().filter(|(r, _, _)| r.y == row.y + dy).map(|(r, _, _)| r.x.saturating_sub(1)).min().unwrap_or(row.right());
+        let rect = Rect::new(x, row.y + dy, right.saturating_sub(x), 1);
+        hits.text.capture(buf, rect, joins.get((dy + skip) as usize).copied().unwrap_or("\n"));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
     if kind(&r.item) == "composer" { return draw_composer(buf, row, &r.item, selected, chip, i, hits, pal, icons, comp); }
     if kind(&r.item) == "message" || fold(&r.item).is_some() { return draw_block(buf, row, r, selected, i, skip, hits, pal, open); }
     let item = &r.item;

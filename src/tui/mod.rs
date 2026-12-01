@@ -22,6 +22,7 @@ mod icons;
 mod keys;
 mod mouse;
 mod panel;
+mod panel_selection;
 mod compose;
 mod probe;
 mod emulator;
@@ -293,6 +294,10 @@ struct App {
     /// Text selected in terminal views (by mouse), and the view a selecting drag is in.
     selections: HashMap<String, scrollback::Selection>,
     selecting: Option<String>,
+    /// Panel text gestures defer activation until release, so a drag never runs a row command.
+    panel_selections: HashMap<String, panel_selection::Selected>,
+    panel_press: Option<(String, String, Position, Value)>,
+    last_panel_press: Option<(std::time::Instant, String, scrollback::Pos, u8)>,
     /// The last left press in a terminal: when, where and how many in a row (double and triple clicks).
     last_press: Option<(std::time::Instant, String, scrollback::Pos, u8)>,
     scroll_mode: Option<ScrollMode>,
@@ -347,6 +352,8 @@ struct App {
     /// Modifiers held after the prefix (reported only with keyboard enhancement), shown live.
     held: KeyModifiers,
     message: String,
+    #[cfg(test)]
+    copied: Vec<u8>,
     /// A native hint template; only its key ids are formatted, never arbitrary message text.
     key_hint: Option<(String, String, String)>,
     quit: bool,
@@ -654,7 +661,8 @@ impl App {
             peer, tx, ws: Workspace::default(), safe_selected: BTreeSet::new(), owner_unset:false,
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
             leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
-            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
+            #[cfg(test)] copied: Vec::new(),
+            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
             under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None,
@@ -711,6 +719,7 @@ impl App {
                 if !same {
                     self.under = None;
                     self.pstate.insert("@popup".into(), panel::State::default());
+                    self.panel_selections.remove("@popup");
                 }
                 self.overlay = Some(Overlay::Popup { view, width, ctx });
                 if self.message.starts_with("opening ") { self.message.clear(); }
@@ -733,6 +742,7 @@ impl App {
         self.retry_snapshot = (self.snapshot_retries > 0).then(|| std::time::Instant::now() + snapshot_retry_delay(self.snapshot_retries));
         self.panel_values.lock().unwrap().clear();
         self.panel_dependencies.lock().unwrap().clear();
+        self.panel_selections.clear();
         for state in self.pstate.values_mut() { state.prepared = None; }
         let was_safe = self.ws.load(snap);
         self.retire_stale_terminals();
@@ -1160,6 +1170,7 @@ impl App {
     }
 
     fn on_key(&mut self, k: KeyEvent) {
+        if let Some((key, ..)) = self.panel_press.take() { self.panel_selections.remove(&key); }
         let is_prefix = keys::name(&k) == Some(self.prefix());
         // The prefix reaches recovery from popups, filters and anything opened over them (a drop-down,
         // prompt or picker is cancelled; a popup waiting underneath returns when the prefix menu closes).
@@ -1332,6 +1343,7 @@ impl App {
             deps.retain(|view, _| values.contains_key(view));
             affected
         };
+        self.panel_selections.retain(|_, selected| !affected.contains(&selected.view));
         self.resync_lazy_panels(Some(&affected));
     }
 
@@ -1806,8 +1818,11 @@ impl App {
         use base64::Engine;
         use std::io::Write;
         let b64 = base64::engine::general_purpose::STANDARD.encode(t.as_bytes());
+        let bytes = effect_bytes(&Effect::Clipboard(b"c".to_vec(), b64.into_bytes()));
+        #[cfg(test)]
+        { self.copied = bytes.clone(); }
         let mut out = std::io::stdout();
-        let _ = write!(out, "\x1b]52;c;{b64}\x07").and_then(|_| out.flush());
+        let _ = out.write_all(&bytes).and_then(|_| out.flush());
         self.message = format!("copy: sent {} characters to the terminal clipboard (OSC 52; some terminals ignore it)", t.chars().count());
     }
 
@@ -2749,6 +2764,40 @@ impl App {
             }
         }
 
+        // A panel press owns its gesture even in popups or after content changes cancel its selection.
+        if let Some((key, view, press, ctx)) = self.panel_press.clone() {
+            match m.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    if let Some(selected) = self.panel_selections.get_mut(&key) {
+                        if pos != press || selected.range.dragged {
+                            if let Some(head) = selected.text.position(pos, true) {
+                                selected.range.head = head;
+                                selected.range.dragged = true;
+                                selected.text.widen(&mut selected.range);
+                                self.last_panel_press = None;
+                            }
+                        }
+                    }
+                    return true;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.panel_press = None;
+                    if let Some(selected) = self.panel_selections.get(&key) {
+                        if selected.range.dragged || selected.range.unit != scrollback::Unit::Cell {
+                            let text = selected.text.selected(&selected.range);
+                            if self.setting("copy_on_select") && !text.is_empty() { self.copy_text(&text); }
+                        } else {
+                            self.panel_selections.remove(&key);
+                            self.panel_click(&key, &view, press, MouseButton::Left, ctx);
+                        }
+                    }
+                    return true;
+                }
+                MouseEventKind::Moved => return false,
+                _ => { self.panel_press = None; self.panel_selections.remove(&key); }
+            }
+        }
+
         if matches!(self.overlay, Some(Overlay::Popup { .. })) {
             let Some((outer, _, _)) = self.hit.overlay else { return false };
             match m.kind {
@@ -2758,7 +2807,7 @@ impl App {
                         return true;
                     }
                     if let Some(Overlay::Popup { view, ctx, .. }) = self.overlay.clone_popup() {
-                        self.panel_click("@popup", &view, pos, button, ctx);
+                        self.panel_mouse_press("@popup", &view, pos, button, ctx);
                     }
                     return true;
                 }
@@ -2922,7 +2971,7 @@ impl App {
                     }
                     "panel" => {
                         let ctx = self.ctx_leaf(idx);
-                        self.panel_click(&view.clone(), &view, pos, button, ctx);
+                        self.panel_mouse_press(&view.clone(), &view, pos, button, ctx);
                     }
                     _ => {}
                 }
@@ -2970,6 +3019,47 @@ impl App {
                 false
             }
             _ => false,
+        }
+    }
+
+    /// Capture only text presses. Controls in panel chrome retain their ordinary click path.
+    fn panel_mouse_press(&mut self, key: &str, view: &str, pos: Position, button: MouseButton, ctx: Value) {
+        self.panel_selections.remove(key);
+        if button == MouseButton::Left {
+            if let Some(hits) = self.hit.panels.get(key) {
+                let detail = hits.detail_area.is_some_and(|r| r.contains(pos));
+                let hits = if detail { hits.detail.as_deref() } else { Some(hits) };
+                if let Some(text) = hits.map(|h| &h.text) {
+                    if let Some(anchor) = text.position(pos, false) {
+                        let now = std::time::Instant::now();
+                        let count = match &self.last_panel_press {
+                            Some((at, panel, p, n)) if panel == key && p.row == anchor.row && p.col.abs_diff(anchor.col) <= 1 && now.duration_since(*at) < std::time::Duration::from_millis(400) => n % 3 + 1,
+                            _ => 1,
+                        };
+                        self.last_panel_press = Some((now, key.into(), anchor, count));
+                        let unit = [scrollback::Unit::Cell, scrollback::Unit::Word, scrollback::Unit::Line][count as usize - 1];
+                        let mut range = scrollback::Selection { anchor, head: anchor, unit, ..Default::default() };
+                        text.widen(&mut range);
+                        self.panel_selections.insert(key.into(), panel_selection::Selected {
+                            text: text.clone(), detail, view: view.into(), range,
+                        });
+                        self.panel_press = Some((key.into(), view.into(), pos, ctx));
+                        return;
+                    }
+                }
+            }
+        }
+        self.panel_click(key, view, pos, button, ctx);
+    }
+
+    /// A changed viewport, layout or text must never leave a selection naming different cells.
+    fn highlight_panel(&mut self, key: &str, hits: &panel::Hits, buf: &mut Buffer) {
+        let Some(selected) = self.panel_selections.get(key) else { return };
+        let text = if selected.detail { hits.detail.as_deref().map(|h| &h.text) } else { Some(&hits.text) };
+        if text != Some(&selected.text) {
+            self.panel_selections.remove(key);
+        } else {
+            selected.text.highlight(buf, &selected.range);
         }
     }
 
@@ -3559,6 +3649,7 @@ impl App {
                 f.render_widget(block, rect);
                 let mut st = self.pstate.remove(view).unwrap_or_default();
                 let hits = panel::render(f.buffer_mut(), inner, &v, &mut st, focused, pal, icons, self.ws.entries.get("doc/settings/tui").and_then(|s|s["key_labels"].as_str()));
+                self.highlight_panel(view, &hits, f.buffer_mut());
                 self.pstate.insert(view.to_string(), st);
                 self.hit.panels.insert(view.to_string(), hits);
                 None
@@ -3754,6 +3845,7 @@ impl App {
             f.render_widget(block, rect);
             let body = Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) };
             let hits = panel::render(f.buffer_mut(), body, &v, &mut st, true, pal, icons, self.ws.entries.get("doc/settings/tui").and_then(|s|s["key_labels"].as_str()));
+            self.highlight_panel("@popup", &hits, f.buffer_mut());
             self.pstate.insert("@popup".into(), st);
             self.hit.panels.insert("@popup".into(), hits);
             self.hit.overlay = Some((rect, Rect::default(), 0));
@@ -4172,6 +4264,121 @@ mod tests {
         p.draw(&mut buf, Rect::new(0, 0, 10, 2));
         assert!(buf[(0, 0)].modifier.contains(Modifier::DIM));
         assert_eq!(p.cursor().map(|c| c.2), Some(CursorShape::BlinkBar));
+    }
+
+    fn draw_test_panel(app: &mut App) -> Buffer {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        app.hit.leaves = vec![("p".into(), Rect::new(0, 0, 60, 12), Rect::new(1, 1, 58, 10))];
+        terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, 60, 12), true, &Palette::default(), &Icons::new(None, false)); }).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn panel_mouse(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
+        app.on_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_drag_copies_without_activating_and_clicks_still_work() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[
+            {"text":"alpha","command":"client.copy","args":{"text":"clicked"},"actions":[{"text":"copy","command":"client.copy","args":{"text":"button"}}]},
+            {"type":"text","text":"beta"}
+        ]}}}}));
+        app.leaves = vec!["p".into()];
+        let before = draw_test_panel(&mut app)[(2, 1)].modifier;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 2, 1);
+        assert!(app.message.is_empty(), "a press must not activate before we know whether it drags");
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 4, 2);
+        let buf = draw_test_panel(&mut app);
+        assert_ne!(buf[(2, 1)].modifier, before, "dragged text is visibly selected even on a reversed row");
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 4, 2);
+        assert!(app.message.starts_with("copy: sent 10 characters"), "{}", app.message);
+        assert_eq!(app.copied, b"\x1b]52;c;YWxwaGEKYmV0YQ==\x07");
+        // A plain click still activates; inline buttons keep their own command.
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 2, 1);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 2, 1);
+        assert!(app.message.starts_with("copy: sent 7 characters"), "{}", app.message);
+        draw_test_panel(&mut app);
+        let button = app.hit.panels["p"].actions[0].0;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), button.x, button.y);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), button.x, button.y);
+        assert!(app.message.starts_with("copy: sent 6 characters"), "{}", app.message);
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_selection_respects_copy_setting_and_clears_on_content_change() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{
+            "doc/settings/tui":{"value":{"copy_on_select":false}},
+            "view/p":{"value":{"kind":"panel","items":[{"type":"text","text":"alpha"},{"type":"text","text":"beta"}]}}
+        }}));
+        app.leaves = vec!["p".into()];
+        draw_test_panel(&mut app);
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 1, 1);
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 4, 2);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 4, 2);
+        assert!(app.message.is_empty());
+        assert!(draw_test_panel(&mut app)[(1, 2)].modifier.contains(Modifier::REVERSED));
+        app.on_event_record(&json!({"epoch":"e","seq":2,"type":"entries","data":{"changes":[{"key":"view/p","value":{"kind":"panel","items":[{"type":"text","text":"changed"}]},"version":2}]}}));
+        draw_test_panel(&mut app);
+        assert!(!app.panel_selections.contains_key("p"));
+        assert!(app.copied.is_empty());
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_double_triple_clicks_and_cancelled_gestures() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[{"type":"text","text":"alpha beta"}]}}}}));
+        app.leaves = vec!["p".into()];
+        draw_test_panel(&mut app);
+        for count in 1..=3 {
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 8, 1);
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 8, 1);
+            match count {
+                1 => assert!(app.copied.is_empty()),
+                2 => assert_eq!(app.copied, b"\x1b]52;c;YmV0YQ==\x07"),
+                _ => assert_eq!(app.copied, b"\x1b]52;c;YWxwaGEgYmV0YQ==\x07"),
+            }
+        }
+        app.last_panel_press = None;
+        app.copied.clear();
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 1, 1);
+        // A synthetic motion in the same cell is still just a click.
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 1, 1);
+        assert!(!app.panel_selections["p"].range.dragged);
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 4, 1);
+        app.on_event_record(&json!({"epoch":"e","seq":2,"type":"entries","data":{"changes":[{"key":"view/p","value":{"kind":"panel","items":[{"text":"new","command":"client.copy","args":{"text":"must not activate"}}]},"version":2}]}}));
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 4, 1);
+        assert!(app.copied.is_empty(), "content changing mid-drag cancels both copying and activation");
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_popup_and_detail_text_use_their_own_cells() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","list_detail":{"requires":["list_detail"]},"items":[
+            {"text":"list row","detail_panel":{"items":[{"type":"text","text":"detail alpha"},{"type":"text","text":"detail beta"}]}}
+        ]}}}}));
+        app.leaves = vec!["p".into()];
+        draw_test_panel(&mut app);
+        let text = app.hit.panels["p"].detail.as_ref().unwrap().text.clone();
+        let start = text.lines[0].rect;
+        let end = text.lines[1].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), start.x, start.y);
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), end.x + 10, end.y);
+        draw_test_panel(&mut app);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), end.x + 10, end.y);
+        assert_eq!(app.panel_selections["p"].text.selected(&app.panel_selections["p"].range), "detail alpha\ndetail beta");
+        assert!(app.message.starts_with("copy: sent 24 characters"), "{}", app.message);
+        app.overlay = Some(Overlay::Popup { view: "p".into(), width: 50, ctx: json!({}) });
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.draw_popup(f, Rect::new(0, 0, 80, 24), &Palette::default(), &Icons::new(None, false), "p", 50)).unwrap();
+        let text = app.hit.panels["@popup"].text.clone();
+        let line = text.lines[0].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x, line.y);
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), line.x + 7, line.y);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 7, line.y);
+        assert!(app.message.starts_with("copy: sent 8 characters"), "{}", app.message);
+        assert!(app.panel_selections.contains_key("@popup"));
     }
 
     #[tokio::test]

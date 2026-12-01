@@ -86,7 +86,7 @@ pub fn text(parser: &mut Emulator, scrolled: usize, a: Pos, b: Pos) -> String {
 
 /// Characters that make up a word for double-click selection (paths and URLs stay whole), a run of blanks, or one
 /// of the brackets and quotes around them.
-fn class(c: char) -> u8 {
+pub(super) fn class(c: char) -> u8 {
     if c.is_whitespace() { 0 } else if "\"'`()[]{}<>|│,;".contains(c) { 2 } else { 1 }
 }
 

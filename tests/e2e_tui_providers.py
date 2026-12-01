@@ -175,6 +175,36 @@ try:
         subprocess.run([*HARNESS, "pipe-pane"])
         call("resource.kill", {"resource": rid})
         time.sleep(1)
+    # Generic panels use the same clipboard path as terminal panes. A drag must not run the row command.
+    saved_layout = call("workspace.snapshot")["entries"]["layout/main"]["value"]
+    call("workspace.apply", {"ops": [
+        {"op": "set", "key": "view/panel-copy", "value": {"kind": "panel", "items": [
+            {"text": "panel-alpha", "command": "client.copy", "args": {"text": "panel-click"},
+             "actions": [{"text": "copy", "command": "client.copy", "args": {"text": "panel-button"}}]},
+            {"type": "text", "text": "panel-beta"}]}},
+        {"op": "set", "key": "layout/main", "value": {"view": "panel-copy"}}]})
+    assert wait(lambda: "panel-alpha" in screen() and "panel-beta" in screen()), screen()
+    raw_panel = f"{R}/raw-panel.log"
+    subprocess.run([*HARNESS, "pipe-pane", "-o", f"cat >> {raw_panel}"])
+    panel_bytes = lambda: open(raw_panel, "rb").read() if os.path.exists(raw_panel) else b""
+    rows = screen().splitlines()
+    y0 = next(i for i, line in enumerate(rows) if "panel-alpha" in line)
+    y1 = next(i for i, line in enumerate(rows) if "panel-beta" in line)
+    x0, x1 = rows[y0].index("panel-alpha"), rows[y1].index("panel-beta") + len("panel-beta") - 1
+    keys(f"\x1b[<0;{x0 + 1};{y0 + 1}M", literal=True)
+    time.sleep(.2)
+    check("panel press does not activate before a drag", b"]52;" not in panel_bytes())
+    keys(f"\x1b[<32;{x1 + 1};{y1 + 1}M\x1b[<0;{x1 + 1};{y1 + 1}m", literal=True)
+    encoded = lambda text: b"\x1b]52;c;" + __import__("base64").b64encode(text) + b"\x07"
+    check("dragging two panel rows emits their exact OSC 52 bytes", bool(wait(lambda: encoded(b"panel-alpha\npanel-beta") in panel_bytes())))
+    keys(f"\x1b[<0;{x0 + 1};{y0 + 1}M\x1b[<0;{x0 + 1};{y0 + 1}m", literal=True)
+    check("panel click without drag still activates", bool(wait(lambda: encoded(b"panel-click") in panel_bytes())))
+    bx = rows[y0].index("[copy]")
+    keys(f"\x1b[<0;{bx + 1};{y0 + 1}M\x1b[<0;{bx + 1};{y0 + 1}m", literal=True)
+    check("panel copy button still works", bool(wait(lambda: encoded(b"panel-button") in panel_bytes())))
+    subprocess.run([*HARNESS, "pipe-pane"])
+    call("workspace.apply", {"ops": [{"op": "set", "key": "layout/main", "value": saved_layout}, {"op": "delete", "key": "view/panel-copy"}]})
+    assert wait(lambda: "panel-alpha" not in screen())
     # Tab bar: chips with subscript numbers after the name (doc/settings/tabs default), then only "+" (new tab) and
     # the compact new-agent "+<agent icon>"; the other buttons moved to menus and keys.
     bar = lambda: screen().splitlines()[0]
