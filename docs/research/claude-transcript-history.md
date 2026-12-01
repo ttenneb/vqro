@@ -39,6 +39,17 @@ Byte offsets identify the inspected embedded JavaScript, not a stable API:
 - 320511756: queue operations have `operation`, `timestamp`, `sessionId`; the local writer
   uses `enqueue`, `dequeue`, `remove`. Their content is not projected.
 - 320284355: checkpoint records `last-prompt`, `custom-title`, `ai-title` carry session identity.
+  The inspected leaf writer excerpt is:
+  ```javascript
+  if (this.currentSessionLastPrompt !== void 0 || this.currentSessionLeafUuid !== void 0) {
+    z.push({type:"last-prompt",
+      ...this.currentSessionLastPrompt && {lastPrompt:this.currentSessionLastPrompt},
+      ...this.currentSessionLeafUuid && {leafUuid:this.currentSessionLeafUuid},sessionId:y});
+    if (this.currentSessionLeafUuid) this.noteCheckpointWritten(this.currentSessionLeafUuid,y);
+  }
+  ```
+  This is evidence for the current leaf **at checkpoint write time only**, not permission to
+  treat that marker as authoritative after newer conversation records on another branch.
 - 325808726: system `turn_duration` has a numeric duration and UUID. Its content is not projected.
 
 Recognition table v1, qualified only for CLI 2.1.329:
@@ -64,7 +75,9 @@ drops a partial first line, validates the whole remaining tail, then keeps at mo
 Only the active parent chain is projected, never a flat append tree: the latest explicit
 `last-prompt.leafUuid` checkpoint (writer at byte 320284355) selects the leaf. Without such a
 checkpoint, the graph must have exactly one leaf (necessarily the newest message in a valid
-append order). An absent/ambiguous leaf, stale non-leaf checkpoint, cycle, out-of-order parent,
+append order). Any conversation record newer than an explicit checkpoint makes its freshness
+ambiguous and rejects the projection, even when the newer record is on another branch.
+An absent/ambiguous leaf, stale non-leaf checkpoint, cycle, out-of-order parent,
 or interior missing parent rejects the whole projection. A missing parent is accepted only for
 the oldest message in an explicitly truncated byte window; the pane then says earlier messages
 could not be shown beyond that window. No branch is inferred from titles, timestamps or text.

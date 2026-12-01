@@ -172,6 +172,21 @@ fn truncated_window_edge_is_disclosed_but_interior_parent_holes_fail() {
     assert!(read(&req, "2.1.329").is_err());
 }
 #[test]
+fn checkpoint_older_than_newer_divergent_message_fails_visibly() {
+    let (_dir, req) = fixture();
+    let data = linked(&req, "root", None)
+        + &linked(&req, "left", Some("root"))
+        + &json!({"type":"last-prompt","sessionId":req.session,"leafUuid":"left"}).to_string()
+        + "\n"
+        + &linked(&req, "right", Some("root"));
+    std::fs::write(&req.path, data).unwrap();
+    assert!(
+        read(&req, "2.1.329")
+            .unwrap_err()
+            .contains("earlier messages could not be shown")
+    );
+}
+#[test]
 fn latest_explicit_checkpoint_selects_only_its_branch() {
     let (_dir, req) = fixture();
     let marker = |leaf: &str| {

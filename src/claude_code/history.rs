@@ -324,7 +324,14 @@ pub fn read(req: &Request, version: &str) -> Result<Tail, String> {
         nodes.values().filter_map(|n| n.parent.as_deref()).collect();
     let leaf = if let Some((leaf, marker_order)) = explicit_leaf {
         let node = nodes.get(&leaf).ok_or(branch_error)?;
-        if parents.contains(leaf.as_str()) || node.order > marker_order {
+        // A checkpoint names the current leaf only when written. Later conversation
+        // rows invalidate its freshness; do not guess which branch remained active.
+        if parents.contains(leaf.as_str())
+            || node.order > marker_order
+            || nodes
+                .values()
+                .any(|candidate| candidate.order > marker_order)
+        {
             return Err(branch_error.into());
         }
         leaf

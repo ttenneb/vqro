@@ -142,7 +142,8 @@ not a native history capability: the internal format can change. The version-qua
 uses only the restored session and launch config/home/cwd, never enumerates sessions, reads at most the
 last 512 KiB (dropping a partial first line), and projects at most 128 historical items from the active
 parent chain only. The newest explicit native leaf checkpoint selects that chain; without one, only
-an unambiguous single leaf is usable. Missing/ambiguous leaves or interior parent holes show no
+an unambiguous single leaf is usable. Newer conversation rows invalidate an older checkpoint's
+freshness. Missing/ambiguous leaves or interior parent holes show no
 messages; a chain reaching an evidenced window edge shows a notice for the missing remainder. Unknown format,
 missing/ambiguous paths, read errors or a two-second timeout produce a visible notice, never raw JSON,
 input or model calls. New activity, a changed epoch or a replaced process discards a late result.
