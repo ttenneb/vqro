@@ -58,6 +58,27 @@ async fn snapshot_pages_and_replayed_events_share_the_global_capture_fence() {
  observer.close();control.call("core.shutdown",json!({})).await.unwrap();
 }
 #[tokio::test]
+async fn sixteen_mib_growth_keeps_snapshot_page_and_request_envelopes_independent() {
+ let f=Fixture::new().await;let(control,_rx)=f.peer().await;let(owner,_orx)=f.owner("owner").await;
+ let initial=owner.call("operational.register",json!({"name":"state","bytes":8388608})).await.unwrap();
+ assert_eq!(initial["limits"]["records"],4096);
+ let grown=owner.call("operational.register",json!({"name":"state","bytes":16777216})).await.unwrap();
+ assert_eq!(grown["capacity_request"]["outcome"],"grown");
+ assert_eq!(grown["limits"]["records"],8192);assert_eq!(grown["limits"]["max_domain_bytes"],16777216);
+ assert_eq!(grown["limits"]["batch_bytes"],262144);assert_eq!(grown["limits"]["record_bytes"],258048);
+ for n in 0..40 {owner.call("operational.apply",json!({"domain":"state","ops":[set(&format!("operational/state/{n:03}"),json!("x".repeat(230000)),0)]})).await.unwrap();}
+ let snapshot=control.call("operational.snapshot",json!({"domain":"state"})).await.unwrap();
+ let bytes=serde_json::to_vec(&snapshot).unwrap().len();assert!(bytes>8388608);assert!(bytes<=16777216+65536);
+ assert_eq!(snapshot["entries"].as_object().unwrap().len(),40);
+ let page=control.call("operational.list",json!({"domain":"state","revision":snapshot["revision"]})).await.unwrap();
+ assert!(serde_json::to_vec(&page).unwrap().len()<=262144);assert_eq!(page["entries"].as_array().unwrap().len(),1);
+ assert!(page["next"].is_string());
+ assert_eq!(owner.call("operational.register",json!({"name":"state","bytes":16777217})).await.unwrap_err().kind(),"invalid");
+ assert_eq!(owner.call("operational.apply",json!({"domain":"state","ops":[set("operational/state/too-large",json!("x".repeat(262144)),0)]})).await.unwrap_err().kind(),"too_large");
+ let same=control.call("operational.get",json!({"domain":"state","key":"operational/state/too-large"})).await.unwrap();assert!(same["entry"].is_null());
+ control.call("core.shutdown",json!({})).await.unwrap();
+}
+#[tokio::test]
 async fn retired_and_same_name_replacement_do_not_revive_old_operational_owners() {
  let f=Fixture::new().await;let(control,_rx)=f.peer().await;let(old,_orx)=f.owner("owner").await;
  old.call("operational.register",json!({"name":"state"})).await.unwrap();old.call("operational.apply",json!({"domain":"state","ops":[set("operational/state/claim",json!({"phase":"claimed"}),0)]})).await.unwrap();

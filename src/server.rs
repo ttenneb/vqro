@@ -1161,7 +1161,7 @@ async fn operational(core:&Shared,conn:&Arc<Conn>,caller:&Caller,method:&str,p:V
     }
     let q:OperationalQuery=params(p)?;
     if q.domain.as_ref().is_some_and(|name|!op::valid_name(name))||q.key.as_ref().is_some_and(|key|key.len()>512)||q.after.as_ref().is_some_and(|key|key.len()>512) {return Err(RpcError::invalid("operational read name/key/cursor exceeds its bound"));}
-    let(mut metadata,entries,last,slots)={
+    let(mut metadata,entries,last,slots,reply_limit)={
     let c=core.lock().unwrap();
     if method=="operational.list"&&q.domain.is_none() {let mut reply=c.operational.summaries();reply["epoch"]=json!(c.epoch);reply["seq"]=json!(c.seq);return Ok(reply);}
     let name=q.domain.ok_or_else(||RpcError::invalid("needs domain"))?;let domain=c.operational.get(&name)?;
@@ -1174,13 +1174,20 @@ async fn operational(core:&Shared,conn:&Arc<Conn>,caller:&Caller,method:&str,p:V
     }
     // Public operational reads preserve the same reserved recovery-pool boundary as workspace snapshots.
     let slots=if conn.wire.is_provider(){c.provider_snapshot_slots.clone()}else{c.snapshot_slots.clone()};
-    (metadata,domain.entries.clone(),domain.last.clone(),slots)
+    (metadata,domain.entries.clone(),domain.last.clone(),slots,domain.max_bytes+op::METADATA_BYTES)
     };
     let slot=tokio::time::timeout(std::time::Duration::from_millis(250),slots.acquire_owned()).await.map_err(|_|provider::rejected("overloaded","operational snapshot construction busy"))?.map_err(|_|provider::rejected("unavailable","snapshot construction stopped"))?;
     let snapshot=method=="operational.snapshot";
     tokio::task::spawn_blocking(move|| {
         let _slot=slot;
-        if snapshot {metadata["entries"]=json!(entries);metadata["last"]=json!(last);return Ok(metadata);}
+        if snapshot {
+            metadata["entries"]=json!(entries);metadata["last"]=json!(last);
+            // Domain growth never grants an unbounded snapshot. Transport applies its
+            // independent connection cap (including the lower provider envelope).
+            let bytes=crate::limits::encoded_bytes(&metadata);
+            if bytes>reply_limit {return Err(crate::limits::too_large("operational snapshot",bytes,reply_limit));}
+            return Ok(metadata);
+        }
         let limit=q.limit.unwrap_or(op::PAGE_ITEMS);
         if limit==0||limit>op::PAGE_ITEMS {return Err(RpcError::invalid("operational page limit is1..64"));}
         let mut page=Vec::new();let mut bytes=0usize;let mut more=false;let after=q.after.unwrap_or_default();

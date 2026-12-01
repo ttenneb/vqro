@@ -292,7 +292,7 @@ complete/adopt normally after owner retirement; they are not replayed. Reopening
 extension preserves state. A stale connection never revives when the author/name is reused.
 
 - `operational.register {name,bytes?,invocation?,on_behalf_of?}`: one extension-chosen domain per owner; default2MiB/1024
-  records, minimum128KiB, maximum8MiB/4096 records (record cap scales proportionally). Sixteen domains and32MiB
+  records, minimum128KiB, maximum16MiB/8192 records (record cap scales proportionally). Sixteen domains and32MiB
   total DECLARED capacity. Growth is atomic within those limits. Shrink retains the larger current capacity and
   reports `capacity_request:{requested,applied,outcome:"shrink_refused"}`. Omitted bytes retains the declaration.
   Register/reopen explicitly confirms the complete file and advances its revision; reads never trigger writes.
@@ -305,7 +305,10 @@ extension preserves state. A stale connection never revives when the author/name
 - `operational.list {domain,after?,limit?:64,revision?}` returns ≤64 `{key,entry}` items/256KiB and `next` cursor.
   A changed requested revision returns conflict; discard partial pages. Without domain it returns a bounded catalogue.
 - `operational.snapshot {domain}` captures immutable entries/audit plus global epoch/seq and independent domain
-  revision under the core mutex, then materializes off-lock. Its reply is bounded by declared capacity + metadata.
+  revision under the core mutex, then materializes off-lock. Its reply is bounded by declared capacity +64KiB
+  metadata and the independent connection framing limit. The existing snapshot-slot pools and one-large-reply
+  in-flight bound remain; providers keep their lower1MiB record envelope and must use pages for larger domains.
+  Growing a domain never increases mutation/batch/page/record or connection limits.
 
 Replies identify domain/owner/revision, charged bytes/count, limits, global epoch/seq. Mutations return txn,
 undoable:false and changed key versions. Only `operational` events are published, never workspace entries/history;
@@ -318,7 +321,12 @@ transaction metadata (no preimages/undo), including writer epoch and supervised 
 Ordinary apply, delete, explicit revert and import cannot change/resurrect operational keys, including legacy
 absent-version ABA; raw workspace `history:false` is forbidden. Domain registration/capacity is not ordinary
 undoable state. Corrupt/unknown authority files remain untouched and fail closed, while core read-only recovery
-and diagnostics remain available. No implicit migration/import from ordinary docs creates authority. No native
+and diagnostics remain available. Recovery reads at most16MiB+64KiB (plus one overflow-detection byte), then
+validates the complete declared budget and record count. Older8MiB readers reject a16MiB declaration/file,
+retain its bytes and fail closed for operational registrations/writes; they do not silently shrink, reinterpret
+or recreate authority. Downgrade needs an explicit verified export/offline migration. A larger domain uses the
+same complete-file durable replacement; this capacity mechanism alone does not qualify maximum-load latency,
+memory or interference for live tasking. No implicit migration/import from ordinary docs creates authority. No native
 effects, dispatch policy, grants, message scheduling or automatic retries are supplied by this mechanism.
 
 ### Undo horizon and history storage

@@ -1,6 +1,6 @@
 # Shared tasking v0 — direction and admission contract
 
-**Slices 1–2, 2026-12-01: direction/fixtures and shared grant compatibility; no task authority or board implemented.**
+**Slices 1–3, 2026-12-01: direction/fixtures, shared grants and generic capacity; no task authority or board implemented.**
 The human authorized building shared tasks, including capacity configurable **up as well as down**.
 The human selected option A below after independent capacity review; subsequent slices may now proceed.
 This document does not change the implemented [core protocol](core-protocol.md) or silently remove
@@ -61,7 +61,7 @@ At this slice's source pin the limits are:
 |---|---:|---|
 | Operational default | 2,097,152 B / 1024 records | `src/operational.rs:10–11,22` |
 | Per-domain minimum | 131,072 B / 64 records | `src/operational.rs:14,21–22` |
-| Per-domain maximum | 8,388,608 B / 4096 records | `src/operational.rs:12,21–22` |
+| Per-domain maximum (slice 3) | 16,777,216 B / 8192 records | `src/operational.rs:12,21–22` |
 | Domain count / aggregate declaration | 16 / 33,554,432 B (32 MiB) | `src/operational.rs:9,13,183–185` |
 | Owners | One domain per supervised extension owner | `src/operational.rs:166–185` |
 | Normal lane | Declared bytes/records minus ceil(10%); control may use reserve | `src/operational.rs:112–113` |
@@ -71,7 +71,7 @@ At this slice's source pin the limits are:
 | Recovery read | Max domain + 65,536 B; header/allocation checked | `src/operational.rs:19,56–66` |
 | Persist | Whole encoded document, no larger than declaration | `src/operational.rs:119–124` |
 
-Declared capacity, not current payload size, is charged against the aggregate. Four maximum-sized domains fill
+Declared capacity, not current payload size, is charged against the aggregate. Two maximum-sized domains fill
 32 MiB; sixteen default-sized domains also fill it. The actual loaded declarations on a user's server are
 **unmeasured**; do not inspect or infer them from source. The bundled coordination adapter requests 4 MiB
 (`extensions/coordination_store.py:11–13,114`); this is not evidence of any particular live declaration.
@@ -106,15 +106,15 @@ The proposed default funding, in encoded bytes including keys/envelopes/index al
 | **Total** | **15,505,820** | **3396** |
 
 Pre-reserve allocation is 13,828,098 B, below a 16 MiB normal ceiling of 15,099,494 B. This arithmetic fits
-16,777,216 B / 8192 proportionally scaled records, but **does not fit today's 8 MiB maximum**: tasks alone need
-12 MiB. A setting cannot bypass that maximum. These are funding envelopes, not measured task encodings or proof
+16,777,216 B / 8192 proportionally scaled records. **The former 8 MiB maximum could not fit it**: tasks alone
+need 12 MiB. Slice 3 raises the generic limit, not task admission or qualification. These are funding envelopes, not measured task encodings or proof
 that all proposed task definitions fit; encoded preflight and maximum-encoding fixtures are still required.
 
-A generic 16 MiB declaration would need coordinated changes to per-domain validation/reporting and bounded file
-recovery, tests for grow/reopen/crash/aggregate refusal, and a snapshot/transport/whole-file rewrite audit. Preserve
-the generic 2 MiB default, one-owner rule, request/record bounds and 32 MiB aggregate unless a separately reviewed
-capacity design changes them. No such core change is made here. A 16 MiB reader is not backwards compatible with
-an 8 MiB reader: downgrade requires verified export/offline migration, never shrink/reinterpretation/replay.
+Slice 3 raises per-domain validation/reporting and the derived bounded file-recovery limit to 16 MiB, with
+explicit snapshot reply guards, grow/reopen/aggregate/record tests and an old-reader compatibility oracle.
+The generic 2 MiB default, one-owner rule, request/record bounds, 16 domains and 32 MiB aggregate are unchanged.
+An old 8 MiB reader cannot open a 16 MiB declaration: downgrade requires verified export/offline migration,
+never shrink/reinterpretation/replay. Maximum-load interference qualification remains a later prerequisite.
 
 Before live use: private maximum-funded rewrite/recovery/full-snapshot/slow-reader tests alongside layout and
 interrupt/answer traffic against an unloaded baseline, with numeric memory/latency budgets approved **before**

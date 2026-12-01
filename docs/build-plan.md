@@ -728,7 +728,16 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   Project task authorization reuses existing subjects/expiry/issuance ceilings without inventing an agent. No
   task grants are seeded; every consuming process must upgrade before such rows are created. Twelve focused tests
   cover mixed grants/default service, empty projects, dynamic subjects, revocation/expiry/ceilings and malformed
-  membership. Existing policy tests pass (47). Independent review and quick gate pending.
+  membership. Existing policy tests pass (47). Candidate f1c9dbc9 passed independent review and quick 9/9, zero
+  skips/warnings/leftovers. No live grants or installations changed.
+- Slice 3 raises only the generic per-domain maximum to 16 MiB / 8192 proportional records. Generic default 2 MiB,
+  16 domains / 32 MiB aggregate, one-owner rule and mutation/page/record/transport bounds remain unchanged.
+  The recovery read bound derives from the new maximum; snapshot output additionally checks declaration + 64 KiB.
+  Unit/RPC tests cover growth from 8 MiB, >8 MiB file recovery, capped requests/pages, 8192 record admission,
+  unchanged domain/aggregate bounds and invalid recovery files. `scripts/probes/operational_capacity.py` exercises
+  explicit new/old/new test-core binaries against both an empty 16 MiB declaration and >8 MiB persisted payload,
+  requiring old-reader fail-closed behavior and unchanged authority bytes. Focused tests, reviews and gates pending;
+  maximum-file interference/tasking live qualification is not claimed.
 
 ## Current layout row without a tag (2026-11-30)
 

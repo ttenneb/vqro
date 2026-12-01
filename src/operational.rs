@@ -9,7 +9,7 @@ use crate::{store::{Entry,Entries,Op,DurableWriter},rpc::RpcError};
 pub const DOMAINS:usize=16;
 pub const BYTES:usize=2*1024*1024;
 pub const RECORDS:usize=1024;
-pub const MAX_BYTES:usize=8*1024*1024;
+pub const MAX_BYTES:usize=16*1024*1024;
 pub const AGGREGATE_BYTES:usize=32*1024*1024;
 pub const MIN_BYTES:usize=128*1024;
 pub const PAGE_ITEMS:usize=64;
@@ -169,7 +169,7 @@ impl Registry {
         let lifetime=Some(self.lifetime.as_ref().and_then(std::sync::Weak::upgrade).ok_or_else(||rejected("unavailable","operational state needs the workspace process lifetime fence"))?);
         if let Some(domain)=self.domains.get(name) {if domain.owner!=owner {return Err(rejected("forbidden","operational domain belongs to another extension"));}let mut domain=domain.clone();domain.lifetime=lifetime;
             if let Some(bytes)=bytes {
-                if !valid_budget(bytes) {return Err(rejected("invalid","operational bytes must be128KiB..8MiB"));}
+                if !valid_budget(bytes) {return Err(rejected("invalid","operational bytes must be128KiB..16MiB"));}
                 if bytes>domain.max_bytes {
                     let capacity=self.domains.values().map(|domain|domain.max_bytes).sum::<usize>()-domain.max_bytes+bytes;
                     if capacity>AGGREGATE_BYTES {return Err(rejected("quota","operational growth exceeds32MiB aggregate"));}
@@ -181,7 +181,7 @@ impl Registry {
         if self.failures.contains_key(name) {return Err(rejected("unavailable","operational file requires recovery; never recreate empty authority"));}
         if self.owners.contains_key(owner) {return Err(rejected("conflict","owning extension already has an operational domain"));}
         if self.domains.len()+self.failures.len()>=DOMAINS {return Err(rejected("quota","operational domain aggregate bound16/32MiB reached"));}
-        let bytes=bytes.unwrap_or(BYTES);if !valid_budget(bytes) {return Err(rejected("invalid","operational bytes must be128KiB..8MiB"));}
+        let bytes=bytes.unwrap_or(BYTES);if !valid_budget(bytes) {return Err(rejected("invalid","operational bytes must be128KiB..16MiB"));}
         if self.domains.values().map(|domain|domain.max_bytes).sum::<usize>().saturating_add(bytes)>AGGREGATE_BYTES {return Err(rejected("quota","operational declared capacity exceeds32MiB aggregate"));}
         let dir=self.dir.as_ref().ok_or_else(||rejected("unavailable","persistent operational state unavailable"))?;
         Ok(Domain::new(name.to_owned(),owner.to_owned(),bytes,dir.join(format!("{name}.json")),self.writer.clone(),lifetime))
@@ -238,12 +238,12 @@ mod tests {
     #[test]
     fn record_count_reserve_and_declared_capacity_bounds_are_independent() {
         let(_root,_parent,mut registry)=fixture();
-        for n in 0..4 {let mut domain=registry.prepare(&format!("d{n}"),&format!("owner{n}"),Some(MAX_BYTES)).unwrap();domain.register(attribution()).unwrap();registry.adopt(domain);}
-        assert_eq!(registry.prepare("overflow","fifth",None).err().unwrap().kind(),"quota");
+        for n in 0..2 {let mut domain=registry.prepare(&format!("d{n}"),&format!("owner{n}"),Some(MAX_BYTES)).unwrap();domain.register(attribution()).unwrap();registry.adopt(domain);}
+        assert_eq!(registry.prepare("overflow","third",None).err().unwrap().kind(),"quota");
         assert_eq!(registry.prepare("d0","stranger",None).err().unwrap().kind(),"forbidden");
         assert_eq!(registry.prepare("other","owner0",None).err().unwrap().kind(),"conflict");
         let shrink=registry.prepare("d0","owner0",Some(BYTES)).unwrap();assert_eq!(shrink.max_bytes,MAX_BYTES);assert_eq!(shrink.metadata()["capacity_request"]["outcome"],"shrink_refused");
-        let mut domain=registry.prepare("d0","owner0",None).unwrap();assert_eq!(domain.max_records,4096);
+        let mut domain=registry.prepare("d0","owner0",None).unwrap();assert_eq!(domain.max_records,8192);
         assert_eq!(domain.apply(attribution(),None,vec![set("operational/d0/a",json!(1),None),set("operational/d1/b",json!(2),None)],true).unwrap_err().kind(),"forbidden");assert!(domain.entries.is_empty());
     }
     #[test]
@@ -251,13 +251,80 @@ mod tests {
         let(root,parent,mut registry)=fixture();let mut domain=registry.prepare("test","owner",None).unwrap();domain.register(attribution()).unwrap();registry.adopt(domain);
         let mut grown=registry.prepare("test","owner",Some(MAX_BYTES)).unwrap();assert_eq!(grown.metadata()["capacity_request"]["outcome"],"grown");grown.register(attribution()).unwrap();registry.adopt(grown);
         let recovered=Registry::open(Some(root.path()),&parent);assert_eq!(recovered.get("test").unwrap().max_bytes,MAX_BYTES);
-        let shrink=recovered.prepare("test","owner",Some(BYTES)).unwrap();assert_eq!(shrink.max_records,4096);assert_eq!(shrink.metadata()["capacity_request"]["outcome"],"shrink_refused");
+        let shrink=recovered.prepare("test","owner",Some(BYTES)).unwrap();assert_eq!(shrink.max_records,8192);assert_eq!(shrink.metadata()["capacity_request"]["outcome"],"shrink_refused");
         let mut small=registry.prepare("count","other",Some(MIN_BYTES)).unwrap();small.register(attribution()).unwrap();assert_eq!(small.max_records,64);
         let normal=small.max_records-small.max_records.div_ceil(10);
         small.apply(attribution(),None,(0..normal).map(|n|set(&format!("operational/count/{n}"),json!(null),None)).collect(),false).unwrap();
         assert_eq!(small.apply(attribution(),None,vec![set("operational/count/reserve",json!(null),None)],false).unwrap_err().kind(),"quota");
         small.apply(attribution(),None,(normal..64).map(|n|set(&format!("operational/count/{n}"),json!(null),None)).collect(),true).unwrap();
         assert_eq!(small.apply(attribution(),None,vec![set("operational/count/full",json!(null),None)],true).unwrap_err().kind(),"quota");
+    }
+    #[test]
+    fn maximum_growth_recovers_large_file_and_retains_independent_bounds() {
+        let(root,parent,mut registry)=fixture();
+        assert_eq!((BYTES,RECORDS,DOMAINS,AGGREGATE_BYTES),(2*1024*1024,1024,16,32*1024*1024));
+        assert_eq!(record_limit(MAX_BYTES),8192);
+        assert!(MAX_BYTES+METADATA_BYTES+4096<crate::rpc::LARGE_REPLY_BYTES);
+        let mut domain=registry.prepare("large","owner",Some(8*1024*1024)).unwrap();
+        domain.register(attribution()).unwrap();registry.adopt(domain);
+        let mut grown=registry.prepare("large","owner",Some(MAX_BYTES)).unwrap();
+        grown.register(attribution()).unwrap();
+        for n in 0..60 {
+            grown.apply(attribution(),None,vec![set(&format!("operational/large/{n:03}"),json!("x".repeat(200_000)),Some(0))],false).unwrap();
+        }
+        assert!(std::fs::metadata(&grown.path).unwrap().len()>8*1024*1024+METADATA_BYTES as u64);
+        let revision=grown.revision;let used=grown.used();let entries=json!(grown.entries);
+        registry.adopt(grown);drop(registry);
+        let reopened=Registry::open(Some(root.path()),&parent);
+        let loaded=reopened.get("large").unwrap();
+        assert_eq!((loaded.max_bytes,loaded.max_records,loaded.revision,loaded.used()),(MAX_BYTES,8192,revision,used));
+        assert_eq!(json!(loaded.entries),entries);
+        let mut domain=reopened.prepare("large","owner",None).unwrap();
+        domain.register(attribution()).unwrap();assert_eq!(domain.revision,revision+1);
+        assert_eq!(domain.apply(attribution(),None,vec![set("operational/large/oversize",json!("x".repeat(RECORD_BYTES)),Some(0))],true).unwrap_err().kind(),"too_large");
+        assert_eq!(reopened.prepare("large","owner",Some(MAX_BYTES+1)).err().unwrap().kind(),"invalid");
+        assert_eq!(reopened.prepare("second","owner",None).err().unwrap().kind(),"conflict");
+    }
+    #[test]
+    fn recovery_refuses_over_maximum_file_and_declaration_without_rewriting() {
+        let(root,parent,registry)=fixture();
+        let mut domain=registry.prepare("test","owner",Some(MAX_BYTES)).unwrap();
+        domain.register(attribution()).unwrap();let path=domain.path.clone();
+        let mut document:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        document["max_bytes"]=json!(MAX_BYTES+1);
+        let invalid=serde_json::to_vec(&document).unwrap();std::fs::write(&path,&invalid).unwrap();
+        assert!(Domain::load(path.clone(),Arc::new(crate::store::write_atomic),None).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),invalid);
+        // A sparse oversized file still gets the bounded-read refusal, not an
+        // unbounded deserialize or an attempt to recreate empty authority.
+        std::fs::File::create(&path).unwrap().set_len((MAX_FILE+1)as u64).unwrap();
+        let error=Domain::load(path.clone(),Arc::new(crate::store::write_atomic),None).err().unwrap();
+        assert!(error.to_string().contains("bounded recovery read"));
+        let recovered=Registry::open(Some(root.path()),&parent);
+        assert_eq!(recovered.prepare("test","owner",None).err().unwrap().kind(),"unavailable");
+        assert_eq!(std::fs::metadata(path).unwrap().len(),(MAX_FILE+1)as u64);
+    }
+    #[test]
+    fn maximum_record_count_and_sixteen_default_domains_still_bound_admission() {
+        let(_root,_parent,mut registry)=fixture();
+        for n in 0..DOMAINS {
+            let mut domain=registry.prepare(&format!("d{n}"),&format!("o{n}"),None).unwrap();
+            domain.register(attribution()).unwrap();registry.adopt(domain);
+        }
+        assert_eq!(registry.summaries()["capacity_used"],AGGREGATE_BYTES);
+        assert_eq!(registry.prepare("extra","extra",Some(MIN_BYTES)).err().unwrap().kind(),"quota");
+        let(_root,_parent,registry)=fixture();let mut domain=registry.prepare("count","owner",Some(MAX_BYTES)).unwrap();
+        domain.register(attribution()).unwrap();
+        let normal=domain.max_records-domain.max_records.div_ceil(10);
+        for start in (0..normal).step_by(PAGE_ITEMS) {
+            domain.apply(attribution(),None,(start..(start+PAGE_ITEMS).min(normal)).map(|n|set(&format!("operational/count/{n}"),json!(null),Some(0))).collect(),false).unwrap();
+        }
+        assert_eq!(domain.apply(attribution(),None,vec![set("operational/count/refuse",json!(null),Some(0))],false).unwrap_err().kind(),"quota");
+        for start in (normal..8192).step_by(PAGE_ITEMS) {
+            domain.apply(attribution(),None,(start..(start+PAGE_ITEMS).min(8192)).map(|n|set(&format!("operational/count/{n}"),json!(null),Some(0))).collect(),true).unwrap();
+        }
+        assert_eq!(domain.entries.len(),8192);
+        assert_eq!(domain.apply(attribution(),None,vec![set("operational/count/refuse",json!(null),Some(0))],true).unwrap_err().kind(),"quota");
     }
     #[test]
     fn uncertain_and_clean_failures_preserve_exact_adoption_and_audit() {
