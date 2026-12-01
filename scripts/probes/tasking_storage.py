@@ -42,7 +42,7 @@ class Client(Peer):
 
 
 class PrivateCore:
-    def __init__(self, core, out, endpoint):
+    def __init__(self, core, out, endpoint, *, allow_failed=False):
         self.peer = None
         env = {"HOME": str(out / "home"), "PATH": "/usr/bin:/bin", "VQRO_SOCKET": str(endpoint),
                "VQRO_STATE_DIR": str(out / "state"), "VQRO_EXTENSIONS_DIR": str(out / "ext"),
@@ -65,6 +65,9 @@ class PrivateCore:
                 try:
                     status = self.run("status")
                     if status["available"]:
+                        self.status = status
+                        break
+                    if allow_failed and status["stage"] == "failed":
                         self.status = status
                         break
                     assert status["stage"] != "failed", status
@@ -202,6 +205,25 @@ def check(core, extensions, out):
                         "native_effects": "none_requested"}
         finally:
             second.close()
+        # Valid-looking local indices must not be accepted as durable witness
+        # links. Corrupt only private, stopped-core fixtures; never a live store.
+        authority_path = out / "state" / "operational" / "tasking.json"
+        preserved = authority_path.read_bytes()
+        (out / "verified-authority-before-negative-controls.json").write_bytes(preserved)
+        for index in (0, 7):
+            broken = json.loads(preserved)
+            key = "operational/tasking/task/" + digest("terminal-one")
+            broken["entries"][key]["value"][11] = index
+            expected_meta = broken["entries"]["operational/tasking/meta"]
+            authority_path.write_text(json.dumps(broken, separators=(",", ":")))
+            negative = PrivateCore(core, out, endpoint, allow_failed=True)
+            try:
+                assert not negative.status["available"] and negative.status["error"]["kind"] == "authority_invalid"
+                assert negative.raw("meta") == expected_meta, "corrupt witness acquired a new authority epoch"
+                assert negative.raw("task/" + digest("terminal-one"))["value"][11] == index
+            finally:
+                negative.close()
+        evidence["corrupt_marker_refs_fail_closed_before_epoch"] = [0, 7]
     (out / "receipt.json").write_text(json.dumps(evidence, indent=2) + "\n")
     print(json.dumps(evidence))
 

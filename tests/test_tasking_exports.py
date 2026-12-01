@@ -12,6 +12,11 @@ from tasking_exports import TaskExports, make_marker
 import tasking_exports
 
 
+def catalogue_stub(archive, manifest):
+    return {"archive": archive, "manifest_hash": manifest, "host": "fixture", "locator": "/unavailable",
+            "cuts": [["free", "f" * 64, "e" * 64, [0, "epoch", "1", "f" * 32, "1"]]]}
+
+
 class ExportTests(unittest.TestCase):
     def setUp(self):
         self.fixture = fixtures.AuthorityTests()
@@ -79,7 +84,8 @@ class ExportTests(unittest.TestCase):
         value[3] = value[4] = "f" * 64
         self.assertEqual(record_bytes(task_key(identifier), value), 1012)
         self.assertLessEqual(record_bytes(task_key(identifier), value), 1024)
-        rows = {task_key(identifier): {"version": 1, "value": value}}
+        rows = {task_key(identifier): {"version": 1, "value": value},
+                "archive/" + "f" * 64: {"version": 1, "value": catalogue_stub("f" * 64, "f" * 64)}}
         self.engine._validate(rows)
         value[10] = None
         self.rejects("authority_invalid", self.engine._validate, rows)
@@ -195,6 +201,7 @@ class ExportTests(unittest.TestCase):
             identifier = "marker-" + str(n)
             task = {"id": identifier, "project": "p", "state": "cancelled"}
             rows[task_key(identifier)] = {"version": 1, "value": make_marker(task, "f" * 64, "e" * 64)}
+        rows["archive/" + "f" * 64] = {"version": 1, "value": catalogue_stub("f" * 64, "e" * 64)}
         settings = {SETTINGS: {"version": 1, "value": {"retained_tasks": 1100, "archive_markers": 512}}}
         self.engine._preflight(rows, rows, settings)
         overflow = copy.deepcopy(rows)

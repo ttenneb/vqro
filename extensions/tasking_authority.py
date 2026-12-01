@@ -229,10 +229,24 @@ class TaskAuthority:
                 _string(value.get("project"), "export project")
                 validate_phase_cuts(value.get("cuts"))
             elif key.startswith("archive/"):
-                if not isinstance(value, dict) or record_bytes(key, value) > 4096:
+                if (not isinstance(value, dict) or record_bytes(key, value) > 4096 or
+                        key != "archive/" + str(value.get("archive")) or
+                        any(not isinstance(value.get(field), str) or len(value[field]) != 64 or
+                            any(c not in "0123456789abcdef" for c in value[field]) for field in ("archive", "manifest_hash"))):
                     fail("authority_invalid")
                 validate_phase_cuts(value.get("cuts"))
             else:
+                fail("authority_invalid")
+        # Validate the complete prospective/reopened state, not just the tuple's
+        # local index range. Never publish a guessed or dangling free witness.
+        for key, row in rows.items():
+            value = row["value"]
+            if not key.startswith("task/") or not marker(value):
+                continue
+            catalogue = rows.get("archive/" + value[8], {}).get("value")
+            if (not isinstance(catalogue, dict) or catalogue["archive"] != value[8] or
+                    catalogue["manifest_hash"] != value[9] or value[11] >= len(catalogue["cuts"]) or
+                    value[11] != len(catalogue["cuts"]) - 1 or catalogue["cuts"][value[11]][0] != "free"):
                 fail("authority_invalid")
 
     @staticmethod

@@ -765,7 +765,11 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   external finish keeps its original admission cut, and legacy unstamped receipts fail closed without inference.
   Registered callback/store tests cover multi-stamp/restart, during-I/O revocation, adopted finish uncertainty,
   repeat/saturation and encoding bounds. Actual-core public multi-phase smoke also passes with preserved witness
-  and marker/catalogue bytes across restart. F1 review/frozen quick pending; slice 5 is paused outside the checkout.
+  and marker/catalogue bytes across restart. Candidate e652c2cb quick passed 9/9, but independent review found
+  that locally valid indices could point to freeze/outside the catalogue. Correction validates the full pinned
+  catalogue identity/manifest hash/index/terminal-free link at startup and preflight. Corruption controls (including
+  actual-core index 0/7 restart fixtures) refuse before a new task authority epoch; source values are not repaired.
+  Corrected F1 review/frozen quick pending; slice 5 remains paused outside the checkout.
   No lifecycle, native effects, installation, live use or maximum-load/interference qualification claimed.
 
 ## Current layout row without a tag (2026-11-30)

@@ -185,8 +185,11 @@ mismatched digest refuses, never infer from an unavailable archive. The stored c
 successor_id_sha256_or_null,archive_sha256,manifest_sha256,project_sha256,free_cut_index]`. Its worst conservative complete
 key+entry encoding is 1012 B, including a 64-byte maximally JSON-escaped id, seven full digests, longest terminal
 state, u64 version and pair punctuation. `free_cut_index` points into the pinned catalogue entry's immutable
-phase-cut list; marker+catalogue insertion is one CAS commit. It remains stable after receipt-window eviction and
-restart. No separate project/cut journal is funded.
+phase-cut list; marker+catalogue insertion is one CAS commit. Full-state startup and mutation preflight require
+the matching catalogue id/manifest hash, an in-catalogue index, and the terminal `free` action at that index.
+Dangling, mismatched or freeze-phase references refuse before publishing a new authority epoch, never infer or
+repair a witness. Valid links remain stable after receipt-window eviction and restart. No separate project/cut
+journal is funded.
 
 `tasking_exports.py` implements explicit same-project plans of at most 16 terminal tasks; at most two plans
 reserve marker/catalogue capacity before any file write. Frozen exact task versions cannot be edited until

@@ -1,11 +1,13 @@
 """Public registered callback/store witness controls, including restart and I/O cuts."""
 from pathlib import Path
 import tempfile
+import copy
 import unittest
 from unittest.mock import patch
 
 import test_tasking_service as service_fixtures
 from tasking import TaskingService
+from coordination_policy import PolicyError
 from tasking_authority import admission_cut, cut_view, digest, record_bytes, task_key
 from vqro_ext import VqroError
 import tasking_exports
@@ -165,6 +167,53 @@ class CutTests(unittest.TestCase):
         self.action("abort", plan, 100)
         self.assertIsNone(self.inspect(plan))
         self.assertIsInstance(self.f.service.engine.get("two")["value"], dict)
+
+    def test_marker_catalogue_link_corruption_refuses_restart_before_epoch_write(self):
+        plan, _ = self.freeze()
+        self.action("export", plan, 20)
+        self.action("free", plan, 30)
+        original = self.ext.vqro.store.snapshot()
+        marker_key, catalogue_key = task_key("one"), "archive/" + plan
+        def corrupt(rows, case):
+            if case == "freeze_index":
+                rows[marker_key]["value"][11] = 0
+            elif case == "out_of_catalogue":
+                rows[marker_key]["value"][11] = 7
+            elif case == "missing_catalogue":
+                rows.pop(catalogue_key)
+            elif case == "manifest_mismatch":
+                rows[marker_key]["value"][9] = "0" * 64
+            elif case == "catalogue_identity":
+                rows[catalogue_key]["value"]["archive"] = "0" * 64
+            elif case == "not_terminal_free":
+                rows[catalogue_key]["value"]["cuts"][-1][0] = "confirm"
+        for case in ("freeze_index", "out_of_catalogue", "missing_catalogue", "manifest_mismatch", "catalogue_identity", "not_terminal_free"):
+            with self.subTest(case=case):
+                rows = copy.deepcopy(original)
+                corrupt(rows, case)
+                self.ext.vqro.store.entries = rows
+                writes = len(self.ext.vqro.store.writes)
+                self.ext.vqro._command_context.invocation = None
+                self.f.service = TaskingService(self.ext)
+                self.f.service.bootstrap()
+                status = self.f.callback("status", {})
+                self.assertFalse(status["available"])
+                self.assertEqual(status["error"]["kind"], "authority_invalid")
+                self.assertEqual(self.ext.vqro.store.snapshot(), rows)
+                self.assertEqual(self.ext.vqro.store.get("meta"), original["meta"])
+                self.assertEqual(len(self.ext.vqro.store.writes), writes)
+
+    def test_marker_catalogue_link_is_rechecked_on_full_prospective_state(self):
+        plan, _ = self.freeze()
+        self.action("export", plan, 20)
+        self.action("free", plan, 30)
+        rows = self.ext.vqro.store.snapshot()
+        changed = copy.deepcopy(rows)
+        changed[task_key("one")]["value"][11] = 0
+        with self.assertRaises(PolicyError) as error:
+            self.f.service.engine._preflight(changed, rows, self.ext.entries, funded=True)
+        self.assertEqual(error.exception.kind, "authority_invalid")
+        self.assertEqual(self.ext.vqro.store.snapshot(), rows)
 
     def test_unstamped_legacy_receipts_fail_closed_without_inventing_a_cut(self):
         row = self.ext.vqro.store.get("op/0")
