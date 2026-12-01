@@ -3,15 +3,16 @@
 No automatic retry/eviction. Unknown external writes retain frozen source records;
 only an explicit confirm of exact existing bytes can make them eligible for free.
 """
+import copy
 from pathlib import Path
 import uuid
 
 from coordination_archive import bundle, export, confirm, verify
 from coordination_policy import _string
-from tasking_authority import digest, fail, marker, record_bytes, task_key
+from tasking_authority import digest, fail, marker, phase_cut, record_bytes, task_key
 
 
-def make_marker(task, archive, manifest_hash):
+def make_marker(task, archive, manifest_hash, *, free_cut=0):
     acceptance = task.get("acceptance")
     if task.get("state") == "accepted":
         if not isinstance(acceptance, list) or len(acceptance) != 8:
@@ -22,7 +23,7 @@ def make_marker(task, archive, manifest_hash):
     return [0, task["id"], digest([task.get("created_by"), task.get("submission")]),
             report_hash, acceptance_hash, task["state"], bool(task.get("superseded_by")),
             digest(task["superseded_by"]) if task.get("superseded_by") else None,
-            archive, manifest_hash, digest(task["project"])]
+            archive, manifest_hash, digest(task["project"]), free_cut]
 
 
 class TaskExports:
@@ -52,9 +53,19 @@ class TaskExports:
         return records
 
     @staticmethod
-    def _catalogue(plan, manifest_hash):
+    def _catalogue(plan, manifest_hash, *, cuts=None):
         return {"archive": plan["id"], "manifest_hash": manifest_hash, "host": plan["host"],
-                "locator": str(Path(plan["destination"]) / (plan["id"] + ".json"))}
+                "locator": str(Path(plan["destination"]) / (plan["id"] + ".json")),
+                "cuts": copy.deepcopy(plan["cuts"] if cuts is None else cuts)}
+
+    @staticmethod
+    def _append_cut(plan, action, decision):
+        # Keep one terminal free/abort slot funded even when confirm I/O repeats
+        # with NEW explicit operations. A retained repeat never reaches here.
+        ceiling = 8 if action in ("free", "abort") else 7
+        if len(plan["cuts"]) >= ceiling:
+            fail("cut_history_full")
+        plan["cuts"].append(phase_cut(action, decision))
 
     def _freeze(self, tx, policy, decision, args, project):
         tasks = args.get("tasks")
@@ -94,12 +105,19 @@ class TaskExports:
             fail("quota")
         identifier = digest(uuid.uuid4().hex)
         plan = {"v": 0, "id": identifier, "state": "frozen", "project": project,
-                "destination": destination, "host": host, "frozen": frozen, "decision": decision}
-        if record_bytes("archive/" + identifier, self._catalogue(plan, "f" * 64)) > 4096:
+                "destination": destination, "host": host, "frozen": frozen, "decision": decision,
+                "cuts": [phase_cut("freeze", decision)]}
+        # Reserve the COMPLETE maximum history, not just this small first cut.
+        maximum = [["confirm", "f" * 64, "f" * 64,
+                    [0, "e" * 32, "3w5e11264sgsf", "f" * 32, "2gosa7pa2gv"]] for _ in range(8)]
+        if record_bytes("archive/" + identifier, self._catalogue(plan, "f" * 64, cuts=maximum)) > 4096:
+            fail("too_large")
+        future_plan = dict(plan, cuts=maximum)
+        if record_bytes("export/" + identifier, future_plan) > 65536:
             fail("too_large")
         # Preflight exact terminal marker encodings before writing any archive.
         for key in frozen:
-            if record_bytes(key, make_marker(tx.get(key), identifier, "f" * 64)) > 1024:
+            if record_bytes(key, make_marker(tx.get(key), identifier, "f" * 64, free_cut=7)) > 1024:
                 fail("too_large")
         tx.put("export/" + identifier, plan, expect=0)
         return {"plan": identifier, "state": "frozen"}
@@ -109,6 +127,7 @@ class TaskExports:
         if action == "freeze":
             return self._freeze(tx, policy, decision, args, project)
         key, plan = self._plan(tx, args, project)
+        self._append_cut(plan, action, decision)
         if action == "abort":
             tx.delete(key, expect=tx.version(key))
             return {"plan": plan["id"], "state": "aborted"}
@@ -125,7 +144,7 @@ class TaskExports:
                 fail("archive_unavailable")
             for task_key_, version in plan["frozen"].items():
                 task = tx.get(task_key_)
-                tx.put(task_key_, make_marker(task, plan["id"], observed), expect=version)
+                tx.put(task_key_, make_marker(task, plan["id"], observed, free_cut=len(plan["cuts"]) - 1), expect=version)
             tx.put("archive/" + plan["id"], self._catalogue(plan, observed), expect=0)
             tx.delete(key, expect=tx.version(key))
             return {"plan": plan["id"], "state": "freed", "records": len(records)}
@@ -146,6 +165,13 @@ class TaskExports:
                 if (action == "export" and plan["state"] != "frozen") or (action == "confirm" and plan["state"] not in ("exporting", "exported")):
                     fail("conflict")
                 records = self._records(tx, plan)
+                # Fund the largest external completion BEFORE any filesystem I/O,
+                # not merely the smaller current exporting intent.
+                worst = [0, decision["principal_sha256"], decision["operation_sha256"], "f" * 64,
+                         {"result": {"plan": plan["id"], "state": "unknown", "error": "export_io"}}, decision["cut"]]
+                if record_bytes("op/1023", worst) > 512:
+                    fail("too_large")
+                self._append_cut(plan, action, decision)
                 plan["state"] = "exporting"
                 tx.put(key, plan)
                 capture.update(key=key, plan=plan, records=records)

@@ -77,7 +77,7 @@ class ExportTests(unittest.TestCase):
         # Cancelled records normally have null report/acceptance; fill them too
         # to exercise the most conservative complete-record envelope.
         value[3] = value[4] = "f" * 64
-        self.assertEqual(record_bytes(task_key(identifier), value), 1010)
+        self.assertEqual(record_bytes(task_key(identifier), value), 1012)
         self.assertLessEqual(record_bytes(task_key(identifier), value), 1024)
         rows = {task_key(identifier): {"version": 1, "value": value}}
         self.engine._validate(rows)
@@ -177,7 +177,8 @@ class ExportTests(unittest.TestCase):
             identifier = digest(n)
             ops.append({"op": "set", "key": "archive/" + identifier, "expect": 0,
                         "value": {"archive": identifier, "manifest_hash": "f" * 64,
-                                  "host": "fixture", "locator": "/explicit-unavailable"}})
+                                  "host": "fixture", "locator": "/explicit-unavailable",
+                                  "cuts": [["free", "f" * 64, "e" * 64, [0, "epoch", "1", "f" * 32, "1"]]]}})
         self.engine.store.apply(ops, control=True)
         self.rejects("quota", self.freeze)
         self.assertEqual(list(Path(self.root.name).iterdir()), [])

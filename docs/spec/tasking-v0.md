@@ -158,8 +158,15 @@ still required in slice 5. The recorded decision carries the exact configuration
 
 Logical keys are `meta`, `task/<SHA256-of-canonical-id>`, `op/<0..1023>`, and bounded export/catalogue keys. The full
 id stays in each task/marker; ids are never inferred from a hash. Operation receipts are caller/op/fingerprint
-hashes plus a bounded result/refusal, at most 512 encoded bytes including worst future version/key overhead.
-They are not execution receipts. A retained repeat returns its original result, changed payload conflicts, and
+hashes plus a bounded result/refusal and the exact authorization cut, at most 512 encoded bytes including worst
+future version/key overhead. Stored tuple: `[0,principal_sha256,op_sha256,fingerprint_sha256,outcome,cut]`.
+`cut = [0,exact_configuration_epoch,sequence_base36,authority_incarnation,at_ms_base36]` is versioned and lossless,
+not a digest or a completion-time approximation. The caller digest is the existing attribution identity; no
+additional caller-context digest is promised. Sequence is bounded to u64, time to 2^53−1, and the exact epoch's
+encoded string to 34 B (the current core emits 32 hex characters). Unsupported stamps stop admission rather than
+truncate/default/reuse the operation id. Policy expiry checks use that same recorded admission time. The largest
+public unknown-export receipt with maximum-width cut is 505 B, within the unchanged 512 B slot. Missing/legacy
+unstamped receipt formats fail closed; no migration invents a historical cut. These are not execution receipts. A retained repeat returns its original result, changed payload conflicts, and
 unknown old-epoch ids cannot mutate. A completed 1024-operation window rotates its epoch atomically; restart
 confirms a new epoch before admission, preserving all evidence. Authority incarnation changes only on restart,
 not on window rotation, so later claim reconciliation can distinguish these cases. No automatic effect follows.
@@ -175,9 +182,11 @@ remain possible under invalid/lowered admission settings; new admissions fail vi
 Manage/recover/late-link on a freed task require a caller-supplied exact project whose digest matches; missing or
 mismatched digest refuses, never infer from an unavailable archive. The stored compact tuple is
 `[0,id,creator_submission_sha256,report_sha256_or_null,acceptance_sha256_or_null,terminal_state,superseded,
-successor_id_sha256_or_null,archive_sha256,manifest_sha256,project_sha256]`. Its worst conservative complete
-key+entry encoding is 1010 B, including a 64-byte maximally JSON-escaped id, seven full digests, longest terminal
-state, u64 version and pair punctuation. No separate project index is funded.
+successor_id_sha256_or_null,archive_sha256,manifest_sha256,project_sha256,free_cut_index]`. Its worst conservative complete
+key+entry encoding is 1012 B, including a 64-byte maximally JSON-escaped id, seven full digests, longest terminal
+state, u64 version and pair punctuation. `free_cut_index` points into the pinned catalogue entry's immutable
+phase-cut list; marker+catalogue insertion is one CAS commit. It remains stable after receipt-window eviction and
+restart. No separate project/cut journal is funded.
 
 `tasking_exports.py` implements explicit same-project plans of at most 16 terminal tasks; at most two plans
 reserve marker/catalogue capacity before any file write. Frozen exact task versions cannot be edited until
@@ -185,8 +194,19 @@ free or explicit abort. Archive catalogue entries are at most 4096 encoded B and
 an explicitly supplied authority-host label (operator assertion, never a guessed native/client identity).
 Native Windows export/confirmation refuses until qualified.
 
+Each newly admitted export phase records its OWN cut, not the freeze cut: plan/catalogue phase tuple is
+`[action,principal_sha256,op_sha256,cut]`. Plans reserve at most eight witnesses, including one terminal free/abort
+slot. Further new export/confirm I/O refuses `cut_history_full` at saturation; retained repeats add no witness or
+I/O. Complete maximum-width eight-cut catalogue/plan records and the largest possible external receipt are
+preflighted before any file write. Catalogue stays at 4096 B/entry, marker at 1024 B, receipt at 512 B; all capacity
+arithmetic and 1100/512 combined bounds are unchanged. A terminal free stamps the marker's pinned catalogue;
+abort/refusals retain their cut in the bounded operation ring even when the plan is removed. Per-operation
+retention is bounded by the existing 1024 receipts; no unbounded decision journal is implied.
+
 Export records a durable `exporting` intent/operation receipt before external I/O and records its observed
-result afterwards under the same admitted operation/authority cut. Repeating the op never repeats I/O. Unknown
+result afterwards under the same admitted operation/authority cut. The already-admitted finish preserves that
+cut even if grants/configuration change during I/O; a completion-time snapshot cannot substitute for it.
+Repeating the op never repeats I/O. Unknown
 export retains all frozen source, permits read-only inspection, and requires a new explicit `confirm` operation
 which only verifies/fsyncs the exact existing file/directory; it never creates a missing export. Only a confirmed
 export with exact readback and unchanged frozen task versions can atomically replace source tasks by compact
@@ -216,5 +236,8 @@ label. `export`, `confirm`, `free`, `abort` take the returned `plan` and its exa
 Fetch inspect/status after any uncertainty; never invent a retry id automatically. Create/assignment/claims/results/
 acceptance commands are not registered yet. No board, inbox notification, scheduler, native object call or agent
 input is introduced by this storage surface. The private actual-core probe `scripts/probes/tasking_storage.py`
-checks SDK bootstrap/status, 16 MiB declaration, attributed refusal receipts and unchanged workspace undo history;
-this does not qualify maximum-load/interference or lifecycle conformance.
+checks SDK bootstrap/status and a 16 MiB declaration, then actual registered freeze/export/confirm/free/abort/
+refusal phases using two explicit synthetic terminal storage preconditions. Distinct configuration cuts survive
+core/extension restart in receipts and the pinned marker/catalogue; task mutations do not enter workspace undo,
+and restart does not replay export. Callback/store controls separately cover during-I/O revocation and adopted
+finish uncertainty. These checks do not qualify maximum-load/interference or lifecycle conformance.

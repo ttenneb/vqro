@@ -9,7 +9,7 @@ import threading
 from vqro_ext import Extension, VqroError
 from coordination_policy import PolicyError, _string
 from coordination_store import OperationalStore, StoreError
-from tasking_authority import TaskAuthority, DOMAIN_BYTES, task_key
+from tasking_authority import TaskAuthority, DOMAIN_BYTES, task_key, cut_view
 from tasking_exports import TaskExports
 
 COMMANDS = ("status", "get", "list", "op", "export")
@@ -89,7 +89,8 @@ class TaskingService:
             if command == "op":
                 receipt = self.engine.operation(context["principal"], _string(args.get("op"), "operation id", 256))
                 if isinstance(receipt, list):
-                    return {"state": "recorded", "fingerprint": receipt[3], "outcome": receipt[4]}
+                    return {"state": "recorded", "fingerprint": receipt[3], "outcome": receipt[4],
+                            "cut": dict(cut_view(receipt[5]), principal_sha256=receipt[1])}
                 return receipt
             if command == "export":
                 if args.get("action") != "inspect" and getattr(self.ext.vqro._command_context, "invocation", None) is None:

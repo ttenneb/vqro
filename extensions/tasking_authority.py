@@ -40,8 +40,63 @@ def task_key(identifier):
     return "task/" + digest(_string(identifier, "task id", 64))
 
 
+def base36(value):
+    alphabet, result = "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    while value:
+        value, digit = divmod(value, 36)
+        result = alphabet[digit] + result
+    return result or "0"
+
+
+def admission_cut(decision):
+    """Lossless versioned encoding, not a digest or a completion-time stamp."""
+    configuration = decision["configuration"]
+    if not isinstance(configuration, dict):
+        fail("configuration_unavailable")
+    epoch, sequence = configuration.get("epoch"), configuration.get("seq")
+    incarnation, at_ms = decision["incarnation"], decision["at_ms"]
+    if (not isinstance(epoch, str) or not epoch or len(canonical(epoch)) > 34 or
+            type(sequence) is not int or not 0 <= sequence < 2**64 or
+            not isinstance(incarnation, str) or len(incarnation) != 32 or
+            any(c not in "0123456789abcdef" for c in incarnation) or
+            type(at_ms) is not int or not 0 <= at_ms < 2**53):
+        fail("configuration_unavailable")
+    return [0, epoch, base36(sequence), incarnation, base36(at_ms)]
+
+
+def cut_view(cut):
+    try:
+        if not isinstance(cut, list) or len(cut) != 5 or type(cut[0]) is not int or cut[0] != 0:
+            fail("authority_invalid")
+        if any(not isinstance(cut[n], str) or not cut[n] for n in (1, 2, 3, 4)):
+            fail("authority_invalid")
+        decision = {"configuration": {"epoch": cut[1], "seq": int(cut[2], 36)},
+                    "incarnation": cut[3], "at_ms": int(cut[4], 36)}
+        if admission_cut(decision) != cut:
+            fail("authority_invalid")
+        return decision
+    except (TypeError, ValueError):
+        fail("authority_invalid")
+
+
+def phase_cut(action, decision):
+    return [action, decision["principal_sha256"], decision["operation_sha256"], copy.deepcopy(decision["cut"])]
+
+
+def validate_phase_cuts(cuts):
+    if not isinstance(cuts, list) or not 1 <= len(cuts) <= 8:
+        fail("authority_invalid")
+    for item in cuts:
+        if (not isinstance(item, list) or len(item) != 4 or
+                item[0] not in ("freeze", "export", "confirm", "free", "abort") or
+                any(not isinstance(value, str) or len(value) != 64 or
+                    any(c not in "0123456789abcdef" for c in value) for value in item[1:3])):
+            fail("authority_invalid")
+        cut_view(item[3])
+
+
 def marker(value):
-    return isinstance(value, list) and len(value) == 11 and type(value[0]) is int and value[0] == 0
+    return isinstance(value, list) and len(value) == 12 and type(value[0]) is int and value[0] == 0
 
 
 def record_bytes(key, value):
@@ -136,16 +191,18 @@ class TaskAuthority:
                     fail("authority_invalid")
             elif key.startswith("op/"):
                 if (key not in OP_KEYS or
-                        not isinstance(value, list) or len(value) != 5 or value[0] != 0 or
+                        not isinstance(value, list) or len(value) != 6 or type(value[0]) is not int or value[0] != 0 or
                         any(not isinstance(item, str) or len(item) != 64 or
                             any(c not in "0123456789abcdef" for c in item) for item in value[1:4]) or
                         not isinstance(value[4], dict) or set(value[4]) not in ({"result"}, {"error"}) or
                         ("error" in value[4] and not isinstance(value[4]["error"], str)) or
                         record_bytes(key, value) > RECEIPT_BYTES):
                     fail("authority_invalid")
+                cut_view(value[5])
             elif key.startswith("task/"):
                 if marker(value):
-                    if (value[5] not in ("accepted", "cancelled") or type(value[6]) is not bool or
+                    if (type(value[11]) is not int or not 0 <= value[11] < 8 or
+                            value[5] not in ("accepted", "cancelled") or type(value[6]) is not bool or
                             (value[5] == "accepted" and (value[3] is None or value[4] is None))):
                         fail("authority_invalid")
                     for n in (2, 3, 4, 7, 8, 9, 10):
@@ -170,9 +227,11 @@ class TaskAuthority:
                         not isinstance(value.get("frozen"), dict) or not 1 <= len(value["frozen"]) <= 16):
                     fail("authority_invalid")
                 _string(value.get("project"), "export project")
+                validate_phase_cuts(value.get("cuts"))
             elif key.startswith("archive/"):
                 if not isinstance(value, dict) or record_bytes(key, value) > 4096:
                     fail("authority_invalid")
+                validate_phase_cuts(value.get("cuts"))
             else:
                 fail("authority_invalid")
 
@@ -315,10 +374,10 @@ class TaskAuthority:
         self._apply(transaction.ops(), control=True, note="tasking admitted export outcome; no replay")
         return result
 
-    def _receipt(self, transaction, principal, operation, fingerprint, result):
+    def _receipt(self, transaction, principal, operation, fingerprint, result, cut):
         meta = transaction.get("meta")
         key = "op/" + str(meta["count"])
-        value = [0, digest(principal), digest(operation), fingerprint, result]
+        value = [0, digest(principal), digest(operation), fingerprint, result, copy.deepcopy(cut)]
         if record_bytes(key, value) > RECEIPT_BYTES:
             fail("too_large")
         transaction.put(key, value)
@@ -351,23 +410,29 @@ class TaskAuthority:
             if not operation.startswith(rows["meta"]["value"]["epoch"] + ":"):
                 fail("expired_operation")
             entries, resources, stamp = self.snapshot()
+            decision = {"principal": principal, "configuration": stamp,
+                        "at_ms": self.clock(), "incarnation": rows["meta"]["value"]["incarnation"]}
+            try:
+                cut = admission_cut(decision)
+            except PolicyError:
+                self.available = False  # No unstamped refusal may later acquire authority under the same id.
+                raise
+            decision.update(cut=copy.deepcopy(cut), principal_sha256=digest(principal), operation_sha256=digest(operation))
             transaction = Transaction(rows)
             try:
-                policy = Policy(entries, resources, now_ms=self.clock())
+                policy = Policy(entries, resources, now_ms=decision["at_ms"])
                 policy.require_task(principal, right, project)
-                decision = {"principal": principal, "configuration": stamp,
-                            "at_ms": self.clock(), "incarnation": rows["meta"]["value"]["incarnation"]}
                 result = plan(transaction, policy, decision)
                 if not funded:
                     frozen = {frozen_key for key, row in rows.items() if key.startswith("export/")
                               for frozen_key in row["value"].get("frozen", {})}
                     if frozen.intersection(transaction.changes):
                         fail("frozen")
-                self._receipt(transaction, principal, operation, fingerprint, {"result": result})
+                self._receipt(transaction, principal, operation, fingerprint, {"result": result}, cut)
                 self._preflight(transaction.prospective(), rows, entries, funded=funded)
             except PolicyError as error:
                 transaction = Transaction(rows)
-                self._receipt(transaction, principal, operation, fingerprint, {"error": error.kind})
+                self._receipt(transaction, principal, operation, fingerprint, {"error": error.kind}, cut)
                 self._preflight(transaction.prospective(), rows, entries)
                 self._apply(transaction.ops(), control=True, note="tasking refusal " + error.kind)
                 fail(error.kind)

@@ -737,9 +737,9 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   unchanged domain/aggregate bounds and invalid recovery files. `scripts/probes/operational_capacity.py` exercises
   explicit new/old/new test-core binaries against both an empty 16 MiB declaration and >8 MiB persisted payload,
   requiring old-reader fail-closed behavior and unchanged authority bytes. Candidate 8c83f6f1 passed quick 9/9,
-  rev-a source plus independent compatibility rerun, platform ACCEPT and secondary scoped SOURCE PASS. One full
-  gate is queued on that frozen pin from a short detached checkout; receipt pending. Maximum-file interference /
-  tasking live qualification is not claimed.
+  rev-a source plus independent compatibility rerun, platform ACCEPT and secondary scoped SOURCE PASS. Its one
+  frozen full gate passed 56/57 with the explicit missing-dependencies OpenTUI skip, zero warnings and no leftovers.
+  Maximum-file interference / tasking live qualification is not claimed.
 - Slice 4 starts with the shared operational-store adapter parameterized for the explicit tasking declaration,
   one queue/fresh shared-policy snapshot, atomic bounded receipts and restart/window no-recreation fences. Nine
   authority component tests and existing seven store/five archive tests pass; lifecycle and board remain absent.
@@ -756,8 +756,17 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   captured by `scripts/probes/tasking_storage.py`. Public glue 9d2444fe passed independent review and an independent
   private actual-core smoke. Its quick gate found a stale 27-manifest test expectation (now 28; tasking is explicitly
   disabled) and cached Rust test artifacts referencing the removed short checkout. The count assertion is corrected;
-  package artifacts must be rebuilt at the current checkout before rerun. No lifecycle, native effects,
-  installation, live use or maximum-load/interference qualification claimed.
+  package artifacts were rebuilt in a preserved short snapshot; count-fixed 8beb1578 quick passed 9/9. Secondary
+  review then HOLDs that lineage for F1: the fresh queue-head cut was not durably retained on each public phase.
+- F1 correction adds a lossless/versioned per-operation cut to the existing 512 B receipt (505 B worst external
+  result), and at most eight phase witnesses in the funded plan/catalogue, reserving free/abort. Marker's stable
+  free-cut index into the pinned catalogue costs two bytes (1012 B worst complete record). Complete future records
+  are preflighted before I/O; all original funding/default/hard limits remain unchanged. Refusals/abort are stamped,
+  external finish keeps its original admission cut, and legacy unstamped receipts fail closed without inference.
+  Registered callback/store tests cover multi-stamp/restart, during-I/O revocation, adopted finish uncertainty,
+  repeat/saturation and encoding bounds. Actual-core public multi-phase smoke also passes with preserved witness
+  and marker/catalogue bytes across restart. F1 review/frozen quick pending; slice 5 is paused outside the checkout.
+  No lifecycle, native effects, installation, live use or maximum-load/interference qualification claimed.
 
 ## Current layout row without a tag (2026-11-30)
 
