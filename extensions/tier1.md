@@ -53,6 +53,20 @@ records the ID actually reported, including a new ID after `/clear` (the existin
 `docs/research/claude-code-hooks.md`). No model or real login is needed for the synthetic session-report tests
 in `tests/test_tier1_claude_session.py`.
 
+## Native Pi session observations
+
+At hello (including a reconnect) and on `session_start` (startup, switch, fork or reload), the Pi pull plugin
+updates the existing `doc/agents/terminals/<rN>` declaration with
+`session: {id, cwd, file?}`. These are Pi's `sessionManager.getSessionId()`, `ctx.cwd`, and
+`sessionManager.getSessionFile()`; an ephemeral session has no `file`. No transcript, title or argv is inspected.
+The write preserves the rest of the declaration and uses its version as a compare-and-set, attributed to the
+plugin's hello principal. Missing declarations are not created; refused or uncertain writes are not retried.
+Reporting failure does not prevent inbox startup. This observation alone makes no restore guarantee.
+
+Synthetic coverage: `tests/test_pi_pull_session.py` runs public Pi hook fakes against a private wire peer
+(no Pi runtime, model or login), covering startup/switch, preserved declarations, CAS, missing declarations,
+refused/lost writes, ephemeral sessions and unavailable identity.
+
 ## Settings
 
 `doc/settings/tier1` holds `{claude?: argv, pi?: argv, hook?: path}`. The default argv is `["claude"]` and `["pi"]`;

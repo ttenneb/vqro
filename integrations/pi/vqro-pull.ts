@@ -180,6 +180,7 @@ function plugin(pi: any, hooks: TestHooks) {
         // The launcher injects the plugin's principal (C2: bound at hello, never per call).
         const principal = process.env.VQRO_PRINCIPAL;
         await call("hello", { client: "vqro-pi-pull", ...(principal ? { identity: { kind: "principal", principal } } : {}) });
+        await reportSession();
         await call("events.subscribe", { types: ["view.content"], view_content: { names: [WAKE_VIEW] } });
       } catch (e) {
         // Never keep a connection without its hello and subscription: drop it, the caller schedules a reconnect.
@@ -197,6 +198,28 @@ function plugin(pi: any, hooks: TestHooks) {
     })();
     try { await connecting; } finally { connecting = undefined; }
     void pullIdle();
+  }
+
+  // Native session identity is an observation, not a resume promise. Preserve the launcher's declaration,
+  // attribute the CAS to our hello principal, and never recreate a removed endpoint or retry a lost write.
+  async function reportSession() {
+    const ctx = current;
+    try {
+      const id = ctx?.sessionManager.getSessionId();
+      const file = ctx?.sessionManager.getSessionFile();
+      const cwd = ctx?.cwd;
+      if (typeof id !== "string" || !id || typeof cwd !== "string" || !cwd) return;
+      const session = { id, cwd, ...(typeof file === "string" && file ? { file } : {}) };
+      const key = `doc/agents/terminals/${AGENT}`;
+      const entry = await call("workspace.get", { key });
+      if (current !== ctx || !entry?.value || typeof entry.value !== "object" || Array.isArray(entry.value)) return;
+      await call("workspace.apply", {
+        ops: [{ op: "set", key, expect: entry.version, value: { ...entry.value, session } }],
+        note: "Pi native session observation",
+      });
+    } catch (e) {
+      log("session_report_failed", { error: String(e) });
+    }
   }
 
   async function reconcile(ctx: any) {
@@ -397,7 +420,8 @@ function plugin(pi: any, hooks: TestHooks) {
     current = ctx;
     stopped = false;
     try {
-      await ensureConnected();
+      if (conn) await reportSession(); // an in-process switch on runtimes that retain the plugin instance
+      await ensureConnected(); // a fresh hello (also reconnects) reports the current session
       await reconcile(ctx);
       woken = true; // one take when armed, then only on wake events
       void status("idle", "session_start");
