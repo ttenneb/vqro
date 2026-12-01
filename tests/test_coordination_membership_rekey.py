@@ -50,7 +50,7 @@ class RekeyEffects(unittest.TestCase):
     def test_concurrent_public_membership_change_wins_without_lost_edge(self):
         original = self.apply
         def race(ops, context):
-            policy = Policy(self.f.config, self.f.resources)
+            policy = Policy(self.f.config, self.f.resources, now_ms=0)
             public = policy.membership_ops('p:owner', 'r1', 'human-project', None, expect=1,
                                            membership_revision=policy.membership_revision)
             original(public, fixtures.OWNER)
