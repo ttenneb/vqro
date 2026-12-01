@@ -16,6 +16,7 @@
     {"cap": "doc/settings/accounts", "suggest": "accounts", "without": "Named account restore is unavailable."},
     {"cap": "command/coord.inbox.window", "suggest": "coord", "without": "Pause and Unpause cannot obtain valid operation IDs."},
     {"cap": "command/coord.scope", "suggest": "coord", "without": "Pause grants cannot be checked or recorded."},
+    {"cap": "doc/agents/members/*", "suggest": "coord", "without": "No reporting membership can be linked; individual Unpause still works."},
     {"cap": "command/coord.membership.set", "suggest": "coord", "without": "Reporting identities remain in the old forest; individual Unpause still works."},
     {"cap": "command/coord.status", "suggest": "coord", "without": "Restore fails closed without current-epoch coordination."},
     {"cap": "command/agents.bind", "suggest": "agents", "without": "Restored endpoints cannot replace their old panels."},

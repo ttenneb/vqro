@@ -535,7 +535,14 @@ class Restore:
                     for view in agent_restore_views(self.ext)
                     if isinstance((rec := self.ext.value(PREFIX + view)), dict)
                     and (self.ext.resources.get(rec.get('resource')) or {}).get('state') == 'live'}
-        for view in plan['views']:
+        views = list(plan['views'])
+        planned = set(views)
+        for view in sorted(agent_restore_views(self.ext))[:MAX_RECORDS]:
+            prior = self.attempts.get(view) or {}
+            if view not in planned and prior.get('epoch') == plan['epoch'] \
+                    and (prior.get('state') in ('resumed', 'unpaused') or prior.get('confirmed_restore') is True):
+                views.append(view)  # rescue views have protected receipts but are outside the original frozen plan
+        for view in views:
             if self.ext.epoch != plan['epoch']:
                 return
             row = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
@@ -570,7 +577,7 @@ class Restore:
                     if current.get('kind') == 'agent' and session(current).get('id') == prior['session']:
                         self.remember_restore(view, {'resource': prior['source']}, rec,
                                               {'receipt': prior.get('pause_receipt')})
-                if not completed and prior.get('state') != 'superseded':
+                if prior.get('state') not in ('resumed', 'unpaused', 'superseded'):
                     self.notice(view, rec, prior.get('reason') or 'Restore previously attempted; no automatic replay.',
                                 prior.get('binding_version'))
                 return

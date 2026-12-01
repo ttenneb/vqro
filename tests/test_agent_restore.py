@@ -685,6 +685,41 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.launches), 1)
         self.assertEqual(len(self.pauses), 1)
 
+    def test_restart_recovers_rescue_mapping_outside_frozen_plan(self):
+        controller, core = self.public_binding_harness()
+        self.resumed = True
+        original = self.ext.invoke
+        def invoke(name, args):
+            if name == 'pi.restore':
+                self.human_rebind(controller)
+            return original(name, args)
+        self.ext.invoke = invoke
+        self.done()
+        self.policy.remember_restore = lambda *args, **kwargs: (_ for _ in ()).throw(SystemExit('rescue map gap'))
+        with self.assertRaises(SystemExit):
+            self.policy.reconcile()
+        self.assertIsNone(self.attempts.get('membership'))
+        rescued = next(view for view in agent_restore_views(self.ext) if view.startswith('restored-'))
+        self.assertNotIn(rescued, self.attempts.get('pass')['views'])
+        self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        self.policy.reconcile()
+        self.assertEqual(self.policy.restored_claims()['r3']['view'], rescued)
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(len(self.pauses), 1)
+        self.assert_human_binding_preserved(core)
+
+    def test_confirmed_pause_failure_republishes_own_card_on_restart(self):
+        self.agent.update(state='finished', available=False, exit={'reason':'stopped_by_restart'})
+        self.resumed = True; self.pause_granted = False; self.done()
+        self.policy.reconcile()
+        self.assertTrue(self.attempts.get('agents-r2')['confirmed_restore'])
+        self.ext.published.clear()
+        self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        self.policy.reconcile()
+        self.assertTrue(any(view=='agents-r2' and content for view,content in self.ext.published))
+        self.assertEqual(len(self.launches), 1)
+        self.assertEqual(len(self.pauses), 1)
+
     def confirmed_restored_agent(self):
         record = self.ext.value(PREFIX + 'agents-r2')
         record.update(resource='r3', pause_reason='restart')
