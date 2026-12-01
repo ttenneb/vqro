@@ -398,7 +398,8 @@ class Restore:
             marker = mapping(value.get('rekey'))
             if marker.get('source') == claim['source'] and marker.get('by') == RESTORE_PRINCIPAL:
                 claim.update(linked=True, reason=None, rekey_state='accepted')
-                if self.ext.resources.get(rid, {}).get('available') is True:
+                resource = self.ext.resources.get(rid, {})
+                if resource.get('kind') == 'agent' and resource.get('state') == 'live' and resource.get('available') is True:
                     references.append(rid)
                 continue
             if claim.get('linked') or current:

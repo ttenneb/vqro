@@ -73,6 +73,30 @@ class Cascade(unittest.TestCase):
                 self.assertEqual(self.f.engine.permits, {'r12','r13'})
                 self.assertFalse(self.f.ledger)
 
+    def test_finished_available_prior_root_cannot_poison_an_independent_rekey(self):
+        self.ext.entries[MEMBERS+'r2']['value']['reports_to'] = None
+        self.restored(1)
+        prior_row = copy.deepcopy(self.ext.entries[MEMBERS+'r11'])
+        prior_custody = copy.deepcopy(self.ext.entries[MEMBERS+'r1'])
+        self.ext.resources['r11'].update(state='finished', available=True)
+        self.restored(2)
+        self.assertTrue(self.restore.restored_claims()['r12']['linked'])
+        self.assertIsNone(self.ext.value(MEMBERS+'r12')['reports_to'])
+        self.assertEqual(self.ext.entries[MEMBERS+'r11'], prior_row)
+        self.assertEqual(self.ext.entries[MEMBERS+'r1'], prior_custody)
+        requests = [args for name,args in self.calls if name=='coord.membership.set'
+                    and any(move['from']=='r2' for move in args['moves'])]
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0]['references'], [])
+        del self.ext.resources['r11']
+        self.restore.rekey_memberships()
+        requests_after = [args for name,args in self.calls if name=='coord.membership.set'
+                          and any(move['from']=='r2' for move in args['moves'])]
+        self.assertEqual(requests_after, requests)
+        self.assertTrue(self.restore.restored_claims()['r12']['linked'])
+        self.assertFalse(self.f.engine.permits)
+        self.assertFalse(self.f.ledger)
+
     def test_newer_human_child_pause_is_not_overridden(self):
         for n in (1,2,3,4): self.restored(n)
         self.ext.actor = 'p:owner'
