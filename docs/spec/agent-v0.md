@@ -129,7 +129,7 @@ independently resumable vqro endpoints.
 
 The fallback panel has stable metadata/content and action areas, showing title, runtime, cwd,
 account and last session. Later history projection changes WHAT it shows, not its structure.
-Pi alone may read its own published session file in a bounded read-only tail (approved exception);
+Pi may read its own published session file in a bounded read-only tail (approved exception);
 it never fetches unbounded `get_messages`. Codex resume excludes turns; after session/idle
 publication an optional native descending item page projects at most 128 historical items / 512 KiB.
 Its native-only, single-flight transport discards over-cap replies without decoding them; unavailable,
@@ -137,7 +137,15 @@ oversized or omitted history gets a neutral notice (no invented omitted count). 
 bounded; an unresolved reply retains its admission tombstone until it drains, so native controls may
 fail with `still loading earlier messages` at their own deadline. Process-level Stop bypasses this gate.
 Native peers without this optional discard support retain the earlier-messages-not-shown fallback.
-Claude transcript files are never read. Only after successful replacement may the old explicitly
+Claude may additionally show earlier messages from its own exact transcript file as a labelled **extra**,
+not a native history capability: the internal format can change. The version-qualified read-only reader
+uses only the restored session and launch config/home/cwd, never enumerates sessions, reads at most the
+last 512 KiB (dropping a partial first line), and projects at most 128 historical items. Unknown format,
+missing/ambiguous paths, read errors or a two-second timeout produce a visible notice, never raw JSON,
+input or model calls. New activity, a changed epoch or a replaced process discards a late result.
+Historical messages may carry a plain `history_label`; clients render them distinctly from live messages,
+and projection must never replace an existing live entity. See [recognition evidence](../research/claude-transcript-history.md).
+Only after successful replacement may the old explicitly
 finished-by-restart bridge terminal be forgotten; a live terminal is never removed. A durable
 per-epoch plan plus pre-dispatch claims prevents automatic replay of uncertain launches after an
 extension restart. One worker restores visible panes first, with concurrency one and a 1024-view
