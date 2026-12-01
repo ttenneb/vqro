@@ -91,7 +91,8 @@ and atomic membership revision/row CAS, not native restore receipts. Either rest
 produces the same reporting tree; failed/unrestored reports and necessary shadow ancestors stay in
 the old forest. No unrelated membership or project edit is overwritten. Missing authority or a
 conflict leaves individual Unpause working, with the reporting re-key failure visible. An uncertain
-re-key is inspected after extension restart, never blindly resent.
+re-key is inspected after extension restart, never blindly resent. Each identity pair is fenced
+independently: growing batches never retry prior failed pairs or recreate a publicly removed mapping.
 
 Unpause of any restored node selects only its linked **`reports_to` transitive subtree**, parent
 first, never parents, siblings or `launched_by` children. It uses `coord.scope resume team:<new-id>`

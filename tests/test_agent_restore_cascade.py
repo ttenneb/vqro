@@ -101,10 +101,12 @@ class Cascade(unittest.TestCase):
 
     def test_child_publication_suspension_is_not_overridden(self):
         self.restored(1); self.restored(2)
-        self.ext.entries['view/v2']['value'].update(resource=None, publication_paused=True)
+        self.ext.entries['view/v2']['version'] += 1
+        self.ext.entries['view/v2']['value'].update(publication_paused=True)
         result = self.unpause(1)
         self.assertEqual(self.f.engine.permits, {'r11'})
-        self.assertIsNone(self.ext.value('view/v2')['resource'])
+        self.assertEqual(self.ext.value('view/v2')['resource'], 'r12')
+        self.assertTrue(self.ext.value('view/v2')['publication_paused'])
         self.assertIn('publication suspended', next(row['reason'] for row in result['members'] if row['agent']=='r12'))
 
     def test_initial_pause_preserves_an_existing_human_pause(self):
@@ -133,6 +135,45 @@ class Cascade(unittest.TestCase):
         self.assertEqual(self.f.engine.permits, {'r11','r12'})
         self.assertEqual(self.ext.value(MEMBERS+'r3')['reports_to'], 'r2')
         self.assertIn('native resume unavailable', next(row['reason'] for row in result['members'] if row['agent']=='r3'))
+
+    def test_unknown_pair_is_not_resent_in_a_growing_batch(self):
+        original = self.ext.invoke
+        requests = []
+        def uncertain(name, args):
+            if name == 'coord.membership.set':
+                requests.append(copy.deepcopy(args['moves']))
+                if len(requests) == 1:
+                    raise VqroError('uncertain membership reply', 'timeout')
+            return original(name, args)
+        self.ext.invoke = uncertain
+        self.restored(1); self.restored(2)
+        self.assertEqual(requests, [[{'from':'r1','to':'r11'}], [{'from':'r2','to':'r12'}]])
+        self.assertNotIn(MEMBERS+'r11', self.ext.entries)
+        self.assertFalse(self.f.engine.permits)
+
+    def test_publicly_removed_mapping_is_not_recreated_by_a_later_restore(self):
+        self.restored(1)
+        self.ext.entries.pop(MEMBERS+'r11')
+        self.restored(2)
+        self.assertNotIn(MEMBERS+'r11', self.ext.entries)
+        self.assertFalse(self.restore.restored_claims()['r11']['linked'])
+        moves = [move for name,args in self.calls if name=='coord.membership.set' for move in args['moves']]
+        self.assertEqual(sum(move['from']=='r1' for move in moves), 1)
+
+    def test_accepted_parent_scope_preserves_later_child_publication_suspension(self):
+        self.restored(1); self.restored(2)
+        original = self.ext.invoke
+        def suspend(name, args):
+            result = original(name, args)
+            if name == 'coord.scope' and args.get('action') == 'resume':
+                self.ext.entries['view/v2']['version'] += 1
+                self.ext.entries['view/v2']['value']['publication_paused'] = True
+            return result
+        self.ext.invoke = suspend
+        self.unpause(1)
+        self.assertEqual(self.f.engine.permits, {'r11','r12'})
+        self.assertEqual(self.ext.value('view/v2')['resource'], 'r12')
+        self.assertTrue(self.ext.value('view/v2')['publication_paused'])
 
     def test_extension_restart_inspects_committed_rekey_without_repeat(self):
         self.restored(2)

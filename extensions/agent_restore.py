@@ -377,7 +377,7 @@ class Restore:
                 continue
             try:
                 binding = self.binding_snapshot(target_view, record)
-                if binding['value'].get('resource') != target:
+                if binding['value'].get('resource') != target or binding['value'].get('publication_paused'):
                     continue
                 existing = binding['value'].get('agent_notice') or []
                 notices = [item for item in existing if item.get('id') != 'restart-unpause'] + self.notice_items(target_view, claim)
@@ -397,14 +397,16 @@ class Restore:
             value = mapping((current or {}).get('value'))
             marker = mapping(value.get('rekey'))
             if marker.get('source') == claim['source'] and marker.get('by') == RESTORE_PRINCIPAL:
-                claim.update(linked=True, reason=None)
+                claim.update(linked=True, reason=None, rekey_state='accepted')
                 if self.ext.resources.get(rid, {}).get('available') is True:
                     references.append(rid)
                 continue
-            claim['linked'] = False
-            if current:
-                claim['reason'] = 'membership was changed publicly; not replaced'
+            if claim.get('linked') or current:
+                claim.update(linked=False, rekey_state='superseded', reason='membership was changed publicly; not replaced')
                 continue
+            claim['linked'] = False
+            if claim.get('rekey_state') in ('claimed', 'unknown', 'rejected', 'superseded'):
+                continue  # each pair is fenced independently, even when the surrounding batch grows
             old = self.ext.vqro.call('workspace.get', {'key': MEMBERS + claim['source']})
             if not old:
                 claim['reason'] = 'no previous reporting membership'
@@ -414,12 +416,6 @@ class Restore:
             self.attempts.put('membership', state)
             return
         fingerprint = json.dumps(sorted((move['from'], move['to']) for move in moves))
-        last = state.get('last') or {}
-        if last.get('fingerprint') == fingerprint and last.get('state') in ('claimed', 'unknown', 'rejected'):
-            for move in moves:
-                state['entries'][move['to']]['reason'] = last.get('reason') or 'membership re-key unconfirmed'
-            self.attempts.put('membership', state)
-            return  # inspect may confirm a lost reply, but an uncertain effect is never retried
         try:
             status = self.ext.invoke('coord.status', {})
             revision = (status.get('configuration') or {}).get('membership_revision')
@@ -427,20 +423,24 @@ class Restore:
                 raise VqroError('Coordination membership re-key is unavailable', 'unavailable')
             op = self.scope_operation('membership-rekey')
             state['last'] = {'fingerprint': fingerprint, 'op': op, 'state': 'claimed'}
+            for move in moves:
+                state['entries'][move['to']].update(rekey_state='claimed', rekey_op=op,
+                                                   reason='membership re-key unconfirmed')
             self.attempts.put('membership', state)
             result = self.ext.invoke('coord.membership.set', {'action': 'rekey', 'op': op,
                 'moves': moves, 'references': references, 'membership_revision': revision})
-            outcome = result.get('state', 'unknown')
+            outcome = result.get('state') if result.get('state') in ('accepted', 'rejected') else 'unknown'
             state['last'].update(state=outcome, reason='membership re-key ' + outcome)
             for move in moves:
                 claim = state['entries'][move['to']]
-                claim.update(linked=outcome == 'accepted', reason=None if outcome == 'accepted' else 'membership re-key ' + outcome)
+                claim.update(linked=outcome == 'accepted', rekey_state=outcome,
+                             reason=None if outcome == 'accepted' else 'membership re-key ' + outcome)
         except VqroError as error:
             state['last'] = {'fingerprint': fingerprint,
                              'state': 'unknown' if error.kind in ('timeout', 'io', 'unknown') else 'rejected',
                              'reason': 'membership re-key unavailable (' + error.kind + ')'}
             for move in moves:
-                state['entries'][move['to']]['reason'] = state['last']['reason']
+                state['entries'][move['to']].update(rekey_state=state['last']['state'], reason=state['last']['reason'])
         self.attempts.put('membership', state)
 
     def restored_claims(self):
@@ -719,6 +719,9 @@ class Restore:
                     target_binding = binding if target == rid else self.binding_snapshot(target_view, target_record)
                     if target_record.get('resource') != target or target_binding['value'].get('resource') != target:
                         raise ViewSuperseded()
+                    prior_binding = (self.attempts.get(target_view) or {}).get('binding_version')
+                    if target_binding['value'].get('publication_paused') and prior_binding != target_binding['version']:
+                        raise ViewSuperseded()
                     if target_record.get('account_unknown'):
                         why = 'account binding unknown'
                     target_rows = self.ext.vqro.call('resource.list', {'id': target}).get('resources', [])
@@ -773,7 +776,8 @@ class Restore:
                 if target in outcomes:
                     continue
                 previous = self.attempts.get(target_view) or {}
-                why = claim.get('reason') or previous.get('reason') or 'not restored yet'
+                why = claim.get('reason') or ('reporting path not linked to this restored subtree' if claim.get('linked')
+                                               else previous.get('reason') or 'not restored yet')
                 outcomes[target] = {'agent': target, 'state': 'skipped', 'reason': label(why, 128)}
         result['members'] = list(outcomes.values())[:MAX_RECORDS]
         message = 'Unpaused ' + str(len(accepted)) + ' restored agent(s); ' + str(len(outcomes) - len(accepted)) + ' skipped.'
