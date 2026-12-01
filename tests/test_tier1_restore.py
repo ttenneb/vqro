@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from test_agent_restore import Fake, MemoryAttempts
+import agent_restore
 from agent_restore import PREFIX, Restore, tier1_record_launch
 from vqro_ext import VqroError
 
@@ -283,6 +284,29 @@ class TerminalRestore(unittest.TestCase):
             self.policy.schedule_terminal_retry()
             self.assertFalse(timer.called)
         self.assertEqual(sum(name == 'tier1.restore' for name, _ in self.calls), 1)
+
+    def test_windows_launch_and_adoption_cannot_create_restore_reservations(self):
+        self.ext.entries.pop(PREFIX + 'pane')
+        writes = len(self.ext.writes)
+        with patch.object(agent_restore.sys, 'platform', 'win32'):
+            tier1_record_launch(self.ext, self.ext.resources['old'], 'pane', 'claude', ['claude'], '/work')
+            self.policy.reconcile()
+        self.assertIsNone(self.ext.value(PREFIX + 'pane'))
+        self.assertEqual(len(self.ext.writes), writes)
+        self.assertFalse(self.calls)
+
+    def test_windows_existing_reservation_falls_back_with_exact_visible_refusal(self):
+        self.stopped()
+        self.ext.entries['menu/agent-restore.unpause.pane'] = {'version': 1, 'value': {
+            'where': 'pane', 'label': 'Unpause', 'command': 'agent-restore.unpause'}}
+        with patch.object(agent_restore.sys, 'platform', 'win32'):
+            self.policy.reconcile()
+        self.assertEqual(self.shells, [{'provider': 'fake', 'cwd': '/work'}])
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'shell-1')
+        self.assertIsNone(self.ext.value(PREFIX + 'pane'))
+        self.assertIsNone(self.ext.value('menu/agent-restore.unpause.pane'))
+        self.assertFalse(any(name == 'tier1.restore' for name, _ in self.calls))
+        self.assertIn(('tier-1 restore is not supported on Windows yet', 'warn'), self.ext.notices)
 
     def test_launch_reservation_and_first_report_are_durable_before_restart(self):
         self.assertEqual(self.ext.value(PREFIX + 'pane')['runtime'], 'tier1-claude')

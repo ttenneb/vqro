@@ -139,7 +139,8 @@ class Tier1:
         self.restore_lock = threading.Lock()
         for runtime, title in (("claude", "New Claude agent"), ("pi", "New Pi agent (tier 1)")):
             ext.command("tier1." + runtime, title + " (args: cwd)")(lambda args, runtime=runtime: self.launch(runtime, args))
-        ext.command('tier1.restore', 'Resume a recorded tier-1 agent (internal; args: view, record)')(self.restore)
+        if sys.platform != 'win32':
+            ext.command('tier1.restore', 'Resume a recorded tier-1 agent (internal; args: view, record)')(self.restore)
         ext.contribute({'view/accounts-choice-tier1-pi':{'kind':'panel','title':'Pi account','items':[]},
                         'view/accounts-choice-tier1-claude':{'kind':'panel','title':'Claude account','items':[]}})
         ext.on_event(self.changed)
@@ -165,8 +166,9 @@ class Tier1:
         # Reserve the known pane before tabs publishes it; no crash window with an unreserved visible pane.
         try:
             from agent_restore import tier1_record_launch
-            tier1_record_launch(self.ext, result['spawn_resource'], 'term-' + rid, runtime, configured_argv, cwd,
-                                account=descriptor)
+            if sys.platform != 'win32':
+                tier1_record_launch(self.ext, result['spawn_resource'], 'term-' + rid, runtime, configured_argv, cwd,
+                                    account=descriptor)
         except VqroError as error:
             problems.append(f"restore record not saved ({error.kind})")
         if result['granted']:
@@ -189,6 +191,8 @@ class Tier1:
                 "client": (shown or {}).get("client", {})}
 
     def restore(self, args):
+        from agent_restore import require_tier1_restore_platform
+        require_tier1_restore_platform()  # before record reads, wiring/preflight or any spawn
         if not isinstance(args, dict) or set(args) != {'view', 'record'}:
             raise VqroError('tier1.restore needs a view and durable record', 'invalid')
         record, view = args['record'], args['view']

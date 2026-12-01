@@ -504,6 +504,26 @@ class Tier1Tests(unittest.TestCase):
                 self.assertFalse(self.spawns())
                 self.assertEqual(self.ext.restore_attempted, set())
 
+    def test_windows_restore_refuses_before_any_record_read_or_spawn(self):
+        self.core.calls.clear()
+        with patch.object(tier1.sys, 'platform', 'win32'), self.assertRaises(VqroError) as caught:
+            self.ext.restore({'view': 'term-old', 'record': self.record()})
+        self.assertEqual(caught.exception.kind, tier1.PRE_SPAWN_REFUSED)
+        self.assertEqual(str(caught.exception), 'tier-1 restore is not supported on Windows yet')
+        self.assertEqual(self.core.calls, [])
+        self.assertEqual(self.ext.restore_attempted, set())
+
+    def test_windows_has_no_resume_registration_or_launch_reservation(self):
+        self.core.handlers.pop('tier1.restore')  # the fixture was initially constructed on this test host
+        self.record_launch.reset_mock()
+        with patch.object(tier1.sys, 'platform', 'win32'):
+            tier1.Tier1(self.core)
+            self.assertNotIn('tier1.restore', self.core.handlers)
+            self.launch('pi')  # ordinary explicit initial launches remain unchanged
+        self.record_launch.assert_not_called()
+        self.assertEqual(len(self.spawns()), 1)
+        self.assertTrue('tier1.pi' in self.core.handlers and 'tier1.claude' in self.core.handlers)
+
     def test_restore_provider_snapshot_unavailable_does_not_dispatch_or_fence_and_can_retry(self):
         for kind in ('unavailable', 'timeout', 'indeterminate'):
             self.snapshot_error = VqroError('snapshot unavailable', kind)

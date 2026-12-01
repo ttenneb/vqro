@@ -5,6 +5,7 @@ import json
 import hashlib
 from pathlib import Path
 import threading
+import sys
 import uuid
 
 from vqro_ext import Extension, VqroError, views_in
@@ -181,8 +182,15 @@ def terminal_session(ext, resource, *, fresh=False):
     return mapping(mapping(declaration).get('session'))
 
 
+def require_tier1_restore_platform():
+    if sys.platform == 'win32':
+        raise VqroError('tier-1 restore is not supported on Windows yet', 'restore_pre_spawn_refused')
+
+
 def tier1_record_launch(ext, resource, view, runtime, argv, cwd, account=None):
     """Durable terminal reservation, including launches not yet reporting a native session."""
+    if sys.platform == 'win32':
+        return  # no native restart reservation or promise on an unqualified platform
     declaration = ext.vqro.call('workspace.get', {'key': 'doc/agents/terminals/' + resource['id']})
     native = mapping(mapping((declaration or {}).get('value')).get('session'))
     record = {'resource': resource['id'], 'host': resource['id'], 'runtime': 'tier1-' + runtime,
@@ -196,6 +204,8 @@ def tier1_record_launch(ext, resource, view, runtime, argv, cwd, account=None):
 
 def adopt_tier1_views(ext, failures):
     """Adopt only declared live terminal agents; launcher metadata is not session evidence."""
+    if sys.platform == 'win32':
+        return
     for key, entry in list(ext.entries.items()):
         value = mapping(entry.get('value'))
         if not key.startswith('view/') or value.get('kind') != 'terminal':
@@ -641,6 +651,8 @@ class Restore:
                 rec = ext.value(PREFIX + view)
                 if not isinstance(rec, dict):
                     continue
+                if is_tier1(rec) and sys.platform == 'win32':
+                    self.menu(view, False)
                 view_row = ext.entries.get('view/' + view)
                 followed = self.follow_binding(view, rec, view_row)
                 if followed != rec:
@@ -914,6 +926,13 @@ class Restore:
             return
         if self.observe_terminal_source(view, rec, epoch, inventory):
             return
+        try:
+            require_tier1_restore_platform()
+        except VqroError as error:
+            self.ext.notify(str(error), 'warn')
+            self.menu(view, False)
+            self.terminal_shell(view, rec, record_version, binding, epoch)
+            return
         native = mapping(rec.get('session'))
         key = restore_key(rec)
         claim_key = 'session-' + hashlib.sha256(json.dumps(key).encode()).hexdigest()
@@ -1138,6 +1157,8 @@ class Restore:
         if not isinstance(record, dict) or attempt.get('epoch') != self.ext.epoch \
                 or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
             raise VqroError('No confirmed restored runtime is available; use Start fresh.', 'unavailable')
+        if is_tier1(record):
+            require_tier1_restore_platform()
         if is_tier1(record) and attempt.get('state') not in ('resumed', 'unpaused'):
             raise VqroError('Native terminal resume was not confirmed; nothing unpaused.', 'unavailable')
         if record.get('account_unknown'):

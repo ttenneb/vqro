@@ -44,6 +44,18 @@ the recorded restart/default gate.
 
 ## Restore launch wiring
 
+Native tier-1 restore is qualified for **Linux/macOS with a local execution backend only**. The backend
+must read the generated hook/settings files, wrapper and plugin paths from the core/extension host. Current
+launchers do not verify cross-host path reachability or infer locality from provider names: **remote backend
+restore is unqualified**, even if the provider is connected and synced.
+
+On Windows it creates no launch/adoption
+reservation and registers no native resume command. Any direct restore path refuses before record reads,
+bootstrap/wiring or spawn with `restore_pre_spawn_refused`: **tier-1 restore is not supported on Windows yet**.
+An existing reserved pane falls back to a plain shell with that visible cause, never native resume or an
+Unpause advertisement. Ordinary explicit initial launches are unchanged. Portable branch tests establish
+this refusal, not native Windows hook/wrapper lifetime qualification.
+
 An initial launch records the known `term-<rN>` pane through agent-restore's `tier1_record_launch` helper
 **before** `tabs.show` publishes the pane. The terminal declaration also retains
 `launcher: {runtime, argv, cwd, account}` for adoption, before account-provider and per-launch

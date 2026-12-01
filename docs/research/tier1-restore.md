@@ -4,6 +4,20 @@ Tier-1 restoration is extension policy in `extensions/agent_restore.py` and `ext
 It uses ordinary workspace transactions, protected operational claims, backend spawn and coordination scopes;
 there is no core runtime classifier, transcript discovery, input replay or process supervisor.
 
+## Platform boundary
+
+Native restore is qualified only on Linux/macOS with a local execution backend. The backend must be able to
+read the per-launch hook/settings, wrapper and plugin paths generated/resolved on the core/extension host.
+The current launcher does not establish cross-host path reachability or infer locality from provider names;
+remote-backend tier-1 restore remains unqualified even with connected/synced inventory.
+
+The Unix-only Claude hook and wrapper spawn/exit lifetime
+are not qualified on Windows. Windows creates no tier-1 reservation/adoption record, registers no resume
+command and removes persisted tier-1 Unpause affordances. Direct restore refuses before any record read or
+native spawn using the explicit pre-spawn kind and the visible cause `tier-1 restore is not supported on
+Windows yet`; pre-existing reservations take the owned plain-shell fallback. Portable tests cover that
+branch; they do not claim native Windows execution support.
+
 ## Evidence and ownership
 
 - Claude reports the hook's native `session_id` and `cwd` on SessionStart/UserPromptSubmit. Pi reports
