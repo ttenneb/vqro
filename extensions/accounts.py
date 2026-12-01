@@ -57,7 +57,7 @@ class Accounts:
                         'view/accounts-codex-logins':{'kind':'panel','title':'Codex saved logins','items':[]},
                         'menu/accounts':{'where':'status','label':'accounts','command':'accounts.show','order':55},
                         'menu/accounts.pi-error':{'where':'pane','label':'Continue on another account… (human-judged)',
-                            'command':'accounts.offer','group':'agent','order':106,
+                            'command':'accounts.offer','args':{'_pane_offer':True},'group':'agent','order':106,
                             'when':{'resource_kind':'agent','menu.agent_error':True,'menu.agent_app':'pi'}}})
         ext.on_event(self.changed)
 
@@ -348,7 +348,16 @@ class Accounts:
 
     def offer(self,args):
         context=args.get('context') if isinstance(args.get('context'),dict) else {}
-        source=self.source(args.get('resource') or context.get('resource'))
+        rid=args.get('resource') or context.get('resource')
+        if args.get('_pane_offer') is True or (not args.get('resource') and context.get('view') and context.get('resource_kind')=='agent'):
+            view=context.get('view')
+            entry=self.ext.vqro.call('workspace.get',{'key':'view/'+view}) if isinstance(view,str) and view else None
+            current=(entry or {}).get('value') or {}
+            if (not isinstance(current,dict) or current.get('kind')!='panel' or current.get('owner')!='agents'
+                    or current.get('publication_paused') is True or not isinstance(current.get('resource'),str)):
+                raise VqroError('current agent pane binding changed or is unavailable; reopen account options','stale')
+            rid=current['resource']
+        source=self.source(rid)
         candidates,revision,scores,_=self.alternatives(source,policy.settings(self.ext))
         token=policy.episode(source)
         items=[{'type':'text','text':'Continue the same native conversation. Earlier input is never replayed. AUTO submits one NEW visible vqro/tool continuation; an owner choice waits for your explicit next turn.'},

@@ -16,6 +16,27 @@ class PiErrorOfferUI(unittest.TestCase):
         self.row['data']['agent'].pop('availability',None)
         self.row['data']['agent']['completion']['error']['message']='Synthetic error not recognised as a usage limit.'
 
+    def test_pane_continue_uses_current_binding_not_captured_context(self):
+        self.core.resources['r9']=dict(copy.deepcopy(self.row),id='r9')
+        self.core.apply([{'op':'set','key':'view/retained-alias','value':{
+            'kind':'panel','owner':'agents','agent_binding':True,'resource':'r9'}}],'fixture')
+        menu=self.core.value('menu/accounts.pi-error')
+        reply=self.app.offer(dict(menu.get('args') or {},context={
+            'view':'retained-alias','resource':'old','resource_kind':'agent'}))
+        choices=[row for row in self.core.live[reply['client']['popup']['view']]['items'] if row.get('command')=='accounts.restart']
+        self.assertTrue(choices)
+        self.assertTrue(all(row['args']['resource']=='r9' for row in choices))
+        self.assertEqual((self.core.stops,self.core.resumes,self.core.sends),([],[],[]))
+
+    def test_pane_continue_with_unbound_view_refuses_old_context(self):
+        self.core.apply([{'op':'set','key':'view/retained-alias','value':{
+            'kind':'panel','owner':'agents','agent_binding':True,'resource':'old','publication_paused':True}}],'fixture')
+        menu=self.core.value('menu/accounts.pi-error')
+        with self.assertRaises(VqroError):
+            self.app.offer(dict(menu.get('args') or {},context={
+                'view':'retained-alias','resource':'old','resource_kind':'agent'}))
+        self.assertEqual((self.core.stops,self.core.resumes,self.core.sends),([],[],[]))
+
     def test_accounts_row_and_click_offer_are_human_judged_without_effect(self):
         self.app.show({})
         actions=[item for item in self.core.live['accounts']['items'] if item.get('command')=='accounts.offer']
