@@ -1264,7 +1264,10 @@ impl App {
     /// The kind actually drawn for a view: its own, or its fallback's when this client can't render it.
     fn view_kind(&self, view: &str) -> String {
         if view == SAFE_MODE_VIEW { return "panel".into(); }
-        let shown = self.shown_view(view).0.unwrap_or_else(|| view.to_string());
+        let Some(shown) = self.shown_view(view).0 else {
+            // Keep existing unsupported views distinct from missing views (popup replies may await the latter).
+            return if self.ws.entries.contains_key(&format!("view/{view}")) { "placeholder".into() } else { String::new() };
+        };
         self.ws.entries.get(&format!("view/{shown}")).and_then(|v| v["kind"].as_str()).unwrap_or("").to_string()
     }
 
@@ -3365,9 +3368,21 @@ impl App {
             return None;
         };
         // Draw the view's fallback when this client can't render it; the pane keeps the original view id.
-        let shown = self.shown_view(view).0.unwrap_or_else(|| view.to_string());
-        let v = if shown != view { self.ws.entries.get(&format!("view/{shown}")).cloned().unwrap_or(original) }
-            else { original };
+        let (shown, v) = match self.shown_view(view).0 {
+            Some(shown) => {
+                let value = self.ws.entries.get(&format!("view/{shown}")).cloned().unwrap_or(original);
+                (shown, value)
+            },
+            None => {
+                // Exhausting the fallback chain is a placeholder, never authority to attach the original.
+                let missing = panel::missing_for(&original, panel::SUPPORTED);
+                let reason = if missing.is_empty() {
+                    format!("kind `{}` is not supported by this client", original["kind"].as_str().unwrap_or(""))
+                } else { format!("unsupported requirements: {}", missing.join(", ")) };
+                f.render_widget(Paragraph::new(format!("view {view}: {reason}")).block(Block::bordered().border_style(border)), rect);
+                return None;
+            }
+        };
         match v["kind"].as_str().unwrap_or("") {
             "terminal" => {
                 let rid = v["resource"].as_str().unwrap_or("").to_string();
@@ -5577,7 +5592,7 @@ mod tests {
             "view/odd":{"value":{"kind":"x.acme.odd"}}}}));
         assert_eq!(app.view_kind("canvas"),"panel");
         assert_eq!(app.panel_value("canvas")["items"][0]["text"],"static");
-        assert_eq!(app.view_kind("odd"),"x.acme.odd","no fallback: the labelled placeholder");
+        assert_eq!(app.view_kind("odd"),"placeholder","no fallback: the labelled placeholder");
         // Live content of the fallback view invalidates the pane that shows it.
         app.on_event_record(&json!({"epoch":"e","seq":2,"type":"view.content","data":{"view":"canvas.rows","content":{"items":[{"text":"live"}]}}}));
         assert_eq!(app.panel_value("canvas")["items"][0]["text"],"live");
@@ -5752,6 +5767,43 @@ mod tests {
 
     async fn next_terminal_call(incoming: &mut crate::rpc::IncomingReceiver) -> Incoming {
         tokio::time::timeout(std::time::Duration::from_secs(1), incoming.recv()).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn terminal_with_unmet_outer_requires_is_a_placeholder_without_attach_or_input() {
+        let (mut app, _messages, _server, mut incoming) = terminal_input_app();
+        app.ws.entries.insert("view/t".into(), json!({"kind":"terminal","resource":"r1","requires":["x.example.unsupported@1"]}));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let screen: String = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("view t: unsupported requirements: x.example.unsupported@1"), "{screen}");
+        assert_eq!(app.view_kind("t"), "placeholder", "a placeholder is not terminal key dispatch");
+        assert!(!app.terms.contains_key("t"));
+        app.on_event(Event::Paste("must not send".into()));
+        app.on_event(Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)));
+        assert!(app.message.contains("not sent"));
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), incoming.recv()).await.is_err(), "no attach or input");
+    }
+
+    #[tokio::test]
+    async fn terminal_outer_requires_supported_and_terminal_fallback_still_attach() {
+        for fallback in [false, true] {
+            let (mut app, mut messages, server, mut incoming) = terminal_input_app();
+            if fallback {
+                app.ws.entries.insert("view/t".into(), json!({"kind":"terminal","resource":"r2","requires":["x.example.unsupported@1"],"fallback":"f"}));
+                app.ws.entries.insert("view/f".into(), json!({"kind":"terminal","resource":"r1","requires":["fold"]}));
+            } else {
+                app.ws.entries.insert("view/t".into(), json!({"kind":"terminal","resource":"r1","requires":["fold"]}));
+            }
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let Incoming::Request { id, method, params } = next_terminal_call(&mut incoming).await else { panic!("supported attach") };
+            assert_eq!(method, "resource.attach"); assert_eq!(params["resource"], "r1");
+            server.respond(id, Ok(json!({"stream":17}))); app.on_msg(messages.recv().await.unwrap());
+            app.on_event(Event::Paste("supported".into()));
+            let Incoming::Notification { method, params } = next_terminal_call(&mut incoming).await else { panic!("supported input") };
+            assert_eq!(method, "stream.input"); assert_eq!(params["stream"], 17);
+        }
     }
 
     #[tokio::test]
