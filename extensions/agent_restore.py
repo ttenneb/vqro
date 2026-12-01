@@ -13,6 +13,7 @@ MAX_RECORDS = 1024
 MAX_BYTES = 16384
 RESTART_REASONS = {'stopped_by_restart', 'holder_lost', 'server_stop', 'host_shutdown'}
 COMMANDS = {'pi': 'pi.restore', 'codex': 'codex.restore', 'claude-code': 'claude-code.restore'}
+SETTINGS = {'pi': 'doc/settings/pi', 'codex': 'doc/settings/codex', 'claude-code': 'doc/settings/claude-code'}
 ATTEMPTS = 'operational/agent-restore/'
 MEMBERS = 'doc/agents/members/'
 RESTORE_PRINCIPAL = 'extension:agent-restore'
@@ -172,14 +173,13 @@ def observed_configuration(ext, resource, runtime):
     if not isinstance(argv, list) or '--' not in argv:
         return None
     native_argv = argv[argv.index('--') + 1:]
-    settings = {'pi': 'pi', 'codex': 'codex', 'claude-code': 'claude-code'}[runtime]
-    rows = mapping(ext.value('doc/settings/' + settings)).get('runtimes')
+    rows = mapping(ext.value(SETTINGS[runtime])).get('runtimes')
     matches = [row.get('name') for row in rows if isinstance(row, dict)
                and row.get('argv') == native_argv and isinstance(row.get('name'), str) and row['name']] if isinstance(rows, list) else []
     return matches[0] if len(matches) == 1 else None
 
 
-def adopt_live_views(ext):
+def adopt_live_views(ext, failures):
     """Only bridge-backed, live agent panels with an observed native session."""
     software_runtimes = {'vqro-bridge-pi': 'pi', 'pi-rpc': 'pi',
                          'vqro-bridge-codex': 'codex', 'vqro-bridge-claude': 'claude-code'}
@@ -200,15 +200,23 @@ def adopt_live_views(ext):
             continue
         # Re-read the exact key before create: a restarted observer must not
         # overwrite a launch record absent from its older event cache.
-        existing = ext.vqro.call('workspace.get', {'key': PREFIX + view})
-        if existing is not None:
-            ext.entries[PREFIX + view] = existing
-            continue
-        record = dict(launch_record(ext, resource, runtime,
-                      {'configuration': observed_configuration(ext, resource, runtime)}), adopted=True)
-        if record['account_unknown']:
-            record.update(switched_binding(ext, record, record['account_observation']))
-        put_record(ext, view, record, create=True)  # never adopt over a concurrent launch
+        try:
+            existing = ext.vqro.call('workspace.get', {'key': PREFIX + view})
+            if existing is not None:
+                ext.entries[PREFIX + view] = existing
+                continue
+            record = dict(launch_record(ext, resource, runtime,
+                          {'configuration': observed_configuration(ext, resource, runtime)}), adopted=True)
+            if record['account_unknown']:
+                record.update(switched_binding(ext, record, record['account_observation']))
+            put_record(ext, view, record, create=True)  # never adopt over a concurrent launch
+        except VqroError as error:
+            # A bad/oversized view must not prevent startup or healthy restores.
+            # Retry only record observation/CAS on later facts, never native effects.
+            if view not in failures and len(failures) < MAX_RECORDS:
+                failures.add(view)
+                ext.notify('Agent restart-record adoption unconfirmed for ' + label(view, 128)
+                           + ' (' + error.kind + '); existing restores remain available.', 'warn')
 
 
 def restart_candidate(record, resources):
@@ -246,6 +254,7 @@ class Restore:
         self.lock = threading.RLock()
         self.cards = set()
         self.pending_results = {}
+        self.adoption_failures = set()
 
     def card(self, view, rec, reason):
         native = rec.get('session') or {}
@@ -262,8 +271,7 @@ class Restore:
                                ('Close', 'agent-restore.close')]:
             items.append({'text': title, 'command': command, 'args': {'view': view}})
         if rec.get('adopted') and (not rec.get('configuration') or 'restart settings unknown' in reason):
-            settings = 'doc/settings/' + str(rec.get('runtime'))
-            rows = mapping(self.ext.value(settings)).get('runtimes')
+            rows = mapping(self.ext.value(SETTINGS.get(rec.get('runtime')))).get('runtimes')
             for row in rows if isinstance(rows, list) else []:
                 if isinstance(row, dict) and isinstance(row.get('name'), str) and row['name']:
                     items.append({'text': 'Resume with ' + label(row['name'], 64),
@@ -540,7 +548,7 @@ class Restore:
     def reconcile(self, *_):
         with self.lock:
             ext = self.ext
-            adopt_live_views(ext)
+            adopt_live_views(ext, self.adoption_failures)
             for view in sorted(agent_restore_views(ext))[:MAX_RECORDS]:
                 rec = ext.value(PREFIX + view)
                 if not isinstance(rec, dict):
@@ -751,7 +759,7 @@ class Restore:
                     or prior.get('epoch') != self.ext.epoch or prior.get('state') != 'settings_unknown':
                 raise VqroError('No unattempted adopted agent needs restart settings.', 'unavailable')
             binding = self.binding_snapshot(view, rec, prior.get('binding_version'))
-            settings = self.ext.vqro.call('workspace.get', {'key': 'doc/settings/' + str(rec.get('runtime'))})
+            settings = self.ext.vqro.call('workspace.get', {'key': SETTINGS.get(rec.get('runtime'))})
             rows = mapping((settings or {}).get('value')).get('runtimes')
             matches = [row for row in rows if isinstance(row, dict) and row.get('name') == args.get('configuration')] if isinstance(rows, list) else []
             if len(matches) != 1 or not isinstance(args.get('configuration'), str):

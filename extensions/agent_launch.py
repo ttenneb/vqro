@@ -138,12 +138,13 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
                             # A lost write reply is not a clean failure. Inspect
                             # the exact record before a bounded CAS-only retry;
                             # never repeat spawn, routing or native session setup.
-                            from agent_restore import PREFIX, launch_record
+                            from agent_restore import PREFIX
                             saved = ext.vqro.call('workspace.get', {'key': PREFIX + view})
                             if saved is not None:
-                                if saved.get('value') == launch_record(ext, observed, brand, metadata):
-                                    break
-                                raise  # preserve a newer/adopted record
+                                # Presence is not proof of crash durability. Keep
+                                # the warning even for matching in-memory state;
+                                # never replay an adopted or newer record.
+                                raise
                             ext.entries.pop(PREFIX + view, None)
             except VqroError as error:
                 ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')

@@ -183,7 +183,7 @@ class CodexLauncherTests(unittest.TestCase):
         self.assertIsNotNone(self.core.value('doc/agent-restore/views/agents-r2'))
         self.assertFalse(any('restart record unconfirmed' in text for text, _ in self.core.notices))
 
-    def test_lost_record_reply_is_inspected_not_replayed(self):
+    def test_unconfirmed_durability_is_not_upgraded_by_readback(self):
         from agent_restore import record_launch
         def adopted_then_lost(*args, **kwargs):
             record_launch(*args, **kwargs)
@@ -193,7 +193,7 @@ class CodexLauncherTests(unittest.TestCase):
         self.assertEqual(save.call_count, 1)
         self.assertEqual(len(self.spawns()), 1)
         self.assertIsNotNone(self.core.value('doc/agent-restore/views/agents-r2'))
-        self.assertFalse(any('restart record unconfirmed' in text for text, _ in self.core.notices))
+        self.assertTrue(any('restart record unconfirmed' in text for text, _ in self.core.notices))
 
     def test_persistent_record_failure_keeps_warning_without_respawn(self):
         with patch('agent_restore.record_launch', side_effect=VqroError('refused', 'io')) as save:

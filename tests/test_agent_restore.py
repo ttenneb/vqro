@@ -280,6 +280,37 @@ class Tests(unittest.TestCase):
         self.policy.reconcile()
         self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['adopted'])
 
+    def test_one_unadoptable_view_does_not_block_startup_or_healthy_restore(self):
+        # The recorded r2 remains a healthy restart candidate; r9 cannot fit.
+        bad = copy.deepcopy(self.agent)
+        bad.update(id='r9', provider='fixture')
+        bad['data']['agent']['session']['native']['file'] = 'x' * 17000
+        self.ext.providers = {'fixture': {'role': 'runtime', 'software': {'name': 'vqro-bridge-pi'}}}
+        self.ext.resources['r9'] = bad
+        self.ext.entries['view/agents-r9'] = {'version': 1, 'value': {
+            'kind': 'panel', 'owner': 'agents', 'resource': 'r9'}}
+        self.ext.resources.pop('r2')
+        self.resumed = True
+        self.done()
+        self.policy.reconcile()  # same initial call as main(), before ext.run()
+        self.assertEqual(len(self.launches), 1)
+        self.assertIsNone(self.ext.value(PREFIX + 'agents-r9'))
+        notices = len(self.ext.notices)
+        self.policy.reconcile()
+        self.assertEqual(len(self.ext.notices), notices)
+        self.assertTrue(any('adoption unconfirmed' in text for text, _ in self.ext.notices))
+
+    def test_adoption_read_failure_isolated_and_revisited(self):
+        self.unrecorded()
+        original = self.ext.call
+        self.ext.call = lambda name, args: (_ for _ in ()).throw(VqroError('storage busy', 'io')) \
+            if name == 'workspace.get' and args['key'] == PREFIX + 'agents-r2' else original(name, args)
+        self.policy.reconcile()
+        self.assertIsNone(self.ext.value(PREFIX + 'agents-r2'))
+        self.ext.call = original
+        self.policy.reconcile()
+        self.assertTrue(self.ext.value(PREFIX + 'agents-r2')['adopted'])
+
     def test_record_once_and_no_churn(self):
         record_launch(self.ext, self.agent, 'agents-r2', 'Pi')
         for i in range(20):

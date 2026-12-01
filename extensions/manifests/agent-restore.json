@@ -8,6 +8,10 @@
   "provides": ["doc/agent-restore/views/*", "command/agent-restore.unpause", "command/agent-restore.configure", "command/agent-restore.fresh", "command/agent-restore.close"],
   "needs": [{"cap": "ability/vqro.operational-domains@1", "why": "Durable bounded restore no-replay claims"}],
   "works_with": [
+    {"cap": "view/agents-*", "suggest": "agents", "without": "No live agent panels are adopted."},
+    {"cap": "doc/settings/pi", "suggest": "pi", "without": "Adopted Pi restart settings stay unknown."},
+    {"cap": "doc/settings/codex", "suggest": "codex", "without": "Adopted Codex restart settings stay unknown."},
+    {"cap": "doc/settings/claude-code", "suggest": "claude-code", "without": "Adopted Claude restart settings stay unknown."},
     {"cap": "command/pi.restore", "suggest": "pi", "without": "Pi panes show a native restore unavailable notice."},
     {"cap": "command/codex.restore", "suggest": "codex", "without": "Codex panes show a native restore unavailable notice."},
     {"cap": "command/claude-code.restore", "suggest": "claude-code", "without": "Claude restore remains unavailable; Start fresh stays explicit."},
