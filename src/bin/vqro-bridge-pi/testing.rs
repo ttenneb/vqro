@@ -28,6 +28,8 @@ impl Plugin {
             rows.iter().any(|r| r["name"] == "skill:vqro-setup-testing" && r["source"] == "skill" && r["sourceInfo"]["path"].as_str() == self.skill.to_str())
         });
     }
+    /// The admitted installed path, only after this native process reports our command and skill.
+    pub fn loaded_path(&self) -> Option<&Path> { self.loaded.then_some(self.path.as_path()) }
     pub fn fact(&self) -> Value {
         json!({"state": if self.loaded {"loaded"} else {"unverified"}, "path": self.path,
                "skill": self.skill, "principal": self.principal, "source": "rpc:get_commands"})

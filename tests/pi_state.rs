@@ -423,6 +423,34 @@ fn startup_entity_carries_only_pis_own_reports_with_sources() {
 /// Customization slice 1: with extensions loaded, literal is none and input may be transformed (names incomplete);
 /// a launch without extensions/templates stays controlled_launch with input_transform none.
 #[test]
+fn testing_plugin_description_requires_the_admitted_path_and_native_loaded_evidence() {
+    let dir=tempfile::tempdir().unwrap();let root=dir.path().canonicalize().unwrap();
+    let path=root.join("tier1/vqro-testing.ts");
+    let skill=root.join("tier1/skills/vqro-setup-testing/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(&path,"plugin").unwrap();std::fs::write(&skill,"skill").unwrap();
+    let mut a=make();
+    let rows=json!([
+        {"name":"vqro-testing-status","source":"extension","sourceInfo":{"path":path}},
+        {"name":"other","source":"extension","sourceInfo":{"path":"/other/vqro-testing.ts"}},
+        {"name":"skill:vqro-setup-testing","source":"skill","sourceInfo":{"path":skill}}
+    ]);
+    let report=|a:&mut Agent,rows:Value|event(a,json!({"type":"response","command":"get_commands","success":true,"data":{"commands":rows}}));
+    let inventory=|a:&Agent|entities(a,"startup").into_iter().find(|r|r["id"]=="current").unwrap()["value"]["extensions"].as_array().unwrap().clone();
+    report(&mut a,rows.clone());
+    assert!(inventory(&a).iter().all(|entry|entry.get("description").is_none()),"a matching filename/command alone is not our plugin");
+    a.testing_plugin=Some(testing::Plugin::validate(&path,&root,None).unwrap());
+    report(&mut a,json!([rows[0],rows[1]]));
+    assert!(inventory(&a).iter().all(|entry|entry.get("description").is_none()),"unverified plugin has no behavior claim");
+    report(&mut a,rows.clone());
+    let entries=inventory(&a);
+    let own=entries.iter().find(|entry|entry["path"]==json!(path)).unwrap();
+    assert_eq!(own["description"],"vqro testing checks: adds vqro's setup-policy notes to Pi's instructions");
+    assert!(own.get("transforms").is_none());
+    assert!(entries.iter().filter(|entry|entry["path"]!=json!(path)).all(|entry|entry.get("description").is_none()));
+}
+
+#[test]
 fn customization_facts_follow_the_launch_and_pis_own_inventory() {
     let mut a=make();
     let agent=|a:&Agent|a.facts("p","/w")["data"]["agent"].clone();

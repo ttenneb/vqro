@@ -787,10 +787,13 @@ reasoning the runtime exposes for display):
     skills' content already in the agent's context. Pi's `get_commands` and Codex's `skills/list` are `available`;
   - `prompts?: [{name, description?, path?}]`; `commands?: [{name, description?, path?, kind?}]`;
   - `plugins?: [{name, enabled?, version?, path?}]`; `mcp?: [{name, status}]` (`status` the runtime's own word);
-  - `extensions?: [{name, kind?: extension | plugin | mod | hook, path?, scope?: user | project | session,
+  - `extensions?: [{name, kind?: extension | plugin | mod | hook, path?, description?, scope?: user | project | session,
     state?: available | installed | loaded | enabled | active, transforms?: [input | tool_calls | system_prompt]}]`: code
     that runs inside the runtime (Pi extensions, Codex hooks/plugins, Claude hooks/mods), only as the runtime reports
-    it; `transforms` is what that kind of item can change by the runtime's own documentation, absent = unknown. An
+    it; `description` (≤1024 bytes) may describe an admitted integration's own declared behavior, never guessed
+    from another extension's name or path. Pi identifies vqro's own testing plugin only through its validated installed
+    path plus native command/skill load evidence, then describes its setup-policy instruction notes; other extensions
+    remain loaded without inferred behavior. `transforms` is what that kind of item can change by the runtime's own documentation, absent = unknown. An
     adapter that sees only part of them (Pi lists only extensions that register commands) says so in `incomplete`;
   - `sources?: {<field>: <source>}`: provenance per top-level field, e.g. `"rpc:get_commands"`, `"cli:--version"`,
     `"vqro:launch"` (a fact vqro itself recorded, such as the launch folder), `"rpc:initialize"`. A field that the

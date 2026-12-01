@@ -1032,6 +1032,17 @@ class AgentPane(unittest.TestCase):
         self.assertNotIn('r2', self.agents.conv_dirty)
         self.assertIn('r2', self.agents.settings_inventory)
 
+    def test_startup_shows_declared_testing_plugin_description_not_inferred_hooks(self):
+        description = "vqro testing checks: adds vqro's setup-policy notes to Pi's instructions"
+        self.feed(snapshot({('startup', 'current'): {'extensions': [
+            {'name': 'vqro-testing', 'state': 'loaded', 'description': description},
+            {'name': 'another-extension', 'state': 'loaded'}]}}))
+        shown = json.dumps(self.agents.settings_panel(self.core.resources['r2']))
+        self.assertEqual(shown.count(description), 1)
+        self.assertIn('another-extension', shown)
+        self.assertNotIn('changes unknown', shown)
+        self.assertNotIn('may change input', shown)
+
     def test_pi_loaded_extensions_do_not_claim_transform_hooks(self):
         self.feed(snapshot({('startup', 'current'): {'extensions': [
             {'name': 'commands-only', 'state': 'loaded', 'kind': 'extension'}],

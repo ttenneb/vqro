@@ -843,7 +843,7 @@ def startup_row(value, hint=True):
                         incomplete.append(field)
                     continue
                 limits = {"path": 4096}
-                if field in ("skills", "prompts", "commands"):
+                if field in ("skills", "prompts", "commands", "extensions"):
                     limits["description"] = 1024
                 if field == "commands":
                     limits["kind"] = 64
@@ -936,13 +936,13 @@ def startup_row(value, hint=True):
                     if shown(entry.get(fact), 64):
                         line += " · " + shown(entry[fact], 64)
                 transforms = entry.get("transforms")
-                line += " · " + (", ".join("may change " + t.replace("_", " ") for t in transforms if t in ("input", "tool_calls", "system_prompt")) or ("changes none" if not transforms else "changes unknown")
-                                              if isinstance(transforms, list) else "changes unknown")
+                if isinstance(transforms, list):
+                    line += " · " + (", ".join("may change " + t.replace("_", " ") for t in transforms if t in ("input", "tool_calls", "system_prompt")) or ("changes none" if not transforms else "changes unknown"))
             if field == "mcp" and shown(entry.get("status"), 64):
                 line += " · " + shown(entry["status"], 64)  # runtime's own word, no status inference
             text(line)
             path(entry.get("path"))
-            description = shown(entry.get("description"), 1024) if field in ("skills", "prompts", "commands") else ""
+            description = shown(entry.get("description"), 1024) if field in ("skills", "prompts", "commands", "extensions") else ""
             if description:
                 text(description, "dim")
     if incomplete:

@@ -173,7 +173,12 @@ impl Agent {
         facts
     }
     /// The startup entity (agent-v0 4): one per epoch, updated in place as Pi's own reports arrive.
-    pub fn publish_startup(&mut self){self.startup.fit(ENTITY_BYTES);let value=self.startup.value();self.store("startup","current",value,false);}
+    pub fn publish_startup(&mut self){
+        if let Some(path)=self.testing_plugin.as_ref().and_then(|plugin|plugin.loaded_path()).and_then(|path|path.to_str()){
+            self.startup.describe_extension(path,"vqro testing checks: adds vqro's setup-policy notes to Pi's instructions");
+        }
+        self.startup.fit(ENTITY_BYTES);let value=self.startup.value();self.store("startup","current",value,false);
+    }
     pub fn startup_version(&mut self,output:&str){self.startup.version(output);self.publish_startup();}
     pub fn startup_failed(&mut self,fields:&[&str]){self.startup.failed(fields);self.publish_startup();}
     pub fn new_session_epoch(&mut self){
