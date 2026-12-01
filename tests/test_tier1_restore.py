@@ -1,0 +1,235 @@
+"""Tier-1 terminal restore policy; synthetic public primitives only."""
+import copy
+import unittest
+
+from test_agent_restore import Fake, MemoryAttempts
+from agent_restore import PREFIX, Restore, tier1_record_launch
+from vqro_ext import VqroError
+
+
+class TerminalRestore(unittest.TestCase):
+    def setUp(self):
+        self.ext = Fake()
+        self.ext.entries.clear()
+        self.ext.entries['view/pane'] = {'version': 1, 'value': {'kind': 'terminal', 'resource': 'old'}}
+        self.ext.entries['layout/main'] = {'version': 1, 'value': {'view': 'pane'}}
+        self.ext.resources['old'] = {'id': 'old', 'kind': 'terminal', 'state': 'live',
+                                     'provider': 'fake', 'principal': 'p:old', 'cwd': '/work'}
+        self.ext.entries['doc/agents/terminals/old'] = {'version': 1, 'value': {
+            'app': 'claude', 'pull': {'v': 0}, 'launch': 'old-launch',
+            'launcher': {'argv': ['claude']}, 'session': {'id': 'native', 'cwd': '/work'}}}
+        tier1_record_launch(self.ext, self.ext.resources['old'], 'pane', 'claude', ['claude'], '/launch')
+        self.attempts = MemoryAttempts()
+        self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        self.ext.invoke = self.invoke
+        self.calls = []
+        self.gates = {}
+        self.outcome = 'resumed'
+        self.shells = []
+        self.saved_call = self.ext.call
+        self.ext.call = self.call
+
+    def call(self, name, args):
+        if name == 'resource.spawn':
+            self.shells.append(copy.deepcopy(args))
+            rid = 'shell-' + str(len(self.shells))
+            resource = {'id': rid, 'kind': 'terminal', 'state': 'live', 'available': True}
+            self.ext.resources[rid] = resource
+            return {'outcome': 'observed', 'resource': resource}
+        return self.saved_call(name, args)
+
+    def invoke(self, name, args):
+        self.calls.append((name, copy.deepcopy(args)))
+        if name == 'coord.status':
+            return {'state': 'ready'}
+        if name == 'coord.grants':
+            return {'state': 'accepted'}
+        if name == 'coord.inbox.window':
+            return {'epoch': 'window'}
+        if name == 'coord.scope':
+            rid = args['scope'].split(':', 1)[-1]
+            if args['action'] == 'inspect':
+                return {'expect': {'control_epoch': self.ext.epoch + ':coord'}, 'targets': [rid],
+                        'gates': {rid: self.gates.get(rid, {'open': False, 'reason': 'default_closed'})}}
+            if args['action'] == 'pause':
+                self.gates[rid] = {'open': False, 'reason': 'restart', 'receipt': 'receipt',
+                                   'principal': 'extension:agent-restore'}
+                return {'state': 'accepted', 'receipt': 'receipt'}
+            return {'state': 'accepted', 'targets': [rid]}
+        if name == 'tier1.restore':
+            # A protected session claim and pane claim must precede native spawn.
+            self.assertEqual(self.attempts.get('pane')['state'], 'claimed')
+            self.assertTrue(any(key.startswith('session-') for key in self.attempts.rows))
+            if self.outcome == 'raise':
+                raise VqroError('lost native reply', 'timeout')
+            self.ext.resources['new'] = {'id': 'new', 'kind': 'terminal', 'state': 'live', 'available': True}
+            self.ext.entries['doc/agents/terminals/new'] = {'version': 1, 'value': {
+                'app': 'claude', 'pull': {'v': 0}, 'session': args['record']['session']}}
+            return {'outcome': self.outcome, 'resource': 'new', 'principal': 'p:new'}
+        raise AssertionError('Unexpected effect ' + name)
+
+    def stopped(self):
+        self.ext.resources['old'].update(state='finished', exit={'reason': 'stopped_by_restart'})
+        self.ext.live['restore.pass'] = {'data': {'epoch': self.ext.epoch, 'done': True}}
+
+    def test_launch_reservation_and_first_report_are_durable_before_restart(self):
+        self.assertEqual(self.ext.value(PREFIX + 'pane')['runtime'], 'tier1-claude')
+        self.ext.entries['doc/agents/terminals/old']['value']['session'] = {'id': 'new-native', 'cwd': '/new'}
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value(PREFIX + 'pane')['session']['id'], 'new-native')
+        self.assertEqual(self.ext.value(PREFIX + 'pane')['cwd'], '/new')
+        self.assertFalse(self.calls)
+
+    def test_resume_uses_same_terminal_pane_after_shell_pass_and_stays_paused(self):
+        self.stopped()
+        self.ext.live.clear()
+        self.policy.reconcile()
+        self.assertFalse(self.calls)
+        self.ext.live['restore.pass'] = {'data': {'epoch': self.ext.epoch, 'done': True}}
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value('view/pane'), {'kind': 'terminal', 'resource': 'new'})
+        self.assertEqual(self.gates['new']['reason'], 'restart')
+        self.assertEqual(self.attempts.get('pane')['state'], 'resumed')
+        self.assertTrue(self.ext.value('menu/agent-restore.unpause.pane'))
+        self.assertEqual([name for name, _ in self.calls].count('tier1.restore'), 1)
+        self.assertFalse(self.shells)
+        self.assertFalse(any('input' in name or name == 'agents.bind' for name, _ in self.calls))
+
+    def test_same_epoch_extension_restart_never_replays(self):
+        self.stopped()
+        self.outcome = 'raise'
+        self.policy.reconcile()
+        Restore(self.ext, self.attempts, asynchronous=False).reconcile()
+        self.assertEqual([name for name, _ in self.calls].count('tier1.restore'), 1)
+        self.assertFalse(self.shells)
+
+    def test_uncertain_native_and_shell_effects_are_fenced_across_core_epochs(self):
+        for kind in ('native', 'shell'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                if kind == 'native':
+                    self.outcome = 'raise'
+                else:
+                    self.ext.entries['doc/agents/terminals/old']['value']['session'] = {}
+                    self.ext.entries[PREFIX + 'pane']['value']['session'] = {}
+                    original = self.ext.call
+
+                    def lost(name, args):
+                        result = original(name, args)
+                        if name == 'resource.spawn':
+                            raise VqroError('lost shell spawn reply', 'timeout')
+                        return result
+
+                    self.ext.call = lost
+                self.stopped()
+                self.policy.reconcile()
+                before = (len(self.shells), sum(name == 'tier1.restore' for name, _ in self.calls))
+                self.ext.epoch = 'core-b'
+                self.ext.live['restore.pass']['data']['epoch'] = 'core-b'
+                Restore(self.ext, self.attempts, asynchronous=False).reconcile()
+                self.assertEqual((len(self.shells), sum(name == 'tier1.restore' for name, _ in self.calls)), before)
+
+    def test_duplicate_session_gets_one_native_resume_and_one_plain_shell(self):
+        self.stopped()
+        self.ext.entries['view/other'] = {'version': 1, 'value': {'kind': 'terminal', 'resource': 'old'}}
+        self.ext.entries[PREFIX + 'other'] = copy.deepcopy(self.ext.entries[PREFIX + 'pane'])
+        # Sort pane first so the test launch assertion matches.
+        self.ext.entries['view/z-other'] = self.ext.entries.pop('view/other')
+        self.ext.entries[PREFIX + 'z-other'] = self.ext.entries.pop(PREFIX + 'other')
+        self.policy.reconcile()
+        self.assertEqual([name for name, _ in self.calls].count('tier1.restore'), 1)
+        self.assertEqual(len(self.shells), 1)
+        self.assertEqual(self.ext.value('view/z-other')['resource'], 'shell-1')
+        self.assertIsNone(self.ext.value(PREFIX + 'z-other'))
+
+    def test_unknown_session_and_pi_without_file_get_plain_shell_without_note(self):
+        for native, runtime in (({}, 'tier1-claude'), ({'id': 'ephemeral'}, 'tier1-pi')):
+            with self.subTest(native=native):
+                self.setUp()
+                self.ext.entries['doc/agents/terminals/old']['value']['session'] = native
+                self.ext.entries[PREFIX + 'pane']['value'].update(session=native, runtime=runtime)
+                self.stopped()
+                self.policy.reconcile()
+                self.assertEqual(self.shells, [{'provider': 'fake', 'cwd': '/work'}])
+                self.assertEqual(self.ext.value('view/pane')['resource'], 'shell-1')
+                self.assertFalse(any(name == 'tier1.restore' for name, _ in self.calls))
+                self.assertFalse(any(content for _, content in self.ext.published))
+
+    def test_observed_resume_failure_falls_back_but_uncertainty_does_not(self):
+        for outcome, shells in (('failed', 1), ('unknown', 0)):
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                self.stopped()
+                self.outcome = outcome
+                self.policy.reconcile()
+                self.assertEqual(len(self.shells), shells)
+                self.assertEqual(self.ext.value('view/pane')['resource'], 'shell-1' if shells else 'new')
+
+    def test_adoption_uses_only_declared_live_terminal_native_facts(self):
+        self.ext.entries.pop(PREFIX + 'pane')
+        self.policy.reconcile()
+        rec = self.ext.value(PREFIX + 'pane')
+        self.assertEqual((rec['runtime'], rec['session']['id'], rec['argv']), ('tier1-claude', 'native', ['claude']))
+        self.assertFalse(self.calls)
+
+    def test_last_durable_report_survives_resource_disappearance(self):
+        self.ext.entries['doc/agents/terminals/old']['value']['session']['id'] = 'last-native'
+        self.ext.resources.pop('old')
+        self.ext.live['restore.pass'] = {'data': {'epoch': self.ext.epoch, 'done': True}}
+        self.policy.reconcile()
+        request = next(args for name, args in self.calls if name == 'tier1.restore')
+        self.assertEqual(request['record']['session']['id'], 'last-native')
+
+    def test_missing_pause_grant_preserves_default_denied_and_explicit_unpause(self):
+        original = self.ext.invoke
+
+        def refused(name, args):
+            if name == 'coord.scope' and args.get('action') == 'pause':
+                raise VqroError('no pause grant', 'no_grant')
+            return original(name, args)
+
+        self.ext.invoke = refused
+        self.stopped()
+        self.policy.reconcile()
+        self.assertEqual(self.attempts.get('pane')['reason'], 'default (restart pause not recorded)')
+        self.assertEqual(self.attempts.get('pane')['state'], 'resumed')
+        self.assertTrue(self.ext.value('menu/agent-restore.unpause.pane'))
+        self.policy.unpause({'view': 'pane'})
+        grants = [args for name, args in self.calls if name == 'coord.grants']
+        self.assertEqual(grants[0]['value'], {'who': 'p:new', 'on': 'agent:new', 'can': ['receive']})
+
+    def test_unknown_native_resume_cannot_be_unpaused(self):
+        self.stopped()
+        self.outcome = 'unknown'
+        self.policy.reconcile()
+        with self.assertRaises(VqroError):
+            self.policy.unpause({'view': 'pane'})
+        self.assertFalse(any(name == 'coord.grants' for name, _ in self.calls))
+
+    def test_changed_terminal_pane_is_never_overwritten(self):
+        self.stopped()
+        original = self.ext.invoke
+
+        def changed(name, args):
+            result = original(name, args)
+            if name == 'tier1.restore':
+                self.ext.entries['view/pane'] = {'version': 2, 'value': {'kind': 'terminal', 'resource': 'human'}}
+            return result
+
+        self.ext.invoke = changed
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'human')
+        self.assertEqual(self.attempts.get('pane')['state'], 'superseded')
+        self.assertFalse(self.shells)
+
+    def test_unpause_uses_same_terminal_session_and_never_agent_panel_binding(self):
+        self.stopped()
+        self.policy.reconcile()
+        self.policy.unpause({'view': 'pane'})
+        self.assertEqual(self.attempts.get('pane')['state'], 'unpaused')
+        self.assertFalse(any(name == 'agents.bind' for name, _ in self.calls))
+        self.assertIsNone(self.ext.value('menu/agent-restore.unpause.pane'))
+
+
+if __name__ == '__main__':
+    unittest.main()

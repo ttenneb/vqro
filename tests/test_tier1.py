@@ -56,6 +56,9 @@ class Tier1Tests(unittest.TestCase):
                 return {"state": "accepted"}
             return original(name, args)
         self.core.invoke = invoke
+        self.record_patch = patch('agent_restore.tier1_record_launch', create=True)
+        self.record_launch = self.record_patch.start()
+        self.addCleanup(self.record_patch.stop)
         self.ext = tier1.Tier1(self.core)
         self.ext.run = hook_output  # Instance-local: other suites also reuse this fixture directly.
 
@@ -118,6 +121,7 @@ class Tier1Tests(unittest.TestCase):
         self.assertEqual([(op["key"], op["expect"]) for op in initial],
                          [("doc/agents/terminals/r1", 0), ("doc/agents/request-routes/r1", 0)],
                          "declaration and route are one creation transaction")
+        self.assertIsNone(self.core.value('doc/agents/grants/tier1-restore-r1'))
         self.assertEqual([name for name, _ in self.coord_calls],
                          ["coord.inbox.window", "coord.grants", "coord.scope", "coord.inbox.window", "coord.scope"])
         grant = self.coord_calls[1][1]
@@ -193,13 +197,14 @@ class Tier1Tests(unittest.TestCase):
         self.assertIsNotNone(self.core.value("doc/agents/terminals/r1"))
         self.assertIsNone(self.core.value("doc/agents/request-routes/r1"), "missing means human; no coordinator guess")
         self.assertIn("request route not recorded", self.core.notices[-1][0])
+        self.assertIsNone(self.core.value('doc/agents/grants/tier1-restore-r1'))
 
     def test_an_existing_route_is_never_rewritten_and_the_failure_is_named(self):
         self.core.entries["doc/agents/request-routes/r1"] = {"value": {"route": "coordinator"}, "version": 3}
         result = self.launch("pi")
         self.assertEqual(result["resource"], "r1")
         self.assertEqual(self.core.value("doc/agents/request-routes/r1"), {"route": "coordinator"})
-        self.assertIn("declaration and request route not recorded (conflict)", self.core.notices[-1][0])
+        self.assertIn("declaration / request route not recorded (conflict)", self.core.notices[-1][0])
         self.assertEqual(len(self.spawns()), 1, "no spawn replay")
 
     def test_claude_without_its_hook_refuses_before_spawning(self):
@@ -207,6 +212,201 @@ class Tier1Tests(unittest.TestCase):
             self.launch("claude")
         self.assertEqual(caught.exception.kind, "unavailable")
         self.assertEqual(self.spawns(), [])
+
+    def record(self, runtime='pi', **changes):
+        return {'resource': 'old', 'runtime': 'tier1-' + runtime, 'argv': [runtime], 'cwd': '/launch/project', 'provider': 'private-backend',
+                'session': {'id': 'native-session', 'cwd': '/native/project', 'file': '/native/session.jsonl'}, **changes}
+
+    def restore(self, record):
+        self.core.entries['doc/agent-restore/views/term-old'] = {'version': 1, 'value': record}
+        return self.core.handlers['tier1.restore']({'view': 'term-old', 'record': record})
+
+    def test_launch_records_launcher_before_ephemeral_wiring_and_bound_pane(self):
+        self.launch('pi', cwd='/launch/project')
+        declared = self.core.value('doc/agents/terminals/r1')
+        self.assertEqual(declared['launcher'], {'runtime': 'pi', 'argv': ['pi'], 'cwd': '/launch/project', 'account': None})
+        self.record_launch.assert_called_once_with(self.core, {'id': 'r1'}, 'term-r1', 'pi', ['pi'], '/launch/project', account=None)
+
+    def test_reservation_precedes_tab_show_even_when_tab_show_fails(self):
+        self.core.fail_tabs = True
+        self.record_launch.side_effect = lambda *a, **kw: self.assertFalse(any(name == 'tabs.show' for name, _ in self.core.calls))
+        self.launch('pi')
+        self.record_launch.assert_called_once()
+
+    def test_record_failure_is_visible_without_replaying_spawn(self):
+        self.record_launch.side_effect = VqroError('store failed', 'io')
+        self.launch('pi')
+        self.assertIn('restore record not saved (io)', self.core.notices[-1][0])
+        self.assertEqual(len(self.spawns()), 1)
+
+    def test_restore_wires_fresh_native_resume_without_tabs_input_or_inbox_resume(self):
+        for runtime in ('pi', 'claude'):
+            with self.subTest(runtime=runtime):
+                self.configure(**{runtime: [runtime]}, hook=str(self.hook))
+                self.core.calls.clear()
+                self.core.entries.pop('doc/agents/terminals/r1', None)
+                self.coord_calls.clear()
+                with patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': self.record(runtime)['session']}):
+                    result = self.restore(self.record(runtime))
+                self.assertEqual(result['outcome'], 'resumed')
+                spawn = self.spawns()[0]
+                self.assertEqual(spawn['provider'], 'private-backend')
+                self.assertEqual(spawn['cwd'], '/native/project')
+                expected = ['--resume', 'native-session'] if runtime == 'claude' else ['--session', '/native/session.jsonl']
+                self.assertEqual(spawn['argv'][3:6], [runtime, *expected])
+                self.assertIn('--settings' if runtime == 'claude' else '-e', spawn['argv'])
+                self.assertEqual(self.core.value('doc/agents/terminals/r1')['launcher'],
+                                 {'runtime': runtime, 'argv': [runtime], 'cwd': '/native/project', 'account': None})
+                self.assertEqual(self.coord_calls, [], 'restore never mints receive or resumes the inbox')
+                self.assertIsNone(self.core.value('doc/agents/grants/tier1-restore-r1'))
+                self.assertFalse(any(name in ('tabs.show', 'terminal.input', 'resource.invoke') for name, _ in self.core.calls))
+                self.assertEqual(result['principal'], spawn['env']['VQRO_PRINCIPAL'])
+                self.assertEqual(spawn['env']['VQRO_TIER1_RESTORE'], '1')
+        self.record_launch.assert_not_called()
+
+    def test_restore_rejects_unsupported_startup_prompts_and_session_options_before_spawn(self):
+        bad = {'pi': [['hello'], ['@prompt.txt'], ['--', 'hello'], ['--print'], ['--mode', 'rpc'],
+                      ['--resume'], ['--continue'], ['--session', 'other'], ['--session-id', 'other'],
+                      ['--fork', 'other'], ['--no-session'], ['--model'], ['--model', '--print'], ['--unknown']],
+               'claude': [['hello'], ['--', 'hello'], ['-p', 'hello'], ['--resume', 'other'], ['--continue'],
+                          ['--fork-session'], ['--session-id', 'other'], ['--output-format', 'json'], ['--unknown']]}
+        for runtime, options in bad.items():
+            for option in options:
+                with self.subTest(runtime=runtime, option=option), self.assertRaises(VqroError):
+                    self.restore(self.record(runtime, argv=[runtime, *option]))
+        self.assertEqual(self.spawns(), [])
+
+    def test_restore_safe_configuration_flags_are_retained(self):
+        for runtime, argv in [('pi', ['pi', '--model', 'fake/model', '--thinking', 'high', '--offline']),
+                              ('claude', ['claude', '--model', 'fake-model', '--permission-mode', 'default'])]:
+            tier1.validate_restore_argv(runtime, argv)
+
+    def test_restore_rejects_unknown_native_session_folder_or_named_account(self):
+        for changes in ({'session': {}}, {'session': {'id': 'id'}}, {'session': {'id': '-bad', 'file': '-bad'}},
+                        {'cwd': None, 'session': {'id': 'id', 'file': '/session'}}, {'account': {'account': 'named'}}):
+            with self.subTest(changes=changes), self.assertRaises(VqroError):
+                self.restore(self.record(**changes))
+        self.assertEqual(self.spawns(), [])
+
+    def test_restore_confirmation_requires_live_terminal_and_exact_native_report(self):
+        self.core.resources['r1'] = {'id': 'r1', 'state': 'live', 'available': True}
+        key = 'doc/agents/terminals/r1'
+        self.core.entries[key] = {'version': 1, 'value': {'session': {'id': 'wrong'}}}
+        with patch.object(tier1, 'RESTORE_CONFIRM_S', 0):
+            self.assertEqual(self.ext.confirm_restore('r1', 'requested'), {'outcome': 'unknown'})
+            self.core.entries[key]['value']['session'] = {'id': 'requested', 'cwd': '/observed'}
+            self.assertEqual(self.ext.confirm_restore('r1', 'requested'),
+                             {'outcome': 'resumed', 'session': {'id': 'requested', 'cwd': '/observed'}})
+            self.core.resources['r1']['available'] = False
+            self.assertEqual(self.ext.confirm_restore('r1', 'requested'), {'outcome': 'unknown'})
+            self.core.resources['r1']['state'] = 'finished'
+            self.assertEqual(self.ext.confirm_restore('r1', 'requested'), {'outcome': 'failed'})
+        with patch.object(self.core, 'call', side_effect=VqroError('disconnected', 'unavailable')):
+            self.assertEqual(self.ext.confirm_restore('r1', 'requested'), {'outcome': 'unknown'})
+
+    def test_restore_spawn_without_native_confirmation_is_unknown_not_resumed(self):
+        with patch.object(tier1, 'RESTORE_CONFIRM_S', 0):
+            result = self.restore(self.record())
+        self.assertEqual(result['outcome'], 'unknown')
+        self.assertEqual(result['resource'], 'r1')
+        self.assertEqual(len(self.spawns()), 1)
+
+    def test_restore_observed_exit_is_failed_and_preserves_resource_for_fallback(self):
+        self.core.resources['r1'] = {'id': 'r1', 'state': 'finished', 'available': True}
+        result = self.restore(self.record())
+        self.assertEqual((result['outcome'], result['resource']), ('failed', 'r1'))
+        self.assertEqual(len(self.spawns()), 1)
+
+    def test_restore_refuses_source_or_native_session_that_may_still_be_running(self):
+        for kind, state in (('source', 'live'), ('source', 'disconnected'), ('other', 'live'), ('structured', 'live')):
+            with self.subTest(kind=kind, state=state):
+                original = self.core.vqro.call
+                rid = 'old' if kind == 'source' else 'other'
+                resource = {'id': rid, 'kind': 'agent' if kind == 'structured' else 'terminal', 'state': state}
+                if kind == 'structured':
+                    resource['data'] = {'agent': {'session': {'id': 'native-session'}}}
+                self.core.entries['doc/agents/terminals/other'] = {'version': 1, 'value': {'session': {'id': 'native-session'}}}
+
+                def observed(method, params):
+                    if method == 'resource.list':
+                        return {'resources': [resource]}
+                    return original(method, params)
+
+                with patch.object(self.core.vqro, 'call', side_effect=observed), self.assertRaises(VqroError) as error:
+                    self.restore(self.record())
+                self.assertEqual(error.exception.kind, 'conflict')
+                self.assertFalse(self.spawns())
+
+    def test_restore_allows_observed_finished_source_without_duplicate_live_session(self):
+        original = self.core.vqro.call
+
+        def observed(method, params):
+            if method == 'resource.list':
+                return {'resources': [{'id': 'old', 'kind': 'terminal', 'state': 'finished'}]}
+            return original(method, params)
+
+        with patch.object(self.core.vqro, 'call', side_effect=observed), \
+                patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': self.record()['session']}):
+            result = self.restore(self.record())
+        self.assertEqual(result['outcome'], 'resumed')
+        self.assertEqual(len(self.spawns()), 1)
+
+    def test_restore_validates_durable_record_and_refuses_repeat_uncertain_launch(self):
+        record = self.record()
+        with self.assertRaises(VqroError):
+            self.core.handlers['tier1.restore']({'view': 'missing', 'record': record})
+        with patch.object(tier1, 'RESTORE_CONFIRM_S', 0):
+            self.restore(record)
+            with self.assertRaises(VqroError) as caught:
+                self.restore(record)
+        self.assertEqual(caught.exception.kind, 'conflict')
+        self.assertEqual(len(self.spawns()), 1)
+
+    def test_restore_named_pi_uses_same_account_alias_and_environment(self):
+        account = {'id': 'b', 'label': 'B', 'runtime': 'pi', 'kind': 'subscription',
+                   'provider': 'fake-base', 'native_provider': 'vqro_b'}
+        self.core.apply([{'op': 'set', 'key': 'doc/settings/accounts', 'value': {'accounts': [account]}}], 'accounts')
+        descriptor = tier1.account_descriptor(self.core, account)
+        with patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': self.record()['session']}):
+            result = self.restore(self.record(account=descriptor))
+        self.assertEqual(result['outcome'], 'resumed')
+        spawn = self.spawns()[0]
+        self.assertEqual(json.loads(spawn['env']['VQRO_PI_ACCOUNT'])['native_provider'], 'vqro_b')
+        self.assertEqual(spawn['argv'][3:8], ['pi', '--provider', 'fake-base', '--session', '/native/session.jsonl'])
+        self.assertIn(str(tier1.HERE / 'pi_accounts' / 'index.mjs'), spawn['argv'])
+        self.assertEqual(self.core.value('doc/agents/terminals/r1')['launcher']['account'], descriptor)
+        self.assertEqual(self.core.value('doc/agents/terminals/r1')['launcher']['argv'], ['pi'])
+
+    def test_restore_named_pi_never_falls_back_to_shared_login_when_binding_changes(self):
+        account = {'id': 'b', 'label': 'B', 'runtime': 'pi', 'kind': 'subscription',
+                   'provider': 'fake-base', 'native_provider': 'vqro_b'}
+        self.core.apply([{'op': 'set', 'key': 'doc/settings/accounts', 'value': {'accounts': [account]}}], 'accounts')
+        descriptor = tier1.account_descriptor(self.core, account)
+        for rows in ([], [{**account, 'native_provider': 'vqro_changed'}], [{**account, 'provider': 'other'}]):
+            self.core.apply([{'op': 'set', 'key': 'doc/settings/accounts', 'value': {'accounts': rows}}], 'changed')
+            with self.subTest(rows=rows), self.assertRaises(VqroError) as caught:
+                self.restore(self.record(account=descriptor))
+            self.assertIn('account b unavailable', str(caught.exception))
+        self.assertEqual(self.spawns(), [])
+
+    def test_restore_absent_receive_is_warning_not_native_resume_failure(self):
+        self.refuse.add('coord.grants')
+        with patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': self.record()['session']}):
+            result = self.restore(self.record())
+        self.assertEqual(result['outcome'], 'resumed')
+        self.assertIn('inbox default-denied', result['problems'][0])
+        self.assertEqual(self.coord_calls, [])
+
+    def test_restore_missing_hook_is_explicit_pre_spawn_refusal(self):
+        with patch.object(tier1, 'find_hook', return_value=None), self.assertRaises(VqroError) as caught:
+            self.restore(self.record('claude'))
+        self.assertEqual(caught.exception.kind, 'unsupported')
+        self.assertEqual(self.spawns(), [])
+
+    def test_grant_failure_does_not_resume_initial_inbox(self):
+        self.refuse.add('coord.grants')
+        self.launch('pi')
+        self.assertFalse(any(name == 'coord.scope' for name, _ in self.coord_calls))
 
     def test_sweep_removes_settings_files_of_ended_launches_only(self):
         folder = tier1.state_dir()
@@ -263,8 +463,17 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(env["VQRO_AGENT"], "r9")
         self.assertNotIn("VQRO_TIER1_LAUNCH", env)
 
+    def test_restore_reports_native_endpoint_without_receive_authority(self):
+        link = FakeLink([{'id': 'r9', 'name': 'pi-abc'}], {'doc/agents/terminals/r9': {'value': {'launch': 'abc'}}})
+        self.assertEqual(tier1_run.resolve(link, 'abc', require_grant=False), 'r9')
+        with patch.dict(os.environ, {'VQRO_TIER1_LAUNCH': 'abc', 'VQRO_SOCKET': '/x', 'VQRO_TIER1_RESTORE': '1'}), \
+                patch.object(tier1_run, 'Core', return_value=link), patch.object(tier1_run.os, 'execvpe') as execute:
+            tier1_run.main(['--', 'pi', '--session', '/native/session.jsonl'])
+        self.assertEqual(execute.call_args[0][2]['VQRO_AGENT'], 'r9')
+        self.assertNotIn('VQRO_TIER1_RESTORE', execute.call_args[0][2])
+
     def test_never_blocks_the_human_when_the_core_is_away(self):
-        with patch.dict(os.environ, {"VQRO_TIER1_LAUNCH": "abc", "VQRO_SOCKET": "/nonexistent"}), \
+        with patch.dict(os.environ, {"VQRO_TIER1_LAUNCH": "abc", "VQRO_SOCKET": "/nonexistent", "VQRO_AGENT": "stale-endpoint"}), \
                 patch.object(tier1_run.os, "execvpe") as execvpe, patch("sys.stderr"):
             tier1_run.main(["--", "claude"])
         self.assertNotIn("VQRO_AGENT", execvpe.call_args[0][2])

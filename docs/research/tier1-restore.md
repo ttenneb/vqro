@@ -1,0 +1,55 @@
+# Native tier-1 terminal restore
+
+Tier-1 restoration is extension policy in `extensions/agent_restore.py` and `extensions/tier1.py`.
+It uses ordinary workspace transactions, protected operational claims, backend spawn and coordination scopes;
+there is no core runtime classifier, transcript discovery, input replay or process supervisor.
+
+## Evidence and ownership
+
+- Claude reports the hook's native `session_id` and `cwd` on SessionStart/UserPromptSubmit. Pi reports
+  its native session ID/file/cwd on hello/reconnect and session switch. Both preserve the launch declaration
+  with CAS under the endpoint principal; missing rows are not recreated and uncertain writes are not replayed.
+- Launch reserves `doc/agent-restore/views/term-<rN>` before exposing the pane, even before a session is known.
+  The observer follows later native reports, including a final durable report loaded after a core restart.
+  Session identity is never inferred from titles, argv, filesystem scans or native profile stores.
+- Existing live declared tier-1 terminals can be adopted through the same create-only bounded record helper.
+  An explicit launcher argv is preferred; older wrappers require an exact configured argv match. Missing
+  restart argv does not invent a configuration: the owned fallback is a plain shell.
+- A named Pi account retains its nonsecret exact account/alias descriptor and registry revision. Restore
+  re-resolves that same selection; a missing or changed binding refuses resume visibly, never selects shared login.
+
+## Restore
+
+The pass waits for the shell-restore epoch receipt, then claims each native runtime/session in the existing
+operational domain before any native effect. It starts a new backend terminal, with fresh principal and
+per-launch hook/plugin wiring, using literal `claude --resume <id>` or `pi --session <file>`. No input is sent.
+A live terminal plus the requested native session report is confirmation; terminal spawn alone is not.
+A live/disconnected original terminal or an already-running matching native session refuses another launch.
+Claude and Pi tier-1 keys share the corresponding structured runtime's de-duplication identity.
+
+The original terminal view is CAS-repointed, never typed into or replaced with an agent panel. Known
+non-applicability/observed native failure gets a new plain shell in the recorded folder, with no pane note.
+Uncertain native/shell effects remain fenced across extension and core restarts; they are not called failures
+and never authorize another spawn. A concurrently edited pane wins its CAS and is preserved.
+
+Restore issues no receive grant. It uses an existing owner-issued pause-only grant where applicable;
+otherwise the endpoint remains default-denied and the missing explicit restart pause is visible. Only the
+owner's explicit Unpause grants the exact new principal receive and opens the recorded restart/default gate.
+A newer unrelated pause stays closed. Reporting re-key and cascades reuse the existing protected receipts.
+
+## Qualification
+
+- `tests/test_tier1_claude_session.py` and `tests/test_pi_pull_session.py`: synthetic native observations,
+  configured principal/CAS, no native models or logins.
+- `tests/test_tier1.py`: fresh wiring/resume argv, source-live refusal, account binding, wrapper resolution,
+  exact native confirmation and failed/unknown outcomes.
+- `tests/test_tier1_restore.py`: reservations/adoption, same-pane binding, session de-duplication, owned shell
+  fallback, across-epoch no-replay, explicit Unpause and concurrent pane edits.
+- `tests/tier1_restore_e2e.py`: private core/tmux and fake native Claude/Pi CLIs, persisted native reports,
+  backend/core restart, same pane/session/folder, closed restart gates and owner Unpause. The fake Pi runtime
+  emits the documented native observation shape; actual plugin hooks are tested separately above. This is not
+  a real-runtime, model, login or native Windows qualification.
+
+Ordinary Claude resume retaining its ID is supported by the upstream CLI reference's `--fork-session`
+definition (new ID *instead of reusing the original*). The hook always records what it actually receives;
+this work adds no new real-Claude measurement. See `extensions/tier1.md` for that source link.

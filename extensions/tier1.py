@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -30,7 +31,7 @@ from vqro_ext import Extension, VqroError
 from pi_testing import testing_args, testing_environment
 from vqro_display import label
 from vqro_process import background_kwargs
-from account_credentials import choose as choose_account, environment as account_environment, provider_argv, fact as account_fact, require_fresh
+from account_credentials import choose as choose_account, environment as account_environment, provider_argv, fact as account_fact, require_fresh, snapshot as account_snapshot
 
 HERE = Path(__file__).resolve().parent
 RUN = HERE / "tier1_run.py"
@@ -41,6 +42,7 @@ SETTINGS = "doc/settings/tier1"
 DEFAULTS = {"claude": ["claude"], "pi": ["pi"]}
 TITLES = {"claude": "Claude", "pi": "Pi"}
 ROUTES = "doc/agents/request-routes/"
+RESTORE_CONFIRM_S = 10
 
 
 def state_dir():
@@ -63,6 +65,48 @@ def state_dir():
 def valid_argv(argv):
     return isinstance(argv, list) and 1 <= len(argv) <= 64 and all(
         isinstance(arg, str) and arg and "\0" not in arg and len(arg.encode()) <= 32768 for arg in argv)
+
+
+def native_string(value):
+    return isinstance(value, str) and bool(value) and len(value.encode()) <= 32768 and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+def validate_restore_argv(runtime, argv):
+    """Only source-checked configuration flags; never guess whether an unknown token can start a turn.
+
+    Claude: src/claude_code/launch.rs controlled profile. Pi: native cli/args.js.
+    Session/fork, transport, positional prompts, @files and management options are intentionally absent.
+    """
+    if not valid_argv(argv):
+        raise VqroError('recorded launcher argv is invalid', 'invalid')
+    values = ({'--model', '--permission-mode', '--mcp-config', '--plugin-dir', '--add-dir', '--allowedTools',
+               '--disallowedTools', '--tools', '--system-prompt', '--append-system-prompt', '--max-turns',
+               '--max-budget-usd', '--effort', '--agent'} if runtime == 'claude' else
+              {'--provider', '--model', '--models', '--tools', '-t', '--exclude-tools', '-xt', '--thinking',
+               '--system-prompt', '--append-system-prompt', '--extension', '-e', '--skill', '--prompt-template', '--theme'})
+    flags = ({'--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--strict-mcp-config',
+              '--disable-slash-commands'} if runtime == 'claude' else
+             {'--no-tools', '-nt', '--no-builtin-tools', '-nbt', '--no-skills', '-ns', '--no-prompt-templates', '-np',
+              '--no-themes', '--no-context-files', '-nc', '--verbose', '--approve', '-a', '--no-approve', '-na', '--offline'})
+    at = 1
+    while at < len(argv):
+        option = argv[at]
+        if option in values and at + 1 < len(argv) and not argv[at + 1].startswith('-'):
+            at += 2
+        elif option in flags:
+            at += 1
+        else:
+            raise VqroError('recorded startup option or prompt is not supported for idle resume: ' + label(option, 80), 'unsupported')
+
+
+def account_descriptor(ext, account):
+    if account is None:
+        return None
+    rows, revision = account_snapshot(ext)
+    if account not in rows:
+        raise VqroError('selected account changed before launch', 'stale')
+    return {**{key: account[key] for key in ('id', 'provider', 'native_provider', 'kind') if key in account},
+            'revision': revision}
 
 
 def find_hook(configured=None):
@@ -89,8 +133,11 @@ def pi_declaration():
 class Tier1:
     def __init__(self, ext):
         self.ext = ext
+        self.restore_attempted = set()
+        self.restore_lock = threading.Lock()
         for runtime, title in (("claude", "New Claude agent"), ("pi", "New Pi agent (tier 1)")):
             ext.command("tier1." + runtime, title + " (args: cwd)")(lambda args, runtime=runtime: self.launch(runtime, args))
+        ext.command('tier1.restore', 'Resume a recorded tier-1 agent (internal; args: view, record)')(self.restore)
         ext.contribute({'view/accounts-choice-tier1-pi':{'kind':'panel','title':'Pi account','items':[]},
                         'view/accounts-choice-tier1-claude':{'kind':'panel','title':'Claude account','items':[]}})
         ext.on_event(self.changed)
@@ -105,67 +152,27 @@ class Tier1:
         if args.get('fresh') is True: require_fresh(runtime, argv)
         account, popup = choose_account(self.ext, args, runtime, 'tier1.'+runtime)
         if popup: return popup
+        configured_argv = list(argv)
+        descriptor = account_descriptor(self.ext, account)
         argv = provider_argv(argv, account)
         if runtime=='claude' and account is not None:
             raise VqroError('account choice is not available for this launcher yet','unsupported')
-        nonce, principal = uuid.uuid4().hex, "p:" + uuid.uuid4().hex
-        if runtime == "claude":
-            hook = find_hook(settings.get("hook") if isinstance(settings, dict) else None)
-            if not hook:
-                raise VqroError("vqro-claude-hook not found beside vqro or on PATH; install it, or set "
-                                + SETTINGS + ".hook", "unavailable")
-            declaration = json.loads(self.run([hook, "declaration"]))["pull"]
-            hooks = json.loads(self.run([hook, "settings", hook]))
-            path = state_dir() / f"claude-{nonce}.json"
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                json.dump(hooks, file)
-            argv = [*argv, "--settings", str(path)]
-        else:
-            if not PI_PLUGIN.is_file():
-                raise VqroError("the Pi plugin is not installed at " + str(PI_PLUGIN), "unavailable")
-            declaration = pi_declaration()
-            if account:
-                alias_plugin=HERE / 'pi_accounts' / 'index.mjs'
-                if not alias_plugin.is_file():
-                    raise VqroError('Pi native account extension unavailable; nothing launched','unavailable')
-                metadata={key:account[key] for key in ('id','label','provider','native_provider')}
-                argv=[*argv,'-e',str(alias_plugin),'--vqro-account',
-                      json.dumps(metadata,ensure_ascii=False,separators=(',',':'))]
-            argv = [*argv, "-e", str(PI_PLUGIN), *testing_args(HERE, self.ext)]
-        params = {"argv": ["python3", str(RUN), "--", *argv], "name": runtime + "-" + nonce,
-                  "env": account_environment(account, {"VQRO_PRINCIPAL": principal, "VQRO_TIER1_LAUNCH": nonce,
-                                                       **(testing_environment(self.ext, HERE) if runtime == "pi" else {})})}
         cwd = args.get("cwd") or self.ext.layout_folder(args)
-        if cwd:
-            params["cwd"] = cwd
-        result = self.ext.vqro.call("resource.spawn", params)  # exactly once, never retried
-        rid = result["resource"]["id"]
-        problems = []
-        # One ordinary attributed transaction initializes the new endpoint: its declaration (with the nonce the
-        # wrapper waits for) and, for an agent the owner starts, its request route `human` (coordination-v0 6.2).
-        # Both are creations (expect 0): an existing endpoint's configuration is never rewritten.
-        ops = [{"op": "set", "key": "doc/agents/terminals/" + rid, "expect": 0,
-                "value": {"pull": declaration, "launch": nonce, "app": runtime,
-                          **({'account':account_fact(account)} if account else {})}}]
-        caller, owner = self.ext.caller(), self.ext.owner()
-        owner_started = bool(caller) and owner is not None and caller.get("principal") == owner
-        if owner_started:
-            ops.append({"op": "set", "key": ROUTES + rid, "expect": 0, "value": {"route": "human"}})
+        result = self.spawn(runtime, argv, settings, cwd, account, launcher_argv=configured_argv, descriptor=descriptor)
+        rid, principal, problems = result["resource"], result["principal"], result["problems"]
+        # Reserve the known pane before tabs publishes it; no crash window with an unreserved visible pane.
         try:
-            self.ext.apply(ops, "tier1: " + runtime + " endpoint")
+            from agent_restore import tier1_record_launch
+            tier1_record_launch(self.ext, result['spawn_resource'], 'term-' + rid, runtime, configured_argv, cwd,
+                                account=descriptor)
         except VqroError as error:
-            problems.append(f"declaration{' and request route' if owner_started else ''} not recorded ({error.kind});"
-                            " the plugin stays inert")
-        if not owner_started:
-            problems.append("request route not recorded (not started by the workspace owner; human, in effect)")
-        try:
-            self.coord("grants", {"id": "tier1-" + rid, "expect": 0,
-                                  "value": {"who": principal, "on": "agent:" + rid, "can": ["receive"]}})
-            preview = self.ext.invoke("coord.scope", {"action": "inspect", "scope": "agent:" + rid})
-            self.coord("scope", {"action": "resume", "scope": "agent:" + rid, "expect": preview["expect"]})
-        except VqroError as error:
-            problems.append(f"inbox left paused ({label(str(error), 160)}; {error.kind})")
+            problems.append(f"restore record not saved ({error.kind})")
+        if result['granted']:
+            try:
+                preview = self.ext.invoke("coord.scope", {"action": "inspect", "scope": "agent:" + rid})
+                self.coord("scope", {"action": "resume", "scope": "agent:" + rid, "expect": preview["expect"]})
+            except VqroError as error:
+                problems.append(f"inbox left paused ({label(str(error), 160)}; {error.kind})")
         shown = None
         try:
             shown = self.ext.invoke("tabs.show", {"resource": rid})
@@ -178,6 +185,171 @@ class Tier1:
             self.ext.notify(f"{name} agent {rid} started with its inbox open; no prompt sent.", "ok")
         return {"outcome": result["outcome"], "resource": rid, "principal": principal,
                 "client": (shown or {}).get("client", {})}
+
+    def restore(self, args):
+        if not isinstance(args, dict) or set(args) != {'view', 'record'}:
+            raise VqroError('tier1.restore needs a view and durable record', 'invalid')
+        record, view = args['record'], args['view']
+        if not isinstance(record, dict) or not isinstance(view, str) or not view or '/' in view:
+            raise VqroError('tier1.restore needs a recorded launch and valid pane', 'invalid')
+        saved = self.ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view})
+        if not saved or saved.get('value') != record:
+            raise VqroError('durable tier-1 restore record changed', 'stale')
+        runtime = {'tier1-pi': 'pi', 'tier1-claude': 'claude'}.get(record.get('runtime'))
+        if runtime is None:
+            raise VqroError('unsupported tier-1 runtime', 'unsupported')
+        if not native_string(record.get('resource')):
+            raise VqroError('recorded source terminal is unavailable', 'unsupported')
+        argv = record.get('argv')
+        validate_restore_argv(runtime, argv)
+        if record.get('account_unknown'):
+            raise VqroError('tier-1 account binding is unknown', 'unsupported')
+        descriptor = record.get('account')
+        account = None
+        if descriptor is not None:
+            if runtime != 'pi' or not isinstance(descriptor, dict) or not all(
+                    key in descriptor for key in ('id', 'provider', 'native_provider', 'kind', 'revision')):
+                raise VqroError('recorded named account lacks an exact native binding', 'unsupported')
+            try:
+                account, popup = choose_account(self.ext, {'account': descriptor['id'], '_account_revision': descriptor['revision']},
+                                                runtime, 'tier1.' + runtime)
+                if popup or account_descriptor(self.ext, account) != descriptor:
+                    raise VqroError('account binding changed', 'stale')
+            except VqroError as error:
+                raise VqroError('recorded Pi account ' + label(str(descriptor['id']), 80) + ' unavailable: ' + str(error), 'unsupported') from None
+        session = record.get('session')
+        if not isinstance(session, dict) or not native_string(session.get('id')):
+            raise VqroError('native session identity is unavailable', 'unsupported')
+        target = session.get('id') if runtime == 'claude' else session.get('file')
+        if not native_string(target) or target.startswith('-'):
+            raise VqroError('native resume target is unavailable', 'unsupported')
+        cwd = session.get('cwd') or record.get('cwd')
+        if not native_string(cwd):
+            raise VqroError('native session folder is unavailable', 'unsupported')
+        # A durable record is not authorization to duplicate a still-running native session.
+        for resource in self.ext.vqro.call('resource.list', {}).get('resources', []):
+            if resource.get('state') == 'finished':
+                continue
+            if resource.get('id') == record.get('resource'):
+                raise VqroError('original tier-1 terminal may still be running', 'conflict')
+            if resource.get('kind') == 'terminal':
+                declaration = self.ext.vqro.call('workspace.get', {'key': 'doc/agents/terminals/' + resource['id']})
+                native = ((declaration or {}).get('value') or {}).get('session') or {}
+            else:
+                native = ((resource.get('data') or {}).get('agent') or {}).get('session') or {}
+            if native.get('id') == session['id']:
+                raise VqroError('native session may still be running elsewhere', 'conflict')
+        settings = self.ext.value(SETTINGS, DEFAULTS)
+        if not native_string(record.get('provider')):
+            raise VqroError('recorded backend is unavailable', 'unsupported')
+        attempt = (runtime, session['id'])
+        with self.restore_lock:
+            if attempt in self.restore_attempted:
+                raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
+            self.restore_attempted.add(attempt)  # fence even an uncertain spawn reply
+        resumed_argv = [*provider_argv(argv, account), '--resume' if runtime == 'claude' else '--session', target]
+        result = self.spawn(runtime, resumed_argv, settings, cwd, account, launcher_argv=argv, descriptor=descriptor,
+                            restoring=True, provider=record['provider'])
+        observed = self.confirm_restore(result['resource'], session['id'])
+        return {**observed, "resource": result['resource'], "principal": result['principal'],
+                "cwd": observed.get('session', {}).get('cwd') or cwd,
+                **({'problems': result['problems']} if result['problems'] else {})}
+
+    def confirm_restore(self, rid, expected_session):
+        """A spawn is not a native resume. Unknown effects are never permission for a duplicate fallback."""
+        end = time.monotonic() + RESTORE_CONFIRM_S
+        while True:
+            try:
+                rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
+                resource = next((row for row in rows if row.get('id') == rid), None)
+                if resource and resource.get('state') in ('finished', 'removed'):
+                    return {'outcome': 'failed'}
+                if resource and resource.get('state') == 'live' and resource.get('available') is True:
+                    entry = self.ext.vqro.call('workspace.get', {'key': 'doc/agents/terminals/' + rid})
+                    session = ((entry or {}).get('value') or {}).get('session')
+                    if isinstance(session, dict) and session.get('id') == expected_session:
+                        return {'outcome': 'resumed', 'session': session}
+            except VqroError:
+                return {'outcome': 'unknown'}
+            if time.monotonic() >= end:
+                return {'outcome': 'unknown'}
+            time.sleep(0.1)
+
+    def spawn(self, runtime, argv, settings, cwd, account, *, launcher_argv=None, descriptor=None, restoring=False, provider=None):
+        """Shared one-shot terminal launch. No tabs, input or inbox resume here."""
+        launcher = {'runtime': runtime, 'argv': list(launcher_argv if launcher_argv is not None else argv), 'cwd': cwd,
+                    'account': descriptor}
+        nonce, principal = uuid.uuid4().hex, "p:" + uuid.uuid4().hex
+        if runtime == "claude":
+            hook = find_hook(settings.get("hook") if isinstance(settings, dict) else None)
+            if not hook:
+                raise VqroError("vqro-claude-hook not found beside vqro or on PATH; install it, or set "
+                                + SETTINGS + ".hook", "unsupported" if restoring else "unavailable")
+            try:
+                declaration = json.loads(self.run([hook, "declaration"]))["pull"]
+                hooks = json.loads(self.run([hook, "settings", hook]))
+            except (VqroError, ValueError, KeyError) as error:
+                if restoring:
+                    raise VqroError('native hook wiring unavailable before spawn: ' + str(error), 'unsupported') from None
+                raise
+            path = state_dir() / f"claude-{nonce}.json"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                json.dump(hooks, file)
+            argv = [*argv, "--settings", str(path)]
+        else:
+            if not PI_PLUGIN.is_file():
+                raise VqroError("the Pi plugin is not installed at " + str(PI_PLUGIN), "unsupported" if restoring else "unavailable")
+            declaration = pi_declaration()
+            if account:
+                alias_plugin=HERE / 'pi_accounts' / 'index.mjs'
+                if not alias_plugin.is_file():
+                    raise VqroError('Pi native account extension unavailable; nothing launched','unavailable')
+                metadata={key:account[key] for key in ('id','label','provider','native_provider')}
+                argv=[*argv,'-e',str(alias_plugin),'--vqro-account',
+                      json.dumps(metadata,ensure_ascii=False,separators=(',',':'))]
+            argv = [*argv, "-e", str(PI_PLUGIN), *testing_args(HERE, self.ext)]
+        params = {"argv": ["python3", str(RUN), "--", *argv], "name": runtime + "-" + nonce,
+                  "env": account_environment(account, {"VQRO_PRINCIPAL": principal, "VQRO_TIER1_LAUNCH": nonce,
+                                                       **(testing_environment(self.ext, HERE) if runtime == "pi" else {})})}
+        if restoring:
+            params['env']['VQRO_TIER1_RESTORE'] = '1'
+        if cwd:
+            params["cwd"] = cwd
+        if provider:
+            params['provider'] = provider
+        result = self.ext.vqro.call("resource.spawn", params)  # exactly once, never retried
+        rid = result["resource"]["id"]
+        problems = []
+        # One ordinary attributed transaction initializes the new endpoint: its declaration (with the nonce the
+        # wrapper waits for) and, for an agent the owner starts, its request route `human` (coordination-v0 6.2).
+        # Both are creations (expect 0): an existing endpoint's configuration is never rewritten.
+        ops = [{"op": "set", "key": "doc/agents/terminals/" + rid, "expect": 0,
+                "value": {"pull": declaration, "launch": nonce, "app": runtime, "launcher": launcher,
+                          **({'account':account_fact(account)} if account else {})}}]
+        caller, owner = self.ext.caller(), self.ext.owner()
+        owner_started = not restoring and bool(caller) and owner is not None and caller.get("principal") == owner
+        if owner_started:
+            ops.append({"op": "set", "key": ROUTES + rid, "expect": 0, "value": {"route": "human"}})
+        try:
+            self.ext.apply(ops, "tier1: " + runtime + " endpoint")
+        except VqroError as error:
+            problems.append(f"declaration{' / request route' if owner_started else ''} not recorded ({error.kind});"
+                            " the plugin stays inert")
+        if not owner_started and not restoring:
+            problems.append("request route not recorded (not started by the workspace owner; human, in effect)")
+        granted = False
+        if restoring:
+            problems.append('inbox default-denied; owner Unpause must grant receive')
+        else:
+            try:
+                self.coord("grants", {"id": "tier1-" + rid, "expect": 0,
+                                      "value": {"who": principal, "on": "agent:" + rid, "can": ["receive"]}})
+                granted = True
+            except VqroError as error:
+                problems.append(f"inbox grant not recorded ({label(str(error), 160)}; {error.kind})")
+        return {"outcome": result["outcome"], "resource": rid, "principal": principal,
+                "problems": problems, "granted": granted, "spawn_resource": result['resource']}
 
     def coord(self, command, args):
         epoch = self.ext.invoke("coord.inbox.window", {})["epoch"]

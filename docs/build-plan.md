@@ -821,3 +821,19 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - RED-first mouse regressions cover drag/copy, clicks/buttons and content invalidation; cell tests cover frames,
   cards, markdown, wraps and Unicode. The existing provider TUI harness checks actual panel OSC 52 bytes and clicks.
   No live UI, backend or installation changed.
+
+## Tier-1 native terminal session restore (2026-12-01)
+
+- Claude hook and Pi plugin persist only native session ID/cwd/file observations under their launcher principal.
+  Tier-1 launch reserves its terminal pane durably before exposing it, and the observer adopts existing declared
+  native terminal panes without guessing identity from titles or argv.
+- The existing agent-restore pass de-duplicates native sessions, claims effects durably and launches fresh
+  hook/plugin wiring with native resume into the same terminal view, idle with no input/model calls. Unknown
+  sessions or proven non-applicability get an owned plain-shell fallback; uncertain effects never replay.
+- Restored endpoints remain closed. Owner Unpause explicitly grants exact-endpoint receive; existing pause-only
+  authority records restart provenance where granted, with a visible default-denied fallback otherwise.
+  Named Pi bindings must still match, never silently switch to the shared login.
+- Focused synthetic suites and a private core/tmux E2E with fake Claude/Pi CLIs cover session/pane/folder identity,
+  paused delivery, owner Unpause and no duplicate native launch. Real runtimes/models/logins and native Windows
+  remain unqualified by this work. Integrated release gates and the managed-keep seam are still pending.
+  Details: `research/tier1-restore.md`. No live sessions, install, merge or push.

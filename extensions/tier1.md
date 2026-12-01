@@ -37,6 +37,35 @@ command, never its arguments), the same transaction as the declaration records `
 `{route: "human"}` (coordination-v0 §6.2). It is a creation (`expect: 0`): an existing endpoint's route is never
 rewritten, and nothing is retried; a refused write is named in the launch notice. A launch by another principal
 records no route (missing means human); coordinator-launched routing is the coordination layer's.
+No launch mints restore authority. The restore pass uses an existing owner-issued pause-only grant when
+its scope covers the new endpoint; without one, delivery stays default-denied and the missing restart pause
+is reported. The owner's explicit Unpause grants receive on that exact restored endpoint before opening only
+the recorded restart/default gate.
+
+## Restore launch wiring
+
+An initial launch records the known `term-<rN>` pane through agent-restore's `tier1_record_launch` helper
+**before** `tabs.show` publishes the pane. The terminal declaration also retains
+`launcher: {runtime, argv, cwd, account}` for adoption, before account-provider and per-launch
+settings/plugin/testing wiring is appended. Named Pi account metadata includes the exact nonsecret
+`{id, provider, native_provider, kind, revision}`; restore re-resolves the same registry selection and refuses
+missing, changed or unusable bindings rather than falling back to shared login.
+
+The internal `tier1.restore {view, record}` command verifies the fresh durable record matches and spawns a **new** terminal on the recorded provider, with a fresh
+principal and hook/plugin wiring, and exact native resume (`claude --resume <id>` or
+`pi --session <file>`). It never opens a tab, resumes the inbox or sends input. Only a live terminal plus a fresh
+native declaration reporting the requested session id returns `resumed`; observed terminal exit returns `failed`,
+and an unavailable core or expired confirmation window returns `unknown` with the new resource/principal.
+Restore never issues receive grants. Missing receive is a warning, not a native resume failure: the restore
+wrapper resolves the new endpoint from its nonce/declaration without receive authority, so native observations
+still work while the inbox remains default-denied. Owner Unpause must explicitly grant receive. Unknown is not permission to duplicate a launch or open a fallback shell; repeat attempts
+for the same native session are fenced for the extension's lifetime. The confirmation polling window is
+10 seconds; each public RPC retains the SDK's own bounded call deadline.
+
+Recorded startup prompts, session/fork/transport flags and unrecognized options are refused before spawn.
+Only source-checked configuration flags are accepted for restore; normal explicit initial launches are unchanged.
+Unknown session/file or folder also refuses before spawn. Agent-restore owns binding to the old pane, restart
+pause, deduplication and plain-shell fallback; terminal spawn alone is never a native resume receipt.
 
 ## Native session observations
 

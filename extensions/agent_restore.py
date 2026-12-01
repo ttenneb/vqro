@@ -2,6 +2,8 @@
 """Native-session restart policy. Delivery remains closed; nothing is replayed."""
 import copy
 import json
+import hashlib
+from pathlib import Path
 import threading
 import uuid
 
@@ -163,6 +165,75 @@ def record_launch(ext, resource, view, runtime, metadata=None, *, create=False):
     put_record(ext, view, launch_record(ext, resource, runtime, metadata), create=create)
 
 
+def is_tier1(record):
+    return record.get('runtime') in ('tier1-claude', 'tier1-pi')
+
+
+def restore_key(record):
+    runtime = {'tier1-pi': 'pi', 'tier1-claude': 'claude-code'}.get(record.get('runtime'), record.get('runtime'))
+    return runtime, mapping(record.get('session')).get('id')
+
+
+def terminal_session(ext, resource, *, fresh=False):
+    key = 'doc/agents/terminals/' + str(resource.get('id'))
+    row = ext.vqro.call('workspace.get', {'key': key}) if fresh else None
+    declaration = (row or {}).get('value') if fresh else ext.value(key)
+    return mapping(mapping(declaration).get('session'))
+
+
+def tier1_record_launch(ext, resource, view, runtime, argv, cwd, account=None):
+    """Durable terminal reservation, including launches not yet reporting a native session."""
+    declaration = ext.vqro.call('workspace.get', {'key': 'doc/agents/terminals/' + resource['id']})
+    native = mapping(mapping((declaration or {}).get('value')).get('session'))
+    record = {'resource': resource['id'], 'host': resource['id'], 'runtime': 'tier1-' + runtime,
+              'argv': copy.deepcopy(argv), 'cwd': native.get('cwd') or cwd or resource.get('cwd'),
+              'session': copy.deepcopy(native), 'provider': resource.get('provider'),
+              'principal': resource.get('principal'), 'title': resource.get('name') or runtime,
+              'account': ({key: copy.deepcopy(account[key]) for key in ('id', 'provider', 'native_provider', 'kind', 'revision')
+                           if key in account} if isinstance(account, dict) else None)}
+    put_record(ext, view, record, create=True)
+
+
+def adopt_tier1_views(ext, failures):
+    """Adopt only declared live terminal agents; launcher metadata is not session evidence."""
+    for key, entry in list(ext.entries.items()):
+        value = mapping(entry.get('value'))
+        if not key.startswith('view/') or value.get('kind') != 'terminal':
+            continue
+        view = key[len('view/'):]
+        resource = ext.resources.get(value.get('resource'), {})
+        declaration = mapping(ext.value('doc/agents/terminals/' + str(resource.get('id'))))
+        runtime = declaration.get('app')
+        native = mapping(declaration.get('session'))
+        if PREFIX + view in ext.entries or resource.get('kind') != 'terminal' or resource.get('state') != 'live' \
+                or runtime not in ('claude', 'pi') or not declaration.get('pull'):
+            continue
+        try:
+            existing = ext.vqro.call('workspace.get', {'key': PREFIX + view})
+            if existing is not None:
+                ext.entries[PREFIX + view] = existing
+                continue
+            launcher = mapping(declaration.get('launcher'))
+            argv = launcher.get('argv')
+            # Old launches did not record launcher metadata. Use the same exact-argv
+            # rule as structured adoption, never a basename/title or single-setting guess.
+            if not argv:
+                configured = mapping(ext.value('doc/settings/tier1')).get(runtime) or [runtime]
+                observed = resource.get('argv')
+                wrapper = ['python3', str(Path(__file__).resolve().parent / 'tier1_run.py'), '--']
+                suffix = observed[len(wrapper) + len(configured):] if isinstance(observed, list) else []
+                if (isinstance(configured, list) and isinstance(observed, list)
+                        and observed[:len(wrapper) + len(configured)] == wrapper + configured
+                        and len(suffix) == 2 and suffix[0] == ('--settings' if runtime == 'claude' else '-e')):
+                    argv = configured
+            tier1_record_launch(ext, resource, view, runtime, argv, native.get('cwd') or resource.get('cwd'),
+                                account=launcher.get('account') or declaration.get('account'))
+        except VqroError as error:
+            if view not in failures and len(failures) < MAX_RECORDS:
+                failures.add(view)
+                ext.notify('Terminal agent restart-record adoption unconfirmed (' + error.kind + ').', 'warn')
+
+
 def observed_configuration(ext, resource, runtime):
     """Compare literal native argv after the bridge's -- with configured argv.
 
@@ -305,7 +376,9 @@ class Restore:
         value = mapping((row or {}).get('value'))
         if row and self.ext.version('view/' + view) <= row['version']:
             self.ext.entries['view/' + view] = copy.deepcopy(row)
-        if not row or value.get('kind') != 'panel' or value.get('owner') != 'agents' \
+        presentation_ok = value.get('kind') == 'terminal' if is_tier1(record) else \
+                          value.get('kind') == 'panel' and value.get('owner') == 'agents'
+        if not row or not presentation_ok \
                 or value.get('resource') not in (None, record.get('resource')) \
                 or (expected is not None and row['version'] != expected):
             raise ViewSuperseded()
@@ -445,6 +518,8 @@ class Restore:
             record = mapping(self.ext.value(PREFIX + target_view))
             if record.get('resource') != target or (self.attempts.get(target_view) or {}).get('state') == 'unpaused':
                 continue
+            if is_tier1(record):
+                continue  # terminal panes use the same public Unpause menu, not agents.bind panels
             try:
                 binding = self.binding_snapshot(target_view, record)
                 if binding['value'].get('resource') != target or binding['value'].get('publication_paused'):
@@ -549,6 +624,7 @@ class Restore:
         with self.lock:
             ext = self.ext
             adopt_live_views(ext, self.adoption_failures)
+            adopt_tier1_views(ext, self.adoption_failures)
             for view in sorted(agent_restore_views(ext))[:MAX_RECORDS]:
                 rec = ext.value(PREFIX + view)
                 if not isinstance(rec, dict):
@@ -560,15 +636,16 @@ class Restore:
                     self.ext.notify(SUPERSEDED, 'warn')
                     self.menu(view, False)
                 resource = ext.resources.get(rec.get('resource'), {})
-                native = session(resource)
-                if resource.get('state') == 'live':
+                native = terminal_session(ext, {'id': rec.get('resource')}) if is_tier1(rec) else session(resource)
+                if resource.get('state') == 'live' or (is_tier1(rec) and native):
                     changed = {}
                     old = rec.get('session') or {}
-                    if native and (native.get('id'), native.get('native')) != (old.get('id'), old.get('native')):
+                    if native and (native != old if is_tier1(rec) else
+                                   (native.get('id'), native.get('native')) != (old.get('id'), old.get('native'))):
                         changed.update(session=native, model=native.get('model'),
                                        cwd=native.get('cwd') or resource.get('cwd'))
                     observed = account_observation(resource)
-                    if observed != rec.get('account_observation'):
+                    if not is_tier1(rec) and observed != rec.get('account_observation'):
                         changed.update(switched_binding(ext, rec, observed))
                     if changed:
                         put_record(ext, view, dict(rec, **changed))
@@ -603,7 +680,7 @@ class Restore:
                 self.run_pass(plan)
 
     def run_pass(self, plan):
-        reserved = {(rec.get('runtime'), (rec.get('session') or {}).get('id'))
+        reserved = {restore_key(rec)
                     for view in agent_restore_views(self.ext)
                     if isinstance((rec := self.ext.value(PREFIX + view)), dict)
                     and (self.ext.resources.get(rec.get('resource')) or {}).get('state') == 'live'}
@@ -623,9 +700,15 @@ class Restore:
                 continue
             try:
                 binding = self.binding_snapshot(view, rec)
-                self.restore_view(view, rec, row['version'], binding, plan, reserved)
+                if is_tier1(rec):
+                    self.restore_terminal(view, rec, row['version'], binding, plan, reserved)
+                else:
+                    self.restore_view(view, rec, row['version'], binding, plan, reserved)
             except ViewSuperseded:
-                self.superseded(view, rec, plan['epoch'], self.pending_results.get(view))
+                if is_tier1(rec):
+                    self.attempts.put(view, {'epoch': plan['epoch'], 'state': 'superseded'})
+                else:
+                    self.superseded(view, rec, plan['epoch'], self.pending_results.get(view))
             except VqroError as error:
                 self.ext.notify('Restore unconfirmed (' + error.kind + '); no automatic replay.', 'warn')
             finally:
@@ -633,9 +716,115 @@ class Restore:
         if self.ext.epoch == plan['epoch']:
             self.rekey_memberships()  # extension restart can inspect a committed re-key without resending it
 
+    def terminal_bind(self, view, rec, version, binding, result):
+        self.binding_snapshot(view, rec, binding['version'])
+        updated = dict(rec, resource=result['resource'], host=result['resource'],
+                       principal=result.get('principal'), pause_reason='restart')
+        value = dict(binding['value'], resource=result['resource'])
+        receipt = self.ext.apply([
+            {'op': 'set', 'key': PREFIX + view, 'expect': version, 'value': updated},
+            {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': value}],
+            'agent-restore: terminal session in original pane')
+        versions = {change['key']: change['version'] for change in receipt.get('changes', [])}
+        for key, val in ((PREFIX + view, updated), ('view/' + view, value)):
+            if key in versions:
+                self.ext.entries[key] = {'version': versions[key], 'value': val}
+        return updated
+
+    def terminal_shell(self, view, rec, record_version, binding, epoch):
+        """A reserved pane belongs to us even when no native resume can apply."""
+        self.binding_snapshot(view, rec, binding['version'])
+        self.attempts.put(view, {'epoch': epoch, 'state': 'shell_claimed', 'source': rec['resource']})
+        params = {}
+        if rec.get('provider'):
+            params['provider'] = rec['provider']
+        if rec.get('cwd'):
+            params['cwd'] = rec['cwd']
+        result = self.ext.vqro.call('resource.spawn', params)
+        rid = result['resource']['id']
+        # Persist observed identity before the separate CAS. Losing either reply never repeats spawn.
+        self.attempts.put(view, {'epoch': epoch, 'state': 'shell_observed', 'resource': rid})
+        self.binding_snapshot(view, rec, binding['version'])
+        value = dict(binding['value'], resource=rid)
+        receipt = self.ext.apply([
+            {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': value},
+            {'op': 'delete', 'key': PREFIX + view, 'expect': record_version}],
+            'agent-restore: plain shell in original terminal pane')
+        for change in receipt.get('changes', []):
+            if change['key'] == PREFIX + view:
+                self.ext.entries.pop(PREFIX + view, None)
+            elif change['key'] == 'view/' + view:
+                self.ext.entries[change['key']] = {'version': change['version'], 'value': value}
+        self.menu(view, False)
+        self.ext.publish(view, None)  # no fallback note
+
+    def restore_terminal(self, view, rec, record_version, binding, plan, reserved):
+        epoch = plan['epoch']
+        prior = self.attempts.get(view) or {}
+        if prior.get('epoch') == epoch:
+            if (prior.get('state') in ('resumed', 'unpaused') and prior.get('resource') == rec.get('resource')
+                    and prior.get('source') and prior['resource'] not in self.restored_claims()
+                    and terminal_session(self.ext, {'id': prior['resource']}, fresh=True).get('id') == prior.get('session')):
+                self.remember_restore(view, {'resource': prior['source']}, rec,
+                                      {'receipt': prior.get('pause_receipt')})
+            return
+        if prior.get('state') in ('claimed', 'shell_claimed', 'shell_observed', 'observed', 'unknown'):
+            return  # an uncertain effect remains fenced across core epochs too
+        if not restart_candidate(rec, self.ext.resources):
+            return
+        native = mapping(rec.get('session'))
+        key = restore_key(rec)
+        claim_key = 'session-' + hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        claim = self.attempts.get(claim_key) or {}
+        known = isinstance(native.get('id'), str) and bool(native['id'])
+        resumable = known and rec.get('argv') and (rec['runtime'] != 'tier1-pi' or native.get('file'))
+        if not resumable or key in reserved or claim.get('epoch') == epoch \
+                or claim.get('state') in ('claimed', 'unknown'):
+            self.terminal_shell(view, rec, record_version, binding, epoch)
+            return
+        reserved.add(key)
+        self.binding_snapshot(view, rec, binding['version'])
+        self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'source': rec['resource'], 'state': 'claimed'})
+        self.attempts.put(view, {'epoch': epoch, 'source': rec['resource'], 'state': 'claimed'})
+        try:
+            result = self.ext.invoke('tier1.restore', {'view': view, 'record': rec})
+        except VqroError as error:
+            # Only an explicit pre-effect refusal can authorize a separate shell spawn.
+            if error.kind in ('invalid', 'unsupported', 'not_found', 'not_authorized'):
+                self.ext.notify('Terminal resume unavailable: ' + label(str(error), 256) + '; trying the plain-shell fallback.', 'warn')
+                self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'state': 'failed'})
+                self.terminal_shell(view, rec, record_version, binding, epoch)
+                return
+            raise
+        if result.get('outcome') == 'failed':
+            self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'state': 'failed'})
+            self.terminal_shell(view, rec, record_version, binding, epoch)
+            return
+        if not result.get('resource'):
+            return  # uncertain spawn: retain the durable claim, never replay or guess failure
+        self.attempts.put(view, {'epoch': epoch, 'source': rec['resource'], 'resource': result['resource'],
+                                 'state': 'observed', 'session': native['id']})
+        updated = self.terminal_bind(view, rec, record_version, binding, result)
+        self.menu(view, True)
+        try:
+            pause = self.pause_resource(result['resource'])
+        except VqroError:
+            pause = {}
+            self.ext.notify('Restored terminal stays default-denied; restart pause grant unavailable.', 'warn')
+        state = 'resumed' if result.get('outcome') == 'resumed' else 'unknown'
+        self.attempts.put(view, {'epoch': epoch, 'source': rec['resource'], 'resource': result['resource'],
+                                 'session': native['id'], 'state': state, 'pause_receipt': pause.get('receipt'),
+                                 'reason': 'restart' if pause.get('receipt') else 'default (restart pause not recorded)'})
+        self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'state': state, 'resource': result['resource']})
+        self.menu(view, True)
+        if state == 'resumed':
+            self.remember_restore(view, rec, updated, pause)
+        else:
+            self.ext.notify('Terminal resume unconfirmed; observed terminal preserved, no automatic replay.', 'warn')
+
     def restore_view(self, view, rec, record_version, binding, plan, reserved, selected=False):
             prior = self.attempts.get(view)
-            key = (rec.get('runtime'), (rec.get('session') or {}).get('id'))
+            key = restore_key(rec)
             if prior and prior.get('epoch') == plan['epoch'] and not (selected and prior.get('state') == 'settings_unknown'):
                 reserved.add(key)
                 # Completion is durable before the separate identity-map write. Recover only
@@ -767,7 +956,7 @@ class Restore:
             rec['configuration'] = args['configuration']
             self.ext.entries[PREFIX + view] = saved
             put_record(self.ext, view, rec)
-            reserved = {(row.get('runtime'), mapping(row.get('session')).get('id'))
+            reserved = {restore_key(row)
                         for other in agent_restore_views(self.ext) if other != view
                         and isinstance((row := self.ext.value(PREFIX + other)), dict)
                         and ((self.ext.resources.get(row.get('resource')) or {}).get('state') == 'live'
@@ -799,6 +988,8 @@ class Restore:
         if not isinstance(record, dict) or attempt.get('epoch') != self.ext.epoch \
                 or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
             raise VqroError('No confirmed restored runtime is available; use Start fresh.', 'unavailable')
+        if is_tier1(record) and attempt.get('state') not in ('resumed', 'unpaused'):
+            raise VqroError('Native terminal resume was not confirmed; nothing unpaused.', 'unavailable')
         if record.get('account_unknown'):
             raise VqroError('cannot unpause: account binding unknown after a switch', 'unavailable')
         rid = record['resource']
@@ -810,9 +1001,18 @@ class Restore:
             raise VqroError('Restored view binding changed; nothing unpaused.', 'conflict') from error
         rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
         resource = next((row for row in rows if row.get('id') == rid), {})
-        if resource.get('kind') != 'agent' or resource.get('state') != 'live' or not resource.get('available') \
-                or session(resource).get('id') != (record.get('session') or {}).get('id'):
+        observed = terminal_session(self.ext, resource, fresh=True) if is_tier1(record) else session(resource)
+        if resource.get('kind') != ('terminal' if is_tier1(record) else 'agent') or resource.get('state') != 'live' or not resource.get('available') \
+                or observed.get('id') != (record.get('session') or {}).get('id'):
             raise VqroError('Restored agent is unavailable or its session changed; nothing unpaused.', 'unavailable')
+        if is_tier1(record):
+            # The explicit owner action grants this exact new endpoint, never the restore observer.
+            grant_id = 'tier1-' + rid
+            grant = self.ext.vqro.call('workspace.get', {'key': 'doc/agents/grants/' + grant_id})
+            if grant is None:
+                self.ext.invoke('coord.grants', {'id': grant_id, 'expect': 0,
+                    'op': self.scope_operation('receive'),
+                    'value': {'who': record['principal'], 'on': 'agent:' + rid, 'can': ['receive']}})
         claims = self.restored_claims()
         root = claims.get(rid) or {'view': view, 'source': attempt.get('source'),
                                   'pause_receipt': attempt.get('pause_receipt'), 'session': attempt.get('session')}
@@ -859,7 +1059,8 @@ class Restore:
                     target_rows = self.ext.vqro.call('resource.list', {'id': target}).get('resources', [])
                     target_resource = next((row for row in target_rows if row.get('id') == target), {})
                     expected_session = claim.get('session')
-                    if not expected_session or session(target_resource).get('id') != expected_session \
+                    target_session = terminal_session(self.ext, target_resource, fresh=True) if is_tier1(target_record) else session(target_resource)
+                    if not expected_session or target_session.get('id') != expected_session \
                             or (target_record.get('session') or {}).get('id') != expected_session:
                         why = 'session changed or unavailable'
                     if not why:
@@ -924,6 +1125,9 @@ class Restore:
             self.binding_snapshot(view, record, binding['version'])
             if view in self.cards:
                 self.ext.publish(view, None)
+            if is_tier1(record):
+                self.menu(view, False)
+                return
             try:
                 self.ext.invoke('agents.bind', {'view': view, 'resource': record['resource'],
                                                'expect': binding['version'], 'notice_items': []})

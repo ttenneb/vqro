@@ -4,7 +4,8 @@
 It learns the terminal's own resource id, which a launcher can only know after the spawn, then execs the runtime
 with `VQRO_AGENT` set:
 1. find this terminal: the resource named `<runtime>-<VQRO_TIER1_LAUNCH>` (the launcher chose that name);
-2. wait for `doc/agents/terminals/<rN>` carrying this launch nonce, and for the plugin's receive grant;
+2. wait for `doc/agents/terminals/<rN>` carrying this launch nonce, and for the plugin's receive grant
+   (restore only: the declaration suffices for native observations; inbox authority remains default-denied);
 3. exec the runtime argv given after `--`.
 
 Everything is bounded (10 s). On any problem the runtime still starts, without `VQRO_AGENT`, so its plugin stays
@@ -51,8 +52,8 @@ class Core:
             pass
 
 
-def resolve(core, nonce):
-    """The terminal's rN once its declaration (with this nonce) and the receive grant are recorded, else None."""
+def resolve(core, nonce, *, require_grant=True):
+    """Resolve this new terminal's nonce; restore can report natively without inbox authority."""
     rid = None
     end = time.monotonic() + DEADLINE_S
     while time.monotonic() < end:
@@ -61,7 +62,7 @@ def resolve(core, nonce):
             rid = next((r["id"] for r in rows if isinstance(r.get("name"), str) and r["name"].endswith("-" + nonce)), None)
         if rid is not None:
             declared = core.call("workspace.get", {"key": "doc/agents/terminals/" + rid})
-            granted = core.call("workspace.get", {"key": "doc/agents/grants/tier1-" + rid})
+            granted = not require_grant or core.call("workspace.get", {"key": "doc/agents/grants/tier1-" + rid})
             if declared and (declared.get("value") or {}).get("launch") == nonce and granted:
                 return rid
         time.sleep(0.1)
@@ -75,7 +76,9 @@ def main(argv):
     command = argv[argv.index("--") + 1:]
     env = dict(os.environ)
     env.pop("VQRO_ACCOUNT", None)  # internal nonsecret launch fact is already recorded in the declaration
+    env.pop("VQRO_AGENT", None)  # never inherit an old endpoint when a new terminal cannot be resolved
     nonce, path = env.pop("VQRO_TIER1_LAUNCH", None), env.get("VQRO_SOCKET")
+    restoring = env.pop('VQRO_TIER1_RESTORE', None) == '1'
     why = None
     if not nonce or not path:
         why = "no launch nonce or core endpoint"
@@ -83,7 +86,7 @@ def main(argv):
         try:
             core = Core(path)
             try:
-                rid = resolve(core, nonce)
+                rid = resolve(core, nonce, require_grant=not restoring)
             finally:
                 core.close()
             if rid:
