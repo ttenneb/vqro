@@ -544,7 +544,9 @@ class Restore:
             if marker.get('source') == claim['source'] and marker.get('by') == RESTORE_PRINCIPAL:
                 claim.update(linked=True, reason=None, rekey_state='accepted')
                 resource = self.ext.resources.get(rid, {})
-                if resource.get('kind') == 'agent' and resource.get('state') == 'live' and resource.get('available') is True:
+                endpoint = resource.get('kind') == 'agent' or (resource.get('kind') == 'terminal'
+                    and terminal_session(self.ext, resource).get('id') == claim.get('session'))
+                if endpoint and resource.get('state') == 'live' and resource.get('available') is True:
                     references.append(rid)
                 continue
             if claim.get('linked') or current:
@@ -1005,14 +1007,6 @@ class Restore:
         if resource.get('kind') != ('terminal' if is_tier1(record) else 'agent') or resource.get('state') != 'live' or not resource.get('available') \
                 or observed.get('id') != (record.get('session') or {}).get('id'):
             raise VqroError('Restored agent is unavailable or its session changed; nothing unpaused.', 'unavailable')
-        if is_tier1(record):
-            # The explicit owner action grants this exact new endpoint, never the restore observer.
-            grant_id = 'tier1-' + rid
-            grant = self.ext.vqro.call('workspace.get', {'key': 'doc/agents/grants/' + grant_id})
-            if grant is None:
-                self.ext.invoke('coord.grants', {'id': grant_id, 'expect': 0,
-                    'op': self.scope_operation('receive'),
-                    'value': {'who': record['principal'], 'on': 'agent:' + rid, 'can': ['receive']}})
         claims = self.restored_claims()
         root = claims.get(rid) or {'view': view, 'source': attempt.get('source'),
                                   'pause_receipt': attempt.get('pause_receipt'), 'session': attempt.get('session')}
@@ -1063,8 +1057,12 @@ class Restore:
                     if not expected_session or target_session.get('id') != expected_session \
                             or (target_record.get('session') or {}).get('id') != expected_session:
                         why = 'session changed or unavailable'
+                    if not why and is_tier1(target_record):
+                        self.grant_terminal_receive(target_record)
                     if not why:
                         captures[target] = (target_view, target_record, target_binding)
+                except VqroError as error:
+                    why = 'receive grant unconfirmed (' + error.kind + ')'
                 except ViewSuperseded:
                     why = 'view binding changed or publication suspended'
             if why:
@@ -1119,6 +1117,19 @@ class Restore:
             message += ' ' + '; '.join(reasons[:4])
         self.ext.notify(label(message, 512), 'ok' if accepted else 'warn')
         return result
+
+    def grant_terminal_receive(self, record):
+        """Only the explicit owner Unpause lends this exact endpoint receive, never the observer."""
+        rid = record['resource']
+        grant_id = 'tier1-' + rid
+        value = {'who': record['principal'], 'on': 'agent:' + rid, 'can': ['receive']}
+        grant = self.ext.vqro.call('workspace.get', {'key': 'doc/agents/grants/' + grant_id})
+        if grant is not None:
+            if grant.get('value') != value:
+                raise VqroError('Existing receive grant changed; not overwritten.', 'conflict')
+            return
+        self.ext.invoke('coord.grants', {'id': grant_id, 'expect': 0,
+            'op': self.scope_operation('receive'), 'value': value})
 
     def finish_unpause(self, view, record, binding):
         try:

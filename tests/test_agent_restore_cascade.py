@@ -32,6 +32,7 @@ class Cascade(unittest.TestCase):
             if name == 'coord.inbox.window': return self.f.engine.window()
             if name == 'coord.status': return {'state':'ready', 'configuration':self.f.engine.configuration_status()}
             if name == 'coord.membership.set': return self.f.engine.config_action('membership', args, ctx)
+            if name == 'coord.grants': return self.f.engine.config_action('grants', args, ctx)
             if name == 'coord.scope':
                 if args['action'] == 'inspect': return self.f.engine.scope_preview(args['scope'])
                 if args['action'] == 'result': return self.f.engine.scope_result(args['receipt'], args.get('page'))
@@ -44,14 +45,20 @@ class Cascade(unittest.TestCase):
             raise VqroError(str(error), error.kind) from error
         raise AssertionError(name)
 
-    def restored(self, n):
+    def restored(self, n, terminal=False):
         source, target, view = 'r'+str(n), 'r1'+str(n), 'v'+str(n)
         resource = dict(fixtures.resource(target), state='live')
         resource['data']['agent']['session'] = {'id':'session-'+str(n)}
         self.ext.resources[target] = resource
         record = {'resource':target, 'session':{'id':'session-'+str(n)}, 'account_unknown':False}
+        if terminal:
+            resource.update(kind='terminal', principal='p:terminal-' + str(n))
+            record.update(runtime='tier1-pi', principal=resource['principal'])
+            self.ext.entries['doc/agents/terminals/' + target] = entry({'session': record['session'],
+                'pull': {'points': {'idle': {'precision': 'exact'}}, 'insert': 'context', 'evidence': 'none'}})
         self.ext.entries[PREFIX + view] = entry(record)
-        self.ext.entries['view/' + view] = entry({'kind':'panel', 'owner':'agents', 'resource':target})
+        self.ext.entries['view/' + view] = entry({'kind':'terminal', 'resource':target} if terminal else
+                                                {'kind':'panel', 'owner':'agents', 'resource':target})
         pause = self.restore.pause_resource(target)
         self.attempts.put(view, {'epoch':self.ext.epoch, 'resource':target, 'source':source,
                                  'pause_receipt':pause.get('receipt'), 'state':'resumed', 'reason':'restart'})
@@ -60,6 +67,48 @@ class Cascade(unittest.TestCase):
     def unpause(self, n):
         self.ext.actor = 'p:owner'
         return self.restore.unpause({'view':'v'+str(n)})
+
+    def test_each_selected_terminal_gets_receive_under_owner_proof_before_cascade_opens(self):
+        for terminal_root in (False, True):
+            for order in ((1, 2), (2, 1)):
+                with self.subTest(terminal_root=terminal_root, order=order):
+                    self.setUp()
+                    for n in order:
+                        self.restored(n, terminal=n == 2 or terminal_root)
+                    self.assertEqual(self.ext.value(MEMBERS + 'r12')['reports_to'], 'r11')
+                    result = self.unpause(1)
+                    self.assertEqual(set(result['targets']), {'r11', 'r12'})
+                    expected = (1, 2) if terminal_root else (2,)
+                    for n in expected:
+                        self.assertEqual(self.ext.value(GRANTS + 'tier1-r1' + str(n)), {
+                            'who': 'p:terminal-' + str(n), 'on': 'agent:r1' + str(n), 'can': ['receive']})
+                        self.assertEqual(self.attempts.get('v' + str(n))['state'], 'unpaused')
+                    self.assertEqual(self.f.engine.permits, {'r11', 'r12'})
+                    self.assertFalse(self.f.ledger)
+
+    def test_terminal_receive_refusal_skips_child_without_opening_its_gate(self):
+        self.restored(1); self.restored(2, terminal=True)
+        original = self.ext.invoke
+
+        def refused(name, args):
+            if name == 'coord.grants':
+                raise VqroError('receive grant refused', 'no_grant')
+            return original(name, args)
+
+        self.ext.invoke = refused
+        result = self.unpause(1)
+        self.assertEqual(self.f.engine.permits, {'r11'})
+        self.assertEqual(self.attempts.get('v2')['state'], 'resumed')
+        self.assertIn('receive grant unconfirmed', next(row['reason'] for row in result['members'] if row['agent'] == 'r12'))
+
+    def test_newer_terminal_child_pause_gets_neither_receive_nor_resume(self):
+        self.restored(1); self.restored(2, terminal=True)
+        self.ext.actor = 'p:owner'
+        self.invoke('coord.scope', {'op': self.f.op(), 'scope': 'agent:r12', 'action': 'pause', 'reason': 'review',
+                    'expect': self.f.engine.scope_preview('agent:r12')['expect']})
+        self.unpause(1)
+        self.assertIsNone(self.ext.value(GRANTS + 'tier1-r12'))
+        self.assertEqual(self.f.engine.permits, {'r11'})
 
     def test_parent_first_and_child_first_produce_same_subtree(self):
         for order in ((1,2,3,4),(3,4,2,1)):

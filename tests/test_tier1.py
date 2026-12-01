@@ -63,6 +63,7 @@ class Tier1Tests(unittest.TestCase):
         self.ext.run = hook_output  # Instance-local: other suites also reuse this fixture directly.
 
     def tearDown(self):
+        self.record_patch.stop()  # also used by manually managed account-suite fixtures
         self.env.stop()
         self.temp.cleanup()
 
