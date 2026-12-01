@@ -23,12 +23,33 @@ pub struct Tail {
     pub omitted: bool,
     pub bytes_read: usize,
 }
+fn qualified_platform(windows: bool) -> Result<(), String> {
+    if windows {
+        Err("earlier messages could not be shown (Claude transcript paths are unqualified on Windows)".into())
+    } else {
+        Ok(())
+    }
+}
+fn qualified_path(value: &str) -> Result<(), String> {
+    // Native config uses raw nullish env selection, NFC, then Node path.join.
+    // Only this ASCII, nonempty, non-dot subset is qualified without reproducing those transforms.
+    if value.is_empty()
+        || !value.is_ascii()
+        || value.chars().any(char::is_control)
+        || value.split('/').any(|part| matches!(part, "." | ".."))
+        || value.contains("//")
+    {
+        return Err("earlier messages could not be shown (unsupported exact Claude transcript path mapping)".into());
+    }
+    Ok(())
+}
 impl Request {
     pub fn from_launch(
         session: &str,
         cwd: &Path,
         env: &HashMap<String, String>,
     ) -> Result<Self, String> {
+        qualified_platform(cfg!(windows))?;
         if session.is_empty()
             || session.len() > 128
             || !session
@@ -52,6 +73,7 @@ impl Request {
             .to_str()
             .filter(|_| cwd.is_absolute())
             .ok_or("earlier messages could not be shown (exact working directory unavailable)")?;
+        qualified_path(cwd_text)?;
         let slug: String = cwd_text
             .encode_utf16()
             .map(|c| {
@@ -68,7 +90,8 @@ impl Request {
                 "earlier messages could not be shown (unsupported transcript location)".into(),
             );
         }
-        let config = if let Some(config) = env.get("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        let config = if let Some(config) = env.get("CLAUDE_CONFIG_DIR") {
+            qualified_path(config)?;
             let path = PathBuf::from(config);
             if path.is_absolute() {
                 path
@@ -76,15 +99,14 @@ impl Request {
                 cwd.join(path)
             }
         } else {
-            let home = if cfg!(windows) {
-                env.get("USERPROFILE").or_else(|| env.get("HOME"))
-            } else {
-                env.get("HOME")
-            };
-            let home = home
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
+            let home = env
+                .get("HOME")
                 .ok_or("earlier messages could not be shown (launch home unavailable)")?;
+            qualified_path(home)?;
+            let home = PathBuf::from(home);
+            if !home.is_absolute() {
+                return Err("earlier messages could not be shown (launch home unavailable)".into());
+            }
             home.join(".claude")
         };
         Ok(Self {
@@ -220,6 +242,7 @@ fn recognize(
     )))
 }
 pub fn read(req: &Request, version: &str) -> Result<Tail, String> {
+    qualified_platform(cfg!(windows))?;
     if version != "2.1.329" {
         return Err(FORMAT.into());
     }
@@ -371,4 +394,34 @@ pub fn read(req: &Request, version: &str) -> Result<Tail, String> {
         omitted,
         bytes_read,
     })
+}
+
+#[cfg(test)]
+mod path_qualification_tests {
+    use super::*;
+    #[test]
+    fn windows_is_refused_before_any_candidate_is_opened() {
+        assert!(
+            qualified_platform(true)
+                .unwrap_err()
+                .contains("could not be shown")
+        );
+        assert!(qualified_platform(false).is_ok());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_native_entry_points_refuse_even_ascii_paths() {
+        let env = HashMap::from([("CLAUDE_CONFIG_DIR".into(), r"C:\config".into())]);
+        assert!(
+            Request::from_launch("safe-id", Path::new(r"C:\work"), &env)
+                .unwrap_err()
+                .contains("Windows")
+        );
+        let request = Request {
+            path: r"C:\must-not-open.jsonl".into(),
+            session: "safe-id".into(),
+            cwd: r"C:\work".into(),
+        };
+        assert!(read(&request, "2.1.329").unwrap_err().contains("Windows"));
+    }
 }

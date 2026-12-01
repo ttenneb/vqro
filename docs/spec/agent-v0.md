@@ -139,7 +139,10 @@ fail with `still loading earlier messages` at their own deadline. Process-level 
 Native peers without this optional discard support retain the earlier-messages-not-shown fallback.
 Claude may additionally show earlier messages from its own exact transcript file as a labelled **extra**,
 not a native history capability: the internal format can change. The version-qualified read-only reader
-uses only the restored session and launch config/home/cwd, never enumerates sessions, reads at most the
+uses only the restored session and launch config/home/cwd, never enumerates sessions, and refuses
+unqualified path mappings before reading (Windows entirely; non-ASCII, explicit empty config, lexical
+`.`/`..`, repeated separators, and unsupported location overrides). This extra remains unavailable
+with a visible notice on those inputs; the runtime itself is unaffected. The reader reads at most the
 last 512 KiB (dropping a partial first line), and projects at most 128 historical items from the active
 parent chain only. The newest explicit native leaf checkpoint selects that chain; without one, only
 an unambiguous single leaf is usable. Newer conversation rows invalidate an older checkpoint's

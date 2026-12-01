@@ -30,8 +30,16 @@ Byte offsets identify the inspected embedded JavaScript, not a stable API:
 - 308499946–308500207: `CLAUDE_CODE_PROJECT_DIR_NAME` may override the directory segment in
   some configurations. This reader refuses that override. Config home comes from the exact
   child launch environment (`CLAUDE_CONFIG_DIR`, else platform home plus `.claude`); no
-  ambient profile discovery. Paths use standard platform path joining; cwd encoding uses
-  JavaScript UTF-16 code-unit semantics, including non-BMP characters.
+  ambient profile discovery. The exact inspected config expression at offset 308499946 is
+  `(hAt() ?? join(O(), ".claude")).normalize("NFC")`, where `hAt()` returns the raw
+  `CLAUDE_CONFIG_DIR` environment value. `Ym()` and `aA()` use Node path joining, which
+  normalizes lexical dot segments. Rather than emulate NFC or choose a different candidate,
+  this reader **refuses** explicit empty config, every non-ASCII config/home/cwd, any literal
+  `.` or `..` path component, and repeated separators before opening a file. The supported
+  ASCII subset is already NFC. Cwd comes from the bridge's canonical launch directory.
+  All Windows transcript paths are currently unqualified and refused, including ASCII paths;
+  the agent continues normally with a visible could-not-be-shown notice. The slug encoder
+  retains JavaScript UTF-16 semantics, but this does not qualify non-ASCII path inputs.
 - 320252892 and 320305584: persisted envelopes contain `cwd`, `sessionId`, `version`,
   `parentUuid`, `isSidechain` and the native message. Every projected root message must match
   the exact session, cwd and supported version; sidechains are not folded into root history.

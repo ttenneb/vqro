@@ -1,4 +1,5 @@
 //! Synthetic transcripts only; no native executable, login, RPC or model.
+#![cfg(not(windows))] // Windows transcript mapping is explicitly unqualified; unit tests cover refusal.
 use serde_json::json;
 use std::collections::HashMap;
 use vqro::claude_code::history::{MAX_BYTES, Request, read};
@@ -246,6 +247,36 @@ fn live_activity_after_resume_discards_late_history() {
             .journal
             .entity("message", "transcript-history:u1")
             .is_none()
+    );
+}
+#[test]
+fn unsupported_empty_unicode_and_dot_config_paths_are_refused_before_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut accepted = Vec::new();
+    for config in [
+        "".to_string(),
+        dir.path()
+            .join("cafe\u{0301}")
+            .to_string_lossy()
+            .into_owned(),
+        dir.path()
+            .join("absent/../config")
+            .to_string_lossy()
+            .into_owned(),
+        dir.path().join("./config").to_string_lossy().into_owned(),
+    ] {
+        let env = HashMap::from([
+            ("CLAUDE_CONFIG_DIR".into(), config),
+            ("HOME".into(), dir.path().to_string_lossy().into_owned()),
+        ]);
+        match Request::from_launch("safe-id", dir.path(), &env) {
+            Ok(_) => accepted.push(env["CLAUDE_CONFIG_DIR"].clone()),
+            Err(reason) => assert!(reason.contains("could not be shown")),
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "unsupported mappings accepted: {accepted:?}"
     );
 }
 #[test]
