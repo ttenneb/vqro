@@ -338,7 +338,15 @@ class Tier1:
                 raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
             raise
         # The refusal boundary ends BEFORE dispatch: even unavailable/timeout here can be uncertain.
-        result = self.ext.vqro.call("resource.spawn", params)  # exactly once, never retried
+        try:
+            result = self.ext.vqro.call("resource.spawn", params)  # exactly once, never retried
+        except VqroError as error:
+            # Providers may return arbitrary kinds. Only our preparation boundary can
+            # assert this marker: a colliding dispatch reply is not no-effect evidence.
+            if restoring and error.kind == PRE_SPAWN_REFUSED:
+                raise VqroError(str(error), 'indeterminate',
+                                data={'outcome': 'indeterminate', 'native_kind': error.kind}) from None
+            raise
         rid = result["resource"]["id"]
         problems = []
         # One ordinary attributed transaction initializes the new endpoint: its declaration (with the nonce the

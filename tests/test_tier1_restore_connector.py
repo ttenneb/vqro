@@ -9,6 +9,7 @@ from unittest.mock import patch
 import test_tier1_restore as policy_fixture
 import tier1
 from agent_restore import PREFIX
+from vqro_ext import VqroError
 
 
 class RefusalConnector(unittest.TestCase):
@@ -47,6 +48,37 @@ class RefusalConnector(unittest.TestCase):
         self.assertEqual(ext.value('view/pane')['resource'], 'shell-1')
         self.assertIsNone(ext.value(PREFIX + 'pane'))
         self.assertTrue(any('account extension unavailable' in text for text, _ in ext.notices))
+
+    def test_reserved_refusal_kind_from_native_dispatch_cannot_authorize_second_spawn(self):
+        fixture = policy_fixture.TerminalRestore()
+        fixture.setUp()
+        ext = fixture.ext
+        ext.value = lambda key, default=None: copy.deepcopy(ext.entries.get(key, {}).get('value', default))
+        native = {'id': 'native', 'cwd': '/work', 'file': '/native/session.jsonl'}
+        ext.entries[PREFIX + 'pane']['value'].update(runtime='tier1-pi', argv=['pi'], session=native)
+        ext.entries['doc/agents/terminals/old']['value']['session'] = native
+        launcher = tier1.Tier1.__new__(tier1.Tier1)
+        launcher.ext = ext
+        launcher.restore_lock = threading.Lock()
+        launcher.restore_attempted = set()
+        original_invoke, original_call = ext.invoke, ext.call
+
+        def invoke(name, args):
+            return launcher.restore(args) if name == 'tier1.restore' else original_invoke(name, args)
+
+        def dispatched(method, args):
+            result = original_call(method, args)
+            if method == 'resource.spawn':
+                raise VqroError('adapter returned a colliding error kind after dispatch', tier1.PRE_SPAWN_REFUSED)
+            return result
+
+        ext.invoke, ext.call = invoke, dispatched
+        fixture.stopped()
+        fixture.policy.reconcile()
+        self.assertEqual(len(fixture.shells), 1, 'one native dispatch, never a plain-shell second spawn')
+        self.assertIn('argv', fixture.shells[0])
+        self.assertEqual(ext.value('view/pane')['resource'], 'old')
+        self.assertEqual(fixture.attempts.get('pane')['state'], 'claimed')
 
 
 if __name__ == '__main__':
