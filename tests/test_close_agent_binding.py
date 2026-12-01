@@ -74,6 +74,23 @@ class CloseAgentBinding(unittest.TestCase):
                     else:fixture.close(**action['args'])
                 self.assertFalse(any(name in ('agents.stop','resource.kill','resource.spawn') for name,_ in core.calls))
 
+    def test_idle_direct_close_also_preserves_replacement_if_stop_rebinds(self):
+        for kind in ('panes','tabs'):
+            with self.subTest(kind=kind):
+                core,view,context,close=self.fixture(kind)
+                core.resources['r9']['status']['state']='idle'
+                invoke=core.invoke
+                def rebind_after_stop(name,args=None):
+                    result=invoke(name,args)
+                    if name=='agents.stop':core.handlers['agents.bind']({'view':view,'resource':'r10'})
+                    return result
+                core.invoke=rebind_after_stop;core.calls.clear()
+                with self.assertRaisesRegex(VqroError,'stop was already requested'):
+                    close({'context':context})  # no popup/captured args: this is an idle close
+                self.assertEqual([args['resource'] for name,args in core.calls if name=='agents.stop'],['r9'])
+                self.assertIn(view,str(core.value('layout/main')))
+                self.assertEqual(core.value('view/'+view)['resource'],'r10')
+
     def test_rebind_during_stop_preserves_replacement_and_reports_effect_honestly(self):
         for kind in ('panes','tabs'):
             with self.subTest(kind=kind):

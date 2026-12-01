@@ -166,6 +166,7 @@ def close_tab(args):
         raise VqroError("that tab is gone", "conflict")
     closing = views_in(tabs["tabs"][i]["node"])
     targets = close_targets(ext, closing, args)
+    guarded = dict(args, _close_targets=targets)
     others = [v for k, e in ext.entries.items() if k.startswith("layout/") for v in views_in(e["value"])]
     for v in closing:
         if v in others:
@@ -187,7 +188,7 @@ def close_tab(args):
             return confirm_popup(ext, CLOSE_CONFIRM, reasons=[], problem=f"Couldn't stop {rid}: {error}", **confirm)
     shell = Shell()  # shared by retries: one new shell at most
     try:
-        return remove_tab(args, key, ver, root, tabs, i, shell) if not ending else close_after_stop(args, closing, shell)
+        return remove_tab(args, key, ver, root, tabs, i, shell) if not ending else close_after_stop(guarded, closing, shell)
     except VqroError as error:
         shell.orphaned(error)  # only says something when a new shell was started but not shown
         raise

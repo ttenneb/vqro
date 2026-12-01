@@ -102,6 +102,7 @@ def close(args):
         raise VqroError('pane changed; reopen close confirmation; nothing stopped or closed', 'stale')
     ctx = dict(ctx, view=view)
     targets = close_targets(ext, [view] if view else [], args)
+    guarded = dict(args, _close_targets=targets)
     rid = view_resource(ext, view) if view else None
     elsewhere = [v for k, e in ext.entries.items() if k.startswith("layout/") for v in views_in(e["value"])]
     if view in elsewhere:
@@ -133,7 +134,7 @@ def close(args):
             now = copy.deepcopy(ext.value(key))
             if now is None or (node_at(now, ctx["path"]) or {}).get("view") != view:
                 raise VqroError("stopped it, but the pane moved meanwhile; close it again", "invalid")
-            close_targets(ext, [view] if view else [], args, after_stop=True)
+            close_targets(ext, [view] if view else [], guarded, after_stop=True)
             return remove_pane(args, ctx, key, ext.version(key), now)
         ext.fresh()
         reply = ext.retrying(attempt) or {"client": {}}
