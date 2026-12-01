@@ -2,7 +2,7 @@
 
 **Slice 1, 2026-12-01: design/fixtures only; no task authority or board implemented.**
 The human authorized building shared tasks, including capacity configurable **up as well as down**.
-Only this documentation/fixture slice is proceeding while the upward-capacity analysis is pending.
+The human selected option A below after independent capacity review; subsequent slices may now proceed.
 This document does not change the implemented [core protocol](core-protocol.md) or silently remove
 [coordination-v0 §11](coordination-v0.md#11-out-of-scope-v0)'s task-engine exclusion.
 
@@ -12,7 +12,8 @@ This document does not change the implemented [core protocol](core-protocol.md) 
   Project filters organize data; they do not provide confidentiality.
 - Default admission: **1024 retained full tasks** (unfinished and finished together), **256 online archive
   summaries/markers**. Both settings must be raisable above defaults, within an explicitly declared,
-  qualified hard bound. **OPEN: the upward bound and its storage mechanism. Do not choose a ceiling yet.**
+  qualified hard bound. **Human-selected A: 1..1100 tasks and 1..512 markers, both maxima together, in one
+  proposed 16 MiB domain.** This is decided scope, not measured implementation safety.
 - Workers do not accept their own results by default. An explicit human override must be attributed and reasoned.
   Coordinator/reviewer acceptance refers to an exact submitted report and definition, not a runtime completion.
 - No automatic takeover of silent workers. Inspect evidence and explicitly reconcile or reassign.
@@ -48,7 +49,7 @@ Undoing settings changes admission, not protected task evidence. No physical shr
 reassignment or claim reset follows a setting change.
 
 The declarative scenarios in `tests/fixtures/tasking/admission.json` cover these obligations. Their `hard` and
-`above_default` references deliberately leave actual upward ceilings unresolved. Slice 1 checks fixture integrity
+`above_default` references resolve against the selected 1100/512 bounds. Slice 1 checks fixture integrity
 and budget arithmetic only, **not runtime admission conformance**. A later task authority must execute the full
 ordered scenario, compare public results/status and verify retained authority/evidence after every step.
 
@@ -85,7 +86,7 @@ not resurrect protected authority; corrupt files remain retained and fail closed
 
 ## 4. Baseline 16 MiB design and what it needs
 
-**Design baseline, not a final upward-capacity decision:** one bounded protected non-undo domain, owned by the
+**Selected storage design, still requiring generic core changes/qualification:** one bounded protected non-undo domain, owned by the
 replaceable tasking extension, with all task/graph/receipt/acceptance changes in the same atomic transaction.
 No task schema or policy in core. Sharding currently needs owner-limit changes and cross-domain consistency;
 pretend extension owners and private persistence are not alternatives. Keep using generic primitives.
@@ -123,18 +124,17 @@ portability or runtime conformance claim follows from arithmetic or existing coo
 
 ## 5. Open work and release boundary
 
-- **OPEN: configurable up — human choice/communication pending.** Independently reviewed capacity analysis
-  recommends a bounded 1100-task / 512-marker rectangle in the same proposed 16 MiB domain, defaults unchanged.
+- **DECIDED: configurable up, option A (human decision relayed 2026-12-01).** The selected bounded rectangle is
+  1100 tasks / 512 markers in one proposed 16 MiB domain, defaults unchanged.
   With unchanged other envelopes and complete-map punctuation, this needs 16,701,852 B / 3728 reserved records,
   leaving only 75,364 B. Index/catalogue/graph funding must be re-derived at both maxima together; arithmetic is
   not encoded-capacity or performance qualification. The provisional full-program estimate becomes 15 hours agent
   work + 7.5 hours build/test/review waits (previously 14 + 7); no comparable measured implementation throughput
   supports these bottom-up forecasts. The modest approximately 7% task increase may not meet the human's intended
-  growth. An explicit larger alternative, 2048 tasks / 512 markers, needs a proposed 32 MiB domain and 64 MiB
-  generic aggregate ceiling (30,028,598 B funding), forecast 17 hours work + 9 hours waits. These are alternatives,
-  not selected bounds or authorized core changes. Do not silently choose the smaller option. The lead must
-  communicate capacity/design/estimate to the human before proceeding beyond slice 1. Until the chosen bounds
-  land, fixture ceilings stay symbolic; the default funding table remains a baseline, not the maximum test load.
+  growth; the human nevertheless explicitly chose A after receiving the alternatives/estimate. The larger
+  2048-task / 512-marker alternative (32 MiB domain / 64 MiB aggregate, 17 hours work + 9 hours waits) is not
+  selected. Subsequent slices proceed with A; generic 16 MiB support and encoded/index/maximum-load qualification
+  remain required before live use. The default funding table remains a baseline, not the maximum test load.
 - Shared task grant vocabulary/project-target authorization must be upgraded consistently across coordination
   consumers before any task rights are seeded. Reuse common grant semantics, not task-side copies.
 - Task lifecycle/graph/report/acceptance/export implementation, CLI/Pi access and board are later slices.

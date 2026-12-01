@@ -708,20 +708,22 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   oversized tab, closed lazy publication, unrelated update, snapshot and nested/detail state. Quick gate: 9/9 passed,
   zero skips; no live session, backend, installation or full-gate claim.
 
-## Shared tasking slice 1 (2026-12-01, in progress)
+## Shared tasking slice 1 (2026-12-01, checks in progress)
 
 - `spec/tasking-v0.md` records the authorized shared-board direction, default 1024 retained tasks / 256 archive
   markers, no default worker self-acceptance, no automatic takeover, workspace-wide reads and queue-head authority cut.
-- Admission fixtures and four integrity/arithmetic checks cover lower/raise (including above default), invalid
+- Admission fixtures and five integrity/arithmetic checks cover lower/raise (including above default), invalid
   settings, evidence preservation and funded recovery. These are a test skeleton, not runtime conformance.
 - Source audit: current per-domain maximum 8 MiB / 4096 records; 16 domains / 32 MiB aggregate. Baseline 16 MiB
   funding totals 15,505,820 B including complete-map punctuation/recovery reserve; current core cannot admit it.
   No core changes here. Independent review caught the omitted 2-byte map envelope; corrected with explicit funding.
-- Reviewed capacity analysis recommends 1100 tasks / 512 markers in 16 MiB (15 h work + 7.5 h waits), or explicitly
-  2048 / 512 with proposed 32 MiB domain / 64 MiB aggregate (17 h + 9 h). Neither is selected or qualified.
-  **OPEN:** upward ceilings/storage choice pending lead-to-human communication; symbolic fixture ceilings remain.
-  No slice beyond this one proceeds yet. Quick gate awaited shared admission for 12 minutes then timed out before
-  running; independent corrected-pin recheck pending. No install or live-state measurement.
+- Human selected reviewed option A: defaults 1024 / 256, configurable 1..1100 tasks / 1..512 markers, both maxima
+  together in one proposed 16 MiB domain; program forecast 15 h work + 7.5 h waits. Max funding 16,701,852 B /
+  3728 records leaves 75,364 B; encoded/index/maximum-load safety is not yet qualified. Larger 32/64 MiB alternative
+  is not selected. Slice 2 shared-grant compatibility may proceed after this slice's checks.
+- Independent review passed corrected baseline 91771e46; selected-A delta recheck pending. First quick gate waited
+  12 minutes without admission; second passed zero-warning build and Rust tests but timed out during Python tests.
+  Warm-target rerun pending. No install or live-state measurement.
 
 ## Current layout row without a tag (2026-11-30)
 

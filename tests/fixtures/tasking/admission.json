@@ -2,7 +2,7 @@
   "version": 0,
   "status": "contract-fixtures-not-runtime-conformance",
   "defaults": {"retained_tasks": 1024, "archive_markers": 256},
-  "hard_bounds": null,
+  "hard_bounds": {"retained_tasks": 1100, "archive_markers": 512},
   "symbols": {
     "above_default": "A qualified integer strictly above this class default and at most its hard bound",
     "hard": "The separately chosen qualified hard bound for this class",
@@ -83,5 +83,12 @@
     "expected_pre_reserve_bytes": 13828098,
     "expected_total_bytes": 15505820,
     "expected_total_records": 3396
+  },
+  "maximum_funding": {
+    "retained_tasks": 1100,
+    "archive_markers": 512,
+    "expected_total_bytes": 16701852,
+    "expected_total_records": 3728,
+    "expected_headroom_bytes": 75364
   }
 }

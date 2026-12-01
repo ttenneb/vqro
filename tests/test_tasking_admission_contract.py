@@ -2,7 +2,7 @@
 
 The future authority harness must execute these ordered scenarios through public
 commands and compare authority/evidence after every step. No task engine exists
-here; keeping symbolic ceilings prevents a test-only number becoming product policy.
+here; symbolic scenario references resolve to the explicitly human-selected bounds.
 """
 import json
 from pathlib import Path
@@ -16,10 +16,12 @@ class TaskingAdmissionContractTests(unittest.TestCase):
     def setUp(self):
         self.contract = json.loads(FIXTURE.read_text())
 
-    def test_direction_and_unresolved_upward_bounds_are_explicit(self):
+    def test_direction_and_selected_upward_bounds_are_explicit(self):
         self.assertEqual(self.contract["status"], "contract-fixtures-not-runtime-conformance")
         self.assertEqual(self.contract["defaults"], {"retained_tasks": 1024, "archive_markers": 256})
-        self.assertIsNone(self.contract["hard_bounds"])
+        self.assertEqual(self.contract["hard_bounds"], {"retained_tasks": 1100, "archive_markers": 512})
+        for name, default in self.contract["defaults"].items():
+            self.assertGreater(self.contract["hard_bounds"][name], default)
         self.assertEqual(set(self.contract["symbols"]), {"above_default", "hard", "over_hard"})
         self.assertEqual(set(self.contract["classes"]), set(self.contract["defaults"]))
 
@@ -76,6 +78,21 @@ class TaskingAdmissionContractTests(unittest.TestCase):
         # Source-audited hypothetical aggregate, not a query of live declarations.
         self.assertEqual(32 * 1024 * 1024 - budget["domain_bytes"] - 4 * 1024 * 1024,
                          12 * 1024 * 1024)
+
+    def test_both_selected_maxima_fit_together_with_unchanged_other_envelopes(self):
+        budget = self.contract["default_funding"]
+        maximum = self.contract["maximum_funding"]
+        task_delta = maximum["retained_tasks"] - self.contract["defaults"]["retained_tasks"]
+        marker_delta = maximum["archive_markers"] - self.contract["defaults"]["archive_markers"]
+        self.assertEqual(maximum["retained_tasks"], self.contract["hard_bounds"]["retained_tasks"])
+        self.assertEqual(maximum["archive_markers"], self.contract["hard_bounds"]["archive_markers"])
+        total = budget["expected_total_bytes"] + task_delta * 12288 + marker_delta * 1024
+        self.assertEqual(total, maximum["expected_total_bytes"])
+        self.assertEqual(budget["domain_bytes"] - total, maximum["expected_headroom_bytes"])
+        self.assertGreaterEqual(maximum["expected_headroom_bytes"], 0)
+        records = budget["expected_total_records"] + task_delta + marker_delta
+        self.assertEqual(records, maximum["expected_total_records"])
+        self.assertLessEqual(records, budget["domain_records"])
 
 
 if __name__ == "__main__":
