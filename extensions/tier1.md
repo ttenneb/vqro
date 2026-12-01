@@ -60,8 +60,10 @@ updates the existing `doc/agents/terminals/<rN>` declaration with
 `session: {id, cwd, file?}`. These are Pi's `sessionManager.getSessionId()`, `ctx.cwd`, and
 `sessionManager.getSessionFile()`; an ephemeral session has no `file`. No transcript, title or argv is inspected.
 The write preserves the rest of the declaration and uses its version as a compare-and-set, attributed to the
-plugin's hello principal. Missing declarations are not created; refused or uncertain writes are not retried.
-Reporting failure does not prevent inbox startup. This observation alone makes no restore guarantee.
+plugin's hello principal. Missing declarations are not created; refused or uncertain operations are not replayed.
+A later reconnect hello makes a fresh observation: it reads the current native session and declaration/version
+again, rather than resending the previous CAS. Reporting failure does not prevent inbox startup. This observation
+alone makes no restore guarantee.
 
 Synthetic coverage: `tests/test_pi_pull_session.py` runs public Pi hook fakes against a private wire peer
 (no Pi runtime, model or login), covering startup/switch, preserved declarations, CAS, missing declarations,

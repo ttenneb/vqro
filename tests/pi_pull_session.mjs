@@ -12,7 +12,7 @@ process.env.VQRO_AGENT = 'r1';
 process.env.VQRO_PRINCIPAL = 'p:synthetic';
 const {createPlugin} = await import('../integrations/pi/vqro-pull.ts');
 const declaration = {pull: {points: {}}, launch: 'nonce', app: 'pi', extra: 'preserved'};
-let entry, failure, requests = [];
+let entry, failure, onLost, onApplied, requests = [];
 const sockets = new Set();
 const server = net.createServer(socket => {
   sockets.add(socket);
@@ -30,12 +30,20 @@ const server = net.createServer(socket => {
       if (request.method === 'workspace.get') result = entry;
       if (request.method === 'workspace.apply') {
         if (failure === 'lost') { socket.destroy(); continue; }
+        if (failure === 'lost-once') {
+          entry = {version: entry.version + 1, value: request.params.ops[0].value};
+          failure = undefined;
+          onLost();
+          socket.destroy();
+          continue;
+        }
         if (failure) {
           socket.write(JSON.stringify({id: request.id, error: {message: failure}}) + '\n');
           continue;
         }
         assert.equal(request.params.ops[0].expect, entry.version);
         entry = {version: entry.version + 1, value: request.params.ops[0].value};
+        onApplied?.();
       }
       if (request.method === 'command.invoke') result = {state: 'reconciled', epoch: 'test'};
       socket.write(JSON.stringify({id: request.id, result}) + '\n');
@@ -75,7 +83,40 @@ try {
       await Promise.all(closed);
     }
   }
-  console.log('PASS Pi native session observations (startup, switch, CAS, missing, conflict, lost, ephemeral, unknown)');
+  // A reply lost after commit is not replayed. Reconnect observes the runtime and declaration afresh.
+  entry = {version: 7, value: {...declaration}};
+  requests = [];
+  failure = 'lost-once';
+  let id = 'before-loss';
+  const ctx = context(id, '/native/before.jsonl');
+  ctx.sessionManager.getSessionId = () => id;
+  ctx.sessionManager.getSessionFile = () => `/native/${id}.jsonl`;
+  onLost = () => {
+    id = 'after-loss';
+    entry = {version: 9, value: {...entry.value, extra: 'changed-after-commit'}};
+  };
+  let resolveApplied;
+  const applied = new Promise(resolve => { resolveApplied = resolve; });
+  onApplied = resolveApplied;
+  const handlers = new Map();
+  createPlugin()({on: (event, handler) => handlers.set(event, handler)});
+  let deadline;
+  try {
+    await handlers.get('session_start')({}, ctx);
+    await Promise.race([applied, new Promise((_, reject) => {
+      deadline = setTimeout(() => reject(new Error('no reconnect observation')), 3000);
+    })]);
+    assert.equal(requests.filter(r => r.method === 'hello').length, 2);
+    assert.equal(requests.filter(r => r.method === 'workspace.get').length, 2);
+    assert.equal(applies().length, 2);
+    assert.equal(applies()[1].params.ops[0].expect, 9);
+    assert.deepEqual(entry.value, {...declaration, extra: 'changed-after-commit',
+      session: {id: 'after-loss', cwd: '/native/project', file: '/native/after-loss.jsonl'}});
+  } finally {
+    clearTimeout(deadline);
+    await handlers.get('session_shutdown')({});
+  }
+  console.log('PASS Pi native session observations (startup, switch, CAS, missing, conflict, lost, ephemeral, unknown, fresh reconnect)');
 } finally {
   for (const socket of sockets) socket.destroy();
   await new Promise(resolve => server.close(resolve));
