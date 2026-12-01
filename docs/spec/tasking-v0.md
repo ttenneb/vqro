@@ -1,6 +1,6 @@
 # Shared tasking v0 — direction and admission contract
 
-**Slice 1, 2026-12-01: design/fixtures only; no task authority or board implemented.**
+**Slices 1–2, 2026-12-01: direction/fixtures and shared grant compatibility; no task authority or board implemented.**
 The human authorized building shared tasks, including capacity configurable **up as well as down**.
 The human selected option A below after independent capacity review; subsequent slices may now proceed.
 This document does not change the implemented [core protocol](core-protocol.md) or silently remove
@@ -135,8 +135,14 @@ portability or runtime conformance claim follows from arithmetic or existing coo
   2048-task / 512-marker alternative (32 MiB domain / 64 MiB aggregate, 17 hours work + 9 hours waits) is not
   selected. Subsequent slices proceed with A; generic 16 MiB support and encoded/index/maximum-load qualification
   remain required before live use. The default funding table remains a baseline, not the maximum test load.
-- Shared task grant vocabulary/project-target authorization must be upgraded consistently across coordination
-  consumers before any task rights are seeded. Reuse common grant semantics, not task-side copies.
+- Shared task grant vocabulary/project-target authorization is implemented in the common `coordination_policy`
+  module. `Policy.has_task(principal, right, project)` / `require_task` take the core-resolved effective principal,
+  an exact task-family right and the task's recorded project id (not an agent id or a fabricated resource).
+  Instantiate a fresh Policy from one captured configuration/resource snapshot at the task mutation queue head;
+  record its configuration epoch/sequence in the later task decision. This check is not grant-at-commit CAS and
+  does not enforce task lifecycle/worker/reviewer rules by itself. Existing `has`/`require` remain agent-target
+  coordination checks and cannot authorize task rights. All consumers must upgrade together before task grants
+  are seeded; no grant seeding, task transitions or adapter changes occur in slice 2.
 - Task lifecycle/graph/report/acceptance/export implementation, CLI/Pi access and board are later slices.
   Verified export/free must retain source on uncertain I/O; no evidence eviction to make admission fit.
 - No merge, push, install, live session mutation or second-implementation stability claim is authorized by this slice.

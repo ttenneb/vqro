@@ -24,10 +24,12 @@ OWNER = "doc/principals/owner"
 HANDLE = re.compile(r"@[a-z0-9][a-z0-9-]{0,31}(?:/[a-z0-9][a-z0-9-]{0,31}){0,2}\Z")
 AGENT = re.compile(r"r[1-9][0-9]*\Z")
 MODES = frozenset(("start", "boundary", "settle", "preempt", "admit"))
+# Shared grant vocabulary: task policy stays in its extension, not core or adapters.
+TASK_RIGHTS = frozenset(("task.create", "task.manage", "task.work", "task.accept", "task.recover"))
 RIGHTS = frozenset(("send:*", "send:interrupt_then_start", "receive", "interrupt",
                     "answer", "queue", "session", "configure", "command",
                     "inbox.edit_any", "recover", "handover", "names", "membership", "membership.rekey",
-                    "pause", "resume", "stop", "grants.manage")) | {"send:" + m for m in MODES}
+                    "pause", "resume", "stop", "grants.manage")) | {"send:" + m for m in MODES} | TASK_RIGHTS
 OPEN = frozenset(("recorded", "held", "claimed", "unknown"))
 MAX_CONFIG = 16384
 MAX_MEMBERS = 4096
@@ -379,9 +381,11 @@ class Policy:
         if not isinstance(rights, list) or not rights or len(rights) > len(RIGHTS):
             _fail("invalid", "grant needs a bounded list of rights")
         if any(not isinstance(r, str) or r not in RIGHTS for r in rights):
-            _fail("invalid", "unknown coordination right")
+            _fail("invalid", "unknown shared coordination/task right; upgrade grant consumers before seeding new rights")
         if len(set(rights)) != len(rights):
             _fail("invalid", "duplicate grant right")
+        if TASK_RIGHTS.intersection(rights) and not (row["on"] == "*" or row["on"].startswith("project:")):
+            _fail("invalid", "task rights require a project target or *")
         if 'membership.rekey' in rights and (len(rights) != 1 or not row.get('on', '').startswith('agent:')):
             _fail('invalid', 'membership.rekey needs its own exact source-agent grant')
         if row.get("until_ms") is not None:
@@ -457,10 +461,29 @@ class Policy:
         return False
 
     def has(self, principal, right, target):
-        if not isinstance(right, str):
+        if not isinstance(right, str) or right in TASK_RIGHTS:
             return False
         rid = self._target(target)
         return self._has_scope(principal, right, "agent:" + rid)
+
+    def has_task(self, principal, right, project):
+        """Authorize an exact recorded project id, never a fabricated agent target.
+
+        Caller identity must already be core-resolved. The task owner captures a
+        fresh Policy at its queue head; this pure check is not grant-at-commit CAS.
+        Lifecycle/owner/reviewer checks remain the task authority's responsibility.
+        """
+        if not isinstance(right, str) or right not in TASK_RIGHTS:
+            return False
+        project = _string(project, "task project")
+        return self._has_scope(principal, right, "project:" + project)
+
+    def require_task(self, principal, right, project):
+        if not self.has_task(principal, right, project):
+            target = "project:" + _string(project, "task project")
+            if isinstance(right, str) and right in TASK_RIGHTS and self.team_grant_blocked(principal, right, target):
+                _fail("membership_invalid", self.membership_error["message"], configuration=self.membership_error)
+            _fail("no_grant", "task right not granted", right=right, target=target)
 
     def team_grant_blocked(self, principal, right, target):
         if not self.membership_error:

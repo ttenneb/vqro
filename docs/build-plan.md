@@ -708,7 +708,7 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   oversized tab, closed lazy publication, unrelated update, snapshot and nested/detail state. Quick gate: 9/9 passed,
   zero skips; no live session, backend, installation or full-gate claim.
 
-## Shared tasking slice 1 (2026-12-01, checks in progress)
+## Shared tasking slices 1–2 (2026-12-01)
 
 - `spec/tasking-v0.md` records the authorized shared-board direction, default 1024 retained tasks / 256 archive
   markers, no default worker self-acceptance, no automatic takeover, workspace-wide reads and queue-head authority cut.
@@ -721,9 +721,14 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   together in one proposed 16 MiB domain; program forecast 15 h work + 7.5 h waits. Max funding 16,701,852 B /
   3728 records leaves 75,364 B; encoded/index/maximum-load safety is not yet qualified. Larger 32/64 MiB alternative
   is not selected. Slice 2 shared-grant compatibility may proceed after this slice's checks.
-- Independent review passed corrected baseline 91771e46; selected-A delta recheck pending. First quick gate waited
-  12 minutes without admission; second passed zero-warning build and Rust tests but timed out during Python tests.
-  Warm-target rerun pending. No install or live-state measurement.
+- Slice 1 selected-A candidate 778a6181 passed independent review and quick gate 9/9, zero skips, zero warnings,
+  no leftovers. Earlier attempts waited 12 minutes without admission and timed out after build/Rust tests; neither
+  was counted as a pass. Owned-background-service rerun completed. No install or live-state measurement.
+- Slice 2 extends the shared policy vocabulary with five task rights, constrained to project/wildcard targets.
+  Project task authorization reuses existing subjects/expiry/issuance ceilings without inventing an agent. No
+  task grants are seeded; every consuming process must upgrade before such rows are created. Twelve focused tests
+  cover mixed grants/default service, empty projects, dynamic subjects, revocation/expiry/ceilings and malformed
+  membership. Existing policy tests pass (47). Independent review and quick gate pending.
 
 ## Current layout row without a tag (2026-11-30)
 

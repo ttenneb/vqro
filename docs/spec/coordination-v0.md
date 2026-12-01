@@ -223,8 +223,20 @@ matching unexpired grants; no denies, no order), changed through `coord.grants` 
   `queue`, `session`, `configure`, `command`, `inbox.edit_any`, `recover`, `handover`, `names`, `membership`, `membership.rekey`,
   `pause`, `resume`, `stop`, `grants.manage`. Acting for another principal is not a right here: it is a core
   delegation row (§3).
+- Shared task vocabulary: `task.create`, `task.manage`, `task.work`, `task.accept`, `task.recover`. A row containing
+  any task right requires `on: project:<id>` or `*` (including mixed coordination/task rows); no exact-task,
+  agent-target or team-target task scope. Subject selectors retain the existing dynamic semantics. These rights
+  do not authorize inbox controls and inbox rights do not authorize tasks. Task authority additionally checks
+  exact task owner/claim/reviewer/lifecycle; this vocabulary alone implements none of those transitions.
 - `grants.manage` on X grants or revokes rights on X only, never on a wider `on`, never rights it does not hold.
-  Launchers seed `receive` for an agent's plugin through ordinary grants.
+  The same issuance/revocation and expiry ceilings apply to task rights. Launchers seed `receive` for an agent's
+  plugin through ordinary grants.
+- All bundled consumers use `extensions/coordination_policy.py` for validation and authorization. Upgrade the
+  shared module and every consuming process together **before** seeding task grants; no rows are seeded by this
+  compatibility slice. Old validators reject unknown task rights and can fail policy construction for the whole
+  snapshot. Do not bypass this by ignoring unknown rights or filtering rows. Unknown future rights still fail
+  closed with an upgrade diagnostic. Disabled/replacement task extensions do not change coordination grants.
+  Replacement consumers must support this vocabulary and its project-target semantics before task grants exist.
 - A child endpoint's effective controls are the **intersection** of grants and its native capabilities.
 - Checked at `coord.inbox.send` (requested mode), at claim (resolved strategy and each composed step), at take, and in
   Control. Revocation after claim cannot recall work. These are inbox policy, not enforcement on every possible input:
