@@ -64,7 +64,11 @@ for the same native session are fenced for the extension's lifetime. The confirm
 
 Recorded startup prompts, session/fork/transport flags and unrecognized options are refused before spawn.
 Only source-checked configuration flags are accepted for restore; normal explicit initial launches are unchanged.
-Unknown session/file or folder also refuses before spawn. Agent-restore owns binding to the old pane, restart
+Unknown session/file or folder also refuses before spawn. Proven preparation/validation refusals use
+`restore_pre_spawn_refused`, allowing agent-restore to open a plain shell with a visible cause. The refusal
+boundary ends before `resource.spawn` is dispatched: spawn and post-spawn unavailable/timeout errors never
+become that kind, and remain fenced without fallback or replay. Changed durable records and may-live/repeat
+conflicts also retain their non-fallback classification. Agent-restore owns binding to the old pane, restart
 pause, deduplication and plain-shell fallback; terminal spawn alone is never a native resume receipt.
 
 ## Native session observations

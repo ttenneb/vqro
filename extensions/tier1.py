@@ -43,6 +43,7 @@ DEFAULTS = {"claude": ["claude"], "pi": ["pi"]}
 TITLES = {"claude": "Claude", "pi": "Pi"}
 ROUTES = "doc/agents/request-routes/"
 RESTORE_CONFIRM_S = 10
+PRE_SPAWN_REFUSED = 'restore_pre_spawn_refused'
 
 
 def state_dir():
@@ -197,35 +198,38 @@ class Tier1:
             raise VqroError('durable tier-1 restore record changed', 'stale')
         runtime = {'tier1-pi': 'pi', 'tier1-claude': 'claude'}.get(record.get('runtime'))
         if runtime is None:
-            raise VqroError('unsupported tier-1 runtime', 'unsupported')
+            raise VqroError('unsupported tier-1 runtime', PRE_SPAWN_REFUSED)
         if not native_string(record.get('resource')):
-            raise VqroError('recorded source terminal is unavailable', 'unsupported')
+            raise VqroError('recorded source terminal is unavailable', PRE_SPAWN_REFUSED)
         argv = record.get('argv')
-        validate_restore_argv(runtime, argv)
+        try:
+            validate_restore_argv(runtime, argv)
+        except VqroError as error:
+            raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
         if record.get('account_unknown'):
-            raise VqroError('tier-1 account binding is unknown', 'unsupported')
+            raise VqroError('tier-1 account binding is unknown', PRE_SPAWN_REFUSED)
         descriptor = record.get('account')
         account = None
         if descriptor is not None:
             if runtime != 'pi' or not isinstance(descriptor, dict) or not all(
                     key in descriptor for key in ('id', 'provider', 'native_provider', 'kind', 'revision')):
-                raise VqroError('recorded named account lacks an exact native binding', 'unsupported')
+                raise VqroError('recorded named account lacks an exact native binding', PRE_SPAWN_REFUSED)
             try:
                 account, popup = choose_account(self.ext, {'account': descriptor['id'], '_account_revision': descriptor['revision']},
                                                 runtime, 'tier1.' + runtime)
                 if popup or account_descriptor(self.ext, account) != descriptor:
                     raise VqroError('account binding changed', 'stale')
             except VqroError as error:
-                raise VqroError('recorded Pi account ' + label(str(descriptor['id']), 80) + ' unavailable: ' + str(error), 'unsupported') from None
+                raise VqroError('recorded Pi account ' + label(str(descriptor['id']), 80) + ' unavailable: ' + str(error), PRE_SPAWN_REFUSED) from None
         session = record.get('session')
         if not isinstance(session, dict) or not native_string(session.get('id')):
-            raise VqroError('native session identity is unavailable', 'unsupported')
+            raise VqroError('native session identity is unavailable', PRE_SPAWN_REFUSED)
         target = session.get('id') if runtime == 'claude' else session.get('file')
         if not native_string(target) or target.startswith('-'):
-            raise VqroError('native resume target is unavailable', 'unsupported')
+            raise VqroError('native resume target is unavailable', PRE_SPAWN_REFUSED)
         cwd = session.get('cwd') or record.get('cwd')
         if not native_string(cwd):
-            raise VqroError('native session folder is unavailable', 'unsupported')
+            raise VqroError('native session folder is unavailable', PRE_SPAWN_REFUSED)
         # A durable record is not authorization to duplicate a still-running native session.
         for resource in self.ext.vqro.call('resource.list', {}).get('resources', []):
             if resource.get('state') == 'finished':
@@ -241,13 +245,16 @@ class Tier1:
                 raise VqroError('native session may still be running elsewhere', 'conflict')
         settings = self.ext.value(SETTINGS, DEFAULTS)
         if not native_string(record.get('provider')):
-            raise VqroError('recorded backend is unavailable', 'unsupported')
+            raise VqroError('recorded backend is unavailable', PRE_SPAWN_REFUSED)
         attempt = (runtime, session['id'])
         with self.restore_lock:
             if attempt in self.restore_attempted:
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
             self.restore_attempted.add(attempt)  # fence even an uncertain spawn reply
-        resumed_argv = [*provider_argv(argv, account), '--resume' if runtime == 'claude' else '--session', target]
+        try:
+            resumed_argv = [*provider_argv(argv, account), '--resume' if runtime == 'claude' else '--session', target]
+        except VqroError as error:
+            raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
         result = self.spawn(runtime, resumed_argv, settings, cwd, account, launcher_argv=argv, descriptor=descriptor,
                             restoring=True, provider=record['provider'])
         observed = self.confirm_restore(result['resource'], session['id'])
@@ -275,10 +282,8 @@ class Tier1:
                 return {'outcome': 'unknown'}
             time.sleep(0.1)
 
-    def spawn(self, runtime, argv, settings, cwd, account, *, launcher_argv=None, descriptor=None, restoring=False, provider=None):
-        """Shared one-shot terminal launch. No tabs, input or inbox resume here."""
-        launcher = {'runtime': runtime, 'argv': list(launcher_argv if launcher_argv is not None else argv), 'cwd': cwd,
-                    'account': descriptor}
+    def prepare_spawn(self, runtime, argv, settings, cwd, account, *, restoring=False, provider=None):
+        """Build runtime wiring only. This function must never dispatch resource.spawn."""
         nonce, principal = uuid.uuid4().hex, "p:" + uuid.uuid4().hex
         if runtime == "claude":
             hook = find_hook(settings.get("hook") if isinstance(settings, dict) else None)
@@ -319,6 +324,20 @@ class Tier1:
             params["cwd"] = cwd
         if provider:
             params['provider'] = provider
+        return nonce, principal, declaration, params
+
+    def spawn(self, runtime, argv, settings, cwd, account, *, launcher_argv=None, descriptor=None, restoring=False, provider=None):
+        """Shared one-shot launch; only preparation errors prove no terminal effect was attempted."""
+        launcher = {'runtime': runtime, 'argv': list(launcher_argv if launcher_argv is not None else argv), 'cwd': cwd,
+                    'account': descriptor}
+        try:
+            nonce, principal, declaration, params = self.prepare_spawn(runtime, argv, settings, cwd, account,
+                                                                      restoring=restoring, provider=provider)
+        except (VqroError, OSError, ValueError, KeyError) as error:
+            if restoring:
+                raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
+            raise
+        # The refusal boundary ends BEFORE dispatch: even unavailable/timeout here can be uncertain.
         result = self.ext.vqro.call("resource.spawn", params)  # exactly once, never retried
         rid = result["resource"]["id"]
         problems = []

@@ -273,8 +273,9 @@ class Tier1Tests(unittest.TestCase):
                           ['--fork-session'], ['--session-id', 'other'], ['--output-format', 'json'], ['--unknown']]}
         for runtime, options in bad.items():
             for option in options:
-                with self.subTest(runtime=runtime, option=option), self.assertRaises(VqroError):
+                with self.subTest(runtime=runtime, option=option), self.assertRaises(VqroError) as refused:
                     self.restore(self.record(runtime, argv=[runtime, *option]))
+                self.assertEqual(refused.exception.kind, tier1.PRE_SPAWN_REFUSED)
         self.assertEqual(self.spawns(), [])
 
     def test_restore_safe_configuration_flags_are_retained(self):
@@ -285,8 +286,9 @@ class Tier1Tests(unittest.TestCase):
     def test_restore_rejects_unknown_native_session_folder_or_named_account(self):
         for changes in ({'session': {}}, {'session': {'id': 'id'}}, {'session': {'id': '-bad', 'file': '-bad'}},
                         {'cwd': None, 'session': {'id': 'id', 'file': '/session'}}, {'account': {'account': 'named'}}):
-            with self.subTest(changes=changes), self.assertRaises(VqroError):
+            with self.subTest(changes=changes), self.assertRaises(VqroError) as refused:
                 self.restore(self.record(**changes))
+            self.assertEqual(refused.exception.kind, tier1.PRE_SPAWN_REFUSED)
         self.assertEqual(self.spawns(), [])
 
     def test_restore_confirmation_requires_live_terminal_and_exact_native_report(self):
@@ -388,6 +390,7 @@ class Tier1Tests(unittest.TestCase):
             with self.subTest(rows=rows), self.assertRaises(VqroError) as caught:
                 self.restore(self.record(account=descriptor))
             self.assertIn('account b unavailable', str(caught.exception))
+            self.assertEqual(caught.exception.kind, tier1.PRE_SPAWN_REFUSED)
         self.assertEqual(self.spawns(), [])
 
     def test_restore_missing_named_pi_plugin_is_known_pre_spawn_refusal(self):
@@ -398,7 +401,7 @@ class Tier1Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='missing-tier1-account-') as directory, \
                 patch.object(tier1, 'HERE', Path(directory)), self.assertRaises(VqroError) as caught:
             self.restore(self.record(account=descriptor))
-        self.assertEqual(caught.exception.kind, 'unsupported')
+        self.assertEqual(caught.exception.kind, tier1.PRE_SPAWN_REFUSED)
         self.assertIn('account extension unavailable', str(caught.exception))
         self.assertFalse(self.spawns())
 
@@ -413,8 +416,48 @@ class Tier1Tests(unittest.TestCase):
     def test_restore_missing_hook_is_explicit_pre_spawn_refusal(self):
         with patch.object(tier1, 'find_hook', return_value=None), self.assertRaises(VqroError) as caught:
             self.restore(self.record('claude'))
-        self.assertEqual(caught.exception.kind, 'unsupported')
+        self.assertEqual(caught.exception.kind, tier1.PRE_SPAWN_REFUSED)
         self.assertEqual(self.spawns(), [])
+
+    def test_restore_preparation_errors_prove_no_spawn_but_initial_launch_errors_unchanged(self):
+        for error in (VqroError('preparation unavailable', 'unavailable'), OSError('cannot write private settings'),
+                      ValueError('bad declaration'), KeyError('pull')):
+            with self.subTest(error=error), patch.object(self.ext, 'prepare_spawn', side_effect=error):
+                with self.assertRaises(VqroError) as refused:
+                    self.ext.spawn('pi', ['pi'], {}, '/project', None, restoring=True)
+                self.assertEqual(refused.exception.kind, tier1.PRE_SPAWN_REFUSED)
+                with self.assertRaises(type(error)) as initial:
+                    self.ext.spawn('pi', ['pi'], {}, '/project', None)
+                self.assertIs(initial.exception, error)
+        self.assertEqual(self.spawns(), [])
+
+    def test_restore_spawn_error_is_never_relabelled_as_pre_effect_refusal(self):
+        original = self.core.call
+        for kind in ('unavailable', 'timeout', 'indeterminate'):
+            error = VqroError('spawn reply unknown', kind)
+            def call(method, params):
+                if method == 'resource.spawn':
+                    self.core.calls.append((method, params))
+                    raise error
+                return original(method, params)
+            record = self.record(session={'id': kind, 'cwd': '/project', 'file': '/session.jsonl'})
+            with self.subTest(kind=kind), patch.object(self.core, 'call', side_effect=call):
+                with self.assertRaises(VqroError) as caught:
+                    self.restore(record)
+                self.assertIs(caught.exception, error)
+                self.assertEqual(caught.exception.kind, kind)
+                with self.assertRaises(VqroError) as repeated:
+                    self.restore(record)
+                self.assertEqual(repeated.exception.kind, 'conflict')
+        self.assertEqual(len(self.spawns()), 3, 'one uncertain dispatch per session, no replay')
+
+    def test_restore_post_spawn_declaration_failure_remains_unknown(self):
+        with patch.object(self.core, 'apply', side_effect=VqroError('declaration reply lost', 'unavailable')), \
+                patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'unknown'}):
+            result = self.restore(self.record())
+        self.assertEqual(result['outcome'], 'unknown')
+        self.assertEqual(result['resource'], 'r1')
+        self.assertEqual(len(self.spawns()), 1)
 
     def test_grant_failure_does_not_resume_initial_inbox(self):
         self.refuse.add('coord.grants')
