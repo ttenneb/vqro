@@ -2,6 +2,7 @@
 pub mod availability;
 pub mod contract;
 pub mod launch;
+pub mod history;
 mod plans;
 pub mod requests;
 pub mod restart;

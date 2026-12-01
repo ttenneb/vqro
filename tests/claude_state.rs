@@ -18,7 +18,12 @@ fn state() -> State {
 fn restore_history_notice_does_not_invent_native_session_or_messages() {
     let mut s = State::new("boot".into());
     s.restored_history_notice();
-    assert_eq!(s.journal.entity("notice", "restore-history").unwrap().1["text"], "earlier messages are not shown");
+    assert!(
+        s.journal.entity("notice", "restore-history").unwrap().1["text"]
+            .as_str()
+            .unwrap()
+            .contains("transcript extra")
+    );
     assert!(s.session.is_none());
     s.refresh();
     assert!(s.journal.entity("notice", "restore-history").is_some());

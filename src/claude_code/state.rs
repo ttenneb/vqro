@@ -39,6 +39,7 @@ pub struct State {
     pub principal: Option<String>,
     pub generation: u64,
     pub changed: u64,
+    pub history_activity: u64,
     pub version: Option<String>,
     pub native_caps: BTreeSet<String>,
     pub background: Option<Vec<Value>>,
@@ -94,6 +95,7 @@ impl State {
             principal: None,
             generation: 1,
             changed: 0,
+            history_activity: 0,
             version: None,
             native_caps: BTreeSet::new(),
             background: None,
@@ -284,7 +286,33 @@ impl State {
         false
     }
     pub fn restored_history_notice(&mut self) {
-        self.put("notice", "restore-history", json!({"text":"earlier messages are not shown"}));
+        self.put("notice", "restore-history", json!({"text":"Earlier messages: Claude transcript extra is loading (internal format; may be unavailable)."}));
+    }
+    pub fn apply_transcript_history(
+        &mut self,
+        session: &str,
+        fence: u64,
+        tail: super::history::Tail,
+    ) -> bool {
+        if self.history_activity != fence
+            || fence == u64::MAX
+            || self.exit.is_some()
+            || self.session.as_deref().is_some_and(|id| id != session)
+        {
+            return false;
+        }
+        for (id, value) in tail.items {
+            if self.journal.entity("message", &id).is_none() {
+                self.put("message", &id, value);
+            }
+        }
+        self.put("notice", "restore-history", json!({"text":if tail.omitted {
+            "Earlier messages from Claude's transcript (extra; internal format). Showing a bounded tail; other content is not shown."
+        } else {"Earlier messages from Claude's transcript (extra; internal format, not native history API)."}}));
+        true
+    }
+    pub fn transcript_history_failed(&mut self, reason: &str) {
+        self.put("notice", "restore-history", json!({"text":reason}));
     }
     pub fn refresh(&mut self) {
         let caps = self.declarations(false);
@@ -347,6 +375,8 @@ impl State {
         self.reset();
         self.requests = Requests::default();
         self.generation = generation;
+        self.history_activity = 0;
+        self.restored_history_notice();
         self.ready = false;
         self.exit = None;
         self.end_ready = false;
@@ -404,6 +434,12 @@ impl State {
         self.put("session", "current", json!({"id":id}));
     }
     pub fn observe(&mut self, event: &Event) {
+        let bootstrap = matches!(event, Event::Record(frame) if frame["type"] == "control_response"
+            || (frame["type"] == "system" && (matches!(frame["subtype"].as_str(), Some("init" | "background_tasks_changed"))
+                || (frame["subtype"] == "session_state_changed" && frame["state"] == "idle"))));
+        if !bootstrap {
+            self.history_activity = self.history_activity.saturating_add(1);
+        }
         match event {
             Event::Exited(exit) => {
                 self.exit = Some(exit.clone());
@@ -966,6 +1002,7 @@ impl State {
             .unwrap_or_else(|| json!({"stage":"unknown"}))
     }
     pub fn save_receipt(&mut self, delivery: &str, value: Value) {
+        self.history_activity = self.history_activity.saturating_add(1);
         if !self.receipts.contains_key(delivery) {
             self.receipt_order.push_back(delivery.into());
         }
