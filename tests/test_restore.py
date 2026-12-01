@@ -245,6 +245,70 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(self.methods("resource.invoke")[-1]["args"], {"on": False})
         self.assertFalse(self.ext.live[restore.PASS_VIEW]["data"]["enabled"])
 
+    def test_managed_keep_hands_off_once_to_new_agent_ownership(self):
+        for marker in ("doc/agents/terminals/r1", "doc/agent-restore/views/v"):
+            with self.subTest(marker=marker):
+                self.setUp()
+                self.ext.providers["h"]["capabilities"]["terminal.keep"] = {}
+                self.run_pass()
+                self.assertTrue(self.records.get("v")["managed_keep"])
+                self.ext.resources["r1"]["data"]["keep"] = True
+                self.ext.entries[marker] = {"version": 1, "value": {}}
+                self.run_pass()
+                self.run_pass()
+                self.ext.epoch = "boot-2"
+                self.run_pass()
+                self.assertEqual([call["args"] for call in self.methods("resource.invoke")], [{"on": True}, {"on": False}])
+                self.assertFalse(self.records.get("v")["managed_keep"])
+                self.assertEqual(self.records.get("v")["kind"], "agent")
+                self.end_restart()
+                self.run_pass()
+                self.assertFalse(self.methods("resource.spawn") + self.methods("resource.forget"))
+                self.assertNotIn("v", self.ext.live)
+
+    def test_agent_handoff_never_changes_keep_restore_did_not_set(self):
+        for marker in ("doc/agents/terminals/r1", "doc/agent-restore/views/v"):
+            with self.subTest(marker=marker):
+                self.setUp()
+                self.ext.providers["h"]["capabilities"]["terminal.keep"] = {}
+                self.ext.resources["r1"]["data"]["keep"] = True
+                self.run_pass()
+                self.ext.entries[marker] = {"version": 1, "value": {}}
+                self.run_pass()
+                self.run_pass()
+                self.assertFalse(self.methods("resource.invoke"))
+                self.assertFalse(self.records.get("v").get("managed_keep"))
+
+    def test_keep_handoff_failure_is_reported_once_without_retry(self):
+        self.ext.providers["h"]["capabilities"]["terminal.keep"] = {}
+        self.run_pass()
+        self.ext.entries["doc/agents/terminals/r1"] = {"version": 1, "value": {}}
+        with patch.object(self.ext, "call", side_effect=VqroError("unknown", "timeout")) as invoke:
+            self.run_pass()
+            self.run_pass()
+            invoke.assert_called_once_with("resource.invoke", {"resource": "r1", "op": "terminal.keep", "args": {"on": False}})
+        self.assertEqual(self.ext.live["v"]["notice"]["text"], "Could not change native keep (timeout); no automatic retry")
+        self.assertFalse(self.records.get("v")["managed_keep"])
+        self.assertEqual(self.records.get("v")["kind"], "agent")
+        self.now += 31
+        self.run_pass()
+        self.assertIsNone(self.ext.live["v"]["notice"])
+
+    def test_keep_handoff_rechecks_current_shown_pane(self):
+        self.ext.providers["h"]["capabilities"]["terminal.keep"] = {}
+        self.run_pass()
+        self.ext.entries["doc/agents/terminals/r1"] = {"version": 1, "value": {}}
+        put = self.records.put_many
+
+        def after_claim(changes):
+            put(changes)
+            if changes.get("v", {}).get("keep_attempt", [])[-1:] == [False]:
+                self.ext.entries["layout/main"]["value"] = {"tabs": []}
+
+        with patch.object(self.records, "put_many", side_effect=after_claim):
+            self.run_pass()
+        self.assertEqual([call["args"] for call in self.methods("resource.invoke")], [{"on": True}])
+
     def test_agent_seams_never_touch_pane_or_bridge_even_without_facts(self):
         markers = [lambda: self.ext.resources.update(a={"kind": "agent", "host": "r1"}),
                    lambda: self.ext.entries.update({"doc/agents/terminals/r1": {"version": 1, "value": {}}}),

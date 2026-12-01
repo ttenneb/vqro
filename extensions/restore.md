@@ -34,6 +34,13 @@ The recorded `kind:agent` survives disappearance of facts. `agent_restore_views(
 integration point for slice 3's future durable pane ownership; its document reader and manifest
 must land together. This slice never resumes agents or changes their pane slots.
 
+If a previously managed shell acquires a tier-1 declaration (`doc/agents/terminals/<resource>`)
+or a durable pane reservation (`doc/agent-restore/views/<view>`), restore relinquishes only keep
+it enabled itself (`managed_keep:true`), using `terminal.keep {on:false}` once, then leaves the
+pane to agent policy. Native keep that restore did not enable is untouched. The same durable
+attempt fence, rate limit and current-pane checks apply; an unconfirmed keep-off is reported
+without retry, not claimed as successful.
+
 ## Notices and evidence
 
 Successful restoration is silent, whether the backend restarts a kept terminal or fallback

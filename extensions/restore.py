@@ -92,7 +92,7 @@ def claimed_agent(ext, view, rid):
                 or bool(value.get("bridge")))
 
 
-def current_shell(ext, view, entry):
+def current_shell(ext, view, entry, allow_agent=False):
     """Last cached evidence before a native effect; not a lease on future edits."""
     with ext.cache_lock:
         if ext.degraded or ext.entries.get("view/" + view) != entry:
@@ -100,7 +100,7 @@ def current_shell(ext, view, entry):
         value = (entry or {}).get("value", {})
         shown = any(view in views_in(row.get("value", {})) for key, row in ext.entries.items() if key.startswith("layout/"))
         return (shown and value.get("kind") == "terminal"
-                and not claimed_agent(ext, view, value.get("resource")))
+                and (allow_agent or not claimed_agent(ext, view, value.get("resource"))))
 
 
 def attempt_key(attempt):
@@ -251,7 +251,10 @@ class Restore:
                 record_count += 1
             changes[view] = rec
             if is_agent:
-                continue  # no keep, repoint, cleanup, or notice on any agent-owned pane
+                handoff = view in agent_views or "doc/agents/terminals/" + str(rid) in entries
+                if handoff and rec.get("managed_keep") and resource and resource.get("state") == "live":
+                    pending += not self.set_keep(view, entries["view/" + view], rec, resource, provider, False, handoff=True)
+                continue  # only relinquish our own keep; never spawn, repoint or clean up an agent pane
             if not enabled:
                 # Undo only keep enabled by this extension, never an unrelated native user's keep.
                 if rec.get("managed_keep") and resource and resource.get("state") == "live":
@@ -321,7 +324,7 @@ class Restore:
             self.ext.publish(PASS_VIEW, {"data": state})
             self.last_pass = state
 
-    def set_keep(self, view, entry, rec, resource, provider, on):
+    def set_keep(self, view, entry, rec, resource, provider, on, handoff=False):
         attempt = [self.ext.epoch, provider.get("generation"), on]
         if rec.get("keep_attempt") == attempt:
             return True
@@ -332,14 +335,15 @@ class Restore:
         self.records.put_many({view: rec})
         with self.ext.cache_lock:
             current = self.ext.resources.get(resource["id"], {})
-            valid = (current_shell(self.ext, view, entry) and current.get("available")
+            valid = (current_shell(self.ext, view, entry, allow_agent=handoff) and current.get("available")
                      and current.get("state") == "live")
         if not valid:
             return True  # keep the durable attempt fence, but do not act on a changed pane
         try:
             self.ext.vqro.call("resource.invoke", {"resource": resource["id"], "op": "terminal.keep", "args": {"on": on}})
         except VqroError as error:
-            self.note(view, f"Could not change native keep ({label(error.kind)}); restart fallback remains available")
+            outcome = "no automatic retry" if handoff else "restart fallback remains available"
+            self.note(view, f"Could not change native keep ({label(error.kind)}); {outcome}")
         return True
 
     def restore(self, view, entry, rec, old_resource, provider):
