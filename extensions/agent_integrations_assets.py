@@ -71,6 +71,8 @@ class Assets:
     def _version(value, home):
         # Explicit Preview is the only caller; --version is not run in the background or during discovery.
         # A selected literal executable is not a shell alias; no inherited Herdr/session credentials.
+        if sys.platform not in ('linux', 'darwin'):
+            raise Unsupported('native integration version probing unsupported on this platform')
         value = profile(value)
         env = {'HOME': str(home), 'PATH': os.environ.get('PATH', ''),
                {'claude-code': 'CLAUDE_CONFIG_DIR', 'pi': 'PI_CODING_AGENT_DIR', 'codex': 'CODEX_HOME'}[value['family']]: value['config_dir']}
@@ -171,13 +173,13 @@ class Assets:
         if value['family'] != 'pi' and declaration.get('reporter_runtime') != ('claude' if value['family'] == 'claude-code' else 'codex'):
             raise Unsupported('reporter runtime declaration does not match the approved ABI')
         query = declaration.get('version_query_argv')
-        if len(value['executable_argv']) == 1 and query == ['{executable}', '--version']:
-            query = value['executable_argv'] + ['--version']
-        elif (len(value['executable_argv']) == 2 and query == ['{executable}', '{script}', '--version']
-              and value['executable_argv'] in declaration.get('qualified_prefixes', [])):
-            query = value['executable_argv'] + ['--version']
-        elif (not isinstance(query, list) or len(query) not in (2, 3) or query[:-1] != value['executable_argv'] or query[-1] != '--version'):
-            raise Unsupported('selected loader/script prefix has no exact catalogue-qualified version query')
+        prefixes = declaration.get('qualified_prefixes', [])
+        single = len(value['executable_argv']) == 1 and query == ['{executable}', '--version']
+        loader = (len(value['executable_argv']) == 2 and query == ['{executable}', '{script}', '--version']
+                  and isinstance(prefixes, list) and value['executable_argv'] in prefixes)
+        if not (single or loader):
+            raise Unsupported('selected executable prefix has no exact catalogue-qualified version query')
+        query = value['executable_argv'] + ['--version']
         asset, source = self._source(declaration.get('plugin' if value['family'] == 'pi' else 'reporter'), reporter=value['family'] != 'pi')
         version = self.version_runner(dict(value, _version_query_argv=query), home)
         evidence = [row for row in declaration.get('evidence', []) if self._qualified(row, version, platform, value['native_mode'])]

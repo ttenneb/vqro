@@ -181,6 +181,20 @@ class Installer(unittest.TestCase):
         self.assertFalse(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
         self.assertEqual(self.store.status(self.value), 'partial/conflict')
 
+    def test_moved_owned_event_revokes_but_never_claims_cleanup_complete(self):
+        self.store.install(self.plan(), self.published.append)
+        value = json.loads(self.path.read_bytes())
+        value['hooks']['PreToolUse'] = [value['hooks']['SessionStart'].pop()]
+        changed = json.dumps(value).encode()
+        self.path.write_bytes(changed)
+        with self.assertRaisesRegex(ValueError, 'moved|edited'):
+            self.store.remove(self.value, self.published.append)
+        record = json.loads(self.store.receipt(self.value).read_bytes())
+        self.assertFalse(record.get('cleanup_complete'))
+        self.assertEqual(self.store.status(self.value), 'partial/conflict')
+        self.assertEqual(self.path.read_bytes(), changed)
+        self.assertFalse(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
+
     def test_respaced_owned_reference_revokes_but_never_claims_cleanup_complete(self):
         self.store.install(self.plan(), self.published.append)
         changed = self.path.read_bytes().replace(b'--profile one', b'--profile  one')
@@ -448,11 +462,14 @@ class SettingsProfiles(unittest.TestCase):
         for argv in (['codex', 'exec', 'prompt'], ['pi', '--print'], ['pi', '--session', 'private']):
             with self.subTest(argv=argv), self.assertRaises(ValueError):
                 self.app.configure({'id': 'pi-default', 'field': 'executable_argv', 'value': json.dumps(argv)})
-        script = str(self.home / 'native-cli.js')
-        self.app.configure({'id': 'pi-default', 'field': 'executable_argv', 'value': json.dumps(['node', script])})
+        script, loader = str(self.home / 'native-cli.js'), str(self.home / 'qualified-node-loader')
+        self.app.configure({'id': 'pi-default', 'field': 'executable_argv', 'value': json.dumps([loader, script])})
         self.assertEqual(self.preview('pi-default')['state'], 'unsupported')
         self.assertEqual(self.probes, [])
-        self.catalogue['runtimes']['pi']['version_query_argv'] = ['node', script, '--version']
+        declaration = self.catalogue['runtimes']['pi']
+        declaration['version_query_argv'] = ['{executable}', '{script}', '--version']
+        self.assertEqual(self.preview('pi-default')['state'], 'unsupported', 'template alone cannot authorize any script')
+        declaration['qualified_prefixes'] = [[loader, script]]
         self.assertEqual(self.preview('pi-default')['state'], 'preview')
         self.assertEqual(self.probes, ['pi-default'])
 

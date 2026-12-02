@@ -156,6 +156,11 @@ def _owned_reference(value, fragment):
 def remove_hooks(data, fragments, _owner_command=None):
     """Selective semantic removal; changed owned commands/fragments require human conflict resolution."""
     result = data
+    hooks = Document(result).value.get('hooks', {})
+    if not isinstance(hooks, dict): raise ValueError('hooks changed type; removal conflict')
+    for event, entries in hooks.items():
+        if event not in fragments and any(_owned_reference(entries, fragment) for fragment in fragments.values()):
+            raise ValueError('owned hook registration moved/edited outside consented lifecycle events; preserve it for a fresh decision')
     for event, fragment in fragments.items():
         doc = Document(result)
         hooks = doc.value.get('hooks', {})

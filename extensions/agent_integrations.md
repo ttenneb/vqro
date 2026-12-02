@@ -18,8 +18,9 @@ resolved roots and approved exact-session resume template; observation is not a 
 
 Preview reads only selected native hook settings and packaged assets. It performs a bounded
 catalogue-owned `version_query_argv` query only when the runtime has a reviewed asset qualification.
-The single-executable form is `["{executable}","--version"]`; a loader/script form must exactly match the
-qualified literal prefix plus `--version`. Arbitrary suffixes are never probed. Unknown
+The single-executable form is `["{executable}","--version"]`; a loader/script form uses
+`["{executable}","{script}","--version"]` only when both absolute words match an exact row in
+`qualified_prefixes`. A template alone cannot authorize an arbitrary script. Arbitrary suffixes are never probed. Unknown
 versions/assets stay **not supported yet**. No model, authentication or session-store reads are
 used to qualify an installation. Windows is unsupported; missing POSIX descriptor/flush guards
 have no pathname-write fallback.
@@ -61,7 +62,9 @@ owned references before per-profile assets. Exact unchanged files restore their 
 or original nonexistence. Human-edited settings get selective removal of unchanged owned hook nodes,
 not whole-backup restoration. Edited owned fragments/assets conflict and remain in place for a new
 human decision; unrelated edits are retained. Parsed reporter/profile/activation argv markers detect even
-re-spaced or re-quoted edited commands, rather than falsely treating them as already removed. An unchanged shared reporter is reused without rewriting,
+re-spaced or re-quoted edited commands, rather than falsely treating them as already removed. Moving a selected
+profile's reference into another native hook event also conflicts; removal scans the whole hook registration map
+before claiming cleanup complete. An unchanged shared reporter is reused without rewriting,
 retained on removal for cached commands, and never overwritten by a different asset version. The shared reporter
 has a finite 128 MiB bound; unchanged binary source/target rechecks stream hashes without per-profile binary backups.
 

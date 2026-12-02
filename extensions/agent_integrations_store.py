@@ -39,7 +39,8 @@ def profile(value):
             or word.startswith('-') or len(word.encode()) > 4096 or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in word) for word in argv):
         raise ValueError('approve one executable or a catalogue-qualified loader + script, never prompt/auth/session/subcommand flags')
     if len(argv) == 2:
-        absolute(argv[1])  # literal script path; no eval/command string/subcommand suffix
+        absolute(argv[0])
+        absolute(argv[1])  # exact absolute loader + script; no eval/command string/subcommand suffix
     absolute(value.get('config_dir', ''))
     if not isinstance(value.get('installed_asset_revision'), str) or len(value['installed_asset_revision'].encode()) > 256:
         raise ValueError('bounded asset revision required')
