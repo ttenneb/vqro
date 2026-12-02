@@ -347,7 +347,7 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
             // replies are read independently by Peer, so a pending host-token wait cannot block it.
             Incoming::Request { id, method, params } if matches!(method.as_str(), "hello" | "provider.register" | "provider.sync") => {
                 let result = dispatch(&core, &conn, &method, params).await;
-                conn.peer.respond(id, result);
+                DispatchReply::respond(&conn.peer,id,result);
             }
             Incoming::Notification { method, params } if conn.wire.is_provider() || matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") => {
                 let result = if matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") {
@@ -387,14 +387,15 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
                         match conn.mutations.clone().try_acquire_owned() { Ok(permit)=>Some(permit),Err(_)=>{conn.peer.respond(id,Err(provider::rejected("unavailable","core shutting down; commit not admitted")));return;} }
                     } else { None };
                     let result = dispatch(&core, &conn, &method, params).await;
-                    if stopping && result.is_ok() {
-                        let _ = conn.peer.respond_flushed(id, result).await;
-                        core.lock().unwrap().shutdown.request();
-                    } else {
-                        conn.peer.respond(id,result);
-                        if mutation && !matches!(tokio::time::timeout(std::time::Duration::from_secs(1),conn.peer.flush_control()).await,Ok(true)) {
-                            eprintln!("vqro: workspace reply delivery indeterminate; inspect history, never replay");
-                        }
+                    match result {
+                        Ok(DispatchReply::Json(value)) if stopping=>{
+                            let _=conn.peer.respond_flushed(id,Ok(value)).await;
+                            core.lock().unwrap().shutdown.request();
+                        },
+                        result=>DispatchReply::respond(&conn.peer,id,result),
+                    }
+                    if mutation && !matches!(tokio::time::timeout(std::time::Duration::from_secs(1),conn.peer.flush_control()).await,Ok(true)) {
+                        eprintln!("vqro: workspace reply delivery indeterminate; inspect history, never replay");
                     }
                 });
             }
@@ -532,7 +533,19 @@ fn attribution(core:&Shared,conn:&Conn,params:&mut Value)->Result<crate::invocat
     principal::resolve(&core.lock().unwrap(),conn.id,base,proof,target)
 }
 
-async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -> RpcResult {
+#[derive(Debug)]
+enum DispatchReply {Json(Value),Snapshot(crate::operational::Snapshot)}
+impl DispatchReply {
+    fn respond(peer:&Peer,id:Value,result:Result<Self,RpcError>) {
+        match result {
+            Ok(Self::Json(value))=>peer.respond(id,Ok(value)),
+            Ok(Self::Snapshot(snapshot))=>peer.respond_serialized(id,&snapshot),
+            Err(error)=>peer.respond(id,Err(error)),
+        }
+    }
+}
+
+async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -> Result<DispatchReply,RpcError> {
     crate::limits::json_depth(&p,crate::limits::MESSAGE_DEPTH)?;
     crate::causality::Causality::check_method(method,&p)?;
     if method=="resource.invoke" {crate::causality::Causality::lift_args(&mut p)?;}
@@ -544,7 +557,8 @@ async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -
     let caller=conn.caller();
     if method != "hello" { caller.check(&core.lock().unwrap())?; }
     if method != "provider.register" && conn.wire.is_provider() { conn.wire.validate(core, &p)?; }
-    match method {
+    if method=="operational.snapshot" {return operational_snapshot(core,conn,p).await.map(DispatchReply::Snapshot);}
+    let result:RpcResult=match method {
         "core.shutdown" => Ok(json!({"outcome":"accepted"})),
         "provider.register" => {
             let owner=conn.supervised.lock().unwrap().clone();
@@ -624,7 +638,7 @@ async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -
             let entry = { core.lock().unwrap().store.entries().get(&query.key).cloned() };
             Ok(json!(entry))
         }
-        "operational.register" | "operational.get" | "operational.list" | "operational.snapshot" | "operational.apply" => operational(core,conn,&caller,method,p,context.attribution).await,
+        "operational.register" | "operational.get" | "operational.list" | "operational.apply" => operational(core,conn,&caller,method,p,context.attribution).await,
         "workspace.owner.bootstrap" => bootstrap_owner(core,&caller,p,context.attribution).await,
         "workspace.apply" => {
             let a: Apply = params(p)?;
@@ -760,7 +774,8 @@ async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -
             Ok(json!({"extensions": c.extension_states()}))
         }
         _ => Err(RpcError::method_not_found(method)),
-    }
+    };
+    result.map(DispatchReply::Json)
 }
 
 fn stream_op(core:&Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -> RpcResult {
@@ -1141,6 +1156,32 @@ struct OperationalApply {domain:String,ops:Vec<Op>,note:Option<String>,#[serde(d
 #[derive(Deserialize)]
 struct OperationalQuery {domain:Option<String>,key:Option<String>,after:Option<String>,limit:Option<usize>,revision:Option<u64>}
 
+fn operational_query(p:Value)->Result<OperationalQuery,RpcError> {
+    let q:OperationalQuery=params(p)?;
+    if q.domain.as_ref().is_some_and(|name|!crate::operational::valid_name(name))||q.key.as_ref().is_some_and(|key|key.len()>512)||q.after.as_ref().is_some_and(|key|key.len()>512) {return Err(RpcError::invalid("operational read name/key/cursor exceeds its bound"));}
+    Ok(q)
+}
+
+async fn operational_snapshot(core:&Shared,conn:&Arc<Conn>,p:Value)->Result<crate::operational::Snapshot,RpcError> {
+    let q=operational_query(p)?;
+    let (snapshot,slots,reply_limit)={
+        let c=core.lock().unwrap();
+        let name=q.domain.ok_or_else(||RpcError::invalid("needs domain"))?;
+        let domain=c.operational.get(&name)?;
+        if q.revision.is_some_and(|revision|revision!=domain.revision) {return Err(provider::rejected("conflict","operational read fence changed; discard partial pages"));}
+        // Capture BEFORE waiting for the same recovery-pool slot, preserving the exact cut.
+        let slots=if conn.wire.is_provider(){c.provider_snapshot_slots.clone()}else{c.snapshot_slots.clone()};
+        (domain.snapshot(&c.epoch,c.seq),slots,domain.max_bytes+crate::operational::METADATA_BYTES)
+    };
+    let slot=tokio::time::timeout(std::time::Duration::from_millis(250),slots.acquire_owned()).await.map_err(|_|provider::rejected("overloaded","operational snapshot construction busy"))?.map_err(|_|provider::rejected("unavailable","snapshot construction stopped"))?;
+    tokio::task::spawn_blocking(move|| {
+        let _slot=slot;
+        let bytes=crate::limits::encoded_bytes(&snapshot);
+        if bytes>reply_limit {return Err(crate::limits::too_large("operational snapshot",bytes,reply_limit));}
+        Ok(snapshot)
+    }).await.map_err(|_|provider::rejected("unavailable","operational snapshot construction failed"))?
+}
+
 async fn operational(core:&Shared,conn:&Arc<Conn>,caller:&Caller,method:&str,p:Value,attribution:Attribution)->RpcResult {
     use crate::operational as op;
     if matches!(method,"operational.register"|"operational.apply") {
@@ -1159,9 +1200,8 @@ async fn operational(core:&Shared,conn:&Arc<Conn>,caller:&Caller,method:&str,p:V
         };
         return crate::commit::submit_operational(core,bytes,control,prepare).await;
     }
-    let q:OperationalQuery=params(p)?;
-    if q.domain.as_ref().is_some_and(|name|!op::valid_name(name))||q.key.as_ref().is_some_and(|key|key.len()>512)||q.after.as_ref().is_some_and(|key|key.len()>512) {return Err(RpcError::invalid("operational read name/key/cursor exceeds its bound"));}
-    let(mut metadata,entries,last,slots,reply_limit)={
+    let q=operational_query(p)?;
+    let(mut metadata,entries,slots)={
     let c=core.lock().unwrap();
     if method=="operational.list"&&q.domain.is_none() {let mut reply=c.operational.summaries();reply["epoch"]=json!(c.epoch);reply["seq"]=json!(c.seq);return Ok(reply);}
     let name=q.domain.ok_or_else(||RpcError::invalid("needs domain"))?;let domain=c.operational.get(&name)?;
@@ -1174,20 +1214,11 @@ async fn operational(core:&Shared,conn:&Arc<Conn>,caller:&Caller,method:&str,p:V
     }
     // Public operational reads preserve the same reserved recovery-pool boundary as workspace snapshots.
     let slots=if conn.wire.is_provider(){c.provider_snapshot_slots.clone()}else{c.snapshot_slots.clone()};
-    (metadata,domain.entries.clone(),domain.last.clone(),slots,domain.max_bytes+op::METADATA_BYTES)
+    (metadata,domain.entries.clone(),slots)
     };
     let slot=tokio::time::timeout(std::time::Duration::from_millis(250),slots.acquire_owned()).await.map_err(|_|provider::rejected("overloaded","operational snapshot construction busy"))?.map_err(|_|provider::rejected("unavailable","snapshot construction stopped"))?;
-    let snapshot=method=="operational.snapshot";
     tokio::task::spawn_blocking(move|| {
         let _slot=slot;
-        if snapshot {
-            metadata["entries"]=json!(entries);metadata["last"]=json!(last);
-            // Domain growth never grants an unbounded snapshot. Transport applies its
-            // independent connection cap (including the lower provider envelope).
-            let bytes=crate::limits::encoded_bytes(&metadata);
-            if bytes>reply_limit {return Err(crate::limits::too_large("operational snapshot",bytes,reply_limit));}
-            return Ok(metadata);
-        }
         let limit=q.limit.unwrap_or(op::PAGE_ITEMS);
         if limit==0||limit>op::PAGE_ITEMS {return Err(RpcError::invalid("operational page limit is1..64"));}
         let mut page=Vec::new();let mut bytes=0usize;let mut more=false;let after=q.after.unwrap_or_default();

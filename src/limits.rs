@@ -51,13 +51,46 @@ pub fn json_depth(value:&serde_json::Value,limit:usize)->Result<(),crate::rpc::R
 
 /// Only for syntax-validated RawValue input. Strings/escaped quotes do not count as containers.
 /// RawValue skips nested JSON iteratively, so unsafe legacy trees are never constructed.
-pub(crate) fn raw_depth_within(raw:&str,limit:usize)->bool {
-    let(mut depth,mut quoted,mut escaped)=(0usize,false,false);
-    for byte in raw.bytes() {
-        if quoted {if escaped {escaped=false;} else if byte==b'\\' {escaped=true;} else if byte==b'"' {quoted=false;}}
-        else {match byte {b'"'=>quoted=true,b'['|b'{'=>{depth+=1;if depth>limit{return false;}},b']'|b'}'=>depth-=1,_=>{}}}
+pub(crate) fn raw_depth_within(raw:&str,limit:usize)->bool {RawDepth::default().observe(raw.as_bytes(),limit)}
+
+#[derive(Default)]
+struct RawDepth {depth:usize,quoted:bool,escaped:bool}
+impl RawDepth {
+    fn observe(&mut self,bytes:&[u8],limit:usize)->bool {
+        for &byte in bytes {
+            if self.quoted {if self.escaped {self.escaped=false;} else if byte==b'\\' {self.escaped=true;} else if byte==b'"' {self.quoted=false;}}
+            else {match byte {b'"'=>self.quoted=true,b'['|b'{'=>{self.depth+=1;if self.depth>limit{return false;}},b']'|b'}'=>self.depth-=1,_=>{}}}
+        }
+        true
     }
-    true
+}
+
+/// Validate the depth of trusted serializers (including validated RawValue fragments) without
+/// materializing a second JSON tree or buffer. Quote/escape state survives write boundaries.
+pub(crate) fn serialized_depth_within(value:&impl serde::Serialize,limit:usize)->bool {
+    struct Check {depth:RawDepth,limit:usize}
+    impl std::io::Write for Check {
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize> {
+            if self.depth.observe(bytes,self.limit) {Ok(bytes.len())}
+            else {Err(std::io::Error::other("reply nesting exceeds recovery envelope"))}
+        }
+        fn flush(&mut self)->std::io::Result<()> {Ok(())}
+    }
+    serde_json::to_writer(Check {depth:RawDepth::default(),limit},value).is_ok()
+}
+
+#[cfg(test)]
+#[test]
+fn serialized_depth_matches_tree_and_raw_fragments_across_escaped_chunks() {
+    for depth in 0..=MESSAGE_DEPTH+1 {
+        let value=(0..depth).fold(serde_json::json!({"text":"escaped \\\" \\\\ [ ] { } κ"}),|value,_|serde_json::json!([value]));
+        let fragment=serde_json::value::to_raw_value(&value).unwrap();
+        for limit in [0,1,JSON_DEPTH,MESSAGE_DEPTH] {
+            let expected=json_depth(&value,limit).is_ok();
+            assert_eq!(serialized_depth_within(&value,limit),expected,"tree depth={depth} limit={limit}");
+            assert_eq!(serialized_depth_within(&fragment,limit),expected,"raw depth={depth} limit={limit}");
+        }
+    }
 }
 
 /// Count encoded JSON without allocating another copy of a large value.

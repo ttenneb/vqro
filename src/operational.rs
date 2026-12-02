@@ -22,6 +22,21 @@ fn valid_budget(bytes:usize)->bool {(MIN_BYTES..=MAX_BYTES).contains(&bytes)}
 fn record_limit(bytes:usize)->usize {((bytes as u64*RECORDS as u64)/BYTES as u64)as usize}
 type EncodedEntries=BTreeMap<String,Arc<Box<serde_json::value::RawValue>>>;
 
+/// A single immutable cut. Entries remain shared validated JSON fragments all the way to the
+/// transport serializer; taking a snapshot never builds a second full record tree.
+#[derive(Serialize)]
+pub(crate) struct Snapshot {
+    #[serde(flatten)] metadata:Value,
+    entries:Arc<EncodedEntries>,
+    last:Option<Arc<Transaction>>,
+}
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        // Diagnostics must not format a second large copy of the record bodies.
+        f.debug_struct("Snapshot").field("revision",&self.metadata["revision"]).field("records",&self.entries.len()).finish_non_exhaustive()
+    }
+}
+
 pub(crate) fn protected_key(key:&str)->bool {key.starts_with("operational/")}
 pub(crate) fn prefix(name:&str)->String {format!("operational/{name}/")}
 pub(crate) fn valid_name(name:&str)->bool {
@@ -71,6 +86,10 @@ impl Domain {
     pub fn set_writer(&mut self,writer:DurableWriter) {self.writer=writer;}
     pub fn used(&self)->usize {self.charged}
     pub fn metadata(&self)->Value {json!({"domain":self.name,"owner":self.owner,"revision":self.revision,"prefix":prefix(&self.name),"records":self.entries.len(),"bytes_used":self.used(),"limits":{"bytes":self.max_bytes,"records":self.max_records,"normal_bytes":self.max_bytes-self.max_bytes.div_ceil(10),"normal_records":self.max_records-self.max_records.div_ceil(10),"metadata_reserve":METADATA_BYTES,"record_bytes":RECORD_BYTES,"batch_bytes":PAGE_BYTES,"batch_items":PAGE_ITEMS,"max_domain_bytes":MAX_BYTES,"min_domain_bytes":MIN_BYTES,"page_bytes":PAGE_BYTES,"page_items":PAGE_ITEMS},"available":true,"capacity_request":self.capacity_request})}
+    pub fn snapshot(&self,epoch:&str,seq:u64)->Snapshot {
+        let mut metadata=self.metadata();metadata["epoch"]=json!(epoch);metadata["seq"]=json!(seq);
+        Snapshot {metadata,entries:self.encoded.clone(),last:self.last.clone()}
+    }
     pub fn register(&mut self,attribution:Attribution)->Result<Arc<Transaction>,RpcError> {
         if !self.registered&&self.path.try_exists().map_err(|e|rejected("io",e.to_string()))? {return Err(rejected("unavailable","untracked operational file exists; inspect, do not overwrite"));}
         // Explicit re-registration confirms the complete current file again; an earlier
@@ -223,6 +242,22 @@ mod tests {
         assert!(root.path().join("operational/test.json").is_file());
         assert_eq!(domain.last.as_ref().unwrap().attribution.generation,7);
         assert_eq!(domain.apply(attribution(),None,vec![set("doc/ordinary",json!(1),None)],true).unwrap_err().kind(),"forbidden");
+    }
+    #[test]
+    fn snapshot_reuses_cached_fragments_and_keeps_its_cut_after_mutation() {
+        let(_root,_parent,registry)=fixture();let mut domain=registry.prepare("test","owner",None).unwrap();domain.register(attribution()).unwrap();
+        let key="operational/test/κ\\\"";
+        domain.apply(attribution(),None,vec![set(key,json!({"text":"quoted \\\" [ } \\ and unicode κ","old":true}),Some(0))],true).unwrap();
+        let snapshot=domain.snapshot("epoch-old",7);
+        assert!(Arc::ptr_eq(&snapshot.entries,&domain.encoded));
+        assert!(Arc::ptr_eq(snapshot.entries.get(key).unwrap(),domain.encoded.get(key).unwrap()));
+        let mut expected=domain.metadata();expected["epoch"]=json!("epoch-old");expected["seq"]=json!(7);expected["entries"]=json!(domain.entries);expected["last"]=json!(domain.last);
+        domain.apply(attribution(),None,vec![set(key,json!({"new":true}),Some(domain.revision))],true).unwrap();
+        assert!(!Arc::ptr_eq(&snapshot.entries,&domain.encoded));
+        let wire=serde_json::to_string(&snapshot).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&wire).unwrap(),expected);
+        assert_eq!(crate::limits::encoded_bytes(&snapshot),wire.len());
+        assert_ne!(serde_json::to_value(domain.snapshot("epoch-new",8)).unwrap()["entries"],expected["entries"]);
     }
     #[test]
     fn normal_allocation_retains_control_reserve_and_hard_limit() {

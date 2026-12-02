@@ -524,10 +524,32 @@ impl Peer {
         if crate::limits::json_depth(&msg,crate::limits::MESSAGE_DEPTH).is_ok() {return msg;}
         // Execution may already have happened. Preserve that uncertainty on both ordinary
         // and completion-barrier replies, including malformed over-deep request ids.
+        let (id,error)=Self::reply_depth_error(id);
+        json!({"jsonrpc":"2.0","id":id,"error":error})
+    }
+
+    fn reply_depth_error(id:&Value)->(Value,RpcError) {
         let mut error=RpcError::new("too_large","reply JSON nesting exceeds recovery envelope; inspect state, do not replay");
         error.data.as_mut().unwrap()["outcome"]=json!("indeterminate");
-        let id=if id.is_array()||id.is_object() {Value::Null}else{id.clone()};
-        json!({"jsonrpc":"2.0","id":id,"error":error})
+        (if id.is_array()||id.is_object() {Value::Null}else{id.clone()},error)
+    }
+
+    /// Serialize immutable cached fragments straight into ONE wire line, not a Value tree and
+    /// then another full JSON copy. Identical depth, envelope, queue and large-flight fences.
+    pub(crate) fn respond_serialized(&self,id:Value,value:&impl Serialize) {
+        #[derive(Serialize)] struct Reply<'a,T:Serialize> {id:&'a Value,jsonrpc:&'static str,result:&'a T}
+        let message=Reply {id:&id,jsonrpc:"2.0",result:value};
+        if !crate::limits::serialized_depth_within(&message,crate::limits::MESSAGE_DEPTH) {
+            let (id,error)=Self::reply_depth_error(&id);self.respond(id,Err(error));return;
+        }
+        let bytes=crate::limits::encoded_bytes(&message).saturating_add(1);
+        if bytes>self.record_limit.load(Ordering::Acquire) {
+            self.send_control(json!({"jsonrpc":"2.0","id":id,"error":RpcError::new("too_large","reply exceeds recovery envelope; use recovery commands to revert/delete state")}).to_string());return;
+        }
+        match serde_json::to_string(&message) {
+            Ok(line)=>self.enqueue_reply_line(&id,line,bytes),
+            Err(_)=>self.respond(id,Err(RpcError::invalid("reply encoding failed"))),
+        }
     }
 
     pub fn respond(&self, id: Value, result: RpcResult) {
@@ -540,6 +562,11 @@ impl Peer {
             return;
         }
         let line = msg.to_string();
+        self.enqueue_reply_line(id,line,bytes);
+    }
+
+    fn enqueue_reply_line(&self,id:&Value,line:String,bytes:usize) {
+        debug_assert_eq!(line.len().saturating_add(1),bytes);
         let error = if bytes > CONTROL_BYTES {
             if self.large_bytes.compare_exchange(0, bytes, Ordering::AcqRel, Ordering::Acquire).is_err() {
                 Some(RpcError::new("overloaded", "one large reply is already in flight"))
@@ -561,6 +588,46 @@ impl Peer {
 mod tests {
     use super::*;
     use tokio::io::AsyncBufReadExt;
+
+    async fn read_wire(reader:&mut(impl AsyncBufRead+Unpin))->Value {
+        let mut line=String::new();
+        let count=tokio::time::timeout(Duration::from_secs(5),reader.read_line(&mut line)).await.unwrap().unwrap();
+        assert!(count>0);assert!(line.ends_with('\n'));
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[tokio::test]
+    async fn serialized_replies_match_value_depth_and_record_fences() {
+        let (reader,_hold)=tokio::io::duplex(64);let(writer,remote)=tokio::io::duplex(4096);
+        let(peer,_)=Peer::spawn(reader,writer);let mut remote=BufReader::new(remote);
+        peer.set_max_record_bytes(1024).unwrap();
+        let deep=(0..crate::limits::MESSAGE_DEPTH).fold(json!("x".repeat(2048)),|value,_|json!([value]));
+        for value in [json!({"text":"escaped \\\" \\\\ [ ] { } κ","array":[[1]]}),json!("x".repeat(2048)),deep] {
+            let id=json!({"echo":[1]});
+            peer.respond(id.clone(),Ok(value.clone()));let expected=read_wire(&mut remote).await;
+            let fragment=serde_json::value::to_raw_value(&value).unwrap();
+            peer.respond_serialized(id,&fragment);let actual=read_wire(&mut remote).await;
+            assert_eq!(actual,expected);
+            assert!(!peer.is_closed());
+        }
+        peer.close();
+    }
+
+    #[tokio::test]
+    async fn serialized_large_reply_holds_charge_until_complete_and_never_splices_control() {
+        let(reader,_hold)=tokio::io::duplex(64);let(writer,remote)=tokio::io::duplex(64*1024);
+        let(peer,_)=Peer::spawn(reader,writer);let mut remote=BufReader::new(remote);
+        let fragment=serde_json::value::to_raw_value(&"x".repeat(6*1024*1024)).unwrap();
+        peer.respond_serialized(json!(1),&fragment);tokio::task::yield_now().await;
+        let charged=peer.large_bytes.load(Ordering::Acquire);assert!(charged>6*1024*1024);
+        peer.respond_serialized(json!(2),&fragment);
+        assert_eq!(peer.large_bytes.load(Ordering::Acquire),charged);
+        peer.respond(json!(3),Ok(json!("control")));
+        let first=read_wire(&mut remote).await;assert_eq!(first["id"],1);assert_eq!(first["result"].as_str().unwrap().len(),6*1024*1024);
+        let second=read_wire(&mut remote).await;assert_eq!(second["id"],2);assert_eq!(second["error"]["data"]["kind"],"overloaded");
+        let third=read_wire(&mut remote).await;assert_eq!(third["id"],3);assert_eq!(third["result"],"control");
+        assert_eq!(peer.large_bytes.load(Ordering::Acquire),0);assert!(!peer.is_closed());peer.close();
+    }
 
     #[tokio::test]
     async fn serving_read_eof_keeps_replies_writable_but_refuses_new_callbacks() {
