@@ -390,3 +390,23 @@ claim tokens and stable original ops. They use the same caller/grant checks as C
 assignment, report synthesis, process stop or retry. Original op handles are displayed; deliberate new intents
 following recorded refusal use CLI/Pi. Reasoned management/recovery and new evidence stay explicit CLI/Pi calls.
 This is generic public panel content, not a new client/task screen or a second authority.
+
+## 14. Private team/recovery trial (slice 6)
+
+`scripts/probes/tasking_team.py --core <binary> --repo <checkout> --out <new-private-root>` runs functional
+checks only. No defaults, model, real session or separate timing/scale measurement. Five supervised fake endpoints
+represent coordinator/worker/reviewer and three recovery conditions. Worker invokes the REAL Pi task asset through
+a fake public-API exec shell; native Pi model/session/runtime certification is not claimed.
+
+The coordinator creates/assigns three claims and sends ONE explicit notice containing task id/revision/reason.
+Paused admission holds it while the worker discovers work by query. A deliberate native reply loss preserves
+unknown; runtime completion does not submit/accept. After private core restart there is still exactly one native
+input. Artifacts present require inspection/explicit reconciliation and exact submission; absence requires a
+reasoned transfer/new claim; uncertain prior activity retains the accountable old claim rather than takeover.
+
+A separate reviewer accepts the exact worker artifact and submits a clearly FAKE functional review; coordinator
+explicitly accepts that exact review. This is not independent code-review evidence. The integration task also
+requires a held pre-live safety task, so both its readiness AND actual claim remain blocked. The board exposes
+that unknown/unrun work; empty inbox is never clearance. Receipt/notice cuts, exact acceptance digests and command
+trace are historical evidence, not a second maintained status queue. Observed duplicate status-ledger writes are
+zero; a historical baseline/improvement comparison has NOT been measured.

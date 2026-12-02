@@ -813,7 +813,17 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   pages/revision guards, explicit same-authority actions and original-op handles. JSON segmentation preserves full
   detail below client text limits. Bootstrap/publication failure cannot stop CRUD/recovery; native refs never accept.
   Eight board tests (105 tasking total) and author private-core live-publication/inspection checks pass without task
-  mutation or workspace undo. Board delta review, fake-runtime team scenario and harness preparation remain pending.
+  mutation or workspace undo. Independent board ed806d5f PASS includes two safety probes; synchronous refresh
+  latency/native UI/runtime qualification is not inferred.
+- Private fake-team scenario exercises actual supervised fake runtime resources, the real Pi tool through a fake
+  public API exec shell, native CLI and canonical task authority. One metadata-only notice is held then its native
+  reply is lost: unknown is retained, task discovered by query and exactly one native input across restart. Runtime
+  completion never accepts/submits. Artifact-present work explicitly reconciles/submits/reviews; absent artifacts
+  require explicit transfer/new claim; uncertain activity retains old claim/attention. Separate reviewer/coordinator
+  accept exact source/review artifacts; integration remains blocked by a held, UNRUN pre-live measurement task.
+  Historical evidence retains notice cuts/acceptance hashes/command counts, with zero duplicate status-ledger
+  writes observed but no measured legacy baseline/improvement claim. Two harness guard tests (107 tasking total)
+  and author actual-core scenario pass. Team delta review, harness preparation and frozen full remain pending.
 - Coordinator clarified one STANDARD full on final frozen slice 6 (including its bundled suites) is allowed and
   required for native asset/inventory changes. Separate 16 MiB rewrite/snapshot/layout/control measurement is
   harness-only until explicit lead clearance; do not run it alongside another full or infer live readiness.
