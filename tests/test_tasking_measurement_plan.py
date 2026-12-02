@@ -1,0 +1,99 @@
+"""Pure plan/grading guards only: NO measurement, populated fixture or core launch."""
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+PROBES = ROOT / 'scripts/probes'
+sys.path.insert(0, str(PROBES))
+spec = importlib.util.spec_from_file_location('tasking_interference', PROBES / 'tasking_interference.py')
+harness = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(harness)
+
+
+def synthetic_plan():
+    plan = harness.template('a' * 40)
+    plan.update(core_sha256='b' * 64, fixture_sha256='c' * 64)
+    plan['approval'] = dict.fromkeys(plan['approval'], 'UNIT TEST ONLY, NOT CLEARANCE')
+    plan['fixture'].update(minimum_serialized_bytes=1, task_ids=['a', 'b', 'c', 'd'])
+    plan['budgets'] = {key: 100 for key in harness.BUDGETS}
+    return plan
+
+
+def synthetic_result(plan):
+    traffic = plan['traffic']
+    return {'loaded': True, 'errors': [], 'overload': 0,
+      'latencies': {kind: [1] * (traffic['snapshot_cycles'] if kind == 'snapshot' else
+          traffic['writers'] * traffic['writes_per_writer'] if kind == 'task' else traffic['control_ops'])
+          for kind in ('task', 'layout', 'interrupt', 'answer', 'snapshot')},
+      'operations': [str(n) for n in range(traffic['writers'] * traffic['writes_per_writer'])],
+      'rss': [10, 10], 'high_water': [10, 10], 'cycle_rss': [10] * traffic['snapshot_cycles']}
+
+
+class MeasurementPlanTests(unittest.TestCase):
+    def test_template_has_missing_budgets_and_is_never_execution_clearance(self):
+        plan = harness.template('a' * 40)
+        harness.validate(plan, approved=False)
+        self.assertTrue(all(value is None for value in plan['budgets'].values()))
+        with self.assertRaises(ValueError):
+            harness.validate(plan, approved=True)
+
+    def test_every_numeric_budget_required_finite_and_not_boolean(self):
+        for key in harness.BUDGETS:
+            for invalid in (None, True, math.inf, -1):
+                with self.subTest(key=key, invalid=invalid):
+                    plan = synthetic_plan(); plan['budgets'][key] = invalid
+                    with self.assertRaises(ValueError):
+                        harness.validate(plan, approved=True)
+
+    def test_declared_reservation_is_not_claimed_serialized_file_coverage(self):
+        plan = synthetic_plan()
+        plan['fixture']['minimum_serialized_bytes'] = None
+        with self.assertRaisesRegex(ValueError, 'actual fixture bytes'):
+            harness.validate(plan, approved=True)
+        plan = synthetic_plan(); plan['fixture']['retained_tasks'] = 1024
+        with self.assertRaisesRegex(ValueError, 'silently smaller'):
+            harness.validate(plan, approved=True)
+
+    def test_missing_or_duplicate_adoption_and_incomplete_controls_fail(self):
+        plan = synthetic_plan()
+        self.assertEqual(harness.grade(plan, synthetic_result(plan)), [])
+        for key in ('operations', 'rss', 'high_water', 'cycle_rss'):
+            result = synthetic_result(plan); result[key] = []
+            self.assertTrue(harness.grade(plan, result))
+        result = synthetic_result(plan); result['operations'][-1] = result['operations'][0]
+        self.assertTrue(harness.grade(plan, result))
+        result = synthetic_result(plan); result['latencies']['answer'].pop()
+        self.assertTrue(harness.grade(plan, result))
+
+    def test_unknown_outcomes_and_memory_growth_never_become_pass(self):
+        plan = synthetic_plan()
+        result = synthetic_result(plan); result['errors'] = ['adoption unknown; original op retained']
+        self.assertTrue(harness.grade(plan, result))
+        result = synthetic_result(plan); result['cycle_rss'] = [10, 20, 30, 40, 200]
+        self.assertTrue(harness.grade(plan, result))
+
+    def test_missing_approval_refuses_before_any_core_or_fixture_access(self):
+        with patch.object(harness, 'PrivateCore', side_effect=AssertionError('must not launch')) as core:
+            with self.assertRaises(ValueError):
+                harness.execute(harness.template('a' * 40), Path('absent-core'), ROOT, Path('absent-fixture'), Path('absent-output'))
+            core.assert_not_called()
+
+    def test_cli_cannot_launch_without_explicit_approved_inputs(self):
+        env = {'HOME': os.environ['HOME'], 'PATH': os.environ['PATH']}
+        for args, code in (([], 2), (['--execute-approved'], 2), (['--template'], 0)):
+            result = subprocess.run([sys.executable, str(PROBES / 'tasking_interference.py'), *args], env=env,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, code)
+            if code == 0:
+                self.assertIsNone(json.loads(result.stdout)['approval']['lead_clearance'])
+
+
+if __name__ == '__main__':
+    unittest.main()

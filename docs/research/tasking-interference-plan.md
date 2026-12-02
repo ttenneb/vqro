@@ -1,0 +1,52 @@
+# Separate pre-live interference measurement — PREPARED, NOT EXECUTED
+
+This is not the standard full gate. Coordinator/lead clearance remains mandatory, and it must never overlap a
+full gate. Source, budgets and fixture have not been approved. No maximum-funded/live safety claim follows from
+pure unit tests, fake-team functional trial or standard full. No numeric SLO is borrowed from historical 8 MiB work.
+
+## Prepared interface
+
+`scripts/probes/tasking_interference.py --template --source <exact-40-character-pin>` prints a plan with missing
+numeric budgets and approval/artifact placeholders. It creates no root, process or workload. Execution requires
+`--execute-approved --plan <approved.json> --core <binary> --repo <clean-checkout> --fixture <approved-state-dir>
+--out <new-private-root>`. Approval fields are accidental-run guards, NOT authentication or a substitute for the
+actual human/lead instruction. Do not fill them merely to make a command run.
+
+The plan must name coordinator, independent reviewer, lead clearance, clean exact source pin and binary hash;
+fixture file hash, assigned mutable task IDs and a minimum ACTUAL serialized-byte expectation; all traffic counts,
+pacing, slow-reader cycles/sample interval/max duration; numeric p95 limits for task/layout/interrupt/answer/
+snapshot, peak and steady memory, post-cycle growth tolerance and explicit overload allowance.
+
+## Fixture prerequisite (not fabricated or executed by this preparation)
+
+An independently approved private persisted-state fixture is required: one protected tasking domain declared
+16 MiB, all 1100 retained tasks and 512 markers, coherent full schema/cuts/graphs/catalogues, and explicit mutable
+open/active tasks assigned to the measurement principal/project. The harness validates schema, marker free links,
+occupancy, hash, actual file size and assigned target states before starting. Symlinks, sockets and credential
+copies are rejected. It rechecks loaded occupancy/bytes rather than treating quarantine/empty recovery as success.
+Archive prerequisites must be intentionally available or the profile fails; do not silently treat them as empty.
+
+Funding includes reserved FUTURE completion/history/recovery space. Therefore declaration 16 MiB and hard-funded
+occupancy do not prove the file contains literal 16 MiB. Approve realistic worst-encoded fixture bytes separately;
+record actual bytes. A generic raw 16 MiB profile would be different coverage and needs a separate approved plan,
+not substitution for task command traffic. Dataset generation/admission evidence is still a prerequisite and is
+not claimed complete here; no maximum fixture has been generated/run without clearance.
+
+## Paired profile and oracles
+
+Baseline and loaded profiles copy the SAME approved fixture into distinct private roots with only tasking and a
+declared fake interrupt/respond provider enabled. Same counts/pacing for actual layout transactions and fake
+interrupt/answer RPCs, ordinary snapshots and bounded deliberately paused readers. Loaded adds bounded task
+claim/release actors. Explicit warmup reconciliation is confined to approved private targets; no real tasks or
+runtime input is inferred from it. Each mutation keeps original op, inspects its receipt and checks exactly one
+generation increment. Unknown/lost/duplicate outcomes block the proof; nothing is resent automatically.
+
+All latency samples, original operation handles, explicit failures and RSS cycles are retained. Owned core,
+descendants and bounded snapshot-client RSS are sampled; sum of owned VmHWM is a conservative startup/peak bound,
+not simultaneous observed RSS. Missing owned memory measurements fail closed. Full progress counts, snapshot
+cycles, exact native observed interrupt/answer counters and predeclared limits are graded; missing samples never
+pass. Raw failures are preserved and results cannot select thresholds after observation.
+
+Coverage is task-command/layout-RPC/native-fake-control/snapshot interference, NOT native UI frame latency,
+actual models, physical execution exclusion, second runtime/backend portability or a live rollout decision.
+Timing/grading code is prepared but UNEXECUTED and still requires exact-pin independent review with the plan.

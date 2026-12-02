@@ -823,7 +823,15 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   accept exact source/review artifacts; integration remains blocked by a held, UNRUN pre-live measurement task.
   Historical evidence retains notice cuts/acceptance hashes/command counts, with zero duplicate status-ledger
   writes observed but no measured legacy baseline/improvement claim. Two harness guard tests (107 tasking total)
-  and author actual-core scenario pass. Team delta review, harness preparation and frozen full remain pending.
+  and author actual-core scenario pass. Independent team 8547a570 PASS additionally reran actual private core
+  on a separately supplied copied binary; no native model/Pi/timing qualification follows.
+- Separate interference harness is PREPARED ONLY, not executed: exact clean source/binary/fixture hashes,
+  hard-funded 1100/512 schema/occupancy and actual-byte expectations, missing-budget/approval refusal, paired
+  baseline/load task/layout/fake-control/snapshot/paused-reader driver, original-op/adoption/counter checks and
+  conservative owned RSS/HWM/count/growth grading. Seven PURE guard tests (114 tasking total) do not launch a
+  core or measurement. Approved populated fixture/dataset evidence, numeric budgets and lead clearance remain
+  unsupplied; no serialized 16 MiB or live-readiness claim. See research/tasking-interference-plan.md.
+  Harness delta review and ONE frozen standard full remain pending.
 - Coordinator clarified one STANDARD full on final frozen slice 6 (including its bundled suites) is allowed and
   required for native asset/inventory changes. Separate 16 MiB rewrite/snapshot/layout/control measurement is
   harness-only until explicit lead clearance; do not run it alongside another full or infer live readiness.
