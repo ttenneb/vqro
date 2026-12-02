@@ -108,15 +108,18 @@ class Observer:
             raise VqroError('observation inspect needs a resource', 'invalid')
         resource = args['resource']
         entry = self.ext.vqro.call('workspace.get', {'key': self.key(resource)})
-        state = reconcile_profiles(entry.get('value') if entry else None, self.profiles())
+        registry = self.ext.vqro.call('workspace.get', {'key': REGISTRY})
+        profiles = profile_map(registry.get('value') if registry else None)
+        state = reconcile_profiles(entry.get('value') if entry else None, profiles)
         if (state is None or state['binding']['resource'] != resource):
             return {'v': 1, 'resource': resource, 'status': 'unknown', 'selection': None}
         if (resource in self.failed or self.failure_overflow or getattr(self.ext, 'degraded', False)
                 or entry['value'] != self.confirmed.get(resource)):
-            state = mark_gap(state, self.profiles(), 'consumer_unconfirmed')
+            state = mark_gap(state, profiles, 'consumer_unconfirmed')
         return {'v': 1, 'resource': resource, 'status': state['status'], 'selection': state['selection'],
                 'binding': state['binding'], 'cursor': {'epoch': state['epoch'], 'seq': state['core_seq']},
-                'issues': state['issues'], 'record_version': entry['version']}
+                'issues': state['issues'], 'record_version': entry['version'],
+                'profile_registry_version': registry['version'] if registry else 0}
 
     def publish(self):
         profiles = self.profiles()

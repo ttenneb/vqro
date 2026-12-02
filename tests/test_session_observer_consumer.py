@@ -148,6 +148,25 @@ class Consumer(unittest.TestCase):
         self.assertIsNone(result['selection'])
         self.assertIn('binding_replaced', result['issues'])
 
+    def test_inspect_fresh_registry_withdraws_without_waiting_for_cache_event(self):
+        self.emit()
+        self.assertEqual(self.observer.inspect({'resource': 'r1'})['status'], 'unique')
+        fresh = copy.deepcopy(self.ext.entries[REGISTRY])
+        fresh['version'] += 1
+        fresh['value']['profiles'][0]['enabled'] = False
+        original = self.ext.vqro.call
+        def call(method, args):
+            if method == 'workspace.get' and args == {'key': REGISTRY}:
+                return fresh
+            return original(method, args)
+        self.ext.vqro.call = call
+        result = self.observer.inspect({'resource': 'r1'})
+        self.assertEqual(result['status'], 'ambiguous')
+        self.assertIsNone(result['selection'])
+        self.assertIn('profile_changed_or_revoked', result['issues'])
+        self.assertEqual(result['profile_registry_version'], fresh['version'])
+        self.assertTrue(self.ext.entries[REGISTRY]['value']['profiles'][0]['enabled'])
+
     def test_read_inspection_cannot_publish_or_mint_an_identity(self):
         count = len(self.ext.transactions)
         result = self.observer.inspect({'resource': 'r999'})

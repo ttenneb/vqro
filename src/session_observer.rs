@@ -3,12 +3,8 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 // Reserve process loading/exit headroom within the caller's total 200 ms limit.
@@ -96,69 +92,6 @@ impl Config {
         }
         Some(result)
     }
-
-    pub fn active(&self) -> Option<()> {
-        let mut file = open_regular(&self.activation)?;
-        let metadata = file.metadata().ok()?;
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o077 != 0 {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        Read::by_ref(&mut file)
-            .take(16385)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if bytes.len() > 16384 {
-            return None;
-        }
-        let state: Activation = serde_json::from_slice(&bytes).ok()?;
-        (state.v == 1
-            && state.id == self.profile
-            && state.revision == self.revision
-            && state.family == self.runtime.family()
-            && state.integration == "identity-only"
-            && state.enabled
-            && text(&state.installed_asset_revision, 256))
-        .then_some(())
-    }
-}
-
-#[derive(Deserialize)]
-struct Activation {
-    v: u64,
-    id: String,
-    revision: u64,
-    family: String,
-    integration: String,
-    enabled: bool,
-    installed_asset_revision: String,
-}
-
-/// Read only an explicitly selected regular file, without following any path alias.
-fn open_regular(path: &Path) -> Option<File> {
-    let mut directory = File::open("/").ok()?;
-    let parts: Vec<_> = path.components().collect();
-    if parts.first() != Some(&Component::RootDir) {
-        return None;
-    }
-    for (index, part) in parts.iter().enumerate().skip(1) {
-        let Component::Normal(name) = part else {
-            return None;
-        };
-        let name = std::ffi::CString::new(name.as_bytes()).ok()?;
-        let final_part = index + 1 == parts.len();
-        let flags = libc::O_RDONLY
-            | libc::O_NOFOLLOW
-            | libc::O_CLOEXEC
-            | libc::O_NONBLOCK
-            | if final_part { 0 } else { libc::O_DIRECTORY };
-        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return None;
-        }
-        directory = unsafe { File::from_raw_fd(fd) };
-    }
-    directory.metadata().ok()?.is_file().then_some(directory)
 }
 
 #[derive(Deserialize)]
@@ -305,7 +238,7 @@ fn attempt(
     end: Instant,
 ) -> Option<()> {
     let config = Config::parse(&args)?;
-    config.active()?;
+    // No marker/state filesystem work: the consumer enforces public profile revocation/revision.
     let mut input = Vec::new();
     std::io::stdin()
         .take(MAX_INPUT + 1)

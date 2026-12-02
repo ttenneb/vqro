@@ -169,19 +169,25 @@ class Reporter(unittest.TestCase):
         self.run_fixture(env=env)
         self.assertEqual(self.requests, [])
 
-    def test_revoked_marker_is_inert(self):
+    def test_private_marker_does_not_decide_activation_consumer_is_authoritative(self):
         data = json.loads(self.marker.read_text())
         data['enabled'] = False
         self.marker.write_text(json.dumps(data))
         self.run_fixture()
-        self.assertEqual(self.requests, [])
+        self.assertEqual([row['method'] for row in self.requests], ['hello', 'terminal.observe'])
 
-    def test_marker_symlink_cannot_read_another_file(self):
+    def test_marker_is_not_read_even_when_symlinked_to_non_json(self):
         other = self.marker.with_name('outside.json')
         self.marker.rename(other)
+        other.write_text('not a profile; must never be read')
         self.marker.symlink_to(other)
         self.run_fixture()
-        self.assertEqual(self.requests, [])
+        self.assertEqual([row['method'] for row in self.requests], ['hello', 'terminal.observe'])
+
+    def test_missing_marker_does_not_trigger_any_state_discovery(self):
+        self.marker.unlink()
+        self.run_fixture()
+        self.assertEqual([row['method'] for row in self.requests], ['hello', 'terminal.observe'])
 
     def test_old_or_partial_hello_cannot_authorize_observation(self):
         self.run_fixture(mode='partial')
