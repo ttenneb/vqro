@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use vqro::tmux::{Client, Config, Error, Notification};
+use vqro::tmux::{Client, Config, Error, Notification, PaneId};
 use tokio::sync::broadcast;
 
 fn fake() -> Option<PathBuf> {
@@ -97,6 +97,60 @@ async fn a_slow_attach_is_not_held_to_the_command_timeout() {
     let c = client(dir.path(), r#"{"attach_delay": 0.3}"#, 50).await;
     assert_eq!(c.command(&["display-message", "-p", "attached"]).await.unwrap(), vec![b"attached".to_vec()]);
     c.close().await;
+}
+
+#[tokio::test]
+async fn input_preserves_acknowledged_progress_when_close_rejects_a_later_chunk() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let Some(_) = fake() else { return };
+    let dir = tempfile::Builder::new().prefix("pft").tempdir_in("/tmp").unwrap();
+    let c = client(dir.path(), r#"{"slow": {"run-shell": 60}}"#, 5000).await;
+    let other = c.clone();
+    let pane = PaneId::parse("%0").unwrap();
+    let mut bytes = vec![0x41; 2048];
+    bytes.extend_from_slice(&[0x42; 2048]);
+    let mut input = Box::pin(c.input(&pane, &bytes));
+    poll_fn(|cx| {
+        assert!(input.as_mut().poll(cx).is_pending()); // Queue only the first input chunk.
+        Poll::Ready(())
+    }).await;
+    let mut busy = Box::pin(other.command(&["run-shell", "intervening-command"]));
+    poll_fn(|cx| {
+        assert!(busy.as_mut().poll(cx).is_pending()); // FIFO behind that first chunk.
+        Poll::Ready(())
+    }).await;
+    let log_path = dir.path().join("s.log");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if std::fs::read_to_string(&log_path).unwrap().lines().any(|line| line.starts_with("'run-shell'")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    // The actor cannot dispatch run-shell until chunk one's end barrier has been acknowledged.
+    // Resume input now: it consumes that ACK, records 2048 delivered, and queues chunk two.
+    poll_fn(|cx| {
+        assert!(input.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }).await;
+    let mut unsent = Box::pin(other.input(&pane, b"never-sent"));
+    poll_fn(|cx| {
+        assert!(unsent.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }).await;
+    tokio::time::timeout(Duration::from_secs(1), c.close()).await.unwrap();
+    assert_eq!(input.await, Err(Error::Indeterminate(
+        "connection closed; command never sent (after 2048 of 4096 bytes were delivered)".into()
+    )));
+    assert_eq!(unsent.await, Err(Error::NotSent("connection closed; command never sent".into())));
+    assert!(matches!(busy.await, Err(Error::Indeterminate(_))));
+    let log = std::fs::read_to_string(log_path).unwrap();
+    let chunks: Vec<_> = log.lines().filter(|line| line.starts_with("'send-keys'")).collect();
+    assert_eq!(chunks.len(), 1, "never send the queued chunk or replay acknowledged input");
+    assert_eq!(chunks[0].split_whitespace().filter(|arg| *arg == "'41'").count(), 2048);
 }
 
 #[tokio::test]

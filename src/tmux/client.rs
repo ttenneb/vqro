@@ -346,7 +346,8 @@ impl Client {
                     lines.insert(0, format!("input partly delivered: {sent} of {} bytes before tmux refused the rest", bytes.len()).into_bytes());
                     return Err(Error::Rejected(lines));
                 }
-                Err(Error::Indeterminate(why)) if sent > 0 => {
+                Err(Error::Indeterminate(why) | Error::NotSent(why)) if sent > 0 => {
+                    // NotSent describes only this chunk, not earlier acknowledged input chunks.
                     return Err(Error::Indeterminate(format!("{why} (after {sent} of {} bytes were delivered)", bytes.len())));
                 }
                 Err(e) => return Err(e),
