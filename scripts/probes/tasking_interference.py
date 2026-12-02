@@ -19,6 +19,7 @@ import threading
 import time
 
 from tasking_storage import Client, PrivateCore
+from operational_oracle import Refusal
 
 BUDGETS = ('task_p95_ms', 'layout_p95_ms', 'interrupt_p95_ms', 'answer_p95_ms', 'snapshot_p95_ms',
            'peak_rss_bytes', 'steady_rss_bytes', 'growth_rss_bytes', 'max_overload')
@@ -132,6 +133,17 @@ def grade(plan, result):
     return failures
 
 
+def record_error(result, scope, error):
+    result['errors'].append(scope + ': ' + str(error))
+    if isinstance(error, Refusal) and isinstance(error.kind, str):
+        if error.kind == 'overloaded':
+            result['classified_overload'] += 1
+    else:
+        # Transport/parse/internal failures do not establish an overload count.
+        # Retain any classified observations separately, never report zero.
+        result['overload_unknown'] = True
+
+
 def fixture_check(plan, fixture, repo):
     for item in fixture.rglob('*'):
         if item.is_symlink() or item.is_socket() or item.name in ('auth.json', 'credentials.json'):
@@ -211,9 +223,13 @@ def profile(plan, core, repo, fixture, root, loaded):
         entries['view/measurement-' + suffix] = {'version': 1, 'value': {'kind': 'panel', 'items': []}}
     workspace_path.write_text(json.dumps(workspace))
     result = {'loaded': loaded, 'latencies': {key: [] for key in ('task', 'layout', 'interrupt', 'answer', 'snapshot')},
-              'rss': [], 'high_water': [], 'cycle_rss': [], 'errors': [], 'overload': 0, 'operations': [],
+              'rss': [], 'high_water': [], 'cycle_rss': [], 'errors': [], 'overload': None,
+              'classified_overload': 0, 'overload_unknown': False, 'operations': [],
               'memory_metric': 'owned core/descendants plus driver RSS; sum VmHWM is conservative startup/peak bound'}
     lock, stop = threading.Lock(), threading.Event()
+    def fail(scope, error):
+        with lock:
+            record_error(result, scope, error)
     with tempfile.TemporaryDirectory(prefix='task-measure-', dir='/tmp') as short:
         endpoint = Path(short) / 'p'
         instance = PrivateCore(core, root, endpoint)
@@ -236,7 +252,7 @@ def profile(plan, core, repo, fixture, root, loaded):
                     result['rss'].append(rss_family(instance.process.pid))
                     result['high_water'].append(rss_family(instance.process.pid, high_water=True))
             except Exception as error:
-                result['errors'].append('RSS: ' + str(error))
+                fail('RSS', error)
         def writer(index):
             peer = client()
             try:
@@ -261,7 +277,7 @@ def profile(plan, core, repo, fixture, root, loaded):
             except Exception as error:
                 # Unknown outcomes block the proof. Do not turn a timeout into
                 # absence or retry a mutation under another operation id.
-                result['errors'].append('task: ' + str(error))
+                fail('task', error)
             finally:
                 peer.close()
         def snapshots():
@@ -279,13 +295,16 @@ def profile(plan, core, repo, fixture, root, loaded):
                             if not part or len(data) + len(part) > 64 * 1024 * 1024:
                                 raise ValueError('slow snapshot missing/oversized')
                             data.extend(part)
-                        if 'result' not in json.loads(data):
+                        reply = json.loads(data)
+                        if 'error' in reply:
+                            raise Refusal(reply['error'])
+                        if 'result' not in reply:
                             raise ValueError('slow reader did not receive a snapshot')
                     finally:
                         slow.close()
                     result['cycle_rss'].append(rss_family(instance.process.pid))
             except Exception as error:
-                result['errors'].append('snapshot: ' + str(error))
+                fail('snapshot', error)
             finally:
                 peer.close()
         threads = []
@@ -340,11 +359,11 @@ def profile(plan, core, repo, fixture, root, loaded):
                 for thread in threads:
                     thread.join(max(0, deadline - time.monotonic()))
                 if any(thread.is_alive() for thread in threads):
-                    result['errors'].append('bounded worker duration exceeded')
+                    fail('workers', TimeoutError('bounded worker duration exceeded'))
             finally:
                 owner.close()
         except Exception as error:
-            result['errors'].append(str(error))
+            fail('control', error)
         finally:
             stop.set()
             if 'sampler' in locals():
@@ -352,6 +371,7 @@ def profile(plan, core, repo, fixture, root, loaded):
             instance.close()
             for thread in threads:
                 thread.join(35)
+    result['overload'] = None if result['overload_unknown'] else result['classified_overload']
     result['failures'] = grade(plan, result)
     (root / 'measurements.json').write_text(json.dumps(result, indent=2))
     return result

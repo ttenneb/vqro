@@ -100,6 +100,17 @@ class MeasurementPlanTests(unittest.TestCase):
             result = synthetic_result(plan); result['latencies'][kind] = [1]
             self.assertTrue(harness.grade(plan, result))
 
+    def test_overload_observations_are_classified_or_explicitly_unknown(self):
+        result = {'errors': [], 'classified_overload': 0, 'overload_unknown': False}
+        harness.record_error(result, 'task', harness.Refusal({'data': {'kind': 'overloaded'}}))
+        self.assertEqual(result['classified_overload'], 1)
+        self.assertFalse(result['overload_unknown'])
+        harness.record_error(result, 'snapshot', EOFError('outcome unknown'))
+        self.assertTrue(result['overload_unknown'])
+        self.assertEqual(result['classified_overload'], 1)
+        plan = synthetic_plan(); measured = synthetic_result(plan); measured['overload'] = None
+        self.assertIn('explicit overload count budget', harness.grade(plan, measured))
+
     def test_missing_approval_refuses_before_any_core_or_fixture_access(self):
         with patch.object(harness, 'PrivateCore', side_effect=AssertionError('must not launch')) as core:
             with self.assertRaises(ValueError):
