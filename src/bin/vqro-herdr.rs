@@ -324,7 +324,7 @@ async fn run() -> Result<(), String> {
     let (peer, _incoming, hello) = vqro::client::connect_with(std::path::Path::new(&endpoint),
         vqro::client::supervision_hello(json!({"client":"vqro-herdr-probe"}))).await.map_err(|error| error.to_string())?;
     let root = hello["state_dir"].as_str().zip(hello["epoch"].as_str())
-        .map(|(state_dir, epoch)| adapter::herdr::ProbeRoot { state_dir: state_dir.into(), epoch: epoch.into() });
+        .map(|(state_dir, epoch)| adapter::herdr::ProbeRoot::new(state_dir.into(), epoch.into()));
     peer.close();
     let (events_tx, mut events) = mpsc::unbounded_channel();
     let handle = adapter::herdr::start_with_probe("herdr".into(), argv, events_tx, root);

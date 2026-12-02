@@ -65,7 +65,9 @@ Hello and `workspace.snapshot` also report the core's own informational
 application-namespaced SHA-256 OS-source observation, never a raw OS id or shared-machine proof.
 Providers may publish independent `machine` and epoch/connection-qualified `files_shared` resource
 facts; absent facts are unknown. The generic Python helper `Extension.files_shared_posix(resource)`
-checks fresh shared-state-path/POSIX evidence, not machine-id equality or arbitrary installed paths.
+checks fresh shared-state-path/POSIX evidence via one bounded authoritative snapshot read, never a
+cached positive, machine-id equality or arbitrary installed paths. Required-artifact verification remains
+mandatory; staging alone does not prove every artifact readable.
 See [provider-v0 §9.6](provider-v0.md#96-runtime-bridges-g17) for privacy, bounds and qualifications.
 
 Every change records its connection's author: `ext:<name>` only after verifying the existing managed-lifetime

@@ -1,5 +1,7 @@
 //! Ephemeral read-only backend challenge. This observes one state-directory path,
 //! not machine identity, arbitrary paths, or continuing filesystem reachability.
+mod local;
+pub use local::{BoundedFiles, Challenge};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 #[cfg(unix)]
@@ -31,13 +33,13 @@ impl SharedFiles {
 
 /// NamedTempFile removes the nonce on completion, cancellation or reconnect.
 /// No expected nonce is published in facts, history or logs.
-pub struct FileChallenge {
+struct FileChallenge {
     file: tempfile::NamedTempFile,
     expected: String,
     proof: SharedFiles,
 }
 impl FileChallenge {
-    pub fn new(root: &Path, epoch: &str) -> io::Result<Self> {
+    fn new(root: &Path, epoch: &str) -> io::Result<Self> {
         if epoch.is_empty() || epoch.len() > 256 { return Err(io::Error::other("missing core epoch")); }
         let root = root.canonicalize()?;
         #[cfg(not(unix))]
@@ -45,29 +47,46 @@ impl FileChallenge {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut file = tempfile::Builder::new().prefix(".vqro-files-probe-").tempfile_in(&root)?;
-            file.as_file().set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            let root_text = root.to_str().filter(|text| text.len() <= 4096).ok_or_else(|| io::Error::other("invalid state path"))?.to_string();
             let mut random = [0u8; 48];
             getrandom::fill(&mut random).map_err(io::Error::other)?;
             let connection = random[..16].iter().map(|byte| format!("{byte:02x}")).collect();
             let expected = random[16..].iter().map(|byte| format!("{byte:02x}")).collect::<String>() + "\n";
-            file.write_all(expected.as_bytes())?;
-            file.flush()?;
-            let root = root.to_str().ok_or_else(|| io::Error::other("state path is not Unicode"))?.to_string();
-            Ok(Self { file, expected, proof: SharedFiles { state: "unknown".into(), epoch: epoch.into(), connection, root: Some(root), source: Some("probe".into()) } })
+            let mut file = tempfile::Builder::new().prefix(".vqro-files-probe-").tempfile_in(&root)?;
+            let setup: io::Result<()> = (|| {
+                file.as_file().set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                file.write_all(expected.as_bytes())?;
+                file.flush()
+            })();
+            if let Err(error) = setup { let _ = remove_nonce(file); return Err(error); }
+            Ok(Self { file, expected, proof: SharedFiles { state: "unknown".into(), epoch: epoch.into(), connection, root: Some(root_text), source: Some("probe".into()) } })
         }
     }
-    pub fn path(&self) -> &Path { self.file.path() }
+    fn path(&self) -> &Path { self.file.path() }
     /// Consumes and removes the nonce immediately after readback, not after registration.
-    pub fn finish(self, observed: Option<&str>, os_family: &str) -> SharedFiles {
+    fn finish(self, observed: Option<&str>, os_family: &str) -> SharedFiles {
         let Self { file, expected, mut proof } = self;
         proof.state = match observed {
             Some(text) if text == expected => match os_family { "posix" => "yes", "windows" => "no", _ => "unknown" },
             Some(_) => "no",
             None => "unknown",
         }.into();
-        if file.close().is_err() { proof.state = "unknown".into(); }
+        if remove_nonce(file).is_err() { proof.state = "unknown".into(); }
         proof
+    }
+}
+
+fn remove_nonce(file: tempfile::NamedTempFile) -> io::Result<()> {
+    let path = file.path().to_owned();
+    match file.close() {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            eprintln!("vqro: local nonce removal failed; retrying once");
+            if let Err(retry) = std::fs::remove_file(path) {
+                if retry.kind() != io::ErrorKind::NotFound { eprintln!("vqro: local nonce removal remains unconfirmed"); }
+            }
+            Err(error) // an initially failed cleanup never authorizes yes
+        }
     }
 }
 

@@ -1,12 +1,20 @@
 //! One finite, read-only observation per native backend connection.
 use super::{DATA, Frame, frame, send_frame};
-use crate::{machine::{Machine, canonical_id, parse_ioreg, parse_registry}, shared_files::{FileChallenge, SharedFiles}};
+use crate::{machine::{Machine, canonical_id, parse_ioreg, parse_registry}, shared_files::{BoundedFiles, SharedFiles}};
 use base64::Engine;
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(Clone)]
-pub struct ProbeRoot { pub state_dir: PathBuf, pub epoch: String }
+pub struct ProbeRoot { pub state_dir: PathBuf, pub epoch: String, files: Option<Arc<BoundedFiles>> }
+impl ProbeRoot {
+    pub fn new(state_dir: PathBuf, epoch: String) -> Self {
+        let files = BoundedFiles::new().map_err(|_| eprintln!("vqro: local nonce worker could not start; result unknown")).ok();
+        Self { state_dir, epoch, files }
+    }
+    #[cfg(test)]
+    pub(super) fn pending_local(&self) -> bool { self.files.as_ref().is_some_and(|files| files.is_busy()) }
+}
 #[derive(Default)]
 pub(super) struct Observation { pub machine: Machine, pub files_shared: SharedFiles }
 impl Observation {
@@ -64,8 +72,13 @@ impl Probe<'_> {
 }
 
 pub(super) async fn observe(tx: &crate::queue::Sender<Vec<u8>>, rx: &mut crate::queue::Receiver<Frame>, next: &mut u64, methods: &Value, root: Option<&ProbeRoot>) -> Observation {
+    let challenge = match root {
+        Some(root) => match &root.files { Some(files) => files.create(&root.state_dir, &root.epoch).await, None => None },
+        None => None,
+    };
+    // Local steps have separate caller bounds; physical filesystem syscalls
+    // may finish later on the one bounded worker, never on the startup caller.
     let mut probe = Probe { tx, rx, next, methods, deadline: tokio::time::Instant::now() + Duration::from_secs(3) };
-    let challenge = root.and_then(|root| FileChallenge::new(&root.state_dir, &root.epoch).ok());
     let kernel = probe.file("/proc/sys/kernel/ostype").await;
     let mut registry = None;
     let os = if kernel.as_deref().map(str::trim) == Some("Linux") { "linux" } else {
@@ -83,7 +96,7 @@ pub(super) async fn observe(tx: &crate::queue::Sender<Vec<u8>>, rx: &mut crate::
     let family = match os { "linux" | "macos" => "posix", "windows" => "windows", _ => "unknown" };
     let files_shared = if let Some(challenge) = challenge {
         let text = if let Some(path) = challenge.path().to_str() { probe.file(path).await } else { None };
-        challenge.finish(text.as_deref(), family) // consumes/removes nonce NOW
+        challenge.finish(text.as_deref(), family).await // cleanup must confirm before yes
     } else { SharedFiles::default() };
     let canonical = match os {
         "linux" => {

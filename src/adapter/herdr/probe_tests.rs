@@ -46,7 +46,7 @@ async fn fixture(mode: &'static str) -> (super::probe::Observation, Vec<Value>, 
         }
     });
     let mut next = 1;
-    let result = observe(&tx, &mut rx, &mut next, &json!(["file.read"]), Some(&ProbeRoot {state_dir:root.path().into(), epoch:"core-epoch".into()})).await;
+    let result = observe(&tx, &mut rx, &mut next, &json!(["file.read"]), Some(&ProbeRoot::new(root.path().into(), "core-epoch".into()))).await;
     let calls = calls.lock().unwrap().clone();
     let paths = paths.lock().unwrap().clone();
     for path in &paths { assert!(!std::path::Path::new(path).exists(), "nonce must be removed before observation publication"); }
@@ -84,12 +84,19 @@ async fn timeout_is_bounded_without_replaying_a_native_request() {
     let (tx, mut requests) = crate::queue::channel::<Vec<u8>>(32768);
     let (_responses, mut rx) = crate::queue::channel::<Frame>(32768);
     let mut next = 1;
-    let result = observe(&tx, &mut rx, &mut next, &json!(["file.read"]), Some(&ProbeRoot {state_dir:root.path().into(), epoch:"epoch".into()})).await;
+    let context = ProbeRoot::new(root.path().into(), "epoch".into());
+    let result = observe(&tx, &mut rx, &mut next, &json!(["file.read"]), Some(&context)).await;
     assert_eq!(result.files_shared.state, "unknown");
     assert!(result.machine.id.is_none());
     assert_eq!(next, 2); // precisely one request, no native retry after timeout
     drop(tx);
     assert!(requests.recv().await.is_some());
     assert!(requests.recv().await.is_none());
+    for _ in 0..1000 {
+        if !context.pending_local() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        tokio::task::yield_now().await;
+    }
+    assert!(!context.pending_local());
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }

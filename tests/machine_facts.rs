@@ -63,6 +63,19 @@ fn declared_machine_facts_and_provider_generations_survive_core_projection() {
     assert_ne!(different.id, core.machine.id);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn bounded_nonce_api_cleans_before_positive_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let files = vqro::shared_files::BoundedFiles::new().unwrap();
+    let challenge = files.create(root.path(), "epoch").await.unwrap();
+    let path = challenge.path().to_owned();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.len(), 65);
+    assert_eq!(challenge.finish(Some(&text), "posix").await.state, "yes");
+    assert!(!path.exists());
+}
+
 #[test]
 fn core_reports_its_own_machine_without_persisting_identity() {
     let core = vqro::core::Core::new(vqro::store::Store::in_memory(), None, "unused".into(), true).unwrap();

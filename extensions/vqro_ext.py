@@ -95,6 +95,7 @@ class Vqro:
 
     def __init__(self, path, handler, *, recover_notifications=False, principal=None):
         self.principal = os.environ.get("VQRO_PRINCIPAL") if principal is None else principal
+        self.endpoint = path
         self.sock = connect_endpoint(path)
         self.file = self.sock.makefile("rwb", buffering=0)
         self.lock = threading.Lock()
@@ -120,6 +121,54 @@ class Vqro:
         self.closed_lock = threading.Lock()  # never self.lock: the reader must not wait behind a blocked send
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._notes, daemon=True).start()
+
+    def snapshot_once(self):
+        """One authoritative snapshot on a separate read-only connection.
+
+        Two-second transport budget, 64 KiB hello / 4 MiB snapshot cap, no
+        startup retry, subscriptions or cache fallback. Missing endpoint is
+        unsupported. The hello supplies the same connection's epoch/state root.
+        """
+        endpoint = getattr(self, 'endpoint', None)
+        if endpoint is None:
+            raise VqroError('authoritative snapshot endpoint unavailable', 'unsupported')
+        end = time.monotonic() + 2.0
+        def remaining():
+            left = end - time.monotonic()
+            if left <= 0:
+                raise VqroError('authoritative snapshot deadline', 'timeout')
+            return left
+        sock = connect_endpoint(endpoint, timeout=remaining())
+        try:
+            results = []
+            for ident, method, params, cap in ((1, 'hello', {'client': 'vqro-facts-read'}, 65536),
+                                               (2, 'workspace.snapshot', {}, 4 * 1024 * 1024)):
+                sock.settimeout(remaining())
+                sock.sendall(json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params}).encode() + b'\n')
+                wire = bytearray()
+                while b'\n' not in wire:
+                    sock.settimeout(remaining())
+                    part = sock.recv(min(65536, cap - len(wire) + 1))
+                    if not part:
+                        raise VqroError('authoritative snapshot disconnected', 'disconnected')
+                    wire.extend(part)
+                    if len(wire) > cap:
+                        raise VqroError('authoritative snapshot exceeds consumer bound', 'too_large')
+                if wire.find(b'\n') != len(wire) - 1:
+                    raise VqroError('unexpected authoritative reply framing', 'protocol')
+                message = json.loads(wire)
+                remaining()
+                if not isinstance(message, dict) or type(message.get('id')) is not int or message['id'] != ident:
+                    raise VqroError('unexpected authoritative reply', 'protocol')
+                if 'error' in message:
+                    raise VqroError('authoritative snapshot refused', 'unavailable')
+                result = message.get('result')
+                if not isinstance(result, dict):
+                    raise VqroError('malformed authoritative snapshot', 'protocol')
+                results.append(result)
+            return tuple(results)
+        finally:
+            sock.close()
 
     def _send(self, msg):
         with self.lock:
@@ -679,32 +728,46 @@ class Extension:
         return cwd if isinstance(cwd, str) and cwd else None
 
     def files_shared_posix(self, resource):
-        """yes/no/unknown for this epoch's observed state-directory path on POSIX.
+        """One fresh bounded read, never a cached positive or subscription inference.
 
-        This is NOT machine equality or proof about arbitrary installed paths.
-        Consumers must keep generated artifacts within the challenged root or
-        separately verify every required path on the backend execution host.
+        Observation is scoped to the challenged directory and directly proves
+        the nonce file only, NOT machine identity or arbitrary/current/future
+        artifact access. Consumers must put all required artifacts under that
+        root or probe each path; verification of every required artifact on the
+        backend is mandatory even for artifacts staged under the root.
         """
-        if isinstance(resource, str):
-            resource = self.resources.get(resource)
-        if not isinstance(resource, dict) or resource.get('available') is not True or resource.get('stale'):
+        rid = resource if isinstance(resource, str) else resource.get('id') if isinstance(resource, dict) else None
+        if not isinstance(rid, str) or not rid:
             return 'unknown'
-        provider = self.providers.get(resource.get('provider'), {})
+        try:
+            hello, snapshot = self.vqro.snapshot_once()
+        except (AttributeError, OSError, VqroError, ValueError, TypeError, RecursionError):
+            return 'unknown'
+        if not isinstance(hello, dict) or not isinstance(snapshot, dict):
+            return 'unknown'
+        epoch = snapshot.get('epoch')
+        if not isinstance(epoch, str) or not epoch or hello.get('epoch') != epoch:
+            return 'unknown'
+        resources, providers = snapshot.get('resources'), snapshot.get('providers')
+        if not isinstance(resources, list) or not isinstance(providers, dict):
+            return 'unknown'
+        resource = next((row for row in resources if isinstance(row, dict) and row.get('id') == rid), None)
+        if not resource or resource.get('available') is not True or resource.get('stale'):
+            return 'unknown'
+        provider_name = resource.get('provider')
+        provider = providers.get(provider_name) if isinstance(provider_name, str) else None
         if not isinstance(provider, dict) or provider.get('connected') is not True:
             return 'unknown'
-        generation = resource.get('provider_generation')
-        current = provider.get('generation')
+        generation, current = resource.get('provider_generation'), provider.get('generation')
         if type(generation) is not int or type(current) is not int or not 1 <= generation <= 2**64 - 1 or generation != current:
             return 'unknown'
-        proof = resource.get('files_shared')
-        machine = resource.get('machine')
+        proof, machine = resource.get('files_shared'), resource.get('machine')
         if not isinstance(proof, dict) or not isinstance(machine, dict):
             return 'unknown'
-        if not isinstance(self.epoch, str) or not self.epoch or proof.get('epoch') != self.epoch or not isinstance(proof.get('connection'), str) or not proof['connection']:
+        if proof.get('epoch') != epoch or not isinstance(proof.get('connection'), str) or not proof['connection']:
             return 'unknown'
-        root = proof.get('root')
-        local = getattr(self, 'info', {}).get('state_dir')
-        if not isinstance(root, str) or not root or not isinstance(local, str) or not local or os.path.realpath(root) != os.path.realpath(local):
+        root, local = proof.get('root'), hello.get('state_dir')
+        if not isinstance(root, str) or not root or not isinstance(local, str) or not local or root != local:
             return 'unknown'
         if proof.get('state') == 'no' or machine.get('os_family') == 'windows':
             return 'no'

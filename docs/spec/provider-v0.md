@@ -635,19 +635,31 @@ parameters remain ignorable; this adds no core sizing arbitration.
   probe of a fresh absolute core-state-directory path, NOT machine equality or access to arbitrary paths.
   Yes requires exact fresh nonce readback on POSIX; a container bind-mount can legitimately pass. Cloned
   machine ids never substitute for this readback. The vqro-local nonce is 0600, fresh per backend connection,
-  removed immediately after the read (also on cancellation/reconnect), and never reused. Failed cleanup
+  removed immediately after the read before any yes, and never reused. Cancellation/reconnect schedules
+  cleanup rather than running filesystem IO on startup. Local setup and cleanup each have a one-second
+  caller budget and a fixed 65-byte nonce. One worker/one live lease spans setup through cleanup, so a
+  stuck filesystem cannot grow worker/challenge counts on reconnect. Physical syscalls cannot be safely
+  cancelled: late work stays on that bounded worker, new setup is refused while busy, and timeout/failure
+  gives unknown. Removal retries at most once, with bounded diagnostics; failed/unconfirmed cleanup
   cannot yield yes. Facts include the core epoch, fresh probe connection id and challenged root; raw nonce
   values are not published. Generic core-assigned `provider_generation` on each resource identifies which
   provider registration published its facts. `Extension.files_shared_posix(resource)` yields yes/no/unknown,
-  checking available/current provider generation, current epoch, same core state root and POSIX family;
-  missing/unsupported/stale facts fail closed. Consumers must separately verify required hook/plugin paths
-  outside this root (and cannot infer all directory contents from one observed file). Nothing launches,
+  doing ONE fresh authoritative workspace snapshot read (plus hello) on a separate read-only connection:
+  two-second transport budget, 64 KiB hello / 4 MiB snapshot cap, no retry or cache fallback. It decides
+  only from that response's resource/provider facts, typed current generation, matching hello/snapshot/proof
+  epoch, exact core state-root path and POSIX family. Degraded/constructor/mutable-subscription/queued-gap
+  caches cannot authorize a positive answer. Missing/refused/oversized/stale/unknown responses fail closed. Consumers must separately verify required hook/plugin paths
+  outside this root; all required artifacts must be staged under the challenged directory or probed at their
+  own paths. Every required artifact needs verification, even when staged under the root: one nonce file
+  read cannot establish the other contents or future mounts. Nothing launches,
   Unpauses or sends input as part of probing.
 - **Herdr qualification.** Native file.read reads the challenged path and, when possible, Linux OS/source
   files. Only when file.read cannot establish OS family does argv-only machine.exec identify it and read
-  macOS/Windows sources. One finite sequence per native connection/reconnect, total deadline 3 seconds,
+  macOS/Windows sources. One finite sequence per native connection/reconnect, RPC deadline 3 seconds,
   native exec limit 1 second, accepted output at most 8 KiB JSON / 4 KiB decoded text; existing native frame
-  cap remains 16 MiB. No backend writes, shell strings, effect replay or periodic retry. Failures/timeout give
+  cap remains 16 MiB. Local nonce setup/canonicalization/cleanup use their separate one-second caller
+  bounds outside that RPC budget. A pending physical filesystem syscall is not claimed cancelled. No backend writes, shell strings,
+  effect replay or periodic retry. Failures/timeout give
   unknown. Remote inventory never inherits this connection's local observations. Forwarded transports are
   neither accepted nor refused by their names: actual backend readback supplies the evidence.
 

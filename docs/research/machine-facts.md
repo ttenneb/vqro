@@ -12,8 +12,10 @@ file at the core's absolute state-directory path on POSIX. A bind-mounted shared
 pass even across containers or machines. Missing/different files do not pass, even with equal machine ids.
 It is NOT a shared-machine claim, proof of all arbitrary paths, or a guarantee of future mounts/permissions.
 In particular installed hooks/plugins outside the challenged root require their own path/content verification
-or staging under a separately verified location; a state-root observation must not be promoted into access
-to every path on the core host. Selective per-file mounts can likewise defeat broader directory assumptions.
+or staging followed by required-artifact verification; even placement under the root alone does not prove
+that another artifact is accessible. A state-root observation must not be promoted into access to every path
+on the core host. Selective per-file mounts can defeat broader directory assumptions. Consumers must use the
+challenged literal path, not infer backend equivalence of extension-host symlink aliases.
 
 ## Informational OS sources / privacy
 
@@ -59,18 +61,29 @@ The herdr provider first reads the vqro core's public hello state directory/epoc
 creates a new nonce file there (0600, random filename/value), then asks herdr-core's native file.read for the
 same absolute path. No backend writes, input, shell strings or native-effect replay. The nonce is removed
 immediately after readback, before publishing a result; failed removal cannot yield yes. RAII also removes it
-on cancelled probes/reconnect. A new connection gets a fresh nonce and connection id, never an old match.
+by the worker after cancelled probes/reconnect. A new connection gets a fresh nonce and connection id,
+never an old match. Setup (including canonicalization/create/write) and cleanup each have a one-second
+caller wait; nonce content is fixed at 65 bytes. A single worker/lease remains occupied until late IO and
+cleanup finish, so reconnect cannot grow workers or files when a filesystem stalls. Startup never joins that
+worker. Physical syscalls are not safely cancellable: timeout returns unknown, not a success or claimed
+rollback. Cleanup is attempted with at most one retry and bounded diagnostics; unconfirmed cleanup
+cannot authorize yes.
 
 OS family is read with native file.read `/proc/sys/kernel/ostype` when available (exact Linux). Only when that
 cannot establish family does the probe use argv-only `uname -s`, then the Windows registry query if needed.
-Darwin alone selects ioreg. Linux id files use native file.read. One shared three-second deadline covers the
-finite sequence; exec requests have a one-second native limit. No method absent from native hello is invoked.
+Darwin alone selects ioreg. Linux id files use native file.read. One shared three-second RPC deadline covers
+the finite native sequence; exec requests have a one-second native limit. Local filesystem steps have
+separate one-second caller budgets; late syscalls remain on the bounded worker, never on the startup caller. No method absent from native hello is invoked.
 Accepted replies cap at 8 KiB JSON / 4 KiB decoded text, inside the existing native 16 MiB framing cap. Errors,
 timeout, missing methods and oversized output become unknown, not a retry loop. Informational id-read failure
 does not negate an independently completed same-path/POSIX observation.
 
 Remote inventory resources never inherit the local backend connection's observation. Resource publications
-carry core-assigned provider_generation; the helper requires matching connected provider generation, current
-core epoch, available resource, nonempty probe connection, matching core state root and POSIX family. Stale
+carry core-assigned provider_generation. The helper does not trust SDK caches or subscription intent at all:
+it performs one fresh authoritative snapshot read plus hello on a separate read-only connection (two-second
+transport budget, 64 KiB hello / 4 MiB snapshot limit, no retries or cache fallback). It requires matching typed
+connected provider generation, hello/snapshot/proof epoch, available resource, nonempty probe connection,
+exact core state-root path and POSIX family. This closes constructor, degraded-cache, mutable-subscription
+and pending-gap custody races without trying to turn cached intent into authority. Stale
 resources/provider connections, old epochs, unknown facts and non-POSIX evidence cannot return yes. This is
 cooperative provider evidence under D8, not a security boundary against a provider fabricating facts.
