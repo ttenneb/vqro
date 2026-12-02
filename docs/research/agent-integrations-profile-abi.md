@@ -43,11 +43,14 @@ No prompt, authentication, session or subcommand flags belong in these profiles.
 {v:1,id,revision,family,integration:"identity-only",enabled:false|true,installed_asset_revision}
 ```
 
-The observer requires exact id/revision/family/integration and enabled state before reporting; absent context
-returns before marker I/O. Activation is last during installation; removal disables the public consumer gate and
-activation before selective reference/asset cleanup. Consumers independently recheck the current descriptor, so
-cached/in-flight observations for disabled or stale revisions confer no eligibility. Reinstall/asset changes need
-a new profile revision. No forced agent reload or stop, input, inbox rights, receive grants or Unpause.
+Observers perform NO profile/activation filesystem I/O, at startup or shutdown. Legacy activation-path arguments
+remain syntactically present but ignored; absent context is inert. The PUBLIC registry is authoritative: install
+enables last after verified filesystem/receipt work; removal commits public disable/revision withdrawal first,
+before filesystem/lock effects, and stops on an uncertain acknowledgement. Consumers reject disabled/stale facts
+and withdraw old eligibility. Already-loaded revoked observers may still send local identity to core until exit;
+it is discarded for selection, not prevented before the wire. Reinstall/asset changes need a new profile revision.
+No forced agent reload or stop, input, inbox rights, receive grants or Unpause. Complete added runtime lifetime,
+including lingering helpers, is bounded by200ms; no background filesystem work is started by observers.
 
 ## Observation status
 
@@ -64,4 +67,8 @@ Settings accepts only matching id/revision and bounded values. Absent/stale stat
 Several unique panes are normal; ambiguity is per pane, not a global claim that every session conflicts. Start-only
 observation is not end-hook coverage or Codex trust. Native `/hooks` approval remains a separate human action;
 installation never synthesizes trust hashes. Revoked-loaded means previously observed code may remain cached,
-not proof of a running OS process. Observation and profile configuration never guarantee future restoration.
+not proof of a running OS process. Public events_observed is volatile verified-packet evidence, never persisted
+flags carried through update/restart. Pi payload mode is native ctx.mode only; it must match qualified mode.
+Claude/Codex report mode not-reported and require their separate normal-interactive qualification (no mode inference).
+Inspect fresh-reads the registry and returns profile_registry_version plus record_version. Piece4 must fence BOTH
+versions before acting: either changes -> recheck/unknown. Observation and configuration never guarantee future restoration.
