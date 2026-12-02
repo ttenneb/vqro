@@ -91,7 +91,19 @@ interval is charged to that stage before receipt/permit cleanup, and `active` an
 completed component was longer), rather than misclassifying it as `other`. Active persist includes dispatch/pool
 scheduling and the pending writer wait; I/O subtimes are unavailable until the blocking writer returns. This is
 phase evidence, not proof a particular fsync was executing, and introduces no new cancellation or replay.
-The line is bounded to 300 bytes including newline; durations saturate at u32::MAX milliseconds. Receipt timing
+The line is bounded to 400 bytes including newline; durations saturate at u32::MAX milliseconds. All named
+key=value measurements remain; there is no truncation. `ts_unix_ms` is a u64 count of wall-clock milliseconds
+since the Unix epoch, captured once from SystemTime before admission/core locking and formatted only on the
+detached writer, with no calendar code or dependency. It is not log emission, socket delivery or caller
+acknowledgement time; latency measurements remain monotonic. Pre-epoch clocks map to zero (as in the store's
+existing wall-clock helper); exceptionally large values saturate at u64::MAX.
+`conn` is the server's existing numeric connection id; `req` is the existing JSON-RPC numeric id (fractional ids
+use bounded scientific notation), or `h:` plus the first eight SHA256 hex digits of a decoded string id's UTF-8.
+Raw string ids, keys, values, authors and payloads are never carried into the diagnostic. Internal commits without
+a request use `conn=none req=none`; a wire null id uses `req=none` with its real connection. These are correlation
+hints, not authority: connection numbers reset on restart and short hashes can collide. The immutable serde-skipped
+Caller identity is copied through submit/submit_operational into the bounded Request, Trace and fixed handoff;
+it does not enter workspace state or change wire replies. Receipt timing
 is the committer's one-shot completion, **not** socket delivery or caller acknowledgement. Errors/retirement are
 also timed after dequeue; no record is offered until the attempt completes and releases its permits. These
 diagnostics add no workspace locks, awaits or changes to durability/order/results.

@@ -1,8 +1,43 @@
 //! Bounded, best-effort slow-commit diagnostics. No payloads or workspace locks.
-use std::{cell::Cell, io::Write, sync::{mpsc, OnceLock}, time::{Duration, Instant}};
+use std::{cell::Cell, fmt, io::Write, sync::{mpsc, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use sha2::{Digest,Sha256};
 
 const THRESHOLD: Duration = Duration::from_secs(1);
 const INTERVAL: Duration = Duration::from_secs(1);
+const MAX_LINE_BYTES:usize=400;
+
+#[derive(Clone,Copy,Default)]
+enum RequestId { #[default] None, Unsigned(u64), Signed(i64), Float(f64), Hash(u32) }
+impl fmt::Display for RequestId {
+    fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result {
+        match self { Self::None=>f.write_str("none"),Self::Unsigned(n)=>write!(f,"{n}"),Self::Signed(n)=>write!(f,"{n}"),
+            Self::Float(n)=>write!(f,"{n:e}"),Self::Hash(n)=>write!(f,"h:{n:08x}") }
+    }
+}
+/// Existing wire identity only; never retain arbitrary string ids or request data.
+#[derive(Clone,Copy,Default)]
+pub(crate) struct Identity { connection:Option<u64>, request:RequestId }
+impl Identity {
+    pub(crate) fn rpc(connection:u64,id:&serde_json::Value)->Self {
+        let request=match id {
+            serde_json::Value::Number(n)=>n.as_u64().map(RequestId::Unsigned).or_else(||n.as_i64().map(RequestId::Signed))
+                .or_else(||n.as_f64().map(RequestId::Float)).unwrap_or_default(),
+            serde_json::Value::String(id)=>{let hash=Sha256::digest(id.as_bytes());RequestId::Hash(u32::from_be_bytes([hash[0],hash[1],hash[2],hash[3]]))},
+            _=>RequestId::None,
+        };
+        Self {connection:Some(connection),request}
+    }
+}
+#[derive(Clone,Copy,Default)]
+pub(crate) struct Context { submitted_unix_ms:u64, identity:Identity }
+impl Context {
+    pub(crate) fn submit(identity:Identity)->Self {
+        // Sample once before Core locking/admission; only the detached writer formats it.
+        let submitted_unix_ms=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+            .as_millis().min(u64::MAX as u128) as u64;
+        Self {submitted_unix_ms,identity}
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct IoTimes {
@@ -92,15 +127,18 @@ impl Times {
 
 /// Fixed-size handoff: no formatting or sink access on committer progress.
 #[derive(Clone, Copy)]
-struct Record { total: Duration, times: Times, suppressed: u64 }
+struct Record { total: Duration, times: Times, suppressed: u64, context:Context }
 impl Record {
     fn line(&self) -> String {
         let (total, times) = (self.total, &self.times);
         let ms = |time: Duration| time.as_millis().min(u32::MAX as u128) as u32;
-        format!("vqro: slow_commit total_ms={} queue_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} adopt_ms={} hook_ms={} receipt_ms={} other_ms={} active={} slow={} suppressed={}",
+        let line=format!("vqro: slow_commit total_ms={} queue_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} adopt_ms={} hook_ms={} receipt_ms={} other_ms={} active={} slow={} suppressed={} ts_unix_ms={} conn={} req={}",
             ms(total), ms(times.queue), ms(times.persist), ms(times.io.temp_sync), ms(times.io.rename),
             ms(times.io.dir_sync), ms(times.adopt), ms(times.hook), ms(times.receipt), ms(times.other(total)),
-            times.active.map_or("none",Stage::name), times.slowest(total), self.suppressed)
+            times.active.map_or("none",Stage::name), times.slowest(total), self.suppressed,
+            self.context.submitted_unix_ms,self.context.identity.connection.map(|id|id.to_string()).unwrap_or_else(||"none".into()),self.context.identity.request);
+        debug_assert!(line.len()+1<=MAX_LINE_BYTES);
+        line
     }
 }
 
@@ -143,13 +181,17 @@ impl Sink {
 pub(crate) struct Reporter { last: Option<Instant>, suppressed: u64, sink: Sink }
 impl Reporter {
     pub(crate) fn new(sink: Sink) -> Self { Self { last: None, suppressed: 0, sink } }
+    #[cfg(test)]
     fn record(&mut self, now: Instant, total: Duration, times: Times) -> bool {
+        self.record_context(now,total,times,Context::default())
+    }
+    fn record_context(&mut self, now: Instant, total: Duration, times: Times, context:Context) -> bool {
         if total <= THRESHOLD { return false; }
         if self.last.is_some_and(|last| now.saturating_duration_since(last) < INTERVAL) {
             self.suppressed = self.suppressed.saturating_add(1);
             return false;
         }
-        if !self.sink.try_send(Record { total, times, suppressed: self.suppressed }) {
+        if !self.sink.try_send(Record { total, times, suppressed: self.suppressed, context }) {
             self.suppressed = self.suppressed.saturating_add(1);
             return false;
         }
@@ -164,11 +206,12 @@ pub(crate) struct Trace<'a> {
     started: Instant,
     reporter: &'a mut Reporter,
     active: Option<(Stage, Instant)>,
+    context:Context,
     pub times: Times,
 }
 impl<'a> Trace<'a> {
-    pub(crate) fn new(started: Instant, reporter: &'a mut Reporter) -> Self {
-        Self { started, reporter, active:None, times: Times { queue: started.elapsed(), ..Times::default() } }
+    pub(crate) fn new(started: Instant, context:Context, reporter: &'a mut Reporter) -> Self {
+        Self { started, reporter, active:None, context, times: Times { queue: started.elapsed(), ..Times::default() } }
     }
     pub(crate) fn begin(&mut self, stage: Stage) { self.begin_at(stage,Instant::now()); }
     fn begin_at(&mut self, stage: Stage, now: Instant) { self.active=Some((stage,now)); }
@@ -186,7 +229,7 @@ impl<'a> Trace<'a> {
     pub(crate) fn finish(&mut self) { self.finish_at(Instant::now()); }
     fn finish_at(&mut self, now: Instant) {
         self.abandon_at(now);
-        self.reporter.record(now, now.saturating_duration_since(self.started), self.times);
+        self.reporter.record_context(now, now.saturating_duration_since(self.started), self.times,self.context);
     }
 }
 
@@ -197,6 +240,54 @@ mod tests {
     fn reporter() -> (Reporter, mpsc::Receiver<Record>) {
         let (sender, receiver)=mpsc::sync_channel(1);
         (Reporter::new(Sink(Some(sender))),receiver)
+    }
+
+    #[test]
+    fn slow_line_has_submit_wall_milliseconds() {
+        let (mut log,receiver)=reporter();
+        log.record(Instant::now(),Duration::from_secs(2),Times::default());
+        let line=receiver.try_recv().unwrap().line();
+        let timestamp=line.split_whitespace().find_map(|part|part.strip_prefix("ts_unix_ms=")).expect("submit timestamp missing");
+        assert_eq!(timestamp.parse::<u64>().unwrap(),0);
+    }
+
+    #[test]
+    fn request_identity_is_numeric_or_hashed_never_raw_string() {
+        for (id,expected) in [(serde_json::json!(u64::MAX),"18446744073709551615"),
+                              (serde_json::json!(i64::MIN),"-9223372036854775808"),
+                              (serde_json::json!(1.5),"1.5e0"),
+                              (serde_json::json!("abc"),"h:ba7816bf")] {
+            let context=Context {submitted_unix_ms:1709251199123,identity:Identity::rpc(42,&id)};
+            let line=Record {total:Duration::from_secs(2),times:Times::default(),suppressed:0,context}.line();
+            assert!(line.contains(&format!("conn=42 req={expected}")),"{line}");
+            assert!(line.contains("ts_unix_ms=1709251199123"),"{line}");
+            assert!(!line.contains("abc"));
+            assert!(line.len()+1<=MAX_LINE_BYTES);
+        }
+        let secret="private-string-id\\nnot-a-log-line";
+        let identity=Identity::rpc(7,&serde_json::json!(secret));
+        let text=identity.request.to_string();
+        assert_eq!(text.len(),10);assert!(text.starts_with("h:"));assert!(!text.contains(secret));
+    }
+
+    #[test]
+    fn queued_record_keeps_captured_submit_time_not_later_writer_time() {
+        let (mut log,receiver)=reporter();
+        let context=Context {submitted_unix_ms:1709251199123,identity:Identity::rpc(9,&serde_json::json!(71))};
+        let now=Instant::now();
+        for elapsed in [0,60] {
+            log.record_context(now+Duration::from_secs(elapsed),Duration::from_secs(2),Times::default(),context);
+            let line=receiver.try_recv().unwrap().line();
+            assert!(line.contains("ts_unix_ms=1709251199123 conn=9 req=71"),"{line}");
+        }
+    }
+
+    #[test]
+    fn slow_line_explicitly_identifies_internal_request_absence() {
+        let (mut log,receiver)=reporter();
+        log.record(Instant::now(),Duration::from_secs(2),Times::default());
+        let line=receiver.try_recv().unwrap().line();
+        assert!(line.contains("conn=none req=none"),"{line}");
     }
 
     #[test]
@@ -220,7 +311,7 @@ mod tests {
         let times = Times { persist: slow, ..Times::default() };
         let (mut log, receiver) = reporter();
         assert!(log.record(clock, slow, times));
-        assert!(receiver.try_recv().unwrap().line().ends_with("slow=persist suppressed=0"));
+        assert!(receiver.try_recv().unwrap().line().contains("slow=persist suppressed=0"));
         assert!(!log.record(clock, slow, times));
         assert!(!log.record(clock + INTERVAL - Duration::from_nanos(1), slow, times));
         // A fast request neither emits nor clears the count.
@@ -236,10 +327,10 @@ mod tests {
         let huge = Duration::from_millis(u32::MAX as u64);
         let times = Times { queue: huge, persist: huge, adopt: huge, hook: huge, receipt: huge, active:Some(Stage::Receipt),
                             io: IoTimes { temp_sync: huge, rename: huge, dir_sync: huge } };
-        let line = Record {total:Duration::MAX,times,suppressed:u64::MAX}.line();
-        assert!(line.len() + 1 <= 300, "{} bytes: {line}", line.len() + 1);
+        let line = Record {total:Duration::MAX,times,suppressed:u64::MAX,context:Context {submitted_unix_ms:u64::MAX,identity:Identity {connection:Some(u64::MAX),request:RequestId::Float(-f64::MIN_POSITIVE)}}}.line();
+        assert!(line.len() + 1 <= MAX_LINE_BYTES, "{} bytes: {line}", line.len() + 1);
         assert!(!line.contains('\n'));
-        assert_eq!(line.split_whitespace().count(), 15);
+        assert_eq!(line.split_whitespace().count(), 18);
         let times = Times { persist: Duration::from_secs(2), io: IoTimes { temp_sync: Duration::from_millis(1900), ..IoTimes::default() }, ..Times::default() };
         assert_eq!(times.slowest(Duration::from_secs(2)), "temp_sync");
     }
@@ -249,7 +340,7 @@ mod tests {
         for stage in [Stage::Persist,Stage::Adopt,Stage::Hook,Stage::Receipt] {
             let (mut log,receiver)=reporter();
             let clock=Instant::now();
-            let mut trace=Trace {started:clock,reporter:&mut log,active:None,times:Times::default()};
+            let mut trace=Trace {started:clock,reporter:&mut log,active:None,context:Context::default(),times:Times::default()};
             trace.begin_at(stage,clock);
             trace.abandon_at(clock+Duration::from_secs(15));
             trace.abandon_at(clock+Duration::from_secs(15)); // Must not book twice.
@@ -268,7 +359,7 @@ mod tests {
     #[test]
     fn completed_stage_keeps_exact_duration_and_no_active_marker() {
         let (mut log,receiver)=reporter();let clock=Instant::now();
-        let mut trace=Trace {started:clock,reporter:&mut log,active:None,times:Times::default()};
+        let mut trace=Trace {started:clock,reporter:&mut log,active:None,context:Context::default(),times:Times::default()};
         trace.begin_at(Stage::Persist,clock);
         trace.end(Stage::Persist,Duration::from_millis(7));
         trace.finish_at(clock+Duration::from_secs(2));
@@ -303,7 +394,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("persist_ms="));
         assert!(lines[0].contains("slow=persist"));
-        assert!(lines[0].len() + 1 <= 300);
+        assert!(lines[0].len() + 1 <= MAX_LINE_BYTES);
     }
 
     #[test]

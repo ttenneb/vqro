@@ -73,13 +73,13 @@ impl Conn {
         if known.as_ref().is_some_and(|known|known!=&actor){return Err(RpcError::new("conflict","connection identity is already bound; open a new connection to change it"));}
         *known=Some(actor);Ok(())
     }
-    fn caller(&self)->Caller { Caller { author:self.actual_author.clone(), owner:self.supervised.lock().unwrap().clone(),host:self.host_context.lock().unwrap().clone() } }
+    fn caller(&self)->Caller { Caller { author:self.actual_author.clone(), owner:self.supervised.lock().unwrap().clone(),host:self.host_context.lock().unwrap().clone(),diagnostic:crate::commit_timing::Identity::rpc(self.id,&Value::Null) } }
 }
 
 /// Immutable request attribution. A shared author name is not a lifetime credential.
 #[derive(Clone, serde::Serialize)]
 #[serde(transparent)]
-struct Caller { author:String, #[serde(skip)] owner:Option<ext::Owner>,#[serde(skip)] host:Option<provider::HostContext> }
+struct Caller { author:String, #[serde(skip)] owner:Option<ext::Owner>,#[serde(skip)] host:Option<provider::HostContext>,#[serde(skip)] diagnostic:crate::commit_timing::Identity }
 impl std::ops::Deref for Caller { type Target=str; fn deref(&self)->&str { &self.author } }
 impl From<&Caller> for Caller { fn from(caller:&Caller)->Self { caller.clone() } }
 impl Caller {
@@ -369,7 +369,7 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
                 Err(error)=>conn.peer.respond(id.clone(),Err(error)),
                 Ok(permit)=>{let(core,conn,id,params)=(core.clone(),conn.clone(),id.clone(),params.clone());tasks.spawn(async move {
                     let _permit=permit;
-                    let result=match dispatch(&core,&conn,"terminal.observe",params).await {
+                    let result=match dispatch_identified(&core,&conn,"terminal.observe",params,&id).await {
                         Ok(DispatchReply::Json(value))=>Ok(value),
                         Ok(DispatchReply::Snapshot(_))=>Err(RpcError::new("internal","unexpected snapshot reply")),
                         Err(error)=>Err(error),
@@ -383,7 +383,7 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
             // Provider lifecycle and fact messages stay ordered on their connection. Native
             // replies are read independently by Peer, so a pending host-token wait cannot block it.
             Incoming::Request { id, method, params } if matches!(method.as_str(), "hello" | "provider.register" | "provider.sync") => {
-                let result = dispatch(&core, &conn, &method, params).await;
+                let result = dispatch_identified(&core, &conn, &method, params,&id).await;
                 DispatchReply::respond(&conn.peer,id,result);
             }
             Incoming::Notification { method, params } if conn.wire.is_provider() || matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") => {
@@ -423,7 +423,7 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
                         if core.lock().unwrap().shutdown.is_requested() { conn.peer.respond(id,Err(provider::rejected("unavailable","core shutting down; commit not admitted"))); return; }
                         match conn.mutations.clone().try_acquire_owned() { Ok(permit)=>Some(permit),Err(_)=>{conn.peer.respond(id,Err(provider::rejected("unavailable","core shutting down; commit not admitted")));return;} }
                     } else { None };
-                    let result = dispatch(&core, &conn, &method, params).await;
+                    let result = dispatch_identified(&core, &conn, &method, params,&id).await;
                     match result {
                         Ok(DispatchReply::Json(value)) if stopping=>{
                             let _=conn.peer.respond_flushed(id,Ok(value)).await;
@@ -585,7 +585,11 @@ impl DispatchReply {
     }
 }
 
-async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -> Result<DispatchReply,RpcError> {
+#[cfg(test)]
+async fn dispatch(core:&Shared,conn:&Arc<Conn>,method:&str,p:Value)->Result<DispatchReply,RpcError> {
+    dispatch_identified(core,conn,method,p,&Value::Null).await
+}
+async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value, request_id:&Value) -> Result<DispatchReply,RpcError> {
     conn.admit_method(method,&p,true)?;
     crate::limits::json_depth(&p,crate::limits::MESSAGE_DEPTH)?;
     crate::causality::Causality::check_method(method,&p)?;
@@ -595,7 +599,8 @@ async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -
     if core.lock().unwrap().shutdown.is_requested() && method != "core.shutdown" && !(method == "command.invoke" && p["name"] == "vqro.shutdown") {
         return Err(provider::rejected("unavailable", "core is shutting down; not dispatched"));
     }
-    let caller=conn.caller();
+    let mut caller=conn.caller();
+    caller.diagnostic=crate::commit_timing::Identity::rpc(conn.id,request_id);
     if method != "hello" { caller.check(&core.lock().unwrap())?; }
     if method != "provider.register" && conn.wire.is_provider() { conn.wire.validate(core, &p)?; }
     if method=="operational.snapshot" {return operational_snapshot(core,conn,p).await.map(DispatchReply::Snapshot);}
@@ -1205,12 +1210,13 @@ fn undo_target(core:&Core,txn:Option<u64>,principal:Option<&str>)->Option<u64> {
 async fn revert(core: &Shared, author: &Caller, on_behalf_of: Option<Arc<str>>, txn: Option<u64>, attribution:Attribution) -> RpcResult {
     let owner=author.lifetime();
     if txn.is_none() && attribution.effective().is_none(){return Err(RpcError::invalid("default undo needs a connection-known principal; explicit transaction revert remains available"));}
+    let diagnostic=author.diagnostic;
     let author = author.to_string();
     // Reserve the currently known undo payload, without cloning it. A preceding queued
     // commit may change default undo; the worker re-resolves and re-accounts before dispatch.
     let known_bytes={let core=core.lock().unwrap();undo_target(&core,txn,attribution.effective()).and_then(|id|core.store.revert_bytes(id)).unwrap_or(0)};
     let bytes = known_bytes.saturating_add(crate::limits::encoded_bytes(&(&author, &attribution, on_behalf_of.as_deref()))).saturating_add(128);
-    crate::commit::submit(core, bytes, move |c| {
+    crate::commit::submit(core, bytes, diagnostic, move |c| {
         principal::check_lifetime(c,owner.as_ref())?;
         // Preserve the presser's scope, including command work started on their behalf.
         // Select only after preceding queued commits have been adopted.
@@ -1272,7 +1278,7 @@ async fn operational(core:&Shared,conn:&Arc<Conn>,caller:&Caller,method:&str,p:V
             let domain=c.operational.prepare(&name,&owner.name,declared_bytes)?;
             Ok(crate::commit::Plan {owner:Some(principal::CallerLifetime::Extension(owner)),action:crate::commit::Action::Operational {domain:Box::new(domain),author,attribution,on_behalf_of:origin,note,ops,control},after_adopt:None})
         };
-        return crate::commit::submit_operational(core,bytes,control,prepare).await;
+        return crate::commit::submit_operational(core,bytes,control,caller.diagnostic,prepare).await;
     }
     let q=operational_query(p)?;
     let(mut metadata,entries,slots)={
@@ -1315,8 +1321,9 @@ async fn apply_prepared(
     crate::store::validate_note(note.as_deref())?;
     let bytes = bytes.saturating_add(crate::limits::encoded_bytes(&(author, &attribution, on_behalf_of.as_deref(), &note)));
     let owner=author.lifetime();
+    let diagnostic=author.diagnostic;
     let author = author.to_string();
-    crate::commit::submit(core, bytes, move |c| {
+    crate::commit::submit(core, bytes, diagnostic, move |c| {
         principal::check_lifetime(c,owner.as_ref())?;
         let attribution=principal::revalidate(c,&attribution)?;
         let ops = ops(c)?;
@@ -1338,7 +1345,7 @@ async fn bootstrap_owner(core:&Shared,caller:&Caller,p:Value,attribution:Attribu
     let(system_author,system_context)=principal::system_attribution()?;
     let requester=caller.to_string();let owner=caller.lifetime();
     let bytes=crate::limits::encoded_bytes(&(&request.principal,&attribution,&requester)).saturating_add(512);
-    crate::commit::submit(core,bytes,move |c| {
+    crate::commit::submit(core,bytes,caller.diagnostic,move |c| {
         principal::check_lifetime(c,owner.as_ref())?;
         if principal::owner(&c.store).is_ok(){return Err(RpcError::new("conflict","workspace owner already exists; bootstrap refused"));}
         let context=principal::revalidate(c,&attribution)?;
@@ -1360,7 +1367,7 @@ pub async fn invoke_as(core:&Shared,author:&str,principal:&str,name:&str,args:Va
     if principal!=principal::UNDECLARED{principal::validate(principal)?;}
     let attribution=Attribution::for_actor(principal,&mut json!({}))?;
     let context=crate::invocation::Context {attribution,..Default::default()};
-    invoke_deadline(core,&Caller{author:actual,owner:None,host:None},context,name,args,None).await
+    invoke_deadline(core,&Caller{author:actual,owner:None,host:None,diagnostic:Default::default()},context,name,args,None).await
 }
 
 async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocation::Context, name: &str, args: Value, deadline_ms: Option<u64>) -> RpcResult {

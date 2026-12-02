@@ -3,7 +3,7 @@
 //! snapshot captured at admission. Only this module mutates a running Core's workspace store.
 use std::{sync::{Arc, Mutex, Weak, atomic::{AtomicBool,Ordering}}, time::Instant};
 use tokio::sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore};
-use crate::{commit_timing::Stage, core::{Core, Shared}, queue, rpc::{RpcError, RpcResult}, store::Op};
+use crate::{commit_timing::{Context,Identity,Stage}, core::{Core, Shared}, queue, rpc::{RpcError, RpcResult}, store::Op};
 
 const REQUESTS: usize = 128;
 const BYTES: usize = 8 * 1024 * 1024;
@@ -25,7 +25,7 @@ pub(crate) struct Plan {
     /// cannot suppress necessary runtime reconciliation after a durable state change.
     pub after_adopt: Option<fn(&Shared)>,
 }
-struct Request { prepare:Prepare, receipt:oneshot::Sender<RpcResult>, _slot:Completion,op_charge:Option<queue::Charge>, started:Instant }
+struct Request { prepare:Prepare, receipt:oneshot::Sender<RpcResult>, _slot:Completion,op_charge:Option<queue::Charge>, started:Instant, context:Context }
 struct Completion { slot:Option<OwnedSemaphorePermit>, _op_slot:Option<OwnedSemaphorePermit>, progress:watch::Sender<()> }
 impl Drop for Completion {
     fn drop(&mut self) { drop(self.slot.take()); self.progress.send_replace(()); }
@@ -88,7 +88,11 @@ impl Committer {
     fn enqueue_kind(&self, core:&Shared, bytes:usize, prepare:Prepare,control:bool,operational:bool) -> Result<oneshot::Receiver<RpcResult>,RpcError> {
         self.enqueue_since(core,bytes,prepare,control,operational,Instant::now())
     }
+    #[cfg(test)]
     fn enqueue_since(&self, core:&Shared, bytes:usize, prepare:Prepare,control:bool,operational:bool,started:Instant) -> Result<oneshot::Receiver<RpcResult>,RpcError> {
+        self.enqueue_context(core,bytes,prepare,control,operational,started,Context::submit(Identity::default()))
+    }
+    fn enqueue_context(&self, core:&Shared, bytes:usize, prepare:Prepare,control:bool,operational:bool,started:Instant,context:Context) -> Result<oneshot::Receiver<RpcResult>,RpcError> {
         let slot=(if control {self.control_slots.clone()}else{self.slots.clone()}).try_acquire_owned().map_err(|e| match e {
             tokio::sync::TryAcquireError::Closed=>rejected("unavailable","commits are stopping; not admitted"),
             tokio::sync::TryAcquireError::NoPermits=>rejected("overloaded","commit lane request limit; not admitted"),
@@ -105,7 +109,7 @@ impl Committer {
             tokio::spawn(run(Arc::downgrade(core),receiver,self.control_receiver.clone(),self.cancel_queued.clone(),self.diagnostics.clone()));
         }
         let sender=if control {&self.control_sender}else{&self.sender};
-        sender.try_send(Request { prepare,receipt,op_charge,started,_slot:Completion { slot:Some(slot),_op_slot:op_slot,progress:self.progress.clone() } }, bytes.max(256))
+        sender.try_send(Request { prepare,receipt,op_charge,started,context,_slot:Completion { slot:Some(slot),_op_slot:op_slot,progress:self.progress.clone() } }, bytes.max(256))
             .map_err(|e| rejected(if e == queue::QueueError::Closed { "unavailable" } else { "overloaded" }, format!("workspace commit was not admitted: {e}")))?;
         Ok(received)
     }
@@ -120,18 +124,20 @@ fn indeterminate(message:impl Into<String>) -> RpcError {
     err.data.as_mut().unwrap()["outcome"] = "indeterminate".into();
     err
 }
-pub(crate) async fn submit(core:&Shared, bytes:usize, prepare:impl FnOnce(&Core)->Result<Plan,RpcError> + Send + 'static) -> RpcResult {
+pub(crate) async fn submit(core:&Shared, bytes:usize, identity:Identity, prepare:impl FnOnce(&Core)->Result<Plan,RpcError> + Send + 'static) -> RpcResult {
     let started=Instant::now();
+    let context=Context::submit(identity);
     let received={
         let c=core.lock().unwrap();
         if c.shutdown.is_requested() { return Err(rejected("unavailable","core is shutting down; commit not admitted")); }
-        c.committer.enqueue_since(core,bytes,Box::new(prepare),false,false,started)?
+        c.committer.enqueue_context(core,bytes,Box::new(prepare),false,false,started,context)?
     };
     received.await.map_err(|_| indeterminate("workspace committer stopped after admission; inspect state before retrying"))?
 }
-pub(crate) async fn submit_operational(core:&Shared,bytes:usize,control:bool,prepare:impl FnOnce(&Core)->Result<Plan,RpcError>+Send+'static)->RpcResult {
+pub(crate) async fn submit_operational(core:&Shared,bytes:usize,control:bool,identity:Identity,prepare:impl FnOnce(&Core)->Result<Plan,RpcError>+Send+'static)->RpcResult {
     let started=Instant::now();
-    let received={let c=core.lock().unwrap();if c.shutdown.is_requested(){return Err(rejected("unavailable","core stopping; operational commit not admitted"));}c.committer.enqueue_since(core,bytes,Box::new(prepare),control,true,started)?};
+    let context=Context::submit(identity);
+    let received={let c=core.lock().unwrap();if c.shutdown.is_requested(){return Err(rejected("unavailable","core stopping; operational commit not admitted"));}c.committer.enqueue_context(core,bytes,Box::new(prepare),control,true,started,context)?};
     received.await.map_err(|_|indeterminate("operational committer stopped after admission; inspect, never replay"))?
 }
 /// Stop admission before waiting. At expiry, queued work is definitely not attempted;
@@ -184,9 +190,9 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
         let Some(item)=item else {if control {control_open=false;}else{normal_open=false;}continue;};
         if control {control_burst=control_burst.saturating_add(1);}else{control_burst=0;}
         // Keep both the byte charge and request slot through writing, adoption and hooks.
-        let queue::Item {value:Request {prepare,receipt,_slot,op_charge,started},charge}=item;
+        let queue::Item {value:Request {prepare,receipt,_slot,op_charge,started,context},charge}=item;
         let mut attempt=Attempt {receipt:Some(receipt),completion:Some(_slot),charge:Some(charge),op_charge,
-            trace:crate::commit_timing::Trace::new(started,&mut diagnostics)};
+            trace:crate::commit_timing::Trace::new(started,context,&mut diagnostics)};
         if cancel.load(Ordering::Acquire) { attempt.complete(Err(rejected("unavailable","shutdown before commit started; no effect"))); continue; }
         let Some(core) = core.upgrade() else { attempt.complete(Err(rejected("unavailable", "core stopped before commit"))); continue; };
         let prepared = {
@@ -301,6 +307,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admitted_request_keeps_identity_and_submit_timestamp_without_payload() {
+        let core=core();let (_worker,line)=observed_worker(&core);
+        let context=Context::submit(Identity::rpc(42,&serde_json::json!(314)));
+        let prepare:Prepare=Box::new(|_|Ok(Plan {owner:None,after_adopt:None,action:Action::Apply {
+            author:"private-author".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,
+            note:Some("private-note".into()),ops:vec![Op::Set {key:"doc/private-key".into(),value:serde_json::json!("private-value"),expect:None}],
+        }}));
+        let receipt=core.lock().unwrap().committer.enqueue_context(&core,256,prepare,false,false,
+            Instant::now()-std::time::Duration::from_secs(2),context).unwrap();
+        assert!(receipt.await.unwrap().is_ok());
+        let line=tokio::time::timeout(std::time::Duration::from_secs(2),line).await.unwrap().unwrap();
+        assert!(line.contains("conn=42 req=314"),"{line}");
+        let stamp=line.split_whitespace().find_map(|part|part.strip_prefix("ts_unix_ms=")).unwrap();
+        assert!(stamp.parse::<u64>().unwrap()>0);
+        for private in ["private-author","private-note","private-key","private-value"] {assert!(!line.contains(private),"{line}");}
+        assert!(line.len()+1<=400);
+    }
+
+    #[tokio::test]
     async fn abandoned_persist_names_the_active_stage_without_waiting_for_writer() {
         let scratch=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".run");
         std::fs::create_dir_all(&scratch).unwrap();
@@ -325,7 +350,7 @@ mod tests {
         let line=tokio::time::timeout(std::time::Duration::from_secs(2),line).await.unwrap().unwrap();
         assert!(line.contains("slow=persist"),"{line}");
         assert!(line.contains("active=persist"),"{line}");
-        assert!(line.len()+1<=300);
+        assert!(line.len()+1<=400);
     }
 
     #[tokio::test]
@@ -391,7 +416,7 @@ mod tests {
             crate::store::write_atomic(path,bytes)
         }));
         let core=Arc::new(Mutex::new(Core::new(store,None,"unused".into(),false).unwrap()));
-        let result=submit(&core,256,move |_| Ok(Plan {
+        let result=submit(&core,256,Identity::default(),move |_| Ok(Plan {
             owner:None, after_adopt:None,
             action:Action::Apply {author:"fixture".into(),attribution:crate::principal::Attribution::default(),
                 on_behalf_of:None,note:None,ops:vec![Op::Set {key:"doc/timing".into(),value:serde_json::json!(1),expect:None}]},
@@ -456,10 +481,10 @@ mod tests {
             core.lock().unwrap().manifest_catalog.root=root.path().join("empty");crate::ext::reconcile(&core);
             let until=std::time::Instant::now()+std::time::Duration::from_secs(5);
             let owner=loop {if let Ok(token)=std::fs::read_to_string(&token_path) {if let Some(owner)=crate::ext::authenticate(&core.lock().unwrap(),"owner",&token){break owner;}}assert!(std::time::Instant::now()<until,"owner fixture did not export a token; supervisor state: {}",core.lock().unwrap().exts["owner"].to_json());tokio::time::sleep(std::time::Duration::from_millis(5)).await;};
-            let registration_owner=owner.clone();submit_operational(&core,256,true,move|c|Ok(Plan {owner:Some(crate::principal::CallerLifetime::Extension(registration_owner.clone())),action:Action::Operational {domain:Box::new(c.operational.prepare("state",&registration_owner.name,None)?),author:"ext:owner".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:None,control:true},after_adopt:None})).await.unwrap();
+            let registration_owner=owner.clone();submit_operational(&core,256,true,Identity::default(),move|c|Ok(Plan {owner:Some(crate::principal::CallerLifetime::Extension(registration_owner.clone())),action:Action::Operational {domain:Box::new(c.operational.prepare("state",&registration_owner.name,None)?),author:"ext:owner".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:None,control:true},after_adopt:None})).await.unwrap();
             let blocker=if !dispatched {let c=core.lock().unwrap();Some(c.committer.enqueue(&core,512,Box::new(|_|Ok(Plan {owner:None,action:Action::Apply {author:"fixture".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:vec![Op::Set {key:"doc/block".into(),value:serde_json::json!(1),expect:None}]},after_adopt:None}))).unwrap())}else{None};
             if !dispatched {tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();}
-            let c=core.clone();let owner2=owner.clone();let request=tokio::spawn(async move {submit_operational(&c,512,true,move|c|Ok(Plan {owner:Some(crate::principal::CallerLifetime::Extension(owner2.clone())),action:Action::Operational {domain:Box::new(c.operational.prepare("state",&owner2.name,None)?),author:"ext:owner".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:Some("claim".into()),ops:Some(vec![Op::Set {key:"operational/state/a".into(),value:serde_json::json!({"phase":"claimed"}),expect:Some(0)}]),control:true},after_adopt:None})).await});
+            let c=core.clone();let owner2=owner.clone();let request=tokio::spawn(async move {submit_operational(&c,512,true,Identity::default(),move|c|Ok(Plan {owner:Some(crate::principal::CallerLifetime::Extension(owner2.clone())),action:Action::Operational {domain:Box::new(c.operational.prepare("state",&owner2.name,None)?),author:"ext:owner".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:Some("claim".into()),ops:Some(vec![Op::Set {key:"operational/state/a".into(),value:serde_json::json!({"phase":"claimed"}),expect:Some(0)}]),control:true},after_adopt:None})).await});
             if dispatched {tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();}else{let until=std::time::Instant::now()+std::time::Duration::from_secs(2);while core.lock().unwrap().committer.pending()<2 {assert!(std::time::Instant::now()<until,"operational request not queued");tokio::task::yield_now().await;}}
             crate::ext::stop_all(&core);assert!(!owner.is_live());*gate.0.lock().unwrap()=true;gate.1.notify_all();
             if let Some(blocker)=blocker {blocker.await.unwrap().unwrap();}
