@@ -194,9 +194,10 @@ def rss_family(pid, *, high_water=False):
                     pending.extend(map(int, children.read_text().split()))
                 except FileNotFoundError:
                     pass  # a thread ended during this sample
-        except FileNotFoundError:
-            if current == pid:
-                raise ValueError('Owned core RSS unavailable')
+        except FileNotFoundError as error:
+            # Once enumerated, even a naturally exited child has an unknown
+            # high-water mark. A partial family sum cannot qualify the peak.
+            raise ValueError('Enumerated owned process RSS/HWM unavailable: ' + str(current)) from error
     return total
 
 

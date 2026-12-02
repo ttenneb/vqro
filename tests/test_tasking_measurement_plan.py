@@ -100,6 +100,23 @@ class MeasurementPlanTests(unittest.TestCase):
             result = synthetic_result(plan); result['latencies'][kind] = [1]
             self.assertTrue(harness.grade(plan, result))
 
+    def test_missing_enumerated_child_is_not_partial_memory_evidence(self):
+        class Proc:
+            def __init__(self, path): self.path = str(path)
+            def __truediv__(self, name): return Proc(self.path + '/' + str(name))
+            def glob(self, pattern): return [self / '111/children'] if self.path == '/proc/111/task' else []
+            def read_text(self):
+                if self.path.startswith('/proc/333/'):
+                    raise FileNotFoundError('enumerated owned child missing')
+                if self.path.endswith('/children'): return '333'
+                if self.path.endswith('/status'): return 'VmHWM: 10 kB\n'
+                if self.path.endswith('/stat'): return '111 (owned) ' + ' '.join(['S'] + ['0'] * 20 + ['10'])
+                raise AssertionError(self.path)
+        with patch.object(harness, 'Path', Proc), patch.object(harness.os, 'getpid', return_value=222), patch.object(harness.os, 'sysconf', return_value=4096):
+            for high in (False, True):
+                with self.subTest(high_water=high), self.assertRaises(ValueError):
+                    harness.rss_family(111, high_water=high)
+
     def test_overload_observations_are_classified_or_explicitly_unknown(self):
         result = {'errors': [], 'classified_overload': 0, 'overload_unknown': False}
         harness.record_error(result, 'task', harness.Refusal({'data': {'kind': 'overloaded'}}))
