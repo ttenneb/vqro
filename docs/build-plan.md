@@ -833,7 +833,11 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Restored endpoints remain closed. Owner Unpause explicitly grants exact-endpoint receive; existing pause-only
   authority records restart provenance where granted, with a visible default-denied fallback otherwise.
   Named Pi bindings must still match, never silently switch to the shared login.
-- Focused synthetic suites and a private core/tmux E2E with fake Claude/Pi CLIs cover session/pane/folder identity,
-  paused delivery, owner Unpause and no duplicate native launch. Real runtimes/models/logins and native Windows
-  remain unqualified by this work. Integrated release gates and the managed-keep seam are still pending.
+- The D23 guard requires fresh exact-source POSIX shared-file evidence, then stages the complete vqro-owned
+  closure under the challenged root. Backend per-file/hash/nonce checks precede native exec; only fresh matching
+  native session+bundle reports confirm resume. Unknown dispatch never authorizes another effect.
+- 100 focused tests and private Linux herdr E2E with fake Claude/Pi CLIs execute the actual staged reporters and
+  cover session/pane/folder identity, paused delivery, owner Unpause and no duplicate launch. Private tmux
+  unknown-proof E2E gets plain shells with zero native resumes. Real runtimes/models/logins and native
+  macOS/Windows remain unqualified. Exact quick/review and final D23-main composition gate remain pending.
   Details: `research/tier1-restore.md`. No live sessions, install, merge or push.

@@ -381,6 +381,18 @@ mod unix {
             let Some(mut value) = row.get("value").filter(|v| v.is_object()).cloned() else { return Ok(()) };
             if value.get("session") == Some(&session) { return Ok(()) }
             value["session"] = session;
+            if let Ok(wire) = std::env::var("VQRO_TIER1_ARTIFACTS") {
+                if wire.len() <= 512 {
+                    if let Ok(proof) = serde_json::from_str::<Value>(&wire) {
+                        if proof.get("v").and_then(Value::as_u64) == Some(1)
+                            && proof.get("launch") == value.get("launch")
+                            && proof.get("bundle_sha256").and_then(Value::as_str)
+                                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+                            value["artifacts"] = proof;
+                        }
+                    }
+                }
+            }
             core.call("workspace.apply", json!({"ops": [{"op": "set", "key": key,
                 "expect": version, "value": value}], "note": "Claude hook native session report"}))?;
             Ok(())

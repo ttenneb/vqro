@@ -14,8 +14,9 @@ import stat
 import tempfile
 
 MAX_FILES = 64
-MAX_FILE_BYTES = 8 * 1024 * 1024
-MAX_TOTAL_BYTES = 32 * 1024 * 1024
+# Debug hook binaries are currently about 100 MiB; keep a finite bound usable by the private E2E too.
+MAX_FILE_BYTES = 128 * 1024 * 1024
+MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024
 MANIFEST = 'manifest.json'
 _RESERVED = {'con', 'prn', 'aux', 'nul', *(f'com{i}' for i in range(1, 10)), *(f'lpt{i}' for i in range(1, 10))}

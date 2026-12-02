@@ -1,0 +1,166 @@
+"""Closed restore bundles and backend-context checks; no models, logins or real servers."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import test_tier1 as fixture
+import tier1
+import tier1_run
+from tier1_assets import stage_bundle
+from vqro_ext import VqroError
+
+
+class StagedRestore(unittest.TestCase):
+    def setUp(self):
+        self.f = fixture.Tier1Tests()
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        self.addCleanup(self.f.tearDown)
+
+    def test_only_exact_terminal_fresh_positive_proof_can_stage_or_dispatch(self):
+        for proof in ('no', 'unknown', None):
+            with self.subTest(proof=proof):
+                self.f.file_proof = proof
+                with self.assertRaises(VqroError) as caught:
+                    self.f.restore(self.f.record())
+                self.assertEqual(caught.exception.kind, tier1.PRE_SPAWN_REFUSED)
+                self.assertEqual(self.f.proof_calls[-1], 'old')
+                self.assertFalse(self.f.spawns())
+                self.assertFalse((self.f.state / 'tier1/bundles').exists())
+                self.assertEqual(self.f.ext.restore_attempted, set())
+
+    def test_newer_windows_unknown_or_wrong_backend_context_refuses_despite_earlier_yes(self):
+        original = dict(self.f.core.resources['old'])
+        for changes in ({'machine': {'os_family': 'windows'}}, {'files_shared': {'state': 'unknown'}},
+                        {'available': False}, {'provider': 'different'}, {'provider_generation': 2}):
+            with self.subTest(changes=changes):
+                self.f.core.resources['old'] = dict(original, **changes)
+                with self.assertRaises(VqroError) as caught:
+                    self.f.restore(self.f.record())
+                self.assertEqual(caught.exception.kind, tier1.PRE_SPAWN_REFUSED)
+                self.assertFalse(self.f.spawns())
+                self.assertEqual(self.f.ext.restore_attempted, set())
+
+    def test_posix_restore_closure_is_confined_and_backend_checks_all_bytes(self):
+        for runtime in ('pi', 'claude'):
+            with self.subTest(runtime=runtime):
+                self.f.configure(**{runtime: [runtime]}, hook=str(self.f.hook))
+                with patch.object(self.f.ext, 'confirm_restore', return_value={'outcome': 'resumed'}):
+                    self.f.restore(self.f.record(runtime))
+                spawn = self.f.spawns()[-1]
+                manifest = Path(spawn['env']['VQRO_TIER1_MANIFEST'])
+                bundle = manifest.parent
+                self.assertTrue(bundle.is_relative_to(self.f.state))
+                self.assertEqual(spawn['argv'][1], str(bundle / 'tier1_run.py'))
+                observed = tier1_run.verify_bundle(manifest, spawn['env']['VQRO_TIER1_MANIFEST_SHA256'],
+                                                  spawn['env']['VQRO_TIER1_LAUNCH'])
+                self.assertEqual(observed['launch'], spawn['env']['VQRO_TIER1_LAUNCH'])
+                names = {row['path'] for row in json.loads(manifest.read_text())['files']}
+                self.assertTrue({'tier1_run.py', 'vqro_transport.py'} <= names)
+                if runtime == 'claude':
+                    self.assertTrue({'hook', 'claude-settings.json'} <= names)
+                    settings = json.loads((bundle / 'claude-settings.json').read_text())
+                    self.assertEqual(settings['hooks']['Stop'][0]['hooks'][0]['command'], str(bundle / 'hook'))
+                else:
+                    self.assertIn('tier1/vqro-pull.ts', names)
+                    if tier1.testing_args(tier1.HERE):
+                        self.assertTrue({'tier1/vqro-testing.ts', 'tier1/skills/vqro-setup-testing/SKILL.md',
+                                         'testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py'} <= names)
+                        self.assertEqual(spawn['env']['VQRO_TESTING_EXTENSIONS_DIR'], str(bundle))
+
+    def test_unexercised_bundle_or_wrong_launch_report_never_confirms_resume(self):
+        self.f.core.resources['r1'] = {'id': 'r1', 'kind': 'terminal', 'state': 'live', 'available': True}
+        value = {'launch': 'fresh', 'session': {'id': 'native-session'}}
+        self.f.core.entries['doc/agents/terminals/r1'] = {'version': 1, 'value': value}
+        with patch.object(tier1, 'RESTORE_CONFIRM_S', 0):
+            self.assertEqual(self.f.ext.confirm_restore('r1', 'native-session', bundle='a' * 64, launch='fresh'),
+                             {'outcome': 'unknown'})
+            value['artifacts'] = {'v': 1, 'launch': 'wrong', 'bundle_sha256': 'a' * 64}
+            self.assertEqual(self.f.ext.confirm_restore('r1', 'native-session', bundle='a' * 64, launch='fresh'),
+                             {'outcome': 'unknown'})
+            value['artifacts']['launch'] = 'fresh'
+            self.assertEqual(self.f.ext.confirm_restore('r1', 'native-session', bundle='a' * 64, launch='fresh')['outcome'],
+                             'resumed')
+
+    def test_unknown_bundle_survives_until_positive_terminal_end(self):
+        bundle = stage_bundle(self.f.state, 'sweep', {'transport.py': tier1.HERE / 'vqro_transport.py'})
+        self.f.ext.sweep_bundles()
+        self.assertTrue(bundle['root'].exists())
+        self.f.core.resources['host'] = {'id': 'host', 'name': 'pi-sweep', 'state': 'live', 'available': True}
+        self.f.ext.sweep_bundles()
+        self.assertTrue(bundle['root'].exists())
+        self.f.core.resources['host']['state'] = 'finished'
+        self.f.ext.sweep_bundles()
+        self.assertFalse(bundle['root'].exists())
+
+
+class BackendReads(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='tier1-read-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        asset = self.root / 'plugin-source.ts'
+        asset.write_text('// staged fixture\n')
+        self.bundle = stage_bundle(self.root, 'fresh', {'tier1_run.py': tier1.RUN,
+            'vqro_transport.py': tier1.HERE / 'vqro_transport.py', 'plugin.ts': asset})
+        asset.unlink()  # the backend cannot use the original source path
+
+    def run_wrapper(self):
+        mark = self.root / 'executed'
+        env = {'HOME': str(self.root), 'PATH': os.environ['PATH'], 'VQRO_SOCKET': str(self.root / 'absent.sock'),
+               'VQRO_TIER1_RESTORE': '1', 'VQRO_TIER1_LAUNCH': 'fresh',
+               'VQRO_TIER1_MANIFEST': str(self.bundle['manifest']),
+               'VQRO_TIER1_MANIFEST_SHA256': self.bundle['manifest_sha256'], 'VQRO_TIER1_ARTIFACTS': 'forged'}
+        script = 'import os,pathlib; pathlib.Path(' + repr(str(mark)) + ').write_text(os.environ.get("VQRO_TIER1_ARTIFACTS", ""))'
+        result = subprocess.run([sys.executable, '-I', str(self.bundle['paths']['tier1_run.py']), '--', sys.executable,
+                                 '-I', '-c', script], env=env, capture_output=True, text=True, timeout=15)
+        return result, mark
+
+    @unittest.skipIf(os.name == 'nt', 'native restore is refused on Windows')
+    def test_actual_wrapper_and_transport_run_from_staged_view_only(self):
+        script = ('import sys,json;sys.path.insert(0,' + repr(str(self.bundle['root'])) + ');'
+                  'import tier1_run,vqro_transport;'
+                  'print(json.dumps(tier1_run.verify_bundle(' + repr(str(self.bundle['manifest'])) + ','
+                  + repr(self.bundle['manifest_sha256']) + ',"fresh")));'
+                  'print(vqro_transport.__file__)')
+        result = subprocess.run([sys.executable, '-I', '-c', script], capture_output=True, text=True,
+                                env={'HOME': str(self.root), 'PATH': os.environ['PATH']}, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.splitlines()[0]), {'v': 1, 'launch': 'fresh',
+                                                       'bundle_sha256': self.bundle['manifest_sha256']})
+        self.assertEqual(Path(result.stdout.splitlines()[1]), self.bundle['root'] / 'vqro_transport.py')
+        # File reads alone do not authorize exec without a bound fresh endpoint.
+        result, mark = self.run_wrapper()
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(mark.exists())
+
+    @unittest.skipIf(os.name == 'nt', 'native restore is refused on Windows')
+    def test_nonce_access_does_not_prove_a_missing_or_changed_artifact(self):
+        for content in (None, 'changed'):
+            with self.subTest(content=content):
+                member = self.bundle['paths']['plugin.ts']
+                if content is None:
+                    member.unlink()
+                else:
+                    member.write_text(content)
+                result, mark = self.run_wrapper()
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(mark.exists(), 'native runtime must not execute before artifact checks')
+
+    def test_digest_match_cannot_authorize_a_symlink_escape(self):
+        member = self.bundle['paths']['plugin.ts']
+        external = self.root / 'outside.ts'
+        external.write_bytes(member.read_bytes())
+        member.unlink()
+        try:
+            member.symlink_to(external)
+        except OSError:
+            self.skipTest('symlink creation unavailable')
+        with self.assertRaises(ValueError):
+            tier1_run.verify_bundle(self.bundle['manifest'], self.bundle['manifest_sha256'], 'fresh')

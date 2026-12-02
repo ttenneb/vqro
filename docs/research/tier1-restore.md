@@ -6,10 +6,26 @@ there is no core runtime classifier, transcript discovery, input replay or proce
 
 ## Platform boundary
 
-Native restore is qualified only on Linux/macOS with a local execution backend. The backend must be able to
-read the per-launch hook/settings, wrapper and plugin paths generated/resolved on the core/extension host.
-The current launcher does not establish cross-host path reachability or infer locality from provider names;
-remote-backend tier-1 restore remains unqualified even with connected/synced inventory.
+Native restore requires the public fresh D23 `files_shared_posix(original_resource)` affirmative result and
+current matching source/provider-generation, POSIX, shared-root and epoch facts. Unknown/remote evidence,
+unavailable sources and Windows do not qualify; names, sibling resources and cached availability prove nothing.
+D23's nonce read proves only that file/read instant, not a subtree, physical identity or future lifetime.
+
+Restore-owned static artifacts are copied into a private atomic bundle under the exact challenged core state
+root: wrapper/transport, Claude hook/fresh settings, Pi pull, selected account imports and selected testing
+plugin/skill/Python/manifest closure. Bounds: 64 members, 128 MiB/member (the debug hook is about 100 MiB),
+256 MiB total. Sources and destination hierarchy reject symlinks; existing nonces are never overwritten.
+The backend wrapper checks all members' confined regular paths, sizes/hashes, executable access, manifest
+hash and nonce before native exec, and refuses an unbound endpoint. Native executable, session/cwd and user
+profiles remain backend-owned, not copied or attested; no credential/profile/session-store discovery occurs.
+Only a fresh matching hook/plugin session report carrying `{v:1,launch,bundle_sha256}` confirms resume.
+Without it, unknown stays closed/fenced; a positive startup exit may permit the existing shell fallback.
+Optional testing remains separately verified (or `NOT VERIFIED`) when invoked. Bundles survive unknown
+outcomes and are swept only after positively available terminal completion.
+
+Evidence: `test_tier1_staged_restore.py`, `test_tier1_assets.py`, native reporter fixtures and the private Linux
+herdr E2E now execute the actual staged pull/hook reporters. The tmux E2E demonstrates unknown-proof shell
+fallback with zero native resumes. No native macOS runtime qualification is claimed.
 
 The Unix-only Claude hook and wrapper spawn/exit lifetime
 are not qualified on Windows. Windows creates no tier-1 reservation/adoption record, registers no resume

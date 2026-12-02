@@ -14,7 +14,7 @@ import unittest
 
 @unittest.skipUnless(os.environ.get('VQRO_CLAUDE_HOOK'), 'set VQRO_CLAUDE_HOOK')
 class NativeSession(unittest.TestCase):
-    def run_hook(self, payload, row, reject=False):
+    def run_hook(self, payload, row, reject=False, artifacts=None):
         calls = []
         with tempfile.TemporaryDirectory(prefix='t1c-') as root:
             endpoint = os.path.join(root, 'c.sock')
@@ -42,6 +42,8 @@ class NativeSession(unittest.TestCase):
                 env = {k: v for k, v in os.environ.items() if not k.startswith(('HERDR_', 'VQRO_'))}
                 env.update(VQRO_AGENT='r1', VQRO_SOCKET=endpoint, VQRO_PRINCIPAL='p:fixture',
                            VQRO_CLAUDE_STATE=os.path.join(root, 'state'))
+                if artifacts is not None:
+                    env['VQRO_TIER1_ARTIFACTS'] = json.dumps(artifacts)
                 result = subprocess.run([os.environ['VQRO_CLAUDE_HOOK']], input=json.dumps(payload),
                                         text=True, capture_output=True, env=env, timeout=10)
                 thread.join(6)
@@ -66,6 +68,17 @@ class NativeSession(unittest.TestCase):
                 expected['session'] = {'id': 'native-new', 'cwd': '/native/work'}
                 self.assertEqual(op, {'op': 'set', 'key': 'doc/agents/terminals/r1',
                                       'expect': 7, 'value': expected})
+
+    def test_artifact_report_requires_fresh_matching_launch_and_digest(self):
+        for launch in ('fresh', 'wrong'):
+            proof = {'v': 1, 'launch': launch, 'bundle_sha256': 'a' * 64}
+            calls = self.run_hook({'hook_event_name': 'SessionStart', 'session_id': 'native-new'},
+                                  {'version': 1, 'value': {'launch': 'fresh', 'pull': {}}}, artifacts=proof)
+            value = next(call['params']['ops'][0]['value'] for call in calls if call['method'] == 'workspace.apply')
+            if launch == 'fresh':
+                self.assertEqual(value['artifacts'], proof)
+            else:
+                self.assertNotIn('artifacts', value)
 
     def test_missing_declaration_and_unchanged_report_do_not_write(self):
         for row in (None, {'version': 3, 'value': {'session': {'id': 'native'}}}):

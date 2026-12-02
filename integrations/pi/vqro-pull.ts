@@ -213,8 +213,17 @@ function plugin(pi: any, hooks: TestHooks) {
       const key = `doc/agents/terminals/${AGENT}`;
       const entry = await call("workspace.get", { key });
       if (current !== ctx || !entry?.value || typeof entry.value !== "object" || Array.isArray(entry.value)) return;
+      let artifacts;
+      const wire = process.env.VQRO_TIER1_ARTIFACTS;
+      if (wire && wire.length <= 512) {
+        try {
+          const proof = JSON.parse(wire);
+          if (proof?.v === 1 && proof.launch === entry.value.launch &&
+              typeof proof.bundle_sha256 === "string" && /^[0-9a-f]{64}$/.test(proof.bundle_sha256)) artifacts = proof;
+        } catch { /* malformed inherited data is not artifact evidence */ }
+      }
       await call("workspace.apply", {
-        ops: [{ op: "set", key, expect: entry.version, value: { ...entry.value, session } }],
+        ops: [{ op: "set", key, expect: entry.version, value: { ...entry.value, session, ...(artifacts ? { artifacts } : {}) } }],
         note: "Pi native session observation",
       });
     } catch (e) {

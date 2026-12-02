@@ -44,10 +44,24 @@ the recorded restart/default gate.
 
 ## Restore launch wiring
 
-Native tier-1 restore is qualified for **Linux/macOS with a local execution backend only**. The backend
-must read the generated hook/settings files, wrapper and plugin paths from the core/extension host. Current
-launchers do not verify cross-host path reachability or infer locality from provider names: **remote backend
-restore is unqualified**, even if the provider is connected and synced.
+Native restore requires a fresh affirmative D23 `files_shared_posix` observation for the **original terminal**,
+with its current provider generation/root/epoch still matching the final inventory cut. Unknown, unavailable,
+Windows or unshared contexts refuse before native dispatch and take the owned plain-shell fallback. Provider
+names, sibling resources, connected flags and machine IDs are not substitutes. The nonce read proves only that
+file at that instant, not an entire directory, physical co-location or a future mount lifetime.
+
+Each restore stages a private, no-overwrite bundle under that exact state root: wrapper/transport, copied Claude
+hook and fresh settings, or Pi pull plus selected account/testing dependency closure. Missing required sources,
+symlinks or incomplete copies refuse before dispatch. The backend wrapper checks the launch nonce, manifest
+hash, every required regular confined file, size/digest and executable access **before native exec**; it also
+requires the fresh endpoint declaration to bind. Native executable/session/cwd and user-owned native profiles
+remain backend-owned inputs, not copied credentials or attested assets. Claude hook state is bundle-local.
+
+A matching fresh native hook/plugin report of `{v:1,launch,bundle_sha256}` is required before `resumed`.
+File checks alone, a spawn reply or silence cannot confirm it; unconfirmed dispatch remains closed and fenced.
+Optional setup-testing is separately qualified when used, otherwise `NOT VERIFIED`. Bundles are removed only
+on positively observed available terminal completion, not on absence or unavailable inventory. Private Linux
+herdr evidence covers actual staged reporters; native macOS/Windows runtime qualification is not claimed.
 
 On Windows it creates no launch/adoption
 reservation and registers no native resume command. Any direct restore path refuses before record reads,
@@ -66,7 +80,7 @@ missing, changed or unusable bindings rather than falling back to shared login.
 The internal `tier1.restore {view, record}` command verifies the fresh durable record matches and spawns a **new** terminal on the recorded provider, with a fresh
 principal and hook/plugin wiring, and exact native resume (`claude --resume <id>` or
 `pi --session <file>`). It never opens a tab, resumes the inbox or sends input. Only a live terminal plus a fresh
-native declaration reporting the requested session id returns `resumed`; observed terminal exit returns `failed`,
+native declaration reporting the requested session id and this launch's verified bundle returns `resumed`; observed terminal exit returns `failed`,
 and an unavailable core or expired confirmation window returns `unknown` with the new resource/principal.
 Restore never issues receive grants. Missing receive is a warning, not a native resume failure: the restore
 wrapper resolves the new endpoint from its nonce/declaration without receive authority, so native observations

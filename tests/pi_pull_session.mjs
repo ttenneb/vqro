@@ -75,6 +75,14 @@ try {
         assert.equal(applies().length, 2);
         assert.deepEqual(entry.value.session, {id: 'native-2', cwd: '/native/project', file: '/native/session-2.jsonl'});
         assert.equal(applies()[1].params.ops[0].expect, 8);
+        if (scenario === 'normal') {
+          const proof = {v: 1, launch: 'nonce', bundle_sha256: 'a'.repeat(64)};
+          process.env.VQRO_TIER1_ARTIFACTS = JSON.stringify(proof);
+          try {
+            await emit('session_start', context('native-artifacts', '/native/artifacts.jsonl'));
+            assert.deepEqual(entry.value.artifacts, proof);
+          } finally { delete process.env.VQRO_TIER1_ARTIFACTS; }
+        }
       }
       if (scenario === 'conflict' || scenario === 'lost') assert.deepEqual(entry.value, declaration);
     } finally {

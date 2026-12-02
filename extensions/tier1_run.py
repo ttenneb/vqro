@@ -13,10 +13,14 @@ inert, and one line says why: the human is never blocked. Stdlib only; no state 
 """
 import json
 import os
+import hashlib
+from pathlib import Path, PurePosixPath
+import stat
 import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_transport import connect_endpoint
 
 DEADLINE_S = 10
@@ -69,6 +73,59 @@ def resolve(core, nonce, *, require_grant=True):
     return None
 
 
+def verify_bundle(manifest, expected, nonce):
+    """Backend-context reads, not an inference that a D23 nonce attests a whole tree."""
+    if not isinstance(expected, str) or len(expected) != 64 or any(c not in '0123456789abcdef' for c in expected):
+        raise ValueError('missing bundle digest')
+    if not isinstance(nonce, str) or not nonce:
+        raise ValueError('missing launch nonce')
+    source = Path(manifest)
+    if source.is_symlink() or source.resolve(strict=True) != source:
+        raise ValueError('manifest path is not canonical')
+    with source.open('rb') as file:
+        wire = file.read(256 * 1024 + 1)
+    if len(wire) > 256 * 1024 or hashlib.sha256(wire).hexdigest() != expected:
+        raise ValueError('manifest differs')
+    value = json.loads(wire)
+    entries = value.get('files')
+    if value.get('v') != 1 or value.get('nonce') != nonce or not isinstance(entries, list) or not 1 <= len(entries) <= 512:
+        raise ValueError('invalid bundle manifest')
+    root, total, seen = source.parent, 0, set()
+    deadline = time.monotonic() + DEADLINE_S
+    for entry in entries:
+        name, size, digest = entry.get('path'), entry.get('size'), entry.get('sha256')
+        relative = PurePosixPath(name) if isinstance(name, str) else None
+        if (not relative or relative.is_absolute() or '..' in relative.parts or '\\' in name or name in seen
+                or type(size) is not int or size < 0 or not isinstance(digest, str) or len(digest) != 64):
+            raise ValueError('invalid artifact descriptor')
+        seen.add(name)
+        total += size
+        if total > 256 * 1024 * 1024:
+            raise ValueError('bundle exceeds byte bound')
+        target = root.joinpath(*relative.parts)
+        if target.is_symlink() or target.resolve(strict=True) != target or not target.is_relative_to(root):
+            raise ValueError('artifact path escapes bundle')
+        info = target.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != size or (entry.get('executable') and not os.access(target, os.X_OK)):
+            raise ValueError('artifact unavailable')
+        actual = hashlib.sha256()
+        with target.open('rb') as file:
+            remaining = size
+            while remaining:
+                if time.monotonic() >= deadline:
+                    raise ValueError('artifact verification deadline')
+                chunk = file.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    raise ValueError('artifact truncated')
+                actual.update(chunk)
+                remaining -= len(chunk)
+            if file.read(1):
+                raise ValueError('artifact grew')
+        if actual.hexdigest() != digest:
+            raise ValueError('artifact differs')
+    return {'v': 1, 'launch': nonce, 'bundle_sha256': expected}
+
+
 def main(argv):
     if "--" not in argv or argv.index("--") == len(argv) - 1:
         print("usage: tier1_run.py -- <runtime argv>", file=sys.stderr)
@@ -77,8 +134,18 @@ def main(argv):
     env = dict(os.environ)
     env.pop("VQRO_ACCOUNT", None)  # internal nonsecret launch fact is already recorded in the declaration
     env.pop("VQRO_AGENT", None)  # never inherit an old endpoint when a new terminal cannot be resolved
+    env.pop('VQRO_TIER1_ARTIFACTS', None)  # only this wrapper's successful reads can produce the report tag
     nonce, path = env.pop("VQRO_TIER1_LAUNCH", None), env.get("VQRO_SOCKET")
     restoring = env.pop('VQRO_TIER1_RESTORE', None) == '1'
+    manifest = env.pop('VQRO_TIER1_MANIFEST', None)
+    digest = env.pop('VQRO_TIER1_MANIFEST_SHA256', None)
+    if restoring:
+        try:
+            proof = verify_bundle(manifest, digest, nonce)
+        except (OSError, ValueError, TypeError, AttributeError):
+            print('tier1: staged artifacts could not be verified; native runtime not started', file=sys.stderr)
+            return 2
+        env['VQRO_TIER1_ARTIFACTS'] = json.dumps(proof, separators=(',', ':'))
     why = None
     if not nonce or not path:
         why = "no launch nonce or core endpoint"
@@ -96,6 +163,9 @@ def main(argv):
         except (OSError, ValueError) as error:
             why = f"core unavailable ({error})"
     if why:
+        if restoring:
+            print(f'vqro tier1: restore endpoint not bound; native runtime not started: {why}.', file=sys.stderr, flush=True)
+            return 2
         print(f"vqro tier1: starting {command[0]} without its inbox plugin: {why}.", file=sys.stderr, flush=True)
     try:
         # Windows execvpe forwards raw strings to CRT, unlike Popen's argv

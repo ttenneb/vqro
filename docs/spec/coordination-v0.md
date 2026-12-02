@@ -651,13 +651,15 @@ preserves first-valid-answer-wins. Raw core Control remains available with coord
 A terminal (tier-1) agent receives messages only by pull, through an in-agent plugin or hook; a structured adapter may
 use it too.
 
-**Bundled native-restore qualification (not a limit on this contract):** the current tier-1 launcher/restore
-implementation is qualified only for Linux/macOS with a local execution backend. The backend must read the
-wrapper, plugin and generated hook/settings paths resolved on the core/extension host; cross-host path
-reachability is not verified, so remote-backend restore is unqualified even when connected/synced. Windows
-registers no native resume command or launch/adoption reservation; direct restore refuses before native effects
-and existing reserved panes get a plain shell with the visible unsupported-platform cause. Portable refusal
-tests do not qualify Windows hook/wrapper execution.
+**Bundled native-restore qualification (not a limit on this contract):** the current launcher requires D23's
+fresh exact-source `files_shared_posix` affirmative observation and matching current generation/root/epoch
+facts. Unknown/remote/unavailable evidence refuses before native dispatch, not inferred from names or siblings.
+The nonce read alone proves no subtree: all vqro-owned static inputs are staged under that root and checked
+individually in the backend wrapper before native exec. Only a fresh native session report carrying the matching
+`artifacts: {v:1, launch, bundle_sha256}` confirms resume; this grants no delivery authority or lifetime guarantee.
+Windows registers no native resume command or launch/adoption reservation; direct restore refuses before native
+effects and existing reserved panes get a plain shell with the unsupported-platform cause. Private Linux
+fixtures execute staged reporters; native macOS/Windows runtime qualification is not claimed.
 
 The plugin needs the `receive` right on its agent and never reads or writes the runtime's input editor.
 vqro never types into an agent's terminal by default; guarded typing is an optional extension that needs fresh

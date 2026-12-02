@@ -43,8 +43,18 @@ class Tier1Tests(unittest.TestCase):
         self.core = FakeCore("tier1")
         self.core.make_agent = False
         self.core.epoch = 'core-current'
+        self.core.info = {'state_dir': str(self.state)}
+        self.file_proof = 'yes'
+        self.proof_calls = []
+        def shared(resource):
+            self.proof_calls.append(resource)
+            return self.file_proof
+        self.core.files_shared_posix = shared
         self.provider_snapshot = {'epoch': self.core.epoch, 'providers': {
-            'private-backend': {'connected': True, 'synced': True}}}
+            'private-backend': {'connected': True, 'synced': True, 'generation': 1}}}
+        self.core.resources['old'] = {'id': 'old', 'kind': 'terminal', 'state': 'finished', 'available': True,
+            'provider': 'private-backend', 'provider_generation': 1, 'machine': {'os_family': 'posix'},
+            'files_shared': {'state': 'yes', 'root': str(self.state), 'epoch': self.core.epoch, 'connection': 'probe'}}
         self.snapshot_error = None
         original_call = self.core.call
         def call(method, params):
@@ -315,7 +325,10 @@ class Tier1Tests(unittest.TestCase):
         with patch.object(tier1, 'RESTORE_CONFIRM_S', 0):
             self.assertEqual(self.ext.confirm_restore('r1', 'requested'), {'outcome': 'unknown'})
             self.core.entries[key]['value']['session'] = {'id': 'requested', 'cwd': '/observed'}
-            self.assertEqual(self.ext.confirm_restore('r1', 'requested'),
+            self.assertEqual(self.ext.confirm_restore('r1', 'requested'), {'outcome': 'unknown'})
+            self.core.entries[key]['value'].update(launch='fresh',
+                artifacts={'v': 1, 'launch': 'fresh', 'bundle_sha256': 'a' * 64})
+            self.assertEqual(self.ext.confirm_restore('r1', 'requested', bundle='a' * 64, launch='fresh'),
                              {'outcome': 'resumed', 'session': {'id': 'requested', 'cwd': '/observed'}})
             self.core.resources['r1']['available'] = False
             self.assertEqual(self.ext.confirm_restore('r1', 'requested'), {'outcome': 'unknown'})
@@ -362,7 +375,7 @@ class Tier1Tests(unittest.TestCase):
 
         def observed(method, params):
             if method == 'workspace.snapshot':
-                return dict(original(method, params), resources=[{'id': 'old', 'kind': 'terminal', 'state': 'finished'}])
+                return dict(original(method, params), resources=[copy.deepcopy(self.core.resources['old'])])
             return original(method, params)
 
         with patch.object(self.core.vqro, 'call', side_effect=observed), \
@@ -393,7 +406,7 @@ class Tier1Tests(unittest.TestCase):
         spawn = self.spawns()[0]
         self.assertEqual(json.loads(spawn['env']['VQRO_PI_ACCOUNT'])['native_provider'], 'vqro_b')
         self.assertEqual(spawn['argv'][3:8], ['pi', '--provider', 'fake-base', '--session', '/native/session.jsonl'])
-        self.assertIn(str(tier1.HERE / 'pi_accounts' / 'index.mjs'), spawn['argv'])
+        self.assertTrue(any(arg.endswith('/pi_accounts/index.mjs') and arg.startswith(str(self.state)) for arg in spawn['argv']))
         self.assertEqual(self.core.value('doc/agents/terminals/r1')['launcher']['account'], descriptor)
         self.assertEqual(self.core.value('doc/agents/terminals/r1')['launcher']['argv'], ['pi'])
 
@@ -442,7 +455,7 @@ class Tier1Tests(unittest.TestCase):
             self.assertEqual(deferred.exception.data['epoch'], 'core-current')
             self.assertEqual(self.ext.restore_attempted, set())
             self.assertEqual(self.spawns(), [])
-        self.provider_snapshot['providers'] = {'private-backend': {'connected': True, 'synced': True}}
+        self.provider_snapshot['providers'] = {'private-backend': {'connected': True, 'synced': True, 'generation': 1}}
         self.core.providers['private-backend'] = {'connected': False, 'synced': False}  # current snapshot wins
         with patch.object(self.ext, 'confirm_restore', return_value={'outcome': 'resumed', 'session': self.record()['session']}):
             self.assertEqual(self.restore(self.record())['outcome'], 'resumed')
@@ -562,7 +575,7 @@ class Tier1Tests(unittest.TestCase):
                     raise VqroError('colliding provider reply after dispatch', marker)
                 return original(method, params)
             record = self.record(session={'id': marker, 'cwd': '/project', 'file': '/session.jsonl'})
-            self.provider_snapshot['providers'] = {'private-backend': {'connected': True, 'synced': True}}
+            self.provider_snapshot['providers'] = {'private-backend': {'connected': True, 'synced': True, 'generation': 1}}
             with self.subTest(marker=marker), patch.object(self.core, 'call', side_effect=call):
                 with self.assertRaises(VqroError) as uncertain:
                     self.restore(record)
@@ -690,6 +703,7 @@ class WrapperTests(unittest.TestCase):
         link = FakeLink([{'id': 'r9', 'name': 'pi-abc'}], {'doc/agents/terminals/r9': {'value': {'launch': 'abc'}}})
         self.assertEqual(tier1_run.resolve(link, 'abc', require_grant=False), 'r9')
         with patch.dict(os.environ, {'VQRO_TIER1_LAUNCH': 'abc', 'VQRO_SOCKET': '/x', 'VQRO_TIER1_RESTORE': '1'}), \
+                patch.object(tier1_run, 'verify_bundle', return_value={'v': 1, 'launch': 'abc', 'bundle_sha256': '0' * 64}), \
                 patch.object(tier1_run, 'Core', return_value=link), patch.object(tier1_run.os, 'execvpe') as execute:
             tier1_run.main(['--', 'pi', '--session', '/native/session.jsonl'])
         self.assertEqual(execute.call_args[0][2]['VQRO_AGENT'], 'r9')

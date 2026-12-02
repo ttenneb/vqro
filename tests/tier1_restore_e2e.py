@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private core + tmux + fake native tier-1 CLIs, no models/logins/network.
+"""Private core + herdr (qualified) or tmux (unknown -> shell) + fake CLIs, no models/logins/network.
 
 python3 tests/tier1_restore_e2e.py --target TARGET --root PRIVATE_ROOT
 """
@@ -22,6 +22,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--target', required=True)
     parser.add_argument('--root', required=True)
+    parser.add_argument('--backend', choices=('herdr', 'tmux'), default='herdr')
     args = parser.parse_args()
     root = Path(args.root).resolve()
     if root.exists():
@@ -37,6 +38,7 @@ def main():
            'XDG_RUNTIME_DIR': str(root / 'xrun'), 'VQRO_SOCKET': endpoint,
            'VQRO_STATE_DIR': str(root / 'state'), 'VQRO_EXTENSIONS_DIR': str(root / 'ext'),
            'HC_SOCKET': str(root / 'h.sock'), 'HC_SESSION': 'tier1-restore-test',
+           'XDG_STATE_HOME': str(root / 'home' / 'state'), 'XDG_CONFIG_HOME': str(root / 'home' / 'config'),
            'VQRO_HERDR': '["/bin/false"]', 'VQRO_CLAUDE_STATE': str(root / 'hook-state'), 'TERM': 'xterm-256color'}
     ext = root / 'ext'
     for source in (repo / 'extensions').glob('*.py'):
@@ -60,6 +62,21 @@ def main():
     def tmux(*argv):
         return subprocess.run(['/usr/bin/tmux', '-S', tmux_socket, '-f', '/dev/null', *argv],
                               env=env, capture_output=True, text=True, timeout=10)
+
+    hc_binary = Path.home() / '.local/bin/herdr-core'
+
+    def hc(*argv):
+        return subprocess.run([str(hc_binary), *argv], env=env, capture_output=True, text=True, timeout=15)
+
+    def start_backend():
+        result = hc('server', 'start') if args.backend == 'herdr' else tmux('new-session', '-d', '-s', 'fixture', '/bin/sh')
+        assert result.returncode == 0, result.stderr
+
+    def stop_backend():
+        if args.backend == 'herdr':
+            hc('server', 'stop')
+        else:
+            tmux('kill-server')
 
     def wait(predicate, seconds=30):
         end = time.monotonic() + seconds
@@ -124,15 +141,17 @@ def main():
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     try:
-        assert tmux('new-session', '-d', '-s', 'fixture', '/bin/sh').returncode == 0
+        start_backend()
         start_core('core-initial')
         client.call('workspace.apply', {'ops': [
-            {'op': 'set', 'key': 'extension/tmux', 'value': {'argv': [str(target / 'vqro-tmux'),
-             '--tmux', '/usr/bin/tmux', '--tmux-socket', tmux_socket, '--name', 'tmux']}},
+            {'op': 'set', 'key': 'extension/' + args.backend, 'value': {'kind': 'provider', 'argv':
+                ([str(target / 'vqro-herdr'), '--hc', str(hc_binary), '--session', 'tier1-restore-test', '--name', 'herdr']
+                 if args.backend == 'herdr' else [str(target / 'vqro-tmux'), '--tmux', '/usr/bin/tmux',
+                                                '--tmux-socket', tmux_socket, '--name', 'tmux'])}},
             {'op': 'set', 'key': 'doc/settings/tier1', 'value': {
              'claude': [str(root / 'bin/claude')], 'pi': [str(root / 'bin/pi')],
              'hook': str(target / 'vqro-claude-hook')}}]})
-        wait(lambda: client.call('workspace.snapshot')['providers'].get('tmux', {}).get('synced'))
+        wait(lambda: client.call('workspace.snapshot')['providers'].get(args.backend, {}).get('synced'))
         # Explicit private-fixture owner grant, not an implicit production privilege.
         op = client.command('coord.inbox.window')['epoch'] + ':fixture-restore-rights'
         client.command('coord.grants', op=op, id='fixture-restore-rights', expect=0,
@@ -149,11 +168,20 @@ def main():
         wait(lambda: len(rows()) == 2)
         stop_core()
         # Backend owns execution: stop ONLY this fixture's server while the core is absent.
-        tmux('kill-server')
-        wait(lambda: tmux('list-sessions').returncode != 0)
-        restarted = tmux('new-session', '-d', '-s', 'fixture-after-restart', '/bin/sh')
-        assert restarted.returncode == 0, restarted.stderr
+        stop_backend()
+        if args.backend == 'tmux':
+            wait(lambda: tmux('list-sessions').returncode != 0)
+        start_backend()
         start_core('core-restarted')
+        if args.backend == 'tmux':
+            for old in original.values():
+                wait(lambda: client.get('doc/agent-restore/views/' + old['view']) is None)
+                assert client.get('view/' + old['view'])['resource'] != old['resource']
+            assert len(rows()) == 2, 'unknown shared-file evidence must not dispatch native resume'
+            (root / 'result.json').write_text(json.dumps({'passed': True, 'scope': 'unknown-proof-shell',
+                                                         'original': original, 'native': rows()}, indent=2))
+            print('PASS private-core tier1 unknown-proof fallback: plain shells, zero native resumes')
+            return
         wait(lambda: len(rows()) == 4, 60)
         def settled():
             for old in original.values():
@@ -169,6 +197,12 @@ def main():
             record = client.get('doc/agent-restore/views/' + view)
             assert record['session']['id'] == old['record']['session']['id'], record
             assert record['cwd'] == str(root / 'work')
+            declaration = client.get('doc/agents/terminals/' + record['resource'])
+            artifacts = declaration.get('artifacts') or {}
+            assert artifacts.get('launch') == declaration['launch'] and len(artifacts.get('bundle_sha256', '')) == 64, declaration
+            bundle = root / 'state' / 'tier1' / 'bundles' / declaration['launch']
+            import hashlib
+            assert hashlib.sha256((bundle / 'manifest.json').read_bytes()).hexdigest() == artifacts['bundle_sha256']
             assert client.get('view/' + view)['kind'] == 'terminal'
             gate = client.command('coord.scope', action='inspect', scope='agent:' + record['resource'])
             assert gate['gates'][record['resource']]['open'] is False, gate
@@ -204,7 +238,7 @@ def main():
             except subprocess.TimeoutExpired:
                 os.killpg(core.pid, signal.SIGKILL)
                 core.wait()
-        tmux('kill-server')
+        stop_backend()
 
 
 if __name__ == '__main__':

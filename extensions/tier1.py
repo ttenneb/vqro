@@ -242,6 +242,7 @@ class Tier1:
         with self.restore_lock:
             if attempt in self.restore_attempted:
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
+        artifact_root = self.require_restore_files(record)
         inventory = self.require_restore_provider(record['provider'])
         # Provider readiness and source/session exclusion use the SAME authoritative cut.
         # A pre-sync list or the extension's cache cannot supply negative liveness evidence.
@@ -257,6 +258,18 @@ class Tier1:
                 native = ((resource.get('data') or {}).get('agent') or {}).get('session') or {}
             if native.get('id') == session['id']:
                 raise VqroError('native session may still be running elsewhere', 'conflict')
+        source = next((row for row in inventory.get('resources', []) if row.get('id') == record['resource']), {})
+        proof, machine = source.get('files_shared') or {}, source.get('machine') or {}
+        provider = (inventory.get('providers') or {}).get(record['provider']) or {}
+        generation = source.get('provider_generation')
+        if (not isinstance(proof, dict) or not isinstance(machine, dict) or not isinstance(provider, dict)
+                or source.get('kind') != 'terminal' or source.get('provider') != record['provider']
+                or source.get('available') is not True or source.get('stale')
+                or machine.get('os_family') != 'posix' or proof.get('state') != 'yes'
+                or proof.get('root') != str(artifact_root) or proof.get('epoch') != inventory.get('epoch')
+                or not isinstance(proof.get('connection'), str) or not proof['connection']
+                or type(generation) is not int or generation < 1 or generation != provider.get('generation')):
+            raise VqroError('tier-1 restore terminal has no current qualified POSIX shared-file context', PRE_SPAWN_REFUSED)
         with self.restore_lock:
             if attempt in self.restore_attempted:
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
@@ -266,11 +279,28 @@ class Tier1:
         except VqroError as error:
             raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
         result = self.spawn(runtime, resumed_argv, settings, cwd, account, launcher_argv=argv, descriptor=descriptor,
-                            restoring=True, provider=record['provider'])
-        observed = self.confirm_restore(result['resource'], session['id'])
+                            restoring=True, provider=record['provider'], artifact_root=artifact_root)
+        observed = self.confirm_restore(result['resource'], session['id'],
+                                        bundle=result.get('bundle'), launch=result.get('launch'))
         return {**observed, "resource": result['resource'], "principal": result['principal'],
                 "cwd": observed.get('session', {}).get('cwd') or cwd,
                 **({'problems': result['problems']} if result['problems'] else {})}
+
+    def require_restore_files(self, record):
+        """Consume the fresh D23 helper for THIS terminal; a sibling/provider name proves nothing."""
+        observe = getattr(self.ext, 'files_shared_posix', None)
+        if not callable(observe) or observe(record['resource']) != 'yes':
+            raise VqroError('tier-1 restore requires fresh POSIX shared-file evidence for this terminal', PRE_SPAWN_REFUSED)
+        root = (getattr(self.ext, 'info', None) or {}).get('state_dir')
+        if not native_string(root):
+            raise VqroError('tier-1 restore has no challenged state directory', PRE_SPAWN_REFUSED)
+        path = Path(root)
+        try:
+            if not path.is_absolute() or path.resolve(strict=True) != path:
+                raise ValueError('noncanonical root')
+        except (OSError, ValueError, RuntimeError):
+            raise VqroError('tier-1 restore state directory is not the challenged canonical root', PRE_SPAWN_REFUSED) from None
+        return path
 
     def require_restore_provider(self, provider):
         """A fresh core snapshot, never the extension's cached provider map, admits dispatch."""
@@ -292,8 +322,11 @@ class Tier1:
                             PROVIDER_NOT_READY, data=readiness)
         return snapshot
 
-    def confirm_restore(self, rid, expected_session):
+    def confirm_restore(self, rid, expected_session, *, bundle=None, launch=None):
         """A spawn is not a native resume. Unknown effects are never permission for a duplicate fallback."""
+        expected_artifacts = ({'v': 1, 'launch': launch, 'bundle_sha256': bundle}
+                              if isinstance(bundle, str) and re.fullmatch('[0-9a-f]{64}', bundle)
+                              and isinstance(launch, str) and launch else None)
         end = time.monotonic() + RESTORE_CONFIRM_S
         while True:
             try:
@@ -304,7 +337,12 @@ class Tier1:
                 if resource and resource.get('state') == 'live' and resource.get('available') is True:
                     entry = self.ext.vqro.call('workspace.get', {'key': 'doc/agents/terminals/' + rid})
                     session = ((entry or {}).get('value') or {}).get('session')
-                    if isinstance(session, dict) and session.get('id') == expected_session:
+                    value = (entry or {}).get('value') or {}
+                    evidence = value.get('artifacts') or {}
+                    artifacts_ready = (expected_artifacts is not None and isinstance(evidence, dict)
+                        and type(evidence.get('v')) is int and value.get('launch') == launch
+                        and evidence == expected_artifacts)
+                    if isinstance(session, dict) and session.get('id') == expected_session and artifacts_ready:
                         return {'outcome': 'resumed', 'session': session}
             except VqroError:
                 return {'outcome': 'unknown'}
@@ -312,9 +350,15 @@ class Tier1:
                 return {'outcome': 'unknown'}
             time.sleep(0.1)
 
-    def prepare_spawn(self, runtime, argv, settings, cwd, account, *, restoring=False, provider=None):
+    def prepare_spawn(self, runtime, argv, settings, cwd, account, *, restoring=False, provider=None, artifact_root=None):
         """Build runtime wiring only. This function must never dispatch resource.spawn."""
-        nonce, principal = uuid.uuid4().hex, "p:" + uuid.uuid4().hex
+        # herdr-core terminal names cap at 32 ASCII bytes; keep the full runtime prefix plus a fresh nonce.
+        nonce, principal = uuid.uuid4().hex[:24], "p:" + uuid.uuid4().hex
+        if restoring and artifact_root is None:
+            raise VqroError('restore artifacts have no challenged root', PRE_SPAWN_REFUSED)
+        hook, settings_path = None, None
+        native_count = len(argv)
+        testing_selected = []
         if runtime == "claude":
             hook = find_hook(settings.get("hook") if isinstance(settings, dict) else None)
             if not hook:
@@ -322,15 +366,22 @@ class Tier1:
                                 + SETTINGS + ".hook", "unsupported" if restoring else "unavailable")
             try:
                 declaration = json.loads(self.run([hook, "declaration"]))["pull"]
-                hooks = json.loads(self.run([hook, "settings", hook]))
+                target = str(artifact_root / 'tier1' / 'bundles' / nonce / 'hook') if restoring else hook
+                hooks = json.loads(self.run([hook, "settings", target]))
             except (VqroError, ValueError, KeyError) as error:
                 if restoring:
                     raise VqroError('native hook wiring unavailable before spawn: ' + str(error), 'unsupported') from None
                 raise
-            path = state_dir() / f"claude-{nonce}.json"
+            path = (artifact_root / f'.tier1-settings-{nonce}.json') if restoring else state_dir() / f"claude-{nonce}.json"
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                json.dump(hooks, file)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as file:
+                    json.dump(hooks, file)
+            except (OSError, ValueError):
+                if restoring:
+                    path.unlink(missing_ok=True)
+                raise
+            settings_path = path
             argv = [*argv, "--settings", str(path)]
         else:
             if not PI_PLUGIN.is_file():
@@ -344,7 +395,8 @@ class Tier1:
                 metadata={key:account[key] for key in ('id','label','provider','native_provider')}
                 argv=[*argv,'-e',str(alias_plugin),'--vqro-account',
                       json.dumps(metadata,ensure_ascii=False,separators=(',',':'))]
-            argv = [*argv, "-e", str(PI_PLUGIN), *testing_args(HERE, self.ext)]
+            testing_selected = testing_args(HERE, self.ext)
+            argv = [*argv, "-e", str(PI_PLUGIN), *testing_selected]
         params = {"argv": ["python3", str(RUN), "--", *argv], "name": runtime + "-" + nonce,
                   "env": account_environment(account, {"VQRO_PRINCIPAL": principal, "VQRO_TIER1_LAUNCH": nonce,
                                                        **(testing_environment(self.ext, HERE) if runtime == "pi" else {})})}
@@ -354,16 +406,66 @@ class Tier1:
             params["cwd"] = cwd
         if provider:
             params['provider'] = provider
+        if restoring:
+            try:
+                params = self.stage_restore_params(params, runtime, nonce, artifact_root, hook, settings_path, account, 3 + native_count, testing_selected)
+            finally:
+                if settings_path:
+                    settings_path.unlink(missing_ok=True)
         return nonce, principal, declaration, params
 
-    def spawn(self, runtime, argv, settings, cwd, account, *, launcher_argv=None, descriptor=None, restoring=False, provider=None):
+    def stage_restore_params(self, params, runtime, nonce, root, hook, settings_path, account, controlled_from, testing_selected):
+        from tier1_assets import stage_bundle
+        files = {'tier1_run.py': RUN, 'vqro_transport.py': HERE / 'vqro_transport.py'}
+        replacements = {str(RUN): 'tier1_run.py'}
+        executable = []
+        if runtime == 'claude':
+            files.update(hook=Path(hook), **{'claude-settings.json': settings_path})
+            replacements[str(settings_path)] = 'claude-settings.json'
+            executable.append('hook')
+        else:
+            files['tier1/vqro-pull.ts'] = PI_PLUGIN
+            replacements[str(PI_PLUGIN)] = 'tier1/vqro-pull.ts'
+            if account:
+                for name in ('index.mjs', 'provider.mjs'):
+                    relative = 'pi_accounts/' + name
+                    files[relative] = HERE / relative
+                replacements[str(HERE / 'pi_accounts/index.mjs')] = 'pi_accounts/index.mjs'
+            if testing_selected:
+                plugin, skill = Path(testing_selected[1]), Path(testing_selected[3])
+                files['tier1/vqro-testing.ts'] = plugin
+                files['tier1/skills/vqro-setup-testing/SKILL.md'] = skill
+                replacements.update({str(plugin): 'tier1/vqro-testing.ts',
+                                     str(skill): 'tier1/skills/vqro-setup-testing/SKILL.md'})
+                for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'tests.json'):
+                    files[name] = HERE / name
+                for source in (HERE / 'manifests').glob('*.json'):
+                    files['manifests/' + source.name] = source
+                tests = HERE / 'tests'
+                if tests.is_dir():
+                    for source in tests.rglob('*'):
+                        if source.is_file():
+                            files[str(source.relative_to(HERE)).replace(os.sep, '/')] = source
+        bundle = stage_bundle(root, nonce, files, executables=executable)
+        params['argv'] = [str(bundle['paths'][replacements[arg]])
+                          if (index == 1 or index >= controlled_from) and arg in replacements else arg
+                          for index, arg in enumerate(params['argv'])]
+        params['env'].update(VQRO_TIER1_MANIFEST=str(bundle['manifest']),
+                             VQRO_TIER1_MANIFEST_SHA256=bundle['manifest_sha256'])
+        if runtime == 'claude':
+            params['env']['VQRO_CLAUDE_STATE'] = str(bundle['root'] / 'hook-state')
+        if 'VQRO_TESTING_EXTENSIONS_DIR' in params['env']:
+            params['env']['VQRO_TESTING_EXTENSIONS_DIR'] = str(bundle['root'])
+        return params
+
+    def spawn(self, runtime, argv, settings, cwd, account, *, launcher_argv=None, descriptor=None, restoring=False, provider=None, artifact_root=None):
         """Shared one-shot launch; only preparation errors prove no terminal effect was attempted."""
         launcher = {'runtime': runtime, 'argv': list(launcher_argv if launcher_argv is not None else argv), 'cwd': cwd,
                     'account': descriptor}
         try:
             nonce, principal, declaration, params = self.prepare_spawn(runtime, argv, settings, cwd, account,
-                                                                      restoring=restoring, provider=provider)
-        except (VqroError, OSError, ValueError, KeyError) as error:
+                                                                      restoring=restoring, provider=provider, artifact_root=artifact_root)
+        except (VqroError, OSError, ValueError, KeyError, ImportError, RuntimeError) as error:
             if restoring:
                 raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
             raise
@@ -407,7 +509,8 @@ class Tier1:
             except VqroError as error:
                 problems.append(f"inbox grant not recorded ({label(str(error), 160)}; {error.kind})")
         return {"outcome": result["outcome"], "resource": rid, "principal": principal,
-                "problems": problems, "granted": granted, "spawn_resource": result['resource']}
+                "problems": problems, "granted": granted, "spawn_resource": result['resource'],
+                "launch": nonce, "bundle": params['env'].get('VQRO_TIER1_MANIFEST_SHA256')}
 
     def coord(self, command, args):
         epoch = self.ext.invoke("coord.inbox.window", {})["epoch"]
@@ -433,6 +536,7 @@ class Tier1:
         except OSError:
             return
         if not files:
+            self.sweep_bundles()
             return
         live = set()
         for key, entry in list(self.ext.entries.items()) if hasattr(self.ext, "entries") else []:
@@ -447,6 +551,28 @@ class Tier1:
             # Files younger than a minute may belong to a launch whose declaration is not recorded yet.
             if nonce not in live and path.stat().st_mtime < time.time() - 60:
                 path.unlink(missing_ok=True)
+        self.sweep_bundles()
+
+    def sweep_bundles(self):
+        root = (getattr(self.ext, 'info', None) or {}).get('state_dir')
+        if not isinstance(root, str):
+            return
+        directory = Path(root) / 'tier1' / 'bundles'
+        if not directory.is_dir() or directory.is_symlink():
+            return
+        for bundle in directory.iterdir():
+            if bundle.name.startswith('.') or not bundle.is_dir() or bundle.is_symlink():
+                continue
+            nonce = bundle.name
+            declared = {key[len('doc/agents/terminals/'):] for key, entry in self.ext.entries.items()
+                        if key.startswith('doc/agents/terminals/') and entry.get('value', {}).get('launch') == nonce}
+            matches = [resource for resource in self.ext.resources.values()
+                       if resource.get('id') in declared or (isinstance(resource.get('name'), str)
+                           and resource['name'].endswith('-' + nonce))]
+            # Absence/silence cannot prove that an uncertain native dispatch stopped using its bundle.
+            if matches and all(resource.get('state') == 'finished' and resource.get('available') is True
+                               and not resource.get('stale') for resource in matches):
+                shutil.rmtree(bundle)
 
 
 def main():

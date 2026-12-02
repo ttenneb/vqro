@@ -13,9 +13,21 @@ from vqro_ext import VqroError
 
 
 class RefusalConnector(unittest.TestCase):
+    def qualify_fixture(self, fixture):
+        root = tempfile.TemporaryDirectory(prefix='tier1-proof-')
+        self.addCleanup(root.cleanup)
+        ext = fixture.ext
+        ext.info = {'state_dir': root.name}
+        ext.files_shared_posix = lambda resource: 'yes'  # explicit synthetic D23 proof for this connector
+        fixture.inventory_providers['fake']['generation'] = 1
+        ext.resources['old'].update(provider_generation=1, machine={'os_family': 'posix'},
+            files_shared={'state': 'yes', 'root': root.name, 'epoch': ext.epoch, 'connection': 'probe'})
+
     def test_missing_named_pi_plugin_is_proven_pre_spawn_and_gets_owned_shell(self):
         fixture = policy_fixture.TerminalRestore()
         fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.qualify_fixture(fixture)
         ext = fixture.ext
         ext.value = lambda key, default=None: copy.deepcopy(ext.entries.get(key, {}).get('value', default))
         account = {'id': 'b', 'label': 'B', 'runtime': 'pi', 'kind': 'subscription',
@@ -57,6 +69,8 @@ class RefusalConnector(unittest.TestCase):
     def dispatch_marker_cannot_authorize_second_spawn(self, marker):
         fixture = policy_fixture.TerminalRestore()
         fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.qualify_fixture(fixture)
         ext = fixture.ext
         ext.value = lambda key, default=None: copy.deepcopy(ext.entries.get(key, {}).get('value', default))
         native = {'id': 'native', 'cwd': '/work', 'file': '/native/session.jsonl'}
