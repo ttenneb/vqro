@@ -8,13 +8,14 @@ cargo build --release
 # Copy from the directory cargo just built into (a per-agent CARGO_TARGET_DIR included), and check
 # every binary is there before anything is installed, so a failure never leaves a half install.
 TARGET="${CARGO_TARGET_DIR:-target}"
-for bin in vqro-herdr vqro-tmux vqro-rex vqro-bridge-pi vqro-bridge-codex vqro-bridge-claude vqro-claude-hook vqro; do
+for bin in vqro-herdr vqro-tmux vqro-rex vqro-bridge-pi vqro-bridge-codex vqro-bridge-claude vqro-claude-hook vqro-session-report vqro; do
   [ -x "$TARGET/release/$bin" ] || { echo "dev-install: $TARGET/release/$bin missing; nothing installed" >&2; exit 1; }
 done
 # Read-only diagnostics only: never stop or move a legacy installation implicitly.
 python3 scripts/install_preflight.py "$TARGET/release/vqro" || echo 'dev-install: warning: stale-install preflight unavailable; inspect old cores manually' >&2
 # Fail before touching installed files if bundled tests or their destination are unsafe.
 python3 scripts/install_extension_tests.py --check "$HOME/.local/share/vqro/extensions"
+python3 scripts/install_observer_assets.py --binary "$TARGET/release/vqro-session-report" --check "$HOME/.local/share/vqro/extensions"
 # Validate all package code/data before the FIRST installed-file write.
 python3 extensions/vqro_packages.py extensions --check
 # Bundled extensions: the core installs the ones in defaults.json on first run.
@@ -24,6 +25,8 @@ mkdir -p "$HOME/.local/share/vqro/extensions/manifests"
 cp extensions/manifests/*.json "$HOME/.local/share/vqro/extensions/manifests/"
 # Unit suites run offline against the installed code; replace each mapped suite to drop stale files.
 python3 scripts/install_extension_tests.py "$HOME/.local/share/vqro/extensions"
+# Exact built reporter/observer bytes; catalogue publishes last, never edits native profiles.
+python3 scripts/install_observer_assets.py --binary "$TARGET/release/vqro-session-report" "$HOME/.local/share/vqro/extensions"
 # Optional extensions (not declared by default; each one's README says how to turn it on).
 mkdir -p "$HOME/.local/share/vqro/extensions/optional/rex"
 cp extensions/optional/rex/rex.json extensions/optional/rex/README.md "$HOME/.local/share/vqro/extensions/optional/rex/"
@@ -43,7 +46,7 @@ python3 extensions/vqro_packages.py extensions --copy-to "$HOME/.local/share/vqr
 # Atomic replace: a running binary keeps its old inode. The provider programs (backends run as
 # extensions: vqro-herdr, vqro-tmux, the optional vqro-rex) go next to vqro, where the default extensions find them; so does
 # vqro-claude-hook, which the tier1 extension finds there.
-for bin in vqro-herdr vqro-tmux vqro-rex vqro-bridge-pi vqro-bridge-codex vqro-bridge-claude vqro-claude-hook vqro; do
+for bin in vqro-herdr vqro-tmux vqro-rex vqro-bridge-pi vqro-bridge-codex vqro-bridge-claude vqro-claude-hook vqro-session-report vqro; do
   install -m 755 "$TARGET/release/$bin" "$HOME/.local/bin/.$bin.new"
   mv -f "$HOME/.local/bin/.$bin.new" "$HOME/.local/bin/$bin"
   cmp -s "$TARGET/release/$bin" "$HOME/.local/bin/$bin" || { echo "dev-install: $bin differs from $TARGET/release/$bin after install" >&2; exit 1; }

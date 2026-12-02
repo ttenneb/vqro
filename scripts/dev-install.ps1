@@ -8,11 +8,11 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $root = Split-Path $PSScriptRoot -Parent
 $extensions = Join-Path $env:LOCALAPPDATA 'vqro\extensions'
-$names = @('vqro-herdr', 'vqro-tmux', 'vqro-rex', 'vqro-bridge-pi', 'vqro-bridge-codex', 'vqro-claude-hook', 'vqro')
+$names = @('vqro-herdr', 'vqro-tmux', 'vqro-rex', 'vqro-bridge-pi', 'vqro-bridge-codex', 'vqro-claude-hook', 'vqro-session-report', 'vqro')
 $BinDir = [IO.Path]::GetFullPath($BinDir)
 # A true plan-only path: no build, interpreter invocation, shutdown, mkdir or PATH edit.
 if ($WhatIfPreference) {
-    Write-Host "Would build cargo release in $root; verify all seven executables and bundled tests."
+    Write-Host "Would build cargo release in $root; verify all $($names.Count) executables, bundled tests and observer assets."
     Write-Host "Would discover Python (VQRO_PYTHON, py -3, python, python3; no WindowsApps)."
     Write-Host 'Would request protocol shutdown and wait up to 15 seconds for all vqro processes to exit; otherwise abort.'
     Write-Host 'Would back up existing executables and extensions to a timestamped LOCALAPPDATA/vqro/backups folder first (backups retained).'
@@ -292,6 +292,7 @@ try {
     foreach ($name in $names) {
         if (-not $artifacts.ContainsKey($name)) { throw "Build did not report $name.exe; nothing installed." }
     }
+    Invoke-Python -Arguments @((Join-Path $root 'scripts/install_observer_assets.py'), '--binary', $artifacts['vqro-session-report'], '--check', $extensions)
     $commit = & git rev-parse HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Cannot identify source commit; nothing installed.' }
     $dirty = & git status --porcelain
@@ -364,6 +365,7 @@ try {
     Get-ChildItem -LiteralPath (Join-Path $root 'extensions/manifests') -Filter '*.json' -File |
         ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $manifests -Force }
     Invoke-Python -Arguments @((Join-Path $root 'scripts/install_extension_tests.py'), $extensions)
+    Invoke-Python -Arguments @((Join-Path $root 'scripts/install_observer_assets.py'), '--binary', $artifacts['vqro-session-report'], $extensions)
     $rex = Join-Path $extensions 'optional/rex'
     [IO.Directory]::CreateDirectory($rex) | Out-Null
     foreach ($file in @('rex.json', 'README.md')) {

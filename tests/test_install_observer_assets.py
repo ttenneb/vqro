@@ -1,0 +1,98 @@
+"""Disposable packaging only: no install script/runtime/core/native profile is executed."""
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('install_observer_assets', ROOT / 'scripts/install_observer_assets.py')
+assets = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(assets)
+
+
+class Packaging(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='vq-observer-package-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.source = self.root / 'source'
+        (self.source / 'extensions').mkdir(parents=True)
+        for name in ('vqro-session.ts', 'observer-qualifications.json'):
+            (self.source / 'extensions' / name).write_bytes((ROOT / 'extensions' / name).read_bytes())
+        self.binary = self.root / 'built-reporter'
+        self.binary.write_bytes(b'private-built-fixture-not-executed')
+        self.binary.chmod(0o755)
+        self.destination = self.root / 'installed'
+
+    def install(self, **kwargs):
+        return assets.install(self.source, self.binary, self.destination, **kwargs)
+
+    def test_check_has_no_writes(self):
+        self.install(check=True, platform='linux')
+        self.assertFalse(self.destination.exists())
+
+    def test_measured_hashes_and_only_reviewed_native_tuple(self):
+        self.install(platform='linux')
+        catalogue = json.loads((self.destination / 'agent-integrations-assets.json').read_text())
+        for name, version in (('pi', '0.87.0'), ('pi1', '1.5.2')):
+            row = catalogue['runtimes'][name]
+            self.assertTrue(row['qualified'])
+            self.assertTrue(row['lifecycle_qualified'])
+            self.assertEqual(row['versions'], [version])
+            self.assertEqual(row['platforms'], ['linux'])
+            self.assertEqual(row['plugin']['sha256'], assets.digest((self.destination / row['plugin']['path']).read_bytes()))
+            self.assertEqual(row['evidence'][0]['resume'], 'unqualified')
+            self.assertEqual(row['evidence'][0]['native_mode'], 'tui')
+        for name in ('claude', 'codex'):
+            row = catalogue['runtimes'][name]
+            self.assertFalse(row['qualified'])
+            self.assertFalse(row['lifecycle_qualified'])
+            self.assertEqual(row['reporter']['sha256'], assets.digest(self.binary.read_bytes()))
+        self.assertEqual((self.destination / 'observer-bin/vqro-session-report').read_bytes(), self.binary.read_bytes())
+
+    def test_changed_source_never_inherits_reviewed_qualification(self):
+        plugin = self.source / 'extensions/vqro-session.ts'
+        plugin.write_bytes(plugin.read_bytes() + b'\n// changed source\n')
+        files = assets.contents(self.source, self.binary, 'linux')
+        catalogue = json.loads(files['agent-integrations-assets.json'][0])
+        self.assertTrue(all(not row['qualified'] for row in catalogue['runtimes'].values()))
+
+    def test_windows_and_macos_assets_are_packaged_but_not_qualified(self):
+        for platform in ('win32', 'macos'):
+            files = assets.contents(self.source, self.binary, platform)
+            suffix = '.exe' if platform == 'win32' else ''
+            self.assertIn('observer-bin/vqro-session-report' + suffix, files)
+            self.assertTrue(all(not row['qualified'] for row in json.loads(files['agent-integrations-assets.json'][0])['runtimes'].values()))
+
+    def test_catalogue_is_published_last(self):
+        replacements = []
+        original = assets.os.replace
+        def replace(source, destination):
+            replacements.append(Path(destination).name)
+            return original(source, destination)
+        with patch.object(assets.os, 'replace', replace):
+            self.install(platform='linux')
+        self.assertEqual(replacements[-1], 'agent-integrations-assets.json')
+
+    def test_symlink_managed_target_aborts_before_copy(self):
+        outside = self.root / 'unrelated'
+        outside.write_text('preserve')
+        self.destination.mkdir()
+        (self.destination / 'vqro-session.ts').symlink_to(outside)
+        with self.assertRaises(ValueError):
+            self.install(platform='linux')
+        self.assertEqual(outside.read_text(), 'preserve')
+        self.assertFalse((self.destination / 'observer-bin').exists())
+
+    def test_both_existing_installers_preflight_and_package(self):
+        for name in ('dev-install.sh', 'dev-install.ps1'):
+            source = (ROOT / 'scripts' / name).read_text()
+            self.assertIn('vqro-session-report', source)
+            self.assertEqual(source.count('scripts/install_observer_assets.py'), 2)
+            self.assertIn('--check', source)
+
+
+if __name__ == '__main__':
+    unittest.main()

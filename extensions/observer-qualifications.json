@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "source_commit": "32491eaab011591867ccc4788c287a8a28c957c1",
+  "scope": "Metadata-only observer installation/lifecycle, NOT native resume, macOS, Windows, print mode or core composition. Version stdout is normalized by the explicit Preview runner's strip operation.",
+  "provenance": {
+    "component_review": {"name": "review-pi-observer-b0f20d69-rev-b-2.md", "sha256": "e1aefdf67e49c5c51dcfa211d7dd459595d806ecc516e7de99c4f96463fbae97"},
+    "assembly_review": {"name": "review-session-observer-32491eaa-rev-b-2.md", "sha256": "b697cd008c29b9303a84f43aec9abddedc693941b4b4cbefb84958f037cccea8"},
+    "quick": {"name": "check-receipt-32491eaa-20261202-133214-15966.json", "sha256": "53d42b7714817b2a921bf3fa7301f25761b95397dbc1db320dc4374f9697b98e", "result": "pass", "suites": 9, "skipped_suites": 0},
+    "tests": "Independent eight-test Pi component suite passed with zero skips; four actual native reviewer runs plus four peer native RPC/TUI receipts audited; SDK-only evidence remains false. Six slow-filesystem fixtures complete in101-110ms, callbacks below1.22ms.",
+    "unknown": "Independent mode/unknown/error/positive verified hello/ACK and filesystem-denied wire fixtures passed; no malformed input or failed data echoed.",
+    "claude_codex": "No-login private Claude2.1.329/Codex0.170.0 probes produced no lifecycle events. Native lifecycle/trust remains unqualified; no guessed promotion."
+  },
+  "runtimes": {
+    "pi": {
+      "version_stdout": "0.87.0", "platform": "linux", "native_mode": "tui", "native_execution": "private-native", "lifecycle_qualified": true,
+      "observer_sha256": "5ee05ab359ea3bb6857759675fc9d5ff9e60cdd033e8512e30632ecf70087d1c",
+      "native_receipt": {"name": "pi-tui.json", "sha256": "4338229d51e0cdec4be0deceb42b720e5284d5ae9f9237ef0ca1a5eb478b8610", "model_turns": 0, "tested_events": ["start", "new", "resume", "fork", "reload", "normal-quit"]},
+      "evidence": {
+        "events": {"start": "observer-evidence/qualification.json#pi.native_receipt", "end": "observer-evidence/qualification.json#pi.native_receipt", "unknown": "observer-evidence/qualification.json#provenance.unknown"},
+        "tests": "observer-evidence/qualification.json#provenance.tests", "gate": "observer-evidence/qualification.json#provenance.quick",
+        "reviews": ["observer-evidence/qualification.json#provenance.component_review", "observer-evidence/qualification.json#provenance.assembly_review"],
+        "native_trust": {"state": "not-applicable", "evidence": []}
+      }
+    },
+    "pi1": {
+      "version_stdout": "1.5.2", "platform": "linux", "native_mode": "tui", "native_execution": "private-native", "lifecycle_qualified": true,
+      "observer_sha256": "5ee05ab359ea3bb6857759675fc9d5ff9e60cdd033e8512e30632ecf70087d1c",
+      "native_receipt": {"name": "pi1-tui.json", "sha256": "06620d175d8a0cd3c1d78a8bafb29549942e09c29f035a8d1102abc0b23135ae", "model_turns": 0, "tested_events": ["start", "new", "resume", "fork", "reload", "normal-quit"]},
+      "evidence": {
+        "events": {"start": "observer-evidence/qualification.json#pi1.native_receipt", "end": "observer-evidence/qualification.json#pi1.native_receipt", "unknown": "observer-evidence/qualification.json#provenance.unknown"},
+        "tests": "observer-evidence/qualification.json#provenance.tests", "gate": "observer-evidence/qualification.json#provenance.quick",
+        "reviews": ["observer-evidence/qualification.json#provenance.component_review", "observer-evidence/qualification.json#provenance.assembly_review"],
+        "native_trust": {"state": "not-applicable", "evidence": []}
+      }
+    }
+  }
+}
