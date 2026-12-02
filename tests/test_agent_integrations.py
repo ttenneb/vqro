@@ -1,0 +1,362 @@
+"""Private-home integration installer fixtures: no real runtime/config/core/process effects."""
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+from agent_integrations_files import Files
+from agent_integrations_json import Document, merge_hooks, remove_hooks
+from agent_integrations_store import Store, activation
+
+
+class HookPatches(unittest.TestCase):
+    def test_exact_foreign_bytes_and_start_end_preserved(self):
+        before = b'{ "secret": "unchanged", "hooks": {"SessionStart":[ {"foreign":true} ]}}\n'
+        fragments = {event: {'hooks': [{'type': 'command', 'command': 'report --profile one', 'timeout': 1}]}
+                     for event in ('SessionStart', 'SessionEnd')}
+        after = merge_hooks(before, fragments)
+        self.assertIn(b'"secret": "unchanged"', after)
+        self.assertIn(b'{"foreign":true}', after)
+        self.assertEqual(len(Document(after).value['hooks']['SessionStart']), 2)
+        removed = remove_hooks(after, fragments, '--profile one')
+        self.assertEqual(Document(removed).value['hooks']['SessionStart'], [{'foreign': True}])
+        self.assertEqual(Document(removed).value['hooks']['SessionEnd'], [])
+
+    def test_duplicate_invalid_or_unsupported_json_rejects(self):
+        for data in (b'{"hooks":{},"hooks":{}}', b'[]', b'{"x":NaN}', b'{}garbage'):
+            with self.subTest(data=data), self.assertRaises(ValueError): Document(data)
+        for value in (None, [], 'foreign'):
+            with self.assertRaises(ValueError): merge_hooks(json.dumps({'hooks': value}).encode(), {'SessionStart': {}})
+
+    def test_modified_owned_fragment_conflicts(self):
+        fragment = {'hooks': [{'command': 'report --profile one', 'timeout': 1}]}
+        data = merge_hooks(b'{}', {'SessionStart': fragment})
+        changed = data.replace(b'"timeout":1', b'"timeout":9')
+        with self.assertRaisesRegex(ValueError, 'edited'):
+            remove_hooks(changed, {'SessionStart': fragment}, '--profile one')
+
+
+@unittest.skipUnless(os.name == 'posix', 'secure integration installation is POSIX-only')
+class Installer(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='vqro-integrations-')
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name).resolve()
+        self.state = self.home / 'state'
+        self.state.mkdir(mode=0o700)
+        self.config = self.home / '.claude'
+        self.config.mkdir(mode=0o700)
+        self.path = self.config / 'settings.json'
+        self.original = b'{ "foreign": "keep exact bytes", "hooks":{"SessionStart":[{"foreign":true}]}}\n'
+        self.path.write_bytes(self.original)
+        self.path.chmod(0o640)
+        self.value = {'v': 1, 'id': 'one', 'revision': 1, 'family': 'claude-code', 'integration': 'identity-only',
+                      'executable_argv': ['claude'], 'config_dir': str(self.config), 'enabled': False,
+                      'installed_asset_revision': 'fixture-only'}
+        self.files = Files()
+        self.store = Store(self.state)
+        self.published = []
+        self.fragments = {event: {'matcher': '*', 'hooks': [{'type': 'command', 'command': 'report --profile one', 'timeout': 1}]}
+                          for event in ('SessionStart', 'SessionEnd')}
+
+    def plan(self):
+        return self.store.preview(self.value, [
+            {'path': self.store.root / 'bin/vqro-session-report', 'data': b'private fixture reporter', 'role': 'asset', 'mode': 0o700, 'shared': True},
+            {'path': self.path, 'data': merge_hooks(self.path.read_bytes(), self.fragments), 'role': 'config', 'mode': 0o640}],
+            fragments=self.fragments, owner_command='--profile one')
+
+    def test_preview_has_no_effect_and_exact_remove_restores_bytes_mode(self):
+        plan = self.plan()
+        self.assertFalse(self.store.root.exists())
+        self.assertEqual(self.path.read_bytes(), self.original)
+        record = self.store.install(plan, self.published.append)
+        self.assertEqual(record['state'], 'installed-unobserved')
+        self.assertTrue(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
+        self.assertTrue(self.published[-1]['enabled'])
+        backup = json.loads(Path(record['backup']).read_bytes())
+        self.assertEqual(self.files.bytes(backup[str(self.path)]), self.original)
+        self.store.remove(self.value, self.published.append)
+        self.assertFalse(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
+        self.assertEqual(self.path.read_bytes(), self.original)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
+        self.assertTrue((self.store.root / 'bin/vqro-session-report').exists(), 'cached hooks keep an inert shared entry point')
+
+    def test_install_and_remove_are_idempotent_but_reinstall_needs_new_revision(self):
+        first = self.store.install(self.plan(), self.published.append)
+        second = self.store.preview(self.value, [])
+        self.assertIn('already_installed', second)
+        self.assertEqual(self.store.install(second, self.published.append), first)
+        self.store.remove(self.value, self.published.append)
+        self.assertEqual(self.store.remove(self.value, self.published.append)['state'], 'revoked-loaded')
+        with self.assertRaisesRegex(ValueError, 'revision'): self.plan()
+        self.value['revision'] += 1
+        self.store.install(self.plan(), self.published.append)
+        self.assertEqual(json.loads(self.store.marker(self.value).read_bytes())['revision'], 2)
+
+    def test_private_originals_and_asset_modes_are_previewed_not_published(self):
+        plan = self.plan()
+        self.assertNotIn('keep exact bytes', json.dumps([change['diff'] for change in plan['changes']]))
+        self.store.install(plan, self.published.append)
+        for path in (plan['backup'], plan['receipt'], plan['activation'], plan['journal']):
+            self.assertEqual(stat.S_IMODE(Path(path).stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.store.root / 'bin/vqro-session-report').stat().st_mode), 0o700)
+        self.assertNotIn('keep exact bytes', json.dumps(self.published))
+
+    def test_drift_invalidates_consent_before_any_write(self):
+        plan = self.plan()
+        self.path.write_bytes(b'{"human":"edit"}')
+        with self.assertRaisesRegex(ValueError, 'drift'): self.store.install(plan, self.published.append)
+        self.assertEqual(self.path.read_bytes(), b'{"human":"edit"}')
+        self.assertFalse(self.store.root.exists())
+        self.assertEqual(self.published, [])
+
+    def test_same_bytes_new_inode_or_mode_invalidates_consent(self):
+        for variant in ('inode', 'mode'):
+            with self.subTest(variant=variant):
+                plan = self.plan()
+                if variant == 'inode':
+                    other = self.config / 'new'
+                    other.write_bytes(self.path.read_bytes()); other.chmod(0o640); other.replace(self.path)
+                else: self.path.chmod(0o600)
+                with self.assertRaisesRegex(ValueError, 'drift'): self.store.install(plan, self.published.append)
+
+    def test_selective_remove_preserves_human_edits_and_foreign_hooks(self):
+        self.store.install(self.plan(), self.published.append)
+        value = json.loads(self.path.read_bytes())
+        value['later'] = 'human-added'
+        value['hooks']['SessionEnd'].append({'foreign-later': True})
+        self.path.write_text(json.dumps(value))
+        self.store.remove(self.value, self.published.append)
+        remaining = json.loads(self.path.read_bytes())
+        self.assertEqual(remaining['later'], 'human-added')
+        self.assertEqual(remaining['hooks']['SessionStart'], [{'foreign': True}])
+        self.assertEqual(remaining['hooks']['SessionEnd'], [{'foreign-later': True}])
+
+    def test_owned_fragment_edit_revokes_then_conflicts_without_overwrite(self):
+        self.store.install(self.plan(), self.published.append)
+        changed = self.path.read_bytes().replace(b'"timeout":1', b'"timeout":9')
+        self.path.write_bytes(changed)
+        with self.assertRaisesRegex(ValueError, 'edited'): self.store.remove(self.value, self.published.append)
+        self.assertEqual(self.path.read_bytes(), changed)
+        self.assertFalse(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
+        self.assertEqual(self.store.status(self.value), 'partial/conflict')
+
+    def test_human_permission_edit_is_preserved_by_selective_removal(self):
+        self.store.install(self.plan(), self.published.append)
+        self.path.chmod(0o600)
+        self.store.remove(self.value, self.published.append)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(self.path.read_bytes())['foreign'], 'keep exact bytes')
+
+    def test_tampered_receipt_cannot_read_or_remove_auth_files(self):
+        self.store.install(self.plan(), self.published.append)
+        forbidden = self.config / 'auth.json'
+        forbidden.write_bytes(b'private fixture secret')
+        record_path = self.store.receipt(self.value)
+        record = json.loads(record_path.read_bytes())
+        record['files'][-1]['path'] = str(forbidden)
+        record_path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, 'target changed'): self.store.remove(self.value, self.published.append)
+        self.assertEqual(forbidden.read_bytes(), b'private fixture secret')
+        self.assertFalse(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
+
+    def test_symlink_hardlink_and_unsafe_paths_rejected(self):
+        original = self.home / 'foreign'
+        original.write_bytes(self.original)
+        self.path.unlink(); self.path.symlink_to(original)
+        with self.assertRaises(ValueError): self.plan()
+        self.path.unlink(); os.link(original, self.path)
+        with self.assertRaises(ValueError): self.plan()
+        with self.assertRaises(ValueError): self.files.read(self.home / '..' / 'auth.json')
+        with self.assertRaises(ValueError): self.store.preview(self.value, [
+            {'path': self.config / 'auth.json', 'data': b'{}', 'role': 'config'}])
+
+    def test_fault_each_install_stage_retains_private_originals_and_inspectable_state(self):
+        for stage in ('backed-up', 'wrote:asset', 'wrote:config', 'published', 'activated'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory(dir=self.home) as directory:
+                root = Path(directory)
+                state = root / 'state'; state.mkdir(mode=0o700)
+                cfg = root / 'claude'; cfg.mkdir(mode=0o700)
+                target = cfg / 'settings.json'; target.write_bytes(self.original)
+                value = dict(self.value, config_dir=str(cfg))
+                store = Store(state, fault=lambda current: (_ for _ in ()).throw(RuntimeError('private crash')) if current == stage else None)
+                plan = store.preview(value, [
+                    {'path': store.root/'bin/vqro-session-report', 'data': b'fixture', 'role': 'asset', 'shared': True, 'mode': 0o700},
+                    {'path': target, 'data': merge_hooks(self.original, self.fragments), 'role': 'config'}],
+                    fragments=self.fragments, owner_command='--profile one')
+                with self.assertRaises(RuntimeError): store.install(plan, self.published.append)
+                self.assertTrue(Path(plan['backup']).exists())
+                self.assertTrue(Path(plan['receipt']).exists())
+                with self.assertRaisesRegex(ValueError, 'receipt'): store.preview(value, [])
+
+
+@unittest.skipUnless(os.name == 'posix', 'integration Settings native installation is POSIX-only')
+class SettingsProfiles(unittest.TestCase):
+    def setUp(self):
+        from agent_fixture import FakeCore
+        from agent_integrations import Integrations
+        from agent_integrations_assets import Assets
+        from agent_integrations_files import digest
+        self.temp = tempfile.TemporaryDirectory(prefix='vqro-settings-home-')
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name).resolve()
+        self.state = self.home / 'state'; self.state.mkdir(mode=0o700)
+        self.installed = self.home / 'installed'; self.installed.mkdir(mode=0o700)
+        self.reporter = self.installed / 'observer-bin/vqro-session-report'
+        self.reporter.parent.mkdir(mode=0o700)
+        self.reporter.write_bytes(b'fixture reporter; never executed')
+        self.plugin = self.installed / 'vqro-session.ts'
+        self.plugin.write_text('export const INSTALLED_PROFILE = /* VQRO_SESSION_PROFILE */ null;')
+        platform = 'macos' if sys.platform == 'darwin' else sys.platform
+        evidence = {'version_stdout': 'fixture-version', 'platform': platform,
+                    'source': {'path': 'synthetic fixture source; not native qualification', 'sha256': '0' * 64},
+                    'events': {event: 'synthetic-' + event for event in ('start', 'end', 'unknown')},
+                    'tests': 'synthetic-private-fixture', 'reviews': ['synthetic-review'], 'gate': 'synthetic-gate',
+                    'native_trust': {'state': 'not-applicable', 'evidence': []},
+                    'native_execution': 'fixture-only', 'resume': 'unqualified'}
+        common = {'qualified': True, 'versions': ['fixture-version'], 'platforms': [platform],
+                  'asset_revision': 'private-fixture-only', 'evidence': [evidence]}
+        reporter = {'path': 'observer-bin/vqro-session-report', 'sha256': digest(self.reporter.read_bytes())}
+        plugin = {'path': 'vqro-session.ts', 'sha256': digest(self.plugin.read_bytes())}
+        self.catalogue = {'v': 1, 'runtimes': {
+            'claude': dict(common, family='claude-code', reporter=reporter, reporter_runtime='claude'),
+            'pi': dict(common, family='pi', plugin=plugin), 'pi1': dict(common, family='pi', plugin=plugin),
+            'codex': dict(common, family='codex', reporter=reporter, reporter_runtime='codex',
+                          native_trust='required', hooks_enabled_without_config_write=True)}}
+        self.probes = []
+        self.core = FakeCore('agent-integrations'); self.core.info = {'state_dir': str(self.state)}
+        self.assets = Assets(self.installed, catalogue=self.catalogue,
+                             version_runner=lambda value, home: self.probes.append(value['id']) or 'fixture-version')
+        self.app = Integrations(self.core, home=self.home, environment={}, assets=self.assets)
+
+    def preview(self, identifier):
+        return self.app.preview({'id': identifier})
+
+    def install(self, identifier):
+        self.preview(identifier)
+        row = self.core.live['agent-integrations.preview']['items'][-1]
+        return self.app.install(row['args'])
+
+    def test_page_is_off_until_selected_preview_then_explicit_install(self):
+        self.app.refresh()
+        self.assertEqual(self.probes, [])
+        self.assertFalse((self.state / 'integrations').exists())
+        self.assertFalse((self.home / '.claude').exists())
+        self.preview('claude-default')
+        shown = json.dumps(self.core.live['agent-integrations.preview'])
+        for expected in ('SessionStart', 'SessionEnd', 'timeout', 'activation', 'originals-', 'receipt', '0600', str(self.home)):
+            self.assertIn(expected, shown)
+        self.assertFalse((self.home / '.claude').exists())
+        token = self.core.live['agent-integrations.preview']['items'][-1]['args']
+        self.app.install(token)
+        self.assertTrue((self.home / '.claude/settings.json').exists())
+        descriptor = self.core.value('doc/settings/agent-integrations')['profiles'][0]
+        self.assertTrue(descriptor['enabled'])
+        self.assertEqual(descriptor['integration'], 'identity-only')
+        with self.assertRaisesRegex(ValueError, 'consumed'): self.app.install(token)
+        self.app.remove({'id': 'claude-default'})
+        self.assertFalse((self.home / '.claude/settings.json').exists())
+
+    def test_pi_and_pi1_are_separate_qualified_profiles_without_settings_auth_reads(self):
+        self.install('pi-default'); self.install('pi1-default')
+        for directory, identifier in (('.pi/agent', 'pi-default'), ('.pi/agent1', 'pi1-default')):
+            installed = (self.home / directory / 'extensions/vqro-session.ts').read_text()
+            self.assertIn(identifier, installed)
+            self.assertIn('activation_path', installed)
+            self.assertNotIn('VQRO_SESSION_PROFILE', installed)
+            self.assertFalse((self.home / directory / 'settings.json').exists())
+            self.assertFalse((self.home / directory / 'auth.json').exists())
+        self.assertEqual(self.probes, ['pi-default', 'pi1-default'])
+
+    def test_missing_assets_unknown_version_and_disabled_codex_fail_closed(self):
+        self.catalogue['runtimes']['pi']['qualified'] = False
+        self.assertEqual(self.preview('pi-default')['state'], 'unsupported')
+        self.assertEqual(self.probes, [])
+        self.assets.version_runner = lambda *_: 'unknown-version'
+        self.assertEqual(self.preview('claude-default')['state'], 'unsupported')
+        self.assets.version_runner = lambda *_: 'fixture-version'
+        codex = self.home / '.codex'; codex.mkdir(mode=0o700)
+        policy = codex / 'config.toml'; policy.write_text('[features]\nhooks=false\n')
+        before = policy.read_bytes()
+        self.assertEqual(self.preview('codex-default')['state'], 'unsupported')
+        self.assertEqual(policy.read_bytes(), before)
+        self.assertFalse((codex / 'hooks.json').exists())
+
+    def test_codex_keeps_toml_unchanged_and_reports_awaiting_native_trust(self):
+        codex = self.home / '.codex'; codex.mkdir(mode=0o700)
+        policy = codex / 'config.toml'; policy.write_text('# foreign settings left untouched\n')
+        before = policy.read_bytes()
+        self.assertEqual(self.install('codex-default')['state'], 'installed; awaiting native trust')
+        self.assertEqual(policy.read_bytes(), before)
+        hooks = json.loads((codex / 'hooks.json').read_bytes())['hooks']
+        self.assertEqual(set(hooks), {'SessionStart', 'SessionEnd'})
+        self.assertNotIn('trust', json.dumps(hooks))
+        self.app.remove({'id': 'codex-default'})
+        self.assertEqual(policy.read_bytes(), before)
+
+    def test_shared_directory_needs_explicit_preferred_resume_profile(self):
+        self.app.configure({'id': 'pi1-default', 'field': 'config_dir', 'value': str(self.home / '.pi/agent')})
+        from agent_integrations_assets import Unsupported
+        with self.assertRaises(Unsupported): self.preview('pi-default')
+        self.app.prefer({'id': 'pi-default'})
+        self.install('pi-default')
+        with self.assertRaises(Unsupported): self.preview('pi1-default')
+
+    def test_registry_and_source_drift_invalidate_preview_before_native_files(self):
+        self.preview('claude-default')
+        token = self.core.live['agent-integrations.preview']['items'][-1]['args']
+        self.reporter.write_bytes(b'changed packaged asset')
+        with self.assertRaisesRegex(ValueError, 'asset changed'): self.app.install(token)
+        self.assertFalse((self.home / '.claude').exists())
+        self.preview('pi-default')
+        token = self.core.live['agent-integrations.preview']['items'][-1]['args']
+        self.app.configure({'id': 'pi-default', 'field': 'config_dir', 'value': str(self.home / 'other-pi')})
+        with self.assertRaises(ValueError): self.app.install(token)
+        self.assertFalse((self.home / '.pi').exists())
+
+    def test_status_is_revision_fenced_and_start_does_not_claim_end_trust(self):
+        self.install('codex-default')
+        value, _ = self.app.selected('codex-default')
+        self.core.live['agent-integrations-status'] = {'v': 1, 'profiles': {'codex-default': {
+            'revision': value['revision'], 'observation': 'observed', 'unique_panes': 1, 'ambiguous_panes': 0,
+            'events_observed': ['start'], 'reasons': []}}}
+        self.app.refresh()
+        shown = json.dumps(self.core.live['settings.page.agent-integrations'])
+        self.assertIn('awaiting native trust', shown)
+        row = self.core.live['agent-integrations-status']['profiles']['codex-default']
+        row['events_observed'] = ['start', 'end']
+        self.app.refresh()
+        self.assertIn('codex-default \\u00b7 observed', json.dumps(self.core.live['settings.page.agent-integrations']))
+        row['revision'] += 1
+        self.app.refresh()
+        self.assertIsNone(self.app.observation(value))
+        self.assertIn('awaiting native trust', json.dumps(self.core.live['settings.page.agent-integrations']))
+
+    def test_selected_private_version_runner_is_bounded_and_clears_session_environment(self):
+        from agent_integrations_assets import Assets, Unsupported
+        runner = self.home / 'version.py'
+        runner.write_text('import os,sys\nassert not any(k.startswith("HERDR_") or k.startswith("VQRO_") for k in os.environ)\nprint("fixture-version")\n')
+        value = dict(self.app.values()[0], executable_argv=[sys.executable, str(runner)])
+        self.assertEqual(Assets._version(value, self.home), 'fixture-version')
+        runner.write_text('print("x"*5000)\n')
+        with self.assertRaises(Unsupported): Assets._version(value, self.home)
+        runner.write_text('import sys\nprint("private error",file=sys.stderr)\n')
+        with self.assertRaises(Unsupported): Assets._version(value, self.home)
+
+    def test_only_owner_can_consent_and_profiles_have_resolved_overrides(self):
+        from agent_integrations_assets import defaults
+        values = defaults(self.home, {'PI_CODING_AGENT_DIR': str(self.home / 'explicit-pi'), 'CODEX_HOME': str(self.home / 'explicit-codex')})
+        self.assertEqual(values[1]['config_dir'], str(self.home / 'explicit-pi'))
+        self.assertEqual(values[2]['config_dir'], str(self.home / '.pi/agent1'))
+        self.assertEqual(values[3]['config_dir'], str(self.home / 'explicit-codex'))
+        self.core.caller_record = {'actor': 'p:agent', 'principal': 'owner'}
+        from vqro_ext import VqroError
+        with self.assertRaises(VqroError): self.preview('pi-default')
+        self.assertEqual(self.probes, [])
+
+
+if __name__ == '__main__': unittest.main()

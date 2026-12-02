@@ -1,0 +1,233 @@
+"""Explicit profile resolution and reviewed observer-asset qualification.
+
+No runtime alias expansion, default-core discovery, auth/model/session reads or installer
+fallback. Missing/unknown qualification is unsupported, not a guessed hooks schema.
+"""
+import json
+import os
+import re
+from pathlib import Path
+import shlex
+import signal
+import selectors
+import subprocess
+import sys
+import time
+import tomllib
+
+from agent_integrations_files import Files, absolute, digest
+from agent_integrations_json import Document, merge_hooks
+from agent_integrations_store import profile
+
+SENTINEL = '/* VQRO_SESSION_PROFILE */ null'
+CATALOGUE = 'agent-integrations-assets.json'
+DEFAULTS = [('claude-default', 'claude-code', 'claude', 'CLAUDE_CONFIG_DIR', '.claude'),
+            ('pi-default', 'pi', 'pi', 'PI_CODING_AGENT_DIR', '.pi/agent'),
+            ('pi1-default', 'pi', 'pi1', None, '.pi/agent1'),
+            ('codex-default', 'codex', 'codex', 'CODEX_HOME', '.codex')]
+
+
+class Unsupported(ValueError):
+    pass
+
+
+def defaults(home, environment):
+    home = absolute(home)
+    return [profile({'v': 1, 'id': identifier, 'revision': 1, 'family': family, 'runtime': executable,
+                     'executable_argv': [executable], 'config_dir': str(absolute(environment.get(variable) or home / suffix)),
+                     'integration': 'identity-only', 'enabled': False, 'installed_asset_revision': ''})
+            for identifier, family, executable, variable, suffix in DEFAULTS]
+
+
+def collisions(values):
+    by_directory = {}
+    for value in values:
+        key = os.path.normpath(value['config_dir'])
+        by_directory.setdefault(key, []).append(value)
+    return [group for group in by_directory.values() if len(group) > 1]
+
+
+class Assets:
+    def __init__(self, root, files=None, catalogue=None, version_runner=None):
+        self.root = absolute(root)
+        self.files = files or Files()
+        self.catalogue = catalogue
+        self.version_runner = version_runner or self._version
+
+    def _catalogue(self):
+        self.catalogue_source = None
+        if self.catalogue is not None:
+            return self.catalogue
+        # Only the packaged reviewed declaration. Never a workspace-supplied arbitrary hook command.
+        snapshot = self.files.read(self.root / CATALOGUE)
+        data = self.files.bytes(snapshot)
+        if data is None:
+            raise Unsupported('observer assets are not qualified/installed yet')
+        self.catalogue_source = {'path': str(self.root / CATALOGUE), 'snapshot': snapshot}
+        return Document(data).value
+
+    @staticmethod
+    def _version(value, home):
+        # Explicit Preview is the only caller; --version is not run in the background or during discovery.
+        # A selected literal executable is not a shell alias; no inherited Herdr/session credentials.
+        env = {'HOME': str(home), 'PATH': os.environ.get('PATH', ''),
+               {'claude-code': 'CLAUDE_CONFIG_DIR', 'pi': 'PI_CODING_AGENT_DIR', 'codex': 'CODEX_HOME'}[value['family']]: value['config_dir']}
+        child = None
+        try:
+            child = subprocess.Popen(value['executable_argv'] + ['--version'], env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            deadline = time.monotonic() + 2
+            output = bytearray()
+            with selectors.DefaultSelector() as selector:
+                for stream in (child.stdout, child.stderr):
+                    os.set_blocking(stream.fileno(), False)
+                    selector.register(stream, selectors.EVENT_READ)
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise Unsupported('selected version query exceeded its two-second deadline')
+                    for key, _ in selector.select(remaining):
+                        chunk = os.read(key.fileobj.fileno(), 4097)
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                        elif key.fileobj is child.stderr or len(output) + len(chunk) > 4096:
+                            raise Unsupported('selected executable did not give bounded clean version evidence')
+                        else:
+                            output.extend(chunk)
+            child.wait(timeout=max(0.001, deadline - time.monotonic()))
+            if child.returncode:
+                raise Unsupported('selected executable version query failed')
+            return bytes(output).decode('utf-8', 'strict').strip()
+        except (OSError, subprocess.TimeoutExpired, UnicodeError) as error:
+            raise Unsupported('selected executable version is unavailable; no native configuration changed') from error
+        finally:
+            if child is not None:
+                if child.returncode is None:
+                    # Only this just-created private version-query process group, before reaping its PID.
+                    try: os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError: pass
+                    child.wait()
+                child.stdout.close()
+                child.stderr.close()
+
+    def _source(self, declaration, *, reporter=False):
+        if not isinstance(declaration, dict):
+            raise Unsupported('qualified observer asset declaration missing')
+        if not isinstance(declaration.get('sha256'), str) or not re.fullmatch(r'[0-9a-f]{64}', declaration['sha256']):
+            raise Unsupported('reviewed observer digest is pending; no version probe or installation')
+        name = declaration.get('path')
+        expected = 'observer-bin/vqro-session-report' if reporter else 'vqro-session.ts'
+        if name != expected:
+            raise Unsupported('asset declaration requires the exact confined packaged reporter/plugin path')
+        path = self.root / name
+        snapshot = self.files.read(path)
+        data = self.files.bytes(snapshot)
+        bound = 128 * 1024 * 1024 if reporter else 128 * 1024
+        if data is None or len(data) > bound or digest(data) != declaration.get('sha256'):
+            raise Unsupported('reviewed observer asset is missing, changed or exceeds its bound')
+        if reporter:
+            snapshot.pop('data', None)  # source CAS hashes streams; do not retain another encoded binary copy
+        return data, {'path': str(path), 'snapshot': snapshot, 'content': not reporter}
+
+    @staticmethod
+    def _qualified(row, version, platform):
+        def text(value):
+            return isinstance(value, str) and 0 < len(value.encode()) <= 4096 and '\x00' not in value
+        if not isinstance(row, dict) or not text(version) or row.get('version_stdout') != version or row.get('platform') != platform:
+            return False
+        source, events, trust = row.get('source'), row.get('events'), row.get('native_trust')
+        return (isinstance(source, dict) and text(source.get('path'))
+                and isinstance(source.get('sha256'), str) and bool(re.fullmatch(r'[0-9a-f]{64}', source['sha256']))
+                and isinstance(events, dict) and all(text(events.get(event)) for event in ('start', 'end', 'unknown'))
+                and text(row.get('tests')) and text(row.get('gate'))
+                and isinstance(row.get('reviews'), list) and bool(row['reviews']) and all(text(item) for item in row['reviews'])
+                and isinstance(trust, dict) and trust.get('state') in ('not-applicable', 'awaiting-human', 'observed')
+                and isinstance(trust.get('evidence'), list) and all(text(item) for item in trust['evidence'])
+                and row.get('native_execution') in ('fixture-only', 'private-native')
+                and row.get('resume') in ('unqualified', 'qualified'))
+
+    def build(self, value, store, home):
+        value = profile(value)
+        catalogue = self._catalogue()
+        if catalogue.get('v') != 1 or not isinstance(catalogue.get('runtimes'), dict):
+            raise Unsupported('observer asset catalogue version unsupported')
+        declaration = catalogue['runtimes'].get(value.get('runtime'))
+        platform = 'macos' if sys.platform == 'darwin' else sys.platform
+        if (not isinstance(declaration, dict) or declaration.get('family') != value['family']
+                or declaration.get('qualified') is not True or not isinstance(declaration.get('versions'), list) or not declaration['versions']
+                or not isinstance(declaration.get('platforms'), list) or platform not in declaration['platforms']
+                or not isinstance(declaration.get('evidence'), list)
+                or not any(self._qualified(row, row.get('version_stdout') if isinstance(row, dict) else None, platform)
+                           for row in declaration['evidence'])):
+            raise Unsupported('selected runtime/profile is not supported yet; reviewed platform/native qualification pending')
+        if value['family'] != 'pi' and declaration.get('reporter_runtime') != ('claude' if value['family'] == 'claude-code' else 'codex'):
+            raise Unsupported('reporter runtime declaration does not match the approved ABI')
+        asset, source = self._source(declaration.get('plugin' if value['family'] == 'pi' else 'reporter'), reporter=value['family'] != 'pi')
+        version = self.version_runner(value, home)
+        evidence = [row for row in declaration.get('evidence', []) if self._qualified(row, version, platform)]
+        if version not in declaration['versions'] or len(evidence) != 1:
+            raise Unsupported('selected executable version has no reviewed lifecycle qualification; output is not published')
+        revision = declaration.get('asset_revision')
+        if not isinstance(revision, str) or not revision or len(revision.encode()) > 256:
+            raise Unsupported('observer asset revision missing')
+        value = dict(value, installed_asset_revision=revision)
+        writes, sources, fragments, owner_command = [], ([self.catalogue_source] if self.catalogue_source else []) + [source], {}, None
+        marker = str(store.marker(value))
+        resume = value['executable_argv'] + {'claude-code': ['--resume', '<exact native id>'],
+                                           'pi': ['--session', '<exact native file>'],
+                                           'codex': ['resume', '<exact native id>']}[value['family']]
+        existing = store._json(store.receipt(value))
+        if existing and existing.get('state') in ('installed-unobserved', 'installed; awaiting native trust'):
+            plan = store.preview(value, [])
+            plan.update(sources=sources, native_version=version, resume=resume,
+                        qualification={key: evidence[0][key] for key in ('native_execution', 'resume', 'platform')})
+            return plan
+        if value['family'] == 'pi':
+            text = asset.decode('utf-8')
+            if text.count(SENTINEL) != 1:
+                raise Unsupported('Pi observer configuration sentinel changed')
+            config = {'profile': value['id'], 'profile_revision': value['revision'], 'activation_path': marker}
+            installed = text.replace(SENTINEL, json.dumps(config, ensure_ascii=False)).encode()
+            writes.append({'path': Path(value['config_dir']) / 'extensions/vqro-session.ts',
+                           'role': 'asset', 'data': installed, 'mode': 0o600})
+        else:
+            reporter = store.root / 'bin/vqro-session-report'
+            writes.append({'path': reporter, 'data': asset, 'mode': 0o700, 'role': 'asset', 'shared': True, 'binary': True})
+            command = shlex.join([str(reporter), 'claude' if value['family'] == 'claude-code' else 'codex', '--profile', value['id'],
+                                  '--revision', str(value['revision']), '--profile-state', marker])
+            owner_command = '--profile ' + value['id']
+            for event in ('SessionStart', 'SessionEnd'):
+                fragments[event] = {'matcher': '*', 'hooks': [{'type': 'command', 'command': command, 'timeout': 1}]}
+            target = Path(value['config_dir']) / ('settings.json' if value['family'] == 'claude-code' else 'hooks.json')
+            before = self.files.read(target)
+            document = Document(self.files.bytes(before))
+            if any(key in document.value and type(document.value[key]) is not bool for key in ('disableAllHooks', 'allowManagedHooksOnly')):
+                raise Unsupported('unsupported native hook policy; left untouched')
+            if document.value.get('disableAllHooks') is True or document.value.get('allowManagedHooksOnly') is True:
+                raise Unsupported('native hooks disabled/managed-only; policy is not bypassed')
+            if value['family'] == 'codex':
+                # No speculative feature writes: trust/config qualification must be explicit for this native version.
+                policy_path = Path(value['config_dir']) / 'config.toml'
+                policy_snapshot = self.files.read(policy_path)
+                sources.append({'path': str(policy_path), 'snapshot': policy_snapshot})
+                policy = self.files.bytes(policy_snapshot)
+                if policy is not None:
+                    try: config = tomllib.loads(policy.decode('utf-8'))
+                    except (ValueError, UnicodeError) as error: raise Unsupported('unsupported Codex TOML; left untouched') from error
+                    if not isinstance(config.get('features', {}), dict):
+                        raise Unsupported('unsupported Codex feature table; config.toml left untouched')
+                    if ('hooks' in config.get('features', {}) and type(config['features']['hooks']) is not bool
+                            or 'allow_managed_hooks_only' in config and type(config['allow_managed_hooks_only']) is not bool):
+                        raise Unsupported('unsupported Codex hook policy; left untouched')
+                    if config.get('features', {}).get('hooks') is False or config.get('allow_managed_hooks_only') is True:
+                        raise Unsupported('Codex hooks disabled/managed-only; left untouched')
+                if declaration.get('native_trust') != 'required' or declaration.get('hooks_enabled_without_config_write') is not True:
+                    raise Unsupported('Codex feature/trust qualification missing; config.toml left untouched')
+            writes.append({'path': target, 'data': merge_hooks(self.files.bytes(before), fragments), 'role': 'config',
+                           'mode': before.get('mode', 0o600)})
+        plan = store.preview(value, writes, fragments=fragments, owner_command=owner_command)
+        plan['sources'] = sources
+        plan['native_version'] = version
+        plan['qualification'] = {key: evidence[0][key] for key in ('native_execution', 'resume', 'platform')}
+        plan['resume'] = resume
+        return plan
