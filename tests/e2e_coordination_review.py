@@ -96,16 +96,26 @@ def describe_timeout(method, params, elapsed):
     return json.dumps(detail, sort_keys=True)
 
 
-def wait(fn, seconds=15):
+def error_detail(error):
+    detail = {'type': type(error).__name__, 'message': str(error)[:2048]}
+    if isinstance(error, RPCError):
+        detail['kind'] = error.kind
+    return detail
+
+
+def wait(fn, seconds=15, *, label='settle'):
     end = time.monotonic() + seconds
+    last_error = None
     while time.monotonic() < end:
         try:
             v = fn()
             if v: return v
-        except (OSError, RPCError, KeyError):
-            pass
+        except (OSError, RPCError, KeyError) as error:
+            last_error = error
         time.sleep(.05)
-    raise TimeoutError('settle')
+    if last_error is not None:
+        raise TimeoutError(label + ': last error ' + json.dumps(error_detail(last_error), sort_keys=True)) from last_error
+    raise TimeoutError(label)
 
 
 owner = None
@@ -1047,7 +1057,13 @@ try:
     def connect():
         global owner
         owner = Client({'kind': 'owner'}); return owner
-    wait(connect)
+    try:
+        wait(connect, label='startup connect')
+    except Exception as error:
+        OUT['startup_error'] = error_detail(error)
+        if error.__cause__ is not None:
+            OUT['startup_error']['last_error'] = error_detail(error.__cause__)
+        raise
     snap = owner.call('workspace.snapshot')
     ops = [{'op': 'set', 'key': k, 'expect': r['version'], 'value': dict(r['value'], enabled=False)}
            for k, r in snap['entries'].items() if k.startswith('extension/') and isinstance(r['value'], dict) and r['value'].get('enabled')]
