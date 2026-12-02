@@ -1,6 +1,9 @@
 use super::*;
 fn fixture() -> Core {
-    let mut c = Core::new(Store::in_memory(), None, PathBuf::from("unused"), false).unwrap();
+    fixture_at(None)
+}
+fn fixture_at(state: Option<PathBuf>) -> Core {
+    let mut c = Core::new(Store::in_memory(), state, PathBuf::from("unused"), false).unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
     c.install_provider(
         AdapterHandle {
@@ -30,6 +33,25 @@ fn fact(inc: &str) -> ResourceFacts {
         json!({"backend_ref":"pane","incarnation":inc,"kind":"terminal","state":"live"}),
     )
     .unwrap()
+}
+#[test]
+fn disappearance_fences_core_creation_before_failed_retirement_write() {
+    let root = tempfile::tempdir().unwrap();
+    let mut c = fixture_at(Some(root.path().into()));
+    let lease = c.creations.capture("backend").unwrap();
+    c.upsert_resource("backend", fact("A")).unwrap();
+    c.set_identity_writer(Arc::new(|_, _| {
+        Err(std::io::Error::other("pre-rename disappearance fault").into())
+    }));
+    assert!(c.upsert_resources("backend", vec![], true).is_err());
+    c.set_identity_writer(Arc::new(crate::store::write_atomic));
+    c.upsert_resources("backend", vec![fact("A")], true)
+        .unwrap();
+    assert!(
+        c.record_spawn("backend", fact("A"), None, false, &lease)
+            .is_err(),
+        "known disappearance survives A recovery and late A ACK"
+    );
 }
 #[test]
 fn core_creation_snapshot_cannot_reinstate_replacement_or_retirement() {

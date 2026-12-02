@@ -321,6 +321,12 @@ impl WireProvider {
         inventory.started=true;
         // The final chunk includes authoritative removals in this same durable batch, not a second write.
         let records=if final_chunk {let mut all=inventory.seen.clone();for f in &facts{all.insert(f.backend_ref.clone(),f.clone());}all.into_values().collect()}else{facts.clone()};
+        if final_chunk {
+            // Remember authoritative disappearance BEFORE Core identity IO can fail.
+            let seen=records.iter().map(|f|(&f.backend_ref,&f.incarnation)).collect::<BTreeSet<_>>();
+            let removed=inventory.current.iter().filter(|(reference,facts)|!seen.contains(&(*reference,&facts.incarnation))).map(|(reference,_)|reference.clone()).collect::<Vec<_>>();
+            for reference in removed{inventory.creations.observe("",&reference,None);}
+        }
         {
             let mut c=core.lock().unwrap();
             if !self.current_locked(&c){return Err(RpcError::new("stale_generation","provider changed before sync publication"));}
@@ -630,7 +636,10 @@ fn provider_error(error: RpcError) -> AdapterError {
 mod qa2_tests {
     use super::*;
     async fn fixture() -> (Shared,Arc<WireProvider>,Peer,crate::rpc::IncomingReceiver) {
-        let core=Arc::new(Mutex::new(Core::new(crate::store::Store::in_memory(),None,"unused".into(),false).unwrap()));
+        fixture_at(None).await
+    }
+    async fn fixture_at(state:Option<std::path::PathBuf>) -> (Shared,Arc<WireProvider>,Peer,crate::rpc::IncomingReceiver) {
+        let core=Arc::new(Mutex::new(Core::new(crate::store::Store::in_memory(),state,"unused".into(),false).unwrap()));
         let (a,b)=tokio::io::duplex(4096);
         let (r,w)=tokio::io::split(a); let (local,_incoming)=Peer::spawn(r,w);
         let (r,w)=tokio::io::split(b); let (remote,incoming)=Peer::spawn(r,w);
@@ -639,6 +648,18 @@ mod qa2_tests {
         connection.register(&core,json!({"name":"qa2","role":"backend","instance":"i","software":{"name":"fixture","version":"1"},"provider_version":"0","capabilities":{"terminal.output":{"raw":true}}}),None).await.unwrap();
         let provider=connection.provider.lock().unwrap().clone().unwrap();
         (core,provider,remote,incoming)
+    }
+    #[tokio::test]
+    async fn disappearance_fences_wire_creation_before_failed_retirement_write(){
+        let root=tempfile::tempdir().unwrap();let(core,provider,remote,_incoming)=fixture_at(Some(root.path().into())).await;
+        let lease=provider.inventory.lock().unwrap().creations.capture("").unwrap();
+        let row=json!({"ref":"pane","incarnation":"A","kind":"terminal","state":"live"});
+        provider.sync(&core,json!({"generation":provider.generation,"resources":[row],"final":true})).unwrap();
+        core.lock().unwrap().set_identity_writer(Arc::new(|_,_|Err(std::io::Error::other("pre-rename disappearance fault").into())));
+        assert!(provider.sync(&core,json!({"generation":provider.generation,"resources":[],"final":true})).is_err());
+        core.lock().unwrap().set_identity_writer(Arc::new(crate::store::write_atomic));
+        provider.sync(&core,json!({"generation":provider.generation,"resources":[row],"final":true})).unwrap();
+        assert!(provider.record(parse_facts(row).unwrap(),Some(&lease)).is_err(),"known disappearance survives A recovery and late A ACK");remote.close();
     }
     #[tokio::test]
     async fn registration_concurrency_rejects_without_consuming_identity_or_mutating_registry() {

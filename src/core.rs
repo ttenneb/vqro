@@ -431,6 +431,8 @@ impl Core {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_identity_writer(&mut self,writer:crate::store::DurableWriter){self.identities.set_writer(writer);}
     pub fn has_resource_identity(&self, id: &str) -> bool { self.identities.active(id) }
     pub(crate) fn observation_identity_for_token(&self,token:&str)->Option<(String,provider::Identity,String,String)>{self.identities.observation_for_token(token)}
     pub(crate) fn observation_identity_matches(&self,id:&str,identity:&provider::Identity,context_id:&str,terminal_incarnation:&str)->bool{self.identities.observation_matches(id,identity,context_id,terminal_incarnation)}
@@ -656,9 +658,13 @@ impl Core {
         let mut fenced=Vec::new();
         let candidates=if authoritative {self.identities.provider_ids(name)} else {references.iter().filter_map(|reference|self.identities.reference_id(name,reference).map(String::from)).collect()};
         for id in candidates {
-            let Some(r)=self.resources.get_mut(&id).filter(|r|r.available) else {continue};
-            let identity=provider::identity(name,&r.instance,&r.facts);
-            if !seen.contains(&identity) {r.available=false;r.life.send_replace(false);fenced.push(r.to_json());}
+            let Some(identity)=self.identities.active_identity(&id) else{continue};
+            if !seen.contains(identity) {
+                // Independent disappearance/replacement is evidence BEFORE fallible IO,
+                // including cached/unavailable rows that a later same-A recovery can revive.
+                self.creations.observe(name,&identity.reference,None);
+                if let Some(r)=self.resources.get_mut(&id).filter(|r|r.available){r.available=false;r.life.send_replace(false);fenced.push(r.to_json());}
+            }
         }
         for r in fenced{self.emit("resource",r);}
         if authoritative {if let Some(pending)=self.pending_facts.get_mut(name){pending.retain(|_,(i,f)|seen.contains(&provider::identity(name,i,f)));}self.refresh_pending_admission();}

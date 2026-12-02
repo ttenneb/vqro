@@ -58,6 +58,15 @@ class ObservationSDK(unittest.TestCase):
 
 
 class DiagnosticCopies(unittest.TestCase):
+    def test_malformed_object_kind_cannot_bypass_value_or_key_redaction(self):
+        from vqro_provider import ProviderError
+        proof = 'obs1-' + 'b'*64
+        for malformed in ({'echo':proof}, [proof], None, 7, False):
+            error = ProviderError(malformed, 'refused', data={'VQRO_OBSERVATION_CONTEXT':proof})
+            self.assertNotIn(proof, repr(error))
+            self.assertEqual(error.diagnostic_data()['kind'], '<invalid kind>')
+            self.assertIs(error.kind, malformed)  # diagnostics never alter raw evidence
+
     def test_literal_proof_keys_values_and_collision_entries_are_safe(self):
         from vqro_provider import ProviderError, diagnostic_data
         proof = 'obs1-' + 'a'*64

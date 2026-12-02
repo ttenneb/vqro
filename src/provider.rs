@@ -440,6 +440,7 @@ impl IdentityMap {
         if let Some(error)=self.commit(candidate)?{return Err(error)}
         Ok(())
     }
+    pub(crate) fn active_identity(&self,id:&str)->Option<&Identity>{self.state.ids.get(id).map(|record|&record.identity)}
     pub fn active(&self, id: &str) -> bool { self.state.ids.contains_key(id) }
     pub fn lookup(&self,identity:&Identity)->Option<&str>{self.by_identity.get(identity).map(String::as_str)}
 
