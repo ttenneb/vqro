@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Consume core-proven identity observations, never agent input or coordination authority."""
+import copy
+from urllib.parse import quote
+
+from vqro_ext import Extension, VqroError
+from session_observer_policy import (STREAM, apply_observation, mark_gap, profile_map, reconcile_profiles,
+                                     text, valid_state)
+
+REGISTRY = 'doc/settings/agent-integrations'
+PREFIX = 'doc/agent-integrations/observations/'
+VIEW = 'agent-integrations-status'
+
+
+class Observer:
+    def __init__(self, ext):
+        self.ext = ext
+        self.failed = set()
+        self.confirmed = {}
+        self.failure_overflow = False
+        ext.on_event(self.on_event)
+        ext.command('agent-integrations.observation.inspect', 'Inspect native session observation')(self.inspect)
+        # A restarted consumer cannot claim it saw events while it was absent. No scan or guessed root.
+        self.invalidate('consumer_restart')
+        self.publish()
+
+    @staticmethod
+    def key(resource):
+        return PREFIX + quote(resource, safe='')
+
+    def profiles(self):
+        return profile_map(self.ext.value(REGISTRY, {}))
+
+    def records(self):
+        return {key: entry.get('value') for key, entry in list(self.ext.entries.items())
+                if key.startswith(PREFIX) and valid_state(entry.get('value'))
+                and key == self.key(entry['value']['binding']['resource'])}
+
+    def fail(self, resource):
+        if len(self.failed) < 1024:
+            self.failed.add(resource)
+        else:
+            self.failure_overflow = True
+
+    def update(self, resource, transform):
+        key = self.key(resource)
+        for _ in range(2):
+            try:
+                entry = self.ext.vqro.call('workspace.get', {'key': key})
+                previous = entry.get('value') if entry else None
+                changed = resource in self.confirmed and previous != self.confirmed[resource]
+                result = transform(previous)
+                if changed and result is not None:
+                    result = mark_gap(result, self.profiles(), 'history_changed')
+                if result is None:
+                    return
+                if result != previous:
+                    self.ext.apply([{'op': 'set', 'key': key, 'expect': entry['version'] if entry else 0,
+                                     'value': result}], 'agent integrations: native identity observation')
+                if len(self.confirmed) < 1024 or resource in self.confirmed:
+                    self.confirmed[resource] = copy.deepcopy(result)
+                else:
+                    self.fail(resource)
+                return
+            except VqroError as error:
+                if error.kind != 'conflict':
+                    break
+        self.fail(resource)  # no stale durable unique record is sufficient through inspect after failure
+
+    def invalidate(self, code):
+        profiles = self.profiles()
+        for record in self.records().values():
+            resource = record['binding']['resource']
+            self.update(resource, lambda old: mark_gap(old, profiles, code))
+
+    def on_event(self, kind, data):
+        if kind == 'terminal.observation':
+            resource = data.get('resource') if isinstance(data, dict) else None
+            current = self.ext.resources.get(resource) if text(resource, 256) else None
+            # Core's event supplies provenance at publication. The cache proves this ID is a terminal,
+            # not current native-process liveness; accepted historical end facts still matter.
+            if (not current or current.get('kind') != 'terminal' or current.get('provider') != data.get('provider')
+                    or data.get('stream') != STREAM or getattr(self.ext, 'degraded', False)):
+                return
+            self.update(resource, lambda old: apply_observation(old, data, self.profiles(), self.ext.epoch))
+        elif kind == 'missed':
+            self.invalidate('observation_gap')
+        elif kind == 'entries' and any(row.get('key') == REGISTRY for row in data.get('changes', [])):
+            profiles = self.profiles()
+            for record in self.records().values():
+                self.update(record['binding']['resource'], lambda old: reconcile_profiles(old, profiles))
+        self.publish()
+
+    def inspect(self, args):
+        if not isinstance(args, dict) or set(args) != {'resource'} or not text(args['resource'], 256):
+            raise VqroError('observation inspect needs a resource', 'invalid')
+        resource = args['resource']
+        entry = self.ext.vqro.call('workspace.get', {'key': self.key(resource)})
+        state = reconcile_profiles(entry.get('value') if entry else None, self.profiles())
+        if (state is None or state['binding']['resource'] != resource):
+            return {'v': 1, 'resource': resource, 'status': 'unknown', 'selection': None}
+        if (resource in self.failed or self.failure_overflow or getattr(self.ext, 'degraded', False)
+                or entry['value'] != self.confirmed.get(resource)):
+            state = mark_gap(state, self.profiles(), 'consumer_unconfirmed')
+        return {'v': 1, 'resource': resource, 'status': state['status'], 'selection': state['selection'],
+                'binding': state['binding'], 'cursor': {'epoch': state['epoch'], 'seq': state['core_seq']},
+                'issues': state['issues'], 'record_version': entry['version']}
+
+    def publish(self):
+        profiles = self.profiles()
+        rows = {ident: {'revision': profile.get('revision'), 'observation': 'unobserved',
+                        'unique_panes': 0, 'ambiguous_panes': 0, 'events_observed': [], 'reasons': []}
+                for ident, profile in profiles.items()}
+        for record in self.records().values():
+            confirmed = self.confirmed.get(record['binding']['resource'])
+            changed = record != confirmed
+            if changed and valid_state(confirmed):
+                record = confirmed  # workspace edits cannot manufacture observed event/trust evidence
+            resource = self.ext.resources.get(record['binding']['resource']) or {}
+            live_terminal = resource.get('state') == 'live' and resource.get('available') is True
+            state = reconcile_profiles(record, profiles)
+            if record['binding']['resource'] in self.failed or self.failure_overflow or changed:
+                state = mark_gap(state, profiles, 'consumer_unconfirmed')
+            for ident in (set(record['seen_profiles']) | {candidate['profile'] for candidate in record['candidates'].values()}) & rows.keys():
+                row, profile = rows[ident], profiles[ident]
+                candidates = [candidate for candidate in record['candidates'].values() if candidate['profile'] == ident]
+                if profile.get('enabled') is not True:
+                    if live_terminal and any(c['lifecycle'] == 'live' for c in candidates):
+                        row['observation'] = 'revoked-loaded'
+                    continue
+                current = [c for c in candidates if c['profile_revision'] == profile.get('revision')]
+                if not current:
+                    if record['seen_profiles'].get(ident) == profile.get('revision') and state['status'] == 'ambiguous':
+                        row['ambiguous_panes'] += int(live_terminal)
+                        row['observation'] = 'ambiguous'
+                        row['reasons'] = sorted(set(row['reasons']) | set(state['issues']))[:16]
+                    elif candidates:
+                        row['reasons'] = sorted(set(row['reasons']) | {'older_revision_seen'})
+                    continue
+                if live_terminal and state['status'] == 'ambiguous':
+                    row['ambiguous_panes'] += 1
+                elif live_terminal and state['status'] == 'unique' and state['selection']['profile'] == ident:
+                    row['unique_panes'] += 1
+                row['events_observed'] = sorted(set(row['events_observed']) | {'start'}
+                    | ({'end'} if any(c.get('end_observed') is True for c in current) else set()))
+                row['reasons'] = sorted(set(row['reasons']) | set(state['issues']))[:16]
+                if row['ambiguous_panes']:
+                    row['observation'] = 'ambiguous'
+                elif row['unique_panes']:
+                    row['observation'] = 'observed'
+                elif all(c['lifecycle'] == 'ended' for c in current):
+                    row['observation'] = 'ended'
+        self.ext.publish(VIEW, {'v': 1, 'profiles': rows})
+
+
+def main():
+    ext = Extension('session-observer', event_types=['terminal.observation', 'entries', 'resource', 'resource.removed'])
+    Observer(ext)
+    ext.run()
+
+
+if __name__ == '__main__':
+    main()

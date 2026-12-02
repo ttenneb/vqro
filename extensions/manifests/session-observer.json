@@ -1,0 +1,13 @@
+{
+  "name": "session-observer", "title": "Native session observations", "version": "0.1.0",
+  "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "interface",
+  "summary": "Identity-only native lifecycle metadata for explicitly installed agent observers.",
+  "description": "Consumes only core-proven terminal observations. Records bounded native session identity and ambiguity using workspace transactions; publishes per-profile status for Settings. It never sends input, prompts, messages or grants, and does not install or edit native configuration. Missing lifecycle evidence and event gaps withdraw automatic selection.",
+  "requires": {"protocol": 1},
+  "provides": ["view/agent-integrations-status", "doc/agent-integrations/observations/*", "command/agent-integrations.observation.inspect"],
+  "works_with": [
+    {"cap": "ability/vqro.terminal-observation@1", "without": "No verified native observations are accepted; observer hooks remain inert on older cores."},
+    {"cap": "doc/settings/agent-integrations", "suggest": "agent-integrations", "without": "No explicitly enabled profiles; no session identity is selected."}
+  ],
+  "contributes": {"commands": ["agent-integrations.observation.inspect"]}
+}

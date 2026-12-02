@@ -202,6 +202,12 @@
       ],
       "since": 8,
       "description": "New Claude agent and New Pi agent (tier 1): the runtime in a plain terminal with vqro's inbox plugin wired for that launch only; your ~/.claude and ~/.pi are not touched."
+    },
+    {
+      "name": "session-observer",
+      "argv": ["python3", "session_observer.py"],
+      "since": 9,
+      "description": "Identity-only metadata consumer for explicitly installed native observers; never edits native configuration or sends agent input."
     }
   ]
 }

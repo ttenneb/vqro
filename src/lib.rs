@@ -33,6 +33,8 @@ pub mod server;
 pub mod shutdown;
 pub mod machine;
 pub mod shared_files;
+#[cfg(unix)]
+pub mod session_observer;
 pub mod store;
 pub mod operational;
 pub mod tui;
