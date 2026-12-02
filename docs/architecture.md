@@ -71,6 +71,21 @@ records leave when no active identities, retained resources or pending facts nee
 late old connections; host-bound resume credentials are independent of a registry record. Backends/disconnected
 runtime resources remain visible while their facts are still relevant. See the protocol for exact limits/events.
 
+### Slow commit diagnostics
+
+Completed admitted commits taking more than one second from submit emit a best-effort `vqro: slow_commit`
+core-log line, at most once per second per committer. `suppressed` counts intervening slow completions (not fast
+commits); the next emitted line carries and resets it. There is no timeout, retry, payload or policy change.
+Fixed fields report monotonic milliseconds for total, queue (submit to dequeue), blocking persistence, adoption,
+after-adopt hook and receipt send; `other_ms` covers residual preparation/scheduling. Persistence includes nested
+`temp_sync_ms`, `rename_ms` and `dir_sync_ms`, accumulated on the blocking writer thread, including recovery
+backup/parent barriers. On Windows, rename includes the write-through move and directory fsync remains absent.
+`slow` names the largest exclusive component, separating the I/O substages from other persistence work.
+The line is bounded to 300 bytes including newline; durations saturate at u32::MAX milliseconds. Receipt timing
+is the committer's one-shot completion, **not** socket delivery or caller acknowledgement. Errors/retirement are
+also timed after dequeue; no line appears until the attempt completes. These diagnostics add no workspace locks,
+awaits or changes to durability/order/results.
+
 ## Commands, UI and recovery
 
 The core/client keep mechanism and recovery; opinions live in extensions using public primitives (D0/D17).

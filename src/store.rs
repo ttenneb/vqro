@@ -235,11 +235,11 @@ fn backup_quarantine(path:&Path)->std::io::Result<PathBuf> {
     std::io::copy(&mut std::fs::File::open(path)?,&mut backup)?;
     #[cfg(windows)]
     clear_temporary_attribute(backup.path())?;
-    backup.as_file().sync_all()?;
+    crate::commit_timing::io(crate::commit_timing::IoStage::TempSync, || backup.as_file().sync_all())?;
     // The exclusive final pathname already exists; keep only disarms tempfile cleanup.
     // If the directory barrier fails, the guard removes our copy and the original is untouched.
     #[cfg(unix)]
-    std::fs::File::open(parent)?.sync_all()?;
+    crate::commit_timing::io(crate::commit_timing::IoStage::DirSync, || std::fs::File::open(parent)?.sync_all())?;
     let (_file,backup)=backup.keep().map_err(|error|error.error)?;
     Ok(backup)
 }
@@ -263,8 +263,8 @@ fn backup_quarantine_with_publish(path: &Path, publish: impl FnOnce(&Path, &Path
     std::io::copy(&mut std::fs::File::open(path)?, &mut staged)?;
     #[cfg(windows)]
     clear_temporary_attribute(staged.path())?;
-    staged.as_file().sync_all()?;
-    publish(staged.path(), &backup)?;
+    crate::commit_timing::io(crate::commit_timing::IoStage::TempSync, || staged.as_file().sync_all())?;
+    crate::commit_timing::io(crate::commit_timing::IoStage::Rename, || publish(staged.path(), &backup))?;
     let backup = backup.keep().map_err(|error| error.error)?;
     Ok(backup)
 }
@@ -585,8 +585,8 @@ pub fn create_dir_all_durable(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(unix)]
     {
-        std::fs::File::open(path)?.sync_all()?;
-        std::fs::File::open(parent)?.sync_all()
+        crate::commit_timing::io(crate::commit_timing::IoStage::DirSync, || std::fs::File::open(path)?.sync_all())?;
+        crate::commit_timing::io(crate::commit_timing::IoStage::DirSync, || std::fs::File::open(parent)?.sync_all())
     }
     // Windows has no directory fsync; file publication uses a write-through move below.
     #[cfg(windows)]
@@ -607,9 +607,10 @@ fn write_atomic_with_sync(path: &Path, bytes: &[u8], sync_dir: impl FnOnce(&std:
     // own temp on any pre-rename failure, never another writer's file or a fixed `.tmp` path.
     let mut tmp = tempfile::Builder::new().prefix(".vqro-").tempfile_in(dir)?;
     tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    sync_dir(&directory).map_err(|source| AtomicWriteError { renamed: true, source })
+    crate::commit_timing::io(crate::commit_timing::IoStage::TempSync, || tmp.as_file().sync_all())?;
+    crate::commit_timing::io(crate::commit_timing::IoStage::Rename, || tmp.persist(path).map_err(|e| e.error))?;
+    crate::commit_timing::io(crate::commit_timing::IoStage::DirSync, || sync_dir(&directory))
+        .map_err(|source| AtomicWriteError { renamed: true, source })
 }
 
 #[cfg(windows)]
@@ -619,9 +620,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
     let mut tmp = tempfile::Builder::new().prefix(".vqro-").tempfile_in(dir)?;
     tmp.write_all(bytes)?;
     clear_temporary_attribute(tmp.path())?;
-    tmp.as_file().sync_all()?;
+    crate::commit_timing::io(crate::commit_timing::IoStage::TempSync, || tmp.as_file().sync_all())?;
     // Retain the cleanup guard until the move succeeds. No fallible operation follows adoption.
-    move_file_write_through(tmp.path(), path)?;
+    crate::commit_timing::io(crate::commit_timing::IoStage::Rename, || move_file_write_through(tmp.path(), path))?;
     Ok(())
 }
 

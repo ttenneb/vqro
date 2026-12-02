@@ -5,6 +5,7 @@ pub mod adapter;
 pub mod client;
 pub mod transport;
 mod commit;
+mod commit_timing;
 mod invocation;
 pub mod core;
 pub mod events;
