@@ -1,0 +1,12 @@
+{
+  "name":"agent-integrations", "title":"Agent integrations", "version":"0.1.0",
+  "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"interface",
+  "summary":"Explicit per-profile Preview, Install and selective Remove of identity-only session observers.",
+  "description":"Off until explicit owner consent. Shows resolved config and approved resume argv, exact hook/plugin/activation changes and private backup/receipt paths. Uses durable originals, per-file atomic writes, drift checks and revoke-first selective removal without overwriting human edits. No auth/model/session stores, inbox rights or agent input. Unqualified versions and native Windows remain unsupported; Codex native trust is separate.",
+  "requires":{"protocol":1,"client_features":["items","menu","input"]},
+  "provides":["command/agent-integrations.show","command/agent-integrations.configure","command/agent-integrations.add","command/agent-integrations.prefer","command/agent-integrations.preview","command/agent-integrations.install","command/agent-integrations.remove","data/settings.page.agent-integrations","view/agent-integrations.preview","doc/settings/agent-integrations"],
+  "needs":[{"cap":"ability/vqro.principals@1","why":"Native configuration consent requires the core-known workspace owner"}],
+  "works_with":[{"cap":"command/settings.open","suggest":"settings","without":"Use agent-integrations.show to open this page directly"},{"cap":"data/agent-integrations-status","without":"Installed is unobserved; no observed/ambiguous state or end-hook coverage is inferred"}],
+  "settings_command":"agent-integrations.show",
+  "contributes":{"commands":["agent-integrations.show","agent-integrations.configure","agent-integrations.add","agent-integrations.prefer","agent-integrations.preview","agent-integrations.install","agent-integrations.remove"],"settings":["doc/settings/agent-integrations"]}
+}
