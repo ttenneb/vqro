@@ -18,6 +18,7 @@ import tomllib
 from agent_integrations_files import Files, absolute, digest
 from agent_integrations_json import Document, merge_hooks
 from agent_integrations_store import profile
+from vqro_process import background_kwargs
 
 SENTINEL = '/* VQRO_SESSION_PROFILE */ null'
 CATALOGUE = 'agent-integrations-assets.json'
@@ -35,7 +36,7 @@ def defaults(home, environment):
     home = absolute(home)
     return [profile({'v': 1, 'id': identifier, 'revision': 1, 'family': family, 'runtime': executable,
                      'executable_argv': [executable], 'config_dir': str(absolute(environment.get(variable) or home / suffix)),
-                     'integration': 'identity-only', 'enabled': False, 'installed_asset_revision': ''})
+                     'integration': 'identity-only', 'enabled': False, 'installed_asset_revision': '', 'native_mode': 'tui'})
             for identifier, family, executable, variable, suffix in DEFAULTS]
 
 
@@ -70,12 +71,16 @@ class Assets:
     def _version(value, home):
         # Explicit Preview is the only caller; --version is not run in the background or during discovery.
         # A selected literal executable is not a shell alias; no inherited Herdr/session credentials.
+        value = profile(value)
         env = {'HOME': str(home), 'PATH': os.environ.get('PATH', ''),
                {'claude-code': 'CLAUDE_CONFIG_DIR', 'pi': 'PI_CODING_AGENT_DIR', 'codex': 'CODEX_HOME'}[value['family']]: value['config_dir']}
+        query = value.get('_version_query_argv')
+        if not isinstance(query, list) or query != value['executable_argv'] + ['--version']:
+            raise Unsupported('version query requires an explicitly qualified executable prefix')
         child = None
         try:
-            child = subprocess.Popen(value['executable_argv'] + ['--version'], env=env, stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            child = subprocess.Popen(query, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, **background_kwargs())
             deadline = time.monotonic() + 2
             output = bytearray()
             with selectors.DefaultSelector() as selector:
@@ -130,10 +135,11 @@ class Assets:
         return data, {'path': str(path), 'snapshot': snapshot, 'content': not reporter}
 
     @staticmethod
-    def _qualified(row, version, platform):
+    def _qualified(row, version, platform, native_mode):
         def text(value):
             return isinstance(value, str) and 0 < len(value.encode()) <= 4096 and '\x00' not in value
-        if not isinstance(row, dict) or not text(version) or row.get('version_stdout') != version or row.get('platform') != platform:
+        if (not isinstance(row, dict) or not text(version) or row.get('version_stdout') != version or row.get('platform') != platform
+                or native_mode == 'unqualified' or row.get('native_mode') != native_mode):
             return False
         source, events, trust = row.get('source'), row.get('events'), row.get('native_trust')
         return (isinstance(source, dict) and text(source.get('path'))
@@ -148,6 +154,8 @@ class Assets:
 
     def build(self, value, store, home):
         value = profile(value)
+        if value['native_mode'] != 'tui':
+            raise Unsupported('only explicit hand-typed TUI profiles can be readied here; missing/RPC mode proof cannot qualify them')
         catalogue = self._catalogue()
         if catalogue.get('v') != 1 or not isinstance(catalogue.get('runtimes'), dict):
             raise Unsupported('observer asset catalogue version unsupported')
@@ -157,20 +165,29 @@ class Assets:
                 or declaration.get('qualified') is not True or not isinstance(declaration.get('versions'), list) or not declaration['versions']
                 or not isinstance(declaration.get('platforms'), list) or platform not in declaration['platforms']
                 or not isinstance(declaration.get('evidence'), list)
-                or not any(self._qualified(row, row.get('version_stdout') if isinstance(row, dict) else None, platform)
+                or not any(self._qualified(row, row.get('version_stdout') if isinstance(row, dict) else None, platform, value['native_mode'])
                            for row in declaration['evidence'])):
             raise Unsupported('selected runtime/profile is not supported yet; reviewed platform/native qualification pending')
         if value['family'] != 'pi' and declaration.get('reporter_runtime') != ('claude' if value['family'] == 'claude-code' else 'codex'):
             raise Unsupported('reporter runtime declaration does not match the approved ABI')
+        query = declaration.get('version_query_argv')
+        if len(value['executable_argv']) == 1 and query == ['{executable}', '--version']:
+            query = value['executable_argv'] + ['--version']
+        elif (len(value['executable_argv']) == 2 and query == ['{executable}', '{script}', '--version']
+              and value['executable_argv'] in declaration.get('qualified_prefixes', [])):
+            query = value['executable_argv'] + ['--version']
+        elif (not isinstance(query, list) or len(query) not in (2, 3) or query[:-1] != value['executable_argv'] or query[-1] != '--version'):
+            raise Unsupported('selected loader/script prefix has no exact catalogue-qualified version query')
         asset, source = self._source(declaration.get('plugin' if value['family'] == 'pi' else 'reporter'), reporter=value['family'] != 'pi')
-        version = self.version_runner(value, home)
-        evidence = [row for row in declaration.get('evidence', []) if self._qualified(row, version, platform)]
+        version = self.version_runner(dict(value, _version_query_argv=query), home)
+        evidence = [row for row in declaration.get('evidence', []) if self._qualified(row, version, platform, value['native_mode'])]
         if version not in declaration['versions'] or len(evidence) != 1:
             raise Unsupported('selected executable version has no reviewed lifecycle qualification; output is not published')
         revision = declaration.get('asset_revision')
         if not isinstance(revision, str) or not revision or len(revision.encode()) > 256:
             raise Unsupported('observer asset revision missing')
-        value = dict(value, installed_asset_revision=revision)
+        value = dict(value, installed_asset_revision=revision,
+                     lifecycle_qualified=declaration.get('lifecycle_qualified') is True and evidence[0]['native_execution'] == 'private-native')
         writes, sources, fragments, owner_command = [], ([self.catalogue_source] if self.catalogue_source else []) + [source], {}, None
         marker = str(store.marker(value))
         resume = value['executable_argv'] + {'claude-code': ['--resume', '<exact native id>'],
@@ -180,7 +197,7 @@ class Assets:
         if existing and existing.get('state') in ('installed-unobserved', 'installed; awaiting native trust'):
             plan = store.preview(value, [])
             plan.update(sources=sources, native_version=version, resume=resume,
-                        qualification={key: evidence[0][key] for key in ('native_execution', 'resume', 'platform')})
+                        qualification={key: evidence[0][key] for key in ('native_execution', 'native_mode', 'resume', 'platform')})
             return plan
         if value['family'] == 'pi':
             text = asset.decode('utf-8')
@@ -228,6 +245,6 @@ class Assets:
         plan = store.preview(value, writes, fragments=fragments, owner_command=owner_command)
         plan['sources'] = sources
         plan['native_version'] = version
-        plan['qualification'] = {key: evidence[0][key] for key in ('native_execution', 'resume', 'platform')}
+        plan['qualification'] = {key: evidence[0][key] for key in ('native_execution', 'native_mode', 'resume', 'platform')}
         plan['resume'] = resume
         return plan

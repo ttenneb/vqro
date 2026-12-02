@@ -259,10 +259,15 @@ class SettingsTests(unittest.TestCase):
     def test_builtins_have_complete_readable_manifests(self):
         import json
         root=EXT
-        defaults=json.loads((root/"defaults.json").read_text(encoding="utf-8"))["extensions"]
+        seed=json.loads((root/"defaults.json").read_text(encoding="utf-8"))
+        defaults=seed["extensions"]
         names={s["name"] for s in defaults}
         self.assertEqual(len(names),len(defaults),"default extension names must be unique")
-        self.assertIn("session-observer",names)
+        self.assertEqual(len(names),30)
+        self.assertEqual(seed["version"],18)
+        for name in ("session-observer","agent-integrations"):
+            self.assertIn(name,names)
+            self.assertEqual(next(row["since"] for row in defaults if row["name"]==name),18)
         tasking=next(row for row in json.loads((root/"defaults.json").read_text(encoding="utf-8"))["extensions"] if row["name"]=="tasking")
         self.assertFalse(tasking["enabled"])
         self.assertIn('restore', names)

@@ -3,14 +3,17 @@
 No whole-file pretty-printing: unrelated settings (including secrets) never appear in
 our workspace documents, logs or preview diff. The installer alone keeps private originals.
 """
+import hashlib
 import json
+import re
+import shlex
 
 
 class Document:
     def __init__(self, data, *, max_bytes=256 * 1024):
         if data and len(data) > max_bytes:
             raise ValueError('selected JSON exceeds its bounded integration size')
-        self.text = data.decode('utf-8') if data else '{}\n'
+        self.text = data.decode('utf-8') if data is not None else '{}\n'
         self.spans = {}
         self.decoder = json.JSONDecoder(object_pairs_hook=self._object,
                                         parse_constant=lambda value: (_ for _ in ()).throw(ValueError('non-finite JSON number')))
@@ -65,7 +68,7 @@ class Document:
         start, end = self.spans[path]
         return (self.text[:start] + content + self.text[end:]).encode('utf-8')
 
-    def add(self, path, key, value):
+    def add(self, path, key, value, *, with_edit=False):
         current = self.value
         for part in path: current = current[part]
         start, end = self.spans[path]
@@ -75,30 +78,82 @@ class Document:
         elif not isinstance(current, list):
             raise ValueError('hook container is not an object or array')
         at = end - 1
-        return (self.text[:at] + (',' if current else '') + content + self.text[at:]).encode('utf-8')
+        inserted = (',' if current else '') + content
+        before = self.text.encode('utf-8')
+        after = (self.text[:at] + inserted + self.text[at:]).encode('utf-8')
+        offset = len(self.text[:at].encode('utf-8'))
+        edit = {'before_offset': offset, 'before_end': offset, 'after_offset': offset,
+                'after_end': offset + len(inserted.encode('utf-8')), 'removed': '', 'added': inserted,
+                'before_sha256': hashlib.sha256(before).hexdigest(), 'after_sha256': hashlib.sha256(after).hexdigest()}
+        return (after, edit) if with_edit else after
 
 
-def merge_hooks(data, fragments):
-    result = data or b'{}\n'
+def merge_hooks(data, fragments, *, with_edits=False):
+    result = b'{}\n' if data is None else data
+    edits = []
+    if data is None:
+        edits.append({'stage': 1, 'before_offset': 0, 'before_end': 0, 'after_offset': 0, 'after_end': len(result),
+                      'removed': '', 'added': result.decode(), 'before_sha256': hashlib.sha256(b'').hexdigest(),
+                      'after_sha256': hashlib.sha256(result).hexdigest()})
     for event, fragment in fragments.items():
         doc = Document(result)
         hooks = doc.value.get('hooks')
         if 'hooks' not in doc.value:
-            result = doc.add((), 'hooks', {event: [fragment]})
+            result, edit = doc.add((), 'hooks', {event: [fragment]}, with_edit=True)
         elif not isinstance(hooks, dict):
             raise ValueError('hooks must be an object')
         elif event not in hooks:
-            result = doc.add(('hooks',), event, [fragment])
+            result, edit = doc.add(('hooks',), event, [fragment], with_edit=True)
         elif not isinstance(hooks[event], list):
             raise ValueError('native hook event must be an array')
         elif fragment in hooks[event]:
             raise ValueError('owned hook already exists without an ownership receipt')
         else:
-            result = doc.add(('hooks', event), None, fragment)
-    return result
+            result, edit = doc.add(('hooks', event), None, fragment, with_edit=True)
+        edits.append(dict(edit, stage=len(edits) + 1))
+    Document(result)  # final inserted entity must also satisfy strict JSON and size bounds
+    return (result, edits) if with_edits else result
 
 
-def remove_hooks(data, fragments, owner_command):
+def _commands(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key == 'command' and isinstance(child, str): yield child
+            elif isinstance(child, (dict, list)): yield from _commands(child)
+    elif isinstance(value, list):
+        for child in value: yield from _commands(child)
+
+
+def _flag_values(argv, flag):
+    return {argv[index + 1] for index, word in enumerate(argv[:-1]) if word == flag} | {
+        word[len(flag) + 1:] for word in argv if word.startswith(flag + '=')}
+
+
+def _owned_reference(value, fragment):
+    """Recognize parsed reporter/profile/activation identity; NEVER execute shell text.
+
+    A re-spaced, quoted or edited own command is a conflict, not evidence of removal.
+    Another runtime's generic --profile flag alone does not make its hook ours.
+    """
+    expected = [shlex.split(command) for command in _commands(fragment)]
+    for command in _commands(value):
+        try: actual = shlex.split(command)
+        except ValueError: actual = []
+        for argv in expected:
+            if not argv: continue
+            profiles = _flag_values(argv, '--profile')
+            states = _flag_values(argv, '--profile-state')
+            if (argv[0] in actual and profiles & _flag_values(actual, '--profile')
+                    or states & _flag_values(actual, '--profile-state')):
+                return True
+            if not actual and (any(path in command for path in states) or argv[0] in command and any(
+                    re.search(r'--profile(?:\s+|=)[\"\x27]?' + re.escape(name) + r'(?:[\"\x27]?(?:\s|$))', command)
+                    for name in profiles)):
+                return True  # malformed shell quoting around a recognizable owned marker: fail closed
+    return False
+
+
+def remove_hooks(data, fragments, _owner_command=None):
     """Selective semantic removal; changed owned commands/fragments require human conflict resolution."""
     result = data
     for event, fragment in fragments.items():
@@ -108,11 +163,11 @@ def remove_hooks(data, fragments, owner_command):
         entries = hooks.get(event, [])
         if not isinstance(entries, list): raise ValueError('hook event changed type; removal conflict')
         indexes = [i for i, value in enumerate(entries) if value == fragment]
+        if any(value != fragment and _owned_reference(value, fragment) for value in entries):
+            raise ValueError('owned hook was edited; keep it and request a fresh removal decision')
         if len(indexes) > 1:
             raise ValueError('duplicated owned fragment; removal conflict')
         if not indexes:
-            if any(owner_command in json.dumps(entry, ensure_ascii=False) for entry in entries):
-                raise ValueError('owned hook was edited; keep it and request a fresh removal decision')
             continue  # already removed by the human; never resurrect it from backup
         i = indexes[0]
         start, end = doc.spans[('hooks', event, i)]

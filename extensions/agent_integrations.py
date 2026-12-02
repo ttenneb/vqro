@@ -106,7 +106,7 @@ class Integrations:
 
     def refresh(self, *_):
         items = [{'type': 'text', 'text': 'Identity-only session observation. Off until Preview -> Install. '
-                  'No input, inbox, grants, auth/model/session stores or shell-startup edits. Existing shells are not reopened.'}]
+                  'No input, inbox, grants, auth/model/session stores or shell-startup edits. Never put credentials in argv. Existing shells are not reopened.'}]
         try:
             values = self.values()
             groups = collisions(values)
@@ -116,16 +116,18 @@ class Integrations:
                 if value['enabled'] and status != 'partial/conflict' and observed:
                     if observed['observation'] == 'ambiguous':
                         status += ' · ambiguous panes'
-                    elif observed['observation'] == 'observed' and (value['family'] != 'codex' or set(observed['events_observed']) == {'start', 'end'}):
+                    elif observed['observation'] == 'observed' and value['lifecycle_qualified'] and (value['family'] != 'codex' or set(observed['events_observed']) == {'start', 'end'}):
                         status = 'observed'
                     elif observed['observation'] in ('ended', 'revoked-loaded'):
                         status += ' · ' + observed['observation']
                 items += [{'type': 'separator'}, {'type': 'text', 'style': 'heading',
                           'text': label(value['id']) + ' · ' + status},
-                          {'type': 'text', 'text': 'Runtime: ' + label(value.get('runtime', value['family'])) + ' · approved argv: ' + json.dumps(value['executable_argv'])},
+                          {'type': 'text', 'text': 'Runtime: ' + label(value.get('runtime', value['family'])) + ' · qualification mode: ' + value['native_mode'] + ' · approved argv: ' + json.dumps(value['executable_argv'])},
                           {'type': 'text', 'text': 'Resolved config: ' + label(value['config_dir'], 4096)},
                           {'type': 'text', 'text': 'Activation: ' + str(self.store.marker(value))},
                           {'type': 'text', 'text': 'Receipt: ' + str(self.store.receipt(value))}]
+                if value['enabled'] and not value['lifecycle_qualified']:
+                    items.append({'type': 'text', 'style': 'warn', 'text': 'End/liveness is not qualified; start-only identity is not automatic-restore eligibility.'})
                 if observed:
                     items.append({'type': 'text', 'text': f"Observed: {observed['unique_panes']} unique panes, {observed['ambiguous_panes']} ambiguous panes; native events: "
                                   + ', '.join(observed['events_observed']) + '. Missing end evidence is not end-hook coverage.'})
@@ -135,12 +137,12 @@ class Integrations:
                 if not value['enabled']:
                     items += [{'text': 'Config directory...', 'input': 'Exact absolute native config directory',
                                'command': 'agent-integrations.configure', 'args': {'id': value['id'], 'field': 'config_dir'}},
-                              {'text': 'Approved executable argv...', 'input': 'Literal JSON argv array (no shell/alias expansion)',
+                              {'text': 'Approved executable argv...', 'input': 'JSON array: one executable, or catalogue-qualified loader + absolute script; no flags or credentials',
                                'command': 'agent-integrations.configure', 'args': {'id': value['id'], 'field': 'executable_argv'}},
                               {'text': 'Preview', 'command': 'agent-integrations.preview', 'args': {'id': value['id']}}]
                 if status != 'off':
                     items.append({'text': 'Remove (revoke first; preserve human edits)', 'command': 'agent-integrations.remove', 'args': {'id': value['id']}})
-            items.append({'text': 'Add explicit profile...', 'input': 'JSON {id,family,runtime,executable_argv,config_dir}',
+            items.append({'text': 'Add explicit profile...', 'input': 'JSON {id,family,runtime,executable_argv,config_dir}; hand-typed TUI mode only',
                           'command': 'agent-integrations.add'})
             items += [{'type': 'separator'}, {'type': 'text', 'style': 'dim', 'text': 'Codex native /hooks approval is separate; installed is not observed/restorable. '
                        'Cached Pi extensions may remain loaded until your next native reload/restart; revocation makes later callbacks inert. '
@@ -162,8 +164,8 @@ class Integrations:
         self.authorize()
         value = json.loads(args.get('value', ''))
         if not isinstance(value, dict) or set(value) != {'id', 'family', 'runtime', 'executable_argv', 'config_dir'}:
-            raise ValueError('explicit id, runtime family/name, argv and config directory required')
-        value = profile(dict(value, v=1, revision=1, integration='identity-only', enabled=False, installed_asset_revision=''))
+            raise ValueError('explicit id, runtime family/name, argv and config directory required; only TUI profiles are readied')
+        value = profile(dict(value, v=1, revision=1, integration='identity-only', enabled=False, installed_asset_revision='', native_mode='tui'))
         values = self.values()
         if len(values) >= MAX_PROFILES or any(row['id'] == value['id'] for row in values):
             raise ValueError('duplicate id or integration profile limit')
@@ -179,7 +181,7 @@ class Integrations:
             raise ValueError('remove/resolve the existing installation before reconfiguring')
         field = args.get('field')
         if field not in ('config_dir', 'executable_argv'):
-            raise ValueError('only explicit config directory and literal argv can be configured')
+            raise ValueError('only explicit config directory and literal argv can be configured; native-mode proof is not a user toggle')
         value = args.get('value')
         if field == 'executable_argv': value = json.loads(value)
         new = profile(dict(old, **{field: value}, revision=old['revision'] + 1))
@@ -226,6 +228,7 @@ class Integrations:
             rows = [{'type': 'text', 'text': 'Exact selected profile: ' + value['id'] + '; revision ' + str(plan['profile']['revision'])},
                     {'type': 'text', 'text': 'Resolved config: ' + value['config_dir']},
                     {'type': 'text', 'text': 'Qualification (not native trust or future restore): ' + json.dumps(plan.get('qualification'))},
+                    {'type': 'text', 'text': 'End/liveness qualified: ' + str(plan['profile']['lifecycle_qualified']) + ' (independent of installation qualification)'},
                     {'type': 'text', 'text': 'Approved resume command: ' + json.dumps(plan.get('resume'))}]
             for change in plan['changes']:
                 rows += [{'type': 'text', 'style': 'heading', 'text': change['path']},
@@ -234,10 +237,8 @@ class Integrations:
                         json.dumps(change['diff'], ensure_ascii=False) if change['diff'] is not None
                         else 'Exact binary bytes identified by SHA-256; no runtime or model launch.')
                 rows.extend({'type': 'text', 'text': diff[start:start + 8000]} for start in range(0, len(diff), 8000))
-            if 'activation' in plan:
-                from agent_integrations_store import activation, byte_diff
-                rows.append({'type': 'text', 'text': 'Activation exact byte diff: ' + json.dumps(byte_diff(
-                    self.store.files.bytes(plan['activation_before']), activation(plan['profile'], True)), ensure_ascii=False)})
+            if 'activation_diff' in plan:
+                rows.append({'type': 'text', 'text': 'Activation exact byte diff: ' + json.dumps(plan['activation_diff'], ensure_ascii=False)})
             directories = set()
             targets = [(change['path'], change['before']) for change in plan['changes']]
             if 'activation' in plan:

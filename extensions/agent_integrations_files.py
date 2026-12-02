@@ -26,7 +26,8 @@ def digest(data):
 
 def absolute(path):
     path = Path(path)
-    if not path.is_absolute() or '..' in path.parts or '\x00' in str(path):
+    if (not path.is_absolute() or '..' in path.parts or len(str(path).encode()) > 4096
+            or any(ord(char) < 32 or 127 <= ord(char) < 160 for char in str(path))):
         raise ValueError('an explicit absolute path without parent traversal is required')
     return path
 

@@ -8,23 +8,37 @@ Each approved profile records literal executable argv, actual config directory, 
 identity-only mode and revision in `doc/settings/agent-integrations = {v:1,profiles:[...]}`.
 Defaults resolve Claude `CLAUDE_CONFIG_DIR` / `~/.claude`, Pi `PI_CODING_AGENT_DIR` /
 `~/.pi/agent`, separate selected pi1 `~/.pi/agent1`, and Codex `CODEX_HOME` / `~/.codex`.
-Alternate roots/argv are explicit selections, never discovered through aliases or other homes.
+Alternate roots/argv are explicit selections, never discovered through aliases or other homes. Profiles accept one
+executable, or an exact loader + absolute-script prefix qualified by the packaged catalogue; no prompt, auth,
+session or subcommand flags. Never put credentials in profile argv.
 Profiles sharing a directory require an explicit preferred resume profile. The page shows the
 resolved roots and approved exact-session resume template; observation is not a restoration promise.
 
 ## Consent and qualification
 
 Preview reads only selected native hook settings and packaged assets. It performs a bounded
-literal `argv + --version` query only when the runtime has a reviewed asset qualification. Unknown
+catalogue-owned `version_query_argv` query only when the runtime has a reviewed asset qualification.
+The single-executable form is `["{executable}","--version"]`; a loader/script form must exactly match the
+qualified literal prefix plus `--version`. Arbitrary suffixes are never probed. Unknown
 versions/assets stay **not supported yet**. No model, authentication or session-store reads are
 used to qualify an installation. Windows is unsupported; missing POSIX descriptor/flush guards
 have no pathname-write fallback.
 
-The preview includes exact changed byte ranges, SHA-256 hashes, permissions and config, observer,
+The preview includes ownership-recorded insertion spans with byte offsets and stage hashes, never generic
+alignment over private native settings (which can expose unchanged secrets). Final config bytes must be derived
+only from those recorded owned insertions against the same before hash. It includes permissions and config, observer,
 activation, private-original, journal and receipt paths. Both start and end hook definitions are
 included for Claude/Codex. Pi/pi1 use only auto-discovery of `extensions/vqro-session.ts`, never a
 second `settings.json` extensions-array registration. Plugin configuration binds profile id,
 revision and activation path; it adds no input, inbox hooks, coordination rights or context text.
+
+Installation qualification is separate from `lifecycle_qualified` (default false). Hand-typed profiles are explicitly
+`native_mode:"tui"`; missing mode is unqualified, and there is no user toggle that turns RPC proof into TUI proof.
+Evidence must match the descriptor's exact native mode. The lifecycle flag can be true only from the owner's
+explicit runtime flag plus matching reviewed private-native start/end controls; fixture-only evidence or a start
+observation never upgrades it. Matching-revision live status reports counts/events, not foreground-process
+proof or guaranteed restoration. Without end/liveness qualification, identity may be installed but remains
+ineligible for automatic native restoration.
 
 Codex native `/hooks` approval is a separate human action. Install does not synthesize trust hashes,
 replace notify or bypass disabled/managed-only policy. Unknown TOML/policy/feature qualification is
@@ -46,8 +60,10 @@ the private receipt, originals and journal. **Remove** revokes activation first,
 owned references before per-profile assets. Exact unchanged files restore their original bytes/mode
 or original nonexistence. Human-edited settings get selective removal of unchanged owned hook nodes,
 not whole-backup restoration. Edited owned fragments/assets conflict and remain in place for a new
-human decision; unrelated edits are retained. An unchanged shared reporter is reused without rewriting,
-retained on removal for cached commands, and never overwritten by a different asset version.
+human decision; unrelated edits are retained. Parsed reporter/profile/activation argv markers detect even
+re-spaced or re-quoted edited commands, rather than falsely treating them as already removed. An unchanged shared reporter is reused without rewriting,
+retained on removal for cached commands, and never overwritten by a different asset version. The shared reporter
+has a finite 128 MiB bound; unchanged binary source/target rechecks stream hashes without per-profile binary backups.
 
 Successful removal reports **revoked-loaded**: already-running native code may remain cached until
 the human reloads/restarts it, while the next callback sees revocation and stays inert. No runtime is

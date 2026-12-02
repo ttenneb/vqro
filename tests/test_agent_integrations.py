@@ -27,10 +27,35 @@ class HookPatches(unittest.TestCase):
         self.assertEqual(Document(removed).value['hooks']['SessionEnd'], [])
 
     def test_duplicate_invalid_or_unsupported_json_rejects(self):
-        for data in (b'{"hooks":{},"hooks":{}}', b'[]', b'{"x":NaN}', b'{}garbage'):
+        for data in (b'', b'{"hooks":{},"hooks":{}}', b'[]', b'{"x":NaN}', b'{}garbage'):
             with self.subTest(data=data), self.assertRaises(ValueError): Document(data)
         for value in (None, [], 'foreign'):
             with self.assertRaises(ValueError): merge_hooks(json.dumps({'hooks': value}).encode(), {'SessionStart': {}})
+
+    def test_owned_spans_reconstruct_exact_utf8_bytes_without_private_context(self):
+        from agent_integrations_store import byte_diff
+        before = '{"private":"秘密", "hooks":{"SessionStart":[]}}'.encode()
+        fragment = {'hooks': [{'command': 'report --profile one', 'timeout': 1}]}
+        after, edits = merge_hooks(before, {event: fragment for event in ('SessionStart', 'SessionEnd')}, with_edits=True)
+        current = before
+        for edit in edits:
+            self.assertEqual(edit['removed'], '')
+            current = current[:edit['before_offset']] + edit['added'].encode() + current[edit['before_end']:]
+        self.assertEqual(current, after)
+        self.assertNotIn('秘密', json.dumps(edits, ensure_ascii=False))
+        with self.assertRaisesRegex(ValueError, 'ownership'):
+            byte_diff(before, after)
+
+    def test_respaced_or_quoted_owned_marker_is_a_conflict_not_already_removed(self):
+        fragment = {'hooks': [{'command': 'report --profile one', 'timeout': 1}]}
+        data = merge_hooks(b'{}', {'SessionStart': fragment})
+        for marker in ('--profile  one', "--profile 'one'", '--profile=one', '--profile\tone'):
+            with self.subTest(marker=marker):
+                value = json.loads(data)
+                value['hooks']['SessionStart'][0]['hooks'][0]['command'] = 'report ' + marker
+                changed = json.dumps(value).encode()
+                with self.assertRaisesRegex(ValueError, 'edited'):
+                    remove_hooks(changed, {'SessionStart': fragment}, '--profile one')
 
     def test_modified_owned_fragment_conflicts(self):
         fragment = {'hooks': [{'command': 'report --profile one', 'timeout': 1}]}
@@ -54,7 +79,7 @@ class Installer(unittest.TestCase):
         self.original = b'{ "foreign": "keep exact bytes", "hooks":{"SessionStart":[{"foreign":true}]}}\n'
         self.path.write_bytes(self.original)
         self.path.chmod(0o640)
-        self.value = {'v': 1, 'id': 'one', 'revision': 1, 'family': 'claude-code', 'integration': 'identity-only',
+        self.value = {'v': 1, 'id': 'one', 'revision': 1, 'family': 'claude-code', 'runtime': 'claude', 'integration': 'identity-only',
                       'executable_argv': ['claude'], 'config_dir': str(self.config), 'enabled': False,
                       'installed_asset_revision': 'fixture-only'}
         self.files = Files()
@@ -68,6 +93,17 @@ class Installer(unittest.TestCase):
             {'path': self.store.root / 'bin/vqro-session-report', 'data': b'private fixture reporter', 'role': 'asset', 'mode': 0o700, 'shared': True},
             {'path': self.path, 'data': merge_hooks(self.path.read_bytes(), self.fragments), 'role': 'config', 'mode': 0o640}],
             fragments=self.fragments, owner_command='--profile one')
+
+    def test_ownership_diff_never_contains_repeated_unchanged_foreign_secrets(self):
+        secret = 'SYNTHETIC_SECRET_TOKEN_XYZ' * 10
+        foreign = {'matcher': '*', 'hooks': [{'type': 'command', 'command': secret}]}
+        before = json.dumps({'hooks': {'SessionStart': [foreign] * 50, 'SessionEnd': [foreign] * 50},
+                             'private': secret}, separators=(',', ':')).encode()
+        self.path.write_bytes(before)
+        owned = {'matcher': '*', 'hooks': [{'type': 'command', 'command': '/state/integrations/bin/vqro-session-report claude --profile one --revision 1 --profile-state /state/activation.json', 'timeout': 1}]}
+        self.fragments = {event: owned for event in ('SessionStart', 'SessionEnd')}
+        plan = self.plan()
+        self.assertNotIn('SYNTHETIC_SECRET_TOKEN', json.dumps(plan['changes'][-1]['diff']))
 
     def test_preview_has_no_effect_and_exact_remove_restores_bytes_mode(self):
         plan = self.plan()
@@ -145,12 +181,34 @@ class Installer(unittest.TestCase):
         self.assertFalse(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
         self.assertEqual(self.store.status(self.value), 'partial/conflict')
 
+    def test_respaced_owned_reference_revokes_but_never_claims_cleanup_complete(self):
+        self.store.install(self.plan(), self.published.append)
+        changed = self.path.read_bytes().replace(b'--profile one', b'--profile  one')
+        self.path.write_bytes(changed)
+        with self.assertRaisesRegex(ValueError, 'edited'):
+            self.store.remove(self.value, self.published.append)
+        record = json.loads(self.store.receipt(self.value).read_bytes())
+        self.assertEqual(record['state'], 'partial/conflict')
+        self.assertFalse(record.get('cleanup_complete'))
+        self.assertEqual(self.path.read_bytes(), changed)
+        self.assertFalse(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
+
     def test_human_permission_edit_is_preserved_by_selective_removal(self):
         self.store.install(self.plan(), self.published.append)
         self.path.chmod(0o600)
         self.store.remove(self.value, self.published.append)
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual(json.loads(self.path.read_bytes())['foreign'], 'keep exact bytes')
+
+    def test_changed_private_originals_are_never_restored_over_native_settings(self):
+        record = self.store.install(self.plan(), self.published.append)
+        current = self.path.read_bytes()
+        Path(record['backup']).write_bytes(b'{"edited":"private originals"}')
+        with self.assertRaisesRegex(ValueError, 'originals'):
+            self.store.remove(self.value, self.published.append)
+        self.assertEqual(self.path.read_bytes(), current)
+        self.assertEqual(self.store.status(self.value), 'partial/conflict')
+        self.assertFalse(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
 
     def test_tampered_receipt_cannot_read_or_remove_auth_files(self):
         self.store.install(self.plan(), self.published.append)
@@ -212,14 +270,15 @@ class SettingsProfiles(unittest.TestCase):
         self.plugin = self.installed / 'vqro-session.ts'
         self.plugin.write_text('export const INSTALLED_PROFILE = /* VQRO_SESSION_PROFILE */ null;')
         platform = 'macos' if sys.platform == 'darwin' else sys.platform
-        evidence = {'version_stdout': 'fixture-version', 'platform': platform,
+        evidence = {'version_stdout': 'fixture-version', 'platform': platform, 'native_mode': 'tui',
                     'source': {'path': 'synthetic fixture source; not native qualification', 'sha256': '0' * 64},
                     'events': {event: 'synthetic-' + event for event in ('start', 'end', 'unknown')},
                     'tests': 'synthetic-private-fixture', 'reviews': ['synthetic-review'], 'gate': 'synthetic-gate',
                     'native_trust': {'state': 'not-applicable', 'evidence': []},
                     'native_execution': 'fixture-only', 'resume': 'unqualified'}
         common = {'qualified': True, 'versions': ['fixture-version'], 'platforms': [platform],
-                  'asset_revision': 'private-fixture-only', 'evidence': [evidence]}
+                  'asset_revision': 'private-fixture-only', 'evidence': [evidence],
+                  'version_query_argv': ['{executable}', '--version']}
         reporter = {'path': 'observer-bin/vqro-session-report', 'sha256': digest(self.reporter.read_bytes())}
         plugin = {'path': 'vqro-session.ts', 'sha256': digest(self.plugin.read_bytes())}
         self.catalogue = {'v': 1, 'runtimes': {
@@ -240,6 +299,18 @@ class SettingsProfiles(unittest.TestCase):
         self.preview(identifier)
         row = self.core.live['agent-integrations.preview']['items'][-1]
         return self.app.install(row['args'])
+
+    def test_repeated_foreign_hooks_never_leak_unchanged_secrets_into_live_preview(self):
+        secret = 'SYNTHETIC_SECRET_TOKEN_XYZ' * 10
+        foreign = {'matcher': '*', 'hooks': [{'type': 'command', 'command': secret}]}
+        directory = self.home / '.claude'; directory.mkdir(mode=0o700)
+        target = directory / 'settings.json'
+        before = json.dumps({'hooks': {'SessionStart': [foreign] * 50, 'SessionEnd': [foreign] * 50},
+                             'private': secret}, separators=(',', ':')).encode()
+        target.write_bytes(before)
+        self.preview('claude-default')
+        self.assertNotIn('SYNTHETIC_SECRET_TOKEN', json.dumps(self.core.live))
+        self.assertEqual(target.read_bytes(), before, 'Preview has no native writes')
 
     def test_page_is_off_until_selected_preview_then_explicit_install(self):
         self.app.refresh()
@@ -318,7 +389,32 @@ class SettingsProfiles(unittest.TestCase):
         with self.assertRaises(ValueError): self.app.install(token)
         self.assertFalse((self.home / '.pi').exists())
 
+    def test_missing_or_rpc_only_mode_evidence_does_not_qualify_hand_typed_tui(self):
+        row = self.catalogue['runtimes']['pi']['evidence'][0]
+        row.pop('native_mode')
+        self.assertEqual(self.preview('pi-default')['state'], 'unsupported')
+        row['native_mode'] = 'rpc'
+        row['native_execution'] = 'private-native'
+        self.catalogue['runtimes']['pi']['lifecycle_qualified'] = True
+        self.assertEqual(self.preview('pi-default')['state'], 'unsupported')
+        self.assertEqual(self.probes, [])
+        with self.assertRaisesRegex(ValueError, 'not a user toggle'):
+            self.app.configure({'id': 'pi-default', 'field': 'native_mode', 'value': 'rpc'})
+
+    def test_install_qualification_never_implies_native_end_liveness_qualification(self):
+        self.catalogue['runtimes']['pi']['lifecycle_qualified'] = True
+        self.install('pi-default')
+        value, _ = self.app.selected('pi-default')
+        self.assertFalse(value['lifecycle_qualified'], 'fixture-only evidence cannot qualify native end/liveness')
+        self.catalogue['runtimes']['pi1']['lifecycle_qualified'] = True
+        self.catalogue['runtimes']['pi1']['evidence'][0]['native_execution'] = 'private-native'  # synthetic declaration for this branch only
+        self.install('pi1-default')
+        other, _ = self.app.selected('pi1-default')
+        self.assertTrue(other['lifecycle_qualified'])
+
     def test_status_is_revision_fenced_and_start_does_not_claim_end_trust(self):
+        self.catalogue['runtimes']['codex']['lifecycle_qualified'] = True
+        self.catalogue['runtimes']['codex']['evidence'][0]['native_execution'] = 'private-native'  # synthetic qualification fixture
         self.install('codex-default')
         value, _ = self.app.selected('codex-default')
         self.core.live['agent-integrations-status'] = {'v': 1, 'profiles': {'codex-default': {
@@ -340,12 +436,25 @@ class SettingsProfiles(unittest.TestCase):
         from agent_integrations_assets import Assets, Unsupported
         runner = self.home / 'version.py'
         runner.write_text('import os,sys\nassert not any(k.startswith("HERDR_") or k.startswith("VQRO_") for k in os.environ)\nprint("fixture-version")\n')
-        value = dict(self.app.values()[0], executable_argv=[sys.executable, str(runner)])
+        value = dict(self.app.values()[0], executable_argv=[sys.executable, str(runner)],
+                     _version_query_argv=[sys.executable, str(runner), '--version'])
         self.assertEqual(Assets._version(value, self.home), 'fixture-version')
         runner.write_text('print("x"*5000)\n')
         with self.assertRaises(Unsupported): Assets._version(value, self.home)
         runner.write_text('import sys\nprint("private error",file=sys.stderr)\n')
         with self.assertRaises(Unsupported): Assets._version(value, self.home)
+
+    def test_version_probe_never_accepts_runtime_flags_or_an_unqualified_loader_prefix(self):
+        for argv in (['codex', 'exec', 'prompt'], ['pi', '--print'], ['pi', '--session', 'private']):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                self.app.configure({'id': 'pi-default', 'field': 'executable_argv', 'value': json.dumps(argv)})
+        script = str(self.home / 'native-cli.js')
+        self.app.configure({'id': 'pi-default', 'field': 'executable_argv', 'value': json.dumps(['node', script])})
+        self.assertEqual(self.preview('pi-default')['state'], 'unsupported')
+        self.assertEqual(self.probes, [])
+        self.catalogue['runtimes']['pi']['version_query_argv'] = ['node', script, '--version']
+        self.assertEqual(self.preview('pi-default')['state'], 'preview')
+        self.assertEqual(self.probes, ['pi-default'])
 
     def test_only_owner_can_consent_and_profiles_have_resolved_overrides(self):
         from agent_integrations_assets import defaults

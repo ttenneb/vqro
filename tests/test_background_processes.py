@@ -18,6 +18,7 @@ import vqro_process
 
 NO_WINDOW = 0x08000000
 BACKGROUND = {
+    ("agent_integrations_assets.py", "Assets._version"),
     ("accounts_keychain.py", "_CommandStore._call"),
     ("pi_bridge/client.py", "PiRpcClient.start"),
     ("pi_bridge/launch.py", "supports_testing"),

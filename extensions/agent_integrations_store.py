@@ -4,7 +4,6 @@ Only explicit install/remove commands call this module. No discovery, background
 credential access, runtime launch, or retry of a possibly completed write.
 """
 import base64
-import difflib
 import json
 import os
 from pathlib import Path
@@ -13,7 +12,7 @@ import uuid
 from contextlib import contextmanager
 
 from agent_integrations_files import Files, absolute, digest, MAX_BYTES
-from agent_integrations_json import Document, remove_hooks
+from agent_integrations_json import Document, merge_hooks, remove_hooks
 
 REGISTRY = 'doc/settings/agent-integrations'
 MAX_PROFILES = 32
@@ -32,10 +31,15 @@ def profile(value):
         raise ValueError('profile revision must be a positive bounded integer')
     if value.get('family') not in ('claude-code', 'pi', 'codex'):
         raise ValueError('runtime family not supported yet')
+    if (not isinstance(value.get('runtime'), str) or not 1 <= len(value['runtime'].encode()) <= 128
+            or any(ord(char) < 32 or 127 <= ord(char) < 160 for char in value['runtime'])):
+        raise ValueError('explicit bounded runtime name required')
     argv = value.get('executable_argv')
-    if not isinstance(argv, list) or not 1 <= len(argv) <= 16 or any(not isinstance(word, str) or not word
-            or len(word.encode()) > 4096 or any(ord(c) < 32 for c in word) for word in argv):
-        raise ValueError('approve literal executable argv, not a shell command or alias expansion')
+    if not isinstance(argv, list) or not 1 <= len(argv) <= 2 or any(not isinstance(word, str) or not word
+            or word.startswith('-') or len(word.encode()) > 4096 or any(ord(c) < 32 or 127 <= ord(c) < 160 for c in word) for word in argv):
+        raise ValueError('approve one executable or a catalogue-qualified loader + script, never prompt/auth/session/subcommand flags')
+    if len(argv) == 2:
+        absolute(argv[1])  # literal script path; no eval/command string/subcommand suffix
     absolute(value.get('config_dir', ''))
     if not isinstance(value.get('installed_asset_revision'), str) or len(value['installed_asset_revision'].encode()) > 256:
         raise ValueError('bounded asset revision required')
@@ -43,7 +47,12 @@ def profile(value):
         raise ValueError('explicit enabled boolean required')
     if value['enabled'] and not value['installed_asset_revision']:
         raise ValueError('an enabled profile requires a qualified asset revision')
-    return dict(value)
+    if type(value.get('lifecycle_qualified', False)) is not bool:
+        raise ValueError('lifecycle qualification is an explicit boolean, default false')
+    mode = value.get('native_mode', 'unqualified')
+    if not isinstance(mode, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}', mode):
+        raise ValueError('native qualification mode must be explicit, missing means unqualified')
+    return dict(value, lifecycle_qualified=value.get('lifecycle_qualified', False), native_mode=mode)
 
 
 def activation(value, enabled):
@@ -51,14 +60,31 @@ def activation(value, enabled):
 
 
 def byte_diff(before, after):
-    """Exact changed byte ranges only: do not leak unchanged settings/secrets as diff context."""
+    """Only creation of owned content. Existing private data REQUIRES ownership edit spans."""
     before, after = before or b'', after or b''
-    if len(before) + len(after) > 256 * 1024:
+    if before == after: return []
+    if before:
+        raise ValueError('existing private content requires ownership-recorded edit spans, never generic alignment')
+    if len(after) > 256 * 1024:
         raise ValueError('exact integration text diff exceeds 256 KiB; configuration left unchanged')
-    return [{'before_offset': i, 'before_end': j, 'after_offset': a, 'after_end': b,
-             'removed': before[i:j].decode('utf-8', 'backslashreplace'),
-             'added': after[a:b].decode('utf-8', 'backslashreplace')}
-            for tag, i, j, a, b in difflib.SequenceMatcher(None, before, after, autojunk=True).get_opcodes() if tag != 'equal']
+    return [{'before_offset': 0, 'before_end': 0, 'after_offset': 0, 'after_end': len(after),
+             'removed': '', 'added': after.decode('utf-8', 'strict')}]
+
+
+def marker_diff(before, after):
+    """Whole replacement is safe only for this exact nonsecret declaration-owned schema."""
+    keys = {'v', 'id', 'revision', 'family', 'integration', 'enabled', 'installed_asset_revision'}
+    for data in (before, after):
+        if data is None: continue
+        value = Document(data).value
+        if (set(value) != keys or value.get('v') != 1 or value.get('integration') != 'identity-only'
+                or not isinstance(value.get('id'), str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}', value['id'])
+                or type(value.get('revision')) is not int or value['revision'] < 1
+                or value.get('family') not in ('claude-code', 'pi', 'codex') or type(value.get('enabled')) is not bool
+                or not isinstance(value.get('installed_asset_revision'), str) or not 1 <= len(value['installed_asset_revision'].encode()) <= 256):
+            raise ValueError('activation marker was modified; inspect privately before a new consent decision')
+    return [{'before_offset': 0, 'before_end': len(before or b''), 'after_offset': 0, 'after_end': len(after),
+             'removed': (before or b'').decode(), 'added': after.decode()}]
 
 
 class Store:
@@ -79,6 +105,8 @@ class Store:
     def _json(self, path):
         snapshot = self.files.read(path)
         data = self.files.bytes(snapshot)
+        if snapshot['exists'] and snapshot['mode'] != 0o600:
+            raise ValueError('private integration metadata permissions changed; inspect without rewriting')
         return Document(data, max_bytes=MAX_BYTES).value if data is not None else None
 
     def status(self, value):
@@ -86,7 +114,10 @@ class Store:
         if not record:
             return 'off'
         state = record.get('state', 'partial/conflict')
-        if not value['enabled'] and state in ('installed-unobserved', 'installed; awaiting native trust'):
+        if state not in ('off', 'partial/conflict', 'revoked-loaded', 'installed-unobserved', 'installed; awaiting native trust'):
+            return 'partial/conflict'
+        if (not value['enabled'] and state in ('installed-unobserved', 'installed; awaiting native trust')
+                or state == 'revoked-loaded' and record.get('cleanup_complete') is not True):
             return 'partial/conflict'
         return state
 
@@ -96,7 +127,8 @@ class Store:
         if existing is not None:
             if (existing.get('state') in ('installed-unobserved', 'installed; awaiting native trust')
                     and existing.get('profile', {}).get('revision') == value['revision']
-                    and existing['profile'].get('installed_asset_revision') == value['installed_asset_revision']
+                    and {key: item for key, item in profile(existing['profile']).items() if key != 'enabled'}
+                    == {key: item for key, item in value.items() if key != 'enabled'}
                     and all(self.files.read(row['path'], content=False).get('sha256') == row['after_sha256']
                             and self.files.read(row['path'], content=False).get('mode') == row['mode'] for row in existing['files'])
                     and self._json(self.marker(value)) == json.loads(activation(value, True))):
@@ -133,17 +165,29 @@ class Store:
             if entry['role'] not in ('asset', 'config'):
                 raise ValueError('unsupported integration write role')
             if entry['role'] == 'config':
-                Document(data)
+                if set(fragments or {}) != {'SessionStart', 'SessionEnd'}:
+                    raise ValueError('both owned lifecycle definitions are required')
+                derived, edits = merge_hooks(self.files.bytes(before), fragments, with_edits=True)
+                if data != derived:
+                    raise ValueError('native config bytes differ from the ownership-recorded insertions')
+            else:
+                edits = byte_diff(self.files.bytes(before), data) if not entry.get('binary') else None
             changes.append({**entry, 'path': str(path), 'mode': mode, 'before': before,
-                            'after_sha256': digest(data), 'diff': byte_diff(self.files.bytes(before), data)
-                            if entry['role'] == 'config' or not entry.get('binary') else None})
+                            'after_sha256': digest(data), 'diff': edits})
+        activation_before = self.files.read(self.marker(value))
+        if activation_before['exists'] and existing is None:
+            raise ValueError('activation marker exists without an ownership receipt; inspect privately')
+        if activation_before['exists'] and (activation_before['mode'] != 0o600
+                or Document(self.files.bytes(activation_before)).value != json.loads(activation(existing['profile'], False))):
+            raise ValueError('owned activation marker changed; inspect privately instead of overwriting')
+        activation_edits = marker_diff(self.files.bytes(activation_before), activation(value, True))
         backup = str(self.directory(value) / ('originals-' + nonce + '.json'))
         backup_before = self.files.read(backup)
         if backup_before['exists']:
             raise ValueError('private backup name already exists; no overwrite')
         return {'v': 1, 'nonce': nonce, 'profile': value, 'changes': changes,
                 'lock': str(self.directory(value) / 'lock'),
-                'activation': str(self.marker(value)), 'activation_before': self.files.read(self.marker(value)),
+                'activation': str(self.marker(value)), 'activation_before': activation_before, 'activation_diff': activation_edits,
                 'receipt': str(self.receipt(value)), 'receipt_before': self.files.read(self.receipt(value)),
                 'backup': backup, 'backup_before': backup_before,
                 'journal': str(self.directory(value) / ('journal-' + nonce + '.json')),
@@ -190,12 +234,17 @@ class Store:
         with self._lock(plan):
             record = {'v': 1, 'profile': value, 'state': 'partial/conflict', 'nonce': plan['nonce'],
                       'backup': plan['backup'], 'journal': plan['journal'],
-                      'fragments': plan['fragments'], 'owner_command': plan['owner_command'],
+                      'fragments': plan['fragments'], 'fragments_sha256': digest(canonical(plan['fragments'])),
+                      'owner_command': plan['owner_command'],
                       'files': [{key: change[key] for key in ('path', 'role', 'mode', 'after_sha256')}
                                 | {'shared': bool(change.get('shared'))} for change in plan['changes']], 'steps': []}
             # The original bytes/existence/mode are durable BEFORE the first asset/config write.
             originals = {change['path']: change['before'] for change in plan['changes']}
-            self.files.replace(plan['backup'], plan['backup_before'], canonical(originals))
+            originals[plan['activation']] = plan['activation_before']
+            originals[plan['receipt']] = plan['receipt_before']
+            original_bytes = canonical(originals)
+            record['backup_sha256'] = digest(original_bytes)
+            self.files.replace(plan['backup'], plan['backup_before'], original_bytes)
             self.files.replace(plan['receipt'], plan['receipt_before'], canonical(record))
             self.fault('backed-up')
             try:
@@ -237,21 +286,29 @@ class Store:
         if record.get('state') == 'off' or record.get('state') == 'revoked-loaded' and record.get('cleanup_complete') is True:
             return record
         if (record.get('profile', {}).get('id') != value['id'] or record['profile'].get('revision') != value['revision']
-                or {key: item for key, item in record['profile'].items() if key != 'enabled'}
+                or {key: item for key, item in profile(record['profile']).items() if key != 'enabled'}
                 != {key: item for key, item in value.items() if key != 'enabled'}):
             raise ValueError('profile/receipt descriptor conflict; inspect before removal')
         # Revoke first, even if a human-edited fragment prevents subsequent cleanup.
         # Disable the consumer gate before marker/filesystem work: late in-flight callbacks
         # cannot retain restore eligibility if marker replacement then becomes uncertain.
         publish(dict(value, enabled=False))
-        self._write_json(self.marker(value), json.loads(activation(value, False)))
+        marker = self.files.read(self.marker(value))
+        if marker['exists'] and (marker['mode'] != 0o600 or Document(self.files.bytes(marker)).value not in
+                (json.loads(activation(value, True)), json.loads(activation(value, False)))):
+            raise ValueError('owned activation marker changed; profile disabled, preserve marker for private inspection')
+        self.files.replace(self.marker(value), marker, activation(value, False))
         record['state'] = 'revoked-loaded'
         self._write_json(self.receipt(value), record)
         if not isinstance(record.get('nonce'), str) or not re.fullmatch(r'[0-9a-f]{32}', record['nonce']):
             raise ValueError('invalid private receipt nonce; revoked, inspect state')
         if record['backup'] != str(self.directory(value) / ('originals-' + record['nonce'] + '.json')):
             raise ValueError('private backup path changed; revoked, inspect state')
-        originals = self._json(record['backup'])
+        backup = self.files.read(record['backup'])
+        if (not backup['exists'] or backup['mode'] != 0o600 or backup['sha256'] != record.get('backup_sha256')
+                or digest(canonical(record['fragments'])) != record.get('fragments_sha256')):
+            raise ValueError('private originals/owned-fragment receipt changed; revoked, inspect without restoring')
+        originals = Document(self.files.bytes(backup), max_bytes=MAX_BYTES).value
         if not isinstance(originals, dict):
             raise ValueError('missing private originals; revoked, but cleanup is partial')
         try:
