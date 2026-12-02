@@ -31,7 +31,7 @@ def synthetic_plan():
 
 def synthetic_result(plan):
     traffic = plan['traffic']
-    return {'loaded': True, 'errors': [], 'overload': 0, 'all_calls': [1], 'elapsed_s': 1,
+    return {'loaded': True, 'errors': [], 'overload': 0, 'all_calls': [1], 'slow_calls': [], 'elapsed_s': 1,
       'environment': [{'phase': phase} for phase in ('before', 'during', 'after')],
       'latencies': {kind: [1] * (traffic['snapshot_cycles'] if kind == 'snapshot' else
           traffic['writers'] * traffic['writes_per_writer'] if kind == 'task' else traffic['control_ops'])
@@ -124,9 +124,19 @@ class MeasurementPlanTests(unittest.TestCase):
             self.assertIn('UNKNOWN', call['attribution'])
             (root / 'core-unit.log').unlink()
             harness.attach_commit_evidence(result, root)
-            self.assertFalse(call['fsync_observed'])
+            self.assertIsNone(call['fsync_observed'])
             self.assertFalse(call['task_code_proven'])
             self.assertEqual(call['commit_stage_evidence'], [])
+            (root / 'core-unit.log').write_text('vqro: slow_commit total_ms=3200 slow=other\n')
+            harness.attach_commit_evidence(result, root)
+            self.assertIsNone(call['fsync_observed'])
+
+    def test_paused_reader_call_contributes_to_max_and_diagnostic_handles(self):
+        plan = synthetic_plan(); result = synthetic_result(plan)
+        harness.record_call(result, 'operational.snapshot', 3001, 3000, kind='paused_reader_including_deliberate_pause')
+        self.assertEqual(result['all_calls'][-1], 3001)
+        self.assertEqual(result['slow_calls'][-1]['kind'], 'paused_reader_including_deliberate_pause')
+        self.assertIn('per-call maximum budget', harness.grade(plan, result))
 
     def test_maximum_and_baseline_delta_are_not_hidden_by_p95(self):
         plan = synthetic_plan(); result = synthetic_result(plan)

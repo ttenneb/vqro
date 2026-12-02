@@ -261,13 +261,22 @@ def commit_diagnostics(root):
     return records[-256:]
 
 
+def record_call(result, method, elapsed, maximum, *, command=None, kind='rpc'):
+    result['all_calls'].append(elapsed)
+    if elapsed > maximum:
+        result['slow_calls'].append({'method': method, 'command': command, 'kind': kind,
+                                    'elapsed_ms': elapsed, 'at_monotonic_ns': time.monotonic_ns()})
+
+
 def attach_commit_evidence(result, root):
     result['commit_diagnostics'] = commit_diagnostics(root)
     for call in result['slow_calls']:
         call['commit_stage_evidence'] = result['commit_diagnostics']
         call['attribution'] = 'UNKNOWN per-call attribution: bounded best-effort core logs have no request identity'
-        call['fsync_observed'] = any(int(row.get('temp_sync_ms', 0)) + int(row.get('dir_sync_ms', 0)) > 0
-                                     for row in result['commit_diagnostics'])
+        evidence = result['commit_diagnostics']
+        complete = [row for row in evidence if all(str(row.get(key, '')).isdigit() for key in ('temp_sync_ms', 'dir_sync_ms'))]
+        positive = any(int(row['temp_sync_ms']) + int(row['dir_sync_ms']) > 0 for row in complete)
+        call['fsync_observed'] = True if positive else (False if evidence and len(complete) == len(evidence) else None)
         call['slowest_commit_stages'] = [row.get('slow', 'unknown') for row in result['commit_diagnostics']]
         call['task_code_proven'] = False
 
@@ -319,10 +328,7 @@ def profile(plan, core, repo, fixture, root, loaded):
                 finally:
                     elapsed = (time.monotonic() - before) * 1000
                     with lock:
-                        result['all_calls'].append(elapsed)
-                        if elapsed > plan['budgets']['call_max_ms']:
-                            result['slow_calls'].append({'method': method, 'command': (params or {}).get('name'), 'elapsed_ms': elapsed,
-                                'at_monotonic_ns': time.monotonic_ns()})
+                        record_call(result, method, elapsed, plan['budgets']['call_max_ms'], command=(params or {}).get('name'))
         try:
             instance = PrivateCore(core, root, endpoint, client_factory=ObservedClient)
         except Exception as error:
@@ -400,6 +406,7 @@ def profile(plan, core, repo, fixture, root, loaded):
                         raise TimeoutError('hard snapshot deadline exceeded')
                     timed(peer, 'snapshot', 'operational.snapshot', {'domain': 'tasking'})
                     slow = client()
+                    slow_started = time.monotonic()
                     try:
                         slow.s.sendall((json.dumps({'jsonrpc': '2.0', 'id': 9000 + cycle, 'method': 'operational.snapshot', 'params': {'domain': 'tasking'}}) + '\n').encode())
                         time.sleep(plan['traffic']['slow_reader_pause_ms'] / 1000)
@@ -415,6 +422,9 @@ def profile(plan, core, repo, fixture, root, loaded):
                         if 'result' not in reply:
                             raise ValueError('slow reader did not receive a snapshot')
                     finally:
+                        elapsed = (time.monotonic() - slow_started) * 1000
+                        with lock:
+                            record_call(result, 'operational.snapshot', elapsed, plan['budgets']['call_max_ms'], kind='paused_reader_including_deliberate_pause')
                         slow.close()
                     result['cycle_rss'].append(rss_family(instance.process.pid))
             except Exception as error:
