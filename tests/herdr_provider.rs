@@ -140,6 +140,19 @@ async fn start(hc: &Hc, tag: &str) -> (Core, Provider, Value, Vec<Value>) {
         .env("VQRO_PRINCIPAL","extension:herdr@test").env("VQRO_EXTENSION","herdr@test")
         .env("VQRO_EXTENSION_TOKEN","fixture-only-token").env("VQRO_EXTENSION_LIFETIME","1").env("VQRO_HOST_CONTEXT","fixture-only-host-context");
     let provider = Provider(cmd.spawn().unwrap());
+    // The provider first makes a read-only hello connection for the core's
+    // actual state root/epoch; it closes that before native backend probing.
+    // Accept that public lifecycle instead of assuming one connection forever.
+    let state_root = hc.root.path().join("probe-state");
+    std::fs::create_dir_all(&state_root).unwrap();
+    let (probe, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept()).await.unwrap().unwrap();
+    let (r, w) = probe.into_split();
+    let mut probe = Core { r: BufReader::new(r), w, backlog: Vec::new() };
+    let context = probe.read().await;
+    assert_eq!(context["method"], "hello");
+    assert_eq!(context["params"]["client"], "vqro-herdr-probe");
+    probe.reply(&context, json!({"epoch":"fixture-core-epoch", "state_dir":state_root})).await;
+    drop(probe);
     let (sock, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept()).await.unwrap().unwrap();
     let (r, w) = sock.into_split();
     let mut core = Core { r: BufReader::new(r), w, backlog: Vec::new() };
@@ -153,6 +166,14 @@ async fn start(hc: &Hc, tag: &str) -> (Core, Provider, Value, Vec<Value>) {
     assert_eq!((sync["method"].as_str(), sync["params"]["final"].as_bool()), (Some("provider.sync"), Some(true)));
     let resources = sync["params"]["resources"].as_array().unwrap().clone();
     core.reply(&sync, json!({})).await;
+    if resources.iter().any(|resource| resource["files_shared"]["state"] == "yes") {
+        assert_eq!(std::fs::read_dir(state_root).unwrap().count(), 0, "nonce removed before positive provider sync");
+    }
+    for resource in &resources {
+        if resource["files_shared"]["root"].is_string() {
+            assert_eq!(resource["files_shared"]["epoch"], "fixture-core-epoch");
+        }
+    }
     (core, provider, reg["params"].clone(), resources)
 }
 
