@@ -34,15 +34,37 @@ class RPCError(Exception):
 
 
 class Client:
-    def __init__(self, identity=None, handler=None):
+    def __init__(self, identity=None, handler=None, deadline=None, core=None):
         self.handler = handler
-        self.sock = socket.socket(socket.AF_UNIX); self.sock.connect(str(ROOT / 'p'))
-        self.file = self.sock.makefile('rb'); self.lock = threading.Lock(); self.cv = threading.Condition()
+        self.startup_core = core
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.file = self.reader = None
+        self.lock = threading.Lock(); self.cv = threading.Condition()
         self.next, self.replies, self.closed = 0, {}, False
-        threading.Thread(target=self.read, daemon=True).start()
-        hello = {'client': 'k2-review'}
-        if identity: hello['identity'] = identity
-        self.call('hello', hello)
+        try:
+            if deadline is not None:
+                self.sock.settimeout(max(.001, deadline - time.monotonic()))
+            self.sock.connect(str(ROOT / 'p'))
+            self.file = self.sock.makefile('rb')
+            self.reader = threading.Thread(target=self.read, daemon=True)
+            self.reader.start()
+            hello = {'client': 'k2-review'}
+            if identity: hello['identity'] = identity
+            self.call('hello', hello, timeout=20 if deadline is None else max(0, deadline - time.monotonic()))
+            self.sock.settimeout(None)
+            self.startup_core = None
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        try: self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+        self.sock.close()
+        if self.reader:
+            self.reader.join(1)
+        if self.file:
+            self.file.close()
 
     def read(self):
         try:
@@ -72,8 +94,14 @@ class Client:
         started = time.monotonic()
         self.send({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params or {}})
         with self.cv:
-            if not self.cv.wait_for(lambda: ident in self.replies or self.closed, timeout):
-                raise TimeoutError(describe_timeout(method, params, time.monotonic() - started))
+            end = started + timeout
+            while ident not in self.replies and not self.closed:
+                if self.startup_core is not None and self.startup_core.poll() is not None:
+                    raise RuntimeError('core exited during ' + method)
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(describe_timeout(method, params, time.monotonic() - started))
+                self.cv.wait(min(.05, remaining))
             if ident not in self.replies: raise RuntimeError('core closed during ' + method)
             reply = self.replies.pop(ident)
         if 'error' in reply: raise RPCError(reply['error'])
@@ -103,16 +131,24 @@ def error_detail(error):
     return detail
 
 
-def wait(fn, seconds=15, *, label='settle'):
-    end = time.monotonic() + seconds
+def wait(fn, seconds=15, *, label='settle', pass_deadline=False, core=None):
+    started = time.monotonic()
+    end = started + seconds
     last_error = None
     while time.monotonic() < end:
+        if core is not None and core.poll() is not None:
+            raise RuntimeError(f'{label}: core exited ({core.returncode}); last error={last_error!r}') from last_error
         try:
-            v = fn()
+            v = fn(end) if pass_deadline else fn()
             if v: return v
         except (OSError, RPCError, KeyError) as error:
             last_error = error
-        time.sleep(.05)
+        except RuntimeError as error:
+            if not pass_deadline: raise
+            last_error = error
+        time.sleep(min(.05, max(0, end - time.monotonic())))
+    if pass_deadline:
+        label += f' elapsed_s={time.monotonic() - started:.3f}'
     if last_error is not None:
         raise TimeoutError(label + ': last error ' + json.dumps(error_detail(last_error), sort_keys=True)) from last_error
     raise TimeoutError(label)
@@ -1054,11 +1090,11 @@ CASES = {'request_fence_reset': case_request_fence_reset, 'membership_repair': c
 core = None
 try:
     core = subprocess.Popen([str(BIN), 'serve', '--fake'], env=ENV, cwd=ROOT, stdout=open(ROOT / 'core.log', 'wb'), stderr=subprocess.STDOUT)
-    def connect():
+    def connect(deadline):
         global owner
-        owner = Client({'kind': 'owner'}); return owner
+        owner = Client({'kind': 'owner'}, deadline=deadline, core=core); return owner
     try:
-        wait(connect, label='startup connect')
+        wait(connect, label='startup connect', pass_deadline=True, core=core)
     except Exception as error:
         OUT['startup_error'] = error_detail(error)
         if error.__cause__ is not None:
@@ -1097,6 +1133,7 @@ finally:
         if owner: owner.call('core.shutdown')
     except Exception:
         pass
+    if owner: owner.close()
     if core:
         try: core.wait(10)
         except subprocess.TimeoutExpired: core.kill(); core.wait()

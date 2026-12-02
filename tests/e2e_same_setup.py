@@ -131,6 +131,10 @@ class Root:
         Anything of this root that outlives the backends' own stop is reported (pid, parent, program) and killed, and
         `self.forced` keeps it: a check of its own then fails, so something that survives or comes back stays visible
         without leaving processes behind."""
+        from e2e_barriers import native_stop, owned_processes, identity
+        if getattr(self, "stop_report", None) is not None:
+            return
+        recorded = owned_processes(self.r)
         try:
             self.call("core.shutdown")
         except Exception:
@@ -155,38 +159,27 @@ class Root:
                 found[int(pid)] = (parent, argv[0].rsplit(b"/", 1)[-1], argv)
             return found
 
-        def backend_owned(pid, found):
-            """A tmux server or herdr-core (by exact program name; vqro-tmux is a provider), or a program running in
-            one of their panes (by ancestry)."""
-            seen = set()
-            while pid in found and pid not in seen:
-                seen.add(pid)
-                parent, program, _ = found[pid]
-                if program in (b"tmux", b"herdr-core"):
-                    return True
-                pid = parent
-            return False
-
         # Until the core's providers are gone, vqro-tmux could still act on its server: wait (bounded) for them.
-        self.wait(lambda: all(backend_owned(pid, found) for found in [processes()] for pid in found), 15)
-        end = time.time() + 5
-        while True:
-            subprocess.run([HC, "server", "stop"], env={**self.env, "PATH": ""}, capture_output=True)
-            subprocess.run(["/usr/bin/tmux", "-N", "-S", f"{self.r}/st/tmux.sock", "kill-server"],
-                           env={"HOME": f"{self.r}/home", "PATH": "/usr/bin:/bin"}, capture_output=True)
-            if not self.leftovers() or time.time() > end:
-                break
-            time.sleep(0.5)
-        left = processes()
+        providers_gone = self.wait(lambda: all(row[1] not in (b"vqro-herdr", b"vqro-tmux")
+                                               for row in processes().values()), 15)
+        if not providers_gone:
+            print(f"FAIL STOP {self.backend}: providers still running before native stop", flush=True)
+            self.provider_stop_failed = True
+        self.stop_report = native_stop(self.r, [
+            ([HC, "server", "stop"], {**self.env, "PATH": ""}),
+            (["/usr/bin/tmux", "-N", "-S", f"{self.r}/st/tmux.sock", "kill-server"],
+             {"HOME": f"{self.r}/home", "PATH": "/usr/bin:/bin"})], 5, recorded)
+        left = self.stop_report["survivors"]
         if left:
-            report = {pid: [parent, b" ".join(argv).decode(errors="replace")[:160]] for pid, (parent, _, argv) in left.items()}
-            print(f"STOP {self.backend}: survived the backends' own stop, killed: {report}", flush=True)
-            self.forced.update(report)
-            for pid in left:
-                try:
-                    os.kill(pid, 9)
-                except OSError:
-                    pass
+            # Record failure and stop status BEFORE any emergency cleanup.
+            self.forced.update(left)
+            print(f"FAIL STOP {self.backend}: {json.dumps(self.stop_report)}", flush=True)
+            for pid, row in left.items():
+                if identity(pid) == row["start"]:
+                    try:
+                        os.kill(int(pid), 9)
+                    except OSError:
+                        pass
 
     def leftovers(self):
         found = []
@@ -368,7 +361,7 @@ finally:
         root.stop()
         stray = root.wait(lambda: not root.leftovers() and [True], 10)
         check(f"{root.backend}: nothing left running", bool(stray), str(root.leftovers()))
-        check(f"{root.backend}: its backends' own stop ended everything (nothing had to be killed)", not root.forced, str(root.forced))
+        check(f"{root.backend}: its backends' own stop ended everything (nothing had to be killed)", not root.forced and not getattr(root, "provider_stop_failed", False), str(root.forced))
         if all(results):
             shutil.rmtree(root.r, ignore_errors=True)
 print(f"passed {sum(results)} failed {len(results) - sum(results)}")

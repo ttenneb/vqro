@@ -12,6 +12,10 @@ from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+import json
+import os
+import e2e_barriers
 
 SOURCE = (Path(__file__).resolve().parent / "e2e_same_setup.py").read_text(encoding="utf-8")
 PROVIDER, SERVER, PANE = 11, 22, 33
@@ -45,18 +49,25 @@ def run_stop(provider_exits_at, server_obeys_kill=True):
                 if PROVIDER in procs:
                     procs[SERVER] = (1, b"/usr/bin/tmux\0")
                     events.append("backend_restarted_by_provider")
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0, stdout="stopped", stderr="")
 
     def fake_open(path, mode="r"):
         pid, what = int(path.split("/")[2]), path.split("/")[3]
+        if pid not in procs:
+            raise FileNotFoundError(path)
         parent, cmdline = procs[pid]
-        handle = io.BytesIO(cmdline) if what == "cmdline" else io.StringIO(f"{pid} (x) S {parent} 0 0")
+        if what == "cmdline":
+            handle = io.BytesIO(cmdline)
+        elif what == "environ":
+            handle = io.BytesIO(b"HOME=/r/home\0")
+        else:
+            handle = io.StringIO(f"{pid} (x) S {parent} " + "0 " * 17 + str(pid))
         opened.append(handle)
         return handle
 
     def kill(pid, signal):
-        killed.append(pid)
-        procs.pop(pid, None)
+        killed.append(int(pid))
+        procs.pop(int(pid), None)
 
     class Fake:
         env, r, core, backend, forced = {"HOME": "/r"}, "/r", None, "tmux", {}
@@ -72,11 +83,18 @@ def run_stop(provider_exits_at, server_obeys_kill=True):
 
     namespace = {"time": SimpleNamespace(time=lambda: clock.now, sleep=sleep), "HC": "/fake/hc", "print": lambda *a, **k: None,
                  "subprocess": SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired), "open": fake_open,
-                 "os": SimpleNamespace(kill=kill)}
+                 "os": SimpleNamespace(kill=kill), "json": json}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[stop_method()], type_ignores=[])), "<Root.stop>", "exec"), namespace)
     fake = Fake()
     fake.forced = {}
-    namespace["stop"](fake)
+    with patch.object(e2e_barriers, "open", fake_open, create=True), \
+         patch.object(e2e_barriers, "os", SimpleNamespace(listdir=lambda _: [str(p) for p in procs], fsencode=os.fsencode)), \
+         patch.object(e2e_barriers, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)), \
+         patch.object(e2e_barriers, "subprocess", SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)):
+        namespace["stop"](fake)
+        # Repeated finally cleanup must not issue another native stop.
+        namespace["stop"](fake)
+    assert events.count("backend_stop") == 1, events
     return SimpleNamespace(events=events, leftovers=fake.leftovers(), opened=opened, killed=killed, forced=fake.forced, seconds=clock.now)
 
 
@@ -90,13 +108,13 @@ class RootStop(unittest.TestCase):
 
     def test_a_server_that_survives_its_own_stop_is_reported_and_killed(self):
         r = run_stop(provider_exits_at=0.5, server_obeys_kill=False)
-        self.assertEqual(sorted(r.forced), [SERVER, PANE], r.forced)
+        self.assertEqual(sorted(r.forced), sorted([str(SERVER), str(PANE)]), r.forced)
         self.assertEqual(sorted(r.killed), [SERVER, PANE])
         self.assertEqual(r.leftovers, [])
 
     def test_a_provider_that_never_exits_is_killed_and_reported_too(self):
         r = run_stop(provider_exits_at=None)
-        self.assertIn(PROVIDER, r.forced)
+        self.assertIn(str(PROVIDER), r.forced)
         self.assertEqual(r.leftovers, [])
 
     def test_proc_reads_close_their_files(self):

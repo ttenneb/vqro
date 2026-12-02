@@ -21,7 +21,8 @@ class StartupReportingTests(unittest.TestCase):
         self.now = 0
         def sleep(seconds):
             self.now += seconds
-        self.ns = {'json': json, 'time': SimpleNamespace(monotonic=lambda: self.now, sleep=sleep)}
+        self.ns = {'json': json, 'time': SimpleNamespace(monotonic=lambda: self.now, sleep=sleep),
+                   'core': SimpleNamespace(poll=lambda: None)}
         exec(compile(ast.Module(body=DEFINITIONS, type_ignores=[]), str(SOURCE), 'exec'), self.ns)
 
     def test_last_connection_error_is_chained_without_changing_retry_budget(self):
@@ -41,7 +42,7 @@ class StartupReportingTests(unittest.TestCase):
 
     def test_rpc_kind_and_message_reach_the_actual_startup_report(self):
         error = self.ns['RPCError']({'message': 'owner hello refused', 'data': {'kind': 'forbidden'}})
-        def connect():
+        def connect(deadline=None):
             raise error
         self.ns.update(connect=connect, OUT={'cases': {}})
         with self.assertRaises(TimeoutError):
@@ -62,7 +63,7 @@ class StartupReportingTests(unittest.TestCase):
 
     def test_transient_failure_then_success_does_not_report_a_failure(self):
         values = iter([OSError('not listening'), object()])
-        def connect():
+        def connect(deadline=None):
             value = next(values)
             if isinstance(value, Exception):
                 raise value

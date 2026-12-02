@@ -257,32 +257,31 @@ try:
             diagnose(c, "herdr")
         check("herdr: old resource id retired", not any(x["id"] == rid for x in resources(c)))
 finally:
+    from e2e_barriers import native_stop, owned_processes
+    recorded = owned_processes(R)
     for p in procs:
         p.terminate()
         try:
             p.wait(10)
         except subprocess.TimeoutExpired:
             p.kill()
-    tmux("kill-server")
-    hc("server", "stop")
-    time.sleep(1)
-    left = []
-    for pid in os.listdir("/proc"):
-        if pid.isdigit():
-            try:
-                if R.encode() in open(f"/proc/{pid}/environ", "rb").read():
-                    left.append(pid)
-            except OSError:
-                pass
-    if not check("nothing left running", not left, " ".join(left)):
+    stopped = native_stop(R, [([TMUX, "-N", "-S", TSOCK, "kill-server"], ENV),
+                              ([HC, "server", "stop"], ENV)], 1, recorded)
+    left = stopped["survivors"]
+    if not check("nothing left running", not left, json.dumps(stopped)):
         for pid in left:
             try:
                 cmdline = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace").strip()
             except OSError as error:
                 cmdline = f"<{error}>"
             print(f"  diag left {pid}: {cmdline[:300]}", flush=True)
-    for pid in left:
-        os.kill(int(pid), 9)
+    for pid, row in left.items():
+        from e2e_barriers import identity
+        if identity(pid) == row["start"]:
+            try:
+                os.kill(int(pid), 9)
+            except ProcessLookupError:
+                pass
     print(f"root {R}; passed {sum(results)} failed {len(results) - sum(results)}")
     # A failed run (a FAIL or an exception) keeps its root (serve.log, st/ext-*.log) for diagnosis; only
     # processes are stopped.

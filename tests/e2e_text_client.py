@@ -13,6 +13,7 @@ if sys.platform != "linux":
 
 from python_interpreter import python
 import json, os, shutil, subprocess, sys, tempfile, time
+from e2e_barriers import initial_layout
 
 TARGET = sys.argv[1]
 VQRO = os.path.join(TARGET, "debug", "vqro")
@@ -69,7 +70,8 @@ try:
     # The fake backend serves spawns: take the declared herdr default away (privately) and stop both providers.
     herdr = call("workspace.snapshot")["entries"]["extension/herdr"]["value"]
     call("workspace.apply", {"ops": [{"op": "set", "key": "extension/herdr", "value": dict(herdr, default=False, enabled=False)}]})
-    call("command.invoke", {"name": "tabs.open"})
+    opened = initial_layout(call, wait)
+    check("initial tabs.open acknowledged and layout published", "error" not in opened, opened)
     listed = vqro("ui", "--list").stdout
     check("vqro ui --list names the built-in and the text client", listed.startswith("tui\t") and "\ntext\tText client" in listed, listed)
     out = text("show")
@@ -173,6 +175,9 @@ finally:
         time.sleep(0.2)
     check("nothing left running", not left, " ".join(left))
     print(f"root {R}; passed {sum(results)} failed {len(results) - sum(results)}")
-    if os.environ.get("E2E_KEEP") is None:
+    failed = not all(results) or sys.exc_info()[0] is not None
+    if not failed and os.environ.get("E2E_KEEP") is None:
         shutil.rmtree(R, ignore_errors=True)
+    elif failed:
+        print(f"kept failed run root {R}", flush=True)
 sys.exit(0 if all(results) else 1)
