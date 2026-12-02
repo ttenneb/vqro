@@ -85,7 +85,12 @@ Fixed fields report monotonic milliseconds for total, queue (submit to dequeue),
 after-adopt hook and receipt send; `other_ms` covers residual preparation/scheduling. Persistence includes nested
 `temp_sync_ms`, `rename_ms` and `dir_sync_ms`, accumulated on the blocking writer thread, including recovery
 backup/parent barriers. On Windows, rename includes the write-through move and directory fsync remains absent.
-`slow` names the largest exclusive component, separating the I/O substages from other persistence work.
+Normally `active=none` and `slow` names the largest exclusive component, separating the I/O substages from
+other persistence work. If an attempt is abandoned/unwinds within persist/adopt/hook/receipt, its unfinished
+interval is charged to that stage before receipt/permit cleanup, and `active` and `slow` name it (even if another
+completed component was longer), rather than misclassifying it as `other`. Active persist includes dispatch/pool
+scheduling and the pending writer wait; I/O subtimes are unavailable until the blocking writer returns. This is
+phase evidence, not proof a particular fsync was executing, and introduces no new cancellation or replay.
 The line is bounded to 300 bytes including newline; durations saturate at u32::MAX milliseconds. Receipt timing
 is the committer's one-shot completion, **not** socket delivery or caller acknowledgement. Errors/retirement are
 also timed after dequeue; no record is offered until the attempt completes and releases its permits. These

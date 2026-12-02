@@ -51,6 +51,14 @@ pub(crate) fn io<T>(stage: IoStage, work: impl FnOnce() -> T) -> T {
     result
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage { Persist, Adopt, Hook, Receipt }
+impl Stage {
+    fn name(self) -> &'static str {
+        match self { Self::Persist=>"persist",Self::Adopt=>"adopt",Self::Hook=>"hook",Self::Receipt=>"receipt" }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Times {
     pub queue: Duration,
@@ -59,13 +67,21 @@ pub(crate) struct Times {
     pub adopt: Duration,
     pub hook: Duration,
     pub receipt: Duration,
+    pub active: Option<Stage>,
 }
 impl Times {
+    fn set(&mut self, stage: Stage, elapsed: Duration) {
+        match stage {
+            Stage::Persist=>self.persist=elapsed, Stage::Adopt=>self.adopt=elapsed,
+            Stage::Hook=>self.hook=elapsed, Stage::Receipt=>self.receipt=elapsed,
+        }
+    }
     fn other(&self, total: Duration) -> Duration {
         total.saturating_sub(self.queue.saturating_add(self.persist).saturating_add(self.adopt)
                             .saturating_add(self.hook).saturating_add(self.receipt))
     }
     fn slowest(&self, total: Duration) -> &'static str {
+        if let Some(active)=self.active {return active.name();}
         let io = self.io.temp_sync.saturating_add(self.io.rename).saturating_add(self.io.dir_sync);
         [("queue", self.queue), ("persist", self.persist.saturating_sub(io)),
          ("temp_sync", self.io.temp_sync), ("rename", self.io.rename), ("dir_sync", self.io.dir_sync),
@@ -81,9 +97,10 @@ impl Record {
     fn line(&self) -> String {
         let (total, times) = (self.total, &self.times);
         let ms = |time: Duration| time.as_millis().min(u32::MAX as u128) as u32;
-        format!("vqro: slow_commit total_ms={} queue_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} adopt_ms={} hook_ms={} receipt_ms={} other_ms={} slow={} suppressed={}",
+        format!("vqro: slow_commit total_ms={} queue_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} adopt_ms={} hook_ms={} receipt_ms={} other_ms={} active={} slow={} suppressed={}",
             ms(total), ms(times.queue), ms(times.persist), ms(times.io.temp_sync), ms(times.io.rename),
-            ms(times.io.dir_sync), ms(times.adopt), ms(times.hook), ms(times.receipt), ms(times.other(total)), times.slowest(total), self.suppressed)
+            ms(times.io.dir_sync), ms(times.adopt), ms(times.hook), ms(times.receipt), ms(times.other(total)),
+            times.active.map_or("none",Stage::name), times.slowest(total), self.suppressed)
     }
 }
 
@@ -146,14 +163,29 @@ impl Reporter {
 pub(crate) struct Trace<'a> {
     started: Instant,
     reporter: &'a mut Reporter,
+    active: Option<(Stage, Instant)>,
     pub times: Times,
 }
 impl<'a> Trace<'a> {
     pub(crate) fn new(started: Instant, reporter: &'a mut Reporter) -> Self {
-        Self { started, reporter, times: Times { queue: started.elapsed(), ..Times::default() } }
+        Self { started, reporter, active:None, times: Times { queue: started.elapsed(), ..Times::default() } }
     }
-    pub(crate) fn finish(&mut self) {
-        let now = Instant::now();
+    pub(crate) fn begin(&mut self, stage: Stage) { self.begin_at(stage,Instant::now()); }
+    fn begin_at(&mut self, stage: Stage, now: Instant) { self.active=Some((stage,now)); }
+    pub(crate) fn end(&mut self, stage: Stage, elapsed: Duration) {
+        self.times.set(stage,elapsed);
+        self.active=None;
+    }
+    pub(crate) fn abandon(&mut self) { self.abandon_at(Instant::now()); }
+    fn abandon_at(&mut self, now: Instant) {
+        if let Some((stage,started))=self.active.take() {
+            self.times.set(stage,now.saturating_duration_since(started));
+            self.times.active=Some(stage);
+        }
+    }
+    pub(crate) fn finish(&mut self) { self.finish_at(Instant::now()); }
+    fn finish_at(&mut self, now: Instant) {
+        self.abandon_at(now);
         self.reporter.record(now, now.saturating_duration_since(self.started), self.times);
     }
 }
@@ -201,15 +233,50 @@ mod tests {
 
     #[test]
     fn formatter_is_bounded_fixed_fields_and_labels_fsync() {
-        let huge = Duration::MAX;
-        let times = Times { queue: huge, persist: huge, adopt: huge, hook: huge, receipt: huge,
+        let huge = Duration::from_millis(u32::MAX as u64);
+        let times = Times { queue: huge, persist: huge, adopt: huge, hook: huge, receipt: huge, active:Some(Stage::Receipt),
                             io: IoTimes { temp_sync: huge, rename: huge, dir_sync: huge } };
-        let line = Record {total:huge,times,suppressed:u64::MAX}.line();
+        let line = Record {total:Duration::MAX,times,suppressed:u64::MAX}.line();
         assert!(line.len() + 1 <= 300, "{} bytes: {line}", line.len() + 1);
         assert!(!line.contains('\n'));
-        assert_eq!(line.split_whitespace().count(), 14);
+        assert_eq!(line.split_whitespace().count(), 15);
         let times = Times { persist: Duration::from_secs(2), io: IoTimes { temp_sync: Duration::from_millis(1900), ..IoTimes::default() }, ..Times::default() };
         assert_eq!(times.slowest(Duration::from_secs(2)), "temp_sync");
+    }
+
+    #[test]
+    fn abandoned_stages_book_the_live_interval_instead_of_other() {
+        for stage in [Stage::Persist,Stage::Adopt,Stage::Hook,Stage::Receipt] {
+            let (mut log,receiver)=reporter();
+            let clock=Instant::now();
+            let mut trace=Trace {started:clock,reporter:&mut log,active:None,times:Times::default()};
+            trace.begin_at(stage,clock);
+            trace.abandon_at(clock+Duration::from_secs(15));
+            trace.abandon_at(clock+Duration::from_secs(15)); // Must not book twice.
+            trace.finish_at(clock+Duration::from_secs(15));
+            drop(trace);
+            let record=receiver.try_recv().unwrap();
+            assert_eq!(record.times.active,Some(stage));
+            assert_eq!(record.times.other(record.total),Duration::ZERO);
+            let line=record.line();
+            assert!(line.contains(&format!("{}_ms=15000",stage.name())),"{line}");
+            assert!(line.contains(&format!("active={}",stage.name())),"{line}");
+            assert!(line.contains(&format!("slow={}",stage.name())),"{line}");
+        }
+    }
+
+    #[test]
+    fn completed_stage_keeps_exact_duration_and_no_active_marker() {
+        let (mut log,receiver)=reporter();let clock=Instant::now();
+        let mut trace=Trace {started:clock,reporter:&mut log,active:None,times:Times::default()};
+        trace.begin_at(Stage::Persist,clock);
+        trace.end(Stage::Persist,Duration::from_millis(7));
+        trace.finish_at(clock+Duration::from_secs(2));
+        drop(trace);
+        let record=receiver.try_recv().unwrap();
+        assert_eq!(record.times.persist,Duration::from_millis(7));
+        assert_eq!(record.times.active,None);
+        assert!(record.line().contains("active=none"));
     }
 
     #[test]

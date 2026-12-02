@@ -3,7 +3,7 @@
 //! snapshot captured at admission. Only this module mutates a running Core's workspace store.
 use std::{sync::{Arc, Mutex, Weak, atomic::{AtomicBool,Ordering}}, time::Instant};
 use tokio::sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore};
-use crate::{core::{Core, Shared}, queue, rpc::{RpcError, RpcResult}, store::Op};
+use crate::{commit_timing::Stage, core::{Core, Shared}, queue, rpc::{RpcError, RpcResult}, store::Op};
 
 const REQUESTS: usize = 128;
 const BYTES: usize = 8 * 1024 * 1024;
@@ -42,12 +42,15 @@ struct Attempt<'a> {
 impl Attempt<'_> {
     fn complete(&mut self,result:RpcResult) {
         let started=Instant::now();
+        let previous=self.trace.times.receipt;
+        self.trace.begin(Stage::Receipt);
         if let Some(receipt)=self.receipt.take() { let _=receipt.send(result); }
-        self.trace.times.receipt=self.trace.times.receipt.saturating_add(started.elapsed());
+        self.trace.end(Stage::Receipt,previous.saturating_add(started.elapsed()));
     }
 }
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
+        self.trace.abandon();
         drop(self.receipt.take());
         drop(self.charge.take());
         drop(self.op_charge.take());
@@ -218,6 +221,7 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
             let epoch=c.epoch.clone();let generation=plan.owner.as_ref().and_then(|owner|owner.extension()).map(|owner|owner.generation).unwrap_or(0);
             // Irreversible writer admission and lifetime retirement share this mutex. After
             // this point the candidate MUST be adopted/reported normally, even if its owner exits.
+            attempt.trace.begin(Stage::Persist);
             tokio::task::spawn_blocking(move || {
                 let started=Instant::now();
                 let (written,io)=crate::commit_timing::capture_io(|| match plan.action {
@@ -234,7 +238,7 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
             })
         };
         let written=writer.await;
-        attempt.trace.times.persist=persist_started.elapsed();
+        attempt.trace.end(Stage::Persist,persist_started.elapsed());
         let written = match written {
             Ok((written,io,persist)) => { attempt.trace.times.io=io; attempt.trace.times.persist=persist; written },
             Err(err) => {
@@ -245,6 +249,7 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
                 break;
             }
         };
+        attempt.trace.begin(Stage::Adopt);
         let adopt_started=Instant::now();
         let (result,adopted)=match written {
             Written::Workspace(mut store,result)=>{
@@ -260,10 +265,11 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
                 drop(retired);(result,adopted)
             },
         };
-        attempt.trace.times.adopt=adopt_started.elapsed();
+        attempt.trace.end(Stage::Adopt,adopt_started.elapsed());
+        attempt.trace.begin(Stage::Hook);
         let hook_started=Instant::now();
         if adopted { if let Some(hook) = after_adopt { hook(&core); } }
-        attempt.trace.times.hook=hook_started.elapsed();
+        attempt.trace.end(Stage::Hook,hook_started.elapsed());
         attempt.complete(result);
     }
 }
@@ -277,6 +283,65 @@ mod tests {
     fn prepare() -> Prepare {
         Box::new(|_| Ok(Plan { owner:None, action:Action::Apply { author:"test".into(), attribution:crate::principal::Attribution::default(), on_behalf_of:None, note:None, ops:Vec::new() }, after_adopt:None }))
     }
+    fn observed_worker(core:&Shared)->(tokio::task::JoinHandle<()>,oneshot::Receiver<String>) {
+        let (sent,line)=oneshot::channel();let mut sent=Some(sent);
+        let sink=crate::commit_timing::Sink::test_writer(move |text| {
+            if let Some(sent)=sent.take() {let _=sent.send(text.to_owned());} Ok(())
+        });
+        let (normal,control,cancel)={let c=core.lock().unwrap();
+            let normal=c.committer.start.lock().unwrap().take().unwrap();
+            (normal,c.committer.control_receiver.clone(),c.committer.cancel_queued.clone())};
+        (tokio::spawn(run(Arc::downgrade(core),normal,control,cancel,sink)),line)
+    }
+    fn stage_plan(hook:Option<fn(&Shared)>)->Prepare {
+        Box::new(move |_| Ok(Plan {owner:None,after_adopt:hook,action:Action::Apply {
+            author:"fixture".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,
+            ops:vec![Op::Set {key:"doc/active-stage".into(),value:serde_json::json!(1),expect:None}],
+        }}))
+    }
+
+    #[tokio::test]
+    async fn abandoned_persist_names_the_active_stage_without_waiting_for_writer() {
+        let scratch=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".run");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let directory=tempfile::Builder::new().prefix("stage-").tempdir_in(scratch).unwrap().keep();
+        let mut store=crate::store::Store::open(directory.join("workspace.json")).unwrap();
+        let gate=Arc::new((Mutex::new(false),std::sync::Condvar::new()));
+        struct Release(Arc<(Mutex<bool>,std::sync::Condvar)>);
+        impl Drop for Release {fn drop(&mut self){*self.0.0.lock().unwrap()=true;self.0.1.notify_all();}}
+        let _release=Release(gate.clone());
+        let entered=Arc::new(tokio::sync::Notify::new());
+        store.set_writer(Arc::new({let gate=gate.clone();let entered=entered.clone();move |_,_| {
+            entered.notify_one();let mut released=gate.0.lock().unwrap();
+            while !*released {released=gate.1.wait(released).unwrap();} Ok(())
+        }}));
+        let core=Arc::new(Mutex::new(Core::new(store,None,"unused".into(),false).unwrap()));
+        let (worker,line)=observed_worker(&core);
+        let receipt=core.lock().unwrap().committer.enqueue_since(&core,256,stage_plan(None),false,false,
+            Instant::now()-std::time::Duration::from_secs(2)).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();
+        worker.abort();assert!(worker.await.unwrap_err().is_cancelled());
+        assert!(receipt.await.is_err());
+        let line=tokio::time::timeout(std::time::Duration::from_secs(2),line).await.unwrap().unwrap();
+        assert!(line.contains("slow=persist"),"{line}");
+        assert!(line.contains("active=persist"),"{line}");
+        assert!(line.len()+1<=300);
+    }
+
+    #[tokio::test]
+    async fn abandoned_hook_names_the_active_stage_without_changing_unwind() {
+        fn fail(_: &Shared) {panic!("injected hook abandonment");}
+        let core=core();let (worker,line)=observed_worker(&core);
+        let receipt=core.lock().unwrap().committer.enqueue_since(&core,256,stage_plan(Some(fail)),false,false,
+            Instant::now()-std::time::Duration::from_secs(2)).unwrap();
+        assert!(worker.await.unwrap_err().is_panic());
+        assert!(receipt.await.is_err());
+        let line=tokio::time::timeout(std::time::Duration::from_secs(2),line).await.unwrap().unwrap();
+        assert!(line.contains("slow=hook"),"{line}");
+        assert!(line.contains("active=hook"),"{line}");
+        assert_eq!(core.lock().unwrap().store.entries()["doc/active-stage"].value,serde_json::json!(1));
+    }
+
     #[tokio::test]
     async fn blocked_diagnostics_cannot_hold_receipts_permits_next_commit_or_shutdown() {
         fn change(value:u64)->Prepare {
