@@ -120,5 +120,7 @@ async fn a_late_reply_that_never_comes_is_a_desync_and_drops_the_client() {
     assert!(matches!(c.command(&["list-panes"]).await, Err(Error::TimedOut(_))));
     let next = tokio::time::timeout(Duration::from_secs(6), c.command(&["display-message", "-p", "queued"])).await.unwrap();
     assert!(matches!(next, Err(Error::NotSent(_))), "{next:?}");
+    // Unsent callers are rejected before child teardown; close joins that same teardown.
+    c.close().await;
     assert!(disconnected(&mut notes));
 }
