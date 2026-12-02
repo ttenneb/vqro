@@ -113,15 +113,16 @@ try{
   assert.equal(resumed.previous.file,next.session.file);assert.equal(forked.previous.file,resumed.session.file);
   assert.equal(reloaded.previous,undefined,'reload alone is not continuity evidence');
   assert.ok(!JSON.stringify(packets).includes('private synthetic'),'observer must never publish fixture conversation content');
+  assert.ok(packets.every(packet=>packet.native_mode==='rpc'),'actual RPC callback mode, not expected profile mode');
   const observerSha=createHash('sha256').update(template).digest('hex');
   const platform=process.platform==='darwin'?'macos':process.platform;
   const lifecycleQualified=['linux','macos'].includes(platform)&&quit&&transitions;
-  console.log(JSON.stringify({profile:profileName,version,platform,lifecycle_qualified:lifecycleQualified,
+  console.log(JSON.stringify({profile:profileName,version,platform,native_mode:'rpc',lifecycle_qualified:lifecycleQualified,
     native_execution:'private-native',observer_sha256:observerSha,real_cli:true,private_config:true,idle_without_model_turn:true,
     native_reload_control:true,startup_ms:startupMs,autoload_and_new_passed:true,exact_resume_and_fork_passed:true,
     all_transitions_delivered:transitions,quit_end_delivered:quit,qualified:lifecycleQualified,
     gap:quit&&transitions?null:'native lifecycle publication missing; start-only/end not qualified',
-    packets:packets.map(p=>({event:p.event,source:p.source,profile:p.profile,root:p.root}))}));
+    packets:packets.map(p=>({event:p.event,source:p.source,profile:p.profile,root:p.root,native_mode:p.native_mode}))}));
 }finally{
   if(child.exitCode===null&&!child.killed)child.kill('SIGKILL');
   for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));

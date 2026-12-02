@@ -12,11 +12,11 @@ const endpoint = path.join(root, 's');
 const marker = path.join(root, 'activation.json');
 const profile = {profile:'pi-test', profile_revision:3, activation_path:marker};
 const activation = {v:1,id:profile.profile,revision:3,family:'pi',enabled:true,integration:'identity-only',installed_asset_revision:'fixture'};
-const context = (id='native-1', file='/native/session-1.jsonl') => ({cwd:'/native/project',
+const context = (id='native-1', file='/native/session-1.jsonl') => ({mode:'tui',cwd:'/native/project',
   sessionManager:{getSessionId:()=>id,getSessionFile:()=>file},
   prompt:'NEVER REPORT PROMPT', messages:['NEVER REPORT TRANSCRIPT']});
 const writeMarker = value => {fs.writeFileSync(marker,JSON.stringify(value),{mode:0o600});fs.chmodSync(marker,0o600);};
-const handlers = () => {const map=new Map();createObserver(profile)({on:(event,fn)=>map.set(event,fn)});return map;};
+const handlers = (selected=profile) => {const map=new Map();createObserver(selected)({on:(event,fn)=>map.set(event,fn)});return map;};
 const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const env = () => {
   for (const key of ['VQRO_AGENT','VQRO_TIER1_LAUNCH','VQRO_TIER1_ARTIFACTS','VQRO_PRINCIPAL','VQRO_EXTENSION_TOKEN']) delete process.env[key];
@@ -78,7 +78,8 @@ try{
   assert.deepEqual(payload.session,{id:'native-1',cwd:'/native/project',file:'/native/session-1.jsonl'});
   assert.equal(payload.profile,'pi-test');assert.equal(payload.profile_revision,3);assert.equal(payload.family,'pi');
   assert.equal(payload.event,'start');assert.equal(payload.source,'startup');assert.equal(payload.root,'native-root');
-  assert.deepEqual(Object.keys(payload).sort(),['event','family','profile','profile_revision','root','session','source','v','writer'].sort());
+  assert.equal(payload.native_mode,'tui');
+  assert.deepEqual(Object.keys(payload).sort(),['event','family','native_mode','profile','profile_revision','root','session','source','v','writer'].sort());
   assert.deepEqual(calls[0].params,{client:'vqro-session-pi',observation_context:'opaque-test-proof'});
   assert.equal(calls[1].method,'terminal.observe');assert.equal(calls[1].params.v,1);assert.equal(calls[1].params.stream,'agent-session');
   const writer=payload.writer.id;assert.equal(payload.writer.seq,1);
@@ -102,16 +103,20 @@ try{
   assert.ok(!JSON.stringify(calls).includes('NEVER'),'no prompt, transcript or inherited credential leaked');
   writeMarker(activation);
 
-  // Bad/revoked/missing activation never contacts a core; next callback rechecks its revision.
-  for(const bad of [{...activation,enabled:false},{...activation,revision:2},{...activation,id:'other'},
-                   {...activation,family:'codex'},{...activation,integration:'full'},{...activation,installed_asset_revision:''},{...activation,installed_asset_revision:'a'.repeat(257)}]){
-    writeMarker(bad);const before=calls.length;h.get('session_start')({reason:'startup'},context());await delay(25);assert.equal(calls.length,before);
+  // ALL activation/revocation authority is consumer-side. No marker/file work even on start.
+  fs.unlinkSync(marker);
+  const originals=new Map();let fileCalls=0;
+  const noFiles=handlers({...profile,get activation_path(){throw Error('legacy marker path must not be read');}});
+  received=next();
+  for(const [name,method] of Object.entries(fs))if(typeof method==='function'){
+    originals.set(name,method);fs[name]=()=>{fileCalls++;throw Error('observer filesystem operation');};
   }
-  fs.writeFileSync(marker,'{malformed');let before=calls.length;h.get('session_start')({reason:'startup'},context());await delay(25);assert.equal(calls.length,before);
-  fs.unlinkSync(marker);h.get('session_start')({reason:'startup'},context());await delay(25);assert.equal(calls.length,before);
-  writeMarker(activation);fs.chmodSync(marker,0o644);h.get('session_start')({reason:'startup'},context());await delay(25);assert.equal(calls.length,before);
-  fs.unlinkSync(marker);const actual=path.join(root,'actual.json');fs.writeFileSync(actual,JSON.stringify(activation),{mode:0o600});fs.symlinkSync(actual,marker);
-  h.get('session_start')({reason:'startup'},context());await delay(25);assert.equal(calls.length,before);fs.unlinkSync(marker);writeMarker(activation);
+  try{
+    noFiles.get('session_start')({reason:'startup'},context());await received;await delay(15);
+    noFiles.get('session_shutdown')({reason:'quit'},context());await delay(15);
+  }finally{for(const [name,method] of originals)fs[name]=method;}
+  assert.equal(fileCalls,0,'no sync or async filesystem operation at ANY callback');
+  writeMarker(activation);
 
   for(const response of ['old','partial','unverified','no-ability','refuse','oversized','silent']){
     mode=response;calls=[];const cb=handlers().get('session_start');cb({reason:'startup'},context());await delay(260);
@@ -125,7 +130,7 @@ try{
   assert.equal(sockets.size,0);
   mode='bound';calls=[];
   // Shutdown may only use a healthy, already verified socket. Never reconnect/queue/retry.
-  for(const failure of ['dead','backpressure','write-false','revoked']){
+  for(const failure of ['dead','backpressure','write-false','write-pending','revoked','no-fs']){
     const connect=net.createConnection;let client;let connections=0;
     net.createConnection=(...args)=>{connections++;client=connect(...args);return client;};
     try{
@@ -134,16 +139,34 @@ try{
       if(failure==='dead'){client.destroy();await delay(10);}
       if(failure==='backpressure')Object.defineProperty(client,'writableLength',{get:()=>1});
       let attempted=0;
-      if(failure==='write-false'){
+      let ends=0;
+      if(failure==='write-false'||failure==='write-pending'){
         const write=client.write.bind(client);
-        client.write=(data,...args)=>{if(JSON.parse(data).id===3){attempted++;return false;}return write(data,...args);};
+        client.end=()=>{ends++;return client;};
+        client.write=(data,...args)=>{
+          if(JSON.parse(data).id===3){
+            attempted++;
+            if(failure==='write-pending')Object.defineProperty(client,'writableLength',{get:()=>1});
+            return failure==='write-pending';
+          }
+          return write(data,...args);
+        };
       }
       if(failure==='revoked')writeMarker({...activation,enabled:false});
-      const prior=calls.length;
-      candidate.get('session_shutdown')({reason:'quit'},context());await delay(30);
+      const prior=calls.length,originalFs=new Map();let fsCalls=0;
+      if(failure==='no-fs')for(const [name,method] of Object.entries(fs))if(typeof method==='function'){
+        originalFs.set(name,method);fs[name]=()=>{fsCalls++;throw Error('shutdown filesystem operation');};
+      }
+      try{candidate.get('session_shutdown')({reason:'quit'},context());}
+      finally{for(const [name,method] of originalFs)fs[name]=method;}
+      await delay(30);
+      assert.equal(fsCalls,0,'no sync OR async filesystem operation on shutdown');
       assert.equal(connections,1,'shutdown cannot reconnect for '+failure);
-      assert.equal(calls.length,prior,'no synthetic end/queue for '+failure);
-      if(failure==='write-false')assert.equal(attempted,1,'one best-effort write, no retry');
+      assert.equal(calls.length,prior+(['revoked','no-fs'].includes(failure)?1:0),
+        'unavailable socket is a gap; revocation is enforced by consumer records, not shutdown IO');
+      if(failure==='write-false'||failure==='write-pending'){
+        assert.equal(attempted,1,'one best-effort write, no retry');assert.equal(ends,0,'never wait on pending write');
+      }
     }finally{net.createConnection=connect;client?.destroy();}
   }
   writeMarker(activation);mode='silent';calls=[];
@@ -158,6 +181,18 @@ try{
   assert.equal(a.session.id,'root-a');assert.equal(b.session.id,'root-b');
 
   const native=profile;
+  for(const mode of ['tui','rpc','print']){
+    assert.equal(nativePayload(native,'start',{reason:'startup'},{...context(),mode},{id:'w',seq:1}).native_mode,mode);
+  }
+  for(const mode of [undefined,null,'foreground','NEVER ECHO MODE']){
+    const ctx={...context(),mode,hasUI:true,argv:['--mode','rpc']};
+    const fact=nativePayload(native,'start',{reason:'startup'},ctx,{id:'w',seq:1});
+    assert.equal(fact.native_mode,'unknown','never infer mode from hasUI, profile or argv');
+    assert.ok(!JSON.stringify(fact).includes('NEVER'));
+  }
+  const badMode={...context(),get mode(){throw Error('NEVER ECHO MODE ERROR');}};
+  assert.equal(nativePayload(native,'start',{reason:'startup'},badMode,{id:'w',seq:1}).native_mode,'unknown');
+  assert.equal(nativePayload(native,'start',{reason:'unsupported'},{...context(),mode:'rpc'},{id:'w',seq:1}).native_mode,'rpc');
   const ephemeral={cwd:'/native/project',sessionManager:{getSessionId:()=> 'ephemeral',getSessionFile:()=>undefined}};
   assert.equal(nativePayload(native,'start',{reason:'new',previousSessionFile:'/previous'},ephemeral,{id:'w',seq:1}).session.file,undefined);
   assert.equal(nativePayload(native,'shutdown',{reason:'unsupported'},context(),{id:'w',seq:2}).event,'unknown');

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -23,26 +24,75 @@ class PiSessionObserver(unittest.TestCase):
         self.assertEqual(result.stderr, '')
         self.assertIn('PASS Pi identity observer', result.stdout)
 
-    def qualify_sdk(self, variable, profile, version, cli=False):
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('cc'), 'slow-filesystem control needs Linux cc')
+    def test_no_filesystem_lifetime(self):
+        with tempfile.TemporaryDirectory(prefix='vql-') as home:
+            root = Path(home)
+            marker = root / 'activation.json'
+            marker.write_text(json.dumps(dict(v=1, id='p', revision=1, family='pi', integration='identity-only',
+                                             enabled=True, installed_asset_revision='fixture')))
+            marker.chmod(0o600)
+            library = root / 'slow.so'
+            env = {'HOME': home, 'PATH': os.environ.get('PATH', ''), 'NODE_NO_WARNINGS': '1'}
+            compiled = subprocess.run([shutil.which('cc'), '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
+                                       str(Path(__file__).with_name('pi_session_slowfs.c')), '-ldl', '-o', str(library)],
+                                      env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            env.update(LD_PRELOAD=str(library), OBSERVER_MARKER=str(marker), OBSERVER_SLOW_OPEN='1')
+            began = time.monotonic()
+            control = subprocess.run([shutil.which('node'), '-e',
+                                      'require("node:fs").closeSync(require("node:fs").openSync(process.env.OBSERVER_MARKER,"r"))'],
+                                     env=env, capture_output=True, text=True, timeout=3)
+            self.assertEqual(control.returncode, 0, control.stderr)
+            self.assertGreaterEqual(time.monotonic() - began, 0.5, 'prove the private 600 ms interposer is active')
+            for kind in ('startup', 'shutdown'):
+                began = time.monotonic()
+                result = subprocess.run([shutil.which('node'), '--experimental-strip-types',
+                                         str(Path(__file__).with_name('pi_session_lifetime.mjs')), kind],
+                                        env=env, capture_output=True, text=True, timeout=3)
+                lifetime = time.monotonic() - began
+                self.assertEqual(result.returncode, 0, result.stderr)
+                receipt = json.loads(result.stdout)
+                self.assertLess(lifetime, 0.2, (kind, lifetime, receipt))
+                self.assertLess(receipt['callback_ms'], 200)
+                self.assertEqual(receipt['events'], ['start'] if kind == 'startup' else ['start', 'end'])
+                self.assertEqual(receipt['native_execution'], 'fixture-only')
+
+    def qualify_sdk(self, variable, profile, version, cli=False, tui=False):
         package = os.environ.get(variable)
         if not package:
             self.skipTest('explicit selected native package required: ' + variable)
         with tempfile.TemporaryDirectory(prefix='vqro-observer-native-home-') as home:
             env = {'HOME': home, 'PATH': os.environ.get('PATH', ''), 'NODE_NO_WARNINGS': '1', 'PI_OFFLINE': '1'}
-            result = subprocess.run([shutil.which('node'), '--experimental-strip-types',
-                                     str(Path(__file__).with_name('pi_session_cli.mjs' if cli else 'pi_session_native.mjs')), package, profile],
-                                    env=env, capture_output=True, text=True, timeout=20)
+            if tui:
+                argv = [sys.executable, str(Path(__file__).with_name('pi_session_tui.py')), package, profile]
+            else:
+                argv = [shutil.which('node'), '--experimental-strip-types',
+                        str(Path(__file__).with_name('pi_session_cli.mjs' if cli else 'pi_session_native.mjs')), package, profile]
+            result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=90 if tui else 20)
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = json.loads(result.stdout)
         self.assertEqual((receipt['profile'], receipt['version']), (profile, version))
         self.assertEqual(receipt['platform'], 'macos' if sys.platform == 'darwin' else sys.platform)
-        if cli:
+        if cli or tui:
             self.assertTrue(receipt['qualified'], receipt)
             self.assertTrue(receipt['lifecycle_qualified'], receipt)
+            self.assertEqual(receipt['native_mode'], 'tui' if tui else 'rpc')
             self.assertEqual(receipt['native_execution'], 'private-native')
-            self.assertTrue(receipt['idle_without_model_turn'])
-            self.assertTrue(receipt['quit_end_delivered'])
-            self.assertTrue(receipt['all_transitions_delivered'])
+            if tui:
+                self.assertEqual(receipt['qualification_status'], 'qualified')
+                self.assertTrue(receipt['autoload_start_qualified'])
+                self.assertTrue(receipt['start_end_qualified'])
+                self.assertTrue(receipt['transitions_qualified'])
+                self.assertEqual(receipt['model_turns'], 0)
+                self.assertFalse(receipt['model_configuration_supplied'])
+                self.assertEqual(receipt['exit_code'], 0)
+                self.assertEqual(receipt['native_context']['mode'], 'tui')
+                self.assertEqual(receipt['tested_events'], ['start', 'new', 'resume', 'fork', 'reload', 'normal-quit'])
+            else:
+                self.assertTrue(receipt['idle_without_model_turn'])
+                self.assertTrue(receipt['quit_end_delivered'])
+                self.assertTrue(receipt['all_transitions_delivered'])
         else:
             self.assertFalse(receipt['lifecycle_qualified'])
             self.assertEqual(receipt['native_execution'], 'fixture-only')
@@ -60,6 +110,12 @@ class PiSessionObserver(unittest.TestCase):
 
     def test_explicit_pi1_cli_qualification(self):
         self.qualify_sdk('VQRO_OBSERVER_PI1_PACKAGE', 'pi1', '1.5.2', cli=True)
+
+    def test_explicit_pi_tui_qualification(self):
+        self.qualify_sdk('VQRO_OBSERVER_PI_PACKAGE', 'pi', '0.87.0', tui=True)
+
+    def test_explicit_pi1_tui_qualification(self):
+        self.qualify_sdk('VQRO_OBSERVER_PI1_PACKAGE', 'pi1', '1.5.2', tui=True)
 
 
 if __name__ == '__main__':

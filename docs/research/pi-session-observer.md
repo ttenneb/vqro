@@ -10,16 +10,21 @@ Callbacks first require both explicit `VQRO_SOCKET` and `VQRO_OBSERVATION_CONTEX
 launch contexts (`VQRO_AGENT` / `VQRO_TIER1_LAUNCH`) are inert. There is no default endpoint, principal fallback,
 core autostart, configuration/store discovery, input, prompt/body, grant, command or workspace mutation.
 
-Only the one supplied activation marker is read, at most 4097 bytes, after context presence: asynchronously for
-start, synchronously for shutdown. A regular, private, owner-matching, single-link file must match
-v/id/revision/family/integration/enabled and have nonempty installed_asset_revision of at most 256 UTF-8 bytes. A missing/disabled/mismatched marker is inert on the next callback;
-the consumer must independently reject stale/in-flight facts. Source configuration is never written.
+The observer performs NO filesystem operation on start or shutdown. Endpoint and pane credential come only
+from inherited explicit environment; profile id/revision are installed literals, and session/mode are native
+in-memory API facts. Legacy activation_path remains installer-ABI-compatible but is never accessed. All
+activation/revocation authority belongs to the consumer, which must reject disabled/stale/in-flight facts and
+old eligibility against its own current activation/revision records. Settings must commit public registry
+withdrawal before filesystem cleanup; deleting a marker alone is not authoritative revocation. An already-running
+revoked runtime may still send local metadata into the raw event stream; the consumer discards it for eligibility.
+There is no stop-before-wire confidentiality claim. Source configuration is never written.
 
 A start publication has one unref'd 200 ms attempt; callbacks return without awaiting network. A verified,
-publication-ACKed socket may remain idle and unref'd, with no idle timer or supervision. Shutdown rechecks the
-marker synchronously and makes at most one small best-effort write on that same healthy idle socket, then closes
-it. It creates no connection, timer, network await or retry. Dead/backpressured sockets and revoked markers yield
-a real gap, never synthetic end. The marker read is byte-bounded, not a hard real-time filesystem guarantee.
+publication-ACKed socket may remain idle and unref'd, with no idle timer or supervision. Shutdown makes at most
+one small best-effort write on that same healthy idle socket, then closes it. It creates no connection, timer,
+filesystem request, network await or retry. Dead/backpressured sockets, including a pending write below the
+high-water mark, yield a real gap, never synthetic end. No marker worker/request can linger after natural exit.
+The deadline is checked again before hello/publication/ACK acceptance; late responses never become success.
 No reconnect, resend or application queue is introduced. Stream is exactly `agent-session`. Only a hello advertising `ability/vqro.terminal-observation@1` and returning
 `observation:{verified:true,resource,provider,terminal_incarnation,context_id,epoch}` permits publication.
 Missing/partial/unverified binding is not success. Core binding fields are not native root/process evidence and
@@ -30,6 +35,9 @@ are never supplied as a pane assertion by the observer. Publication ACK is not n
 - `session_start`: exact `getSessionId()`, optional `getSessionFile()`, `ctx.cwd`, native reason. Only native
   new/resume/fork `previousSessionFile` supplies `previous.file`; no transcript/header search or filename guess.
 - `session_shutdown`: native quit becomes end; reload/new/resume/fork becomes transition, not inferred end.
+- `native_mode` is read once from actual native `ctx.mode`: tui/rpc/print, otherwise unknown (also on a missing
+  or throwing getter). Profile configuration, argv, branding and hasUI never manufacture it. Mode-scoped
+  qualification must match this field; missing/unknown mode cannot inherit an earlier eligible selection.
 - An owning native AgentSession is a native-root, **not OS foreground/root process**. Independently started
   nested/parallel runtimes get independent writer identities and compete; no PID/ancestry inference is made.
 - Missing/invalid/unsupported native data becomes unknown/session:null/source:invalid_native_payload. It never
@@ -71,15 +79,39 @@ The coordinator approved the narrow retained-socket/synchronous-marker repair, w
 shutdown wait. Corrected real private controls observe startup, all four native transitions and matching new
 starts, and quit end for both versions; receipts bind the exact observer source hash. Each actual CLI receipt
 states the exact version/platform and `lifecycle_qualified`; it is true only when those actual start/end/transition
-controls pass on Linux or macOS. SDK/controller receipts always state `lifecycle_qualified:false` and
+controls pass on the actual Linux or macOS runner in the receipt's explicit `native_mode` (`rpc` or `tui`).
+RPC evidence never qualifies TUI mode. SDK/controller receipts always state `lifecycle_qualified:false` and
 `native_execution:"fixture-only"`, even when their own tests pass. Missing/false lifecycle qualification must not
 be upgraded from source/API/fake evidence. The fixture lets a healthy
 start ACK settle before issuing controls; this is not a delay in the observer or native shutdown path.
 
-Dead/backpressured/pending-unverified connections, partial publication ACK and revoked marker controls remain
-fail-closed with no new connection, timer, resend or synthetic end. A missing report still means unknown. TUI
-execution, a real new-core/backend composition and native macOS execution remain separate/unqualified; native
-RPC qualification does not override their gates or authorize installation.
+Dead/backpressured/pending-unverified connections and partial publication ACK controls remain
+fail-closed with no new connection, timer, resend or synthetic end. Revoked profile packets are consumer-rejected;
+shutdown no longer accesses the activation file. A missing report still means unknown.
+A real new-core/backend composition and native macOS execution remain separate/unqualified; native RPC
+qualification does not override another mode/platform or authorize installation.
+
+### Actual no-model-turn TUI controls
+
+`tests/pi_session_tui.py` runs each selected real CLI without a mode override in a private stdlib PTY, HOME,
+agent/agent1 config, empty cwd and custom private session directory. Global autoload is exercised, not explicit
+`-e` loading. An independent private audit records native `ctx.mode == "tui"`, `ctx.hasUI` and idle state. Native
+built-in model metadata may exist without supplied model/auth configuration; this is not a model call or login.
+A before_agent_start audit must stay absent throughout.
+
+Only native lifecycle commands/keys are sent: `/new`, `/resume` plus the private session picker, `/fork` plus its
+private message picker, `/reload`, and empty-editor Ctrl-D. A fixture is generated by the selected version's
+SessionManager in the private directory; no real session is read and no conversation prompt is submitted. The
+fork's prefilled synthetic draft is cleared with one native clear key before another command. Native command
+branches/key definitions are source checked separately in both installed versions, and identities/previous files
+are asserted from actual received packets. Connection close is never counted as end.
+
+Per-mode receipts keep tested_events explicit. TUI lifecycle_qualified becomes true only after start, all four
+transitions and matching starts, and same-session normal quit with exit0; otherwise it stays not-qualifiable.
+Both selected Linux versions pass these controls without a model turn. TUI control itself required no transport
+change. The follow-up source adds actual-context `native_mode` and removes ALL observer filesystem work;
+fresh RPC/TUI receipts bind its new source hash. Earlier source hashes and RPC-only receipts remain distinct historical evidence, not
+qualification of the new bytes or another mode.
 
 Initial isolated Node 22 type-stripping imports measured approximately 22–23 ms; corrected-source receipts
 measured 23.6 ms (Pi) / 23.2 ms (Pi1). Initial real private RPC startup
@@ -87,10 +119,27 @@ with observer measured approximately 374 ms (Pi) / 382 ms (Pi1); corrected saved
 349 / 357 ms. These include native application startup, use different fixtures, and are **not an incremental
 observer overhead measurement or an SLA**. No zero-latency claim or timing/scale certification is made.
 
+## Filesystem lifetime correction
+
+Platform review found async marker IO retained natural Node exit past the logical budget and synchronous
+shutdown verification blocked the callback. An unref Worker still measured 684 ms under a private 600 ms open
+interposer; removing only shutdown filesystem work still left startup at 889.9 ms. Those are historical HOLDs,
+not qualifying evidence. The coordinator then moved ALL activation/revocation enforcement to consumer records
+and ruled out observer filesystem work entirely; no sidecar, timer supervision or lifetime exception was added.
+
+The new no-filesystem source under the same interposer measured 104.8–110.1 ms total child at startup and
+101.8–107.5 ms at shutdown (three each); callbacks were 1.15–1.22 / 0.046–0.060 ms. Start/end packets still arrived.
+`test_no_filesystem_lifetime` compiles the Linux-only owned-path interposer privately, proves its 600 ms delay
+actually works, then requires both callback and whole child exit under 200 ms. Public-API spies also forbid all
+sync/async fs functions throughout start and shutdown. These are local bound regressions, not macOS, core
+composition, installation or timing/scale certification.
+
 ## Reproduction
 
 `python3 -m unittest discover -s tests -p test_pi_session_observer.py` runs private API/wire fakes. Set explicit
 `VQRO_OBSERVER_PI_PACKAGE` and `VQRO_OBSERVER_PI1_PACKAGE` to selected package roots to opt into the separate native
 SDK and real private CLI tests; absence is a skip, not qualification. `node --experimental-strip-types tests/pi_session_cli.mjs
-<selected-package-root> <pi|pi1>` emits a private real-CLI receipt including the quit gap. Use a scrubbed environment
-and private HOME; these controls never install into or inspect the user's runtime configuration.
+<selected-package-root> <pi|pi1>` emits a private real RPC CLI receipt. `python3 tests/pi_session_tui.py
+<selected-package-root> <pi|pi1>` emits the separate private TUI receipt, including explicit partial coverage if
+any native control cannot run model-free. Use a scrubbed environment and private HOME; these controls never
+install into or inspect the user's runtime configuration.

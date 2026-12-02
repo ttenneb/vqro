@@ -106,7 +106,7 @@ try{
     const packet=packets.find(p=>p.session?.id===event.id&&p.source===event.reason&&
       p.event===(event.event==='session_start'?'start':event.reason==='quit'?'end':'transition'));
     assert.ok(packet,JSON.stringify(event));assert.equal(packet.session.cwd,root);assert.equal(packet.profile,profile.profile);
-    assert.equal(packet.root,'native-root');if(event.previous)assert.equal(packet.previous.file,event.previous);
+    assert.equal(packet.root,'native-root');assert.equal(packet.native_mode,'print','actual native runner default, not profile inference');if(event.previous)assert.equal(packet.previous.file,event.previous);
   }
   const sources=['dist/core/extensions/types.d.ts','dist/core/extensions/runner.js','dist/core/agent-session-runtime.js','dist/core/agent-session.js'];
   const hashes=Object.fromEntries(sources.map(name=>[name,createHash('sha256').update(fs.readFileSync(path.join(packageRoot,name))).digest('hex')]));
