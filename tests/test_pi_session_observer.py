@@ -58,7 +58,7 @@ class PiSessionObserver(unittest.TestCase):
                 self.assertEqual(receipt['events'], ['start'] if kind == 'startup' else ['start', 'end'])
                 self.assertEqual(receipt['native_execution'], 'fixture-only')
 
-    def qualify_sdk(self, variable, profile, version, cli=False, tui=False):
+    def qualify_sdk(self, variable, profile, version, cli=False, tui=False, exact_session=False):
         package = os.environ.get(variable)
         if not package:
             self.skipTest('explicit selected native package required: ' + variable)
@@ -66,6 +66,8 @@ class PiSessionObserver(unittest.TestCase):
             env = {'HOME': home, 'PATH': os.environ.get('PATH', ''), 'NODE_NO_WARNINGS': '1', 'PI_OFFLINE': '1'}
             if tui:
                 argv = [sys.executable, str(Path(__file__).with_name('pi_session_tui.py')), package, profile]
+                if exact_session:
+                    argv.append('--exact-session')
             else:
                 argv = [shutil.which('node'), '--experimental-strip-types',
                         str(Path(__file__).with_name('pi_session_cli.mjs' if cli else 'pi_session_native.mjs')), package, profile]
@@ -76,19 +78,30 @@ class PiSessionObserver(unittest.TestCase):
         self.assertEqual(receipt['platform'], 'macos' if sys.platform == 'darwin' else sys.platform)
         if cli or tui:
             self.assertTrue(receipt['qualified'], receipt)
-            self.assertTrue(receipt['lifecycle_qualified'], receipt)
+            self.assertEqual(receipt['lifecycle_qualified'], not exact_session, receipt)
             self.assertEqual(receipt['native_mode'], 'tui' if tui else 'rpc')
             self.assertEqual(receipt['native_execution'], 'private-native')
             if tui:
                 self.assertEqual(receipt['qualification_status'], 'qualified')
                 self.assertTrue(receipt['autoload_start_qualified'])
                 self.assertTrue(receipt['start_end_qualified'])
-                self.assertTrue(receipt['transitions_qualified'])
+                self.assertEqual(receipt['transitions_qualified'], not exact_session)
                 self.assertEqual(receipt['model_turns'], 0)
                 self.assertFalse(receipt['model_configuration_supplied'])
                 self.assertEqual(receipt['exit_code'], 0)
                 self.assertEqual(receipt['native_context']['mode'], 'tui')
-                self.assertEqual(receipt['tested_events'], ['start', 'new', 'resume', 'fork', 'reload', 'normal-quit'])
+                if exact_session:
+                    self.assertTrue(receipt['saved_session_idle_resume_qualified'])
+                    self.assertTrue(receipt['ordinary_extension_loaded'])
+                    self.assertEqual(receipt['actual_start_native'], receipt['expected_native'])
+                    self.assertEqual(receipt['actual_end_native'], receipt['expected_native'])
+                    self.assertEqual(receipt['qualification_scope'], 'saved-session-idle-resume')
+                    self.assertEqual(receipt['tested_events'], ['saved-session-start', 'normal-quit'])
+                    self.assertIn('--session', receipt['native_argv'])
+                    for option in ('-e', '--extension', '--no-extensions', '--session-dir'):
+                        self.assertNotIn(option, receipt['native_argv'])
+                else:
+                    self.assertEqual(receipt['tested_events'], ['start', 'new', 'resume', 'fork', 'reload', 'normal-quit'])
             else:
                 self.assertTrue(receipt['idle_without_model_turn'])
                 self.assertTrue(receipt['quit_end_delivered'])
@@ -116,6 +129,12 @@ class PiSessionObserver(unittest.TestCase):
 
     def test_explicit_pi1_tui_qualification(self):
         self.qualify_sdk('VQRO_OBSERVER_PI1_PACKAGE', 'pi1', '1.5.2', tui=True)
+
+    def test_explicit_pi_exact_session_tui(self):
+        self.qualify_sdk('VQRO_OBSERVER_PI_PACKAGE', 'pi', '0.87.0', tui=True, exact_session=True)
+
+    def test_explicit_pi1_exact_session_tui(self):
+        self.qualify_sdk('VQRO_OBSERVER_PI1_PACKAGE', 'pi1', '1.5.2', tui=True, exact_session=True)
 
 
 if __name__ == '__main__':

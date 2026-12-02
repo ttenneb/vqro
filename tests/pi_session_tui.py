@@ -22,7 +22,7 @@ class ControlFailure(RuntimeError):
     pass
 
 
-def run(package, profile):
+def run(package, profile, exact_session=False):
     if sys.platform not in ('linux', 'darwin'):
         return {'profile': profile, 'native_mode': 'tui', 'platform': sys.platform,
                 'lifecycle_qualified': False, 'qualified': False, 'reason': 'unsupported_platform'}
@@ -52,6 +52,7 @@ def run(package, profile):
         cwd.mkdir()
         endpoint, activation = root / 's', root / 'activation.json'
         audit, model_audit = root / 'tui-audit.json', root / 'unexpected-model-turn'
+        other_extension = root / 'ordinary-extension-loaded'
         identity = profile + '-private-tui'
         activation.write_text(json.dumps({'v': 1, 'id': identity, 'revision': 1, 'family': 'pi',
             'integration': 'identity-only', 'enabled': True, 'installed_asset_revision': 'fixture'}), encoding='utf-8')
@@ -60,7 +61,13 @@ def run(package, profile):
         if observer.count(sentinel) != 1:
             raise AssertionError('observer substitution sentinel is not unique')
         selected = {'profile': identity, 'profile_revision': 1, 'activation_path': str(activation)}
-        (config / 'extensions' / 'vqro-session.ts').write_text(observer.replace(sentinel, json.dumps(selected)), encoding='utf-8')
+        compiled = observer.replace(sentinel, json.dumps(selected)).encode('utf-8')
+        installed = config / 'extensions' / 'vqro-session.ts'
+        installed.write_bytes(compiled)
+        receipt['installed_observer'] = {'path': str(installed), 'sha256': hashlib.sha256(compiled).hexdigest()}
+        (config / 'extensions' / 'qualification-other.ts').write_text(
+            'import fs from "node:fs";export default function(pi){pi.on("session_start",()=>fs.writeFileSync('
+            + json.dumps(str(other_extension)) + ',"loaded",{mode:0o600}));}', encoding='utf-8')
         # Audit genuine idle TUI context/no model turn. Built-in model metadata is not a model call or login.
         (config / 'extensions' / 'qualification-audit.ts').write_text(
             'import fs from "node:fs"; export default function(pi) {'
@@ -109,14 +116,22 @@ console.log(JSON.stringify({file:m.getSessionFile(),id:m.getSessionId(),entry}))
             return receipt
         fixture = json.loads(seeded.stdout)
         env.update(VQRO_SOCKET=str(endpoint), VQRO_OBSERVATION_CONTEXT='private-tui-fixture')
+        argv = [node, str(cli), '--offline', '--no-tools', '--no-skills', '--no-context-files', '--no-prompt-templates']
+        if exact_session:
+            argv.extend(['--session', fixture['file']])
+            receipt.update(qualification_scope='saved-session-idle-resume', saved_session_idle_resume_qualified=False,
+                           expected_native={'id': fixture['id'], 'file': fixture['file'], 'cwd': str(cwd)})
+        else:
+            argv.extend(['--session-dir', str(sessions)])
+        assert not any(flag in argv for flag in ('-e', '--extension', '--no-extensions'))
+        receipt['native_argv'] = argv
         began = time.monotonic()
         pid, master = pty.fork()
         if pid == 0:
             if not os.isatty(0) or not os.isatty(1):
                 os._exit(126)
             os.chdir(cwd)
-            os.execvpe(node, [node, str(cli), '--offline', '--no-tools', '--no-skills', '--no-context-files',
-                              '--no-prompt-templates', '--session-dir', str(sessions)], env)
+            os.execvpe(node, argv, env)
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 120, 0, 0))
         os.set_blocking(master, False)
         selector.register(master, selectors.EVENT_READ, 'pty')
@@ -237,7 +252,32 @@ console.log(JSON.stringify({file:m.getSessionFile(),id:m.getSessionId(),entry}))
                     and start.get('native_mode') == 'tui'
                     and start.get('session', {}).get('cwd') == str(cwd) and bool(start.get('session', {}).get('id')))
                 pump(1.5)  # let the real renderer and publication ACK settle; not a native shutdown wait
-                if receipt['autoload_start_qualified'] and child_status is None and not model_audit.exists():
+                if exact_session:
+                    expected_native = receipt['expected_native']
+                    receipt['ordinary_extension_loaded'] = other_extension.is_file()
+                    receipt['actual_start_native'] = start.get('session')
+                    matches = start.get('session') == expected_native
+                    if (receipt['autoload_start_qualified'] and matches and receipt['ordinary_extension_loaded']
+                            and child_status is None and not model_audit.exists()):
+                        key(b'\x04')
+                        receipt['normal_quit_control'] = 'ctrl-d-empty-editor'
+                        deadline = time.monotonic() + 5
+                        while time.monotonic() < deadline and child_status is None:
+                            pump(0.1)
+                        pump(0.1)
+                        end = next((item for item in packets if item.get('event') == 'end' and item.get('source') == 'quit'
+                                    and item.get('session') == expected_native and item.get('native_mode') == 'tui'), None)
+                        receipt['actual_end_native'] = end.get('session') if end else None
+                        receipt['start_end_qualified'] = child_status == 0 and end is not None and not model_audit.exists()
+                        receipt['saved_session_idle_resume_qualified'] = receipt['start_end_qualified']
+                        receipt['qualified'] = receipt['saved_session_idle_resume_qualified']
+                        receipt['qualification_status'] = 'qualified' if receipt['qualified'] else 'not-qualifiable'
+                        receipt['tested_events'] = ['saved-session-start', 'normal-quit'] if receipt['qualified'] else ['saved-session-start']
+                        receipt['reason'] = None if receipt['qualified'] else 'exact_session_normal_quit_unqualified'
+                        # This receipt does not borrow transition/core/bundle/installer evidence.
+                    else:
+                        receipt['reason'] = 'exact_session_identity_idle_or_autoload_mismatch'
+                elif receipt['autoload_start_qualified'] and child_status is None and not model_audit.exists():
                     def ensure(condition, reason):
                         if not condition:
                             raise ControlFailure(reason)
@@ -323,5 +363,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('package')
     parser.add_argument('profile', choices=('pi', 'pi1'))
+    parser.add_argument('--exact-session', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(run(args.package, args.profile), separators=(',', ':')))
+    print(json.dumps(run(args.package, args.profile, args.exact_session), separators=(',', ':')))
