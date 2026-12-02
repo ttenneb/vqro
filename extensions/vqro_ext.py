@@ -148,7 +148,9 @@ class Vqro:
         self.principal = os.environ.get("VQRO_PRINCIPAL") if principal is None else principal
         self.endpoint = path
         self.sock = connect_endpoint(path)
-        self.file = self.sock.makefile("rwb", buffering=0)
+        # SocketIO.readline on an unbuffered stream performs one recv per byte.
+        # Only the reader uses this bounded buffer; writes stay on sendall below.
+        self.file = self.sock.makefile("rb", buffering=64 * 1024)
         self.lock = threading.Lock()
         self.next = 1
         self.waiting = {}

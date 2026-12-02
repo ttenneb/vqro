@@ -1,0 +1,56 @@
+"""Bounded SDK read buffering: deterministic I/O counts, not timing budgets."""
+import io
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+from vqro_ext import Vqro, MAX_RECORD_BYTES
+
+
+class CountingInput(io.RawIOBase):
+    def __init__(self, data):
+        self.data, self.position, self.reads = data, 0, 0
+
+    def readable(self):
+        return True
+
+    def readinto(self, destination):
+        self.reads += 1
+        take = min(len(destination), len(self.data) - self.position)
+        destination[:take] = self.data[self.position:self.position + take]
+        self.position += take
+        return take
+
+
+class InputBufferTests(unittest.TestCase):
+    def test_large_reply_is_chunk_read_without_changing_line_or_send_order(self):
+        first = b'{"result":"' + b'x' * (512 * 1024) + b'"}\n'
+        second = b'{"method":"next"}\n'
+        raw = CountingInput(first + second)
+        sent = []
+        class Socket:
+            def makefile(self, mode, buffering):
+                if mode != 'rb' or buffering != 64 * 1024:
+                    raise AssertionError('SDK needs one bounded read-only input buffer')
+                return io.BufferedReader(raw, buffer_size=buffering)
+            def sendall(self, data):
+                sent.append(data)
+        with patch('vqro_ext.connect_endpoint', return_value=Socket()), patch('vqro_ext.threading.Thread.start'):
+            client = Vqro('private-unused-endpoint', None)
+        try:
+            self.assertEqual(client.file.readline(MAX_RECORD_BYTES + 1), first)
+            self.assertEqual(client.file.readline(MAX_RECORD_BYTES + 1), second)
+            self.assertLessEqual(raw.reads, 10, 'one recv per byte must not return')
+            self.assertFalse(client.file.writable())
+            client._send({'jsonrpc': '2.0', 'id': 1, 'method': 'hello'})
+            self.assertEqual(json.loads(sent[0]), {'jsonrpc': '2.0', 'id': 1, 'method': 'hello'})
+            self.assertTrue(sent[0].endswith(b'\n'))
+        finally:
+            client.file.close()
+
+
+if __name__ == '__main__':
+    unittest.main()
