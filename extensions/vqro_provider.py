@@ -40,11 +40,15 @@ def _diagnostic_text(value):
 
 
 def diagnostic_data(value):
-    """Diagnostic JSON copy: redact known credential values/echoes, NEVER change keys or wire evidence."""
+    """Diagnostic copy: redact values and DROP literal secret-keyed entries.
+
+    Dropping avoids key collisions/overwrites; raw evidence and wire data remain unchanged.
+    """
     text = _diagnostic_text(value)
     def redact(node):
         if isinstance(node, dict):
-            return {key: "[redacted]" if key in _CREDENTIAL_FIELDS else redact(item) for key, item in node.items()}
+            return {key: "[redacted]" if key in _CREDENTIAL_FIELDS else redact(item)
+                    for key, item in node.items() if not isinstance(key, str) or text(key) == key}
         if isinstance(node, list):
             return [redact(item) for item in node]
         return text(node) if isinstance(node, str) else node

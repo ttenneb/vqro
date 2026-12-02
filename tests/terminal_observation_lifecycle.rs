@@ -1,6 +1,6 @@
 //! Private fake-provider controls; no native processes, model calls or user backend.
 #![cfg(unix)]
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use vqro::{
     client,
     core::Shared,
@@ -127,10 +127,12 @@ async fn pending_spawn_binds_before_positive_hello_even_with_empty_native_incarn
     let result = task.await.unwrap().unwrap();
     let (peer, _, hello) = reporter.await.unwrap().unwrap();
     assert_eq!(hello["observation"]["verified"], true);
-    assert!(hello["observation"]["terminal_incarnation"]
-        .as_str()
-        .unwrap()
-        .starts_with("term1-"));
+    assert!(
+        hello["observation"]["terminal_incarnation"]
+            .as_str()
+            .unwrap()
+            .starts_with("term1-")
+    );
     assert_eq!(result["resource"]["observation"], "bound");
     peer.call("terminal.observe", packet("one")).await.unwrap();
     f.stop().await;
@@ -368,9 +370,11 @@ async fn env_false_is_explicit_no_dispatch_then_plain_shell_is_visibly_unsupport
     let Some(Incoming::Request { id, params, .. }) = f.requests.recv().await else {
         panic!("plain spawn")
     };
-    assert!(params["args"]["env"]
-        .get("VQRO_OBSERVATION_CONTEXT")
-        .is_none());
+    assert!(
+        params["args"]["env"]
+            .get("VQRO_OBSERVATION_CONTEXT")
+            .is_none()
+    );
     f.complete(id);
     assert_eq!(
         task.await.unwrap().unwrap()["resource"]["observation"],
@@ -385,11 +389,12 @@ async fn raw_spawn_shadows_service_environment_and_cannot_supply_reserved_key_in
     for key in ["VQRO_OBSERVATION_CONTEXT", "vqro_observation_context"] {
         let mut env = json!({});
         env[key] = json!("copied");
-        assert!(f
-            .control
-            .call("resource.spawn", json!({"provider":"observed","env":env}))
-            .await
-            .is_err());
+        assert!(
+            f.control
+                .call("resource.spawn", json!({"provider":"observed","env":env}))
+                .await
+                .is_err()
+        );
     }
     let task = tokio::spawn({
         let c = f.control.clone();
@@ -413,14 +418,15 @@ async fn raw_spawn_shadows_service_environment_and_cannot_supply_reserved_key_in
 #[tokio::test]
 async fn payload_bounds_reserved_env_and_backend_error_echo_cannot_expose_credential() {
     let mut f = Fixture::new(true).await;
-    assert!(f
-        .control
-        .call(
-            "resource.spawn",
-            json!({"provider":"observed","env":{"VQRO_OBSERVATION_CONTEXT":"forged"}})
-        )
-        .await
-        .is_err());
+    assert!(
+        f.control
+            .call(
+                "resource.spawn",
+                json!({"provider":"observed","env":{"VQRO_OBSERVATION_CONTEXT":"forged"}})
+            )
+            .await
+            .is_err()
+    );
     let (task, id, proof) = f.begin().await;
     f.complete(id);
     task.await.unwrap().unwrap();
@@ -440,18 +446,40 @@ async fn payload_bounds_reserved_env_and_backend_error_echo_cannot_expose_creden
     assert!(reporter.call("terminal.observe", wide).await.is_err());
     let (task, id, second) = f.begin().await;
     let mut error = vqro::rpc::RpcError::new("rejected", format!("native echo {second}"));
-    error.data.as_mut().unwrap()["echo"] = json!({"env":second});
+    let mut echo = json!({"VQRO_OBSERVATION_CONTEXT":second,"[redacted]":"kept-whole","native-key-[redacted]":"kept-prefix","nested":[{"safe":"kept-nested"}]});
+    echo[second.as_str()] = json!("drop-whole-key");
+    echo[format!("native-key-{second}")] = json!([second]);
+    echo["nested"][0][format!("deep-{second}-suffix")] = json!({"value":second});
+    // WireBackend deliberately normalizes native errors and discards raw data.
+    // Exercise the actual public reply/effect path using its preserved message,
+    // while serde-object key/collision behavior has its direct redactor control.
+    error.message = format!(
+        "native echo {second}: {}",
+        serde_json::to_string(&echo).unwrap()
+    );
+    error.data.as_mut().unwrap()["echo"] = echo;
     f.native.respond(id, Err(error));
     let error = task.await.unwrap().unwrap_err();
-    assert!(!serde_json::to_string(&error).unwrap().contains(&second));
-    assert!(!f
-        .core
-        .lock()
-        .unwrap()
-        .events_since(0)
-        .unwrap()
-        .iter()
-        .any(|e| e.to_string().contains(&second)));
+    let public_reply = serde_json::to_string(&error).unwrap();
+    assert!(
+        !public_reply.contains(&second),
+        "literal owned proof must not survive in a reply key/value"
+    );
+    for retained in ["kept-whole", "kept-prefix", "kept-nested"] {
+        assert!(
+            public_reply.contains(retained),
+            "safe collision entry preserved"
+        );
+    }
+    assert!(
+        !f.core
+            .lock()
+            .unwrap()
+            .events_since(0)
+            .unwrap()
+            .iter()
+            .any(|e| e.to_string().contains(&second))
+    );
     f.stop().await;
     reporter.close();
 }

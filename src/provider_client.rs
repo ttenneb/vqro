@@ -65,6 +65,20 @@ impl ProviderError {
     }
 }
 
+#[cfg(test)]
+mod observation_diagnostic_tests {
+    use super::*;
+    #[test]
+    fn literal_credential_keys_are_dropped_without_colliding_or_changing_raw_evidence(){
+        let proof=format!("obs1-{}","a".repeat(64));
+        let mut nested=json!({"[redacted]":"keep-whole","prefix-[redacted]":"keep-prefix"});
+        nested[proof.as_str()]=json!("drop-whole");nested[format!("prefix-{proof}")]=json!([{(proof.as_str()):proof}]);
+        let error=ProviderError::new("refused",format!("echo {proof}")).with_data(json!({"VQRO_OBSERVATION_CONTEXT":proof,"nested":nested}));
+        let public=format!("{error:?}");assert!(!public.contains(&proof),"diagnostics must not echo literal key/value proof");
+        assert!(public.contains("keep-whole")&&public.contains("keep-prefix"));
+        assert!(error.data["nested"].get(&proof).is_some());assert_eq!(error.data["VQRO_OBSERVATION_CONTEXT"].as_str(),Some(proof.as_str()));
+    }
+}
 // Credentials remain available as evidence, but must not leak through routine diagnostics.
 fn diagnostic_data(value: &Value, secrets: &mut Vec<String>) -> Value {
     match value {
@@ -85,7 +99,11 @@ fn diagnostic_text(text: &str, secrets: &[String]) -> String {
 fn redact_echoes(value: &mut Value, secrets: &[String]) {
     match value {
         Value::String(text) => *text = diagnostic_text(text, secrets),
-        Value::Object(object) => { for value in object.values_mut() { redact_echoes(value, secrets); } }
+        Value::Object(object) => { object.retain(|key,value|{
+            // Diagnostic copy only: dropping avoids collisions with safe literal marker keys.
+            if secrets.iter().any(|secret|key.contains(secret)){return false;}
+            redact_echoes(value,secrets);true
+        }); }
         Value::Array(array) => { for value in array { redact_echoes(value, secrets); } }
         _ => {}
     }

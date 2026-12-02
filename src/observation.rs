@@ -5,11 +5,11 @@ use crate::{
     rpc::{Peer, RpcError},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{Semaphore, watch};
 
 /// Private field of the durable active resource identity; never part of public resource facts.
 #[derive(Clone, Serialize)]
@@ -215,13 +215,13 @@ pub(crate) async fn claim(core: &Shared, peer: &Peer, token: &str) -> Result<Cla
                 State::Ready => {
                     return bound(&mut core.lock().unwrap(), token)?.ok_or_else(|| {
                         RpcError::new("forbidden", "observation binding unavailable")
-                    })
+                    });
                 }
                 State::Invalid => {
                     return Err(RpcError::new(
                         "forbidden",
                         "observation spawn rejected or unconfirmed",
-                    ))
+                    ));
                 }
                 State::Pending => {
                     if pending.changed().await.is_err() {
@@ -239,9 +239,15 @@ pub(crate) fn redact_error(error: &mut RpcError, token: &str) {
         match value {
             Value::String(text) => *text = text.replace(token, "[redacted]"),
             Value::Object(map) => {
-                for value in map.values_mut() {
+                // Drop the complete secret-keyed diagnostic entry, not rename it:
+                // renaming could overwrite a pre-existing safe "[redacted]" key.
+                map.retain(|key, value| {
+                    if key.contains(token) {
+                        return false;
+                    }
                     redact(value, token);
-                }
+                    true
+                });
             }
             Value::Array(array) => {
                 for value in array {
@@ -306,6 +312,25 @@ pub(crate) fn publish(c: &mut Core, claim: &Claim, params: Value) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn serde_error_key_echo_is_dropped_without_marker_collision() {
+        let proof = format!("obs1-{}", "a".repeat(64));
+        let mut nested = json!({"[redacted]":"keep-whole","prefix-[redacted]":"keep-prefix","array":[{"safe":"keep-nested"}]});
+        nested[proof.as_str()] = json!(proof);
+        nested[format!("prefix-{proof}")] = json!("drop-prefix");
+        nested["array"][0][format!("deep-{proof}-suffix")] = json!(proof);
+        let mut error = RpcError::new("refused", format!("echo {proof}"));
+        error.data.as_mut().unwrap()["nested"] = nested;
+        redact_error(&mut error, &proof);
+        assert!(
+            !serde_json::to_string(&error).unwrap().contains(&proof),
+            "literal proof must not survive serde object keys or values"
+        );
+        assert_eq!(
+            error.data.as_ref().unwrap()["nested"],
+            json!({"[redacted]":"keep-whole","prefix-[redacted]":"keep-prefix","array":[{"safe":"keep-nested"}]})
+        );
+    }
     #[test]
     fn publication_slot_is_shared_across_connections_and_has_no_wait_queue() {
         let mut contexts = Contexts::default();

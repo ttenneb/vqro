@@ -57,6 +57,21 @@ class ObservationSDK(unittest.TestCase):
         self.assertFalse(_resend_safe('terminal.observe',{'v':1}))
 
 
+class DiagnosticCopies(unittest.TestCase):
+    def test_literal_proof_keys_values_and_collision_entries_are_safe(self):
+        from vqro_provider import ProviderError, diagnostic_data
+        proof = 'obs1-' + 'a'*64
+        raw = {'VQRO_OBSERVATION_CONTEXT':proof, 'nested':{
+            proof:'drop-whole', 'prefix-'+proof:[{'deep-'+proof:proof}],
+            '[redacted]':'keep-whole', 'prefix-[redacted]':'keep-prefix'}}
+        error = ProviderError('refused', 'echo '+proof, data=raw)
+        self.assertNotIn(proof, repr(error))
+        copied = diagnostic_data(raw)
+        self.assertEqual(copied['nested'], {'[redacted]':'keep-whole','prefix-[redacted]':'keep-prefix'})
+        self.assertIn(proof, raw['nested'])
+        self.assertEqual(raw['VQRO_OBSERVATION_CONTEXT'],proof)
+
+
 class ShellChoice(unittest.TestCase):
     def client(self,error=None):
         class Client:

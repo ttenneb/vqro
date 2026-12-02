@@ -693,6 +693,9 @@ after-rename uncertainty is reported, never replayed. No backend lifetime is pro
 stamp. The private binding also fences the actual provider/instance/ref/native-incarnation tuple. Same binding
 across core restart preserves the opaque context/incarnation but gets the new epoch, and becomes usable only
 when current backend facts reestablish the exact resource. Proof is private, never logged or published.
+Owned literal proof echoes are redacted from public errors; secret-bearing object-key entries are dropped,
+not renamed into a potentially colliding safe key. Provider diagnostic copies do the same while retaining raw
+evidence privately. This is literal-echo hygiene, not prevention of arbitrary encoded/malicious disclosure.
 
 Resource rows expose core-derived **`observation`**: `bound` (credential bound, not a session observation),
 `unsupported` (no terminal observation environment), or `unknown` (no evidenced binding). Unknown future values
