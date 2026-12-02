@@ -100,6 +100,17 @@ async fn a_slow_attach_is_not_held_to_the_command_timeout() {
 }
 
 #[tokio::test]
+async fn close_interrupts_the_late_read_only_drain() {
+    let Some(_) = fake() else { return };
+    let dir = tempfile::Builder::new().prefix("pft").tempdir_in("/tmp").unwrap();
+    let c = client(dir.path(), r#"{"slow": {"list-panes": 60}}"#, 50).await;
+    let mut notes = c.notifications();
+    assert!(matches!(c.command(&["list-panes"]).await, Err(Error::TimedOut(_))));
+    tokio::time::timeout(Duration::from_millis(1000), c.close()).await.unwrap();
+    assert!(disconnected(&mut notes), "teardown notification precedes the close acknowledgement");
+}
+
+#[tokio::test]
 async fn a_late_reply_that_never_comes_is_a_desync_and_drops_the_client() {
     let Some(_) = fake() else { return };
     let dir = tempfile::Builder::new().prefix("pft").tempdir_in("/tmp").unwrap();
@@ -108,6 +119,6 @@ async fn a_late_reply_that_never_comes_is_a_desync_and_drops_the_client() {
     let mut notes = c.notifications();
     assert!(matches!(c.command(&["list-panes"]).await, Err(Error::TimedOut(_))));
     let next = tokio::time::timeout(Duration::from_secs(6), c.command(&["display-message", "-p", "queued"])).await.unwrap();
-    assert!(matches!(next, Err(Error::Disconnected | Error::Indeterminate(_))), "{next:?}");
+    assert!(matches!(next, Err(Error::NotSent(_))), "{next:?}");
     assert!(disconnected(&mut notes));
 }

@@ -16,7 +16,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 const MAX_COMMAND: usize = 64 * 1024;
 const MAX_INPUT: usize = 16 * 1024;
@@ -46,6 +46,8 @@ pub enum Error {
     Invalid(String),
     Rejected(Vec<Vec<u8>>),
     Disconnected,
+    /// Queued locally but never written to tmux; the connection closed before dispatch.
+    NotSent(String),
     /// The command was written, but its acknowledgement was lost. Never automatically resend.
     Indeterminate(String),
     /// A read-only command got no reply in time. It had no effect; the control client stays
@@ -142,15 +144,12 @@ struct Request {
     /// Safe to abandon on timeout: tmux commands that only read state.
     read_only: bool,
 }
-enum Action {
-    Command(Request),
-    Close(oneshot::Sender<()>),
-}
-
 /// Cloneable command handle. Dropping every handle terminates only the control client, never server.
 #[derive(Clone)]
 pub struct Client {
-    commands: mpsc::Sender<Action>,
+    commands: mpsc::Sender<Request>,
+    close: watch::Sender<bool>,
+    closed: watch::Receiver<bool>,
     panes: Panes,
     notifications: broadcast::Sender<Notification>,
     pane_capacity: usize,
@@ -192,6 +191,8 @@ impl Client {
         let (records_tx, records_rx) = mpsc::channel(16);
         let reader = tokio::spawn(read_records(stdout, records_tx));
         let (commands, requests) = mpsc::channel(32);
+        let (close, closing) = watch::channel(false);
+        let (closed_tx, closed) = watch::channel(false);
         let (ready_tx, ready_rx) = oneshot::channel();
         let panes = Arc::new(Mutex::new(BTreeMap::new()));
         let (notifications, _) = broadcast::channel(128);
@@ -200,6 +201,8 @@ impl Client {
             stdin,
             records_rx,
             requests,
+            closing,
+            closed_tx,
             ready_tx,
             panes.clone(),
             notifications.clone(),
@@ -209,6 +212,8 @@ impl Client {
         ready_rx.await.map_err(|_| Error::Disconnected)??;
         let mut client = Self {
             commands,
+            close,
+            closed,
             panes,
             notifications,
             pane_capacity: config.pane_capacity,
@@ -296,7 +301,7 @@ impl Client {
             Vec::new()
         };
         self.commands
-            .send(Action::Command(Request { command, marker, flow, repaint, reply: Some(tx), read_only: read_only(args[0]) }))
+            .send(Request { command, marker, flow, repaint, reply: Some(tx), read_only: read_only(args[0]) })
             .await
             .map_err(|_| Error::Disconnected)?;
         rx.await.unwrap_or(Err(Error::Indeterminate("connection closed before command acknowledgement".into())))
@@ -472,11 +477,12 @@ impl Client {
         result
     }
     /// Detach this connection (all clones), without killing the server or pane processes.
+    /// Interrupts pending work (Indeterminate) and rejects queued work (NotSent). All callers
+    /// wait for control-child teardown, including concurrent and repeated closes.
     pub async fn close(&self) {
-        let (tx, rx) = oneshot::channel();
-        if self.commands.send(Action::Close(tx)).await.is_ok() {
-            let _ = rx.await;
-        }
+        self.close.send_replace(true);
+        let mut closed = self.closed.clone();
+        let _ = closed.wait_for(|done| *done).await;
     }
 }
 fn dimensions(cols: u16, rows: u16) -> Result<(), Error> {
@@ -524,7 +530,9 @@ async fn actor(
     mut child: tokio::process::Child,
     mut stdin: tokio::process::ChildStdin,
     mut records: mpsc::Receiver<Result<Record, Error>>,
-    mut requests: mpsc::Receiver<Action>,
+    mut requests: mpsc::Receiver<Request>,
+    mut closing: watch::Receiver<bool>,
+    closed: watch::Sender<bool>,
     ready: oneshot::Sender<Result<(), Error>>,
     panes: Panes,
     notifications: broadcast::Sender<Notification>,
@@ -549,14 +557,20 @@ async fn actor(
     let mut started = false;
     let mut first: Option<Reply> = None;
     let mut deadline = tokio::time::Instant::now() + timeout;
-    let mut close = None;
     let mut reason = "control connection closed".to_string();
     if initialized {
         loop {
             tokio::select! {
+                biased;
+                _ = closing.changed() => {
+                    if pending.is_some() {
+                        reason = "closed while a command was pending".into();
+                    }
+                    break;
+                }
                 action = requests.recv(), if pending.is_none() => {
                     match action {
-                        Some(Action::Command(request)) => {
+                        Some(request) => {
                             // Install pending before the write: even a partial failed write is indeterminate.
                             // Native commands and synchronous hooks may each produce extra blocks.
                             // Random begin/end barriers fence the whole request, including cancelled callers.
@@ -565,10 +579,18 @@ async fn actor(
                             started = false;
                             first = None;
                             let write = async { stdin.write_all(command.as_bytes()).await?; stdin.flush().await };
-                            if !matches!(tokio::time::timeout(timeout, write).await, Ok(Ok(()))) { reason = "command write failed or timed out".into(); break; }
+                            tokio::select! {
+                                biased;
+                                _ = closing.changed() => {
+                                    reason = "closed while a command was pending".into();
+                                    break;
+                                }
+                                result = tokio::time::timeout(timeout, write) => {
+                                    if !matches!(result, Ok(Ok(()))) { reason = "command write failed or timed out".into(); break; }
+                                }
+                            }
                             deadline = tokio::time::Instant::now() + timeout;
                         }
-                        Some(Action::Close(reply)) => { close = Some(reply); break; }
                         None => break,
                     }
                 }
@@ -634,8 +656,14 @@ async fn actor(
             }
         }
     }
+    requests.close();
     if let Some(reply) = pending.and_then(|r| r.reply) {
         let _ = reply.send(Err(Error::Indeterminate(reason.clone())));
+    }
+    while let Some(request) = requests.recv().await {
+        if let Some(reply) = request.reply {
+            let _ = reply.send(Err(Error::NotSent("connection closed; command never sent".into())));
+        }
     }
     reader.abort();
     drop(stdin);
@@ -643,9 +671,7 @@ async fn actor(
     let _ = child.wait().await;
     panes.lock().unwrap().clear();
     let _ = notifications.send(Notification::Disconnected { reason });
-    if let Some(reply) = close {
-        let _ = reply.send(());
-    }
+    let _ = closed.send(true);
 }
 fn dispatch(record: Record, panes: &Panes, notifications: &broadcast::Sender<Notification>) {
     match record {

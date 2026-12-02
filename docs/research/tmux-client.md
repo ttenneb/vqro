@@ -31,6 +31,14 @@ control client. There is no automatic reconnect or effect resend.
   prevent a cancelled caller from shifting the next reply. This is not completion tracking for
   detached/asynchronous tmux jobs. Native rejection is distinct from timeout/disconnect after a write
   (`Indeterminate`); neither is replayed. Newline/NUL command arguments fail locally.
+- `close()` signals teardown independently of the command queue, including during writes and late-reply
+  drain. A pending command fails with `Indeterminate`; queued requests fail with `NotSent` and are never
+  written. Close acknowledges only after the control child is killed/reaped, watchers close and
+  `Disconnected` is published. Concurrent/repeated callers share that completion. It only detaches:
+  the server and its native jobs remain owned by tmux. Provider shutdown closes session clients
+  concurrently rather than multiplying teardown time by the number of sessions. Regression:
+  `tests/tmux.rs::close_interrupts_pending_work_and_rejects_the_full_unsent_queue` (private server,
+  three-second `run-shell`, full unsent queue, control PID gone, close under one second).
 - **Timeouts (2026-11-17).** A *read-only* command (`list-*`, `display-message`, `capture-pane`, `show-*`,
   `has-session`) that gets no reply within `command_timeout` fails with `TimedOut`: no effect, and the control
   client stays attached. The request stays at the head and absorbs its late reply blocks up to its end barrier, so

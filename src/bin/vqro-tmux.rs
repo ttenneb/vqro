@@ -919,9 +919,12 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf) -> Result<(), 
     reconciler.abort();
     provider.close();
     let clients: Vec<Client> = app.state.lock().unwrap().clients.values().cloned().collect();
+    // Start every detach together: per-session teardown must not multiply the supervisor grace.
+    let mut closing = tokio::task::JoinSet::new();
     for c in clients {
-        c.close().await;
+        closing.spawn(async move { c.close().await });
     }
+    while closing.join_next().await.is_some() {}
     ended
 }
 

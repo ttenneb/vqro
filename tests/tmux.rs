@@ -182,6 +182,60 @@ async fn native_effects_output_subscriptions_and_no_cross_pane_mix() {
 
 #[tokio::test]
 #[ignore = "requires /usr/bin/tmux 3.7b; private server"]
+async fn close_interrupts_pending_work_and_rejects_the_full_unsent_queue() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let server = Server::new();
+    let client = server.client(32).await;
+    let mut notes = client.notifications();
+    let mut stream = client.watch(PaneId::parse("%0").unwrap()).unwrap();
+    let pid: i32 = String::from_utf8(server.cli(&["list-clients", "-F", "#{client_pid}"]).stdout).unwrap().trim().parse().unwrap();
+    let marker = server.root.path().join("entered");
+    let script = format!("touch '{}'; sleep 3", marker.display());
+    let pending = tokio::spawn({
+        let client = client.clone();
+        async move { client.command(&["run-shell", &script]).await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+
+    // Poll each caller once on this task: all 32 requests enter the bounded queue before close.
+    // No scheduling sleep or native reply timing is needed to establish that they are unsent.
+    let mut queued = Vec::new();
+    for _ in 0..32 {
+        let mut command = Box::pin(client.command(&["set-option", "-g", "@never_sent", "bad"]));
+        poll_fn(|cx| {
+            assert!(command.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        }).await;
+        queued.push(command);
+    }
+    let began = Instant::now();
+    tokio::time::timeout(Duration::from_millis(1000), async {
+        tokio::join!(client.close(), client.close());
+    }).await.expect("close must finish well inside the 1.5 second supervisor grace");
+    eprintln!("pending-command close: {} ms", began.elapsed().as_millis());
+    assert!(matches!(pending.await.unwrap(), Err(Error::Indeterminate(reason)) if reason.contains("closed while a command was pending")));
+    for command in queued {
+        assert!(matches!(command.await, Err(Error::NotSent(reason)) if reason.contains("never sent")));
+    }
+    assert_eq!(stream.recv().await, PaneEvent::Closed);
+    note(&mut notes, |n| matches!(n, Notification::Disconnected { .. })).await;
+    // close acknowledges only after kill + wait: the control child no longer exists.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    assert!(server.cli(&["list-clients"]).stdout.is_empty());
+    assert!(!server.cli(&["show-option", "-gv", "@never_sent"]).status.success());
+    assert!(server.cli(&["list-sessions"]).status.success(), "close only detaches");
+    tokio::time::timeout(Duration::from_millis(100), client.close()).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires /usr/bin/tmux 3.7b; private server"]
 async fn server_incarnation_survives_reconnect_but_not_restart_with_reused_ids() {
     let server = Server::new();
     let (a, b) = tokio::join!(server.client(32), server.client(32));
