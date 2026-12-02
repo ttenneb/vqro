@@ -79,6 +79,27 @@ class MeasurementPlanTests(unittest.TestCase):
         result = synthetic_result(plan); result['cycle_rss'] = [10, 20, 30, 40, 200]
         self.assertTrue(harness.grade(plan, result))
 
+    def test_all_recorded_memory_contributes_to_peak(self):
+        plan = synthetic_plan(); result = synthetic_result(plan)
+        result['cycle_rss'] = [200] * plan['traffic']['snapshot_cycles']
+        self.assertIn('peak RSS budget', harness.grade(plan, result))
+
+    def test_all_measured_series_require_finite_nonnegative_numbers(self):
+        plan = synthetic_plan()
+        for kind in ('task', 'layout', 'interrupt', 'answer', 'snapshot', 'rss', 'high_water', 'cycle_rss'):
+            for invalid in (math.nan, math.inf, -1, True, '1'):
+                with self.subTest(kind=kind, invalid=invalid):
+                    result = synthetic_result(plan)
+                    target = result['latencies'] if kind in result['latencies'] else result
+                    target[kind] = [invalid] * len(target[kind])
+                    self.assertTrue(harness.grade(plan, result))
+
+    def test_each_latency_series_requires_exact_declared_count(self):
+        plan = synthetic_plan()
+        for kind in ('task', 'layout', 'interrupt', 'answer', 'snapshot'):
+            result = synthetic_result(plan); result['latencies'][kind] = [1]
+            self.assertTrue(harness.grade(plan, result))
+
     def test_missing_approval_refuses_before_any_core_or_fixture_access(self):
         with patch.object(harness, 'PrivateCore', side_effect=AssertionError('must not launch')) as core:
             with self.assertRaises(ValueError):

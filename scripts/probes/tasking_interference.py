@@ -89,33 +89,45 @@ def percentile(values):
 def grade(plan, result):
     validate(plan, approved=True)
     failures = list(result.get('errors', []))
-    for kind in ('layout', 'interrupt', 'answer', 'snapshot') + (('task',) if result['loaded'] else ()):
-        try:
-            if percentile(result['latencies'][kind]) > plan['budgets'][kind + '_p95_ms']:
-                failures.append(kind + ' p95 budget')
-        except ValueError:
-            failures.append(kind + ' samples missing')
+    if type(result.get('loaded')) is not bool:
+        return failures + ['profile kind missing/invalid']
+
+    def series(value, label, count=None):
+        if not isinstance(value, list) or (count is not None and len(value) != count) or (count is None and not value):
+            failures.append(label + ' progress/count incomplete')
+            return False
+        if any(type(item) not in (int, float) or not math.isfinite(item) or item < 0 for item in value):
+            failures.append(label + ' measured values invalid')
+            return False
+        return True
+
     expected = plan['traffic']
-    for kind in ('layout', 'interrupt', 'answer'):
-        if len(result['latencies'][kind]) != expected['control_ops']:
-            failures.append(kind + ' progress/count incomplete')
-    if result['loaded'] and (len(result.get('operations', [])) != expected['writers'] * expected['writes_per_writer'] or
-                             len(set(result.get('operations', []))) != len(result.get('operations', []))):
+    counts = {key: expected['control_ops'] for key in ('layout', 'interrupt', 'answer')}
+    counts.update(snapshot=expected['snapshot_cycles'],
+                  task=expected['writers'] * expected['writes_per_writer'] if result['loaded'] else 0)
+    latencies = result.get('latencies', {})
+    for kind, count in counts.items():
+        values = latencies.get(kind, [])
+        if series(values, kind, count) and count and percentile(values) > plan['budgets'][kind + '_p95_ms']:
+            failures.append(kind + ' p95 budget')
+    operations = result.get('operations', [])
+    if (not isinstance(operations, list) or any(not isinstance(op, str) or not op for op in operations) or
+            len(operations) != counts['task'] or len(set(operations)) != len(operations)):
         failures.append('task adoption/count incomplete or duplicate')
-    samples, high_water = result.get('rss', []), result.get('high_water', [])
-    if not samples or not high_water:
-        failures.append('RSS/high-water missing')
-    else:
-        if max(high_water + samples) > plan['budgets']['peak_rss_bytes']:
+    samples, high_water, cycles = (result.get(key, []) for key in ('rss', 'high_water', 'cycle_rss'))
+    valid = [series(samples, 'RSS'), series(high_water, 'high-water'),
+             series(cycles, 'snapshot/slow-reader RSS', expected['snapshot_cycles'])]
+    if all(valid):
+        # Every recorded owned-memory observation participates, including the
+        # cycle samples that can fall between background sampler ticks.
+        if max(samples + high_water + cycles) > plan['budgets']['peak_rss_bytes']:
             failures.append('peak RSS budget')
         if samples[-1] > plan['budgets']['steady_rss_bytes']:
             failures.append('steady RSS budget')
-    cycles = result.get('cycle_rss', [])
-    if len(cycles) != plan['traffic']['snapshot_cycles']:
-        failures.append('snapshot/slow-reader cycles incomplete')
-    elif cycles[-1] - cycles[0] > plan['budgets']['growth_rss_bytes']:
-        failures.append('post-cycle memory growth budget')
-    if result.get('overload', 0) > plan['budgets']['max_overload']:
+        if cycles[-1] - cycles[0] > plan['budgets']['growth_rss_bytes']:
+            failures.append('post-cycle memory growth budget')
+    overload = result.get('overload')
+    if type(overload) is not int or overload < 0 or overload > plan['budgets']['max_overload']:
         failures.append('explicit overload count budget')
     return failures
 
