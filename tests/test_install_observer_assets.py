@@ -43,7 +43,7 @@ class Packaging(unittest.TestCase):
             self.assertEqual(row['versions'], [version])
             self.assertEqual(row['platforms'], ['linux'])
             self.assertEqual(row['plugin']['sha256'], assets.digest((self.destination / row['plugin']['path']).read_bytes()))
-            self.assertEqual(row['evidence'][0]['resume'], 'unqualified')
+            self.assertEqual(row['evidence'][0]['resume'], 'qualified')
             self.assertEqual(row['evidence'][0]['native_mode'], 'tui')
             evidence = row['evidence'][0]
             references = [evidence['source']['path'], evidence['tests'], evidence['gate'],
@@ -68,7 +68,13 @@ class Packaging(unittest.TestCase):
     def test_resume_is_separate_explicit_source_bound_qualification(self):
         path = self.source / 'extensions/observer-qualifications.json'
         proof = json.loads(path.read_text())
-        # Synthetic switch exercises the generator, never supplies production/native evidence.
+        # Removing the explicit capability never inherits it from lifecycle qualification.
+        for runtime in ('pi', 'pi1'):
+            proof['runtimes'][runtime].pop('saved_session_idle_resume_qualified', None)
+        path.write_text(json.dumps(proof))
+        catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])
+        for runtime in ('pi', 'pi1'):
+            self.assertEqual(catalogue['runtimes'][runtime]['evidence'][0]['resume'], 'unqualified')
         proof['runtimes']['pi']['saved_session_idle_resume_qualified'] = True
         path.write_text(json.dumps(proof))
         catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])
