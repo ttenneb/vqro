@@ -667,7 +667,16 @@ impl Core {
             }
         }
         for r in fenced{self.emit("resource",r);}
-        if authoritative {if let Some(pending)=self.pending_facts.get_mut(name){pending.retain(|_,(i,f)|seen.contains(&provider::identity(name,i,f)));}self.refresh_pending_admission();}
+        if authoritative {
+            if let Some(pending)=self.pending_facts.get_mut(name){pending.retain(|reference,(i,f)|{
+                let present=seen.contains(&provider::identity(name,i,f));
+                // First admission may have failed: no active identity/resource exists
+                // to carry its disappearance. Fence before dropping that evidence/IO.
+                if !present{self.creations.observe(name,reference,None);}
+                present
+            });}
+            self.refresh_pending_admission();
+        }
         let mut staged=(list.len()>1).then(||self.admission.clone());let mut prepared=Vec::with_capacity(list.len());
         for (facts,identity) in list.into_iter().zip(&identities){
             let host=if facts.kind=="agent"{agent_host.clone()}else{None};
