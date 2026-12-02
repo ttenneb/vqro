@@ -690,17 +690,21 @@ class Extension:
         if not isinstance(resource, dict) or resource.get('available') is not True or resource.get('stale'):
             return 'unknown'
         provider = self.providers.get(resource.get('provider'), {})
-        if provider.get('connected') is not True or resource.get('provider_generation') != provider.get('generation'):
+        if not isinstance(provider, dict) or provider.get('connected') is not True:
+            return 'unknown'
+        generation = resource.get('provider_generation')
+        current = provider.get('generation')
+        if type(generation) is not int or type(current) is not int or not 1 <= generation <= 2**64 - 1 or generation != current:
             return 'unknown'
         proof = resource.get('files_shared')
         machine = resource.get('machine')
         if not isinstance(proof, dict) or not isinstance(machine, dict):
             return 'unknown'
-        if proof.get('epoch') != self.epoch or not isinstance(proof.get('connection'), str) or not proof['connection']:
+        if not isinstance(self.epoch, str) or not self.epoch or proof.get('epoch') != self.epoch or not isinstance(proof.get('connection'), str) or not proof['connection']:
             return 'unknown'
         root = proof.get('root')
         local = getattr(self, 'info', {}).get('state_dir')
-        if not isinstance(root, str) or not isinstance(local, str) or os.path.realpath(root) != os.path.realpath(local):
+        if not isinstance(root, str) or not root or not isinstance(local, str) or not local or os.path.realpath(root) != os.path.realpath(local):
             return 'unknown'
         if proof.get('state') == 'no' or machine.get('os_family') == 'windows':
             return 'no'

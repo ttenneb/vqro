@@ -37,6 +37,20 @@ class SharedFilesTests(unittest.TestCase):
         self.resource['available'] = False
         self.assertEqual(self.ext.files_shared_posix(self.resource), 'unknown')
 
+    def test_absent_or_invalid_generation_is_not_a_matching_fence(self):
+        for value in (None, False, 0, -1, 7.0, '7'):
+            self.ext.providers['backend']['generation'] = value
+            self.resource['provider_generation'] = value
+            self.assertEqual(self.ext.files_shared_posix(self.resource), 'unknown')
+        self.ext.providers['backend'].pop('generation')
+        self.resource.pop('provider_generation')
+        self.assertEqual(self.ext.files_shared_posix(self.resource), 'unknown')
+        self.ext.providers['backend']['generation'] = 7
+        self.assertEqual(self.ext.files_shared_posix(self.resource), 'unknown')
+        self.ext.providers['backend'].pop('generation')
+        self.resource['provider_generation'] = 7
+        self.assertEqual(self.ext.files_shared_posix(self.resource), 'unknown')
+
     def test_old_provider_connection_never_reuses_previous_match(self):
         self.ext.providers['backend']['generation'] = 8
         self.assertEqual(self.ext.files_shared_posix(self.resource), 'unknown')

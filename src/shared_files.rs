@@ -62,7 +62,7 @@ impl FileChallenge {
     pub fn finish(self, observed: Option<&str>, os_family: &str) -> SharedFiles {
         let Self { file, expected, mut proof } = self;
         proof.state = match observed {
-            Some(text) if text == expected && os_family == "posix" => "yes",
+            Some(text) if text == expected => match os_family { "posix" => "yes", "windows" => "no", _ => "unknown" },
             Some(_) => "no",
             None => "unknown",
         }.into();
@@ -74,6 +74,15 @@ impl FileChallenge {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[test]
+    fn matching_nonce_with_unknown_os_cannot_claim_a_negative_posix_fact() {
+        let root = tempfile::tempdir().unwrap();
+        for (family, expected) in [("unknown", "unknown"), ("future-os", "unknown"), ("windows", "no"), ("posix", "yes")] {
+            let challenge = FileChallenge::new(root.path(), "epoch").unwrap();
+            let text = std::fs::read_to_string(challenge.path()).unwrap();
+            assert_eq!(challenge.finish(Some(&text), family).state, expected);
+        }
+    }
     #[test]
     fn fresh_private_nonce_removed_after_probe_and_on_cancellation() {
         use std::os::unix::fs::PermissionsExt;

@@ -1,8 +1,14 @@
 use super::probe::{ProbeRoot, observe};
-use super::{Frame, DATA};
-use serde_json::{Value, json};
+use super::Frame;
+#[cfg(unix)]
+use super::DATA;
+use serde_json::json;
+#[cfg(unix)]
+use serde_json::Value;
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
 
+#[cfg(unix)]
 async fn fixture(mode: &'static str) -> (super::probe::Observation, Vec<Value>, Vec<String>) {
     let root = tempfile::tempdir().unwrap();
     let (tx, mut requests) = crate::queue::channel::<Vec<u8>>(32768);
@@ -49,6 +55,7 @@ async fn fixture(mode: &'static str) -> (super::probe::Observation, Vec<Value>, 
     (result, calls, paths)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn same_path_readback_not_machine_id_is_the_positive_proof() {
     let (matched, calls, paths) = fixture("match").await;
