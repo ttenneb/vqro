@@ -67,7 +67,7 @@ class Links(unittest.TestCase):
         out = self.core.handlers["links.open"]({"context": self.ctx({"kind": "path", "text": "src/main.rs", "line": 12, "column": 5})})
         path = os.path.join(self.dir.name, "src", "main.rs")
         spawn = [p for m, p in self.core.calls if m == "resource.spawn"][-1]
-        self.assertEqual(spawn, {"cwd": os.path.dirname(path), "argv": ["myedit", "--flag", "+12", path]})
+        self.assertEqual(spawn, {"cwd": os.path.dirname(path), "argv": ["myedit", "--flag", "+12", path], "observation": True})
         tab = self.core.value("layout/main")["tabs"][0]["node"]
         self.assertEqual(tab["split"], "h")
         self.assertEqual(tab["children"][0], {"view": "term-r0"})
