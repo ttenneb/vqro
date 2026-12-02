@@ -828,7 +828,7 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Separate interference harness is PREPARED ONLY, not executed: exact clean source/binary/fixture hashes,
   hard-funded 1100/512 schema/occupancy and actual-byte expectations, missing-budget/approval refusal, paired
   baseline/load task/layout/fake-control/snapshot/paused-reader driver, original-op/adoption/counter checks and
-  conservative owned RSS/HWM/count/growth grading. Eighteen PURE guard tests (125 tasking total) do not launch a
+  conservative owned RSS/HWM/count/growth grading. Twenty PURE guard tests (127 tasking total) do not launch a
   core or measurement. Independent pure-oracle HOLD found cycle-only peak samples, NaN measured values and
   partial task/snapshot latency counts could pass; correction includes every recorded RSS, finite nonnegative
   series and exact per-series counts, with original independent negative probes retained unchanged. F2 correction
@@ -846,7 +846,11 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   1,100/512 occupancy, not literal maximum-file coverage; no model/public-admission/artifact proof inferred.
   Focused alignment review additionally required missing/incomplete sync evidence to stay UNKNOWN (null), and
   raw paused-reader RPCs to enter the shared all-call maximum/diagnostic recorder including deliberate pause.
-  These corrections are pure-tested; alignment review, window and ONE frozen standard full remain pending.
+  These corrections passed exact alignment review at 1a3c8953. Lead's resumed D23 gate runs first after the
+  overnight suspend. Each profile AND the paired window now record boot id, bracketed monotonic, realtime and
+  suspend-inclusive BOOTTIME at both ends; detected suspend/boot change or unavailable clocks DISCARD results,
+  never PASS, and any rerun needs fresh roots/admission (no mutation replay). Pure suspend/clock guards added.
+  Suspend-delta recheck, scheduled window and ONE frozen standard full remain pending.
 - Coordinator clarified one STANDARD full on final frozen slice 6 (including its bundled suites) is allowed and
   required for native asset/inventory changes. Separate 16 MiB rewrite/snapshot/layout/control measurement is
   harness-only until explicit lead clearance; do not run it alongside another full or infer live readiness.

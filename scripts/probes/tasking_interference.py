@@ -85,6 +85,46 @@ def validate(plan, *, approved):
     return plan
 
 
+def clock_sample():
+    try:
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        before = time.monotonic_ns()
+        boottime = time.clock_gettime_ns(time.CLOCK_BOOTTIME)  # includes suspend; monotonic excludes it
+        realtime = time.time_ns()
+        after = time.monotonic_ns()
+        return {'boot_id': boot, 'monotonic_before_ns': before, 'monotonic_after_ns': after,
+                'boottime_ns': boottime, 'realtime_ns': realtime}
+    except (OSError, AttributeError) as error:
+        return {'unavailable': type(error).__name__}
+
+
+def suspend_check(start, end):
+    try:
+        keys = ('monotonic_before_ns', 'monotonic_after_ns', 'boottime_ns', 'realtime_ns')
+        if any(type(row.get(key)) is not int or row[key] < 0 for row in (start, end) for key in keys):
+            raise ValueError('clock sample unavailable/invalid')
+        if not start.get('boot_id') or start['boot_id'] != end.get('boot_id'):
+            raise ValueError('boot identity missing/changed')
+        if any(row['monotonic_before_ns'] > row['monotonic_after_ns'] for row in (start, end)):
+            raise ValueError('invalid clock bracket')
+        if end['monotonic_before_ns'] < start['monotonic_after_ns'] or end['boottime_ns'] < start['boottime_ns']:
+            raise ValueError('clock moved backwards')
+        # Widest monotonic bracket: scheduling delay cannot become suspend.
+        # Realtime is retained, never trusted against NTP adjustments.
+        gap = end['boottime_ns'] - start['boottime_ns'] - (end['monotonic_after_ns'] - start['monotonic_before_ns'])
+        return {'valid': gap <= 0, 'suspend_ns_lower_bound': max(0, gap),
+                'sampling_uncertainty_ns': sum(row['monotonic_after_ns'] - row['monotonic_before_ns'] for row in (start, end)),
+                'reason': 'suspend detected' if gap > 0 else 'no suspend beyond recorded sampling uncertainty'}
+    except (KeyError, TypeError, ValueError) as error:
+        return {'valid': False, 'reason': str(error)}
+
+
+def finish_clocks(result):
+    result['clock_end'] = clock_sample()
+    result['suspend_check'] = suspend_check(result['clock_start'], result['clock_end'])
+    result['discarded'] = not result['suspend_check']['valid']
+
+
 def percentile(values):
     if not values:
         raise ValueError('Missing samples are never a pass')
@@ -95,6 +135,8 @@ def percentile(values):
 def grade(plan, result):
     validate(plan, approved=True)
     failures = list(result.get('errors', []))
+    if result.get('suspend_check', {}).get('valid') is not True:
+        failures.append('DISCARD: suspend/boot change or clock evidence unavailable')
     if type(result.get('loaded')) is not bool:
         return failures + ['profile kind missing/invalid']
 
@@ -282,6 +324,7 @@ def attach_commit_evidence(result, root):
 
 
 def profile(plan, core, repo, fixture, root, loaded):
+    clocks = clock_sample()
     started = time.monotonic()
     deadline = started + plan['traffic']['max_run_s'] - 15  # owned teardown reserve within total180s
     root.mkdir()
@@ -305,7 +348,7 @@ def profile(plan, core, repo, fixture, root, loaded):
     for suffix in ('a', 'b'):
         entries['view/measurement-' + suffix] = {'version': 1, 'value': {'kind': 'panel', 'items': []}}
     workspace_path.write_text(json.dumps(workspace))
-    result = {'loaded': loaded, 'latencies': {key: [] for key in ('task', 'layout', 'interrupt', 'answer', 'snapshot')},
+    result = {'clock_start': clocks, 'loaded': loaded, 'latencies': {key: [] for key in ('task', 'layout', 'interrupt', 'answer', 'snapshot')},
               'rss': [], 'high_water': [], 'cycle_rss': [], 'errors': [], 'overload': None,
               'classified_overload': 0, 'overload_unknown': False, 'operations': [],
               'all_calls': [], 'slow_calls': [], 'environment': [environment('before')],
@@ -337,6 +380,7 @@ def profile(plan, core, repo, fixture, root, loaded):
             result['elapsed_s'] = time.monotonic() - started
             attach_commit_evidence(result, root)
             result['overload'] = None if result['overload_unknown'] else result['classified_overload']
+            finish_clocks(result)
             result['failures'] = grade(plan, result)
             (root / 'measurements.json').write_text(json.dumps(result, indent=2))
             return result
@@ -506,6 +550,7 @@ def profile(plan, core, repo, fixture, root, loaded):
     if result['elapsed_s'] > plan['traffic']['max_run_s']:
         fail('profile', TimeoutError('hard total profile duration exceeded'))
     result['overload'] = None if result['overload_unknown'] else result['classified_overload']
+    finish_clocks(result)
     result['failures'] = grade(plan, result)
     (root / 'measurements.json').write_text(json.dumps(result, indent=2))
     return result
@@ -517,6 +562,7 @@ def execute(plan, core, repo, fixture, out):
         raise ValueError('Lead-approved frozen budgets/traffic must match exactly; no loosening')
     if not Path('/proc').is_dir() or sys.platform != 'linux':
         raise ValueError('Linux private measurement harness; no native portability claim')
+    window_start = clock_sample()
     source = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
     dirty = subprocess.check_output(['git', '-C', str(repo), 'status', '--porcelain'], text=True)
     if source != plan['source'] or dirty or sha(core) != plan['core_sha256']:
@@ -526,7 +572,12 @@ def execute(plan, core, repo, fixture, out):
     baseline = profile(plan, core, repo, fixture, out / 'baseline', False)
     loaded = profile(plan, core, repo, fixture, out / 'loaded', True)
     comparison = compare(plan, baseline, loaded)
-    result = {'result': 'fail' if baseline['failures'] or loaded['failures'] or comparison else 'pass',
+    window_end = clock_sample()
+    window_check = suspend_check(window_start, window_end)
+    discard = not window_check['valid'] or baseline.get('discarded', True) or loaded.get('discarded', True)
+    result = {'result': 'discard' if discard else ('fail' if baseline['failures'] or loaded['failures'] or comparison else 'pass'),
+              'clock_start': window_start, 'clock_end': window_end, 'suspend_check': window_check,
+              'discarded': discard, 'rerun_requires_fresh_root': discard,
               'declared_bytes': 16777216, 'actual_fixture_file_bytes': size, 'plan': plan,
               'baseline_failures': baseline['failures'], 'loaded_failures': loaded['failures'], 'comparison_failures': comparison,
               'coverage': plan['coverage'], 'not_a_native_ui_or_second_runtime_qualification': True}

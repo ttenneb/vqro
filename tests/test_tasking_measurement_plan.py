@@ -31,7 +31,7 @@ def synthetic_plan():
 
 def synthetic_result(plan):
     traffic = plan['traffic']
-    return {'loaded': True, 'errors': [], 'overload': 0, 'all_calls': [1], 'slow_calls': [], 'elapsed_s': 1,
+    return {'suspend_check': {'valid': True}, 'loaded': True, 'errors': [], 'overload': 0, 'all_calls': [1], 'slow_calls': [], 'elapsed_s': 1,
       'environment': [{'phase': phase} for phase in ('before', 'during', 'after')],
       'latencies': {kind: [1] * (traffic['snapshot_cycles'] if kind == 'snapshot' else
           traffic['writers'] * traffic['writes_per_writer'] if kind == 'task' else traffic['control_ops'])
@@ -103,6 +103,31 @@ class MeasurementPlanTests(unittest.TestCase):
         for kind in ('task', 'layout', 'interrupt', 'answer', 'snapshot'):
             result = synthetic_result(plan); result['latencies'][kind] = [1]
             self.assertTrue(harness.grade(plan, result))
+
+    def test_suspend_boot_change_and_missing_clock_evidence_discard(self):
+        start = {'boot_id': 'unit-boot', 'monotonic_before_ns': 100, 'monotonic_after_ns': 102,
+                 'boottime_ns': 1000, 'realtime_ns': 10000}
+        end = dict(start, monotonic_before_ns=200, monotonic_after_ns=202, boottime_ns=1100, realtime_ns=10100)
+        self.assertTrue(harness.suspend_check(start, end)['valid'])
+        self.assertTrue(harness.suspend_check(start, dict(end, realtime_ns=999999))['valid'])  # NTP is not suspend
+        for changed in (dict(end, boottime_ns=1000000), dict(end, boot_id='other'), {'unavailable': 'PermissionError'}):
+            with self.subTest(changed=changed):
+                self.assertFalse(harness.suspend_check(start, changed)['valid'])
+                result = synthetic_result(synthetic_plan())
+                result['suspend_check'] = harness.suspend_check(start, changed)
+                self.assertTrue(harness.grade(synthetic_plan(), result))
+
+    def test_profile_clock_finish_marks_discard_without_replaying_anything(self):
+        start = {'boot_id': 'unit-boot', 'monotonic_before_ns': 100, 'monotonic_after_ns': 102,
+                 'boottime_ns': 1000, 'realtime_ns': 10000}
+        result = {'clock_start': start}
+        end = dict(start, monotonic_before_ns=200, monotonic_after_ns=202, boottime_ns=1000000)
+        with patch.object(harness, 'clock_sample', return_value=end):
+            harness.finish_clocks(result)
+        self.assertTrue(result['discarded'])
+        self.assertEqual(result['clock_end'], end)
+        # The SAME check also covers suspend between two otherwise-valid profiles.
+        self.assertFalse(harness.suspend_check(start, end)['valid'])
 
     def test_snapshot_cadence_and_duration_are_predeclared_bounded(self):
         plan = synthetic_plan()
