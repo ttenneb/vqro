@@ -828,7 +828,7 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Separate interference harness is PREPARED ONLY, not executed: exact clean source/binary/fixture hashes,
   hard-funded 1100/512 schema/occupancy and actual-byte expectations, missing-budget/approval refusal, paired
   baseline/load task/layout/fake-control/snapshot/paused-reader driver, original-op/adoption/counter checks and
-  conservative owned RSS/HWM/count/growth grading. Twenty PURE guard tests (127 tasking total) do not launch a
+  conservative owned RSS/HWM/count/growth grading. Twenty-two PURE guard tests (129 tasking total) do not launch a
   core or measurement. Independent pure-oracle HOLD found cycle-only peak samples, NaN measured values and
   partial task/snapshot latency counts could pass; correction includes every recorded RSS, finite nonnegative
   series and exact per-series counts, with original independent negative probes retained unchanged. F2 correction
@@ -850,7 +850,14 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   overnight suspend. Each profile AND the paired window now record boot id, bracketed monotonic, realtime and
   suspend-inclusive BOOTTIME at both ends; detected suspend/boot change or unavailable clocks DISCARD results,
   never PASS, and any rerun needs fresh roots/admission (no mutation replay). Pure suspend/clock guards added.
-  Suspend-delta recheck, scheduled window and ONE frozen standard full remain pending.
+  Suspend delta66063f26 independently PASS. First exclusive window ended immediately with startup failure:
+  the planner fixture's generic C1 header revision1 was below retained row versions; native recovery refused
+  before task/control workloads. Semantic-only validation was insufficient; no performance qualification.
+  Corrected generation uses max row version, validator rejects generic header/version inconsistency, and a
+  separate --preflight-only native recovery check copies the fixture with NO extensions/registration/tasks,
+  reads exact entries through the same release core, and requires unchanged C1 hashes after shutdown. Its
+  exact source/core/fixture-bound receipt is mandatory before execute; no native loader test inside a window.
+  V2 fixture/native-preflight focused review, fresh window clearance and ONE final standard full remain pending.
 - Coordinator clarified one STANDARD full on final frozen slice 6 (including its bundled suites) is allowed and
   required for native asset/inventory changes. Separate 16 MiB rewrite/snapshot/layout/control measurement is
   harness-only until explicit lead clearance; do not run it alongside another full or infer live readiness.

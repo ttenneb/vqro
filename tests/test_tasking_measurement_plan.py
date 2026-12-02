@@ -104,6 +104,32 @@ class MeasurementPlanTests(unittest.TestCase):
             result = synthetic_result(plan); result['latencies'][kind] = [1]
             self.assertTrue(harness.grade(plan, result))
 
+    def test_c1_header_revision_covers_every_entry_version(self):
+        document = {'format': 1, 'domain': 'tasking', 'owner': 'tasking', 'max_bytes': 16777216,
+                    'revision': 1, 'last': None, 'entries': {'operational/tasking/meta': {'version': 2, 'value': {}}}}
+        with self.assertRaisesRegex(ValueError, 'domain revision'):
+            harness.validate_c1(document, 100)
+        document['revision'] = 2
+        harness.validate_c1(document, 100)
+        document['entries']['operational/tasking/meta']['version'] = True
+        with self.assertRaises(ValueError):
+            harness.validate_c1(document, 100)
+
+    def test_window_requires_exact_read_only_native_preflight_receipt(self):
+        plan = synthetic_plan()
+        with self.assertRaises(ValueError):
+            harness.verify_preflight(plan)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'receipt.json'
+            record = {key: plan[key] for key in ('source', 'core_sha256', 'fixture_sha256')}
+            record.update(kind='tasking.native-recovery-preflight', result='pass', read_only=True)
+            path.write_text(json.dumps(record))
+            plan['recovery_preflight'] = {'path': str(path), 'sha256': harness.sha(path)}
+            harness.verify_preflight(plan)
+            plan['fixture_sha256'] = 'd' * 64
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                harness.verify_preflight(plan)
+
     def test_suspend_boot_change_and_missing_clock_evidence_discard(self):
         start = {'boot_id': 'unit-boot', 'monotonic_before_ns': 100, 'monotonic_after_ns': 102,
                  'boottime_ns': 1000, 'realtime_ns': 10000}
@@ -244,7 +270,7 @@ class MeasurementPlanTests(unittest.TestCase):
 
     def test_cli_cannot_launch_without_explicit_approved_inputs(self):
         env = {'HOME': os.environ['HOME'], 'PATH': os.environ['PATH']}
-        for args, code in (([], 2), (['--execute-approved'], 2), (['--template'], 0)):
+        for args, code in (([], 2), (['--execute-approved'], 2), (['--preflight-only'], 2), (['--template'], 0)):
             result = subprocess.run([sys.executable, str(PROBES / 'tasking_interference.py'), *args], env=env,
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, code)

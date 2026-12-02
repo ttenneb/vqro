@@ -218,6 +218,32 @@ def record_error(result, scope, error):
         result['overload_unknown'] = True
 
 
+def validate_c1(document, file_bytes):
+    if (type(document.get('format')) is not int or document.get('format') != 1 or document.get('domain') != 'tasking' or
+            document.get('owner') != 'tasking' or document.get('max_bytes') != 16777216):
+        raise ValueError('Invalid tasking C1 header')
+    revision, entries = document.get('revision'), document.get('entries')
+    if type(revision) is not int or not 1 <= revision <= 2**64 - 1 or not isinstance(entries, dict) or len(entries) > 8192:
+        raise ValueError('Invalid C1 revision/entries')
+    encode = lambda value: json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+    for key, row in entries.items():
+        if (not isinstance(key, str) or not key.startswith('operational/tasking/') or
+                len(key.encode()) > 512 or key == 'operational/tasking/' or not isinstance(row, dict) or
+                'value' not in row or type(row.get('version')) is not int or not 1 <= row['version'] <= revision):
+            raise ValueError('C1 entry version must be positive and no greater than domain revision')
+        if len(encode([key, row])) > 256 * 1024 - 4096:
+            raise ValueError('C1 record allocation exceeded')
+    if len(encode(entries)) + 65536 > document['max_bytes'] or file_bytes > document['max_bytes'] + 65536:
+        raise ValueError('C1 complete allocation exceeded')
+    # This generator emits no final transaction. Non-null audit records require
+    # exact native validation rather than a second Python transaction schema.
+    if document.get('last') is not None:
+        last = document['last']
+        if not isinstance(last, dict) or last.get('id') != revision or len(encode(last)) >= 65536 - 4096:
+            raise ValueError('Invalid C1 audit metadata')
+    return document
+
+
 def fixture_check(plan, fixture, repo):
     for item in fixture.rglob('*'):
         if item.is_symlink() or item.is_socket() or item.name in ('auth.json', 'credentials.json'):
@@ -225,7 +251,7 @@ def fixture_check(plan, fixture, repo):
     path = fixture / 'operational/tasking.json'
     if sha(path) != plan['fixture_sha256'] or path.stat().st_size < plan['fixture']['minimum_serialized_bytes']:
         raise ValueError('Fixture hash/actual serialized bytes mismatch; not max-file evidence')
-    doc = json.loads(path.read_text())
+    doc = validate_c1(json.loads(path.read_text()), path.stat().st_size)
     if doc['max_bytes'] != 16777216 or doc['owner'] != 'tasking':
         raise ValueError('Wrong protected declaration')
     rows = {key.removeprefix('operational/tasking/'): row for key, row in doc['entries'].items()}
@@ -556,12 +582,99 @@ def profile(plan, core, repo, fixture, root, loaded):
     return result
 
 
+def verify_preflight(plan):
+    proof = plan.get('recovery_preflight', {})
+    path = Path(proof.get('path', ''))
+    if not path.is_file() or sha(path) != proof.get('sha256'):
+        raise ValueError('Missing exact native recovery preflight receipt; run OUTSIDE the window')
+    record = json.loads(path.read_text())
+    if (record.get('kind') != 'tasking.native-recovery-preflight' or record.get('result') != 'pass' or
+            record.get('read_only') is not True or any(record.get(key) != plan.get(key)
+                for key in ('source', 'core_sha256', 'fixture_sha256'))):
+        raise ValueError('Native recovery preflight does not match exact source/core/fixture')
+    return record
+
+
+def recovery_preflight(plan, core, repo, fixture, out):
+    # Explicit separate CLI, quick pool BEFORE exclusive admission. Native
+    # Domain::load is authoritative, not this probe's Python approximation.
+    size = fixture_check(plan, fixture, repo)
+    source = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    if sha(core) != plan.get('core_sha256') or source != plan.get('source'):
+        raise ValueError('Preflight exact core/source mismatch')
+    out.mkdir(parents=True, exist_ok=False)
+    for name in ('home', 'run', 'ext', 'state/operational'):
+        (out / name).mkdir(parents=True, exist_ok=True)
+    original = fixture / 'operational/tasking.json'
+    copied = out / 'state/operational/tasking.json'
+    shutil.copy2(original, copied)
+    (out / 'state/workspace.json').write_text(json.dumps({'rev': 1, 'next_txn': 2, 'history': [], 'entries': {
+        'doc/principals/owner': {'version': 1, 'value': plan['principal']}}}))
+    result = {'kind': 'tasking.native-recovery-preflight', 'result': 'fail', 'source': source,
+              'core_sha256': sha(core), 'fixture_sha256': sha(original), 'actual_bytes': size,
+              'read_only': False, 'scope': 'native recovery/read only; NO extensions, registration, task mutation or timing proof'}
+    with tempfile.TemporaryDirectory(prefix='task-load-', dir='/tmp') as short:
+        endpoint = Path(short) / 'p'
+        env = {'HOME': str(out / 'home'), 'PATH': '/usr/bin:/bin', 'VQRO_SOCKET': str(endpoint),
+               'VQRO_STATE_DIR': str(out / 'state'), 'VQRO_EXTENSIONS_DIR': str(out / 'ext'),
+               'XDG_RUNTIME_DIR': str(out / 'run'), 'HC_SOCKET': str(out / 'h'),
+               'HC_SESSION': 'tasking-recovery-only', 'VQRO_HERDR': '["/bin/false"]'}
+        peer = None
+        with (out / 'core.log').open('wb') as log:
+            process = subprocess.Popen([str(core), 'serve', '--fake'], env=env,
+                                       stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                until = time.monotonic() + 20
+                while peer is None:
+                    if process.poll() is not None:
+                        raise ValueError('Recovery core exited; inspect core.log')
+                    try:
+                        peer = Client(endpoint, plan['principal'])
+                    except (OSError, ConnectionError):
+                        if time.monotonic() >= until:
+                            raise TimeoutError('Recovery core connection unavailable')
+                        time.sleep(.02)
+                workspace = peer.call('workspace.snapshot', {})
+                if any(key.startswith('extension/') and row.get('value', {}).get('enabled')
+                       for key, row in workspace.get('entries', {}).items()):
+                    raise ValueError('Recovery preflight must have no enabled extensions')
+                snapshot = peer.call('operational.snapshot', {'domain': 'tasking'})
+                expected = json.loads(original.read_text())
+                if (snapshot.get('available') is not True or snapshot.get('entries') != expected['entries'] or
+                        snapshot.get('revision') != expected['revision'] or snapshot.get('owner') != 'tasking'):
+                    raise ValueError('Native recovery did not return exact fixture entries/revision/owner')
+                result.update(native_records=len(snapshot['entries']), native_revision=snapshot['revision'])
+            except Exception as error:
+                result['error'] = str(error)
+            finally:
+                if peer is not None:
+                    try:
+                        peer.call('core.shutdown', {})
+                    except Exception as error:
+                        result['shutdown_error'] = str(error)
+                    try:
+                        peer.close()
+                    except OSError as error:
+                        result['shutdown_error'] = str(error)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill(); process.wait(timeout=10)
+                    result['shutdown_error'] = 'owned core required stop'
+    result['read_only'] = sha(copied) == result['fixture_sha256'] == sha(original)
+    if result['read_only'] and 'error' not in result and 'shutdown_error' not in result:
+        result['result'] = 'pass'
+    (out / 'receipt.json').write_text(json.dumps(result, indent=2))
+    return result
+
+
 def execute(plan, core, repo, fixture, out):
     validate(plan, approved=True)
     if plan['budgets'] != FROZEN or plan['traffic'] != template(plan['source'])['traffic']:
         raise ValueError('Lead-approved frozen budgets/traffic must match exactly; no loosening')
     if not Path('/proc').is_dir() or sys.platform != 'linux':
         raise ValueError('Linux private measurement harness; no native portability claim')
+    verify_preflight(plan)
     window_start = clock_sample()
     source = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
     dirty = subprocess.check_output(['git', '-C', str(repo), 'status', '--porcelain'], text=True)
@@ -591,15 +704,17 @@ if __name__ == '__main__':
     parser.add_argument('--source', default='0' * 40)
     parser.add_argument('--plan', type=Path)
     parser.add_argument('--execute-approved', action='store_true')
+    parser.add_argument('--preflight-only', action='store_true', help='Native read-only recovery, OUTSIDE exclusive window')
     for name in ('core', 'repo', 'fixture', 'out'):
         parser.add_argument('--' + name, type=Path)
     args = parser.parse_args()
     if args.template:
         print(json.dumps(template(args.source), indent=2))
-    elif args.execute_approved:
+    elif args.preflight_only or args.execute_approved:
         if not args.plan or any(getattr(args, name) is None for name in ('core', 'repo', 'fixture', 'out')):
             parser.error('Explicit approved plan/core/repo/fixture/new output required')
-        result = execute(json.loads(args.plan.read_text()), args.core.resolve(), args.repo.resolve(), args.fixture.resolve(), args.out.resolve())
+        run = recovery_preflight if args.preflight_only else execute
+        result = run(json.loads(args.plan.read_text()), args.core.resolve(), args.repo.resolve(), args.fixture.resolve(), args.out.resolve())
         print(json.dumps(result))
         sys.exit(0 if result['result'] == 'pass' else 1)
     else:

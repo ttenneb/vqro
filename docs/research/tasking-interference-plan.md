@@ -34,6 +34,20 @@ record actual bytes. A generic raw 16 MiB profile would be different coverage an
 not substitution for task command traffic. Dataset generation/admission evidence is still a prerequisite and is
 not claimed complete here; no maximum fixture has been generated/run without clearance.
 
+## Native recovery prerequisite (outside any exclusive window)
+
+The first attempt failed startup: file header revision1 was lower than retained row versions despite semantic
+validation. No workload/performance qualification followed. Fixture generation must set domain revision at least
+to the maximum positive row version. The generic validator checks this before native boot.
+
+Run the same CLI with `--preflight-only` (instead of `--execute-approved`) in the quick pool, using the exact
+private release core, fixture, source and a new private output root. It boots a copied fixture with NO enabled
+extensions, reads `operational.snapshot` through the native recovery path without registration/task mutation,
+then shuts down and verifies original AND copied tasking C1 bytes are unchanged. Native recovery is authoritative.
+Bind the resulting receipt path/SHA in `recovery_preflight`; execute requires matching source/core/fixture hashes
+and a passing read-only result. This is loader qualification, NOT workload/timing evidence. New fixture evidence
+and clearance precede a new window; do not reuse an uncertain or failed output root.
+
 ## Paired profile and oracles
 
 Baseline and loaded profiles copy the SAME approved fixture into distinct private roots with only tasking and a
