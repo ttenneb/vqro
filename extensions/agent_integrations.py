@@ -31,6 +31,9 @@ class Integrations:
         self.plans = {}
         self.unsupported_defaults = {}
         self.lock = threading.RLock()
+        ext.contribute({'view/agent-integrations.preview': {'kind': 'panel',
+                        'title': 'Agent integration preview',
+                        'items': [{'text': 'No preview requested. Choose a profile and Preview in Agent integrations.'}]}})
         for name, method, title in [('show', self.show, 'Agent integrations: explicit per-profile Preview, Install and Remove'),
                 ('configure', self.configure, 'Configure an identity-only integration profile'),
                 ('add', self.add, 'Add an explicit runtime integration profile'),

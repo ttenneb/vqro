@@ -35,11 +35,12 @@ class Consumer(unittest.TestCase):
         return self.ext.live[VIEW]['profiles']['p']
 
     def test_proven_origin_materializes_only_own_metadata_and_live_status(self):
+        startup_transactions = len(self.ext.transactions)
         self.emit()
         inspected = self.observer.inspect({'resource': 'r1'})
         self.assertEqual(inspected['status'], 'unique')
         self.assertEqual(inspected['selection']['profile'], 'p')
-        keys = [op['key'] for ops in self.ext.transactions for op in ops]
+        keys = [op['key'] for ops in self.ext.transactions[startup_transactions:] for op in ops]
         self.assertTrue(keys and all(key.startswith(PREFIX) for key in keys))
         self.assertEqual(self.status()['observation'], 'observed')
         self.assertEqual(self.status()['unique_panes'], 1)

@@ -19,6 +19,9 @@ class Observer:
         self.confirmed = {}
         self.native_events = {}  # volatile, actual verified packets only; never restore coverage from documents
         self.failure_overflow = False
+        ext.contribute({'view/agent-integrations-status': {'kind': 'panel',
+                        'title': 'Agent integration observations',
+                        'items': [{'text': 'No confirmed native observations. Status is published as observations arrive.'}]}})
         ext.on_event(self.on_event)
         ext.command('agent-integrations.observation.inspect', 'Inspect native session observation')(self.inspect)
         # A restarted consumer cannot claim it saw events while it was absent. No scan or guessed root.

@@ -589,6 +589,7 @@ class SettingsProfiles(unittest.TestCase):
         self.assertIsNone(self.core.value('doc/settings/agent-integrations'))
 
     def test_explicit_unmappable_claude_configuration_rejects_before_private_or_native_io(self):
+        startup_transactions = list(self.core.transactions)
         reads = []
         original = self.app.store.files.read
         self.app.store.files.read = lambda path, **kwargs: reads.append(str(path)) or original(path, **kwargs)
@@ -596,7 +597,7 @@ class SettingsProfiles(unittest.TestCase):
             with self.subTest(directory=directory), self.assertRaisesRegex(ValueError, 'unsupported config directory'):
                 self.app.configure({'id': 'claude-default', 'field': 'config_dir', 'value': directory})
         self.assertEqual(reads, [])
-        self.assertEqual(self.core.transactions, [])
+        self.assertEqual(self.core.transactions, startup_transactions, 'invalid configuration adds no transactions')
 
     def test_authoritative_owner_cut_is_after_local_serialization_before_install_effects(self):
         import copy
