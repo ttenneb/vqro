@@ -857,7 +857,12 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   separate --preflight-only native recovery check copies the fixture with NO extensions/registration/tasks,
   reads exact entries through the same release core, and requires unchanged C1 hashes after shutdown. Its
   exact source/core/fixture-bound receipt is mandatory before execute; no native loader test inside a window.
-  V2 fixture/native-preflight focused review, fresh window clearance and ONE final standard full remain pending.
+  V2 source35a87a2a independently PASS; planner-regenerated 9,655,165-byte fixture passed exact native read-only
+  recovery (1,877 rows/revision329, unchanged original/copy bytes). New lead-cleared exclusive window ran
+  2 Dec 10:43:27–10:46:43 EST: valid clocks/no suspend, complete160 confirmed writes/control/snapshot counts,
+  but FAIL frozen3s all-call max (startup status5.73/5.68s) and loaded106.28MiB cycle growth>32MiB. No slow_commit
+  lines: fsync/task-code attribution UNKNOWN, no waiver. P95/delta/peak/steady checks passed; live opt-in stays
+  BLOCKED. See research/tasking-interference-result-v0.md. ONE final functional standard full remains pending.
 - Coordinator clarified one STANDARD full on final frozen slice 6 (including its bundled suites) is allowed and
   required for native asset/inventory changes. Separate 16 MiB rewrite/snapshot/layout/control measurement is
   harness-only until explicit lead clearance; do not run it alongside another full or infer live readiness.
