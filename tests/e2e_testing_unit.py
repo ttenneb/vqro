@@ -175,10 +175,87 @@ class PrivateCore:
                               text=True, timeout=timeout)
 
     def call(self, method, params=None):
-        result = self.command([str(self.binary), "call", method, json.dumps(params or {})], timeout=10)
+        sent_at = datetime.now().astimezone().isoformat()
+        started = time.monotonic()
+        try:
+            result = self.command([str(self.binary), "call", method, json.dumps(params or {})], timeout=10)
+        except subprocess.TimeoutExpired:
+            # Never replay an uncertain effect. Diagnostic observation is read-only,
+            # separately bounded, and cannot turn the missing receipt into a PASS.
+            params = params if isinstance(params, dict) else {}
+            raw_ops = params.get("ops", [])
+            ops = {op["key"]: op for op in (raw_ops if isinstance(raw_ops, list) else [])
+                   if isinstance(op, dict) and isinstance(op.get("key"), str)}
+            keys = sorted(set(ops) | ({params["key"]} if isinstance(params.get("key"), str) else set()))
+            evidence = {"operation": {"method": method, "keys": keys}, "sent_at": sent_at,
+                        "elapsed_s": round(time.monotonic() - started, 3),
+                        "core_running": self.proc.poll() is None if self.proc is not None else None,
+                        "facts": self.timeout_facts(keys, ops), "core_log_tail": self.core_log_tail(),
+                        "observation_notice": "indeterminate; visible postconditions do not acknowledge this operation"}
+            # Suppress the original TimeoutExpired argv (which contains entry values).
+            raise RuntimeError("indeterminate: no reply within 10 s; " + json.dumps(evidence, sort_keys=True)) from None
         if result.returncode:
             raise RuntimeError(f"{method}: {result.stderr or result.stdout}")
         return json.loads(result.stdout)
+
+    def timeout_facts(self, keys, ops):
+        """One post-timeout snapshot, no subprocess/retry, no mutation or logged values."""
+        deadline = time.monotonic() + 1
+        try:
+            with socket.socket(socket.AF_UNIX) as connection:
+                def remaining():
+                    budget = deadline - time.monotonic()
+                    if budget <= 0:
+                        raise TimeoutError("read-only diagnostic deadline")
+                    connection.settimeout(budget)
+                remaining()
+                connection.connect(str(self.sock))
+                pending = bytearray()
+                for ident, name, args in ((1, "hello", {"client": "indeterminate-test-observer"}),
+                                          (2, "workspace.snapshot", {})):
+                    remaining()
+                    connection.sendall((json.dumps({"jsonrpc": "2.0", "id": ident, "method": name, "params": args}) + "\n").encode())
+                    while True:
+                        remaining()
+                        while b"\n" not in pending:
+                            remaining()
+                            chunk = connection.recv(65536)
+                            if not chunk or len(pending) + len(chunk) > 2 * 1024 * 1024:
+                                raise ValueError("missing/oversized read-only reply")
+                            pending += chunk
+                        line, _, pending = pending.partition(b"\n")
+                        message = json.loads(line)
+                        if not isinstance(message, dict):
+                            raise ValueError("malformed read-only reply")
+                        if message.get("id") == ident:
+                            break
+                    if "error" in message:
+                        raise RuntimeError("read-only RPC refused")
+                snapshot = message["result"]
+            entries = snapshot["entries"]
+            if not isinstance(entries, dict) or any(not isinstance(value, dict) for value in entries.values()):
+                raise ValueError("malformed snapshot entries")
+            visible = {}
+            for key, op in ops.items():
+                if op.get("op") == "set":
+                    visible[key] = key in entries and entries[key].get("value") == op.get("value")
+                elif op.get("op") == "delete":
+                    visible[key] = key not in entries
+            return {"seq": snapshot.get("seq"), "epoch": snapshot.get("epoch"),
+                    "observed_at": datetime.now().astimezone().isoformat(),
+                    "versions": {key: entries.get(key, {}).get("version") for key in keys},
+                    "requested_postconditions_visible": visible}
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            return {"error_kind": type(error).__name__}
+
+    def core_log_tail(self):
+        try:
+            with (self.root / "core.log").open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, stream.tell() - 8192))
+                return [line[-300:] for line in stream.read().decode(errors="replace").splitlines()[-20:]]
+        except OSError as error:
+            return ["unavailable: " + type(error).__name__]
 
     def start(self):
         self.log = (self.root / "core.log").open("w")
