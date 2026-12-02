@@ -97,6 +97,8 @@ pub fn start_with_instance(name: String, instance: String, events: mpsc::Unbound
                         argv: Some(req.argv),
                         data: json!({}),
                         cwd: req.cwd.clone(),
+                        machine: crate::machine::Machine::default(),
+                        files_shared: crate::shared_files::SharedFiles::default(),
                     };
                     let alive = Arc::new(AtomicBool::new(true));
                     if let Some(ms) = load.status_every_ms {

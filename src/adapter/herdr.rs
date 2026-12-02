@@ -57,10 +57,18 @@ pub fn capabilities() -> Value {
 
 /// Start the adapter. It connects with `argv` (default `["hc", "connect"]`) and reconnects if the
 /// connection drops. Events go to `events` tagged with the adapter name.
+mod probe;
+#[cfg(test)]
+mod probe_tests;
+pub use probe::ProbeRoot;
+
 pub fn start(name: String, argv: Vec<String>, events: mpsc::UnboundedSender<(String, AdapterEvent)>) -> AdapterHandle {
+    start_with_probe(name, argv, events, None)
+}
+pub fn start_with_probe(name: String, argv: Vec<String>, events: mpsc::UnboundedSender<(String, AdapterEvent)>, root: Option<ProbeRoot>) -> AdapterHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let handle = AdapterHandle { name: name.clone(), session: None, context: None, capabilities: capabilities(), cmds: cmd_tx };
-    tokio::spawn(run(name, argv, events, cmd_rx));
+    tokio::spawn(run(name, argv, events, cmd_rx, root));
     handle
 }
 
@@ -101,11 +109,12 @@ async fn run(
     argv: Vec<String>,
     events: mpsc::UnboundedSender<(String, AdapterEvent)>,
     mut cmds: mpsc::UnboundedReceiver<AdapterCmd>,
+    root: Option<ProbeRoot>,
 ) {
     let mut connection = 0;
     loop {
         connection += 1;
-        match session(&name, &argv, &events, &mut cmds, connection).await {
+        match session(&name, &argv, &events, &mut cmds, connection, root.as_ref()).await {
             Ok(()) => return, // the core dropped us
             Err(e) => {
                 let _ = events.send((name.clone(), AdapterEvent::Connected(false, Some(e.to_string()))));
@@ -133,6 +142,7 @@ async fn session(
     events: &mpsc::UnboundedSender<(String, AdapterEvent)>,
     cmds: &mut mpsc::UnboundedReceiver<AdapterCmd>,
     connection: u64,
+    root: Option<&ProbeRoot>,
 ) -> anyhow::Result<()> {
     let mut child = crate::program::background_command(&argv[0])
         // A backend may auto-start its own service: neither credentials nor identity belong to its user terminals.
@@ -189,6 +199,8 @@ async fn session(
     let reader = tokio::spawn(read_frames(stdout, in_tx));
 
     let mut next_id: u64 = 1;
+    let observation = probe::observe(&frame_tx, &mut frames_in, &mut next_id, &reply["result"]["methods"], root).await;
+    let facts = |record: &Value| observation.facts(record);
     let mut pending: HashMap<u64, Pending> = HashMap::new();
     let mut late_attaches = HashSet::new();
     let mut maintenance = tokio::time::interval(std::time::Duration::from_millis(100));
@@ -309,7 +321,7 @@ async fn session(
                             // native snapshot (including Machine.id) instead of guessing/replaying.
                             refresh_needed = true;
                         } else {
-                            handle_notification(name, method, params, &mut records, events);
+                            handle_notification_observed(name, method, params, &mut records, events, &observation);
                         }
                         continue;
                     }
@@ -460,13 +472,20 @@ async fn session(
     anyhow::bail!("herdr-core connection ended")
 }
 
-fn handle_notification(
+#[cfg(test)]
+fn handle_notification(name: &str, method: &str, params: Value, records: &mut HashMap<String, Value>, events: &mpsc::UnboundedSender<(String, AdapterEvent)>) {
+    handle_notification_observed(name, method, params, records, events, &probe::Observation::default());
+}
+
+fn handle_notification_observed(
     name: &str,
     method: &str,
     params: Value,
     records: &mut HashMap<String, Value>,
     events: &mpsc::UnboundedSender<(String, AdapterEvent)>,
+    observation: &probe::Observation,
 ) {
+    let facts = |record: &Value| observation.facts(record);
     let send = |e| drop(events.send((name.to_string(), e)));
     if remote_notification(method, &params) { return; }
     match method {
@@ -572,6 +591,8 @@ fn facts(t: &Value) -> ResourceFacts {
         backend_ref: s("_vqro_ref").or_else(|| s("address")).unwrap_or_default(),
         incarnation: t.get("created_ms").and_then(Value::as_u64).map(|ms| ms.to_string()).unwrap_or_default(),
         kind: "terminal".into(),
+        machine: crate::machine::Machine::default(),
+        files_shared: crate::shared_files::SharedFiles::default(),
         name: s("name"),
         // herdr-core reports "" for a program that never set a title: that is no title (null), as other providers say.
         title: s("title").filter(|t| !t.is_empty()),

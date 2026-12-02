@@ -84,6 +84,7 @@ fn facts(f: &ResourceFacts) -> Value {
     json!({
         "ref": f.backend_ref, "incarnation": f.incarnation, "kind": f.kind, "state": f.state,
         "name": f.name, "title": f.title, "cwd": f.cwd, "argv": f.argv,
+        "machine":f.machine, "files_shared":f.files_shared,
         "status": if f.status.is_object() { f.status.clone() } else { Value::Null },
         "exit": if finished && f.exit.is_object() { f.exit.clone() } else { Value::Null },
         "data": if f.data.is_object() { f.data.clone() } else { json!({}) },
@@ -318,8 +319,15 @@ async fn run() -> Result<(), String> {
     if let Some(s) = &a.session {
         argv.extend(["--session".into(), s.clone()]);
     }
+    // The core's public hello supplies the actual state root/epoch. Neither
+    // inherited paths nor a local hc child are proof of backend locality.
+    let (peer, _incoming, hello) = vqro::client::connect_with(std::path::Path::new(&endpoint),
+        vqro::client::supervision_hello(json!({"client":"vqro-herdr-probe"}))).await.map_err(|error| error.to_string())?;
+    let root = hello["state_dir"].as_str().zip(hello["epoch"].as_str())
+        .map(|(state_dir, epoch)| adapter::herdr::ProbeRoot { state_dir: state_dir.into(), epoch: epoch.into() });
+    peer.close();
     let (events_tx, mut events) = mpsc::unbounded_channel();
-    let handle = adapter::herdr::start("herdr".into(), argv, events_tx);
+    let handle = adapter::herdr::start_with_probe("herdr".into(), argv, events_tx, root);
     let known: Known = Arc::new(Mutex::new(HashMap::new()));
 
     // One core registration per herdr-core connection (and instance).

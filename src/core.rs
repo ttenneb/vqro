@@ -25,6 +25,7 @@ pub struct Resource {
     pub id: String,
     pub adapter: String,
     pub instance: String,
+    pub provider_generation: u64,
     pub available: bool,
     pub host: Option<String>,
     /// Core-recorded launch assignment, never provider/child facts. Unknown across rehydration.
@@ -42,10 +43,10 @@ impl Resource {
 impl serde::Serialize for Resource {
     fn serialize<S:serde::Serializer>(&self,serializer:S)->Result<S::Ok,S::Error> {
         #[derive(serde::Serialize)] struct Wire<'a> {
-            id:&'a str,provider:&'a str,adapter:&'a str,instance:&'a str,available:bool,stale:bool,host:&'a Option<String>,principal:&'a Option<String>,bridge:bool,
+            id:&'a str,provider:&'a str,adapter:&'a str,instance:&'a str,provider_generation:u64,available:bool,stale:bool,host:&'a Option<String>,principal:&'a Option<String>,bridge:bool,
             #[serde(flatten)] facts:&'a ResourceFacts,
         }
-        serde::Serialize::serialize(&Wire {id:&self.id,provider:&self.adapter,adapter:&self.adapter,instance:&self.instance,available:self.available,stale:!self.available,host:&self.host,principal:&self.principal,bridge:self.bridge,facts:&self.facts},serializer)
+        serde::Serialize::serialize(&Wire {id:&self.id,provider:&self.adapter,adapter:&self.adapter,instance:&self.instance,provider_generation:self.provider_generation,available:self.available,stale:!self.available,host:&self.host,principal:&self.principal,bridge:self.bridge,facts:&self.facts},serializer)
     }
 }
 
@@ -137,6 +138,7 @@ pub struct Core {
     pub seq: u64,
     /// Opaque identity of this event log; sequence numbers are meaningful only within it.
     pub epoch: String,
+    pub machine: crate::machine::Machine,
     pub events: broadcast::Sender<(u64, Value)>,
     pub commands: BTreeMap<String, CommandInfo>,
     pub(crate) invocations: crate::invocation::Shared,
@@ -198,6 +200,7 @@ impl Core {
             log_bytes: 0,
             seq: 0,
             epoch,
+            machine: crate::machine::detect(),
             events,
             commands,
             invocations: Default::default(),
@@ -300,7 +303,7 @@ impl Core {
 
     pub fn capture_snapshot(&self)->CapturedSnapshot {
         CapturedSnapshot {
-            header:json!({"epoch":self.epoch,"seq":self.seq,"operational":self.operational.summaries(),"identity_reservations":self.identities.reservation_stats(),"recovery_notice":self.store.recovery_notice(),
+            header:json!({"epoch":self.epoch,"seq":self.seq,"machine":self.machine,"operational":self.operational.summaries(),"identity_reservations":self.identities.reservation_stats(),"recovery_notice":self.store.recovery_notice(),
                 "commands":self.commands.values().map(|c|c.to_json()).collect::<Vec<_>>(),
                 "extensions":self.extension_states(),
                 "backend_notice":self.backend_notice(),"safe_mode":self.safe_mode,"safe_mode_allow":self.safe_mode_allow,"provider_extensions":self.provider_extensions}),
@@ -623,7 +626,7 @@ impl Core {
         }
         let p=self.providers.get(name).ok_or_else(||provider::rejected("not_found","unknown provider"))?;
         if !p.health.borrow().connected{return Err(provider::rejected("unavailable","provider disconnected"));}
-        let instance=p.health.borrow().instance.clone();let agent_host=p.metadata["host"].as_str().map(String::from);
+        let instance=p.health.borrow().instance.clone();let provider_generation=p.generation;let agent_host=p.metadata["host"].as_str().map(String::from);
         let identities=list.iter().map(|f|provider::identity(name,&instance,f)).collect::<Vec<_>>();
         let seen=identities.iter().cloned().collect::<std::collections::HashSet<_>>();
         // Independent observations fence replacements/missing refs even if durability subsequently fails.
@@ -640,7 +643,7 @@ impl Core {
         for (facts,identity) in list.into_iter().zip(&identities){
             let host=if facts.kind=="agent"{agent_host.clone()}else{None};
             let bytes=crate::resource_admission::charge(name,&instance,host.as_deref(),&facts);
-            let unchanged=self.identities.lookup(identity).and_then(|id|self.resources.get(id)).is_some_and(|r|r.facts.as_ref()==&facts&&r.available);
+            let unchanged=self.identities.lookup(identity).and_then(|id|self.resources.get(id)).is_some_and(|r|r.facts.as_ref()==&facts&&r.available&&r.provider_generation==provider_generation);
             if !unchanged {
                 if let Err(mut error)=staged.as_ref().unwrap_or(&self.admission).check(name,&facts.backend_ref,&facts,bytes){
                     let data=error.data.as_mut().unwrap();data["outcome"]=json!("indeterminate");data["backend_outcome"]=json!("observed");data["provider"]=json!(name);data["instance"]=json!(instance);data["resource_facts"]=json!(facts);
@@ -667,11 +670,11 @@ impl Core {
         for ((facts,host,bytes,_),id) in prepared.into_iter().zip(&update.ids){
             self.admission.remove_pending(name,&facts.backend_ref);if let Some(pending)=self.pending_facts.get_mut(name){pending.remove(&facts.backend_ref);}
             self.admission.resource(id,name,&facts.backend_ref,bytes);
-            if self.resources.get(id).is_none_or(|r|r.facts.as_ref()!=&facts||!r.available){
+            if self.resources.get(id).is_none_or(|r|r.facts.as_ref()!=&facts||!r.available||r.provider_generation!=provider_generation){
                 let life=self.resources.get(id).map(|r|r.life.clone()).unwrap_or_else(||watch::channel(true).0);let available=*life.borrow();if !available{life.send_replace(true);}
                 let principal=self.resources.get(id).and_then(|resource|resource.principal.clone());
                 let bridge=self.resources.get(id).is_some_and(|resource|resource.bridge) || self.bridge_tokens.has_host(id);
-                let resource=Resource{id:id.clone(),adapter:name.into(),instance:instance.clone(),available:true,host,principal,bridge,life,facts:Arc::new(facts)};self.emit("resource",resource.to_json());self.resources.insert(id.clone(),resource);
+                let resource=Resource{id:id.clone(),adapter:name.into(),instance:instance.clone(),provider_generation,available:true,host,principal,bridge,life,facts:Arc::new(facts)};self.emit("resource",resource.to_json());self.resources.insert(id.clone(),resource);
             }
         }
         if newly_synced{self.provider_event(name);}

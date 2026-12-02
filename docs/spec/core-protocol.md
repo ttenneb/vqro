@@ -60,6 +60,14 @@ the core forwards `command.invoke` to the connection that registered the command
 | `hello` | `client?` or `extension?` (name), `extension_token?` (supervised lifetime proof), `profiles?`, `features?` (rendering clients, D29; at most 256 names of 1-128 bytes each) | `server`, `version`, `protocol`, `you` (author id), `epoch`, `seq`, `safe_mode` |
 | `core.shutdown` | | `outcome: "accepted"` |
 
+Hello and `workspace.snapshot` also report the core's own informational
+`machine:{id:null|digest,os_family:"posix"|"windows"|"unknown",name?}`. The id is an
+application-namespaced SHA-256 OS-source observation, never a raw OS id or shared-machine proof.
+Providers may publish independent `machine` and epoch/connection-qualified `files_shared` resource
+facts; absent facts are unknown. The generic Python helper `Extension.files_shared_posix(resource)`
+checks fresh shared-state-path/POSIX evidence, not machine-id equality or arbitrary installed paths.
+See [provider-v0 §9.6](provider-v0.md#96-runtime-bridges-g17) for privacy, bounds and qualifications.
+
 Every change records its connection's author: `ext:<name>` only after verifying the existing managed-lifetime
 `extension_token`; otherwise `client:<connection id>`. Unverified extension/client labels cannot reserve an `ext:`
 author. Human-readable client labels remain in `client.list`, with each client's declared `profiles` and `features`
@@ -581,6 +589,10 @@ or compare these observations for success notices. Its notices report backend wa
 
 `terminal.exit {exit_code:true|false}` declares whether numeric exit codes are natively reportable; absent/unknown
 parameters imply no numeric-code guarantee. Never manufacture a code from an unknown reason.
+
+Each resource also reports core-assigned `provider_generation`, the provider registration that
+published its current facts. Compare it with the connected provider's generation when consuming
+connection-scoped observations; old generation facts do not prove current availability.
 
 A resource's identity is `(provider, instance, backend_ref, incarnation)`. An ID is never rebound to a different
 identity. Native retirement removes it permanently; cached forgetting may reserve that EXACT identity as below.

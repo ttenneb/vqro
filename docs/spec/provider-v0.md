@@ -619,9 +619,37 @@ parameters remain ignorable; this adds no core sizing arbitration.
 
 ### 9.6 Runtime bridges (G17)
 
-- **Placement (reserved, D23 proposed).** Facts may carry `machine: {id, name}` (opaque permanent id, display name)
-  and `terminal.spawn` args may carry `placement.machine` (that id). Extensions use these, never ref syntax, to
-  group or place resources by machine. Not implemented; additive.
+- **Machine facts (implemented, D23).** Resource facts may carry
+  `machine:{id:null|digest,os_family:"posix"|"windows"|"unknown",name?,source?}`. Omitted facts become
+  `{id:null,os_family:"unknown"}`; providers declare only observations about the resource's execution host.
+  The core independently reports its own `machine` in hello and workspace snapshots. `id` is 64 lowercase
+  hex characters: SHA-256 of UTF-8 `vqro.machine.v1\0` + source tag (`linux`, `macos`, `windows`) + `\0`
+  + the lowercase 32-hex canonical OS id. Sources are Linux machine-id (explicit dbus fallback), macOS
+  IOPlatformUUID, Windows MachineGuid; unavailable/invalid sources give null. Raw ids are NEVER published,
+  logged or persisted. The versioned namespace is shared across vqro processes, not salted per workspace.
+  Names are display-only. Unknown OS-family values degrade to unknown. Equal ids are informational, NOT
+  shared-machine, filesystem-access or clone-resistance proof. See [source qualifications](../research/machine-facts.md).
+  `placement.machine` remains reserved, not a claim of implemented remote placement.
+- **Shared-path observation (implemented).** Independent resource fact
+  `files_shared:{state:"yes"|"no"|"unknown",epoch?,connection?,root?,source?}` reports a bounded read-only
+  probe of a fresh absolute core-state-directory path, NOT machine equality or access to arbitrary paths.
+  Yes requires exact fresh nonce readback on POSIX; a container bind-mount can legitimately pass. Cloned
+  machine ids never substitute for this readback. The vqro-local nonce is 0600, fresh per backend connection,
+  removed immediately after the read (also on cancellation/reconnect), and never reused. Failed cleanup
+  cannot yield yes. Facts include the core epoch, fresh probe connection id and challenged root; raw nonce
+  values are not published. Generic core-assigned `provider_generation` on each resource identifies which
+  provider registration published its facts. `Extension.files_shared_posix(resource)` yields yes/no/unknown,
+  checking available/current provider generation, current epoch, same core state root and POSIX family;
+  missing/unsupported/stale facts fail closed. Consumers must separately verify required hook/plugin paths
+  outside this root (and cannot infer all directory contents from one observed file). Nothing launches,
+  Unpauses or sends input as part of probing.
+- **Herdr qualification.** Native file.read reads the challenged path and, when possible, Linux OS/source
+  files. Only when file.read cannot establish OS family does argv-only machine.exec identify it and read
+  macOS/Windows sources. One finite sequence per native connection/reconnect, total deadline 3 seconds,
+  native exec limit 1 second, accepted output at most 8 KiB JSON / 4 KiB decoded text; existing native frame
+  cap remains 16 MiB. No backend writes, shell strings, effect replay or periodic retry. Failures/timeout give
+  unknown. Remote inventory never inherits this connection's local observations. Forwarded transports are
+  neither accepted nor refused by their names: actual backend readback supplies the evidence.
 
 - `resource.spawn {bridge: true, ...}` opts in. Ordinary shells receive no bridge credentials. The core injects
   `VQRO_BRIDGE_TOKEN` and opaque `VQRO_SOCKET` in spawn `env` (native herdr: `terminal.run.env`; wire:

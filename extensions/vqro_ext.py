@@ -678,6 +678,36 @@ class Extension:
         cwd = self.layout_settings(self.invocation_layout(args)).get("cwd")
         return cwd if isinstance(cwd, str) and cwd else None
 
+    def files_shared_posix(self, resource):
+        """yes/no/unknown for this epoch's observed state-directory path on POSIX.
+
+        This is NOT machine equality or proof about arbitrary installed paths.
+        Consumers must keep generated artifacts within the challenged root or
+        separately verify every required path on the backend execution host.
+        """
+        if isinstance(resource, str):
+            resource = self.resources.get(resource)
+        if not isinstance(resource, dict) or resource.get('available') is not True or resource.get('stale'):
+            return 'unknown'
+        provider = self.providers.get(resource.get('provider'), {})
+        if provider.get('connected') is not True or resource.get('provider_generation') != provider.get('generation'):
+            return 'unknown'
+        proof = resource.get('files_shared')
+        machine = resource.get('machine')
+        if not isinstance(proof, dict) or not isinstance(machine, dict):
+            return 'unknown'
+        if proof.get('epoch') != self.epoch or not isinstance(proof.get('connection'), str) or not proof['connection']:
+            return 'unknown'
+        root = proof.get('root')
+        local = getattr(self, 'info', {}).get('state_dir')
+        if not isinstance(root, str) or not isinstance(local, str) or os.path.realpath(root) != os.path.realpath(local):
+            return 'unknown'
+        if proof.get('state') == 'no' or machine.get('os_family') == 'windows':
+            return 'no'
+        if proof.get('state') == 'yes' and machine.get('os_family') == 'posix':
+            return 'yes'
+        return 'unknown'
+
     def log(self, *a):
         print(f"[{self.name}]", *a, file=sys.stderr, flush=True)
 

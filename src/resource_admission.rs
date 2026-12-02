@@ -24,6 +24,7 @@ pub fn charge(provider: &str, instance: &str, host: Option<&str>, facts: &Resour
     value["provider"] = json!(provider);
     value["adapter"] = json!(provider);
     value["instance"] = json!(instance);
+    value["provider_generation"] = json!(u64::MAX);
     // false is the longer representation, so availability transitions never exceed this charge.
     value["available"] = json!(false); value["stale"] = json!(false);
     value["host"] = json!(host);

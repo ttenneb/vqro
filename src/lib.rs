@@ -29,6 +29,8 @@ pub mod resource_admission;
 pub mod rpc;
 pub mod server;
 pub mod shutdown;
+pub mod machine;
+pub mod shared_files;
 pub mod store;
 pub mod operational;
 pub mod tui;

@@ -77,6 +77,8 @@ struct WireFacts {
     #[serde(default)] status: Value,
     #[serde(default)] exit: Value,
     #[serde(default = "empty_object")] data: Value,
+    #[serde(default)] machine: crate::machine::Machine,
+    #[serde(default)] files_shared: crate::shared_files::SharedFiles,
 }
 fn empty_object() -> Value { json!({}) }
 pub fn parse_facts(value: Value) -> Result<ResourceFacts, RpcError> {
@@ -84,7 +86,7 @@ pub fn parse_facts(value: Value) -> Result<ResourceFacts, RpcError> {
     if encoded_bytes(&value) > MAX_FACT_BYTES { return Err(overloaded("whole facts record exceeds 128 KiB")); }
     let f: WireFacts = params(value)?;
     let facts = ResourceFacts { backend_ref: f.reference, incarnation: f.incarnation, kind: f.kind, state: f.state,
-        name: f.name, title: f.title, cwd: f.cwd, argv: f.argv, status: f.status, exit: f.exit, data: f.data };
+        name: f.name, title: f.title, cwd: f.cwd, argv: f.argv, status: f.status, exit: f.exit, data: f.data, machine: f.machine, files_shared: f.files_shared };
     if !facts.valid() || !(facts.status.is_null() || facts.status.is_object()) || !(facts.exit.is_null() || facts.exit.is_object()) { return Err(invalid("invalid resource facts")); }
     Ok(facts)
 }
