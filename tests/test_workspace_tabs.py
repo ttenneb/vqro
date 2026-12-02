@@ -59,7 +59,8 @@ class Core:
         self.calls.append((method, copy.deepcopy(params)))
         if method == "resource.spawn":
             rid = f"r{self.next_id}"; self.next_id += 1
-            self.resources[rid] = {"id": rid, "kind": "terminal", "argv": ["sh"], "state": "live", **params}
+            self.resources[rid] = {"id": rid, "kind": "terminal", "argv": ["sh"], "state": "live", **params,
+                                   "observation": "bound" if params.get("observation") else "unknown"}
             return {"outcome": "observed", "resource": dict(self.resources[rid])}
         if method == "resource.kill":  # closing a pane or tab ends its program (batch 6)
             self.resources[params["resource"]]["state"] = "finished"
@@ -87,7 +88,7 @@ class Core:
 
 def load(core, *names):
     """Run extensions against one shared fake core (they meet only through it)."""
-    fake = types.SimpleNamespace(**{k: getattr(vqro_ext, k) for k in ("VqroError", "node_at", "replace_at", "first_tabs", "views_in")},
+    fake = types.SimpleNamespace(**{k: getattr(vqro_ext, k) for k in ("VqroError", "node_at", "replace_at", "first_tabs", "views_in", "spawn_shell")},
                                  Extension=lambda *a, **k: core)
     modules = {}
     with mock.patch.dict(sys.modules, {"vqro_ext": fake}), mock.patch.object(threading, "Thread"):
@@ -190,7 +191,7 @@ class WorkspaceTabs(unittest.TestCase):
         la = self.ws["layout_name"](self.a)
         ctx = {"layout": la, "layout_version": self.core.version(f"layout/{la}"), "tab_path": [1], "tab_index": 0}
         self.core.handlers["tabs.close"]({"context": ctx})
-        self.assertEqual(self.spawns()[-1], {"cwd": self.a})
+        self.assertEqual(self.spawns()[-1], {"cwd": self.a, "observation": True})
         ctx = {"layout": la, "layout_version": self.core.version(f"layout/{la}"), "path": [1, 0]}
         self.core.handlers["panes.close"]({"context": ctx})
         self.assertEqual(self.spawns()[-1], {"cwd": self.a})
@@ -255,7 +256,7 @@ class WorkspaceTabs(unittest.TestCase):
         self.core.handlers["tabs.open"]({"context": {"layout": "main"}})
         self.assertEqual(len(tab_titles(self.core, "main")), 2)
         self.assertEqual(len(tab_titles(self.core, la)), 1)
-        self.assertEqual(self.spawns()[-1], {})
+        self.assertEqual(self.spawns()[-1], {"observation": True})
         # A window showing la toggles by la: the sidebar there is shown, so hide it everywhere.
         has = self.mods["sidebar"]["has_sidebar"]
         self.core.handlers["sidebar.toggle"]({"context": {"layout": la}})
@@ -282,7 +283,7 @@ class WorkspaceTabs(unittest.TestCase):
         core.handlers["tabs.open"]({})
         core.handlers["tabs.open"]({"cwd": "/given"})
         self.assertEqual(active(core), "main")
-        self.assertEqual([p for m, p in core.calls if m == "resource.spawn"], [{}, {"cwd": "/given"}])
+        self.assertEqual([p for m, p in core.calls if m == "resource.spawn"], [{"observation": True}, {"cwd": "/given", "observation": True}])
         self.assertEqual(len(tab_titles(core, "main")), 2)
         self.assertIn("tabs.open", mods["tabs"]["ext"].handlers)
 
