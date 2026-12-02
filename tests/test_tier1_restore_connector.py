@@ -56,7 +56,7 @@ class RefusalConnector(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='missing-t1-account-') as directory, patch.object(tier1, 'HERE', Path(directory)):
             fixture.policy.reconcile()
         self.assertEqual(len(native_commands), 1)
-        self.assertEqual(fixture.shells, [{'provider': 'fake', 'cwd': '/work'}])
+        self.assertEqual(fixture.shells, [{'provider': 'fake', 'cwd': '/work', 'observation': True}])
         self.assertEqual(ext.value('view/pane')['resource'], 'shell-1')
         self.assertIsNone(ext.value(PREFIX + 'pane'))
         self.assertTrue(any('account extension unavailable' in text for text, _ in ext.notices))

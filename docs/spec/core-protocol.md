@@ -630,7 +630,7 @@ never an empty command or an inferred default. Known `[]` can show `default shel
 | Method | Params | Result |
 |---|---|---|
 | `resource.list` | `provider?`, `backend_ref?`, `id?`, `host?` (exact strings) | `resources` |
-| `resource.spawn` | `argv?` (default: the provider's default shell for its host), `cwd?`, `name?`, `env?`, `cols?`, `rows?`, `placement?`, `bridge?` (default false), `keep?` (boolean, backend-native recovery), `provider?` (`adapter` alias), `deadline_ms?` | `outcome: observed`, `effect`, `resource` |
+| `resource.spawn` | `argv?` (default: the provider's default shell for its host), `cwd?`, `name?`, `env?`, `cols?`, `rows?`, `placement?`, `bridge?` (default false), `observation?` (default false; pane-only metadata credential), `keep?` (boolean, backend-native recovery), `provider?` (`adapter` alias), `deadline_ms?` | `outcome: observed`, `effect`, `resource` |
 | `resource.kill` | `resource`, `deadline_ms?` | `outcome: accepted`, `effect`, `backend` |
 | `resource.forget` | `resource`, `deadline_ms?` | `outcome: observed`, `effect`, `data` |
 | `resource.forget_cached` | `resource` | `outcome: observed`, `effect`, `data: {scope: "cached_facts", backend_effect: "none"}` |
@@ -639,6 +639,77 @@ never an empty command or an inferred default. Known `[]` can show `default shel
 | `stream.input` | `stream`, `data` (base64) or `text` | `outcome: dispatched` (also accepted as a notification) |
 | `stream.resize` | `stream`, `cols`, `rows` | |
 | `stream.close` | `stream` | |
+
+### Opt-in pane observation (metadata only)
+
+The core declares **`ability/vqro.terminal-observation@1`** in hello `provides` and manifest facts.
+`resource.spawn {observation:true}` reserves a purpose-separated opaque credential **before** dispatch,
+passing `VQRO_OBSERVATION_CONTEXT` and an explicit `VQRO_SOCKET` to that terminal only. The env key is
+reserved: caller-supplied values reject. Raw spawn callers opt in explicitly; existing shells are never
+hot-modified/reopened. Managed extension/backend services discard inherited observation credentials.
+
+A reporter opens a fresh connection using ONLY `hello {client:..., observation_context:<proof>}`.
+Successful binding returns:
+
+```
+{provides:[...,"ability/vqro.terminal-observation@1"],
+ observation:{verified:true,resource:<id>,provider:<name>,terminal_incarnation:<opaque>,
+              context_id:<opaque>,epoch:<current core epoch>}, ...}
+```
+
+All five provenance strings are nonempty. A normal/partial/unverified hello is **not** success: old cores
+may ignore unknown hello fields. Never fall back to ordinary owner/supervisor/host authentication or core
+discovery. Mixed proofs/selected identities reject; failed observation hello remains restricted. The connection
+permits only explicit context hello and `terminal.observe`; arbitrary commands, writes, grants, provider
+registration, subscriptions, attach/input/stream operations and notifications reject. The bearer proves only
+**this recorded pane**, not a foreground/root process, native session, user identity or restoration eligibility.
+It is same-user accident-proof provenance, not a sandbox against copied process environments.
+
+```
+terminal.observe {v:1,stream:<producer key>,packet_id:<nonce>,payload:<opaque JSON>}
+  -> {outcome:"observed",seq:<receipt sequence>}
+```
+
+`stream`/`packet_id` are 1–128 UTF-8 bytes; payload is at most 16 KiB compact UTF-8 JSON. Extra top-level
+fields reject; any pane assertion inside opaque payload remains untrusted data. The core emits
+`terminal.observation` whose data is `{v,stream,packet_id,payload,resource,provider,terminal_incarnation,
+context_id,epoch,seq}`. Provenance is core-derived; envelope and data epoch/seq agree. Receipt order is NOT
+native lifecycle order. ACK means metadata was published, not that a native session is restorable. Publication
+uses the existing bounded event log; gaps mean unknown, not a reconstructed history. No deduplication or
+exactly-once delivery is promised; packet IDs let consumers recognize duplicates without replaying effects.
+
+Only the exact recorded spawn may bind its reservation. Rejected/unconfirmed native spawn invalidates it;
+later inventory, a reported resource ID or another spawn cannot repair it. Pending binding has a 100 ms
+watch-wait budget; reporters own a separate 200 ms TOTAL attempt including connection/queue/lock/I/O time,
+with no retry. There is one publication permit per context across connections, held through bounded reply
+flush; contention rejects rather than queues. Terminal/provider identity is revalidated at binding and
+publication. Retired/replaced identities reject late reports. Reconnect alone is not replacement. Private
+binding lives on the durable active identity record, removed atomically by retirement (including cached-forget);
+reusing a cached resource ID hint cannot recover the credential. Existing atomic adoption semantics apply:
+after-rename uncertainty is reported, never replayed. No backend lifetime is promised.
+
+`terminal_incarnation` is a core-assigned durable logical binding incarnation, NOT a native root-process/PID
+stamp. The private binding also fences the actual provider/instance/ref/native-incarnation tuple. Same binding
+across core restart preserves the opaque context/incarnation but gets the new epoch, and becomes usable only
+when current backend facts reestablish the exact resource. Proof is private, never logged or published.
+
+Resource rows expose core-derived **`observation`**: `bound` (credential bound, not a session observation),
+`unsupported` (no terminal observation environment), or `unknown` (no evidenced binding). Unknown future values
+must degrade to unknown. This is distinct from profile installation/consent and native restore eligibility.
+`env:false` plus `observation:true` rejects BEFORE dispatch with `unsupported`, `outcome:"rejected"`,
+`reason:"observation_env_unsupported"` and no `effect`. Bundled shells use SDK `spawn_shell`: ONLY that exact
+no-effect refusal permits selecting a plain shell, whose resource fact is `observation:"unsupported"`.
+Any other error/uncertain/dispatched outcome never triggers a second spawn. A post-spawn binding error carries
+the recorded resource and backend outcome without claiming the credential became durable.
+
+Rust/Python SDKs expose explicit `observation_hello` and `observation_verified`; generic connections do not
+automatically adopt the environment proof. The helpers require both explicit endpoint and context, disregard
+inherited owner/supervisor/host identity, and verify the complete positive support/binding ACK. Check environment
+presence BEFORE constructing a client or parsing hook input. Observers own bounded attempts and payload policy;
+a supervised consumer validates payloads and materializes durable metadata through ordinary transactions.
+Bundled `tabs`, shell restore and agent-restore shell fallback opt in; observer-only restores get fresh contexts.
+No runtime/profile/selection policy, input, receive grants or native restore action is introduced here. This
+integration release is Linux/macOS scoped; Windows native observation is not qualified.
 
 Terminal resource rows also expose core-recorded **`bridge`** (boolean): true after an observed
 `resource.spawn {bridge:true}` for that exact terminal identity, never inferred from argv or OSC status.

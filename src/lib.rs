@@ -25,6 +25,7 @@ pub mod provider;
 pub mod program;
 pub mod provider_wire;
 pub mod bridge_tokens;
+mod observation;
 pub mod resource_admission;
 pub mod rpc;
 pub mod server;

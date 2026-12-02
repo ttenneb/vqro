@@ -69,7 +69,7 @@ impl ProviderError {
 fn diagnostic_data(value: &Value, secrets: &mut Vec<String>) -> Value {
     match value {
         Value::Object(object) => Value::Object(object.iter().map(|(key, value)| {
-            let value = if matches!(key.as_str(), "resume_token" | "token" | "extension_token" | "bridge_token" | "host_context") {
+            let value = if matches!(key.as_str(), "resume_token" | "token" | "extension_token" | "bridge_token" | "host_context" | "observation_context" | "VQRO_OBSERVATION_CONTEXT") {
                 if let Some(secret) = value.as_str().filter(|s| !s.is_empty()) { secrets.push(secret.into()); }
                 json!("[redacted]")
             } else { diagnostic_data(value, secrets) };

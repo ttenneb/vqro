@@ -8,7 +8,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, first_tabs, node_at, views_in  # noqa: E402
+from vqro_ext import Extension, VqroError, first_tabs, node_at, views_in, spawn_shell  # noqa: E402
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
@@ -65,7 +65,7 @@ def open_tab(args):
     spawn = {k: args[k] for k in ("argv", "cwd", "name") if k in args}
     if "cwd" not in spawn and ext.layout_folder(args):
         spawn["cwd"] = ext.layout_folder(args)
-    r = ext.vqro.call("resource.spawn", spawn)["resource"]
+    r = spawn_shell(ext.vqro, spawn)["resource"]
     return show(f"term-{r['id']}", title_of(r), {"kind": "terminal", "resource": r["id"]}, args)
 
 
@@ -129,7 +129,7 @@ class Shell:
     def tab(self, cwd=None):
         """A tab showing the new shell, started in `cwd` (the layout's folder) when it is spawned here."""
         if self.resource is None:
-            self.resource = ext.vqro.call("resource.spawn", {"cwd": cwd} if cwd else {})["resource"]
+            self.resource = spawn_shell(ext.vqro, {"cwd": cwd} if cwd else {})["resource"]
         return {"title": title_of(self.resource), "node": {"view": self.view()}}
 
     def view(self):

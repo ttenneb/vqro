@@ -204,6 +204,8 @@ pub struct Identity {
 pub struct IdentityRecord {
     pub identity: Identity,
     pub retired: bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) observation:Option<crate::observation::Binding>,
 }
 
 #[derive(Clone, Serialize)]
@@ -217,6 +219,9 @@ struct Persisted {
 #[cfg(test)]
 #[path="identity_reservation_tests.rs"]
 mod identity_reservation_tests;
+#[cfg(test)]
+#[path="observation_identity_tests.rs"]
+mod observation_identity_tests;
 #[cfg(test)]
 #[path="identity_retirement_tests.rs"]
 mod identity_retirement_tests;
@@ -361,7 +366,7 @@ impl IdentityMap {
                             // Old two-part identities cannot prove which backend instance they
                             // named. Preserve their ids as tombstones, never silently rebind them.
                             Record::Legacy((provider, reference)) => IdentityRecord {
-                                identity: Identity { provider, reference, instance: String::new(), incarnation: String::new() }, retired: true,
+                                identity: Identity { provider, reference, instance: String::new(), incarnation: String::new() }, retired: true, observation:None,
                             },
                         };
                         let number: u64 = id.strip_prefix('r').ok_or_else(|| anyhow::anyhow!("invalid resource id {id}"))?.parse()?;
@@ -421,6 +426,20 @@ impl IdentityMap {
         let seen=identities.iter().collect::<std::collections::HashSet<_>>();
         self.batch(identities,|i|i.provider==name&&!seen.contains(i))
     }
+    pub(crate) fn has_observation(&self,id:&str)->bool{self.state.ids.get(id).is_some_and(|record|record.observation.is_some())}
+    pub(crate) fn observation_for_token(&self,token:&str)->Option<(String,Identity,String,String)>{
+        self.state.ids.iter().find_map(|(id,record)|record.observation.as_ref().filter(|binding|crate::bridge_tokens::token_matches(&binding.token,token)).map(|binding|(id.clone(),record.identity.clone(),binding.context_id.clone(),binding.terminal_incarnation.clone())))
+    }
+    pub(crate) fn observation_matches(&self,id:&str,identity:&Identity,context_id:&str,terminal_incarnation:&str)->bool{
+        self.state.ids.get(id).is_some_and(|record|&record.identity==identity&&record.observation.as_ref().is_some_and(|binding|binding.context_id==context_id&&binding.terminal_incarnation==terminal_incarnation))
+    }
+    pub(crate) fn bind_observation(&mut self,id:&str,identity:&Identity,binding:crate::observation::Binding)->Result<(),RpcError>{
+        let mut candidate=self.state.clone();
+        let record=candidate.ids.get_mut(id).filter(|record|&record.identity==identity).ok_or_else(||RpcError::new("forbidden","spawn identity retired before observation binding"))?;
+        record.observation=Some(binding);
+        if let Some(error)=self.commit(candidate)?{return Err(error)}
+        Ok(())
+    }
     pub fn active(&self, id: &str) -> bool { self.state.ids.contains_key(id) }
     pub fn lookup(&self,identity:&Identity)->Option<&str>{self.by_identity.get(identity).map(String::as_str)}
 
@@ -441,7 +460,7 @@ impl IdentityMap {
                 id.to_owned()
             }else{let id=format!("r{}",candidate.next);candidate.next=candidate.next.checked_add(1).ok_or_else(||RpcError::new("io","resource ids exhausted"))?;id};
             candidate.reservations.remove(identity);
-            candidate.ids.insert(id.clone(),IdentityRecord{identity:identity.clone(),retired:false});exact.insert(identity.clone(),id.clone());references.insert(reference,id.clone());result.ids.push(id);changed=true;
+            candidate.ids.insert(id.clone(),IdentityRecord{identity:identity.clone(),retired:false,observation:None});exact.insert(identity.clone(),id.clone());references.insert(reference,id.clone());result.ids.push(id);changed=true;
         }
         let reservations=&mut candidate.reservations;
         candidate.ids.retain(|id,record|{if remove(&record.identity){if reserve_removed {reservations.remember(record.identity.clone(),id.clone());}result.removed.push(id.clone());changed=true;false}else{true}});

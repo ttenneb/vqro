@@ -211,6 +211,14 @@ Public calls stay resource-centric: `resource.spawn {provider?, kind, ...}`, `re
   `resource.spawn {argv: ["vqro-bridge-pi", ...]}`. It runs the runtime as its child over fresh pipes (Pi RPC: JSONL,
   not JSON-RPC; split on LF only; drain stdout and stderr separately). The backend owns the process; vqro never
   restarts a bridge. The terminal shows a minimal fallback view, so the real process stays one action away (D11).
+- **Optional pane observation.** `resource.spawn {observation:true}` supplies reserved
+  `VQRO_OBSERVATION_CONTEXT` plus the explicit endpoint in native spawn `env`, separate from all
+  bridge/runtime/host credentials. It grants only the restricted hello/`terminal.observe` metadata path
+  (`core-protocol.md`, Opt-in pane observation), never provider registration or input. Pass it ONLY to
+  the requested terminal, not a backend service or unrelated terminals; discard inherited copies before
+  starting services and never log/publish environment values. Explicit `terminal.spawn {env:false}`
+  causes core pre-dispatch unsupported refusal; optional shell callers may select plain only from that
+  exact no-effect refusal. No retry follows an uncertain native effect.
 - **Reaching the core.** At spawn the core mints a bootstrap bridge credential (also usable as the previous resume credential after first registration; see9.6) and adds `VQRO_SOCKET` (opaque endpoint) and
   `VQRO_BRIDGE_TOKEN` to the terminal's environment (`terminal.spawn {env}`; herdr-core `terminal.run` takes `env`).
   The bridge connects and sends `provider.register {role: "runtime", token}`. The token links its agent resource to

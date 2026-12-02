@@ -19,7 +19,7 @@ MAX_DATA = 65536
 OUTCOMES = frozenset({"dispatched", "accepted", "observed", "rejected"})
 
 
-_CREDENTIAL_FIELDS = frozenset({"resume_token", "token", "extension_token", "bridge_token", "host_context"})
+_CREDENTIAL_FIELDS = frozenset({"resume_token", "token", "extension_token", "bridge_token", "host_context", "observation_context", "VQRO_OBSERVATION_CONTEXT"})
 
 
 def _diagnostic_text(value):

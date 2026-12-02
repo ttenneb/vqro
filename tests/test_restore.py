@@ -513,7 +513,7 @@ class RestoreTests(unittest.TestCase):
                 self.ext.epoch = "boot-2"
                 self.policy = restore.Restore(self.ext, self.records, clock=lambda: self.now)
                 self.run_pass()
-                self.assertEqual(self.methods("resource.spawn"), [{"provider": "h", "cwd": cwd}])
+                self.assertEqual(self.methods("resource.spawn"), [{"provider": "h", "cwd": cwd, "observation": True}])
                 self.assertEqual(self.ext.entries["view/v"], original)
                 self.assertFalse(self.methods("resource.forget"))
                 self.assertTrue(self.records.get("v")["uncertain"])

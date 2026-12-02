@@ -120,14 +120,14 @@ pub fn parse_cap(text:&str)->Option<(String,u64)> {
 }
 /// A family need (`prefix*`) met by the core: it owns every `command/vqro.*` command, and the listed built-ins.
 fn core_family(prefix:&str,major:u64)->bool {
-    const MEMBERS:[&str;5]=["doc/settings/tui","doc/settings/theme","doc/settings/icons","ability/vqro.operational-domains","ability/vqro.principals"];
+    const MEMBERS:[&str;6]=["doc/settings/tui","doc/settings/theme","doc/settings/icons","ability/vqro.operational-domains","ability/vqro.principals","ability/vqro.terminal-observation"];
     prefix.starts_with("command/vqro.") || "command/vqro.".starts_with(prefix)
         || MEMBERS.iter().any(|c|c.starts_with(prefix) && core_provides(c,major))
 }
 /// Built-in capabilities: core commands and the spec-defined shared settings, whose readers always have a fallback.
 fn core_provides(cap:&str,major:u64)->bool {
     // Abilities the core itself implements unconditionally (core-protocol.md): only their known major is claimed.
-    if matches!(cap,"ability/vqro.operational-domains"|"ability/vqro.principals") {return major==1;}
+    if matches!(cap,"ability/vqro.operational-domains"|"ability/vqro.principals"|"ability/vqro.terminal-observation") {return major==1;}
     cap.starts_with("command/vqro.") || matches!(cap,"doc/settings/tui"|"doc/settings/theme"|"doc/settings/icons")
 }
 /// Declared entries of `needs`/`works_with` as objects; `requires.client_features` are UI needs (`ui/vqro.<feature>`).

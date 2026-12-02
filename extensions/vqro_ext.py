@@ -56,6 +56,8 @@ RESEND_SAFE = {"hello", "workspace.snapshot", "command.register", "events.subscr
 def _resend_safe(method, params):
     """Resending cannot duplicate an effect: reads, registrations, live views, and workspace
     writes whose every op is compare-and-set (a duplicate then fails with `conflict`)."""
+    if method == "hello" and isinstance(params, dict) and "observation_context" in params:
+        return False  # observer attempts never reconnect/retry, even in patient mode
     if method in RESEND_SAFE:
         return True
     ops = (params or {}).get("ops") if isinstance(params, dict) else None
@@ -88,6 +90,55 @@ def host_context_hello(params=None):
         if token:
             params["host_context"] = token
     return params
+
+
+def observation_hello(params=None):
+    """Explicit pane-only proof, never inherited owner/supervisor/host identity.
+
+    No explicit endpoint/context -> None (inert). Caller owns one 200ms total
+    transport attempt and must not discover/start a core. Generic clients do not
+    opt in merely because the environment contains the proof.
+    """
+    token = os.environ.get("VQRO_OBSERVATION_CONTEXT")
+    if not token or not os.environ.get("VQRO_SOCKET"):
+        return None
+    params = dict(params or {})
+    if any(key in params for key in ("identity", "extension", "extension_token", "host_context", "token", "bridge_token", "resume_token", "observation_context", "invocation", "on_behalf_of")):
+        return None
+    params["observation_context"] = token
+    return params
+
+
+def observation_verified(hello):
+    """Require explicit support plus complete verified core provenance; never guess."""
+    if not isinstance(hello, dict) or not isinstance(hello.get("provides"), list):
+        return False
+    binding = hello.get("observation")
+    return ("ability/vqro.terminal-observation@1" in hello["provides"]
+            and isinstance(binding, dict) and binding.get("verified") is True
+            and all(isinstance(binding.get(key), str) and bool(binding[key])
+                    for key in ("resource", "provider", "terminal_incarnation", "context_id", "epoch")))
+
+
+def spawn_shell(vqro, params=None):
+    """Optional observation for bundled shells; at most one native spawn.
+
+    Only the core's explicit pre-dispatch unsupported/no-effect refusal permits
+    selecting a plain shell. Never retry an uncertain or dispatched operation.
+    """
+    plain = dict(params or {})
+    plain.pop("observation", None)
+    if sys.platform == "win32":
+        return vqro.call("resource.spawn", plain)  # integration release is Linux/macOS only
+    try:
+        return vqro.call("resource.spawn", dict(plain, observation=True))
+    except VqroError as error:
+        data = error.data if isinstance(error.data, dict) else {}
+        if (error.kind != "unsupported" or data.get("outcome") != "rejected"
+                or data.get("reason") != "observation_env_unsupported" or "effect" in data
+                or plain.get("bridge") or plain.get("env")):
+            raise
+        return vqro.call("resource.spawn", plain)
 
 
 class Vqro:
@@ -198,9 +249,13 @@ class Vqro:
     def _call(self, method, params=None, on_result=None):
         """`on_result(result)` runs on the reader thread as the reply arrives, before anything after it is read
         (used to register a stream's sink before its first data)."""
+        if getattr(self, "_observation_only", False) and method not in ("hello", "terminal.observe"):
+            raise VqroError("observation client permits only hello/publication", "forbidden")
         if params is None or isinstance(params, dict):
             params = dict(params or {})
-            known = getattr(self, "principal", os.environ.get("VQRO_PRINCIPAL"))
+            if method == "hello" and "observation_context" in params:
+                self._observation_only = True
+            known = None if getattr(self, "_observation_only", False) else getattr(self, "principal", os.environ.get("VQRO_PRINCIPAL"))
             if method == "hello":
                 if known and known != "undeclared":
                     params.setdefault("identity", {"kind": "principal", "principal": known})
@@ -232,7 +287,11 @@ class Vqro:
                 data = error.get("data")
                 kind = data.get("kind") if isinstance(data, dict) else None
                 raise VqroError(error.get("message"), kind, data=data, wire_error=error)
-            return msg.get("result")
+            result = msg.get("result")
+            if method == "hello" and getattr(self, "_observation_only", False):
+                if not observation_verified(result):
+                    raise VqroError("core did not verify pane observation binding; no fallback authentication", "unsupported")
+            return result
         finally:
             with self.lock:
                 self.waiting.pop(i, None)

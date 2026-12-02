@@ -1,7 +1,7 @@
 //! The core protocol server: JSON-RPC lines over a local socket. See `docs/spec/core-protocol.md`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -39,6 +39,8 @@ struct Conn {
     extension: Mutex<Option<String>>,
     supervised: Mutex<Option<crate::ext::Owner>>,
     host_context:Mutex<Option<provider::HostContext>>,
+    observation_mode:AtomicU8, //0=fresh,1=ordinary,2=observation-only (even on failed hello)
+    observation:Mutex<Option<crate::observation::Claim>>,
     streams: Mutex<HashMap<u64, StreamBinding>>,
     next_stream: AtomicU64,
     subscribed: Mutex<bool>,
@@ -49,6 +51,20 @@ struct Conn {
 }
 
 impl Conn {
+    fn admit_method(&self,method:&str,params:&Value,request:bool)->Result<(),RpcError>{
+        let mode=self.observation_mode.load(Ordering::Acquire);
+        if method=="hello"&&params.get("observation_context").is_some(){
+            if mode==1{return Err(RpcError::new("forbidden","observation requires a fresh connection"));}
+            self.observation_mode.store(2,Ordering::Release);
+            if !request||params["observation_context"].as_str().is_none()||["identity","extension","extension_token","host_context","token","bridge_token","resume_token","invocation","on_behalf_of"].iter().any(|key|params.get(key).is_some()){
+                return Err(RpcError::new("forbidden","observation context cannot be combined with another proof or identity"));
+            }
+        }else if mode==2 {
+            if !request||method!="terminal.observe"{return Err(RpcError::new("forbidden","observation connection permits only explicit context hello and terminal.observe"));}
+            if ["invocation","on_behalf_of","identity","host_context","extension_token","bridge_token"].iter().any(|key|params.get(key).is_some()){return Err(RpcError::new("forbidden","observation publication cannot combine authority proofs"));}
+        }else{self.observation_mode.store(1,Ordering::Release);}
+        Ok(())
+    }
     fn author(&self) -> String {self.author.lock().unwrap().clone()}
     fn actor(&self)->String {self.principal.lock().unwrap().clone().unwrap_or_else(||principal::UNDECLARED.into())}
     fn bind_actor(&self,actor:String)->Result<(),RpcError> {
@@ -286,6 +302,8 @@ pub async fn serve(core: Shared, mut listener: Listener) -> anyhow::Result<()> {
             extension: Mutex::new(None),
             supervised: Mutex::new(None),
             host_context:Mutex::new(None),
+            observation_mode:AtomicU8::new(0),
+            observation:Mutex::new(None),
             streams: Mutex::new(HashMap::new()),
             next_stream: AtomicU64::new(1),
             subscribed: Mutex::new(false),
@@ -342,6 +360,25 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
     while let Some(msg) = incoming.recv().await {
         // Reap finished handlers continuously; a long-lived connection cannot accumulate task results.
         while tasks.try_join_next().is_some() {}
+        let admission=match &msg {Incoming::Request{method,params,..}=>conn.admit_method(method,params,true),Incoming::Notification{method,params}=>conn.admit_method(method,params,false)};
+        if let Err(error)=admission {match msg {Incoming::Request{id,..}=>conn.peer.respond(id,Err(error)),Incoming::Notification{..}=>{conn.peer.close();break;}}continue;}
+        if let Incoming::Request{id,method,params}=&msg {if method=="terminal.observe" {
+            let claim=conn.observation.lock().unwrap().clone();
+            let permit=claim.ok_or_else(||RpcError::new("forbidden","verified observation context required")).and_then(|claim|claim.publication.try_acquire_owned().map_err(|_|provider::rejected("overloaded","one observation publication per context")));
+            match permit {
+                Err(error)=>conn.peer.respond(id.clone(),Err(error)),
+                Ok(permit)=>{let(core,conn,id,params)=(core.clone(),conn.clone(),id.clone(),params.clone());tasks.spawn(async move {
+                    let _permit=permit;
+                    let result=match dispatch(&core,&conn,"terminal.observe",params).await {
+                        Ok(DispatchReply::Json(value))=>Ok(value),
+                        Ok(DispatchReply::Snapshot(_))=>Err(RpcError::new("internal","unexpected snapshot reply")),
+                        Err(error)=>Err(error),
+                    };
+                    if !matches!(tokio::time::timeout(std::time::Duration::from_millis(100),conn.peer.respond_flushed(id,result)).await,Ok(Ok(()))){conn.peer.close();}
+                });}
+            }
+            continue;
+        }}
         match msg {
             // Provider lifecycle and fact messages stay ordered on their connection. Native
             // replies are read independently by Peer, so a pending host-token wait cannot block it.
@@ -436,6 +473,7 @@ struct Hello {
     extension: Option<String>,
     extension_token: Option<String>,
     host_context:Option<String>,
+    observation_context:Option<String>,
     version: Option<String>,
     /// Build identity (e.g. the binary's modification time), to spot out-of-date clients.
     build: Option<u64>,
@@ -485,6 +523,8 @@ struct Spawn {
     placement: Option<Value>,
     #[serde(default)]
     bridge: bool,
+    #[serde(default)]
+    observation:bool,
     keep: Option<bool>,
 }
 
@@ -546,6 +586,7 @@ impl DispatchReply {
 }
 
 async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -> Result<DispatchReply,RpcError> {
+    conn.admit_method(method,&p,true)?;
     crate::limits::json_depth(&p,crate::limits::MESSAGE_DEPTH)?;
     crate::causality::Causality::check_method(method,&p)?;
     if method=="resource.invoke" {crate::causality::Causality::lift_args(&mut p)?;}
@@ -559,6 +600,10 @@ async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -
     if method != "provider.register" && conn.wire.is_provider() { conn.wire.validate(core, &p)?; }
     if method=="operational.snapshot" {return operational_snapshot(core,conn,p).await.map(DispatchReply::Snapshot);}
     let result:RpcResult=match method {
+        "terminal.observe"=>{
+            let claim=conn.observation.lock().unwrap().clone().ok_or_else(||RpcError::new("forbidden","verified observation context required"))?;
+            crate::observation::publish(&mut core.lock().unwrap(),&claim,p)
+        },
         "core.shutdown" => Ok(json!({"outcome":"accepted"})),
         "provider.register" => {
             let owner=conn.supervised.lock().unwrap().clone();
@@ -579,6 +624,11 @@ async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -
             for list in [&h.features,&h.profiles].into_iter().flatten() {
                 if list.len()>256 || list.iter().any(|f|f.is_empty() || f.len()>128) {return Err(RpcError::invalid("hello features/profiles: at most 256 names of 1-128 bytes"));}
             }
+            let observation=if let Some(token)=h.observation_context.as_deref(){
+                let claim=crate::observation::claim(core,&conn.peer,token).await?;
+                if conn.observation.lock().unwrap().as_ref().is_some_and(|old|old.context_id!=claim.context_id){return Err(RpcError::new("forbidden","observation connection cannot change context"));}
+                Some(claim)
+            }else{None};
             let supervised=match (h.extension.as_deref(),h.extension_token.as_deref()) {
                 (Some(name),Some(token))=>Some(ext::authenticate(&core.lock().unwrap(),name,token).ok_or_else(||RpcError::new("forbidden","invalid or expired supervised extension identity"))?),
                 _=>None,
@@ -603,6 +653,7 @@ async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -
             if conn.supervised.lock().unwrap().is_some() && supervised.is_none(){return Err(RpcError::new("conflict","a supervised connection cannot drop its lifetime identity"));}
             *conn.supervised.lock().unwrap()=supervised.clone();
             *conn.host_context.lock().unwrap()=host_context;
+            *conn.observation.lock().unwrap()=observation.clone();
             conn.wire.hello()?;
             if let Some(owner)=supervised {
                 *conn.author.lock().unwrap()=format!("ext:{}",owner.name);
@@ -614,11 +665,13 @@ async fn dispatch(core: &Shared, conn: &Arc<Conn>, method: &str, mut p: Value) -
             let mut c = core.lock().unwrap();
             let me = json!({"id": conn.id, "author": conn.author(), "client": h.client, "version": h.version, "build": h.build, "features": h.features, "profiles": h.profiles,"actor":conn.actor(),"label":context.attribution.label,"actual_author":conn.actual_author});
             c.clients.insert(conn.id, me);
-            Ok(json!({
+            let mut reply=json!({
                 "server": "vqro", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "you": conn.author(),
-                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1"],
+                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1"],
                 "epoch": c.epoch, "seq": c.seq, "machine":c.machine, "actual_author":conn.actual_author,"actor":conn.actor(),"principal":conn.actor(),"owner_unset":conn.actor()==principal::OWNER_UNSET,"owner_notice":(conn.actor()==principal::OWNER_UNSET).then_some(principal::OWNER_NOTICE),"backend_notice":c.backend_notice(), "safe_mode": c.safe_mode, "socket": c.socket, "state_dir": c.state_dir,
-            }))
+            });
+            if let Some(claim)=observation{reply["observation"]=claim.metadata(&c);}
+            Ok(reply)
         }
         "workspace.snapshot" => {
             let limited=conn.wire.is_provider();
@@ -907,6 +960,11 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
     let deadline = provider::deadline(s.deadline_ms)?;
     let route = core.lock().unwrap().provider_route(s.provider.as_deref(), "terminal.spawn")?;
     let argv = s.argv.unwrap_or_default();
+    if s.env.keys().any(|key|key.eq_ignore_ascii_case("VQRO_OBSERVATION_CONTEXT")){return Err(provider::rejected("invalid","VQRO_OBSERVATION_CONTEXT is reserved for explicit observation spawn"));}
+    if s.observation&&route.handle.capabilities["terminal.spawn"]["env"]==false {
+        let mut error=provider::rejected("unsupported","provider does not support pane observation environment; no spawn dispatched");
+        error.data.as_mut().unwrap()["reason"]=json!("observation_env_unsupported");return Err(error);
+    }
     if (s.bridge || !s.env.is_empty()) && route.handle.capabilities["terminal.spawn"]["env"] == false {
         return Err(provider::rejected("unsupported", "provider explicitly does not support spawn environment"));
     }
@@ -914,7 +972,11 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
         return Err(provider::rejected("unsupported", "provider does not declare terminal.spawn keep"));
     }
     let reservation = if s.bridge { Some(crate::provider_wire::BridgeReservation::new(core)?) } else { None };
+    let mut observation=if s.observation {Some(crate::observation::Reservation::new(core)?)}else{None};
     let mut env = s.env;
+    // Also shadow any copied service environment for non-observed terminals.
+    // Empty is inert to reporters; only an explicit reservation replaces it.
+    if route.handle.capabilities["terminal.spawn"]["env"]!=false{env.insert("VQRO_OBSERVATION_CONTEXT".into(),String::new());}
     if route.handle.capabilities["terminal.spawn"]["env"]!=false && !env.contains_key("VQRO_PRINCIPAL") {
         env.insert("VQRO_PRINCIPAL".into(),attribution.effective().filter(|id|principal::validate_assertable(id).is_ok()).unwrap_or(principal::UNDECLARED).into());
     }
@@ -929,17 +991,28 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
         env.insert("VQRO_SOCKET".into(), core.lock().unwrap().socket.to_string_lossy().into_owned());
         env.insert("VQRO_SOCKET_SOURCE".into(), "terminal".into());
     }
+    if let Some(context)=&observation {
+        env.insert("VQRO_OBSERVATION_CONTEXT".into(),context.token.clone());
+        env.insert("VQRO_SOCKET".into(),core.lock().unwrap().socket.to_string_lossy().into_owned());
+        env.insert("VQRO_SOCKET_SOURCE".into(),"terminal".into());
+    }
     for dimension in [s.cols, s.rows].into_iter().flatten() {
         if !(1..=9999).contains(&dimension) { return Err(provider::rejected("invalid", "spawn dimensions must be between 1 and 9999")); }
     }
     let launcher_principal=env.get("VQRO_PRINCIPAL").filter(|id|id.as_str()==principal::UNDECLARED || principal::validate_assertable(id).is_ok()).cloned();
     let (c, operation) = (core.clone(), route.clone());
     let (effect, id) = effect(core, author.into(), attribution, route, "resource.spawn", json!({"op":"terminal.spawn"}), deadline, |_| "observed", move |context| async move {
-        let facts = operation.handle.for_effect(context).spawn(SpawnRequest { argv, cwd: s.cwd, name: s.name, env, cols: s.cols, rows: s.rows, placement: s.placement, keep: s.keep }).await.map_err(|e| e.rpc())?;
+        let facts = operation.handle.for_effect(context).spawn(SpawnRequest { argv, cwd: s.cwd, name: s.name, env, cols: s.cols, rows: s.rows, placement: s.placement, keep: s.keep }).await.map_err(|e| {
+            let mut error=e.rpc();if let Some(observation)=&observation{crate::observation::redact_error(&mut error,&observation.token);}error
+        })?;
         let id = {
             let mut c = c.lock().unwrap();
             if !operation.valid() { return Err(provider::indeterminate("provider changed before spawn result was recorded")); }
-            c.record_spawn(&operation.handle.name, facts,launcher_principal,s.bridge)?
+            let id=c.record_spawn(&operation.handle.name, facts,launcher_principal,s.bridge)?;
+            if let Some(observation)=&mut observation{observation.bind_locked(&mut c,&id).map_err(|mut error|{
+                if let Some(data)=&mut error.data{data["resource"]=json!(id);data["backend_outcome"]=json!("observed");data["observation"]=json!(c.resources[&id].observation);}error
+            })?;}
+            id
         };
         if let Some(reservation) = reservation { reservation.bind(&id)?; }
         Ok(id)

@@ -41,15 +41,31 @@ pub fn supervision_hello(mut hello:Value)->Value {
     }
     hello
 }
+/// Explicit pane-only observer hello. No endpoint/context means inert; no core discovery.
+/// Callers own the one 200ms total transport attempt. Never combine inherited identities.
+pub fn observation_hello(mut hello:Value)->Option<Value>{
+    if std::env::var("VQRO_SOCKET").ok().is_none_or(|s|s.is_empty()){return None;}
+    let token=std::env::var("VQRO_OBSERVATION_CONTEXT").ok().filter(|s|!s.is_empty())?;
+    if !hello.is_object()||["identity","extension","extension_token","host_context","token","bridge_token","resume_token","observation_context","invocation","on_behalf_of"].iter().any(|key|hello.get(key).is_some()){return None;}
+    hello["observation_context"]=json!(token);Some(hello)
+}
+/// Positive support and binding, not an old core's ignored unknown hello field.
+pub fn observation_verified(hello:&Value)->bool{
+    hello["provides"].as_array().is_some_and(|caps|caps.iter().any(|cap|cap=="ability/vqro.terminal-observation@1"))
+        &&hello["observation"]["verified"]==true
+        &&["resource","provider","terminal_incarnation","context_id","epoch"].iter().all(|key|hello["observation"][key].as_str().is_some_and(|s|!s.is_empty()))
+}
 /// Explicit hello retains rendering declarations; environment identity is not supervision authority.
 pub async fn connect_with(socket:&Path,mut hello:Value)->Result<(Peer,IncomingReceiver,Value)> {
-    if hello.get("identity").is_none(){if let Ok(principal)=std::env::var("VQRO_PRINCIPAL"){if principal!=crate::principal::UNDECLARED{hello["identity"]=json!({"kind":"principal","principal":principal});}}}
+    let observation=hello.get("observation_context").is_some();
+    if !observation&&hello.get("identity").is_none(){if let Ok(principal)=std::env::var("VQRO_PRINCIPAL"){if principal!=crate::principal::UNDECLARED{hello["identity"]=json!({"kind":"principal","principal":principal});}}}
     let stream = transport::connect(socket)
         .await
         .with_context(|| format!("cannot reach vqro at {} (is `vqro serve` running?)", socket.display()))?;
     let (r, w) = tokio::io::split(stream);
     let (peer, incoming) = Peer::spawn(r, w);
-    let hello=peer.call("hello",hello).await?;
+    let hello=match peer.call("hello",hello).await{Ok(hello)=>hello,Err(error)=>{if observation{peer.close();}return Err(error.into());}};
+    if observation&&!observation_verified(&hello){peer.close();anyhow::bail!("core did not verify pane observation binding; unsupported, no fallback authentication");}
     Ok((peer, incoming, hello))
 }
 
@@ -76,7 +92,7 @@ pub async fn ensure_core() -> Result<()> {
     let log = std::fs::OpenOptions::new().create(true).append(true).open(state.join("serve.log"))?;
     let mut cmd = std::process::Command::new(executable_path()?);
     // A UI's own window state never reaches the core it starts.
-    cmd.env_remove("VQRO_TUI_LAYOUT").env_remove("VQRO_HOST_CONTEXT");
+    cmd.env_remove("VQRO_TUI_LAYOUT").env_remove("VQRO_HOST_CONTEXT").env_remove("VQRO_OBSERVATION_CONTEXT");
     cmd.arg("serve").stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
     #[cfg(unix)]
     {

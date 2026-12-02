@@ -13,7 +13,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, views_in
+from vqro_ext import Extension, VqroError, views_in, spawn_shell
 from vqro_display import label
 
 SETTINGS = "doc/settings/restore"
@@ -362,7 +362,7 @@ class Restore:
             params["keep"] = True
             rec["managed_keep"] = True
         try:
-            result = self.ext.vqro.call("resource.spawn", params)
+            result = spawn_shell(self.ext.vqro, params)
             new = result["resource"]
         except VqroError as error:
             self.note(view, f"Restore not confirmed ({label(error.kind)}); no automatic retry", True)

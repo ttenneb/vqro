@@ -212,6 +212,7 @@ pub fn reconcile(core: &Shared) {
             .env("VQRO_SOCKET", &socket)
             .env_remove("VQRO_SOCKET_SOURCE")
             .env_remove("VQRO_HOST_CONTEXT")
+            .env_remove("VQRO_OBSERVATION_CONTEXT")
             .env("VQRO_EXTENSION", &name)
             .env("VQRO_PRINCIPAL", format!("extension:{name}"))
             .env("VQRO_EXTENSION_TOKEN", &rt.token)

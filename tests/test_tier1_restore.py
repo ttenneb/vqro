@@ -386,7 +386,7 @@ class TerminalRestore(unittest.TestCase):
                 self.ext.entries[PREFIX + 'pane']['value'].update(session=native, runtime=runtime)
                 self.stopped()
                 self.policy.reconcile()
-                self.assertEqual(self.shells, [{'provider': 'fake', 'cwd': '/work'}])
+                self.assertEqual(self.shells, [{'provider': 'fake', 'cwd': '/work', 'observation': True}])
                 self.assertEqual(self.ext.value('view/pane')['resource'], 'shell-1')
                 self.assertFalse(any(name == 'tier1.restore' for name, _ in self.calls))
                 self.assertFalse(any(content for _, content in self.ext.published))

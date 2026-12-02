@@ -8,7 +8,7 @@ import threading
 import sys
 import uuid
 
-from vqro_ext import Extension, VqroError, views_in
+from vqro_ext import Extension, VqroError, views_in, spawn_shell
 from vqro_display import label
 
 PREFIX = 'doc/agent-restore/views/'
@@ -880,7 +880,7 @@ class Restore:
             params['provider'] = rec['provider']
         if rec.get('cwd'):
             params['cwd'] = rec['cwd']
-        result = self.ext.vqro.call('resource.spawn', params)
+        result = spawn_shell(self.ext.vqro, params)
         rid = result['resource']['id']
         # Persist observed identity before the separate CAS. Losing either reply never repeats spawn.
         self.attempts.put(view, {'epoch': epoch, 'state': 'shell_observed', 'resource': rid})

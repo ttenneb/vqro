@@ -32,6 +32,8 @@ pub struct Resource {
     pub principal: Option<String>,
     /// Core-observed opt-in runtime-host launch, not a claim inferred from argv/status.
     pub bridge: bool,
+    /// Credential binding availability only, never an observed/restorable native session.
+    pub observation:&'static str,
     life: watch::Sender<bool>,
     pub facts: Arc<ResourceFacts>,
 }
@@ -43,10 +45,10 @@ impl Resource {
 impl serde::Serialize for Resource {
     fn serialize<S:serde::Serializer>(&self,serializer:S)->Result<S::Ok,S::Error> {
         #[derive(serde::Serialize)] struct Wire<'a> {
-            id:&'a str,provider:&'a str,adapter:&'a str,instance:&'a str,provider_generation:u64,available:bool,stale:bool,host:&'a Option<String>,principal:&'a Option<String>,bridge:bool,
+            id:&'a str,provider:&'a str,adapter:&'a str,instance:&'a str,provider_generation:u64,available:bool,stale:bool,host:&'a Option<String>,principal:&'a Option<String>,bridge:bool,observation:&'a str,
             #[serde(flatten)] facts:&'a ResourceFacts,
         }
-        serde::Serialize::serialize(&Wire {id:&self.id,provider:&self.adapter,adapter:&self.adapter,instance:&self.instance,provider_generation:self.provider_generation,available:self.available,stale:!self.available,host:&self.host,principal:&self.principal,bridge:self.bridge,facts:&self.facts},serializer)
+        serde::Serialize::serialize(&Wire {id:&self.id,provider:&self.adapter,adapter:&self.adapter,instance:&self.instance,provider_generation:self.provider_generation,available:self.available,stale:!self.available,host:&self.host,principal:&self.principal,bridge:self.bridge,observation:self.observation,facts:&self.facts},serializer)
     }
 }
 
@@ -121,6 +123,7 @@ pub struct Core {
     identities: IdentityMap,
     admission: crate::resource_admission::Admission,
     pub bridge_tokens: crate::bridge_tokens::Tokens,
+    pub(crate) observations:crate::observation::Contexts,
     pub providers: BTreeMap<String, Provider>,
     provider_metadata_bytes:usize,
     /// Compatibility connection-state alias; authoritative declarations are in `providers`.
@@ -186,6 +189,7 @@ impl Core {
             identities,
             admission: Default::default(),
             bridge_tokens: crate::bridge_tokens::Tokens::open(state_dir.as_ref().map(|dir| dir.join("runtime-tokens.json")))?,
+            observations:Default::default(),
             providers: BTreeMap::new(),provider_metadata_bytes:0,
             adapter_state: BTreeMap::new(),
             manifest_catalog:crate::manifest::Catalog::new(crate::paths::extensions_dir()?),
@@ -422,6 +426,17 @@ impl Core {
     }
 
     pub fn has_resource_identity(&self, id: &str) -> bool { self.identities.active(id) }
+    pub(crate) fn observation_identity_for_token(&self,token:&str)->Option<(String,provider::Identity,String,String)>{self.identities.observation_for_token(token)}
+    pub(crate) fn observation_identity_matches(&self,id:&str,identity:&provider::Identity,context_id:&str,terminal_incarnation:&str)->bool{self.identities.observation_matches(id,identity,context_id,terminal_incarnation)}
+    pub(crate) fn bind_observation_identity(&mut self,id:&str,binding:crate::observation::Binding)->Result<(),RpcError>{
+        let resource=self.resources.get(id).filter(|resource|resource.available&&resource.facts.kind=="terminal").ok_or_else(||RpcError::new("forbidden","observation spawn did not record an available terminal"))?;
+        let identity=provider::identity(&resource.adapter,&resource.instance,&resource.facts);
+        let result=self.identities.bind_observation(id,&identity,binding);
+        if result.is_ok()||result.as_ref().is_err_and(|error|error.kind()=="durability_unconfirmed"){
+            let resource=self.resources.get_mut(id).unwrap();resource.observation="bound";let event=resource.to_json();self.emit("resource",event);
+        }
+        result
+    }
 
     pub fn effect_id(&mut self) -> String {
         let id = format!("{}:e{}", self.epoch, self.next_effect);
@@ -674,7 +689,8 @@ impl Core {
                 let life=self.resources.get(id).map(|r|r.life.clone()).unwrap_or_else(||watch::channel(true).0);let available=*life.borrow();if !available{life.send_replace(true);}
                 let principal=self.resources.get(id).and_then(|resource|resource.principal.clone());
                 let bridge=self.resources.get(id).is_some_and(|resource|resource.bridge) || self.bridge_tokens.has_host(id);
-                let resource=Resource{id:id.clone(),adapter:name.into(),instance:instance.clone(),provider_generation,available:true,host,principal,bridge,life,facts:Arc::new(facts)};self.emit("resource",resource.to_json());self.resources.insert(id.clone(),resource);
+                let observation=if self.identities.has_observation(id){"bound"}else if facts.kind!="terminal"||self.providers[name].handle.capabilities["terminal.spawn"]["env"]==false{"unsupported"}else{"unknown"};
+                let resource=Resource{id:id.clone(),adapter:name.into(),instance:instance.clone(),provider_generation,available:true,host,principal,bridge,observation,life,facts:Arc::new(facts)};self.emit("resource",resource.to_json());self.resources.insert(id.clone(),resource);
             }
         }
         if newly_synced{self.provider_event(name);}
