@@ -98,6 +98,7 @@ struct Inventory {
     current: BTreeMap<String, ResourceFacts>,
     effects: BTreeSet<String>,
     recent_effects: VecDeque<String>,
+    creations:crate::spawn_fence::Registry,
 }
 /// IDs are core-generated and never resent. Retain active calls plus a small duplicate window,
 /// not every effect ever seen by a healthy long-lived provider. Drop also covers cancellation.
@@ -240,7 +241,7 @@ impl Connection {
             item_slots: Arc::new(Semaphore::new(r.limits.max_item_streams.min(MAX_ITEM_STREAMS))),
             opens: Arc::new(Semaphore::new(MAX_OPENS)), control: Arc::new(Semaphore::new(CONTROL_BYTES)),
             inflight: Arc::new(Semaphore::new(MAX_INFLIGHT)), next_stream: AtomicU64::new(1),
-            inventory: Mutex::new(Inventory { started: false, syncing: false, seen: BTreeMap::new(), current: BTreeMap::new(), effects: BTreeSet::new(), recent_effects:VecDeque::new() }), stopped, health });
+            inventory: Mutex::new(Inventory { started: false, syncing: false, seen: BTreeMap::new(), current: BTreeMap::new(), effects: BTreeSet::new(), recent_effects:VecDeque::new(),creations:Default::default() }), stopped, health });
         *self.provider.lock().unwrap() = Some(provider.clone());
         tokio::spawn(provider.clone().run(inbox));
         let mut result = json!({"provider": provider.name, "generation": generation, "limits": {"stream_window_bytes": window, "max_record_bytes": MAX_RECORD_BYTES,
@@ -283,14 +284,18 @@ impl WireProvider {
         Ok(())
     }
     fn record_locked(inventory:&mut Inventory,facts:ResourceFacts) {
+        if inventory.current.get(&facts.backend_ref).is_none_or(|old|old.incarnation!=facts.incarnation){inventory.creations.observe("",&facts.backend_ref,Some(&facts.incarnation));}
         inventory.current.insert(facts.backend_ref.clone(),facts.clone());
         if inventory.syncing { inventory.seen.insert(facts.backend_ref.clone(),facts); }
     }
-    fn record(&self, facts: ResourceFacts, creation:bool) -> Result<(), RpcError> {
+    fn record(&self, facts: ResourceFacts, creation:Option<&crate::spawn_fence::Lease>) -> Result<(), RpcError> {
         let mut inventory = self.inventory.lock().unwrap();
         // Creation is not a newer publication. In particular it must not replace an already-seen
         // sync row, or the final chunk would roll Core back after record_spawn preserved its facts.
-        if creation && inventory.current.get(&facts.backend_ref).is_some_and(|current|current.incarnation==facts.incarnation) {return Ok(());}
+        if let Some(creation)=creation {
+            creation.check("",&facts.backend_ref,&facts.incarnation)?;
+            if inventory.current.get(&facts.backend_ref).is_some_and(|current|current.incarnation==facts.incarnation){return Ok(());}
+        }
         Self::check_capacity(&inventory,std::slice::from_ref(&facts))?;
         Self::record_locked(&mut inventory,facts);
         Ok(())
@@ -324,6 +329,8 @@ impl WireProvider {
         for facts in facts {Self::record_locked(&mut inventory,facts);}
         if let Some(error)=core.lock().unwrap().provider_persistence_error(&self.name) { return Err(error); }
         if final_chunk {
+            let removed=inventory.current.keys().filter(|reference|!inventory.seen.contains_key(*reference)).cloned().collect::<Vec<_>>();
+            for reference in removed{inventory.creations.observe("",&reference,None);}
             inventory.current=std::mem::take(&mut inventory.seen);
             inventory.syncing=false;
         }
@@ -344,6 +351,7 @@ impl WireProvider {
                 let reason=reason(&p["reason"])?;
                 {
                     let mut inventory = self.inventory.lock().unwrap();
+                    inventory.creations.observe("",&reference,None);
                     if inventory.current.get(&reference).is_some_and(|f| f.incarnation == incarnation) { inventory.current.remove(&reference); }
                     if inventory.seen.get(&reference).is_some_and(|f| f.incarnation == incarnation) { inventory.seen.remove(&reference); }
                 }
@@ -484,12 +492,14 @@ impl WireProvider {
     async fn invoke(&self, context: &EffectContext, op: &str, target: Option<(String, String)>, args: Value) -> Result<EffectResult, AdapterError> {
         let remaining=context.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() { return Err(AdapterError::RejectedKind { kind:"timeout".into(),message:"effect deadline expired before provider dispatch".into() }); }
-        {
+        let creation={
             let mut inventory=self.inventory.lock().unwrap();
             if inventory.effects.contains(&context.effect) { return Err(AdapterError::RejectedKind { kind:"conflict".into(),message:"duplicate effect id".into() }); }
             if inventory.effects.len().saturating_sub(inventory.recent_effects.len())>=MAX_INFLIGHT { return Err(AdapterError::RejectedKind { kind:"overloaded".into(),message:"provider in-flight effect limit reached".into() }); }
+            let creation=if op=="terminal.spawn"{Some(inventory.creations.capture("").map_err(|error|AdapterError::RejectedKind{kind:error.kind().into(),message:error.message})?)}else{None};
             inventory.effects.insert(context.effect.clone());
-        }
+            creation
+        };
         let _effect=EffectLease { inventory:&self.inventory,effect:&context.effect };
         let mut p = json!({"generation": self.generation, "effect": context.effect, "op": op, "args": args,"principal":context.author.effective().unwrap_or(crate::principal::UNDECLARED), "author":context.author.author,"actor":context.author.attribution.actor,"initiator":context.author.attribution.initiator,"label":context.author.attribution.label, "deadline_ms": remaining.as_millis().clamp(1, 300000) as u64});
         context.author.attribution.causality.annotate(&mut p);
@@ -514,7 +524,7 @@ impl WireProvider {
         let data = r.get("data").cloned().unwrap_or(Value::Null);
         let facts = if matches!(op, "terminal.spawn" | "terminal.kill") {
             match data.get("facts") {
-                Some(facts) => { let facts = parse_facts(facts.clone()).map_err(|e| AdapterError::Backend(e.to_string()))?; self.record(facts.clone(),op=="terminal.spawn").map_err(|e| AdapterError::Backend(e.to_string()))?; Some(facts) }
+                Some(facts) => { let facts = parse_facts(facts.clone()).map_err(|e| AdapterError::Backend(e.to_string()))?; self.record(facts.clone(),creation.as_ref()).map_err(|e| AdapterError::Backend(e.to_string()))?; Some(facts) }
                 None => None,
             }
         } else { None };

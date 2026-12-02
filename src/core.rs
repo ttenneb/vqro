@@ -114,6 +114,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ("vqro.extension.restart", "Restart an extension, clearing its crash budget (args: name)"),
 ];
 
+#[cfg(test)]
+#[path="spawn_core_tests.rs"]
+mod spawn_core_tests;
+
 pub struct Core {
     // Runtime mutations must go through the serialized, cancellation-independent committer.
     pub(crate) store: Store,
@@ -124,6 +128,7 @@ pub struct Core {
     admission: crate::resource_admission::Admission,
     pub bridge_tokens: crate::bridge_tokens::Tokens,
     pub(crate) observations:crate::observation::Contexts,
+    pub(crate) creations:crate::spawn_fence::Registry,
     pub providers: BTreeMap<String, Provider>,
     provider_metadata_bytes:usize,
     /// Compatibility connection-state alias; authoritative declarations are in `providers`.
@@ -190,6 +195,7 @@ impl Core {
             admission: Default::default(),
             bridge_tokens: crate::bridge_tokens::Tokens::open(state_dir.as_ref().map(|dir| dir.join("runtime-tokens.json")))?,
             observations:Default::default(),
+            creations:Default::default(),
             providers: BTreeMap::new(),provider_metadata_bytes:0,
             adapter_state: BTreeMap::new(),
             manifest_catalog:crate::manifest::Catalog::new(crate::paths::extensions_dir()?),
@@ -507,7 +513,7 @@ impl Core {
         if let Err(error)=self.bridge_tokens.expire_hosts(&hosts){eprintln!("vqro: runtime credential revocation persistence failed: {error}");self.emit("persistence.error",json!({"scope":"runtime_tokens","message":error.message}));}
         for id in ids {
             self.admission.remove_resource(&id);
-            if let Some(resource) = self.resources.remove(&id) { resource.life.send_replace(false); }
+            if let Some(resource) = self.resources.remove(&id) {self.creations.observe(&resource.adapter,&resource.facts.backend_ref,None);resource.life.send_replace(false);}
             let mut event=json!({"id": id, "reason": {"reason": reason}});
             if let Some((provider,native_reason))=&reported {event["provider"]=json!(provider);event["native_reason"]=native_reason.clone();}
             self.emit("resource.removed",event);
@@ -608,7 +614,8 @@ impl Core {
 
     /// A spawn reply describes creation, not a new observation after every concurrent event.
     /// Reuse an already-published identity without rolling its newer facts back to that snapshot.
-    pub(crate) fn record_spawn(&mut self,name:&str,facts:ResourceFacts,principal:Option<String>,bridge:bool)->Result<String,RpcError>{
+    pub(crate) fn record_spawn(&mut self,name:&str,facts:ResourceFacts,principal:Option<String>,bridge:bool,creation:&crate::spawn_fence::Lease)->Result<String,RpcError>{
+        creation.check(name,&facts.backend_ref,&facts.incarnation)?;
         let terminal=facts.kind=="terminal";
         let existing=self.providers.get(name).filter(|p|facts.valid()&&p.health.borrow().connected).and_then(|p|p.info.as_ref())
             .and_then(|info|self.identities.lookup(&provider::identity(name,&info.instance,&facts)))
@@ -642,6 +649,7 @@ impl Core {
         let p=self.providers.get(name).ok_or_else(||provider::rejected("not_found","unknown provider"))?;
         if !p.health.borrow().connected{return Err(provider::rejected("unavailable","provider disconnected"));}
         let instance=p.health.borrow().instance.clone();let provider_generation=p.generation;let agent_host=p.metadata["host"].as_str().map(String::from);
+        for facts in &list{if self.identities.lookup(&provider::identity(name,&instance,facts)).is_none(){self.creations.observe(name,&facts.backend_ref,Some(&facts.incarnation));}}
         let identities=list.iter().map(|f|provider::identity(name,&instance,f)).collect::<Vec<_>>();
         let seen=identities.iter().cloned().collect::<std::collections::HashSet<_>>();
         // Independent observations fence replacements/missing refs even if durability subsequently fails.
@@ -744,6 +752,7 @@ impl Core {
             AdapterEvent::Snapshot(list) => {let _=self.upsert_resources(name,list,true);}
             AdapterEvent::Upsert(facts) => { let _ = self.upsert_resource(name, facts); }
             AdapterEvent::Removed { reference, incarnation, reason } => {
+                self.creations.observe(name,&reference,None);
                 let Some(info) = self.providers[name].info.clone() else { return };
                 let mut fenced=Vec::new();
                 let id=self.identities.reference_id(name,&reference).map(String::from);

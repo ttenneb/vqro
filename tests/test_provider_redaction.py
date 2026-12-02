@@ -25,13 +25,14 @@ class Diagnostics(unittest.TestCase):
             self.assertIsInstance(repr(error), str)
             self.assertEqual(set(error.diagnostic_data()), {'kind', 'message', 'remote', 'data'})
 
-    def test_keys_do_not_collide_and_replacements_are_not_rescanned(self):
+    def test_secret_key_entries_are_dropped_without_collision_or_raw_changes(self):
         value = {'token': 'redacted', 'host_context': 'e', 'echo': 'redacted e', 'redacted': 1, 'e': 2}
+        original = copy.deepcopy(value)
         safe = sdk.diagnostic_data(value)
-        self.assertEqual(set(safe), set(value))
-        self.assertEqual(safe['echo'], '[redacted] [redacted]')
-        self.assertEqual(safe['redacted'], 1)
-        self.assertEqual(safe['e'], 2)
+        # Every raw key contains the synthetic secret 'e': drop, never rename
+        # into an existing key or mutate evidence. Fixed error envelope stays above.
+        self.assertEqual(safe, {})
+        self.assertEqual(value, original)
 
     def test_nested_diagnostic_copy_and_unicode_echoes_do_not_mutate_input(self):
         token = 'private-quoted-"\\漢字'

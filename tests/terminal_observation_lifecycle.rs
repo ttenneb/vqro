@@ -383,6 +383,97 @@ async fn env_false_is_explicit_no_dispatch_then_plain_shell_is_visibly_unsupport
     f.stop().await;
 }
 
+async fn late_creation_ack_is_not_newer_than_lifecycle(gone: bool) {
+    let mut f = Fixture::new(true).await;
+    let (task, id, proof) = f.begin().await;
+    f.native
+        .call(
+            "provider.sync",
+            json!({"generation":f.generation,"resources":[facts("A")],"final":true}),
+        )
+        .await
+        .unwrap();
+    if gone {
+        f.native.notify("resource.gone",json!({"generation":f.generation,"ref":"pane","incarnation":"A","reason":{"reason":"closed"}}));
+        f.native
+            .call(
+                "provider.sync",
+                json!({"generation":f.generation,"resources":[],"final":true}),
+            )
+            .await
+            .unwrap();
+    } else {
+        f.native
+            .call(
+                "provider.sync",
+                json!({"generation":f.generation,"resources":[facts("B")],"final":true}),
+            )
+            .await
+            .unwrap();
+    }
+    f.native.respond(
+        id,
+        Ok(json!({"outcome":"observed","data":{"facts":facts("A")}})),
+    );
+    let unconfirmed = task.await.unwrap().is_err();
+    let snap = f
+        .control
+        .call("workspace.snapshot", json!({}))
+        .await
+        .unwrap();
+    let rows: Vec<_> = snap["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["provider"] == "observed" && r["backend_ref"] == "pane")
+        .collect();
+    let preserved = if gone {
+        rows.is_empty()
+    } else {
+        rows.len() == 1 && rows[0]["incarnation"] == "B"
+    };
+    let denied = client::connect_with(&f.socket, json!({"observation_context":proof}))
+        .await
+        .is_err();
+    f.stop().await;
+    assert!(
+        preserved,
+        "late A creation acknowledgement must not replace B or revive gone A"
+    );
+    assert!(
+        unconfirmed && denied,
+        "obsolete creation is unknown and its proof cannot bind"
+    );
+}
+#[tokio::test]
+async fn pending_a_replaced_by_b_before_a_ack_keeps_b_and_denies_a() {
+    late_creation_ack_is_not_newer_than_lifecycle(false).await;
+}
+#[tokio::test]
+async fn pending_a_gone_before_a_ack_stays_gone_and_denies_a() {
+    late_creation_ack_is_not_newer_than_lifecycle(true).await;
+}
+#[tokio::test]
+async fn fresh_creation_after_known_previous_incarnation_can_bind() {
+    let mut f = Fixture::new(true).await;
+    f.native
+        .call(
+            "provider.sync",
+            json!({"generation":f.generation,"resources":[facts("previous")],"final":true}),
+        )
+        .await
+        .unwrap();
+    let (task, id, proof) = f.begin().await;
+    f.native.respond(
+        id,
+        Ok(json!({"outcome":"observed","data":{"facts":facts("new")}})),
+    );
+    assert!(task.await.unwrap().is_ok());
+    let (peer, _) = f.observer(&proof).await;
+    f.stop().await;
+    peer.close();
+}
+
 #[tokio::test]
 async fn raw_spawn_shadows_service_environment_and_cannot_supply_reserved_key_in_any_case() {
     let mut f = Fixture::new(true).await;

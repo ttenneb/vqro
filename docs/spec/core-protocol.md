@@ -679,8 +679,13 @@ native lifecycle order. ACK means metadata was published, not that a native sess
 uses the existing bounded event log; gaps mean unknown, not a reconstructed history. No deduplication or
 exactly-once delivery is promised; packet IDs let consumers recognize duplicates without replaying effects.
 
-Only the exact recorded spawn may bind its reservation. Rejected/unconfirmed native spawn invalidates it;
-later inventory, a reported resource ID or another spawn cannot repair it. Pending binding has a 100 ms
+Only the exact recorded spawn may bind its reservation. A creation ACK is a snapshot, not evidence newer
+than intervening lifecycle facts: dispatch-scoped fences in core and wire inventory retain known replacement/
+retirement conflicts. Late A after independently observed A→B or gone A cannot reinstate A or bind its proof;
+the native outcome is unconfirmed and is never replayed. A new creation dispatched after prior known life
+may still bind if no intervening conflict exists. Windows are ephemeral and bounded (128 live, 256 changed
+refs/64 KiB each); overflow fails closed, never evicts conflicts into a positive. Rejected/unconfirmed native
+spawn invalidates its reservation; later inventory, a reported resource ID or another spawn cannot repair it. Pending binding has a 100 ms
 watch-wait budget; reporters own a separate 200 ms TOTAL attempt including connection/queue/lock/I/O time,
 with no retry. There is one publication permit per context across connections, held through bounded reply
 flush; contention rejects rather than queues. Terminal/provider identity is revalidated at binding and

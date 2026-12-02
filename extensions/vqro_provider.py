@@ -63,7 +63,12 @@ class ProviderError(Exception):
         self.data = dict(data or {})  # Raw evidence: never feed diagnostics back into the wire.
 
     def diagnostic_data(self):
-        return diagnostic_data({"kind": self.kind, "message": self.message, "remote": self.remote, "data": self.data})
+        # Fixed envelope tags are not provider-controlled keys. Preserve its schema
+        # even when a synthetic short credential happens to equal "data"/"kind".
+        text = _diagnostic_text(self.data)
+        return {"kind": text(self.kind) if isinstance(self.kind, str) else self.kind,
+                "message": text(self.message), "remote": self.remote,
+                "data": diagnostic_data(self.data)}
 
     def __str__(self):
         return _diagnostic_text(self.data)(self.message)

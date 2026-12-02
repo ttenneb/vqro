@@ -1000,6 +1000,7 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
         if !(1..=9999).contains(&dimension) { return Err(provider::rejected("invalid", "spawn dimensions must be between 1 and 9999")); }
     }
     let launcher_principal=env.get("VQRO_PRINCIPAL").filter(|id|id.as_str()==principal::UNDECLARED || principal::validate_assertable(id).is_ok()).cloned();
+    let creation=core.lock().unwrap().creations.capture(&route.handle.name)?;
     let (c, operation) = (core.clone(), route.clone());
     let (effect, id) = effect(core, author.into(), attribution, route, "resource.spawn", json!({"op":"terminal.spawn"}), deadline, |_| "observed", move |context| async move {
         let facts = operation.handle.for_effect(context).spawn(SpawnRequest { argv, cwd: s.cwd, name: s.name, env, cols: s.cols, rows: s.rows, placement: s.placement, keep: s.keep }).await.map_err(|e| {
@@ -1008,7 +1009,7 @@ async fn spawn(core: &Shared, author: &Caller, s: Spawn, attribution:Attribution
         let id = {
             let mut c = c.lock().unwrap();
             if !operation.valid() { return Err(provider::indeterminate("provider changed before spawn result was recorded")); }
-            let id=c.record_spawn(&operation.handle.name, facts,launcher_principal,s.bridge)?;
+            let id=c.record_spawn(&operation.handle.name, facts,launcher_principal,s.bridge,&creation)?;
             if let Some(observation)=&mut observation{observation.bind_locked(&mut c,&id).map_err(|mut error|{
                 if let Some(data)=&mut error.data{data["resource"]=json!(id);data["backend_outcome"]=json!("observed");data["observation"]=json!(c.resources[&id].observation);}error
             })?;}
