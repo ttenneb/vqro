@@ -7,7 +7,7 @@ of a never-shown shell is different: its cleanup record and notice must survive.
 import copy
 import uuid
 
-from vqro_ext import VqroError, first_tabs
+from vqro_ext import VqroError, first_tabs, spawn_shell
 from vqro_display import key_labels, label
 
 CLAIM = "doc/workspaces/first-shell"
@@ -101,7 +101,7 @@ class FirstShell:
 
     def spawn(self, params):
         self.dispatched = True
-        resource = self.ext.vqro.call("resource.spawn", params)["resource"]
+        resource = spawn_shell(self.ext.vqro, params)["resource"]
         self.observed = True
         return resource
 

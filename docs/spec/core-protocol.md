@@ -645,8 +645,9 @@ never an empty command or an inferred default. Known `[]` can show `default shel
 The core declares **`ability/vqro.terminal-observation@1`** in hello `provides` and manifest facts.
 `resource.spawn {observation:true}` reserves a purpose-separated opaque credential **before** dispatch,
 passing `VQRO_OBSERVATION_CONTEXT` and an explicit `VQRO_SOCKET` to that terminal only. The env key is
-reserved: caller-supplied values reject. Raw spawn callers opt in explicitly; existing shells are never
-hot-modified/reopened. Managed extension/backend services discard inherited observation credentials.
+reserved (ASCII-case-insensitive): caller-supplied values reject. Raw spawn callers opt in explicitly;
+non-opt-in env-capable spawns shadow any copied service context with an empty/inert value. Existing shells
+are never hot-modified/reopened. Managed extension/backend services discard inherited observation credentials.
 
 A reporter opens a fresh connection using ONLY `hello {client:..., observation_context:<proof>}`.
 Successful binding returns:
@@ -707,7 +708,8 @@ automatically adopt the environment proof. The helpers require both explicit end
 inherited owner/supervisor/host identity, and verify the complete positive support/binding ACK. Check environment
 presence BEFORE constructing a client or parsing hook input. Observers own bounded attempts and payload policy;
 a supervised consumer validates payloads and materializes durable metadata through ordinary transactions.
-Bundled `tabs`, shell restore and agent-restore shell fallback opt in; observer-only restores get fresh contexts.
+Bundled `tabs`, `panes`, `workspaces`, Scratch first-shell, shell restore and agent-restore shell fallback
+opt in; observer-only restores get fresh contexts.
 No runtime/profile/selection policy, input, receive grants or native restore action is introduced here. This
 integration release is Linux/macOS scoped; Windows native observation is not qualified.
 

@@ -143,7 +143,7 @@ class WorkspaceTabs(unittest.TestCase):
         self.core.handlers["workspaces.open"]({"path": self.a})
         la = self.ws["layout_name"](self.a)
         self.assertEqual(active(self.core), la)
-        self.assertEqual(self.spawns(), [{"cwd": self.a}])
+        self.assertEqual(self.spawns(), [{"cwd": self.a, "observation": True}])
         self.assertEqual(self.core.value(f"doc/layout/{la}"), {"cwd": self.a, "title": "alpha"})
         # The sidebar panel carries over; the main layout's terminal beside the tabs does not.
         root = self.core.value(f"layout/{la}")
@@ -194,14 +194,14 @@ class WorkspaceTabs(unittest.TestCase):
         self.assertEqual(self.spawns()[-1], {"cwd": self.a, "observation": True})
         ctx = {"layout": la, "layout_version": self.core.version(f"layout/{la}"), "path": [1, 0]}
         self.core.handlers["panes.close"]({"context": ctx})
-        self.assertEqual(self.spawns()[-1], {"cwd": self.a})
+        self.assertEqual(self.spawns()[-1], {"cwd": self.a, "observation": True})
 
     def test_main_is_created_with_a_shell_when_missing(self):
         self.core.handlers["workspaces.open"]({"path": self.a})
         self.core.apply([{"op": "delete", "key": "layout/main"}], "drop main")
         self.core.handlers["workspaces.main"]({})
         self.assertEqual(active(self.core), "main")
-        self.assertEqual(self.spawns()[-1], {})
+        self.assertEqual(self.spawns()[-1], {"observation": True})
         self.assertIsNone(self.core.value("doc/layout/main"))
 
     def test_remove_drops_the_layout_and_views_but_never_programs(self):

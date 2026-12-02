@@ -11,7 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, node_at, replace_at, views_in  # noqa: E402
+from vqro_ext import Extension, VqroError, node_at, replace_at, views_in, spawn_shell  # noqa: E402
 
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, graceful, guard_close_ops, stop, terminal_target, title, view_resource
 
@@ -36,7 +36,7 @@ def split(args):
     spawn = {"cwd": folder} if folder else {}
     if isinstance(args.get("argv"), list) and args["argv"] and all(isinstance(a, str) for a in args["argv"]):
         spawn["argv"] = args["argv"]
-    r = ext.vqro.call("resource.spawn", spawn)["resource"]
+    r = spawn_shell(ext.vqro, spawn)["resource"]
     view = f"term-{r['id']}"
     old = node_at(root, ctx["path"])
     new = {"split": "v" if args.get("dir") == "down" else "h", "children": [old, {"view": view}], "sizes": [1, 1]}
@@ -75,7 +75,7 @@ def new_shell(key, ver, cwd=None):
     layout's folder when it names one."""
     if ver is not None and ext.version(key) != ver:
         raise VqroError("the layout changed meanwhile; nothing closed, try again", "conflict")
-    r = ext.vqro.call("resource.spawn", {"cwd": cwd} if cwd else {})["resource"]
+    r = spawn_shell(ext.vqro, {"cwd": cwd} if cwd else {})["resource"]
     return r, f"term-{r['id']}"
 
 

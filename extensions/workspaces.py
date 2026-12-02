@@ -24,7 +24,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, views_in  # noqa: E402
+from vqro_ext import Extension, VqroError, views_in, spawn_shell  # noqa: E402
 from vqro_views import title  # noqa: E402
 from vqro_process import background_kwargs  # noqa: E402
 from vqro_scratch import CLAIM, FirstShell, clear_moot_claim, empty as scratch_empty, new_shell_hint, shell_tree, unconfirmed_notice
@@ -239,7 +239,7 @@ def open_layout(name, cwd, label, args=None, first_shell=None):
             return ext.apply(ops, f"workspaces: switch to {label}") if ops else {}
         return shown_in_window(ext.retrying(switch, attempts=8), name), False
     spawn = {"cwd": cwd} if cwd else {}
-    resource = first_shell.spawn(spawn) if first_shell is not None else ext.vqro.call("resource.spawn", spawn)["resource"]
+    resource = first_shell.spawn(spawn) if first_shell is not None else spawn_shell(ext.vqro, spawn)["resource"]
     placement_attempted = [False]
 
     def attempt():
