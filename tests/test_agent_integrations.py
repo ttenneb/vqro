@@ -142,6 +142,90 @@ class Installer(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((self.store.root / 'bin/vqro-session-report').stat().st_mode), 0o700)
         self.assertNotIn('keep exact bytes', json.dumps(self.published))
 
+    def _assert_changed_activation_survives_failure(self, stage):
+        plan = self.plan()
+        marker = Path(plan['activation'])
+        foreign = b'{"foreign":"human marker bytes, never overwrite"}'
+        def fault(current):
+            if current == stage:
+                marker.write_bytes(foreign); marker.chmod(0o640)
+                raise RuntimeError('private injected failure after human marker edit')
+        self.store.fault = fault
+        with self.assertRaises(RuntimeError): self.store.install(plan, self.published.append)
+        self.assertFalse(self.published[-1]['enabled'], 'public withdrawal must be attempted before any cleanup')
+        self.assertEqual(marker.read_bytes(), foreign)
+        self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o640)
+        self.assertEqual(self.store.status(self.value), 'partial/conflict')
+        self.assertTrue(Path(plan['backup']).exists())
+
+    def test_failure_cleanup_preserves_marker_changed_before_activation(self):
+        self._assert_changed_activation_survives_failure('wrote:config')
+
+    def test_failure_cleanup_preserves_marker_changed_after_our_activation(self):
+        self._assert_changed_activation_survives_failure('activated')
+
+    def test_enable_is_last_after_verified_files_activation_and_receipt(self):
+        events = []
+        original = self.store.files.replace
+        def replace(path, *args, **kwargs):
+            events.append(('fs', str(path)))
+            return original(path, *args, **kwargs)
+        self.store.files.replace = replace
+        self.store.install(self.plan(), lambda value: events.append(('public', value['enabled'])))
+        self.assertEqual(events[-1], ('public', True), 'no filesystem effects after public enable')
+        self.assertTrue(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
+
+    def test_unknown_safety_withdrawal_stops_before_failure_cleanup_files(self):
+        plan = self.plan()
+        events = []
+        original = self.store.files.replace
+        def replace(path, *args, **kwargs):
+            events.append(('fs', str(path)))
+            return original(path, *args, **kwargs)
+        self.store.files.replace = replace
+        def fault(stage):
+            if stage == 'wrote:config': raise RuntimeError('injected staging failure')
+        self.store.fault = fault
+        def unknown(value):
+            events.append(('withdraw-unknown', value['enabled']))
+            raise TimeoutError('withdraw acknowledgement unknown')
+        with self.assertRaises(TimeoutError): self.store.install(plan, unknown)
+        self.assertEqual(events[-1], ('withdraw-unknown', False))
+        self.assertTrue(Path(plan['backup']).exists())
+
+    def test_unknown_final_enable_ack_never_triggers_file_cleanup_or_replay(self):
+        events = []
+        original = self.store.files.replace
+        def replace(path, *args, **kwargs):
+            events.append(('fs', str(path)))
+            return original(path, *args, **kwargs)
+        self.store.files.replace = replace
+        def unknown(value):
+            events.append(('public-unknown', value['enabled']))
+            raise TimeoutError('enable acknowledgement unknown')
+        with self.assertRaises(TimeoutError): self.store.install(self.plan(), unknown)
+        self.assertEqual(events[-1], ('public-unknown', True))
+        self.assertEqual(sum(event[0] == 'public-unknown' for event in events), 1)
+        self.assertTrue(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
+        self.assertEqual(json.loads(self.store.receipt(self.value).read_bytes())['state'], 'installed-unobserved')
+
+    def test_remove_withdraws_public_gate_before_even_lock_or_file_access(self):
+        from contextlib import contextmanager
+        self.store.install(self.plan(), self.published.append)
+        events = []
+        original = self.store.files.lock
+        @contextmanager
+        def lock(path):
+            events.append('lock')
+            with original(path): yield
+        self.store.files.lock = lock
+        self.store.remove(self.value, lambda value: events.append(('public', value['enabled'])))
+        self.assertEqual(events[0], ('public', False))
+        events.clear()
+        def unknown(_): raise TimeoutError('public withdrawal acknowledgement unknown')
+        with self.assertRaises(TimeoutError): self.store.remove(self.value, unknown)
+        self.assertEqual(events, [], 'unknown public withdrawal must stop before filesystem admission')
+
     def test_drift_invalidates_consent_before_any_write(self):
         plan = self.plan()
         self.path.write_bytes(b'{"human":"edit"}')
@@ -263,7 +347,11 @@ class Installer(unittest.TestCase):
                 with self.assertRaises(RuntimeError): store.install(plan, self.published.append)
                 self.assertTrue(Path(plan['backup']).exists())
                 self.assertTrue(Path(plan['receipt']).exists())
-                with self.assertRaisesRegex(ValueError, 'receipt'): store.preview(value, [])
+                if stage == 'published':
+                    self.assertIn('already_installed', store.preview(value, []),
+                                  'a response failure after final enable is inspected, never rolled back/replayed')
+                else:
+                    with self.assertRaisesRegex(ValueError, 'receipt'): store.preview(value, [])
 
 
 @unittest.skipUnless(os.name == 'posix', 'integration Settings native installation is POSIX-only')
@@ -473,12 +561,107 @@ class SettingsProfiles(unittest.TestCase):
         self.assertEqual(self.preview('pi-default')['state'], 'preview')
         self.assertEqual(self.probes, ['pi-default'])
 
+    def test_claude_empty_and_nfd_override_are_unsupported_without_fallback_or_io(self):
+        from agent_integrations_assets import defaults
+        for directory in ('', str(self.home / 'cafe\u0301')):
+            with self.subTest(directory=directory), self.assertRaisesRegex(ValueError, 'unsupported config directory'):
+                defaults(self.home, {'CLAUDE_CONFIG_DIR': directory})
+        value = self.app.values()[0]
+        reads = []
+        original = self.assets.files.read
+        self.assets.files.read = lambda path, **kwargs: reads.append(str(path)) or original(path, **kwargs)
+        for directory in ('', str(self.home / 'cafe\u0301'), str(self.home / 'caf\u00e9'),
+                          str(self.home) + '/./claude', str(self.home) + '/x/../claude'):
+            with self.subTest(directory=directory), self.assertRaisesRegex(ValueError, 'unsupported config directory'):
+                self.assets.build(dict(value, config_dir=directory), self.app.store, self.home)
+        self.assertEqual(reads, [])
+        self.assertEqual(self.probes, [])
+
+    def test_unsupported_claude_override_is_visible_without_hiding_other_profiles(self):
+        self.app.environment['CLAUDE_CONFIG_DIR'] = ''
+        self.app.refresh()
+        shown = json.dumps(self.core.live['settings.page.agent-integrations'])
+        self.assertIn('unsupported config directory', shown)
+        self.assertIn('Raw override (not substituted)', shown)
+        self.assertEqual({row['id'] for row in self.app.values()}, {'pi-default', 'pi1-default', 'codex-default'})
+        self.assertEqual(self.probes, [])
+        self.assertFalse((self.home / '.claude').exists())
+        self.assertIsNone(self.core.value('doc/settings/agent-integrations'))
+
+    def test_explicit_unmappable_claude_configuration_rejects_before_private_or_native_io(self):
+        reads = []
+        original = self.app.store.files.read
+        self.app.store.files.read = lambda path, **kwargs: reads.append(str(path)) or original(path, **kwargs)
+        for directory in ('', str(self.home / 'cafe\u0301'), str(self.home) + '/./claude', str(self.home) + '/x/../claude'):
+            with self.subTest(directory=directory), self.assertRaisesRegex(ValueError, 'unsupported config directory'):
+                self.app.configure({'id': 'claude-default', 'field': 'config_dir', 'value': directory})
+        self.assertEqual(reads, [])
+        self.assertEqual(self.core.transactions, [])
+
+    def test_authoritative_owner_cut_is_after_local_serialization_before_install_effects(self):
+        import copy
+        self.preview('claude-default')
+        token = self.core.live['agent-integrations.preview']['items'][-1]['args']
+        authoritative = copy.deepcopy(self.core.entries)
+        class AfterWait:
+            def __enter__(inner):
+                authoritative['doc/principals/owner']['value'] = 'new-owner'
+                return inner
+            def __exit__(inner, *_): return False
+        self.app.lock = AfterWait()
+        self.core.fresh = lambda: setattr(self.core, 'entries', copy.deepcopy(authoritative))
+        from vqro_ext import VqroError
+        with self.assertRaises(VqroError): self.app.install(token)
+        self.assertFalse((self.state / 'integrations').exists())
+        self.assertFalse((self.home / '.claude').exists())
+
+    def test_authoritative_descriptor_drift_and_degraded_state_admit_no_files(self):
+        import copy
+        self.preview('claude-default')
+        token = self.core.live['agent-integrations.preview']['items'][-1]['args']
+        authoritative = copy.deepcopy(self.core.entries)
+        values = self.app.values()
+        values[0] = dict(values[0], config_dir=str(self.home / 'changed-claude'))
+        authoritative['doc/settings/agent-integrations'] = {'version': 1, 'value': {'v': 1, 'profiles': values}}
+        self.core.fresh = lambda: setattr(self.core, 'entries', copy.deepcopy(authoritative))
+        with self.assertRaises(ValueError): self.app.install(token)
+        self.assertFalse((self.state / 'integrations').exists())
+        self.assertFalse((self.home / '.claude').exists())
+        self.core.fresh = lambda: None
+        self.preview('pi-default')
+        token = self.core.live['agent-integrations.preview']['items'][-1]['args']
+        self.core.degraded = 'known event gap'
+        from vqro_ext import VqroError
+        with self.assertRaises(VqroError): self.app.install(token)
+        self.assertFalse((self.state / 'integrations').exists())
+        self.assertFalse((self.home / '.pi').exists())
+
+    def test_remove_rechecks_authoritative_owner_before_any_private_or_native_effect(self):
+        import copy
+        self.install('claude-default')
+        target = self.home / '.claude/settings.json'
+        before = target.read_bytes()
+        value, _ = self.app.selected('claude-default')
+        marker = self.app.store.marker(value)
+        old_marker = marker.read_bytes()
+        authoritative = copy.deepcopy(self.core.entries)
+        authoritative['doc/principals/owner']['value'] = 'new-owner'
+        self.core.fresh = lambda: setattr(self.core, 'entries', copy.deepcopy(authoritative))
+        from vqro_ext import VqroError
+        with self.assertRaises(VqroError): self.app.remove({'id': 'claude-default'})
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(marker.read_bytes(), old_marker)
+
     def test_only_owner_can_consent_and_profiles_have_resolved_overrides(self):
         from agent_integrations_assets import defaults
         values = defaults(self.home, {'PI_CODING_AGENT_DIR': str(self.home / 'explicit-pi'), 'CODEX_HOME': str(self.home / 'explicit-codex')})
         self.assertEqual(values[1]['config_dir'], str(self.home / 'explicit-pi'))
         self.assertEqual(values[2]['config_dir'], str(self.home / '.pi/agent1'))
         self.assertEqual(values[3]['config_dir'], str(self.home / 'explicit-codex'))
+        nfd = str(self.home / 'cafe\u0301')
+        for variable, index in (('PI_CODING_AGENT_DIR', 1), ('CODEX_HOME', 3)):
+            self.assertEqual(defaults(self.home, {variable: nfd})[index]['config_dir'], nfd,
+                             'the Claude-specific refusal must not normalize other runtime roots')
         self.core.caller_record = {'actor': 'p:agent', 'principal': 'owner'}
         from vqro_ext import VqroError
         with self.assertRaises(VqroError): self.preview('pi-default')

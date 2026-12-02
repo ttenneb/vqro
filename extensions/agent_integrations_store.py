@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import unicodedata
 import uuid
 from contextlib import contextmanager
 
@@ -20,6 +21,27 @@ MAX_PROFILES = 32
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+
+
+class UnsupportedConfigDirectory(ValueError):
+    pass
+
+
+def config_directory(value, family):
+    # Claude2.1.329 selects the raw override with ??, then NFC and Node path.join.
+    # Match the transcript reader's qualified subset; never guess/normalize another root.
+    claude = family == 'claude-code'
+    if claude and (not isinstance(value, str) or not value or not value.isascii()
+                   or unicodedata.normalize('NFC', value) != value or '//' in value
+                   or any(part in ('.', '..') for part in value.split('/'))):
+        raise UnsupportedConfigDirectory('unsupported config directory: exact Claude mapping requires a nonempty ASCII, non-dot absolute path')
+    try:
+        absolute(value)
+    except (TypeError, ValueError):
+        if claude:
+            raise UnsupportedConfigDirectory('unsupported config directory: exact Claude mapping is unqualified') from None
+        raise
+    return value
 
 
 def profile(value):
@@ -41,7 +63,7 @@ def profile(value):
     if len(argv) == 2:
         absolute(argv[0])
         absolute(argv[1])  # exact absolute loader + script; no eval/command string/subcommand suffix
-    absolute(value.get('config_dir', ''))
+    config_directory(value.get('config_dir', ''), value['family'])
     if not isinstance(value.get('installed_asset_revision'), str) or len(value['installed_asset_revision'].encode()) > 256:
         raise ValueError('bounded asset revision required')
     if type(value.get('enabled')) is not bool:
@@ -103,12 +125,13 @@ class Store:
     def receipt(self, value):
         return self.directory(value) / 'receipt.json'
 
-    def _json(self, path):
+    def _json(self, path, *, with_snapshot=False):
         snapshot = self.files.read(path)
         data = self.files.bytes(snapshot)
         if snapshot['exists'] and snapshot['mode'] != 0o600:
             raise ValueError('private integration metadata permissions changed; inspect without rewriting')
-        return Document(data, max_bytes=MAX_BYTES).value if data is not None else None
+        value = Document(data, max_bytes=MAX_BYTES).value if data is not None else None
+        return (snapshot, value) if with_snapshot else value
 
     def status(self, value):
         record = self._json(self.receipt(value))
@@ -200,23 +223,22 @@ class Store:
             for change in plan['changes']:
                 if not self._unchanged(change['before'], self.files.read(change['path'], content=False)):
                     raise ValueError('preview drift while waiting for integration lock')
+            admitted = {}
             for key in ('receipt', 'activation'):
-                if not self._unchanged(plan[key + '_before'], self.files.read(plan[key])):
+                admitted[key] = self.files.read(plan[key])
+                if not self._unchanged(plan[key + '_before'], admitted[key]):
                     raise ValueError('profile state changed while waiting for integration lock')
             path = Path(plan['journal'])
             absent = self.files.read(path)
             if absent['exists']:
                 raise ValueError('journal already exists; inspect partial state, never replay install')
             self.files.replace(path, absent, canonical({'state': 'reserved', 'nonce': plan['nonce']}))
-            yield
+            yield admitted
 
     @staticmethod
     def _unchanged(before, now):
         return (all(before.get(key) == now.get(key) for key in ('exists', 'sha256', 'identity', 'mode'))
                 and now.get('parents', [])[:len(before.get('parents', []))] == before.get('parents', []))
-
-    def _write_json(self, path, value):
-        self.files.replace(path, self.files.read(path), canonical(value))
 
     def install(self, plan, publish):
         value = profile(plan['profile'])
@@ -232,7 +254,7 @@ class Store:
         if (self.files.read(plan['receipt']) != plan['receipt_before'] or self.files.read(plan['activation']) != plan['activation_before']
                 or self.files.read(plan['backup']) != plan['backup_before']):
             raise ValueError('profile state changed after preview')
-        with self._lock(plan):
+        with self._lock(plan) as admitted:
             record = {'v': 1, 'profile': value, 'state': 'partial/conflict', 'nonce': plan['nonce'],
                       'backup': plan['backup'], 'journal': plan['journal'],
                       'fragments': plan['fragments'], 'fragments_sha256': digest(canonical(plan['fragments'])),
@@ -246,43 +268,52 @@ class Store:
             original_bytes = canonical(originals)
             record['backup_sha256'] = digest(original_bytes)
             self.files.replace(plan['backup'], plan['backup_before'], original_bytes)
-            self.files.replace(plan['receipt'], plan['receipt_before'], canonical(record))
-            self.fault('backed-up')
+            receipt_expected = self.files.replace(plan['receipt'], admitted['receipt'], canonical(record))
+            marker_expected = admitted['activation']
             try:
+                self.fault('backed-up')
                 for change in sorted(plan['changes'], key=lambda row: row['role'] != 'asset'):
                     if not change.get('reuse'):
                         self.files.replace(change['path'], change['before'], change['data'], change['mode'])
                     record['steps'].append(change['path'])
-                    self._write_json(plan['receipt'], record)
+                    receipt_expected = self.files.replace(plan['receipt'], receipt_expected, canonical(record))
                     self.fault('wrote:' + change['role'])
-                public = dict(value, enabled=True)
-                publish(public)  # consumer gate: only metadata, never originals or native config
-                self.fault('published')
-                self.files.replace(plan['activation'], plan['activation_before'], activation(value, True))
+                marker_expected = self.files.replace(plan['activation'], marker_expected, activation(value, True))
                 record['state'] = 'installed; awaiting native trust' if value['family'] == 'codex' else 'installed-unobserved'
-                self._write_json(plan['receipt'], record)
+                receipt_expected = self.files.replace(plan['receipt'], receipt_expected, canonical(record))
                 self.fault('activated')
-                return record
             except BaseException:
-                # No rollback/replay of uncertain replacements. Revoke as a bounded safety action.
+                # A NEW safety withdrawal must be authoritative before any failure-cleanup FS effects.
+                # Unknown/refused withdrawal stops cleanup; no fresh marker read can consent to human drift.
+                try:
+                    publish(dict(value, enabled=False))
+                except Exception:
+                    raise  # originals/partial intent remain; do not touch files under unknown admission
                 record['state'] = 'partial/conflict'
-                for action in (lambda: self._write_json(plan['receipt'], record),
-                               lambda: publish(dict(value, enabled=False)),
-                               lambda: self._write_json(plan['activation'], json.loads(activation(value, False)))):
+                for path, expected, data in ((plan['receipt'], receipt_expected, canonical(record)),
+                                             (plan['activation'], marker_expected, activation(value, False))):
                     try:
-                        action()
+                        self.files.replace(path, expected, data)
                     except Exception:
-                        pass
+                        pass  # changed/uncertain owned bytes are preserved for explicit inspection
                 raise
+            # Public admission is the LAST effect, only after all filesystem verification/receipts.
+            # A lost enable acknowledgement is not permission to alter files or replay the install.
+            publish(dict(value, enabled=True))
+            self.fault('published')
+            return record
 
     def remove(self, value, publish):
         value = profile(value)
+        publish(dict(value, enabled=False))  # confirmed public withdrawal BEFORE even lock creation
         with self.files.lock(self.directory(value) / 'lock'):
-            return self._remove(value, publish)
+            return self._remove(value)
 
-    def _remove(self, value, publish):
-        record = self._json(self.receipt(value))
+    def _remove(self, value):
+        receipt_expected, record = self._json(self.receipt(value), with_snapshot=True)
         if not record:
+            if value['enabled']:
+                raise ValueError('profile revoked but ownership receipt missing; no native cleanup is safe')
             return {'state': 'off'}
         if record.get('state') == 'off' or record.get('state') == 'revoked-loaded' and record.get('cleanup_complete') is True:
             return record
@@ -290,17 +321,15 @@ class Store:
                 or {key: item for key, item in profile(record['profile']).items() if key != 'enabled'}
                 != {key: item for key, item in value.items() if key != 'enabled'}):
             raise ValueError('profile/receipt descriptor conflict; inspect before removal')
-        # Revoke first, even if a human-edited fragment prevents subsequent cleanup.
-        # Disable the consumer gate before marker/filesystem work: late in-flight callbacks
-        # cannot retain restore eligibility if marker replacement then becomes uncertain.
-        publish(dict(value, enabled=False))
+        # The public consumer gate is already authoritatively disabled; late callbacks cannot
+        # retain eligibility even when the following private marker has changed.
         marker = self.files.read(self.marker(value))
         if marker['exists'] and (marker['mode'] != 0o600 or Document(self.files.bytes(marker)).value not in
                 (json.loads(activation(value, True)), json.loads(activation(value, False)))):
             raise ValueError('owned activation marker changed; profile disabled, preserve marker for private inspection')
         self.files.replace(self.marker(value), marker, activation(value, False))
         record['state'] = 'revoked-loaded'
-        self._write_json(self.receipt(value), record)
+        receipt_expected = self.files.replace(self.receipt(value), receipt_expected, canonical(record))
         if not isinstance(record.get('nonce'), str) or not re.fullmatch(r'[0-9a-f]{32}', record['nonce']):
             raise ValueError('invalid private receipt nonce; revoked, inspect state')
         if record['backup'] != str(self.directory(value) / ('originals-' + record['nonce'] + '.json')):
@@ -323,7 +352,7 @@ class Store:
                         or entry['role'] not in ('config', 'asset') or bool(entry.get('shared')) != (target == reporter)):
                     raise ValueError('private receipt target changed; revoked, inspect state')
                 if entry.get('shared'):
-                    continue  # cached native hook commands remain an inert executable, not ENOENT
+                    continue  # cached commands stay executable; the registry rejects eligibility, not wire emission
                 now = self.files.read(entry['path'])
                 before = originals[entry['path']]
                 if not now['exists']:
@@ -337,12 +366,12 @@ class Store:
                     raise ValueError('owned asset changed; revoked but retained for a fresh removal decision')
                 self.files.replace(entry['path'], now, data, mode)
                 self.fault('removed:' + entry['role'])
-            # Native caches are not forcibly unloaded. Revoked callbacks are inert until user reload/restart.
+            # Native caches are not forcibly unloaded; public admission stays off even if cached code sends metadata.
             record['state'] = 'revoked-loaded'
             record['cleanup_complete'] = True
-            self._write_json(self.receipt(value), record)
+            self.files.replace(self.receipt(value), receipt_expected, canonical(record))
             return record
         except Exception:
             record['state'] = 'partial/conflict'
-            self._write_json(self.receipt(value), record)
+            self.files.replace(self.receipt(value), receipt_expected, canonical(record))
             raise

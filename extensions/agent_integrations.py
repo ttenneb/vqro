@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, command_payload
 from vqro_display import label
 from agent_integrations_assets import Assets, Unsupported, collisions, defaults
-from agent_integrations_store import Store, REGISTRY, MAX_PROFILES, profile
+from agent_integrations_store import Store, REGISTRY, MAX_PROFILES, profile, UnsupportedConfigDirectory
 
 PAGE = 'settings.page.agent-integrations'
 STATUS = 'agent-integrations-status'
@@ -29,6 +29,7 @@ class Integrations:
         self.store = store or Store(ext.info['state_dir'])
         self.assets = assets or Assets(Path(__file__).resolve().parent)
         self.plans = {}
+        self.unsupported_defaults = {}
         self.lock = threading.RLock()
         for name, method, title in [('show', self.show, 'Agent integrations: explicit per-profile Preview, Install and Remove'),
                 ('configure', self.configure, 'Configure an identity-only integration profile'),
@@ -41,14 +42,19 @@ class Integrations:
         ext.on_event(self.event)
 
     def authorize(self):
+        self.ext.fresh()  # command delivery is not an authoritative cache cut
+        if getattr(self.ext, 'degraded', None):
+            raise VqroError('workspace state is degraded; no native configuration access is admitted', 'unavailable')
         caller = self.ext.caller()
         if not self.ext.owner() or caller.get('actor') != self.ext.owner():
             raise VqroError('native configuration consent requires the workspace owner', 'forbidden')
 
     def values(self):
         value = self.ext.value(REGISTRY)
+        self.unsupported_defaults.clear()
         if value is None:
-            return defaults(self.home, self.environment)
+            return defaults(self.home, self.environment, on_unsupported=lambda identifier, raw, reason:
+                            self.unsupported_defaults.update({identifier: (raw, reason)}))
         if not isinstance(value, dict) or value.get('v') != 1 or not isinstance(value.get('profiles'), list) or len(value['profiles']) > MAX_PROFILES:
             raise ValueError('integration registry is invalid; no native configuration read')
         rows = [profile(row) for row in value['profiles']]
@@ -60,6 +66,8 @@ class Integrations:
         rows = self.values()
         matches = [row for row in rows if row['id'] == identifier]
         if len(matches) != 1:
+            if identifier in self.unsupported_defaults:
+                raise UnsupportedConfigDirectory(self.unsupported_defaults[identifier][1])
             raise ValueError('select an explicit integration profile')
         return matches[0], rows
 
@@ -78,7 +86,7 @@ class Integrations:
             nonlocal intended, first
             # Re-read after an uncertain acknowledgement before a NEW safety revocation; never
             # replay an install or overwrite a human-edited descriptor/another profile.
-            self.ext.fresh()
+            self.authorize()
             current, values = self.selected(original['id'])
             version = self.ext.version(REGISTRY)
             if current not in (original, intended) or first and version != expected_version:
@@ -109,6 +117,10 @@ class Integrations:
                   'No input, inbox, grants, auth/model/session stores or shell-startup edits. Never put credentials in argv. Existing shells are not reopened.'}]
         try:
             values = self.values()
+            for identifier, (raw, reason) in self.unsupported_defaults.items():
+                items += [{'type': 'text', 'style': 'warn', 'text': identifier + ' · ' + reason},
+                          {'type': 'text', 'text': 'Raw override (not substituted): ' + json.dumps(str(raw), ensure_ascii=True)},
+                          {'type': 'text', 'text': 'No native file was read. Add an explicit supported profile to select another directory.'}]
             groups = collisions(values)
             for value in values:
                 status = self.store.status(value)
@@ -145,7 +157,7 @@ class Integrations:
             items.append({'text': 'Add explicit profile...', 'input': 'JSON {id,family,runtime,executable_argv,config_dir}; hand-typed TUI mode only',
                           'command': 'agent-integrations.add'})
             items += [{'type': 'separator'}, {'type': 'text', 'style': 'dim', 'text': 'Codex native /hooks approval is separate; installed is not observed/restorable. '
-                       'Cached Pi extensions may remain loaded until your next native reload/restart; revocation makes later callbacks inert. '
+                       'Cached producers may still send local metadata until your next native reload/restart; revocation disables consumer eligibility, not wire emission. '
                        'Windows and unqualified native versions are not supported yet.'}]
         except (ValueError, OSError, NotImplementedError) as error:
             items.append({'type': 'text', 'style': 'warn', 'text': label(str(error), 1024)})
@@ -161,7 +173,11 @@ class Integrations:
         return {'client': {'popup': {'view': PAGE, 'width': 120}}}
 
     def add(self, args):
-        self.authorize()
+        with self.lock:
+            self.authorize()
+            return self._add(args)
+
+    def _add(self, args):
         value = json.loads(args.get('value', ''))
         if not isinstance(value, dict) or set(value) != {'id', 'family', 'runtime', 'executable_argv', 'config_dir'}:
             raise ValueError('explicit id, runtime family/name, argv and config directory required; only TUI profiles are readied')
@@ -174,24 +190,32 @@ class Integrations:
         return {'profile': value['id'], 'state': 'off'}
 
     def configure(self, args):
-        self.authorize()
+        with self.lock:
+            self.authorize()
+            return self._configure(args)
+
+    def _configure(self, args):
         args = command_payload(args)
         old, values = self.selected(args.get('id'))
-        if old['enabled'] or self.store.status(old) not in ('off', 'revoked-loaded'):
-            raise ValueError('remove/resolve the existing installation before reconfiguring')
         field = args.get('field')
         if field not in ('config_dir', 'executable_argv'):
             raise ValueError('only explicit config directory and literal argv can be configured; native-mode proof is not a user toggle')
         value = args.get('value')
         if field == 'executable_argv': value = json.loads(value)
         new = profile(dict(old, **{field: value}, revision=old['revision'] + 1))
+        if old['enabled'] or self.store.status(old) not in ('off', 'revoked-loaded'):
+            raise ValueError('remove/resolve the existing installation before reconfiguring')
         self.save([new if row['id'] == old['id'] else row for row in values], self.ext.version(REGISTRY))
         self.plans.clear()
         self.refresh()
         return {'profile': new['id'], 'state': 'off'}
 
     def prefer(self, args):
-        self.authorize()
+        with self.lock:
+            self.authorize()
+            return self._prefer(args)
+
+    def _prefer(self, args):
         chosen, values = self.selected(args.get('id'))
         group = next((group for group in collisions(values) if chosen in group), [chosen])
         if any(row['enabled'] for row in group):
@@ -203,8 +227,8 @@ class Integrations:
         return {'preferred_resume': chosen['id']}
 
     def preview(self, args):
-        self.authorize()
         with self.lock:
+            self.authorize()
             value, values = self.selected(args.get('id'))
             for group in collisions(values):
                 if value in group and (sum(row.get('preferred_resume') is True for row in group) != 1 or value.get('preferred_resume') is not True):
@@ -260,8 +284,8 @@ class Integrations:
             return {'state': 'preview', 'client': {'popup': {'view': 'agent-integrations.preview', 'width': 140}}}
 
     def install(self, args):
-        self.authorize()
         with self.lock:
+            self.authorize()
             plan = self.plans.pop(args.get('preview'), None)
             if plan is None: raise ValueError('preview is missing/consumed; create a fresh preview, never replay install')
             current, _ = self.selected(plan['original_profile']['id'])
@@ -275,8 +299,8 @@ class Integrations:
             return {'state': result['state']}
 
     def remove(self, args):
-        self.authorize()
         with self.lock:
+            self.authorize()
             value, _ = self.selected(args.get('id'))
             result = self.store.remove(value, self.publish_profile(value, self.ext.version(REGISTRY)))
             self.plans.clear()

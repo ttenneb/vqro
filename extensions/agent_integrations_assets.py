@@ -17,7 +17,7 @@ import tomllib
 
 from agent_integrations_files import Files, absolute, digest
 from agent_integrations_json import Document, merge_hooks
-from agent_integrations_store import profile
+from agent_integrations_store import profile, UnsupportedConfigDirectory
 from vqro_process import background_kwargs
 
 SENTINEL = '/* VQRO_SESSION_PROFILE */ null'
@@ -32,12 +32,21 @@ class Unsupported(ValueError):
     pass
 
 
-def defaults(home, environment):
+def defaults(home, environment, *, on_unsupported=None):
     home = absolute(home)
-    return [profile({'v': 1, 'id': identifier, 'revision': 1, 'family': family, 'runtime': executable,
-                     'executable_argv': [executable], 'config_dir': str(absolute(environment.get(variable) or home / suffix)),
-                     'integration': 'identity-only', 'enabled': False, 'installed_asset_revision': '', 'native_mode': 'tui'})
-            for identifier, family, executable, variable, suffix in DEFAULTS]
+    result = []
+    for identifier, family, executable, variable, suffix in DEFAULTS:
+        # Claude uses raw nullish selection: an explicitly empty override is NOT HOME/.claude.
+        raw = environment[variable] if family == 'claude-code' and variable in environment else environment.get(variable) or str(home / suffix)
+        try:
+            directory = raw if family == 'claude-code' else str(absolute(raw))
+            result.append(profile({'v': 1, 'id': identifier, 'revision': 1, 'family': family, 'runtime': executable,
+                                   'executable_argv': [executable], 'config_dir': directory, 'integration': 'identity-only',
+                                   'enabled': False, 'installed_asset_revision': '', 'native_mode': 'tui'}))
+        except UnsupportedConfigDirectory as error:
+            if on_unsupported is None: raise
+            on_unsupported(identifier, raw, str(error))
+    return result
 
 
 def collisions(values):

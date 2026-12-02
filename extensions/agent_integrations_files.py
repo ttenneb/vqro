@@ -173,6 +173,8 @@ class Files:
                 result = self._read(parent, path.name, False)
                 if result.get('sha256') != digest(data) or result.get('mode') != mode:
                     raise ValueError('replacement verification failed; inspect journal, never replay')
+                result['parents'] = current_parents
+                return result  # retained, verified owned snapshot for a later consent-bound CAS; never reread drift as authority
             finally:
                 if created:
                     os.unlink(temporary, dir_fd=parent)
