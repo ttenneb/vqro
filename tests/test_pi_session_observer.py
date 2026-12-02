@@ -4,10 +4,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
+@unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'Pi identity observation is qualified only on selected Linux/macOS runners')
 class PiSessionObserver(unittest.TestCase):
     def test_private_identity_only_observer(self):
         node = shutil.which('node')
@@ -33,12 +35,17 @@ class PiSessionObserver(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = json.loads(result.stdout)
         self.assertEqual((receipt['profile'], receipt['version']), (profile, version))
+        self.assertEqual(receipt['platform'], 'macos' if sys.platform == 'darwin' else sys.platform)
         if cli:
             self.assertTrue(receipt['qualified'], receipt)
+            self.assertTrue(receipt['lifecycle_qualified'], receipt)
+            self.assertEqual(receipt['native_execution'], 'private-native')
             self.assertTrue(receipt['idle_without_model_turn'])
             self.assertTrue(receipt['quit_end_delivered'])
             self.assertTrue(receipt['all_transitions_delivered'])
         else:
+            self.assertFalse(receipt['lifecycle_qualified'])
+            self.assertEqual(receipt['native_execution'], 'fixture-only')
             self.assertTrue(receipt['passed'])
             self.assertEqual(receipt['packets'], 10)
 

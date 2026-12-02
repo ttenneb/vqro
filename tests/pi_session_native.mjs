@@ -111,7 +111,9 @@ try{
   const sources=['dist/core/extensions/types.d.ts','dist/core/extensions/runner.js','dist/core/agent-session-runtime.js','dist/core/agent-session.js'];
   const hashes=Object.fromEntries(sources.map(name=>[name,createHash('sha256').update(fs.readFileSync(path.join(packageRoot,name))).digest('hex')]));
   const observerSha=createHash('sha256').update(fs.readFileSync(new URL('../extensions/vqro-session.ts',import.meta.url))).digest('hex');
-  console.log(JSON.stringify({profile:profileName,version:metadata.version,passed:true,observer_sha256:observerSha,observer_load_ms:observerLoadMs,
+  const platform=process.platform==='darwin'?'macos':process.platform;
+  console.log(JSON.stringify({profile:profileName,version:metadata.version,platform,passed:true,lifecycle_qualified:false,
+    native_execution:'fixture-only',observer_sha256:observerSha,observer_load_ms:observerLoadMs,
     qualification:'native SDK lifecycle/ExtensionRunner with private SessionManager and inert model factory; not CLI/model/login',
     events:nativeEvents.map(e=>[e.event,e.reason]),packets:packets.length,sources:hashes}));
 }finally{

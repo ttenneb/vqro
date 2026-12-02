@@ -69,7 +69,11 @@ turn runs. No real saved conversations, credentials, login or model requests are
 marker-read/connect completes. Those initial qualified:false receipts remain valid historical gap evidence.
 The coordinator approved the narrow retained-socket/synchronous-marker repair, without network await or added
 shutdown wait. Corrected real private controls observe startup, all four native transitions and matching new
-starts, and quit end for both versions; receipts bind the exact observer source hash. The fixture lets a healthy
+starts, and quit end for both versions; receipts bind the exact observer source hash. Each actual CLI receipt
+states the exact version/platform and `lifecycle_qualified`; it is true only when those actual start/end/transition
+controls pass on Linux or macOS. SDK/controller receipts always state `lifecycle_qualified:false` and
+`native_execution:"fixture-only"`, even when their own tests pass. Missing/false lifecycle qualification must not
+be upgraded from source/API/fake evidence. The fixture lets a healthy
 start ACK settle before issuing controls; this is not a delay in the observer or native shutdown path.
 
 Dead/backpressured/pending-unverified connections, partial publication ACK and revoked marker controls remain
