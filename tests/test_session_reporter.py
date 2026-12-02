@@ -115,6 +115,33 @@ class Reporter(unittest.TestCase):
         proof = self.requests[-1]['params']['payload']['artifacts']
         self.assertEqual(set(proof), {'v', 'launch', 'bundle_sha256'})
 
+    def test_final_encoded_payload_exact_cap_and_one_byte_over(self):
+        expected = {'v': 1, 'profile': 'test', 'profile_revision': 1, 'family': 'claude-code',
+                    'event': 'start', 'root': 'native-root', 'native_mode': 'not-reported',
+                    'writer': {'id': '0' * 32, 'seq': 1}, 'source': 'startup',
+                    'session': {'id': 'native', 'cwd': '/', 'file': '/'}}
+        encoded = lambda value: len(json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode())
+        remaining = 16384 - encoded(expected)
+        escaped, odd = divmod(remaining, 2)
+        first = min(4094, escaped)
+        cwd = '/' + '\\' * first
+        file = '/' + '\\' * (escaped - first) + ('a' if odd else '')
+        native = {'hook_event_name': 'SessionStart', 'session_id': 'native', 'cwd': cwd,
+                  'transcript_path': file, 'source': 'startup'}
+        self.run_fixture(native)
+        report = self.requests[-1]['params']['payload']
+        self.assertEqual(report['event'], 'start')
+        self.assertEqual(encoded(report), 16384)
+        self.endpoint.unlink()
+        self.requests.clear()
+        native['transcript_path'] += 'a'
+        self.run_fixture(native)
+        report = self.requests[-1]['params']['payload']
+        self.assertEqual(report['event'], 'unknown')
+        self.assertEqual(report['source'], 'native_payload_too_large')
+        self.assertIsNone(report['session'])
+        self.assertLess(encoded(report), 16384)
+
     def test_end_reports_only_matching_identity_and_reason(self):
         self.run_fixture({'hook_event_name': 'SessionEnd', 'session_id': 'native', 'reason': 'quit'})
         report = self.requests[-1]['params']['payload']
@@ -170,7 +197,7 @@ class Reporter(unittest.TestCase):
 
     def test_silent_core_does_not_hold_runtime_startup(self):
         elapsed = self.run_fixture(mode='silent')
-        self.assertLess(elapsed, 1.0, 'includes process load, not a native startup SLA')
+        self.assertLess(elapsed, 0.2, 'entire caller lifetime, including process load/worker exit')
         self.assertEqual(len(self.requests), 1)
 
     def test_stalled_stdin_does_not_outlive_frontend_budget(self):
@@ -178,7 +205,7 @@ class Reporter(unittest.TestCase):
         process = subprocess.Popen(self.argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env())
         try:
             self.assertEqual(process.wait(timeout=1), 0)
-            self.assertLess(time.monotonic() - before, 1.0)
+            self.assertLess(time.monotonic() - before, 0.2)
             self.assertEqual((process.stdout.read(), process.stderr.read()), (b'', b''))
         finally:
             if process.poll() is None:

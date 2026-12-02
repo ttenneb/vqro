@@ -9,15 +9,19 @@ import session_observer_policy as policy
 
 class Ownership(unittest.TestCase):
     def setUp(self):
-        self.profiles = {key: {'id': key, 'revision': 1, 'family': family, 'integration': 'identity-only', 'enabled': True, 'lifecycle_qualified': True}
+        self.profiles = {key: {'id': key, 'revision': 1, 'family': family, 'integration': 'identity-only', 'enabled': True, 'lifecycle_qualified': True, 'native_mode': 'tui'}
                          for key, family in (('pi', 'pi'), ('pi1', 'pi'), ('claude', 'claude-code'), ('codex', 'codex'))}
         self.seq = 0
+        self.writer_sequences = {}
         self.state = None
 
     def send(self, ident='s1', event='start', profile='pi', writer='runtime', sequence=None, **extra):
         self.seq += 1
+        sequence = sequence if sequence is not None else self.writer_sequences.get(writer, 0) + 1
+        self.writer_sequences[writer] = sequence
         report = {'v': 1, 'profile': profile, 'profile_revision': 1, 'family': self.profiles[profile]['family'],
-                  'event': event, 'root': 'native-root', 'writer': {'id': writer, 'seq': sequence or self.seq},
+                  'event': event, 'root': 'native-root', 'native_mode': 'tui' if self.profiles[profile]['family'] == 'pi' else 'not-reported',
+                  'writer': {'id': writer, 'seq': sequence},
                   'session': {'id': ident, 'cwd': '/native/work', 'file': '/native/' + ident}}
         report.update(extra)
         data = {'v': 1, 'stream': policy.STREAM, 'resource': 'r1', 'provider': 'backend',
@@ -116,7 +120,7 @@ class Ownership(unittest.TestCase):
         for field, value in (('resource', 'r2'), ('context_id', 'other'), ('terminal_incarnation', 'old'), ('epoch', 'old-core')):
             changed = copy.deepcopy(data)
             changed[field] = value
-            changed['seq'] = 99
+            changed['seq'] = before['core_seq']
             self.assertEqual(policy.apply_observation(before, changed, self.profiles, 'core-1'), before)
 
     def test_payload_pane_claim_downgrades_instead_of_selecting_other_pane(self):
@@ -180,6 +184,72 @@ class Ownership(unittest.TestCase):
         self.assertEqual(self.state['status'], 'ambiguous')
         self.assertIn('end_not_qualified', self.state['issues'])
         self.assertIsNone(self.state['selection'])
+
+    def test_reported_pi_mode_must_match_qualified_mode_not_profile_intent(self):
+        self.send(native_mode='rpc')
+        self.assertEqual(self.state['status'], 'ambiguous')
+        self.assertIn('native_mode_unqualified', self.state['issues'])
+        self.assertEqual(next(iter(self.state['candidates'].values()))['native_mode'], 'rpc')
+
+    def test_missing_pi_mode_is_not_inferred_from_tui_profile(self):
+        self.send(native_mode=None)
+        self.assertEqual(self.state['status'], 'ambiguous')
+        self.assertIsNone(self.state['selection'])
+
+    def test_claude_codex_mode_is_explicitly_not_reported(self):
+        self.send(profile='codex')
+        self.assertEqual(self.state['selection']['native_mode'], 'not-reported')
+
+    def test_old_writer_end_after_native_reload_cannot_retire_current_writer(self):
+        self.send(writer='old')
+        self.send(writer='current', source='reload')
+        self.send(event='end', writer='old', sequence=2)
+        self.assertEqual(self.state['status'], 'unique')
+        self.assertEqual(self.state['selection']['session']['id'], 's1')
+        self.assertEqual(next(iter(self.state['candidates'].values()))['lifecycle'], 'live')
+
+    def test_first_and_later_sequence_gaps_withdraw_selection(self):
+        self.send()
+        self.assertEqual(self.state['status'], 'unique')
+        self.send(sequence=3)
+        self.assertEqual(self.state['status'], 'ambiguous')
+        self.assertIn('writer_sequence_gap', self.state['issues'])
+        self.state = None
+        self.send(sequence=3)
+        self.assertEqual(self.state['status'], 'ambiguous')
+        self.assertIsNone(self.state['selection'])
+
+    def test_unproved_same_identity_new_writer_does_not_choose_incarnation(self):
+        self.send(writer='old')
+        self.assertEqual(self.state['status'], 'unique')
+        self.send(writer='new')
+        self.assertEqual(self.state['status'], 'ambiguous')
+        self.assertIn('writer_replacement_unknown', self.state['issues'])
+
+    def test_retired_writer_late_start_and_end_cannot_make_competing_root_unique(self):
+        self.send('a', writer='old')
+        self.send('b', writer='new', previous={'id': 'a'})
+        self.send('a', writer='new', previous={'id': 'b'})
+        self.assertEqual(self.state['status'], 'unique')
+        self.assertEqual(self.state['selection']['session']['id'], 'a')
+        self.send('c', writer='other')
+        self.send('a', writer='old', source='reload')
+        self.send('a', event='end', writer='old')
+        self.assertEqual(self.state['status'], 'ambiguous')
+        live = [c['session']['id'] for c in self.state['candidates'].values() if c['lifecycle'] == 'live']
+        self.assertEqual(sorted(live), ['a', 'c'])
+
+    def test_newer_core_binding_withdraws_old_unique_without_retagging_identity(self):
+        data = self.send()
+        self.assertEqual(self.state['status'], 'unique')
+        old_binding = copy.deepcopy(self.state['binding'])
+        data.update(context_id='replacement', terminal_incarnation='replacement-incarnation', seq=99, packet_id='replacement')
+        self.state = policy.apply_observation(self.state, data, self.profiles, 'core-1')
+        self.assertEqual(self.state['status'], 'ambiguous')
+        self.assertIsNone(self.state['selection'])
+        self.assertEqual(self.state['binding'], old_binding)
+        self.assertEqual(self.state['replacement_binding']['context_id'], 'replacement')
+        self.assertIn('binding_replaced', self.state['issues'])
 
     def test_profile_registry_duplicate_ids_are_not_a_preference(self):
         registry = {'v': 1, 'profiles': [self.profiles['pi'], self.profiles['pi']]}

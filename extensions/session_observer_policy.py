@@ -54,18 +54,23 @@ def issue(state, code):
 def selection(state, profiles):
     live = []
     for candidate in state['candidates'].values():
+        candidate.pop('end_observed', None)  # coverage is volatile verified-packet evidence, never a stored flag
         profile = profiles.get(candidate['profile'])
         if not valid_profile(profile, candidate['family'], candidate['profile_revision']):
             issue(state, 'profile_changed_or_revoked')
         elif profile.get('lifecycle_qualified') is not True:
             issue(state, 'end_not_qualified')
+        if candidate['family'] == 'pi' and (not isinstance(profile, dict)
+                or candidate.get('native_mode') not in ('tui', 'rpc', 'print')
+                or candidate.get('native_mode') != profile.get('native_mode')):
+            issue(state, 'native_mode_unqualified')
         if candidate['lifecycle'] == 'live':
             live.append(candidate)
     if state['issues'] or len(live) > 1:
         state['status'], state['selection'] = 'ambiguous', None
     elif len(live) == 1:
         state['status'] = 'unique'
-        state['selection'] = {key: copy.deepcopy(live[0][key]) for key in ('family', 'profile', 'profile_revision', 'session')}
+        state['selection'] = {key: copy.deepcopy(live[0][key]) for key in ('family', 'profile', 'profile_revision', 'session', 'native_mode')}
         if live[0].get('artifacts'):
             state['selection']['artifacts'] = copy.deepcopy(live[0]['artifacts'])
     else:
@@ -112,7 +117,11 @@ def valid_state(value):
     for key, candidate in candidates.items():
         if (not text(key, 8192) or not isinstance(candidate, dict) or candidate.get('family') not in FAMILIES
                 or not text(candidate.get('profile'), 64) or not integer(candidate.get('profile_revision'))
+                or not text(candidate.get('start_writer'), 128) or not integer(candidate.get('start_count'))
+                or not isinstance(candidate.get('retired_writers'), list) or len(candidate['retired_writers']) > MAX_WRITERS
+                or not all(text(writer, 128) for writer in candidate['retired_writers'])
                 or candidate.get('lifecycle') not in ('live', 'ended')
+                or candidate.get('native_mode') not in ('tui', 'rpc', 'print', 'not-reported', 'unknown')
                 or native_session(candidate.get('session'), start=True) is None):
             return False
         if key != json.dumps([candidate['family'], candidate['session']['id']], ensure_ascii=True, separators=(',', ':')):
@@ -139,6 +148,17 @@ def apply_observation(previous, data, profiles, epoch):
             or not all(text(data.get(key), 256) for key in ORIGIN) or not integer(data.get('seq'))
             or not text(data.get('packet_id'), 128)):
         return copy.deepcopy(previous)
+    binding = {key: data[key] for key in ORIGIN}
+    if valid_state(previous) and previous['binding'] != binding:
+        # Only a newer core-proven replacement for this resource withdraws the old scope.
+        if (previous['binding']['resource'] != binding['resource']
+                or (previous['epoch'] == epoch and data['seq'] <= previous['core_seq'])):
+            return copy.deepcopy(previous)
+        state = copy.deepcopy(previous)
+        state['replacement_binding'] = binding
+        state['epoch'], state['core_seq'] = epoch, data['seq']
+        issue(state, 'binding_replaced')
+        return selection(state, profiles)
     payload = data.get('payload')
     if not isinstance(payload, dict):
         return copy.deepcopy(previous)
@@ -148,14 +168,11 @@ def apply_observation(previous, data, profiles, epoch):
     if expected_family not in FAMILIES or not valid_profile(profile, expected_family, revision):
         return reconcile_profiles(previous, profiles)
     invalid_family = family != expected_family
-    binding = {key: data[key] for key in ORIGIN}
     if previous is None or not valid_state(previous):
         state = {'v': 1, 'binding': binding, 'epoch': epoch, 'core_seq': 0, 'packets': [],
                  'writers': {}, 'candidates': {}, 'seen_profiles': {}, 'issues': [], 'status': 'unknown', 'selection': None}
         if previous is not None:
             issue(state, 'corrupt_history')
-    elif previous.get('binding') != binding:
-        return copy.deepcopy(previous)
     else:
         state = copy.deepcopy(previous)
         if state['epoch'] != epoch:
@@ -173,6 +190,12 @@ def apply_observation(previous, data, profiles, epoch):
         issue(state, 'profile_capacity')
     if profile.get('lifecycle_qualified') is not True:
         issue(state, 'end_not_qualified')
+    mode = payload.get('native_mode', 'not-reported' if family != 'pi' else 'unknown')
+    if not isinstance(mode, str) or mode not in ('tui', 'rpc', 'print', 'not-reported', 'unknown'):
+        mode = 'unknown'
+    if ((family == 'pi' and (mode not in ('tui', 'rpc', 'print') or mode != profile.get('native_mode')))
+            or (family != 'pi' and mode != 'not-reported')):
+        issue(state, 'native_mode_unqualified')
     if invalid_family or type(payload.get('v')) is not int or payload['v'] != 1 or 'resource' in payload:
         issue(state, 'invalid_report')
         return selection(state, profiles)
@@ -191,6 +214,10 @@ def apply_observation(previous, data, profiles, epoch):
     if writer['id'] not in state['writers'] and len(state['writers']) >= MAX_WRITERS:
         issue(state, 'writer_capacity')
         return selection(state, profiles)
+    if integer(sequence) and sequence != (old_sequence + 1 if integer(old_sequence) else 1):
+        issue(state, 'writer_sequence_gap')
+    if sequence is None:
+        issue(state, 'writer_sequence_unknown')
     state['writers'][writer['id']] = sequence
     if payload.get('root') == 'native-child':
         return selection(state, profiles)
@@ -207,6 +234,8 @@ def apply_observation(previous, data, profiles, epoch):
         return selection(state, profiles)
     key = json.dumps([family, session['id']], ensure_ascii=True, separators=(',', ':'))
     candidate = state['candidates'].get(key)
+    if candidate is not None and writer['id'] in candidate.get('retired_writers', []):
+        return selection(state, profiles)
     if event == 'transition':
         # A shutdown reload/new/fork reason is not a matching end. The subsequent native start may
         # carry an exact predecessor relation; no relation or expiry is invented here.
@@ -218,9 +247,10 @@ def apply_observation(previous, data, profiles, epoch):
             issue(state, 'end_without_start')
         elif candidate['profile'] != profile_id or candidate['profile_revision'] != revision:
             issue(state, 'profile_conflict')
+        elif candidate.get('start_writer') != writer['id'] and (family == 'pi' or candidate.get('start_count', 1) > 1):
+            issue(state, 'unsequenced_end')
         else:
             candidate['lifecycle'] = 'ended'
-            candidate['end_observed'] = True
         return selection(state, profiles)
     previous_ref = payload.get('previous')
     predecessors = []
@@ -237,19 +267,32 @@ def apply_observation(previous, data, profiles, epoch):
     if candidate is not None:
         if candidate['profile'] != profile_id or candidate['profile_revision'] != revision:
             issue(state, 'profile_conflict')
+        if (writer['id'] != candidate.get('start_writer') and not predecessors
+                and payload.get('source') not in ('reload', 'compact')):
+            issue(state, 'writer_replacement_unknown')
         if candidate['lifecycle'] == 'ended' and not predecessors:
             issue(state, 'unsequenced_reopen')
         if candidate['session'] != session and not ordered:
             issue(state, 'unordered_session_change')
         if not state['issues']:
-            candidate['session'], candidate['lifecycle'] = session, 'live'
+            if payload.get('source') not in ('reload', 'compact'):
+                candidate['start_count'] = candidate.get('start_count', 1) + 1
+            if candidate['start_writer'] != writer['id']:
+                retired = candidate.setdefault('retired_writers', [])
+                if len(retired) >= MAX_WRITERS:
+                    issue(state, 'retired_writer_capacity')
+                else:
+                    retired.append(candidate['start_writer'])
+            candidate['start_writer'] = writer['id']
+            candidate['session'], candidate['lifecycle'], candidate['native_mode'] = session, 'live', mode
             if artifact(payload.get('artifacts')):
                 candidate['artifacts'] = artifact(payload['artifacts'])
     elif len(state['candidates']) >= MAX_CANDIDATES:
         issue(state, 'candidate_capacity')
     else:
         candidate = {'family': family, 'profile': profile_id, 'profile_revision': revision,
-                     'session': session, 'lifecycle': 'live', 'end_observed': False}
+                     'session': session, 'lifecycle': 'live', 'native_mode': mode,
+                     'start_writer': writer['id'], 'start_count': 1, 'retired_writers': []}
         if artifact(payload.get('artifacts')):
             candidate['artifacts'] = artifact(payload['artifacts'])
         state['candidates'][key] = candidate

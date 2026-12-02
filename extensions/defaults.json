@@ -1,5 +1,5 @@
 {
-  "version": 17,
+  "version": 18,
   "extensions": [
     {
       "name": "tabs",
@@ -206,7 +206,7 @@
     {
       "name": "session-observer",
       "argv": ["python3", "session_observer.py"],
-      "since": 9,
+      "since": 18,
       "description": "Identity-only metadata consumer for explicitly installed native observers; never edits native configuration or sends agent input."
     }
   ]

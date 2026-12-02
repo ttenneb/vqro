@@ -15,7 +15,7 @@ class Consumer(unittest.TestCase):
         self.ext.epoch = 'core-1'
         self.ext.resources['r1'] = {'id': 'r1', 'kind': 'terminal', 'provider': 'backend', 'state': 'live', 'available': True}
         self.ext.entries[REGISTRY] = {'version': 1, 'value': {'v': 1, 'profiles': [
-            {'id': 'p', 'revision': 1, 'family': 'pi', 'runtime': 'pi1', 'enabled': True, 'integration': 'identity-only', 'lifecycle_qualified': True}]}}
+            {'id': 'p', 'revision': 1, 'family': 'pi', 'runtime': 'pi1', 'enabled': True, 'integration': 'identity-only', 'lifecycle_qualified': True, 'native_mode': 'tui'}]}}
         self.observer = Observer(self.ext)
         self.sequence = 0
 
@@ -24,7 +24,7 @@ class Consumer(unittest.TestCase):
         data = {'v': 1, 'stream': STREAM, 'resource': 'r1', 'provider': 'backend',
             'terminal_incarnation': 'terminal-1', 'context_id': 'public-context', 'epoch': self.ext.epoch,
             'seq': self.sequence, 'packet_id': 'packet-' + str(self.sequence), 'payload': {'v': 1,
-                'profile': 'p', 'profile_revision': 1, 'family': 'pi', 'event': event, 'root': 'native-root',
+                'profile': 'p', 'profile_revision': 1, 'family': 'pi', 'event': event, 'root': 'native-root', 'native_mode': 'tui',
                 'writer': {'id': 'emitter', 'seq': self.sequence},
                 'session': {'id': ident, 'cwd': '/native/work', 'file': '/native/' + ident}}}
         data.update(overrides)
@@ -120,6 +120,33 @@ class Consumer(unittest.TestCase):
         self.observer.publish()
         self.assertEqual(self.status()['events_observed'], ['start'])
         self.assertEqual(self.status()['observation'], 'ambiguous')
+
+    def test_tampered_end_coverage_cannot_be_resealed_by_later_packet_or_restart(self):
+        self.emit()
+        state = self.ext.entries[PREFIX + 'r1']['value']
+        state['candidates'][next(iter(state['candidates']))]['end_observed'] = True
+        self.emit()
+        self.assertEqual(self.status()['events_observed'], ['start'])
+        self.assertTrue(all('end_observed' not in c for c in self.ext.entries[PREFIX + 'r1']['value']['candidates'].values()))
+        state = self.ext.entries[PREFIX + 'r1']['value']
+        state['candidates'][next(iter(state['candidates']))]['end_observed'] = True
+        self.observer = Observer(self.ext)
+        self.assertEqual(self.status()['events_observed'], [])
+        self.assertTrue(all('end_observed' not in c for c in self.ext.entries[PREFIX + 'r1']['value']['candidates'].values()))
+
+    def test_actual_matching_end_packet_is_public_coverage(self):
+        self.emit()
+        self.emit(event='end')
+        self.assertEqual(self.status()['events_observed'], ['end', 'start'])
+
+    def test_newer_core_binding_cannot_leave_inspect_old_unique(self):
+        data = self.emit()
+        data.update(context_id='new-proof', terminal_incarnation='new-incarnation', seq=99, packet_id='new-proof')
+        self.observer.on_event('terminal.observation', data)
+        result = self.observer.inspect({'resource': 'r1'})
+        self.assertEqual(result['status'], 'ambiguous')
+        self.assertIsNone(result['selection'])
+        self.assertIn('binding_replaced', result['issues'])
 
     def test_read_inspection_cannot_publish_or_mint_an_identity(self):
         count = len(self.ext.transactions)

@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 from vqro_ext import Extension, VqroError
 from session_observer_policy import (STREAM, apply_observation, mark_gap, profile_map, reconcile_profiles,
-                                     text, valid_state)
+                                     text, valid_state, valid_profile, native_session, integer, ORIGIN)
 
 REGISTRY = 'doc/settings/agent-integrations'
 PREFIX = 'doc/agent-integrations/observations/'
@@ -17,6 +17,7 @@ class Observer:
         self.ext = ext
         self.failed = set()
         self.confirmed = {}
+        self.native_events = {}  # volatile, actual verified packets only; never restore coverage from documents
         self.failure_overflow = False
         ext.on_event(self.on_event)
         ext.command('agent-integrations.observation.inspect', 'Inspect native session observation')(self.inspect)
@@ -61,7 +62,7 @@ class Observer:
                     self.confirmed[resource] = copy.deepcopy(result)
                 else:
                     self.fail(resource)
-                return
+                return result
             except VqroError as error:
                 if error.kind != 'conflict':
                     break
@@ -82,7 +83,18 @@ class Observer:
             if (not current or current.get('kind') != 'terminal' or current.get('provider') != data.get('provider')
                     or data.get('stream') != STREAM or getattr(self.ext, 'degraded', False)):
                 return
-            self.update(resource, lambda old: apply_observation(old, data, self.profiles(), self.ext.epoch))
+            result = self.update(resource, lambda old: apply_observation(old, data, self.profiles(), self.ext.epoch))
+            payload = data.get('payload')
+            if (valid_state(result) and result['binding'] == {field: data.get(field) for field in ORIGIN} and result['core_seq'] == data.get('seq')
+                    and result['epoch'] == self.ext.epoch and isinstance(payload, dict)
+                    and type(payload.get('v')) is int and payload['v'] == 1
+                    and payload.get('root') == 'native-root' and payload.get('event') in ('start', 'end')
+                    and native_session(payload.get('session'), start=payload['event'] == 'start') is not None
+                    and text(payload.get('profile'), 64)
+                    and valid_profile(self.profiles().get(payload['profile']), payload.get('family'), payload.get('profile_revision'))):
+                key = (payload['profile'], payload['profile_revision'])
+                if key in self.native_events or len(self.native_events) < 128:
+                    self.native_events.setdefault(key, set()).add(payload['event'])
         elif kind == 'missed':
             self.invalidate('observation_gap')
         elif kind == 'entries' and any(row.get('key') == REGISTRY for row in data.get('changes', [])):
@@ -111,6 +123,10 @@ class Observer:
         rows = {ident: {'revision': profile.get('revision'), 'observation': 'unobserved',
                         'unique_panes': 0, 'ambiguous_panes': 0, 'events_observed': [], 'reasons': []}
                 for ident, profile in profiles.items()}
+        for ident, row in rows.items():
+            revision = profiles[ident].get('revision')
+            if integer(revision):
+                row['events_observed'] = sorted(self.native_events.get((ident, revision), set()))
         for record in self.records().values():
             confirmed = self.confirmed.get(record['binding']['resource'])
             changed = record != confirmed
@@ -141,8 +157,6 @@ class Observer:
                     row['ambiguous_panes'] += 1
                 elif live_terminal and state['status'] == 'unique' and state['selection']['profile'] == ident:
                     row['unique_panes'] += 1
-                row['events_observed'] = sorted(set(row['events_observed']) | {'start'}
-                    | ({'end'} if any(c.get('end_observed') is True for c in current) else set()))
                 row['reasons'] = sorted(set(row['reasons']) | set(state['issues']))[:16]
                 if row['ambiguous_panes']:
                     row['observation'] = 'ambiguous'

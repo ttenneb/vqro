@@ -11,7 +11,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub const BUDGET: Duration = Duration::from_millis(200);
+// Reserve process loading/exit headroom within the caller's total 200 ms limit.
+pub const BUDGET: Duration = Duration::from_millis(150);
 const MAX_INPUT: u64 = 65536;
 const MAX_FRAME: u64 = 65536;
 pub const STREAM: &str = "agent-session";
@@ -185,7 +186,7 @@ pub fn payload(
 ) -> Option<Value> {
     let unknown = |reason| {
         json!({"v":1,"profile":config.profile,"profile_revision":config.revision,
-        "family":config.runtime.family(),"event":"unknown","session":null,"root":"unknown",
+        "family":config.runtime.family(),"event":"unknown","session":null,"root":"unknown","native_mode":"not-reported",
         "source":reason,"writer":{"id":packet,"seq":1}})
     };
     let native: Native = match serde_json::from_slice(input) {
@@ -217,7 +218,7 @@ pub fn payload(
         session["file"] = json!(file);
     }
     let mut result = json!({"v":1,"profile":config.profile,"profile_revision":config.revision,
-        "family":config.runtime.family(),"event":event,"session":session,"root":"native-root",
+        "family":config.runtime.family(),"event":event,"session":session,"root":"native-root","native_mode":"not-reported",
         "writer":{"id":packet,"seq":1}});
     if let Some(reason) = if event == "start" {
         native.source
@@ -243,6 +244,9 @@ pub fn payload(
             result["artifacts"] =
                 json!({"v":1,"launch":proof["launch"],"bundle_sha256":proof["bundle_sha256"]});
         }
+    }
+    if serde_json::to_vec(&result).ok()?.len() > 16 * 1024 {
+        return Some(unknown("native_payload_too_large"));
     }
     Some(result)
 }
