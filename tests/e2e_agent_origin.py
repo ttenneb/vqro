@@ -69,6 +69,20 @@ def rpc(path, calls):
     return out[1:]
 
 
+def wait_send_ready(sock):
+    """Panel publication precedes command registration; observe both before one send."""
+    for _ in range(200):  # unchanged startup observation budget
+        resources = rpc(sock, [("resource.list", {})])[0]["result"]["resources"]
+        rid = next((r["id"] for r in resources if r.get("kind") == "agent"), None)
+        snap = rpc(sock, [("workspace.snapshot", {})])[0]["result"]
+        if rid and f"view/agents-{rid}" in snap["entries"]:
+            commands = rpc(sock, [("command.list", {})])[0]["result"]["commands"]
+            if any(c.get("name") == "agents.send" and c.get("available") for c in commands):
+                return rid
+        time.sleep(0.1)
+    return None
+
+
 def main():
     root = Path(tempfile.mkdtemp(prefix="ao", dir=SCRATCH))
     procs = []
@@ -97,16 +111,9 @@ def main():
         (root / "probe.py").write_text(PROVIDER)
         out = open(root / "provider.out", "wb")
         procs.append(subprocess.Popen([sys.executable, str(root / "probe.py"), str(ROOT / "extensions")], env=env, stdout=out, stderr=subprocess.STDOUT))
-        rid = None
-        for _ in range(200):  # the agent resource, and the agents extension's command
-            resources = rpc(sock, [("resource.list", {})])[0]["result"]["resources"]
-            rid = next((r["id"] for r in resources if r.get("kind") == "agent"), None)
-            snap = rpc(sock, [("workspace.snapshot", {})])[0]["result"]
-            if rid and f"view/agents-{rid}" in snap["entries"]:
-                break
-            time.sleep(0.1)
+        rid = wait_send_ready(sock)
         if not rid:
-            failures.append("no agent resource or agents panel")
+            failures.append("agent resource, agents panel or available agents.send missing after startup deadline")
         else:
             reply = rpc(sock, [("command.invoke", {"name": "agents.send", "args": {"resource": rid, "mode": "start", "text": "hello"}})])[0]
             if "error" in reply:
