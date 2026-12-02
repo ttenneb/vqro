@@ -180,6 +180,25 @@ class Policy(unittest.TestCase):
         self.assertNotIn('argv', self.fixture.shells[1])
         self.assertIsNone(self.ext.value(PREFIX + 'pane'))
 
+    def test_legacy_argument_shape_cannot_opt_identity_or_unknown_record_into_full_plugin(self):
+        launcher = self.actual_launcher()
+        calls = []
+        def full_spawn(*args, **kwargs):
+            calls.append((args, kwargs))
+            return {'resource': 'full-spy', 'principal': 'not-allowed', 'problems': []}
+        launcher.spawn = full_spawn
+        launcher.confirm_restore = lambda *args, **kwargs: {'outcome': 'unknown'}
+        for integration in ('identity-only', 'unknown', None):
+            with self.subTest(integration=integration):
+                record = copy.deepcopy(self.ext.entries[PREFIX + 'pane']['value'])
+                record['integration'] = integration
+                self.ext.entries[PREFIX + 'pane']['value'] = copy.deepcopy(record)
+                with self.assertRaises(VqroError) as error:
+                    launcher.restore({'view': 'pane', 'record': record})
+                self.assertEqual(error.exception.kind, 'restore_pre_spawn_refused')
+        self.assertEqual(calls, [])
+        self.assertEqual(self.fixture.shells, [])
+
     def adoption_source(self):
         self.ext.resources['old'].update(state='live', available=True)
         self.ext.entries.pop(PREFIX + 'pane')
