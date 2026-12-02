@@ -46,7 +46,8 @@ if [ "$MODE" = timing ] && [ "$CHECK_SYSTEM" != Linux ]; then
   echo 'check: timing mode requires Linux (/proc, pidfds)' >&2
   exit 2
 fi
-# Full gates share a bounded pool, then run latency/RSS/scale probes without sibling steps.
+# Full gates share a bounded pool, then run durability-heavy and latency/RSS/scale suites without sibling steps.
+# This drains only THIS gate: outer admission must also keep other gates/repeat loops out of that window.
 CHECK_JOBS=${CHECK_JOBS:-6}
 if ! [[ "$CHECK_JOBS" =~ ^[1-9][0-9]?$ ]] || (( CHECK_JOBS > 64 )); then
   echo "check: CHECK_JOBS must be an integer from 1 to 64" >&2; exit 2
@@ -216,6 +217,12 @@ show_ready() {
 }
 sensitive() {
   case "$1" in
+    # Durability cohorts: coordination churns fsynced operational transactions (including compaction);
+    # testing-unit boots five store-backed cores, integration boots baseline/candidate/control sandboxes,
+    # and finish-gate repeatedly records fsynced setup/receipt files plus a nested Integration run.
+    # agents-ui keeps 1.3 MB of padding in the workspace rewritten with history on each layout/config commit.
+    # Ordinary providers/stop and two-root same-setup lack those repeated cohorts or large-state amplification.
+    e2e-coordination-review|e2e-testing-unit|e2e-testing-integration|e2e-testing-finish-gate|e2e-agents-ui) return 0 ;;
     # The default Rust suite includes the inventory core-lock hold-time assertion too.
     cargo-test|history-budget|scale-harness|e2e-testing-perf|e2e-tui-scale-budgets|e2e-sidebar-scale|e2e-item-streams|pi-bridge-memory|opt-in:core_storm|opt-in:accept_limits|opt-in:fd_lifecycle|e2e-scale-herdr) return 0 ;;
     *) return 1 ;;
@@ -267,7 +274,7 @@ run_steps() {
     for ((index=prefix; index<${#STEP_NAMES[@]}; index++)); do run_step "$index"; show_ready; done
     return
   fi
-  echo "check: independent phase (CHECK_JOBS=$CHECK_JOBS); timing/scale probes run serially afterward"
+  echo "check: independent phase (CHECK_JOBS=$CHECK_JOBS); durability/timing/scale suites run serially afterward"
   for ((index=prefix; index<${#STEP_NAMES[@]}; index++)); do
     sensitive "${STEP_NAMES[$index]}" && continue
     # Count running jobs, not unreaped statuses: even instant failures cannot lose a pool slot.
@@ -285,7 +292,7 @@ run_steps() {
     fi
   done
   show_ready
-  echo "check: final serial timing/scale phase (independent workers drained)"
+  echo "check: final serial durability/timing/scale phase (independent workers drained)"
   for ((index=prefix; index<${#STEP_NAMES[@]}; index++)); do
     if sensitive "${STEP_NAMES[$index]}"; then run_step "$index"; show_ready; fi
   done

@@ -22,6 +22,8 @@ RECEIPT_PROGRAM = SOURCE.rsplit("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
 SCHEDULER = SOURCE[SOURCE.index("# Registration order"):SOURCE.index("sensitive()")]
 MODEL = SOURCE[SOURCE.index("opentui_model() {"):SOURCE.index("\nstep opentui-model")]
 RUNNER = SOURCE[SOURCE.index("# Registration order"):SOURCE.index("\nno_warnings()")]
+DURABILITY_SUITES = ('e2e-coordination-review', 'e2e-testing-unit', 'e2e-testing-integration',
+                     'e2e-testing-finish-gate', 'e2e-agents-ui')
 
 
 def select_bash(path=None, initial='/bin/bash'):
@@ -423,18 +425,27 @@ else:
                 self.assertEqual(row[1:3], ['CARGO_TARGET_DIR=target with spaces', 'python3'])
                 self.assertEqual(row[3], 'tests/' + row[0].replace('-', '_') + '.py')
 
-    def test_testing_perf_is_serial_and_exit_77_is_skip_not_pass(self):
+    def test_testing_contracts_are_serial_and_exit_77_is_skip_not_pass(self):
         body = shell_function('sensitive') + '\n' + '\n'.join(
             f'if sensitive {name}; then echo serial:{name}; else echo independent:{name}; fi'
             for name in ('e2e-testing-unit', 'e2e-testing-integration', 'e2e-testing-perf', 'e2e-testing-finish-gate'))
         result = subprocess.run([BASH, '-c', body], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['independent:e2e-testing-unit', 'independent:e2e-testing-integration',
-                                                    'serial:e2e-testing-perf', 'independent:e2e-testing-finish-gate'])
+        self.assertEqual(result.stdout.splitlines(), ['serial:e2e-testing-unit', 'serial:e2e-testing-integration',
+                                                    'serial:e2e-testing-perf', 'serial:e2e-testing-finish-gate'])
         result, receipt, _ = self.gate("step build-zero-warnings true\nstep e2e-testing-perf bash -c 'exit 77'")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(receipt['steps'][-1]['result'], 'skip')
         self.assertEqual(receipt['skipped'], ['e2e-testing-perf'])
+
+    def test_durability_phase_census_keeps_small_backend_suites_independent(self):
+        names = DURABILITY_SUITES + ('e2e-same-setup', 'e2e-providers', 'e2e-agent-stop', 'python-unittest')
+        body = shell_function('sensitive') + '\n' + '\n'.join(
+            f'if sensitive {name}; then echo serial:{name}; else echo independent:{name}; fi' for name in names)
+        result = subprocess.run([BASH, '-c', body], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         [('serial:' if name in DURABILITY_SUITES else 'independent:') + name for name in names])
 
     def test_testing_contract_platform_skips_are_explicit_and_unverified(self):
         names = ('e2e-testing-unit', 'e2e-testing-integration', 'e2e-testing-perf', 'e2e-testing-finish-gate')
@@ -663,25 +674,24 @@ def update(start):
         fcntl.flock(lock, fcntl.LOCK_EX)
         path = root/'work.json'
         data = json.loads(path.read_text()) if path.exists() else dict(active=0, peak=0, done=0, sensitive=[])
-        if kind == 'sensitive':
+        if kind == 'sensitive' and start:
             assert data['active'] == 0 and data['done'] == 6, data
             data['sensitive'].append(sys.argv[3])
-        else:
-            data['active'] += 1 if start else -1
-            data['peak'] = max(data['peak'], data['active'])
-            if not start: data['done'] += 1
+        data['active'] += 1 if start else -1
+        data['peak'] = max(data['peak'], data['active'])
+        if kind != 'sensitive' and not start: data['done'] += 1
         path.write_text(json.dumps(data))
 update(True)
-if kind != 'sensitive':
-    time.sleep(.05)  # Workload overlap, not a wall-time assertion: only counts/order are checked.
-    update(False)
+time.sleep(.05)  # Workload overlap, not a wall-time assertion: only counts/order are checked.
+update(False)
 ''')
         for mode in ('quick', 'full'):
             with self.subTest(mode=mode):
                 command = shlex.quote(sys.executable) + ' ' + shlex.quote(str(worker)) + ' "$LOGS" '
                 steps = ['step build-zero-warnings true']
                 steps.extend(f'step worker-{i} {command}work' for i in range(6))
-                sensitive = [f'step {name} {command}sensitive {name}' for name in ('cargo-test', 'history-budget')]
+                serial_names = ('cargo-test', 'history-budget') + DURABILITY_SUITES
+                sensitive = [f'step {name} {command}sensitive {name}' for name in serial_names]
                 if mode == 'full': steps[2:2] = sensitive  # Registration order must not choose phase order.
                 else: steps.extend(sensitive)
                 result, receipt, logs = self.gate('\n'.join(steps), mode=mode, jobs=2)
@@ -690,7 +700,8 @@ if kind != 'sensitive':
                 data = json.loads((logs/'work.json').read_text())
                 self.assertLessEqual(data['peak'], 2 if mode == 'full' else 1)
                 self.assertEqual(data['done'], 6)
-                self.assertEqual(data['sensitive'], ['cargo-test', 'history-budget'])
+                self.assertEqual(data['sensitive'], list(serial_names))
+                self.assertEqual(data['active'], 0)
 
     def scheduled(self, names, mode="full"):
         """Run check.sh's own run_steps over fake steps: the build step marks the binaries ready, the others say
