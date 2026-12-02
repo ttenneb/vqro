@@ -255,8 +255,9 @@ def profile(plan, core, repo, fixture, root, loaded):
             except Exception as error:
                 fail('RSS', error)
         def writer(index):
-            peer = client()
+            peer = None
             try:
+                peer = client()
                 identifier = plan['fixture']['task_ids'][index]
                 epoch = command(peer, 'status', {})['epoch']
                 for number in range(plan['traffic']['writes_per_writer']):
@@ -280,10 +281,12 @@ def profile(plan, core, repo, fixture, root, loaded):
                 # absence or retry a mutation under another operation id.
                 fail('task', error)
             finally:
-                peer.close()
+                if peer is not None:
+                    peer.close()
         def snapshots():
-            peer = client()
+            peer = None
             try:
+                peer = client()
                 for cycle in range(plan['traffic']['snapshot_cycles']):
                     timed(peer, 'snapshot', 'operational.snapshot', {'domain': 'tasking'})
                     slow = client()
@@ -307,7 +310,8 @@ def profile(plan, core, repo, fixture, root, loaded):
             except Exception as error:
                 fail('snapshot', error)
             finally:
-                peer.close()
+                if peer is not None:
+                    peer.close()
         threads = []
         try:
             owner = client()

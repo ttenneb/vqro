@@ -1,4 +1,6 @@
 """Pure plan/grading guards only: NO measurement, populated fixture or core launch."""
+import ast
+import copy
 import importlib.util
 import json
 import math
@@ -7,7 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBES = ROOT / 'scripts/probes'
@@ -99,6 +101,23 @@ class MeasurementPlanTests(unittest.TestCase):
         for kind in ('task', 'layout', 'interrupt', 'answer', 'snapshot'):
             result = synthetic_result(plan); result['latencies'][kind] = [1]
             self.assertTrue(harness.grade(plan, result))
+
+    def test_callback_setup_failures_are_recorded_without_profile_execution(self):
+        tree = ast.parse(Path(harness.__file__).read_text())
+        profile = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'profile')
+        callbacks = {node.name: node for node in ast.walk(profile) if isinstance(node, ast.FunctionDef)}
+        for name in ('writer', 'snapshots'):
+            for error in (EOFError('unknown hello'), harness.Refusal({'data': {'kind': 'overloaded'}})):
+                with self.subTest(callback=name, error=type(error).__name__):
+                    result = {'errors': [], 'classified_overload': 0, 'overload_unknown': False}
+                    namespace = {'client': Mock(side_effect=error),
+                                 'fail': lambda scope, error: harness.record_error(result, scope, error)}
+                    module = ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(callbacks[name])], type_ignores=[]))
+                    exec(compile(module, harness.__file__, 'exec'), namespace)
+                    namespace[name](*([0] if name == 'writer' else []))
+                    self.assertTrue(result['errors'])
+                    self.assertEqual(result['overload_unknown'], isinstance(error, EOFError))
+                    self.assertEqual(result['classified_overload'], 0 if isinstance(error, EOFError) else 1)
 
     def test_missing_enumerated_child_is_not_partial_memory_evidence(self):
         class Proc:

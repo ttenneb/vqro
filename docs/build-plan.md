@@ -828,12 +828,14 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Separate interference harness is PREPARED ONLY, not executed: exact clean source/binary/fixture hashes,
   hard-funded 1100/512 schema/occupancy and actual-byte expectations, missing-budget/approval refusal, paired
   baseline/load task/layout/fake-control/snapshot/paused-reader driver, original-op/adoption/counter checks and
-  conservative owned RSS/HWM/count/growth grading. Twelve PURE guard tests (119 tasking total) do not launch a
+  conservative owned RSS/HWM/count/growth grading. Thirteen PURE guard tests (120 tasking total) do not launch a
   core or measurement. Independent pure-oracle HOLD found cycle-only peak samples, NaN measured values and
   partial task/snapshot latency counts could pass; correction includes every recorded RSS, finite nonnegative
   series and exact per-series counts, with original independent negative probes retained unchanged. F2 correction
   reports classified overload observations separately; unclassified/transport failures make the public counter
   unavailable (null), never a synthetic zero, and strict complete-progress/unknown failure is preserved.
+  Callback connect/hello setup is inside each guarded path too; AST-extracted pure callback controls retain
+  EOF/overload evidence without starting a profile, and only established peers are closed.
   F3 correction refuses an unavailable stat/status for ANY already enumerated owned child: an exited child
   still has an unknown peak, so a partial RSS/HWM family sum is never qualified as complete. Approved populated fixture/dataset evidence, numeric budgets and lead clearance remain
   unsupplied; no serialized 16 MiB or live-readiness claim. See research/tasking-interference-plan.md.
