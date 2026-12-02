@@ -1,0 +1,102 @@
+"""Identity-only restore decisions. No native launch, discovery, grants or config writes."""
+import copy
+from pathlib import Path
+
+from agent_integrations_assets import Assets
+from agent_integrations_store import Store, REGISTRY, profile
+from session_observer_policy import native_session
+from vqro_ext import VqroError
+
+FIELDS = ('v', 'id', 'revision', 'runtime', 'family', 'executable_argv', 'config_dir', 'integration',
+          'enabled', 'installed_asset_revision', 'native_mode', 'lifecycle_qualified')
+
+
+def identity_record(value):
+    return isinstance(value, dict) and value.get('integration') == 'identity-only'
+
+
+def launch_record(resource, cut):
+    selected, value = cut['selection'], cut['profile']
+    runtime = {'claude-code': 'claude'}.get(value['family'], value['family'])
+    return {'resource': resource['id'], 'host': resource['id'], 'runtime': 'tier1-' + runtime,
+            'integration': 'identity-only', 'profile': copy.deepcopy(value), 'argv': copy.deepcopy(value['executable_argv']),
+            'session': copy.deepcopy(selected['session']), 'cwd': selected['session'].get('cwd') or resource.get('cwd'),
+            'provider': resource.get('provider'), 'principal': None,
+            'title': resource.get('name') or value['runtime']}
+
+
+def adopt_views(ext):
+    """Only the restore path imports this module. Cache is a hint, never identity authority."""
+    import sys
+    from urllib.parse import quote
+    from agent_restore import PREFIX, put_record, mapping
+    if sys.platform == 'win32':
+        return
+    for key, entry in list(ext.entries.items()):
+        value = mapping(entry.get('value'))
+        if not key.startswith('view/') or value.get('kind') != 'terminal':
+            continue
+        view, rid = key[5:], value.get('resource')
+        resource = ext.resources.get(rid, {})
+        if (PREFIX + view in ext.entries or resource.get('kind') != 'terminal' or resource.get('state') != 'live'
+                or resource.get('available') is not True
+                or not ext.value('doc/agent-integrations/observations/' + quote(str(rid), safe=''))
+                or mapping(ext.value('doc/agents/terminals/' + str(rid))).get('pull')):
+            continue
+        try:
+            cut = decision(ext, rid)
+            existing = ext.vqro.call('workspace.get', {'key': PREFIX + view})
+            if existing is None:
+                put_record(ext, view, launch_record(resource, cut), create=True)
+        except VqroError:
+            continue
+
+
+def decision(ext, resource, *, assets=None, store=None, require_resume=False):
+    """Read both authoritative versions; a raw unique document is never sufficient."""
+    provides = (getattr(ext, 'info', {}) or {}).get('provides')
+    if not isinstance(provides, list) or 'ability/vqro.terminal-observation@1' not in provides:
+        raise VqroError('core observation binding is unavailable', 'restore_pre_spawn_refused')
+    observed = ext.invoke('agent-integrations.observation.inspect', {'resource': resource})
+    selection = observed.get('selection') if isinstance(observed, dict) else None
+    binding = observed.get('binding') if isinstance(observed, dict) else None
+    cursor = observed.get('cursor') if isinstance(observed, dict) else None
+    if (not isinstance(observed, dict) or observed.get('status') != 'unique' or not isinstance(selection, dict)
+            or not isinstance(binding, dict) or binding.get('resource') != resource
+            or not isinstance(cursor, dict) or cursor.get('epoch') != ext.epoch
+            or type(observed.get('record_version')) is not int or observed['record_version'] < 1
+            or type(observed.get('profile_registry_version')) is not int or observed['profile_registry_version'] < 1
+            or native_session(selection.get('session'), start=True) is None):
+        raise VqroError('native session identity is unknown or ambiguous', 'restore_pre_spawn_refused')
+    registry = ext.vqro.call('workspace.get', {'key': REGISTRY})
+    if (not isinstance(registry, dict) or type(registry.get('version')) is not int or registry['version'] < 1
+            or registry['version'] != observed.get('profile_registry_version')):
+        raise VqroError('integration registry changed while selecting the native session', 'restore_pre_spawn_refused')
+    contents = registry.get('value')
+    rows = contents.get('profiles') if isinstance(contents, dict) and contents.get('v') == 1 else None
+    if not isinstance(rows, list):
+        raise VqroError('integration registry is malformed', 'restore_pre_spawn_refused')
+    selected = [row for row in rows if isinstance(row, dict) and row.get('id') == selection.get('profile')]
+    if len(selected) != 1:
+        raise VqroError('approved native profile is unavailable', 'restore_pre_spawn_refused')
+    try:
+        value = profile(selected[0])
+        if (value['revision'] != selection.get('profile_revision') or value['family'] != selection.get('family')
+                or selection.get('native_mode') != value['native_mode']):
+            raise ValueError('observed profile binding changed')
+        verified = (assets or Assets(Path(__file__).resolve().parent)).installed(
+            value, store or Store((getattr(ext, 'info', {}) or {}).get('state_dir')), require_resume=require_resume)
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+        raise VqroError(str(error), 'restore_pre_spawn_refused') from None
+    return {'v': 1, 'resource': resource, 'registry_version': registry['version'],
+            'observation_version': observed['record_version'], 'binding': copy.deepcopy(observed['binding']),
+            'selection': copy.deepcopy(selection), 'profile': {key: copy.deepcopy(value[key]) for key in FIELDS},
+            'asset': verified['asset'], 'autoload': copy.deepcopy(verified.get('autoload', []))}
+
+
+def unchanged(ext, prior, **kwargs):
+    """After claim, reread BOTH cuts; no identical-set writes or promise after this instant."""
+    current = decision(ext, prior['resource'], **kwargs)
+    if current != prior:
+        raise VqroError('native profile or observation changed after restore claim', 'restore_pre_spawn_refused')
+    return current

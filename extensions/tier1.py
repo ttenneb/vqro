@@ -195,6 +195,8 @@ class Tier1:
     def restore(self, args):
         from agent_restore import require_tier1_restore_platform
         require_tier1_restore_platform()  # before record reads, wiring/preflight or any spawn
+        if isinstance(args, dict) and set(args) == {'view', 'record', 'identity'}:
+            return self.restore_identity(args)
         if not isinstance(args, dict) or set(args) != {'view', 'record'}:
             raise VqroError('tier1.restore needs a view and durable record', 'invalid')
         record, view = args['record'], args['view']
@@ -244,10 +246,146 @@ class Tier1:
         with self.restore_lock:
             if attempt in self.restore_attempted:
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
+        artifact_root, _ = self.restore_context(record, session)
+        with self.restore_lock:
+            if attempt in self.restore_attempted:
+                raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
+            self.restore_attempted.add(attempt)  # only a ready provider can reach the native dispatch fence
+        try:
+            resumed_argv = [*provider_argv(argv, account), '--resume' if runtime == 'claude' else '--session', target]
+        except VqroError as error:
+            raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
+        result = self.spawn(runtime, resumed_argv, settings, cwd, account, launcher_argv=argv, descriptor=descriptor,
+                            restoring=True, provider=record['provider'], artifact_root=artifact_root)
+        observed = self.confirm_restore(result['resource'], session['id'],
+                                        bundle=result.get('bundle'), launch=result.get('launch'))
+        return {**observed, "resource": result['resource'], "principal": result['principal'],
+                "cwd": observed.get('session', {}).get('cwd') or cwd,
+                **({'problems': result['problems']} if result['problems'] else {})}
+
+    def restore_identity(self, args):
+        """Metadata-only native resume; never call full-plugin prepare/spawn/grant paths."""
+        from identity_restore import identity_record, unchanged
+        from tier1_assets import stage_bundle
+        from tier1_run import verify_bundle
+        view, record, cut = args.get('view'), args.get('record'), args.get('identity')
+        if (not isinstance(view, str) or not view or '/' in view or not identity_record(record)
+                or not isinstance(cut, dict) or cut.get('resource') != record.get('resource')):
+            raise VqroError('identity restore needs its exact durable record and decision', PRE_SPAWN_REFUSED)
+        saved = self.ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view})
+        if not saved or saved.get('value') != record:
+            raise VqroError('identity restore reservation changed', PRE_SPAWN_REFUSED)
+        binding = self.ext.vqro.call('workspace.get', {'key': 'view/' + view})
+        if (not binding or not isinstance(binding.get('value'), dict)
+                or binding['value'].get('kind') != 'terminal' or binding['value'].get('resource') != record['resource']):
+            raise VqroError('identity restore pane changed', PRE_SPAWN_REFUSED)
+        profile, native = cut.get('profile') or {}, cut.get('selection') or {}
+        session = native.get('session') or {}
+        target, cwd = session.get('file'), session.get('cwd')
+        if (profile != record.get('profile') or session != record.get('session') or profile.get('family') != 'pi'
+                or not native_string(session.get('id')) or not native_string(target) or not Path(target).is_absolute()
+                or not native_string(cwd) or not native_string(record.get('provider'))):
+            raise VqroError('approved native identity/profile target is unavailable', PRE_SPAWN_REFUSED)
+        root, inventory = self.restore_context(record, session)
+        # Known observed identities count alongside full-plugin/structured sessions for exclusion.
+        for resource in inventory.get('resources', []):
+            if resource.get('state') == 'finished' or resource.get('kind') != 'terminal':
+                continue
+            # Unverified/ambiguous history may veto an effect, never authorize one or pick a winner.
+            from urllib.parse import quote
+            row = (inventory.get('entries') or {}).get('doc/agent-integrations/observations/' + quote(resource['id'], safe=''))
+            value = row.get('value') if isinstance(row, dict) else None
+            raw = value.get('candidates') if isinstance(value, dict) else {}
+            if isinstance(raw, dict) and any(isinstance(item, dict) and item.get('family') == profile['family']
+                    and isinstance(item.get('session'), dict) and item['session'].get('id') == session['id'] for item in raw.values()):
+                raise VqroError('native identity is uncertain in another terminal', PRE_SPAWN_REFUSED)
+            try:
+                observed = self.ext.invoke('agent-integrations.observation.inspect', {'resource': resource['id']})
+            except VqroError:
+                continue
+            candidate = observed.get('selection') if isinstance(observed, dict) else None
+            if (isinstance(candidate, dict) and candidate.get('family') == profile['family']
+                    and isinstance(candidate.get('session'), dict) and candidate['session'].get('id') == session['id']):
+                raise VqroError('native session is observed in another terminal', PRE_SPAWN_REFUSED)
+        attempt = (profile['family'], session['id'])
+        with self.restore_lock:
+            if attempt in self.restore_attempted:
+                raise VqroError('native session restore already attempted; never replay', 'conflict')
+        try:
+            nonce = uuid.uuid4().hex[:24]
+            bundle = stage_bundle(root, nonce, {'tier1_run.py': RUN, 'vqro_transport.py': HERE / 'vqro_transport.py'})
+            asset = cut['asset']
+            params = {'argv': ['python3', str(bundle['paths']['tier1_run.py']), '--',
+                               *profile['executable_argv'], '--session', target],
+                      'name': profile['runtime'] + '-' + nonce, 'cwd': cwd, 'provider': record['provider'],
+                      'observation': True,
+                      'env': {'PI_CODING_AGENT_DIR': profile['config_dir'], 'VQRO_TIER1_LAUNCH': nonce,
+                              'VQRO_TIER1_RESTORE': '1', 'VQRO_IDENTITY_RESTORE': '1',
+                              'VQRO_IDENTITY_ASSET': json.dumps(asset, separators=(',', ':')),
+                              'VQRO_TIER1_MANIFEST': str(bundle['manifest']),
+                              'VQRO_TIER1_MANIFEST_SHA256': bundle['manifest_sha256']}}
+            verify_bundle(str(bundle['manifest']), bundle['manifest_sha256'], nonce)
+            if (self.ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view}) != saved
+                    or self.ext.vqro.call('workspace.get', {'key': 'view/' + view}) != binding):
+                raise VqroError('identity restore reservation/pane changed during preparation', PRE_SPAWN_REFUSED)
+            # Claim already exists. Re-read BOTH versions and exact selection AFTER preparation,
+            # immediately before dispatch. No no-op writes, hidden native effect or future promise.
+            unchanged(self.ext, cut, require_resume=True)
+        except (VqroError, OSError, ValueError, KeyError, TypeError, ImportError, RuntimeError) as error:
+            raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
+        with self.restore_lock:
+            if attempt in self.restore_attempted:
+                raise VqroError('native session restore already attempted; never replay', 'conflict')
+            self.restore_attempted.add(attempt)
+        try:
+            result = self.ext.vqro.call('resource.spawn', params)  # the no-effect boundary ends BEFORE this call
+        except VqroError as error:
+            if error.kind in (PRE_SPAWN_REFUSED, PROVIDER_NOT_READY):
+                raise VqroError(str(error), 'indeterminate', data={'outcome': 'indeterminate', 'native_kind': error.kind}) from None
+            raise
+        rid = result['resource']['id']
+        try:
+            self.ext.apply([{'op': 'set', 'key': 'doc/agents/terminals/' + rid, 'expect': 0,
+                             'value': {'integration': 'identity-only', 'app': 'pi', 'launch': nonce,
+                                       'restore_bundle': {'v': 1, 'resource': rid, 'launch': nonce,
+                                                          'manifest_sha256': bundle['manifest_sha256']}}}],
+                           'tier1: identity-only restore bundle custody (no pull or grant)')
+        except VqroError:
+            pass  # no replay; missing custody means cleanup cannot claim this directory
+        observed = self.confirm_identity(rid, cut, bundle['manifest_sha256'], nonce)
+        return {**observed, 'resource': rid, 'principal': None, 'cwd': cwd}
+
+    def confirm_identity(self, rid, cut, bundle, launch):
+        from identity_restore import decision
+        expected = {'v': 1, 'launch': launch, 'bundle_sha256': bundle}
+        end = time.monotonic() + RESTORE_CONFIRM_S
+        while True:
+            try:
+                rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
+                resource = next((row for row in rows if row.get('id') == rid), {})
+                if resource.get('state') in ('finished', 'removed'):
+                    return {'outcome': 'failed'}
+                if resource.get('state') == 'live' and resource.get('available') is True:
+                    try:
+                        current = decision(self.ext, rid, require_resume=True)
+                    except VqroError:
+                        current = None
+                    selected = (current or {}).get('selection') or {}
+                    if (current and current['profile'] == cut['profile']
+                            and selected.get('session') == cut['selection']['session']
+                            and selected.get('artifacts') == expected):
+                        return {'outcome': 'resumed', 'session': selected['session']}
+            except VqroError:
+                return {'outcome': 'unknown'}
+            if time.monotonic() >= end:
+                return {'outcome': 'unknown'}
+            time.sleep(0.1)
+
+    def restore_context(self, record, session):
+        """Shared original-terminal/source guard for full and identity-only restoration."""
         artifact_root = self.require_restore_files(record)
         inventory = self.require_restore_provider(record['provider'])
         # Provider readiness and source/session exclusion use the SAME authoritative cut.
-        # A pre-sync list or the extension's cache cannot supply negative liveness evidence.
         for resource in inventory.get('resources', []):
             if resource.get('state') == 'finished':
                 continue
@@ -272,21 +410,7 @@ class Tier1:
                 or not isinstance(proof.get('connection'), str) or not proof['connection']
                 or type(generation) is not int or generation < 1 or generation != provider.get('generation')):
             raise VqroError('tier-1 restore terminal has no current qualified POSIX shared-file context', PRE_SPAWN_REFUSED)
-        with self.restore_lock:
-            if attempt in self.restore_attempted:
-                raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
-            self.restore_attempted.add(attempt)  # only a ready provider can reach the native dispatch fence
-        try:
-            resumed_argv = [*provider_argv(argv, account), '--resume' if runtime == 'claude' else '--session', target]
-        except VqroError as error:
-            raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
-        result = self.spawn(runtime, resumed_argv, settings, cwd, account, launcher_argv=argv, descriptor=descriptor,
-                            restoring=True, provider=record['provider'], artifact_root=artifact_root)
-        observed = self.confirm_restore(result['resource'], session['id'],
-                                        bundle=result.get('bundle'), launch=result.get('launch'))
-        return {**observed, "resource": result['resource'], "principal": result['principal'],
-                "cwd": observed.get('session', {}).get('cwd') or cwd,
-                **({'problems': result['problems']} if result['problems'] else {})}
+        return artifact_root, inventory
 
     def require_restore_files(self, record):
         """Consume the fresh D23 helper for THIS terminal; a sibling/provider name proves nothing."""

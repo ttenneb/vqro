@@ -163,6 +163,76 @@ class Assets:
                 and row.get('native_execution') in ('fixture-only', 'private-native')
                 and row.get('resume') in ('unqualified', 'qualified'))
 
+    def installed_autoload(self, value):
+        """Presence-refuse, not a second Pi loader. Exact qualified 0.87.0/1.5.2 inputs only.
+
+        Pi package-manager.js:378-438,470-534; Pi1:383-415,551+; settings-manager.js:61.
+        Index/package root selection, ignore and extension/package policy can hide the sibling.
+        """
+        root = Path(value['config_dir'])
+        snapshots = []
+        for name in ('package.json', 'index.ts', 'index.js', '.gitignore', '.ignore', '.fdignore'):
+            path = root / 'extensions' / name
+            snapshot = self.files.read(path, content=False)
+            snapshots.append({'path': str(path), 'snapshot': snapshot})
+            if snapshot['exists']:
+                raise Unsupported('native observer autoload is unproven: extension root/ignore policy is present')
+        path = root / 'settings.json'
+        snapshot = self.files.read(path)
+        data = self.files.bytes(snapshot)
+        metadata = {key: item for key, item in snapshot.items() if key != 'data'}
+        snapshots.append({'path': str(path), 'snapshot': metadata})
+        if data is not None:
+            settings = Document(data).value
+            if not isinstance(settings, dict):
+                raise Unsupported('native autoload settings shape is unsupported')
+            for field in ('extensions', 'packages'):
+                if field in settings and (not isinstance(settings[field], list) or settings[field]):
+                    raise Unsupported('native observer autoload is unproven: extension/package settings are present')
+        return snapshots
+
+    def installed(self, value, store, *, require_resume=False):
+        """Read-only restore verification; NEVER run --version or repair a native profile."""
+        value = profile(value)
+        if (not value['enabled'] or not value['lifecycle_qualified'] or value['native_mode'] != 'tui'
+                or value['runtime'] not in ('pi', 'pi1') or value['family'] != 'pi'):
+            raise Unsupported('installed native restore profile is unqualified or disabled')
+        catalogue = self._catalogue()
+        declaration = catalogue.get('runtimes', {}).get(value['runtime']) if catalogue.get('v') == 1 else None
+        platform = 'macos' if sys.platform == 'darwin' else sys.platform
+        if (not isinstance(declaration, dict) or declaration.get('family') != value['family']
+                or declaration.get('qualified') is not True or declaration.get('lifecycle_qualified') is not True
+                or platform not in declaration.get('platforms', [])):
+            raise Unsupported('packaged native restore qualification is unavailable')
+        versions = declaration.get('versions')
+        if versions != [{'pi': '0.87.0', 'pi1': '1.5.2'}[value['runtime']]]:
+            raise Unsupported('installed autoload policy is unqualified for this native version')
+        evidence = [row for row in declaration.get('evidence', [])
+                    if self._qualified(row, versions[0], platform, value['native_mode'])
+                    and row.get('native_execution') == 'private-native']
+        if len(evidence) != 1 or (require_resume and evidence[0].get('resume') != 'qualified'):
+            raise Unsupported('native saved-session idle resume is not qualified')
+        query = declaration.get('version_query_argv')
+        if not (len(value['executable_argv']) == 1 and query == ['{executable}', '--version']
+                or len(value['executable_argv']) == 2 and query == ['{executable}', '{script}', '--version']
+                and value['executable_argv'] in declaration.get('qualified_prefixes', [])):
+            raise Unsupported('approved executable prefix qualification changed')
+        autoload = self.installed_autoload(value)
+        template, source = self._source(declaration.get('plugin'))
+        if template.count(SENTINEL.encode()) != 1:
+            raise Unsupported('installed observer template changed')
+        config = {'profile': value['id'], 'profile_revision': value['revision'], 'activation_path': str(store.marker(value))}
+        expected = template.replace(SENTINEL.encode(), json.dumps(config, ensure_ascii=False).encode())
+        # Reuse the installer's read-only ownership/CAS/marker/receipt validation, not its build/version runner.
+        current = store.preview(value, [])
+        receipt = current.get('already_installed')
+        target = str(Path(value['config_dir']) / 'extensions/vqro-session.ts')
+        owned = [row for row in (receipt or {}).get('files', []) if row.get('role') == 'asset' and row.get('path') == target]
+        if len(owned) != 1 or owned[0].get('after_sha256') != digest(expected):
+            raise Unsupported('installed observer is missing, changed or differs from the catalogue')
+        return {'profile': value, 'asset': {'path': target, 'sha256': digest(expected), 'size': len(expected)},
+                'sources': [source], 'version': versions[0], 'autoload': autoload}
+
     def build(self, value, store, home):
         value = profile(value)
         if value['native_mode'] != 'tui':

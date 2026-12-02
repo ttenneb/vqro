@@ -10,6 +10,8 @@ with `VQRO_AGENT` set:
 
 Everything is bounded (10 s). On any problem the runtime still starts, without `VQRO_AGENT`, so its plugin stays
 inert, and one line says why: the human is never blocked. Stdlib only; no state is kept.
+Identity-only restore instead verifies the installed global observer and purpose-separated pane binding,
+never sets VQRO_AGENT or full-plugin credentials, and refuses native exec on missing proof.
 """
 import json
 import os
@@ -27,13 +29,15 @@ DEADLINE_S = 10
 
 
 class Core:
-    def __init__(self, path):
+    def __init__(self, path, *, observation_context=None):
         self.sock = connect_endpoint(path, timeout=3)
         self.file = self.sock.makefile("rw", encoding="utf-8")
         self.next = 0
         principal = os.environ.get("VQRO_PRINCIPAL")
-        hello = {"client": "vqro-tier1-run", **({"identity": {"kind": "principal", "principal": principal}} if principal else {})}
-        self.call("hello", hello)
+        hello = ({'client': 'vqro-identity-run', 'observation_context': observation_context}
+                 if observation_context else {"client": "vqro-tier1-run",
+                    **({"identity": {"kind": "principal", "principal": principal}} if principal else {})})
+        self.hello = self.call("hello", hello)
 
     def call(self, method, params):
         self.next += 1
@@ -126,6 +130,42 @@ def verify_bundle(manifest, expected, nonce):
     return {'v': 1, 'launch': nonce, 'bundle_sha256': expected}
 
 
+def verify_installed_asset(raw):
+    """An actual backend read, not an inference that D23 covers the native config root."""
+    if not isinstance(raw, str) or len(raw.encode()) > 8192:
+        raise ValueError('installed observer descriptor unavailable')
+    value = json.loads(raw)
+    if not isinstance(value, dict) or set(value) != {'path', 'sha256', 'size'}:
+        raise ValueError('invalid installed observer descriptor')
+    path, expected, size = Path(value['path']), value['sha256'], value['size']
+    if (not path.is_absolute() or path.name != 'vqro-session.ts' or path.parent.name != 'extensions'
+            or type(size) is not int or not 0 < size <= 128 * 1024
+            or not isinstance(expected, str) or len(expected) != 64
+            or any(char not in '0123456789abcdef' for char in expected)
+            or path.is_symlink() or path.resolve(strict=True) != path or not path.is_file()):
+        raise ValueError('installed observer path/hash unsupported')
+    with path.open('rb') as stream:
+        data = stream.read(128 * 1024 + 1)
+    if len(data) != size or hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError('installed observer changed or inaccessible in backend context')
+
+
+def identity_binding(path, proof):
+    if not isinstance(proof, str) or not proof or not path:
+        raise ValueError('missing explicit observation endpoint/proof')
+    core = Core(path, observation_context=proof)
+    try:
+        hello = core.hello or {}
+        binding = hello.get('observation') or {}
+        if ('ability/vqro.terminal-observation@1' not in hello.get('provides', [])
+                or binding.get('verified') is not True
+                or not all(isinstance(binding.get(key), str) and binding[key]
+                           for key in ('resource', 'provider', 'terminal_incarnation', 'context_id', 'epoch'))):
+            raise ValueError('observation endpoint binding is unverified')
+    finally:
+        core.close()
+
+
 def main(argv):
     if "--" not in argv or argv.index("--") == len(argv) - 1:
         print("usage: tier1_run.py -- <runtime argv>", file=sys.stderr)
@@ -137,6 +177,8 @@ def main(argv):
     env.pop('VQRO_TIER1_ARTIFACTS', None)  # only this wrapper's successful reads can produce the report tag
     nonce, path = env.pop("VQRO_TIER1_LAUNCH", None), env.get("VQRO_SOCKET")
     restoring = env.pop('VQRO_TIER1_RESTORE', None) == '1'
+    identity = env.pop('VQRO_IDENTITY_RESTORE', None) == '1'
+    installed_asset = env.pop('VQRO_IDENTITY_ASSET', None)
     manifest = env.pop('VQRO_TIER1_MANIFEST', None)
     digest = env.pop('VQRO_TIER1_MANIFEST_SHA256', None)
     if restoring:
@@ -146,8 +188,22 @@ def main(argv):
             print('tier1: staged artifacts could not be verified; native runtime not started', file=sys.stderr)
             return 2
         env['VQRO_TIER1_ARTIFACTS'] = json.dumps(proof, separators=(',', ':'))
+    if identity:
+        try:
+            if not restoring or not nonce:
+                raise ValueError('identity restore requires its verified bundle')
+            verify_installed_asset(installed_asset)
+            identity_binding(path, env.get('VQRO_OBSERVATION_CONTEXT'))
+        except (OSError, ValueError, TypeError, AttributeError):
+            print('vqro identity restore: installed observer/backend binding unavailable; native runtime not started', file=sys.stderr)
+            return 2
+        for key in ('VQRO_PRINCIPAL', 'VQRO_EXTENSION', 'VQRO_EXTENSION_TOKEN', 'VQRO_HOST_CONTEXT',
+                    'VQRO_BRIDGE_TOKEN', 'VQRO_RESUME_TOKEN'):
+            env.pop(key, None)
     why = None
-    if not nonce or not path:
+    if identity:
+        pass  # installed observer gets only the pane observation credential, never VQRO_AGENT
+    elif not nonce or not path:
         why = "no launch nonce or core endpoint"
     else:
         try:

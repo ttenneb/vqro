@@ -67,7 +67,8 @@ def contents(root, binary, platform):
                     and approved.get('platform') == platform and approved.get('native_mode') == 'tui'
                     and approved.get('native_execution') == 'private-native' and approved.get('lifecycle_qualified') is True):
                 evidence = dict(approved['evidence'], version_stdout=approved['version_stdout'], platform=platform,
-                                native_mode='tui', native_execution='private-native', resume='unqualified',
+                                native_mode='tui', native_execution='private-native',
+                                resume='qualified' if approved.get('saved_session_idle_resume_qualified') is True else 'unqualified',
                                 source={'path': 'vqro-session.ts', 'sha256': digest(plugin)})
                 row.update(qualified=True, lifecycle_qualified=True, versions=[approved['version_stdout']],
                            platforms=[platform], evidence=[evidence])

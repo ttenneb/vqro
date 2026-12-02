@@ -65,6 +65,21 @@ class Packaging(unittest.TestCase):
         catalogue = json.loads(files['agent-integrations-assets.json'][0])
         self.assertTrue(all(not row['qualified'] for row in catalogue['runtimes'].values()))
 
+    def test_resume_is_separate_explicit_source_bound_qualification(self):
+        path = self.source / 'extensions/observer-qualifications.json'
+        proof = json.loads(path.read_text())
+        # Synthetic switch exercises the generator, never supplies production/native evidence.
+        proof['runtimes']['pi']['saved_session_idle_resume_qualified'] = True
+        path.write_text(json.dumps(proof))
+        catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])
+        self.assertEqual(catalogue['runtimes']['pi']['evidence'][0]['resume'], 'qualified')
+        self.assertEqual(catalogue['runtimes']['pi1']['evidence'][0]['resume'], 'unqualified')
+        plugin = self.source / 'extensions/vqro-session.ts'
+        plugin.write_bytes(plugin.read_bytes() + b'//changed')
+        catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])
+        self.assertFalse(catalogue['runtimes']['pi']['qualified'])
+        self.assertEqual(catalogue['runtimes']['pi']['evidence'], [])
+
     def test_windows_and_macos_assets_are_packaged_but_not_qualified(self):
         for platform in ('win32', 'macos'):
             files = assets.contents(self.source, self.binary, platform)

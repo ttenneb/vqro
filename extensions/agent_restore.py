@@ -166,12 +166,16 @@ def record_launch(ext, resource, view, runtime, metadata=None, *, create=False):
     put_record(ext, view, launch_record(ext, resource, runtime, metadata), create=create)
 
 
+def identity_record(value):
+    return isinstance(value, dict) and value.get('integration') == 'identity-only'
+
+
 def is_tier1(record):
-    return record.get('runtime') in ('tier1-claude', 'tier1-pi')
+    return record.get('runtime') in ('tier1-claude', 'tier1-pi') or (identity_record(record) and record.get('runtime') == 'tier1-codex')
 
 
 def restore_key(record):
-    runtime = {'tier1-pi': 'pi', 'tier1-claude': 'claude-code'}.get(record.get('runtime'), record.get('runtime'))
+    runtime = {'tier1-pi': 'pi', 'tier1-claude': 'claude-code', 'tier1-codex': 'codex'}.get(record.get('runtime'), record.get('runtime'))
     return runtime, mapping(record.get('session')).get('id')
 
 
@@ -329,6 +333,8 @@ class Attempts:
 
 class Restore:
     def __init__(self, ext, attempts, asynchronous=True, retry_delay=0.5, retry_max=5.0):
+        import identity_restore  # only the restore policy path loads integration-dependent code
+        self.handtyped = identity_restore
         self.ext, self.attempts = ext, attempts
         self.asynchronous = asynchronous
         self.epoch = None
@@ -647,6 +653,7 @@ class Restore:
                 self.retry_epoch, self.retry_next = ext.epoch, self.retry_delay
             adopt_live_views(ext, self.adoption_failures)
             adopt_tier1_views(ext, self.adoption_failures)
+            self.handtyped.adopt_views(ext)
             for view in sorted(agent_restore_views(ext))[:MAX_RECORDS]:
                 rec = ext.value(PREFIX + view)
                 if not isinstance(rec, dict):
@@ -660,7 +667,20 @@ class Restore:
                     self.ext.notify(SUPERSEDED, 'warn')
                     self.menu(view, False)
                 resource = ext.resources.get(rec.get('resource'), {})
-                native = terminal_session(ext, {'id': rec.get('resource')}) if is_tier1(rec) else session(resource)
+                if identity_record(rec):
+                    try:
+                        if resource.get('id') != rec.get('resource'):
+                            raise VqroError('original observed terminal is unavailable', 'unavailable')
+                        cut = self.handtyped.decision(ext, rec.get('resource'))
+                        refreshed = self.handtyped.launch_record(resource, cut)
+                        if refreshed != rec:
+                            put_record(ext, view, refreshed)
+                            rec = refreshed
+                        native = cut['selection']['session']
+                    except VqroError:
+                        native = {}  # raw saved identity never restores without a later fresh decision
+                else:
+                    native = terminal_session(ext, {'id': rec.get('resource')}) if is_tier1(rec) else session(resource)
                 if resource.get('state') == 'live' or (is_tier1(rec) and native):
                     changed = {}
                     old = rec.get('session') or {}
@@ -849,8 +869,9 @@ class Restore:
 
     def terminal_bind(self, view, rec, version, binding, result):
         self.binding_snapshot(view, rec, binding['version'])
-        updated = dict(rec, resource=result['resource'], host=result['resource'],
-                       principal=result.get('principal'), pause_reason='restart')
+        updated = dict(rec, resource=result['resource'], host=result['resource'], principal=result.get('principal'))
+        if not identity_record(rec):
+            updated['pause_reason'] = 'restart'
         value = dict(binding['value'], resource=result['resource'])
         receipt = self.ext.apply([
             {'op': 'set', 'key': PREFIX + view, 'expect': version, 'value': updated},
@@ -913,7 +934,7 @@ class Restore:
         epoch = plan['epoch']
         prior = self.attempts.get(view) or {}
         if prior.get('epoch') == epoch and prior.get('state') != 'deferred':
-            if (prior.get('state') in ('resumed', 'unpaused') and prior.get('resource') == rec.get('resource')
+            if (not identity_record(rec) and prior.get('state') in ('resumed', 'unpaused') and prior.get('resource') == rec.get('resource')
                     and prior.get('source') and prior['resource'] not in self.restored_claims()
                     and terminal_session(self.ext, {'id': prior['resource']}, fresh=True).get('id') == prior.get('session')):
                 self.remember_restore(view, {'resource': prior['source']}, rec,
@@ -947,12 +968,22 @@ class Restore:
         if not any(command.get('name') == 'tier1.restore' for command in commands):
             self.terminal_shell(view, rec, record_version, binding, epoch)
             return
+        identity = None
+        if identity_record(rec):
+            try:
+                identity = self.handtyped.decision(self.ext, rec['resource'], require_resume=True)
+                if identity['profile'] != rec.get('profile') or identity['selection']['session'] != native:
+                    raise VqroError('native identity/profile changed before claim', 'restore_pre_spawn_refused')
+            except VqroError:
+                self.terminal_shell(view, rec, record_version, binding, epoch)
+                return
         reserved.add(key)
         self.binding_snapshot(view, rec, binding['version'])
         self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'source': rec['resource'], 'state': 'claimed'})
         self.attempts.put(view, {'epoch': epoch, 'source': rec['resource'], 'state': 'claimed'})
         try:
-            result = self.ext.invoke('tier1.restore', {'view': view, 'record': rec})
+            result = self.ext.invoke('tier1.restore', {'view': view, 'record': rec,
+                                    **({'identity': identity} if identity is not None else {})})
         except VqroError as error:
             # Only helper-origin pre-dispatch evidence can release these claims.
             if error.kind == 'restore_provider_not_ready':
@@ -974,6 +1005,15 @@ class Restore:
         self.attempts.put(view, {'epoch': epoch, 'source': rec['resource'], 'resource': result['resource'],
                                  'state': 'observed', 'session': native['id']})
         updated = self.terminal_bind(view, rec, record_version, binding, result)
+        if identity_record(rec):
+            state = 'resumed' if result.get('outcome') == 'resumed' else 'unknown'
+            self.attempts.put(view, {'epoch': epoch, 'source': rec['resource'], 'resource': result['resource'],
+                                    'session': native['id'], 'state': state})
+            self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'state': state, 'resource': result['resource']})
+            self.menu(view, False)
+            if state != 'resumed':
+                self.ext.notify('Identity-only native resume unconfirmed; terminal preserved without replay.', 'warn')
+            return  # no pause scope, receive grant, memberships or Unpause authority
         self.menu(view, True)
         try:
             pause = self.pause_resource(result['resource'])
@@ -1153,6 +1193,8 @@ class Restore:
         view = args.get('view') or (args.get('context') or {}).get('view')
         saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + str(view)})
         record = (saved or {}).get('value')
+        if identity_record(record):
+            raise VqroError('identity-only observers have no inbox/Unpause authority', 'unsupported')
         attempt = self.attempts.get(str(view)) or {}
         if not isinstance(record, dict) or attempt.get('epoch') != self.ext.epoch \
                 or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
