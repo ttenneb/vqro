@@ -30,6 +30,31 @@ struct Completion { slot:Option<OwnedSemaphorePermit>, _op_slot:Option<OwnedSema
 impl Drop for Completion {
     fn drop(&mut self) { drop(self.slot.take()); self.progress.send_replace(()); }
 }
+// The completion owner releases receipts, byte charges and slots before even a
+// nonblocking diagnostic handoff. This also covers every early-return/panic path.
+struct Attempt<'a> {
+    receipt:Option<oneshot::Sender<RpcResult>>,
+    completion:Option<Completion>,
+    charge:Option<queue::Charge>,
+    op_charge:Option<queue::Charge>,
+    trace:crate::commit_timing::Trace<'a>,
+}
+impl Attempt<'_> {
+    fn complete(&mut self,result:RpcResult) {
+        let started=Instant::now();
+        if let Some(receipt)=self.receipt.take() { let _=receipt.send(result); }
+        self.trace.times.receipt=self.trace.times.receipt.saturating_add(started.elapsed());
+    }
+}
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        drop(self.receipt.take());
+        drop(self.charge.take());
+        drop(self.op_charge.take());
+        drop(self.completion.take());
+        self.trace.finish();
+    }
+}
 type Receiver=Arc<tokio::sync::Mutex<queue::Receiver<Request>>>;
 pub(crate) struct Drain { pub completed:bool, pub rejected:usize, pub active:usize }
 
@@ -42,6 +67,7 @@ pub(crate) struct Committer {
     operational_slots:Arc<Semaphore>,operational_bytes:Arc<Semaphore>,
     progress:watch::Sender<()>,
     cancel_queued:Arc<AtomicBool>,
+    diagnostics:crate::commit_timing::Sink,
 }
 impl Committer {
     pub fn new() -> Self {
@@ -49,7 +75,7 @@ impl Committer {
         let receiver=Arc::new(tokio::sync::Mutex::new(receiver));
         let (progress,_)=watch::channel(());
         let(control_sender,control_receiver)=queue::channel(CONTROL_BYTES);
-        Self { sender,start:Mutex::new(Some(receiver.clone())),receiver,slots:Arc::new(Semaphore::new(REQUESTS)),control_sender,control_receiver:Arc::new(tokio::sync::Mutex::new(control_receiver)),control_slots:Arc::new(Semaphore::new(CONTROL_REQUESTS)),operational_slots:Arc::new(Semaphore::new(OPERATIONAL_REQUESTS)),operational_bytes:Arc::new(Semaphore::new(OPERATIONAL_BYTES)),progress,cancel_queued:Arc::new(AtomicBool::new(false)) }
+        Self { sender,start:Mutex::new(Some(receiver.clone())),receiver,slots:Arc::new(Semaphore::new(REQUESTS)),control_sender,control_receiver:Arc::new(tokio::sync::Mutex::new(control_receiver)),control_slots:Arc::new(Semaphore::new(CONTROL_REQUESTS)),operational_slots:Arc::new(Semaphore::new(OPERATIONAL_REQUESTS)),operational_bytes:Arc::new(Semaphore::new(OPERATIONAL_BYTES)),progress,cancel_queued:Arc::new(AtomicBool::new(false)),diagnostics:crate::commit_timing::Sink::global() }
     }
     pub fn started(&self) -> bool { self.start.lock().unwrap().is_none() }
     pub fn pending(&self) -> usize { REQUESTS-self.slots.available_permits()+CONTROL_REQUESTS-self.control_slots.available_permits() }
@@ -73,7 +99,7 @@ impl Committer {
         // Core's owner and the idle worker have no strong-reference cycle. An active write
         // holds Core alive until adoption, even if its caller has disappeared.
         if let Some(receiver) = self.start.lock().unwrap().take() {
-            tokio::spawn(run(Arc::downgrade(core),receiver,self.control_receiver.clone(),self.cancel_queued.clone()));
+            tokio::spawn(run(Arc::downgrade(core),receiver,self.control_receiver.clone(),self.cancel_queued.clone(),self.diagnostics.clone()));
         }
         let sender=if control {&self.control_sender}else{&self.sender};
         sender.try_send(Request { prepare,receipt,op_charge,started,_slot:Completion { slot:Some(slot),_op_slot:op_slot,progress:self.progress.clone() } }, bytes.max(256))
@@ -135,9 +161,9 @@ enum Written {
     Workspace(crate::store::Store,Result<Arc<crate::store::Txn>,RpcError>),
     Operational(Box<crate::operational::Domain>,Result<Arc<crate::operational::Transaction>,RpcError>,bool),
 }
-async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cancel:Arc<AtomicBool>) {
+async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cancel:Arc<AtomicBool>,sink:crate::commit_timing::Sink) {
     let(mut normal_open,mut control_open,mut control_burst)=(true,true,0usize);
-    let mut diagnostics=crate::commit_timing::Reporter::default();
+    let mut diagnostics=crate::commit_timing::Reporter::new(sink);
     loop {
         let(item,control)=if control_burst>=4 {
             tokio::select! {biased;
@@ -155,26 +181,28 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
         let Some(item)=item else {if control {control_open=false;}else{normal_open=false;}continue;};
         if control {control_burst=control_burst.saturating_add(1);}else{control_burst=0;}
         // Keep both the byte charge and request slot through writing, adoption and hooks.
-        let queue::Item {value:Request {prepare,receipt,_slot,mut op_charge,started},mut charge}=item;
-        let mut trace=crate::commit_timing::Trace::new(started,&mut diagnostics);
-        if cancel.load(Ordering::Acquire) { let _=receipt.send(Err(rejected("unavailable","shutdown before commit started; no effect"))); continue; }
-        let Some(core) = core.upgrade() else { let _ = receipt.send(Err(rejected("unavailable", "core stopped before commit"))); continue; };
+        let queue::Item {value:Request {prepare,receipt,_slot,op_charge,started},charge}=item;
+        let mut attempt=Attempt {receipt:Some(receipt),completion:Some(_slot),charge:Some(charge),op_charge,
+            trace:crate::commit_timing::Trace::new(started,&mut diagnostics)};
+        if cancel.load(Ordering::Acquire) { attempt.complete(Err(rejected("unavailable","shutdown before commit started; no effect"))); continue; }
+        let Some(core) = core.upgrade() else { attempt.complete(Err(rejected("unavailable", "core stopped before commit"))); continue; };
         let prepared = {
             let c = core.lock().unwrap();
             prepare(&c).map(|plan| {let store=if matches!(&plan.action,Action::Operational{..}) {None}else{Some(c.store.committed_copy())};(store,plan)})
         };
         let (mut store, plan) = match prepared {
             Ok(work) => work,
-            Err(err) => { let _ = receipt.send(Err(err)); continue; }
+            Err(err) => { attempt.complete(Err(err)); continue; }
         };
         let expanded_bytes=match &plan.action {
             Action::Apply {author,attribution,on_behalf_of,note,ops}=>crate::limits::encoded_bytes(ops).saturating_add(crate::limits::encoded_bytes(&(author,attribution,on_behalf_of.as_deref(),note))),
             Action::Revert {author,attribution,on_behalf_of,txn}=>store.as_ref().unwrap().revert_bytes(*txn).unwrap_or(0).saturating_add(crate::limits::encoded_bytes(&(author,attribution,on_behalf_of.as_deref(),format!("revert {txn}")))),
             Action::Operational {author,attribution,on_behalf_of,note,ops,..}=>crate::limits::encoded_bytes(ops).saturating_add(crate::limits::encoded_bytes(&(author,attribution,on_behalf_of.as_deref(),note))),
         };
-        let resized=charge.try_resize(expanded_bytes.max(256)).and_then(|_|match &mut op_charge {Some(charge)=>charge.try_resize(expanded_bytes.max(256)),None=>Ok(())});
+        let resized=attempt.charge.as_mut().unwrap().try_resize(expanded_bytes.max(256));
+        let resized=resized.and_then(|_|match &mut attempt.op_charge {Some(charge)=>charge.try_resize(expanded_bytes.max(256)),None=>Ok(())});
         if let Err(error)=resized {
-            let _=receipt.send(Err(rejected(if error==queue::QueueError::Closed {"unavailable"} else {"overloaded"},format!("expanded workspace mutation ({expanded_bytes} bytes) was not dispatched: {error}"))));
+            attempt.complete(Err(rejected(if error==queue::QueueError::Closed {"unavailable"} else {"overloaded"},format!("expanded workspace mutation ({expanded_bytes} bytes) was not dispatched: {error}"))));
             continue;
         }
         let after_adopt = plan.after_adopt;
@@ -184,9 +212,9 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
         let writer = {
             let c=core.lock().unwrap();
             if let Action::Operational {domain,..}=&plan.action {
-                if plan.owner.as_ref().and_then(|owner|owner.extension()).is_none_or(|owner|owner.name!=domain.owner) {let _=receipt.send(Err(rejected("forbidden","operational commit requires its verified extension owner")));continue;}
+                if plan.owner.as_ref().and_then(|owner|owner.extension()).is_none_or(|owner|owner.name!=domain.owner) {attempt.complete(Err(rejected("forbidden","operational commit requires its verified extension owner")));continue;}
             }
-            if let Err(error)=crate::principal::check_lifetime(&c,plan.owner.as_ref()) { let _=receipt.send(Err(error)); continue; }
+            if let Err(error)=crate::principal::check_lifetime(&c,plan.owner.as_ref()) { attempt.complete(Err(error)); continue; }
             let epoch=c.epoch.clone();let generation=plan.owner.as_ref().and_then(|owner|owner.extension()).map(|owner|owner.generation).unwrap_or(0);
             // Irreversible writer admission and lifetime retirement share this mutex. After
             // this point the candidate MUST be adopted/reported normally, even if its owner exits.
@@ -206,13 +234,13 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
             })
         };
         let written=writer.await;
-        trace.times.persist=persist_started.elapsed();
+        attempt.trace.times.persist=persist_started.elapsed();
         let written = match written {
-            Ok((written,io,persist)) => { trace.times.io=io; trace.times.persist=persist; written },
+            Ok((written,io,persist)) => { attempt.trace.times.io=io; attempt.trace.times.persist=persist; written },
             Err(err) => {
                 // A panicking writer may already have renamed. Never roll back/replay or
                 // continue from possibly stale memory; fail closed until core restart.
-                let _ = receipt.send(Err(indeterminate(format!("workspace writer stopped: {err}; restart required"))));
+                attempt.complete(Err(indeterminate(format!("workspace writer stopped: {err}; restart required"))));
                 for receiver in [&queue,&control_queue] {let mut receiver=receiver.lock().await;receiver.close();while let Ok(item)=receiver.try_recv(){drop(item);}}
                 break;
             }
@@ -232,13 +260,11 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
                 drop(retired);(result,adopted)
             },
         };
-        trace.times.adopt=adopt_started.elapsed();
+        attempt.trace.times.adopt=adopt_started.elapsed();
         let hook_started=Instant::now();
         if adopted { if let Some(hook) = after_adopt { hook(&core); } }
-        trace.times.hook=hook_started.elapsed();
-        let receipt_started=Instant::now();
-        let _ = receipt.send(result);
-        trace.times.receipt=receipt_started.elapsed();
+        attempt.trace.times.hook=hook_started.elapsed();
+        attempt.complete(result);
     }
 }
 
@@ -251,6 +277,45 @@ mod tests {
     fn prepare() -> Prepare {
         Box::new(|_| Ok(Plan { owner:None, action:Action::Apply { author:"test".into(), attribution:crate::principal::Attribution::default(), on_behalf_of:None, note:None, ops:Vec::new() }, after_adopt:None }))
     }
+    #[tokio::test]
+    async fn blocked_diagnostics_cannot_hold_receipts_permits_next_commit_or_shutdown() {
+        fn change(value:u64)->Prepare {
+            Box::new(move |_| Ok(Plan {owner:None,after_adopt:None,action:Action::Apply {
+                author:"fixture".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,
+                ops:vec![Op::Set {key:"doc/blocked-log".into(),value:serde_json::json!(value),expect:None}],
+            }}))
+        }
+        let core=core();
+        let (entered,waiting)=oneshot::channel();
+        let mut entered=Some(entered);
+        let (release,blocked)=std::sync::mpsc::channel();
+        let writing=Arc::new(AtomicBool::new(false));
+        let flag=writing.clone();
+        core.lock().unwrap().committer.diagnostics=crate::commit_timing::Sink::test_writer(move |_| {
+            flag.store(true,Ordering::Release);
+            if let Some(entered)=entered.take() {let _=entered.send(());}
+            let _=blocked.recv(); // Never released during any progress/shutdown assertion.
+            flag.store(false,Ordering::Release);
+            Ok(())
+        });
+        let first=core.lock().unwrap().committer.enqueue_since(&core,256,change(0),false,false,
+            Instant::now()-std::time::Duration::from_secs(2)).unwrap();
+        assert!(first.await.unwrap().is_ok());
+        tokio::time::timeout(std::time::Duration::from_secs(2),waiting).await.unwrap().unwrap();
+        {let c=core.lock().unwrap();assert_eq!(c.committer.pending(),0);assert_eq!(c.committer.sender.used_bytes(),0);}
+        tokio::time::timeout(std::time::Duration::from_secs(2),async {
+            for value in 1..=8 {
+                let receipt=core.lock().unwrap().committer.enqueue(&core,256,change(value)).unwrap();
+                assert!(receipt.await.unwrap().is_ok());
+            }
+            assert!(writing.load(Ordering::Acquire));
+            let drain=shutdown(&core,std::time::Duration::from_millis(100)).await;
+            assert!(drain.completed);assert_eq!(drain.active,0);
+        }).await.expect("blocked sink stalled committer or shutdown");
+        assert!(writing.load(Ordering::Acquire));
+        let _=release.send(()); // Cleanup only, not a prerequisite for the tested progress.
+    }
+
     #[tokio::test]
     async fn slow_persist_still_adopts_and_completes_the_same_receipt() {
         let directory=tempfile::tempdir().unwrap();

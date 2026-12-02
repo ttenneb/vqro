@@ -1,5 +1,5 @@
 //! Bounded, best-effort slow-commit diagnostics. No payloads or workspace locks.
-use std::{cell::Cell, io::Write, time::{Duration, Instant}};
+use std::{cell::Cell, io::Write, sync::{mpsc, OnceLock}, time::{Duration, Instant}};
 
 const THRESHOLD: Duration = Duration::from_secs(1);
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -51,7 +51,7 @@ pub(crate) fn io<T>(stage: IoStage, work: impl FnOnce() -> T) -> T {
     result
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Times {
     pub queue: Duration,
     pub persist: Duration,
@@ -74,30 +74,75 @@ impl Times {
     }
 }
 
-/// Owned by the one committer worker. `now` is an injected monotonic clock sample;
-/// no global limiter, lock, timer task or await is needed. Milliseconds saturate at
-/// u32::MAX to keep even pathological durations within a single 300-byte line.
-#[derive(Default)]
-pub(crate) struct Reporter { last: Option<Instant>, suppressed: u64 }
-impl Reporter {
-    pub(crate) fn line(&mut self, now: Instant, total: Duration, times: &Times) -> Option<String> {
-        if total <= THRESHOLD { return None; }
-        if self.last.is_some_and(|last| now.saturating_duration_since(last) < INTERVAL) {
-            self.suppressed = self.suppressed.saturating_add(1);
-            return None;
-        }
+/// Fixed-size handoff: no formatting or sink access on committer progress.
+#[derive(Clone, Copy)]
+struct Record { total: Duration, times: Times, suppressed: u64 }
+impl Record {
+    fn line(&self) -> String {
+        let (total, times) = (self.total, &self.times);
         let ms = |time: Duration| time.as_millis().min(u32::MAX as u128) as u32;
-        let line = format!("vqro: slow_commit total_ms={} queue_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} adopt_ms={} hook_ms={} receipt_ms={} other_ms={} slow={} suppressed={}",
+        format!("vqro: slow_commit total_ms={} queue_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} adopt_ms={} hook_ms={} receipt_ms={} other_ms={} slow={} suppressed={}",
             ms(total), ms(times.queue), ms(times.persist), ms(times.io.temp_sync), ms(times.io.rename),
-            ms(times.io.dir_sync), ms(times.adopt), ms(times.hook), ms(times.receipt), ms(times.other(total)), times.slowest(total), self.suppressed);
-        self.last = Some(now);
-        self.suppressed = 0;
-        Some(line)
+            ms(times.io.dir_sync), ms(times.adopt), ms(times.hook), ms(times.receipt), ms(times.other(total)), times.slowest(total), self.suppressed)
     }
 }
 
-/// Covers early error/retirement paths as well as successful receipt completion.
-/// Dropped outside the core mutex; logging failure never changes the commit result.
+/// One process-wide detached writer, one queued record and one in flight. Never
+/// joined by commit or shutdown. Failed spawn/closed/full queue is diagnostic loss,
+/// not a commit dependency. Blocking stdio and formatting live only on this thread.
+#[derive(Clone)]
+pub(crate) struct Sink(Option<mpsc::SyncSender<Record>>);
+impl Sink {
+    pub(crate) fn global() -> Self {
+        static SINK: OnceLock<Sink> = OnceLock::new();
+        SINK.get_or_init(|| Self::spawn(|line| writeln!(std::io::stderr(), "{line}"))).clone()
+    }
+    fn spawn(mut write: impl FnMut(&str) -> std::io::Result<()> + Send + 'static) -> Self {
+        let (sender, receiver) = mpsc::sync_channel::<Record>(1);
+        let spawned = std::thread::Builder::new().name("vqro-diagnostics".into()).spawn(move || {
+            let mut last: Option<Instant> = None;
+            while let Ok(record) = receiver.recv() {
+                // A blocked sink cannot turn the one-record backlog into a burst.
+                if let Some(last) = last {
+                    std::thread::sleep(INTERVAL.saturating_sub(last.elapsed()));
+                }
+                let _ = write(&record.line());
+                last = Some(Instant::now());
+            }
+        });
+        if spawned.is_ok() { Self(Some(sender)) } else { Self(None) }
+    }
+    fn try_send(&self, record: Record) -> bool {
+        self.0.as_ref().is_some_and(|sender| sender.try_send(record).is_ok())
+    }
+    #[cfg(test)]
+    pub(crate) fn test_writer(write: impl FnMut(&str) -> std::io::Result<()> + Send + 'static) -> Self {
+        Self::spawn(write)
+    }
+}
+
+/// Owned by the one committer worker; clock samples are injectable. Full or
+/// unavailable handoffs count with rate-suppressed attempts in the next record.
+pub(crate) struct Reporter { last: Option<Instant>, suppressed: u64, sink: Sink }
+impl Reporter {
+    pub(crate) fn new(sink: Sink) -> Self { Self { last: None, suppressed: 0, sink } }
+    fn record(&mut self, now: Instant, total: Duration, times: Times) -> bool {
+        if total <= THRESHOLD { return false; }
+        if self.last.is_some_and(|last| now.saturating_duration_since(last) < INTERVAL) {
+            self.suppressed = self.suppressed.saturating_add(1);
+            return false;
+        }
+        if !self.sink.try_send(Record { total, times, suppressed: self.suppressed }) {
+            self.suppressed = self.suppressed.saturating_add(1);
+            return false;
+        }
+        self.last = Some(now);
+        self.suppressed = 0;
+        true
+    }
+}
+
+/// Completion owner explicitly finishes this only after receipt and permit release.
 pub(crate) struct Trace<'a> {
     started: Instant,
     reporter: &'a mut Reporter,
@@ -107,13 +152,9 @@ impl<'a> Trace<'a> {
     pub(crate) fn new(started: Instant, reporter: &'a mut Reporter) -> Self {
         Self { started, reporter, times: Times { queue: started.elapsed(), ..Times::default() } }
     }
-}
-impl Drop for Trace<'_> {
-    fn drop(&mut self) {
+    pub(crate) fn finish(&mut self) {
         let now = Instant::now();
-        if let Some(line) = self.reporter.line(now, now.saturating_duration_since(self.started), &self.times) {
-            let _ = writeln!(std::io::stderr(), "{line}");
-        }
+        self.reporter.record(now, now.saturating_duration_since(self.started), self.times);
     }
 }
 
@@ -121,17 +162,23 @@ impl Drop for Trace<'_> {
 mod tests {
     use super::*;
 
+    fn reporter() -> (Reporter, mpsc::Receiver<Record>) {
+        let (sender, receiver)=mpsc::sync_channel(1);
+        (Reporter::new(Sink(Some(sender))),receiver)
+    }
+
     #[test]
     fn fast_commit_and_exact_threshold_emit_nothing() {
-        let mut log = Reporter::default();
+        let (mut log, receiver) = reporter();
         let clock = Instant::now();
         let mut store = crate::store::Store::in_memory();
         store.apply("fixture", None, vec![crate::store::Op::Set {
             key: "doc/fixture".into(), value: serde_json::json!(1), expect: None,
         }]).unwrap();
-        assert!(log.line(clock, Duration::ZERO, &Times::default()).is_none());
-        assert!(log.line(clock, THRESHOLD, &Times::default()).is_none());
+        assert!(!log.record(clock, Duration::ZERO, Times::default()));
+        assert!(!log.record(clock, THRESHOLD, Times::default()));
         assert_eq!(log.suppressed, 0);
+        assert!(matches!(receiver.try_recv(),Err(mpsc::TryRecvError::Empty)));
     }
 
     #[test]
@@ -139,23 +186,25 @@ mod tests {
         let clock = Instant::now();
         let slow = Duration::from_millis(1001);
         let times = Times { persist: slow, ..Times::default() };
-        let mut log = Reporter::default();
-        assert!(log.line(clock, slow, &times).unwrap().ends_with("slow=persist suppressed=0"));
-        assert!(log.line(clock, slow, &times).is_none());
-        assert!(log.line(clock + INTERVAL - Duration::from_nanos(1), slow, &times).is_none());
+        let (mut log, receiver) = reporter();
+        assert!(log.record(clock, slow, times));
+        assert!(receiver.try_recv().unwrap().line().ends_with("slow=persist suppressed=0"));
+        assert!(!log.record(clock, slow, times));
+        assert!(!log.record(clock + INTERVAL - Duration::from_nanos(1), slow, times));
         // A fast request neither emits nor clears the count.
-        assert!(log.line(clock + INTERVAL, Duration::ZERO, &times).is_none());
-        assert!(log.line(clock + INTERVAL, slow, &times).unwrap().ends_with("suppressed=2"));
-        assert!(log.line(clock + INTERVAL * 2, slow, &times).unwrap().ends_with("suppressed=0"));
+        assert!(!log.record(clock + INTERVAL, Duration::ZERO, times));
+        assert!(log.record(clock + INTERVAL, slow, times));
+        assert_eq!(receiver.try_recv().unwrap().suppressed,2);
+        assert!(log.record(clock + INTERVAL * 2, slow, times));
+        assert_eq!(receiver.try_recv().unwrap().suppressed,0);
     }
 
     #[test]
     fn formatter_is_bounded_fixed_fields_and_labels_fsync() {
-        let mut log = Reporter { last: None, suppressed: u64::MAX };
         let huge = Duration::MAX;
         let times = Times { queue: huge, persist: huge, adopt: huge, hook: huge, receipt: huge,
                             io: IoTimes { temp_sync: huge, rename: huge, dir_sync: huge } };
-        let line = log.line(Instant::now(), huge, &times).unwrap();
+        let line = Record {total:huge,times,suppressed:u64::MAX}.line();
         assert!(line.len() + 1 <= 300, "{} bytes: {line}", line.len() + 1);
         assert!(!line.contains('\n'));
         assert_eq!(line.split_whitespace().count(), 14);
@@ -180,13 +229,60 @@ mod tests {
         assert!(persist > THRESHOLD);
         let clock = Instant::now();
         let times = Times { persist, io, ..Times::default() };
-        let mut log = Reporter::default();
-        let lines: Vec<_> = [log.line(clock, times.persist, &times), log.line(clock, times.persist, &times)]
-            .into_iter().flatten().collect();
+        let (mut log, receiver) = reporter();
+        assert!(log.record(clock, times.persist, times));
+        assert!(!log.record(clock, times.persist, times));
+        let lines: Vec<_> = receiver.try_iter().map(|record| record.line()).collect();
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("persist_ms="));
         assert!(lines[0].contains("slow=persist"));
         assert!(lines[0].len() + 1 <= 300);
+    }
+
+    #[test]
+    fn full_and_unavailable_handoffs_are_counted_without_waiting() {
+        let (mut log, receiver)=reporter();
+        let clock=Instant::now();
+        let slow=Duration::from_secs(2);
+        assert!(log.record(clock,slow,Times::default()));
+        assert!(!log.record(clock+INTERVAL,slow,Times::default()));
+        assert!(!log.record(clock+INTERVAL*2,slow,Times::default()));
+        assert_eq!(log.suppressed,2);
+        receiver.try_recv().unwrap();
+        assert!(log.record(clock+INTERVAL*3,slow,Times::default()));
+        assert_eq!(receiver.try_recv().unwrap().suppressed,2);
+        drop(receiver);
+        assert!(!log.record(clock+INTERVAL*4,slow,Times::default()));
+        assert_eq!(log.suppressed,1);
+        let (sender, receiver)=mpsc::sync_channel(1);
+        log.sink=Sink(Some(sender));
+        assert!(log.record(clock+INTERVAL*5,slow,Times::default()));
+        assert_eq!(receiver.try_recv().unwrap().suppressed,1);
+        log.sink=Sink(None);
+        assert!(!log.record(clock+INTERVAL*6,slow,Times::default()));
+        assert_eq!(log.suppressed,1);
+    }
+
+    #[test]
+    fn blocked_writer_has_only_one_queued_record_and_counts_full_drops() {
+        let (entered,waiting)=mpsc::channel();
+        let (release,blocked)=mpsc::channel::<()>();
+        let sink=Sink::test_writer(move |_| {
+            let _=entered.send(());
+            let _=blocked.recv();
+            Ok(())
+        });
+        let mut log=Reporter::new(sink);
+        let clock=Instant::now();
+        let slow=Duration::from_secs(2);
+        assert!(log.record(clock,slow,Times::default()));
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(log.record(clock+INTERVAL,slow,Times::default()));
+        assert!(!log.record(clock+INTERVAL*2,slow,Times::default()));
+        assert!(!log.record(clock+INTERVAL*3,slow,Times::default()));
+        assert_eq!(log.suppressed,2);
+        assert!(matches!(waiting.try_recv(),Err(mpsc::TryRecvError::Empty)));
+        drop(release); // Unblock the test-only sink only after all assertions.
     }
 
     #[test]

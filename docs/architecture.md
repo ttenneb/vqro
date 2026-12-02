@@ -73,9 +73,14 @@ runtime resources remain visible while their facts are still relevant. See the p
 
 ### Slow commit diagnostics
 
-Completed admitted commits taking more than one second from submit emit a best-effort `vqro: slow_commit`
-core-log line, at most once per second per committer. `suppressed` counts intervening slow completions (not fast
-commits); the next emitted line carries and resets it. There is no timeout, retry, payload or policy change.
+Completed admitted commits taking more than one second from submit offer a fixed-size diagnostic record,
+at most once per second per committer, **after** receipt completion and release of request/byte permits. The
+producer only uses nonblocking `try_send`: full/unavailable handoffs are dropped and counted with rate-suppressed
+slow completions in the next accepted record's `suppressed` field (fast commits do not clear it). One process-wide
+detached diagnostics thread formats and writes the best-effort `vqro: slow_commit` core-log line, at most once
+per second, with at most one queued record and one in flight. There are no per-line tasks and no commit/shutdown
+join: a blocked log sink cannot hold up the committer. Output can be lost on sink errors or process exit.
+There is no timeout, retry, payload or policy change.
 Fixed fields report monotonic milliseconds for total, queue (submit to dequeue), blocking persistence, adoption,
 after-adopt hook and receipt send; `other_ms` covers residual preparation/scheduling. Persistence includes nested
 `temp_sync_ms`, `rename_ms` and `dir_sync_ms`, accumulated on the blocking writer thread, including recovery
@@ -83,8 +88,8 @@ backup/parent barriers. On Windows, rename includes the write-through move and d
 `slow` names the largest exclusive component, separating the I/O substages from other persistence work.
 The line is bounded to 300 bytes including newline; durations saturate at u32::MAX milliseconds. Receipt timing
 is the committer's one-shot completion, **not** socket delivery or caller acknowledgement. Errors/retirement are
-also timed after dequeue; no line appears until the attempt completes. These diagnostics add no workspace locks,
-awaits or changes to durability/order/results.
+also timed after dequeue; no record is offered until the attempt completes and releases its permits. These
+diagnostics add no workspace locks, awaits or changes to durability/order/results.
 
 ## Commands, UI and recovery
 
