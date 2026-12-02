@@ -496,6 +496,9 @@ def profile(plan, core, repo, fixture, root, loaded):
                         with lock:
                             record_call(result, 'operational.snapshot', elapsed, plan['budgets']['call_max_ms'], kind='paused_reader_including_deliberate_pause')
                         slow.close()
+                    # The completed reply is not cycle state. Release both wire and decoded
+                    # frames before sampling/spacing the next cycle; continuous peaks stay recorded.
+                    del data, reply, part
                     result['cycle_rss'].append(rss_family(instance.process.pid))
             except Exception as error:
                 fail('snapshot', error)
