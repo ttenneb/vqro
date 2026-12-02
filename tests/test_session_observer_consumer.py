@@ -132,7 +132,9 @@ class Consumer(unittest.TestCase):
         state['candidates'][next(iter(state['candidates']))]['end_observed'] = True
         self.observer = Observer(self.ext)
         self.assertEqual(self.status()['events_observed'], [])
-        self.assertTrue(all('end_observed' not in c for c in self.ext.entries[PREFIX + 'r1']['value']['candidates'].values()))
+        # Raw history is retained as unverified evidence, not transformed/cleaned into a new seal.
+        self.assertNotIn('r1', self.observer.confirmed)
+        self.assertIsNone(self.observer.inspect({'resource': 'r1'})['selection'])
 
     def test_actual_matching_end_packet_is_public_coverage(self):
         self.emit()
@@ -166,6 +168,59 @@ class Consumer(unittest.TestCase):
         self.assertIn('profile_changed_or_revoked', result['issues'])
         self.assertEqual(result['profile_registry_version'], fresh['version'])
         self.assertTrue(self.ext.entries[REGISTRY]['value']['profiles'][0]['enabled'])
+
+    def restore_after_startup(self, mutate):
+        self.emit()
+        self.assertEqual(self.observer.inspect({'resource': 'r1'})['status'], 'unique')
+        restored = copy.deepcopy(self.ext.entries[PREFIX + 'r1'])
+        mutate(restored['value'])
+        self.ext.entries.pop(PREFIX + 'r1')
+        self.observer = Observer(self.ext)
+        self.assertNotIn('r1', self.observer.confirmed)
+        self.ext.entries[PREFIX + 'r1'] = restored
+
+    def test_same_binding_restored_raw_cannot_be_sealed_by_registry_update(self):
+        self.restore_after_startup(lambda state: None)
+        self.observer.on_event('entries', {'changes': [{'key': REGISTRY}]})
+        self.assertNotIn('r1', self.observer.confirmed)
+        self.assertNotEqual(self.observer.inspect({'resource': 'r1'})['status'], 'unique')
+
+    def test_raw_retired_writer_cannot_suppress_genuine_end_then_seal_unique(self):
+        def mutate(state):
+            next(iter(state['candidates'].values()))['retired_writers'] = ['emitter']
+        self.restore_after_startup(mutate)
+        self.emit(event='end')
+        result = self.observer.inspect({'resource': 'r1'})
+        self.assertNotEqual(result['status'], 'unique')
+        self.assertIsNone(result['selection'])
+        self.assertEqual(self.ext.entries[PREFIX + 'r1']['value']['candidates'], {})
+
+    def test_raw_artifact_cannot_survive_a_genuine_start_without_packet_proof(self):
+        def mutate(state):
+            next(iter(state['candidates'].values()))['artifacts'] = {
+                'v': 1, 'launch': 'raw-not-verified', 'bundle_sha256': 'a' * 64}
+        self.restore_after_startup(mutate)
+        self.emit()
+        result = self.observer.inspect({'resource': 'r1'})
+        self.assertNotEqual(result['status'], 'unique')
+        self.assertTrue(all(not candidate.get('artifacts') for candidate in
+                            self.ext.entries[PREFIX + 'r1']['value']['candidates'].values()))
+
+    def test_startup_never_seals_raw_candidates_or_writer_tombstones(self):
+        self.emit()
+        self.observer = Observer(self.ext)
+        self.assertNotIn('r1', self.observer.confirmed)
+        self.assertIsNone(self.observer.inspect({'resource': 'r1'})['selection'])
+        self.assertEqual(self.status()['events_observed'], [])
+
+    def test_unsealed_raw_finished_history_is_warning_not_proven_ended(self):
+        self.emit()
+        next(iter(self.ext.entries[PREFIX + 'r1']['value']['candidates'].values()))['lifecycle'] = 'ended'
+        self.ext.resources['r1']['state'] = 'finished'
+        self.observer = Observer(self.ext)
+        self.assertEqual(self.status()['observation'], 'ambiguous')
+        self.assertEqual(self.status()['events_observed'], [])
+        self.assertIn('history_unconfirmed', self.status()['reasons'])
 
     def test_read_inspection_cannot_publish_or_mint_an_identity(self):
         count = len(self.ext.transactions)

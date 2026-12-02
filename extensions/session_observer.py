@@ -49,10 +49,15 @@ class Observer:
             try:
                 entry = self.ext.vqro.call('workspace.get', {'key': key})
                 previous = entry.get('value') if entry else None
-                changed = resource in self.confirmed and previous != self.confirmed[resource]
-                result = transform(previous)
-                if changed and result is not None:
-                    result = mark_gap(result, self.profiles(), 'history_changed')
+                sealed = self.confirmed.get(resource)
+                trusted = valid_state(sealed) and previous == sealed
+                changed = resource in self.confirmed and not trusted
+                unconfirmed = entry is not None and not trusted
+                # Raw/restored/tampered rows are evidence only: never seed candidates, tombstones,
+                # artifacts or coverage from them, even on the first same-binding update/restart.
+                result = transform(copy.deepcopy(sealed) if trusted else None)
+                if (changed or unconfirmed) and result is not None:
+                    result = mark_gap(result, self.profiles(), 'history_changed' if changed else 'history_unconfirmed')
                 if result is None:
                     return
                 if result != previous:
@@ -137,6 +142,15 @@ class Observer:
                 record = confirmed  # workspace edits cannot manufacture observed event/trust evidence
             resource = self.ext.resources.get(record['binding']['resource']) or {}
             live_terminal = resource.get('state') == 'live' and resource.get('available') is True
+            if not valid_state(confirmed):
+                # Raw history may explain an unverified warning, never observed/ended/loaded facts.
+                identifiers = set(record['seen_profiles']) | {c['profile'] for c in record['candidates'].values()}
+                for ident in identifiers & rows.keys():
+                    row = rows[ident]
+                    row['observation'] = 'ambiguous'
+                    row['ambiguous_panes'] += int(live_terminal)
+                    row['reasons'] = sorted(set(row['reasons']) | {'history_unconfirmed'})[:16]
+                continue
             state = reconcile_profiles(record, profiles)
             if record['binding']['resource'] in self.failed or self.failure_overflow or changed:
                 state = mark_gap(state, profiles, 'consumer_unconfirmed')

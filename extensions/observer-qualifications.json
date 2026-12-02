@@ -16,9 +16,9 @@
       "observer_sha256": "5ee05ab359ea3bb6857759675fc9d5ff9e60cdd033e8512e30632ecf70087d1c",
       "native_receipt": {"name": "pi-tui.json", "sha256": "4338229d51e0cdec4be0deceb42b720e5284d5ae9f9237ef0ca1a5eb478b8610", "model_turns": 0, "tested_events": ["start", "new", "resume", "fork", "reload", "normal-quit"]},
       "evidence": {
-        "events": {"start": "observer-evidence/qualification.json#pi.native_receipt", "end": "observer-evidence/qualification.json#pi.native_receipt", "unknown": "observer-evidence/qualification.json#provenance.unknown"},
-        "tests": "observer-evidence/qualification.json#provenance.tests", "gate": "observer-evidence/qualification.json#provenance.quick",
-        "reviews": ["observer-evidence/qualification.json#provenance.component_review", "observer-evidence/qualification.json#provenance.assembly_review"],
+        "events": {"start": "observer-evidence/qualification.json", "end": "observer-evidence/qualification.json", "unknown": "observer-evidence/qualification.json"},
+        "tests": "observer-evidence/qualification.json", "gate": "observer-evidence/qualification.json",
+        "reviews": ["observer-evidence/qualification.json"],
         "native_trust": {"state": "not-applicable", "evidence": []}
       }
     },
@@ -27,9 +27,9 @@
       "observer_sha256": "5ee05ab359ea3bb6857759675fc9d5ff9e60cdd033e8512e30632ecf70087d1c",
       "native_receipt": {"name": "pi1-tui.json", "sha256": "06620d175d8a0cd3c1d78a8bafb29549942e09c29f035a8d1102abc0b23135ae", "model_turns": 0, "tested_events": ["start", "new", "resume", "fork", "reload", "normal-quit"]},
       "evidence": {
-        "events": {"start": "observer-evidence/qualification.json#pi1.native_receipt", "end": "observer-evidence/qualification.json#pi1.native_receipt", "unknown": "observer-evidence/qualification.json#provenance.unknown"},
-        "tests": "observer-evidence/qualification.json#provenance.tests", "gate": "observer-evidence/qualification.json#provenance.quick",
-        "reviews": ["observer-evidence/qualification.json#provenance.component_review", "observer-evidence/qualification.json#provenance.assembly_review"],
+        "events": {"start": "observer-evidence/qualification.json", "end": "observer-evidence/qualification.json", "unknown": "observer-evidence/qualification.json"},
+        "tests": "observer-evidence/qualification.json", "gate": "observer-evidence/qualification.json",
+        "reviews": ["observer-evidence/qualification.json"],
         "native_trust": {"state": "not-applicable", "evidence": []}
       }
     }

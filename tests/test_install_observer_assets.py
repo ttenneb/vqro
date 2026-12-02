@@ -45,6 +45,12 @@ class Packaging(unittest.TestCase):
             self.assertEqual(row['plugin']['sha256'], assets.digest((self.destination / row['plugin']['path']).read_bytes()))
             self.assertEqual(row['evidence'][0]['resume'], 'unqualified')
             self.assertEqual(row['evidence'][0]['native_mode'], 'tui')
+            evidence = row['evidence'][0]
+            references = [evidence['source']['path'], evidence['tests'], evidence['gate'],
+                          *evidence['events'].values(), *evidence['reviews']]
+            for reference in references:
+                self.assertNotIn('#', reference, 'receipt ABI is a plain packaged path, not a new fragment resolver')
+                self.assertTrue((self.destination / reference).is_file(), reference)
         for name in ('claude', 'codex'):
             row = catalogue['runtimes'][name]
             self.assertFalse(row['qualified'])
