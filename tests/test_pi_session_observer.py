@@ -58,6 +58,29 @@ class PiSessionObserver(unittest.TestCase):
                 self.assertEqual(receipt['events'], ['start'] if kind == 'startup' else ['start', 'end'])
                 self.assertEqual(receipt['native_execution'], 'fixture-only')
 
+    def test_publication_failure_diagnostics(self):
+        from pi_session_tui import publication_diagnostics
+        installed = Path('/owned/config/extensions/vqro-session.ts')
+        native = {'factory_entered_unix_ms': 1000, 'session_start_unix_ms': 1100, 'mode': 'tui'}
+        trace = [{'stage': 'connection_accepted', 'elapsed_ms': 120},
+                 {'stage': 'hello_received', 'elapsed_ms': 130},
+                 {'stage': 'hello_reply_sent', 'elapsed_ms': 131}]
+        diagnostic = publication_diagnostics(trace, native, True, b'', installed)
+        self.assertEqual(diagnostic['stage'], 'hello_received_without_publication')
+        self.assertEqual(diagnostic['audit_extension'], native)
+        self.assertTrue(diagnostic['ordinary_extension_loaded'])
+        self.assertEqual(diagnostic['cause'], 'not-established')
+        self.assertFalse(diagnostic['native_observer_factory_seen'])
+        timing = (str(installed) + ' module import: 11ms\n  ' + str(installed) + ' factory: 3ms\n').encode()
+        diagnostic = publication_diagnostics([], native, True, timing, installed)
+        self.assertEqual(diagnostic['stage'], 'native_observer_factory_seen_without_transport')
+        self.assertEqual(diagnostic['native_observer_factory_ms'], 3)
+        self.assertEqual(diagnostic['native_observer_module_import_ms'], 11)
+        self.assertEqual(publication_diagnostics([], None, False, b'', installed)['stage'],
+                         'no_native_start_audit_or_transport')
+        trace.append({'stage': 'publication_received', 'elapsed_ms': 140})
+        self.assertEqual(publication_diagnostics(trace, native, True, b'', installed)['stage'], 'publication_received')
+
     def qualify_sdk(self, variable, profile, version, cli=False, tui=False, exact_session=False):
         package = os.environ.get(variable)
         if not package:

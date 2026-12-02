@@ -134,6 +134,18 @@ narrow receipts. Native initial source remains startup (not fabricated resume). 
 saved-session startup/quit, not core/bundle/installer or arbitrary human/provider configuration. The unrelated
 extension sentinel proves ordinary extension loading is not globally disabled, not real provider authentication.
 
+Coordinator acceptance preserves the residual: **"first suite run 9/10 (1 unexplained Pi 0.87.0 zero-packet miss);
+then 20/20 exact-session runs (10 per version); failure mode UNKNOWN".** The first suite mixed exact-session and
+other controls; it is not a set of 10 exact-session attempts. Two isolated independent Pi positives also remain
+separate. Cause is unproven; no retry/replay or producer budget change was added, and missing publication never
+confirms a restored identity.
+
+Failure receipts now always include the independent audit factory/session-start timestamps, ordinary extension
+load marker, native PI_TIMING observer module-import/factory labels when emitted, and receiver connection,
+hello/reply, publication/reply/close timestamps. Stages remain observations, not inferred native invocation
+order or a guessed timeout cause. Native timing output is test-only instrumentation and may affect timing;
+missing native labels mean unknown, not proof the observer did not load. Canonical observer bytes stay unchanged.
+
 ## Filesystem lifetime correction
 
 Platform review found async marker IO retained natural Node exit past the logical budget and synchronous

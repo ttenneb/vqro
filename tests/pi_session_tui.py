@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import shutil
 import signal
@@ -20,6 +21,33 @@ import time
 
 class ControlFailure(RuntimeError):
     pass
+
+
+def publication_diagnostics(trace, audit, ordinary_loaded, screen, installed):
+    """Observation stages only; absence never fabricates a producer timeout/load cause."""
+    methods = [row['stage'] for row in trace]
+    plain = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', screen).decode('utf-8', 'replace')
+    factory = re.search(re.escape(str(installed)) + r' factory: ([0-9]+)ms', plain)
+    imported = re.search(re.escape(str(installed)) + r' module import: ([0-9]+)ms', plain)
+    if 'publication_received' in methods:
+        stage = 'publication_received'
+    elif 'hello_received' in methods:
+        stage = 'hello_received_without_publication'
+    elif 'connection_accepted' in methods:
+        stage = 'connection_accepted_without_hello'
+    elif factory:
+        stage = 'native_observer_factory_seen_without_transport'
+    elif audit and audit.get('session_start_unix_ms') is not None:
+        stage = 'native_session_start_audited_observer_transport_absent'
+    else:
+        stage = 'no_native_start_audit_or_transport'
+    return {'stage': stage, 'wire_trace': trace, 'native_timing_enabled': True,
+            'native_observer_factory_seen': factory is not None,
+            'native_observer_factory_ms': int(factory.group(1)) if factory else None,
+            'native_observer_module_import_seen': imported is not None,
+            'native_observer_module_import_ms': int(imported.group(1)) if imported else None,
+            'audit_extension': audit, 'ordinary_extension_loaded': ordinary_loaded,
+            'cause': 'not-established', 'timing_scope': 'receiver receipt/native diagnostic labels; not invocation order'}
 
 
 def run(package, profile, exact_session=False):
@@ -71,13 +99,16 @@ def run(package, profile, exact_session=False):
         # Audit genuine idle TUI context/no model turn. Built-in model metadata is not a model call or login.
         (config / 'extensions' / 'qualification-audit.ts').write_text(
             'import fs from "node:fs"; export default function(pi) {'
-            'pi.on("session_start",(_event,ctx)=>{fs.writeFileSync(' + json.dumps(str(audit)) + ',JSON.stringify('
-            '{mode:ctx.mode,has_ui:ctx.hasUI,is_idle:ctx.isIdle(),model_present:ctx.model!==undefined&&ctx.model!==null}),{mode:0o600});});'
+            'const state={factory_entered_unix_ms:Date.now()};const save=()=>fs.writeFileSync('
+            + json.dumps(str(audit)) + ',JSON.stringify(state),{mode:0o600});save();'
+            'pi.on("session_start",(_event,ctx)=>{Object.assign(state,'
+            '{session_start_unix_ms:Date.now(),mode:ctx.mode,has_ui:ctx.hasUI,is_idle:ctx.isIdle(),'
+            'model_present:ctx.model!==undefined&&ctx.model!==null});save();});'
             'pi.on("before_agent_start",()=>{fs.writeFileSync(' + json.dumps(str(model_audit)) + ',"unexpected",{mode:0o600});});}',
             encoding='utf-8')
         env = {'HOME': str(home), 'PATH': os.environ.get('PATH', ''), 'TERM': 'xterm-256color',
                'PI_OFFLINE': '1', 'PI_SKIP_VERSION_CHECK': '1', 'PI_TELEMETRY': '0',
-               'PI_CODING_AGENT_DIR': str(config), 'NODE_NO_WARNINGS': '1'}
+               'PI_CODING_AGENT_DIR': str(config), 'NODE_NO_WARNINGS': '1', 'PI_TIMING': '1'}
         version = subprocess.run([node, str(cli), '--version'], cwd=cwd, env=env, capture_output=True,
                                  text=True, timeout=10)
         receipt['version_stdout'] = version.stdout
@@ -135,7 +166,9 @@ console.log(JSON.stringify({file:m.getSessionFile(),id:m.getSessionId(),entry}))
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 120, 0, 0))
         os.set_blocking(master, False)
         selector.register(master, selectors.EVENT_READ, 'pty')
-        peers, packets = {}, []
+        peers, packets, wire_trace = {}, [], []
+        def trace(stage):
+            wire_trace.append({'stage': stage, 'elapsed_ms': (time.monotonic() - began) * 1000})
         screen, screen_hash = bytearray(), hashlib.sha256()
         child_status = None
 
@@ -153,6 +186,7 @@ console.log(JSON.stringify({file:m.getSessionFile(),id:m.getSessionId(),entry}))
                 for key, _ in selector.select(min(0.05, max(0, end - time.monotonic()))):
                     if key.data == 'listener':
                         peer, _ = listener.accept()
+                        trace('connection_accepted')
                         peer.setblocking(False)
                         peers[peer] = bytearray()
                         selector.register(peer, selectors.EVENT_READ, 'peer')
@@ -179,6 +213,7 @@ console.log(JSON.stringify({file:m.getSessionFile(),id:m.getSessionId(),entry}))
                         except ConnectionResetError:
                             data = b''
                         if not data:
+                            trace('connection_closed')
                             selector.unregister(peer)
                             peer.close()
                             peers.pop(peer, None)
@@ -191,6 +226,7 @@ console.log(JSON.stringify({file:m.getSessionFile(),id:m.getSessionId(),entry}))
                             peers[peer] = bytearray(tail)
                             row = json.loads(line)
                             if row['method'] == 'hello':
+                                trace('hello_received')
                                 if set(row['params']) != {'client', 'observation_context'}:
                                     raise AssertionError('unexpected identity or authority fields')
                                 result = {'provides': ['ability/vqro.terminal-observation@1'], 'observation': {
@@ -199,10 +235,12 @@ console.log(JSON.stringify({file:m.getSessionFile(),id:m.getSessionId(),entry}))
                             else:
                                 if row['method'] != 'terminal.observe' or row['params']['stream'] != 'agent-session':
                                     raise AssertionError('unexpected observer authority/stream')
+                                trace('publication_received')
                                 packets.append(row['params']['payload'])
                                 result = {'outcome': 'observed', 'seq': len(packets)}
                             try:
                                 peer.sendall((json.dumps({'id': row['id'], 'result': result}) + '\n').encode())
+                                trace('hello_reply_sent' if row['method'] == 'hello' else 'publication_reply_sent')
                             except (BrokenPipeError, ConnectionResetError):
                                 pass  # shutdown write can precede process exit; no fabricated ACK or event
                 child_poll()
@@ -338,6 +376,13 @@ console.log(JSON.stringify({file:m.getSessionFile(),id:m.getSessionId(),entry}))
                         receipt['reason'] = str(error)
                 else:
                     receipt['reason'] = 'tui_not_idle_or_requires_model_turn'
+            audit_state = None
+            if audit.is_file():
+                try:
+                    audit_state = json.loads(audit.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    audit_state = {'read_error': True}
+            receipt['diagnostics'] = publication_diagnostics(wire_trace, audit_state, other_extension.is_file(), bytes(screen), installed)
             receipt['model_turns'] = int(model_audit.exists())
             receipt['exit_code'] = child_status
             receipt['rendered_tui_bytes'] = len(screen)
