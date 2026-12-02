@@ -66,8 +66,12 @@ never an old match. Setup (including canonicalization/create/write) and cleanup 
 caller wait; nonce content is fixed at 65 bytes. A single worker/lease remains occupied until late IO and
 cleanup finish, so reconnect cannot grow workers or files when a filesystem stalls. Startup never joins that
 worker. Physical syscalls are not safely cancellable: timeout returns unknown, not a success or claimed
-rollback. Cleanup is attempted with at most one retry and bounded diagnostics; unconfirmed cleanup
-cannot authorize yes.
+rollback. Cleanup is attempted with at most one retry. Unconfirmed cleanup after a setup error or returned
+unlink failures keeps the reservation disabled for this adapter; reconnect cannot leave more files. Only a
+confirmed removal releases the reservation. Diagnostics set fixed category bits and wake one logger, never
+write stderr on the caller or cleanup worker. At most six categories coalesce (plus one mask being drained),
+with no per-timeout logging tasks. Blocked/broken sinks may lose/delay best-effort diagnostics, but cannot
+block the caller, panic it or prevent the removal retry. Unconfirmed cleanup cannot authorize yes.
 
 OS family is read with native file.read `/proc/sys/kernel/ostype` when available (exact Linux). Only when that
 cannot establish family does the probe use argv-only `uname -s`, then the Windows registry query if needed.

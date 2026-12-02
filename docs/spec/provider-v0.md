@@ -640,7 +640,11 @@ parameters remain ignorable; this adds no core sizing arbitration.
   caller budget and a fixed 65-byte nonce. One worker/one live lease spans setup through cleanup, so a
   stuck filesystem cannot grow worker/challenge counts on reconnect. Physical syscalls cannot be safely
   cancelled: late work stays on that bounded worker, new setup is refused while busy, and timeout/failure
-  gives unknown. Removal retries at most once, with bounded diagnostics; failed/unconfirmed cleanup
+  gives unknown. Removal retries at most once. Failed/unconfirmed setup cleanup or removal keeps the
+  reservation disabled for that adapter, so repeated reconnects cannot accumulate nonce files; only
+  confirmed removal releases it. Diagnostics are nonfatal atomic category handoffs to one logger with a
+  fixed six-category coalescing buffer, never caller-side stderr IO or per-timeout logging tasks. A blocked
+  or broken log sink cannot delay a caller or abort the cleanup retry. Failed/unconfirmed cleanup
   cannot yield yes. Facts include the core epoch, fresh probe connection id and challenged root; raw nonce
   values are not published. Generic core-assigned `provider_generation` on each resource identifies which
   provider registration published its facts. `Extension.files_shared_posix(resource)` yields yes/no/unknown,

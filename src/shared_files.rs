@@ -1,7 +1,9 @@
 //! Ephemeral read-only backend challenge. This observes one state-directory path,
 //! not machine identity, arbitrary paths, or continuing filesystem reachability.
 mod local;
+mod diagnostics;
 pub use local::{BoundedFiles, Challenge};
+pub(crate) use diagnostics::{note as diagnostic, Diagnostic};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 #[cfg(unix)]
@@ -33,17 +35,24 @@ impl SharedFiles {
 
 /// NamedTempFile removes the nonce on completion, cancellation or reconnect.
 /// No expected nonce is published in facts, history or logs.
+#[derive(Debug)]
+struct SetupError { removed: bool }
+// A returned filesystem error is not proof that creation left no file.
+impl From<io::Error> for SetupError { fn from(_: io::Error) -> Self { Self { removed: false } } }
+#[derive(Clone, Copy)]
+struct Removal { clean: bool, confirmed: bool }
+
 struct FileChallenge {
     file: tempfile::NamedTempFile,
     expected: String,
     proof: SharedFiles,
 }
 impl FileChallenge {
-    fn new(root: &Path, epoch: &str) -> io::Result<Self> {
-        if epoch.is_empty() || epoch.len() > 256 { return Err(io::Error::other("missing core epoch")); }
+    fn new(root: &Path, epoch: &str) -> Result<Self, SetupError> {
+        if epoch.is_empty() || epoch.len() > 256 { return Err(io::Error::other("missing core epoch").into()); }
         let root = root.canonicalize()?;
         #[cfg(not(unix))]
-        { let _ = root; return Err(io::Error::other("0600 challenge unsupported on this platform")); }
+        { let _ = root; return Err(io::Error::other("0600 challenge unsupported on this platform").into()); }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -58,48 +67,66 @@ impl FileChallenge {
                 file.write_all(expected.as_bytes())?;
                 file.flush()
             })();
-            if let Err(error) = setup { let _ = remove_nonce(file); return Err(error); }
+            if setup.is_err() { return Err(SetupError { removed: remove_nonce(file).confirmed }); }
             Ok(Self { file, expected, proof: SharedFiles { state: "unknown".into(), epoch: epoch.into(), connection, root: Some(root_text), source: Some("probe".into()) } })
         }
     }
     fn path(&self) -> &Path { self.file.path() }
     /// Consumes and removes the nonce immediately after readback, not after registration.
-    fn finish(self, observed: Option<&str>, os_family: &str) -> SharedFiles {
+    fn finish(self, observed: Option<&str>, os_family: &str) -> (SharedFiles, bool) {
+        self.finish_with(observed, os_family, remove_nonce)
+    }
+    fn finish_with(self, observed: Option<&str>, os_family: &str, remove: impl FnOnce(tempfile::NamedTempFile) -> Removal) -> (SharedFiles, bool) {
         let Self { file, expected, mut proof } = self;
         proof.state = match observed {
             Some(text) if text == expected => match os_family { "posix" => "yes", "windows" => "no", _ => "unknown" },
             Some(_) => "no",
             None => "unknown",
         }.into();
-        if remove_nonce(file).is_err() { proof.state = "unknown".into(); }
-        proof
+        let removal = remove(file);
+        if !removal.clean { proof.state = "unknown".into(); }
+        (proof, removal.confirmed)
     }
 }
 
-fn remove_nonce(file: tempfile::NamedTempFile) -> io::Result<()> {
+fn remove_attempts(mut remove: impl FnMut() -> io::Result<()>) -> Removal {
+    if remove().is_ok() { return Removal { clean: true, confirmed: true }; }
+    diagnostic(Diagnostic::RemovalRetry);
+    let confirmed = match remove() { Ok(()) => true, Err(error) => error.kind() == io::ErrorKind::NotFound };
+    if !confirmed { diagnostic(Diagnostic::RemovalUnknown); }
+    Removal { clean: false, confirmed }
+}
+fn remove_nonce(file: tempfile::NamedTempFile) -> Removal {
     let path = file.path().to_owned();
-    match file.close() {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            eprintln!("vqro: local nonce removal failed; retrying once");
-            if let Err(retry) = std::fs::remove_file(path) {
-                if retry.kind() != io::ErrorKind::NotFound { eprintln!("vqro: local nonce removal remains unconfirmed"); }
-            }
-            Err(error) // an initially failed cleanup never authorizes yes
-        }
-    }
+    let mut file = Some(file);
+    remove_attempts(|| match file.take() { Some(file) => file.close(), None => std::fs::remove_file(&path) })
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]
+    fn returned_unlink_errors_retry_once_nonfatally() {
+        diagnostics::initialize();
+        let mut calls = 0;
+        let failed = remove_attempts(|| { calls += 1; Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected unlink error")) });
+        assert_eq!(calls, 2);
+        assert!(!failed.clean && !failed.confirmed);
+        let mut calls = 0;
+        let recovered = remove_attempts(|| {
+            calls += 1;
+            if calls == 1 { Err(io::Error::new(io::ErrorKind::PermissionDenied, "first unlink error")) } else { Ok(()) }
+        });
+        assert_eq!(calls, 2);
+        assert!(!recovered.clean && recovered.confirmed); // unknown, but no retained file
+    }
+    #[test]
     fn matching_nonce_with_unknown_os_cannot_claim_a_negative_posix_fact() {
         let root = tempfile::tempdir().unwrap();
         for (family, expected) in [("unknown", "unknown"), ("future-os", "unknown"), ("windows", "no"), ("posix", "yes")] {
             let challenge = FileChallenge::new(root.path(), "epoch").unwrap();
             let text = std::fs::read_to_string(challenge.path()).unwrap();
-            assert_eq!(challenge.finish(Some(&text), family).state, expected);
+            assert_eq!(challenge.finish(Some(&text), family).0.state, expected);
         }
     }
     #[test]
@@ -110,13 +137,13 @@ mod tests {
         let path = first.path().to_owned();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let text = std::fs::read_to_string(&path).unwrap();
-        let proof = first.finish(Some(&text), "posix");
+        let proof = first.finish(Some(&text), "posix").0;
         assert_eq!(proof.state, "yes");
         assert!(!path.exists());
         assert!(!serde_json::to_string(&proof).unwrap().contains(text.trim()));
         let second = FileChallenge::new(root.path(), "epoch").unwrap();
         let second_path = second.path().to_owned();
-        let rejected = second.finish(Some(&text), "posix");
+        let rejected = second.finish(Some(&text), "posix").0;
         assert_eq!(rejected.state, "no");
         assert_ne!(proof.connection, rejected.connection);
         assert!(!second_path.exists());

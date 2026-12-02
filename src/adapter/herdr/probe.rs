@@ -9,11 +9,25 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 pub struct ProbeRoot { pub state_dir: PathBuf, pub epoch: String, files: Option<Arc<BoundedFiles>> }
 impl ProbeRoot {
     pub fn new(state_dir: PathBuf, epoch: String) -> Self {
-        let files = BoundedFiles::new().map_err(|_| eprintln!("vqro: local nonce worker could not start; result unknown")).ok();
+        let files = worker_result(BoundedFiles::new());
         Self { state_dir, epoch, files }
     }
     #[cfg(test)]
     pub(super) fn pending_local(&self) -> bool { self.files.as_ref().is_some_and(|files| files.is_busy()) }
+}
+fn worker_result(result: std::io::Result<Arc<BoundedFiles>>) -> Option<Arc<BoundedFiles>> {
+    result.map_err(|_| crate::shared_files::diagnostic(crate::shared_files::Diagnostic::Worker)).ok()
+}
+#[cfg(test)]
+mod worker_error_tests {
+    use super::*;
+    #[test]
+    fn worker_start_failure_is_unknown_without_caller_sink_io() {
+        let _initialize_logger = BoundedFiles::new().unwrap();
+        let start = std::time::Instant::now();
+        assert!(worker_result(Err(std::io::Error::other("injected worker allocation failure"))).is_none());
+        assert!(start.elapsed() < Duration::from_millis(500));
+    }
 }
 #[derive(Default)]
 pub(super) struct Observation { pub machine: Machine, pub files_shared: SharedFiles }

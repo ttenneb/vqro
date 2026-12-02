@@ -1,6 +1,6 @@
 //! Caller-bounded local IO. One lease spans setup through cleanup, so a stuck
 //! filesystem cannot create unbounded workers or challenges on reconnect.
-use super::{FileChallenge, SharedFiles};
+use super::{FileChallenge, SharedFiles, SetupError, diagnostic, Diagnostic};
 use std::{io, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}, time::Duration};
 use tokio::sync::oneshot;
 const STEP: Duration = Duration::from_secs(1);
@@ -9,16 +9,21 @@ type Job = Box<dyn FnOnce() + Send>;
 struct Lease(Arc<AtomicBool>);
 impl Drop for Lease { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
 
-pub struct BoundedFiles { queue: mpsc::SyncSender<Job>, busy: Arc<AtomicBool> }
+pub struct BoundedFiles {
+    queue: mpsc::SyncSender<Job>, busy: Arc<AtomicBool>,
+    setup: fn(&Path, &str) -> Result<FileChallenge, SetupError>,
+    finish: fn(FileChallenge, Option<&str>, &str) -> (SharedFiles, bool),
+}
 impl BoundedFiles {
     pub fn new() -> io::Result<Arc<Self>> {
+        super::diagnostics::initialize();
         let (queue, receiver) = mpsc::sync_channel::<Job>(1);
         // Deliberately not spawn_blocking: runtime shutdown must not join a
         // filesystem syscall that cannot be safely cancelled.
         std::thread::Builder::new().name("vqro-files-probe".into()).spawn(move || {
             while let Ok(job) = receiver.recv() { job(); }
         })?;
-        Ok(Arc::new(Self { queue, busy: Arc::new(AtomicBool::new(false)) }))
+        Ok(Arc::new(Self { queue, busy: Arc::new(AtomicBool::new(false)), setup: FileChallenge::new, finish: FileChallenge::finish }))
     }
     #[cfg(test)]
     pub(crate) fn is_busy(&self) -> bool { self.busy.load(Ordering::Acquire) }
@@ -31,7 +36,7 @@ impl BoundedFiles {
                 // destructors on the caller. Retain the one job/lease, disable
                 // new setup and report unconfirmed cleanup, rather than block.
                 std::mem::forget(error);
-                eprintln!("vqro: local nonce worker unavailable; cleanup unconfirmed");
+                diagnostic(Diagnostic::Queue);
                 false
             }
         }
@@ -44,16 +49,23 @@ impl BoundedFiles {
         let (reply, result) = oneshot::channel();
         if !self.submit(Box::new(move || {
             if reply.is_closed() { return; } // no stale deferred create after timeout
-            let challenge = FileChallenge::new(&root, &epoch).map_err(|_| eprintln!("vqro: local nonce setup failed; result unknown")).ok().map(|file| Challenge {
-                file: Some(file), lease: Some(lease), worker,
-            });
+            let challenge = match (worker.setup)(&root, &epoch) {
+                Ok(file) => Some(Challenge { file: Some(file), lease: Some(lease), worker }),
+                Err(error) => {
+                    diagnostic(Diagnostic::Setup);
+                    // A returned setup error may still leave a nonce behind.
+                    // Disable this adapter's new challenges unless removal was confirmed.
+                    if !error.removed { std::mem::forget(lease); }
+                    None
+                }
+            };
             // If the caller timed out during a syscall, dropping the late guard
             // queues cleanup on this same worker; no stale proof can escape.
             let _ = reply.send(challenge);
         })) { return None; }
         match tokio::time::timeout(STEP, result).await {
             Ok(Ok(challenge)) => challenge,
-            _ => { eprintln!("vqro: local nonce setup failed or timed out; result unknown"); None }
+            _ => { diagnostic(Diagnostic::Setup); None }
         }
     }
 }
@@ -64,9 +76,11 @@ impl Challenge {
     fn cleanup(&mut self, observed: Option<String>, family: String, reply: Option<oneshot::Sender<SharedFiles>>) -> bool {
         let Some(file) = self.file.take() else { return false; };
         let lease = self.lease.take();
+        let finish = self.worker.finish;
         self.worker.submit(Box::new(move || {
-            let result = file.finish(observed.as_deref(), &family);
-            drop(lease); // cleanup completed before a new connection may set up
+            let (result, removed) = finish(file, observed.as_deref(), &family);
+            if removed { drop(lease); }
+            else { std::mem::forget(lease); } // no reconnect growth while a nonce may remain
             if let Some(reply) = reply { let _ = reply.send(result); }
         }))
     }
@@ -76,7 +90,7 @@ impl Challenge {
         match tokio::time::timeout(STEP, result).await {
             Ok(Ok(result)) => result,
             _ => {
-                eprintln!("vqro: local nonce cleanup timed out; result unknown");
+                diagnostic(Diagnostic::Cleanup);
                 SharedFiles::default()
             }
         }
@@ -107,6 +121,53 @@ mod tests {
             tokio::task::yield_now().await;
         }
         panic!("test worker did not drain");
+    }
+    fn failed_removal(file: FileChallenge, observed: Option<&str>, family: &str) -> (SharedFiles, bool) {
+        file.finish_with(observed, family, |file| {
+            let (_handle, _path) = file.keep().unwrap(); // retain exactly this real fixture file
+            super::super::remove_attempts(|| Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected unlink failure")))
+        })
+    }
+    fn failed_setup(root: &Path, epoch: &str) -> Result<FileChallenge, SetupError> {
+        let file = FileChallenge::new(root, epoch)?;
+        let (_, removed) = failed_removal(file, None, "unknown");
+        Err(SetupError { removed })
+    }
+    #[tokio::test]
+    async fn returned_unlink_errors_cannot_accumulate_files_on_reconnect() {
+        for setup_failure in [false, true] {
+            let mut worker = BoundedFiles::new().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            let configure = Arc::get_mut(&mut worker).unwrap();
+            configure.finish = failed_removal;
+            if setup_failure { configure.setup = failed_setup; }
+            for _ in 0..3 {
+                if let Some(challenge) = worker.create(root.path(), "epoch").await {
+                    assert_eq!(challenge.finish(None, "unknown").await.state, "unknown");
+                }
+            }
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+            assert!(worker.busy.load(Ordering::Acquire));
+        }
+    }
+    #[tokio::test]
+    async fn lost_worker_submit_finish_and_drop_return_without_sink_io() {
+        super::super::diagnostics::initialize();
+        for finish in [true, false] {
+            let (queue, receiver) = mpsc::sync_channel::<Job>(1);
+            drop(receiver);
+            let busy = Arc::new(AtomicBool::new(true));
+            let worker = Arc::new(BoundedFiles { queue, busy: busy.clone(), setup: FileChallenge::new, finish: FileChallenge::finish });
+            assert!(!worker.submit(Box::new(|| {})));
+            let root = tempfile::tempdir().unwrap();
+            let file = FileChallenge::new(root.path(), "epoch").unwrap();
+            let challenge = Challenge { file: Some(file), lease: Some(Lease(busy.clone())), worker };
+            let start = std::time::Instant::now();
+            if finish { assert_eq!(challenge.finish(None, "unknown").await.state, "unknown"); }
+            else { drop(challenge); }
+            assert!(start.elapsed() < Duration::from_millis(500));
+            assert!(busy.load(Ordering::Acquire)); // failed worker cannot create more challenges
+        }
     }
     #[tokio::test(start_paused = true)]
     async fn blocked_setup_is_unknown_and_does_not_grow_work_on_reconnect() {
