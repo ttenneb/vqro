@@ -828,7 +828,7 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Separate interference harness is PREPARED ONLY, not executed: exact clean source/binary/fixture hashes,
   hard-funded 1100/512 schema/occupancy and actual-byte expectations, missing-budget/approval refusal, paired
   baseline/load task/layout/fake-control/snapshot/paused-reader driver, original-op/adoption/counter checks and
-  conservative owned RSS/HWM/count/growth grading. Thirteen PURE guard tests (120 tasking total) do not launch a
+  conservative owned RSS/HWM/count/growth grading. Seventeen PURE guard tests (124 tasking total) do not launch a
   core or measurement. Independent pure-oracle HOLD found cycle-only peak samples, NaN measured values and
   partial task/snapshot latency counts could pass; correction includes every recorded RSS, finite nonnegative
   series and exact per-series counts, with original independent negative probes retained unchanged. F2 correction
@@ -839,7 +839,12 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   F3 correction refuses an unavailable stat/status for ANY already enumerated owned child: an exited child
   still has an unknown peak, so a partial RSS/HWM family sum is never qualified as complete. Approved populated fixture/dataset evidence, numeric budgets and lead clearance remain
   unsupplied; no serialized 16 MiB or live-readiness claim. See research/tasking-interference-plan.md.
-  Harness delta review and ONE frozen standard full remain pending.
+  Prepared scope bfd2659a independently PASS after F1/F2/F3 closure. Lead then approved/froze STEP 2 budgets,
+  conditional on aligned-delta review: exact frozen traffic/budgets, all-call max, baseline delta, spaced cycles,
+  total duration, raw PSI/device/btrfs discard evidence and bounded best-effort commit-stage logs (per-call
+  attribution UNKNOWN, never a waiver). STEP 1 generated/validated 9,655,163 serialized bytes at hard-funded
+  1,100/512 occupancy, not literal maximum-file coverage; no model/public-admission/artifact proof inferred.
+  Alignment review, measurement window and ONE frozen standard full remain pending.
 - Coordinator clarified one STANDARD full on final frozen slice 6 (including its bundled suites) is allowed and
   required for native asset/inventory changes. Separate 16 MiB rewrite/snapshot/layout/control measurement is
   harness-only until explicit lead clearance; do not run it alongside another full or infer live readiness.

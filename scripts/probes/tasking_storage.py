@@ -48,7 +48,7 @@ class Client(Peer):
 
 
 class PrivateCore:
-    def __init__(self, core, out, endpoint, *, allow_failed=False):
+    def __init__(self, core, out, endpoint, *, allow_failed=False, client_factory=None):
         self.peer = None
         env = {"HOME": str(out / "home"), "PATH": "/usr/bin:/bin", "VQRO_SOCKET": str(endpoint),
                "VQRO_STATE_DIR": str(out / "state"), "VQRO_EXTENSIONS_DIR": str(out / "ext"),
@@ -63,7 +63,7 @@ class PrivateCore:
                 if self.process.poll() is not None:
                     raise AssertionError("private core exited; inspect core log")
                 try:
-                    self.peer = Client(endpoint)
+                    self.peer = (client_factory or Client)(endpoint)
                 except (OSError, ConnectionError):
                     assert time.monotonic() < deadline
                     time.sleep(.02)

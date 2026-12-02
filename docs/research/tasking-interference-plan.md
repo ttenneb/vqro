@@ -1,8 +1,10 @@
 # Separate pre-live interference measurement — PREPARED, NOT EXECUTED
 
 This is not the standard full gate. Coordinator/lead clearance remains mandatory, and it must never overlap a
-full gate. Source, budgets and fixture have not been approved. No maximum-funded/live safety claim follows from
-pure unit tests, fake-team functional trial or standard full. No numeric SLO is borrowed from historical 8 MiB work.
+full gate. Lead approved/froze budgets and file-only fixture generation on 1 Dec around 21:50; STEP 1 passed
+with 1,100 tasks/512 markers/32 archives and an ACTUAL 9,655,163-byte C1 file (not literal 16 MiB). No live safety
+claim follows from pure tests, fake-team trial or standard full. Conditional STEP 2 GO requires exact aligned
+source review and exclusive scheduling. No numeric SLO is borrowed from historical 8 MiB work.
 
 ## Prepared interface
 
@@ -49,4 +51,11 @@ pass. Raw failures are preserved and results cannot select thresholds after obse
 
 Coverage is task-command/layout-RPC/native-fake-control/snapshot interference, NOT native UI frame latency,
 actual models, physical execution exclusion, second runtime/backend portability or a live rollout decision.
-Timing/grading code is prepared but UNEXECUTED and still requires exact-pin independent review with the plan.
+Aligned grading adds the frozen all-call 3,000 ms max, loaded-minus-baseline p95 ≤150 ms, full predeclared cycle
+spacing and total-profile 180 s bound (including teardown reserve). Task/snapshot p95 bounds are 750/1,500 ms;
+layout/interrupt/answer 250 ms, steady 512 MiB, conservative peak 1 GiB, growth 32 MiB, overload 0. execute refuses any
+budget change. Captures raw PSI/discard-limit/stat/inflight evidence before/during/after each profile; standard
+sysfs does not independently expose pending-discard backlog, so absence is never called zero. A diagnostic-enabled
+private main core supplies bounded best-effort slow_commit logs for calls above 3 s; logs have no request IDs,
+so per-call causality/task-code attribution remains UNKNOWN, with exact observed stages/suppression preserved.
+No timing/profile has executed at this source pin; exact review precedes the window.

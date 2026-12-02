@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,7 +23,11 @@ from tasking_storage import Client, PrivateCore
 from operational_oracle import Refusal
 
 BUDGETS = ('task_p95_ms', 'layout_p95_ms', 'interrupt_p95_ms', 'answer_p95_ms', 'snapshot_p95_ms',
-           'peak_rss_bytes', 'steady_rss_bytes', 'growth_rss_bytes', 'max_overload')
+           'peak_rss_bytes', 'steady_rss_bytes', 'growth_rss_bytes', 'max_overload',
+           'call_max_ms', 'interference_delta_p95_ms')
+FROZEN = dict(task_p95_ms=750, layout_p95_ms=250, interrupt_p95_ms=250, answer_p95_ms=250,
+              snapshot_p95_ms=1500, peak_rss_bytes=1073741824, steady_rss_bytes=536870912,
+              growth_rss_bytes=33554432, max_overload=0, call_max_ms=3000, interference_delta_p95_ms=150)
 
 
 def sha(path):
@@ -36,7 +41,7 @@ def template(source):
       'fixture': {'retained_tasks': 1100, 'archive_markers': 512, 'declared_bytes': 16777216,
                   'minimum_serialized_bytes': None, 'task_ids': []},
       'traffic': {'writers': 4, 'writes_per_writer': 40, 'control_ops': 40, 'snapshot_cycles': 5,
-                  'interval_ms': 100, 'slow_reader_pause_ms': 1000, 'sample_ms': 100, 'max_run_s': 180},
+                  'interval_ms': 2000, 'snapshot_interval_ms': 16000, 'slow_reader_pause_ms': 1000, 'sample_ms': 100, 'max_run_s': 180},
       'budgets': dict.fromkeys(BUDGETS),
       'coverage': 'task command + layout RPC + fake interrupt/respond RPC + snapshots; NOT native UI frame latency'}
 
@@ -48,7 +53,7 @@ def validate(plan, *, approved):
         raise ValueError('Exact source pin required')
     traffic = plan['traffic']
     caps = {'writers': (1, 8), 'writes_per_writer': (1, 64), 'control_ops': (1, 1000), 'snapshot_cycles': (3, 20),
-            'interval_ms': (1, 10000), 'slow_reader_pause_ms': (1, 10000), 'sample_ms': (10, 1000), 'max_run_s': (1, 600)}
+            'interval_ms': (1, 10000), 'snapshot_interval_ms': (1, 60000), 'slow_reader_pause_ms': (1, 10000), 'sample_ms': (10, 1000), 'max_run_s': (1, 180)}
     for key, (low, high) in caps.items():
         if type(traffic.get(key)) is not int or not low <= traffic[key] <= high:
             raise ValueError('Invalid bounded traffic field: ' + key)
@@ -56,7 +61,7 @@ def validate(plan, *, approved):
         raise ValueError('Keep every observed original-op receipt inside one bounded window')
     minimum_ms = max(traffic['control_ops'] * traffic['interval_ms'],
                      traffic['writes_per_writer'] * traffic['interval_ms'],
-                     traffic['snapshot_cycles'] * traffic['slow_reader_pause_ms'])
+                     (traffic['snapshot_cycles'] - 1) * traffic['snapshot_interval_ms'] + traffic['slow_reader_pause_ms'])
     if minimum_ms >= traffic['max_run_s'] * 1000:
         raise ValueError('Predeclared pacing/cycles exceed bounded run duration')
     f = plan['fixture']
@@ -111,6 +116,13 @@ def grade(plan, result):
         values = latencies.get(kind, [])
         if series(values, kind, count) and count and percentile(values) > plan['budgets'][kind + '_p95_ms']:
             failures.append(kind + ' p95 budget')
+    calls = result.get('all_calls', [])
+    if series(calls, 'all RPC calls') and max(calls) > plan['budgets']['call_max_ms']:
+        failures.append('per-call maximum budget')
+    for kind, count in counts.items():
+        if count and isinstance(latencies.get(kind), list) and all(type(x) in (int, float) and math.isfinite(x) for x in latencies[kind]):
+            if latencies[kind] and max(latencies[kind]) > plan['budgets']['call_max_ms']:
+                failures.append(kind + ' per-call maximum budget')
     operations = result.get('operations', [])
     if (not isinstance(operations, list) or any(not isinstance(op, str) or not op for op in operations) or
             len(operations) != counts['task'] or len(set(operations)) != len(operations)):
@@ -130,6 +142,26 @@ def grade(plan, result):
     overload = result.get('overload')
     if type(overload) is not int or overload < 0 or overload > plan['budgets']['max_overload']:
         failures.append('explicit overload count budget')
+    phases = {row.get('phase') for row in result.get('environment', [])}
+    if not {'before', 'during', 'after'} <= phases:
+        failures.append('environment before/during/after incomplete')
+    elapsed = result.get('elapsed_s')
+    if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or not 0 <= elapsed <= plan['traffic']['max_run_s']:
+        failures.append('hard total profile duration missing/exceeded')
+    return failures
+
+
+def compare(plan, baseline, loaded):
+    failures = []
+    for kind in ('layout', 'interrupt', 'answer'):
+        try:
+            before, after = (profile['latencies'][kind] for profile in (baseline, loaded))
+            if (not before or not after or any(type(x) not in (int, float) or not math.isfinite(x) or x < 0 for x in before + after)):
+                raise ValueError('invalid baseline/load sample')
+            if percentile(after) - percentile(before) > plan['budgets']['interference_delta_p95_ms']:
+                failures.append(kind + ' loaded-minus-baseline p95 budget')
+        except (KeyError, ValueError):
+            failures.append(kind + ' comparison missing/invalid')
     return failures
 
 
@@ -201,7 +233,48 @@ def rss_family(pid, *, high_water=False):
     return total
 
 
+def environment(phase):
+    paths = [Path('/proc/pressure/io'), Path('/proc/diskstats')]
+    for device in Path('/sys/block').glob('*'):
+        paths.extend([device / 'stat', device / 'inflight', *sorted((device / 'queue').glob('discard_*'))])
+    paths.extend(sorted(Path('/sys/fs/btrfs').glob('*/discard/*')))
+    values = {}
+    for path in paths:
+        try:
+            values[str(path)] = {'raw': path.read_text()[:16384]}
+        except OSError as error:
+            values[str(path)] = {'unavailable': type(error).__name__}
+    return {'phase': phase, 'at_monotonic_ns': time.monotonic_ns(), 'files': values,
+            'discard_backlog': 'raw btrfs discardable_bytes/extents where exposed; device queue/stat/inflight are not a zero-backlog claim'}
+
+
+def commit_diagnostics(root):
+    records = []
+    for path in sorted(root.glob('core-*.log')):
+        # Bounded best-effort diagnostic channel, no payload/request identity.
+        with path.open('rb') as stream:
+            stream.seek(max(0, path.stat().st_size - 1048576))
+            text = stream.read(1048576).decode('utf8', 'replace')
+        for line in text.splitlines():
+            if 'vqro: slow_commit ' in line:
+                records.append(dict(re.findall(r'([a-z_]+)=([a-z_0-9]+)', line)))
+    return records[-256:]
+
+
+def attach_commit_evidence(result, root):
+    result['commit_diagnostics'] = commit_diagnostics(root)
+    for call in result['slow_calls']:
+        call['commit_stage_evidence'] = result['commit_diagnostics']
+        call['attribution'] = 'UNKNOWN per-call attribution: bounded best-effort core logs have no request identity'
+        call['fsync_observed'] = any(int(row.get('temp_sync_ms', 0)) + int(row.get('dir_sync_ms', 0)) > 0
+                                     for row in result['commit_diagnostics'])
+        call['slowest_commit_stages'] = [row.get('slow', 'unknown') for row in result['commit_diagnostics']]
+        call['task_code_proven'] = False
+
+
 def profile(plan, core, repo, fixture, root, loaded):
+    started = time.monotonic()
+    deadline = started + plan['traffic']['max_run_s'] - 15  # owned teardown reserve within total180s
     root.mkdir()
     for name in ('home', 'run', 'ext'):
         (root / name).mkdir()
@@ -226,6 +299,7 @@ def profile(plan, core, repo, fixture, root, loaded):
     result = {'loaded': loaded, 'latencies': {key: [] for key in ('task', 'layout', 'interrupt', 'answer', 'snapshot')},
               'rss': [], 'high_water': [], 'cycle_rss': [], 'errors': [], 'overload': None,
               'classified_overload': 0, 'overload_unknown': False, 'operations': [],
+              'all_calls': [], 'slow_calls': [], 'environment': [environment('before')],
               'memory_metric': 'owned core/descendants plus driver RSS; sum VmHWM is conservative startup/peak bound'}
     lock, stop = threading.Lock(), threading.Event()
     def fail(scope, error):
@@ -233,9 +307,35 @@ def profile(plan, core, repo, fixture, root, loaded):
             record_error(result, scope, error)
     with tempfile.TemporaryDirectory(prefix='task-measure-', dir='/tmp') as short:
         endpoint = Path(short) / 'p'
-        instance = PrivateCore(core, root, endpoint)
+        class ObservedClient(Client):
+            def call(self, method, params=None):
+                before = time.monotonic()
+                remaining = deadline - before
+                if remaining <= 0:
+                    raise TimeoutError('hard profile deadline exceeded; never replay')
+                self.s.settimeout(min(30, remaining))
+                try:
+                    return super().call(method, params)
+                finally:
+                    elapsed = (time.monotonic() - before) * 1000
+                    with lock:
+                        result['all_calls'].append(elapsed)
+                        if elapsed > plan['budgets']['call_max_ms']:
+                            result['slow_calls'].append({'method': method, 'command': (params or {}).get('name'), 'elapsed_ms': elapsed,
+                                'at_monotonic_ns': time.monotonic_ns()})
+        try:
+            instance = PrivateCore(core, root, endpoint, client_factory=ObservedClient)
+        except Exception as error:
+            fail('startup', error)
+            result['environment'].append(environment('after'))
+            result['elapsed_s'] = time.monotonic() - started
+            attach_commit_evidence(result, root)
+            result['overload'] = None if result['overload_unknown'] else result['classified_overload']
+            result['failures'] = grade(plan, result)
+            (root / 'measurements.json').write_text(json.dumps(result, indent=2))
+            return result
         def client():
-            return Client(endpoint, plan['principal'])
+            return ObservedClient(endpoint, plan['principal'])
         def timed(peer, kind, method, params):
             start = time.monotonic()
             try:
@@ -247,7 +347,11 @@ def profile(plan, core, repo, fixture, root, loaded):
             return peer.run(name, args)
         def sample():
             try:
+                next_environment = 0
                 while not stop.wait(plan['traffic']['sample_ms'] / 1000):
+                    if time.monotonic() >= next_environment:
+                        result['environment'].append(environment('during'))
+                        next_environment = time.monotonic() + 1
                     if instance.process.poll() is not None:
                         raise ValueError('Owned core exited during sampling')
                     result['rss'].append(rss_family(instance.process.pid))
@@ -287,7 +391,13 @@ def profile(plan, core, repo, fixture, root, loaded):
             peer = None
             try:
                 peer = client()
+                cycle_start = time.monotonic()
                 for cycle in range(plan['traffic']['snapshot_cycles']):
+                    delay = cycle_start + cycle * plan['traffic']['snapshot_interval_ms'] / 1000 - time.monotonic()
+                    if delay > 0 and stop.wait(min(delay, max(0, deadline - time.monotonic()))):
+                        raise TimeoutError('profile stopped before snapshot cycle')
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('hard snapshot deadline exceeded')
                     timed(peer, 'snapshot', 'operational.snapshot', {'domain': 'tasking'})
                     slow = client()
                     try:
@@ -341,7 +451,6 @@ def profile(plan, core, repo, fixture, root, loaded):
                 threads = [threading.Thread(target=snapshots)]
                 if loaded:
                     threads += [threading.Thread(target=writer, args=(index,)) for index in range(plan['traffic']['writers'])]
-                deadline = time.monotonic() + plan['traffic']['max_run_s']
                 for thread in threads:
                     thread.start()
                 for number in range(plan['traffic']['control_ops']):
@@ -373,9 +482,19 @@ def profile(plan, core, repo, fixture, root, loaded):
             stop.set()
             if 'sampler' in locals():
                 sampler.join(2)
-            instance.close()
+            try:
+                instance.close()
+            except Exception as error:
+                fail('shutdown', error)
             for thread in threads:
-                thread.join(35)
+                thread.join(max(0, started + plan['traffic']['max_run_s'] - time.monotonic()))
+            if any(thread.is_alive() for thread in threads):
+                fail('workers', TimeoutError('owned worker did not drain within total profile bound'))
+    result['environment'].append(environment('after'))
+    result['elapsed_s'] = time.monotonic() - started
+    attach_commit_evidence(result, root)
+    if result['elapsed_s'] > plan['traffic']['max_run_s']:
+        fail('profile', TimeoutError('hard total profile duration exceeded'))
     result['overload'] = None if result['overload_unknown'] else result['classified_overload']
     result['failures'] = grade(plan, result)
     (root / 'measurements.json').write_text(json.dumps(result, indent=2))
@@ -384,6 +503,8 @@ def profile(plan, core, repo, fixture, root, loaded):
 
 def execute(plan, core, repo, fixture, out):
     validate(plan, approved=True)
+    if plan['budgets'] != FROZEN or plan['traffic'] != template(plan['source'])['traffic']:
+        raise ValueError('Lead-approved frozen budgets/traffic must match exactly; no loosening')
     if not Path('/proc').is_dir() or sys.platform != 'linux':
         raise ValueError('Linux private measurement harness; no native portability claim')
     source = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
@@ -394,9 +515,10 @@ def execute(plan, core, repo, fixture, out):
     out.mkdir(parents=True, exist_ok=False)
     baseline = profile(plan, core, repo, fixture, out / 'baseline', False)
     loaded = profile(plan, core, repo, fixture, out / 'loaded', True)
-    result = {'result': 'fail' if baseline['failures'] or loaded['failures'] else 'pass',
+    comparison = compare(plan, baseline, loaded)
+    result = {'result': 'fail' if baseline['failures'] or loaded['failures'] or comparison else 'pass',
               'declared_bytes': 16777216, 'actual_fixture_file_bytes': size, 'plan': plan,
-              'baseline_failures': baseline['failures'], 'loaded_failures': loaded['failures'],
+              'baseline_failures': baseline['failures'], 'loaded_failures': loaded['failures'], 'comparison_failures': comparison,
               'coverage': plan['coverage'], 'not_a_native_ui_or_second_runtime_qualification': True}
     (out / 'receipt.json').write_text(json.dumps(result, indent=2))
     return result
@@ -416,6 +538,8 @@ if __name__ == '__main__':
     elif args.execute_approved:
         if not args.plan or any(getattr(args, name) is None for name in ('core', 'repo', 'fixture', 'out')):
             parser.error('Explicit approved plan/core/repo/fixture/new output required')
-        print(json.dumps(execute(json.loads(args.plan.read_text()), args.core.resolve(), args.repo.resolve(), args.fixture.resolve(), args.out.resolve())))
+        result = execute(json.loads(args.plan.read_text()), args.core.resolve(), args.repo.resolve(), args.fixture.resolve(), args.out.resolve())
+        print(json.dumps(result))
+        sys.exit(0 if result['result'] == 'pass' else 1)
     else:
         parser.error('No workload by default. Use --template; execution requires separately approved exact plan')

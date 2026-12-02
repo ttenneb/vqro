@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -30,7 +31,8 @@ def synthetic_plan():
 
 def synthetic_result(plan):
     traffic = plan['traffic']
-    return {'loaded': True, 'errors': [], 'overload': 0,
+    return {'loaded': True, 'errors': [], 'overload': 0, 'all_calls': [1], 'elapsed_s': 1,
+      'environment': [{'phase': phase} for phase in ('before', 'during', 'after')],
       'latencies': {kind: [1] * (traffic['snapshot_cycles'] if kind == 'snapshot' else
           traffic['writers'] * traffic['writes_per_writer'] if kind == 'task' else traffic['control_ops'])
           for kind in ('task', 'layout', 'interrupt', 'answer', 'snapshot')},
@@ -101,6 +103,58 @@ class MeasurementPlanTests(unittest.TestCase):
         for kind in ('task', 'layout', 'interrupt', 'answer', 'snapshot'):
             result = synthetic_result(plan); result['latencies'][kind] = [1]
             self.assertTrue(harness.grade(plan, result))
+
+    def test_snapshot_cadence_and_duration_are_predeclared_bounded(self):
+        plan = synthetic_plan()
+        self.assertEqual(plan['traffic']['snapshot_interval_ms'], 16000)
+        plan['traffic']['snapshot_interval_ms'] = 60000
+        with self.assertRaisesRegex(ValueError, 'bounded run duration'):
+            harness.validate(plan, approved=True)
+
+    def test_commit_logs_are_evidence_not_invented_per_call_attribution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'core-unit.log').write_text('vqro: slow_commit total_ms=3200 temp_sync_ms=3000 dir_sync_ms=10 slow=temp_sync suppressed=2\n')
+            result = {'slow_calls': [{'method': 'unit', 'elapsed_ms': 3200}]}
+            harness.attach_commit_evidence(result, root)
+            call = result['slow_calls'][0]
+            self.assertTrue(call['fsync_observed'])
+            self.assertEqual(call['slowest_commit_stages'], ['temp_sync'])
+            self.assertFalse(call['task_code_proven'])
+            self.assertIn('UNKNOWN', call['attribution'])
+            (root / 'core-unit.log').unlink()
+            harness.attach_commit_evidence(result, root)
+            self.assertFalse(call['fsync_observed'])
+            self.assertFalse(call['task_code_proven'])
+            self.assertEqual(call['commit_stage_evidence'], [])
+
+    def test_maximum_and_baseline_delta_are_not_hidden_by_p95(self):
+        plan = synthetic_plan(); result = synthetic_result(plan)
+        result['all_calls'] = [1] * 100 + [101]
+        self.assertIn('per-call maximum budget', harness.grade(plan, result))
+        before, after = synthetic_result(plan), synthetic_result(plan)
+        after['latencies']['layout'] = [102] * len(after['latencies']['layout'])
+        self.assertIn('layout loaded-minus-baseline p95 budget', harness.compare(plan, before, after))
+        result = synthetic_result(plan); result['environment'].pop()
+        self.assertTrue(harness.grade(plan, result))
+        result = synthetic_result(plan); result['elapsed_s'] = 181
+        self.assertTrue(harness.grade(plan, result))
+
+    def test_psi_and_discard_reader_is_read_only_and_preserves_unavailable(self):
+        class Virtual:
+            def __init__(self, path): self.path = str(path)
+            def __truediv__(self, name): return Virtual(self.path + '/' + str(name))
+            def __str__(self): return self.path
+            def glob(self, pattern):
+                return [Virtual('/sys/block/test')] if self.path == '/sys/block' else []
+            def read_text(self):
+                if self.path.endswith('/inflight'): raise PermissionError('unavailable')
+                return 'synthetic raw counters'
+        with patch.object(harness, 'Path', Virtual):
+            captured = harness.environment('during')
+        self.assertEqual(captured['files']['/proc/pressure/io']['raw'], 'synthetic raw counters')
+        self.assertIn('unavailable', captured['files']['/sys/block/test/inflight'])
+        self.assertIn('not a zero-backlog claim', captured['discard_backlog'])
 
     def test_callback_setup_failures_are_recorded_without_profile_execution(self):
         tree = ast.parse(Path(harness.__file__).read_text())
