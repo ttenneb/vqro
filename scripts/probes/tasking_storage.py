@@ -70,7 +70,7 @@ class PrivateCore:
             while True:
                 try:
                     status = self.run("status")
-                    if status["available"]:
+                    if status["available"] and status.get("board", {}).get("ready", True):
                         self.status = status
                         break
                     if allow_failed and status["stage"] == "failed":
@@ -249,6 +249,19 @@ def check(core, extensions, out):
             attribution = snapshot["last"]["attribution"]
             assert attribution["actor"] == "extension:tasking" and attribution["principal"] == PRINCIPAL
             assert attribution["initiator"] == PRINCIPAL and attribution["author"].startswith("client:")
+            before_board = first.peer.call("operational.snapshot", {"domain": "tasking"})["entries"]
+            before_history = first.peer.call("workspace.history", {"limit": 500})
+            popup = first.run("open", {})
+            assert popup["client"]["popup"]["view"] == "tasking"
+            live_board = first.peer.call("workspace.snapshot")["live"]["tasking"]
+            assert live_board["list_detail"] == {"requires": ["list_detail"]}
+            assert "ONE bounded page" in json.dumps(live_board)
+            assert len(json.dumps(live_board).encode()) < 250 * 1024
+            popup = first.run("inspect", {"id": "work", "expect": accepted["version"]})
+            assert popup["client"]["popup"]["view"] == "tasking-detail"
+            assert "Exact acceptance" in json.dumps(first.peer.call("workspace.snapshot")["live"]["tasking-detail"])
+            assert first.peer.call("operational.snapshot", {"domain": "tasking"})["entries"] == before_board
+            assert first.peer.call("workspace.history", {"limit": 500}) == before_history
             archive_path = Path(catalogue["value"]["locator"])
             archive_hash, archive_mtime = sha(archive_path), archive_path.stat().st_mtime_ns
         finally:
@@ -283,11 +296,12 @@ def check(core, extensions, out):
                         "marker_free_cut_index": marker["value"][11], "cut_witnesses_survive_restart": True,
                         "public_create_claim_submit_review_restart": True, "worker_self_accept_refused": True,
                         "native_cli_tool_preserves_caller_and_original_op": True,
+                        "board_public_live_content_read_only": True,
                         "accepted_by": REVIEWER, "report_author": WORKER, "restart_requires_explicit_reconcile": True,
                         "task_mutations_excluded_from_history": True, "restart_replayed_export": False,
                         "source_sha256": {name: sha(out / "ext" / name) for name in (
                             "tasking.py", "tasking_authority.py", "tasking_exports.py", "tasking_model.py", "vqro_ext.py",
-                            "tasking_cli.py", "tasking_tools/__init__.py", "tasking_tools/index.mjs", "tasking_tools/commands.json",
+                            "tasking_board.py", "tasking_cli.py", "tasking_tools/__init__.py", "tasking_tools/index.mjs", "tasking_tools/commands.json",
                             "coordination_store.py", "coordination_archive.py", "coordination_policy.py")},
                         "native_effects": "none_requested"}
         finally:

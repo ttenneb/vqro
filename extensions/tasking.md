@@ -1,7 +1,26 @@
-# Shared task CLI and optional Pi tool
+# Shared task board, CLI and optional Pi tool
 
 Tasking is disabled by default and remains unqualified for live use. These clients do not enable it,
 start a core/agent, acquire permissions or infer completion. Runtime todos remain personal, not shared authority.
+
+## Board
+
+`vqro run tasking.open '{}'` (or the tasks status-menu item) opens the workspace-readable board. It publishes
+only derived content; canonical records still change solely through task transactions. Generic list/detail clients
+show exact report/acceptance/history and declared native references; plain clients can activate a row to inspect
+its exact version. A changed version offers no stale inspector actions. Long raw JSON is segmented, not silently
+truncated by client text bounds. Parent/prerequisite ids are explicit; no missing archived graph is invented.
+
+The board shows one bounded eight-row/byte-limited page. Filters/continuation are shared publication state and
+are labelled in the header; selection/scroll remain client-local. `tasking.open` accepts project/owner/state/ready
+and exact after/revision continuation. Empty filtered or stale pages are not all-clear. Refresh from the beginning
+when the revision changes. Broken board publication/import does not disable task CRUD/raw recovery.
+
+Explicit claim/release/reconcile, submit-an-existing-exact-report and accept-exact-candidate controls use the
+rendered version/token and stable original op. They do not grant rights, stop a process, override self-acceptance,
+create reports from runtime facts or retry automatically. Original ops are displayed for inspection. A deliberate
+new intent after a recorded refusal uses CLI/Pi; a stale rendered action must not mint a replacement id. Creation,
+assignment, new evidence, reasoned changes/revalidation and export/recovery use the existing explicit CLI/Pi APIs.
 
 ## CLI
 

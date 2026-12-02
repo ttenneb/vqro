@@ -22,6 +22,8 @@ class TaskingService:
         self.ext = ext
         self.store = OperationalStore(self.rpc, domain="tasking", requested_bytes=DOMAIN_BYTES)
         self.engine = self.exports = self.model = None
+        self.board = None
+        self.board_error = None
         self.stage = "pending"
         self.error = None
         self._start_lock = threading.Lock()
@@ -30,6 +32,13 @@ class TaskingService:
         for name in COMMANDS:
             ext.command("tasking." + name, "Shared tasking: " + name)(
                 lambda args, command=name: self.dispatch(command, args))
+
+    def notify_board(self):
+        if self.board is not None:
+            try:
+                self.board.refresh()
+            except Exception as error:
+                self.ext.log("task board refresh failed; canonical operation unaffected:", str(error)[:1024])
 
     def rpc(self, method, params=None):
         # The existing SDK forwards the live invocation proof on operational
@@ -67,6 +76,7 @@ class TaskingService:
             self.ext.log("task storage unavailable; source retained:", self.error)
         finally:
             self.done.set()
+            self.notify_board()
 
     def dispatch(self, command, args):
         try:
@@ -80,7 +90,11 @@ class TaskingService:
                 if self.engine is None:
                     return {"available": False, "stage": self.stage, "error": self.error,
                             "occupancy": None, "lifecycle": "unavailable"}
-                return dict(self.engine.status(), stage=self.stage, error=self.error, lifecycle="v0")
+                status = dict(self.engine.status(), stage=self.stage, error=self.error, lifecycle="v0")
+                if self.board is not None or self.board_error:
+                    status["board"] = {"ready": bool(self.board and self.board.ready),
+                                       "error": self.board.error if self.board else self.board_error}
+                return status
             if command == "get":
                 if self.engine is not None:
                     return self.model.inspect(args.get("id"))
@@ -100,11 +114,18 @@ class TaskingService:
             if command in LIFECYCLE:
                 if getattr(self.ext.vqro._command_context, "invocation", None) is None:
                     raise PolicyError("no_grant", "task writes require a live core invocation proof")
-                return self.model.run(command, args, context)
+                try:
+                    return self.model.run(command, args, context)
+                finally:
+                    self.notify_board()
             if command == "export":
                 if args.get("action") != "inspect" and getattr(self.ext.vqro._command_context, "invocation", None) is None:
                     raise PolicyError("no_grant", "task writes require a live core invocation proof")
-                result = self.exports.run(args, context)
+                try:
+                    result = self.exports.run(args, context)
+                finally:
+                    if args.get("action") != "inspect":
+                        self.notify_board()
                 return {"plan": result} if args.get("action") == "inspect" else result
             raise PolicyError("not_found", "unknown task storage command")
         except (PolicyError, StoreError) as error:
@@ -114,7 +135,17 @@ class TaskingService:
 def main():
     ext = Extension("tasking", event_types=["entries", "resource", "resource.removed", "operational", "missed"])
     service = TaskingService(ext)
-    ext.run(on_ready=service.start)
+    try:
+        from tasking_board import TaskBoard
+        service.board = TaskBoard(service)
+    except Exception as error:
+        service.board_error = str(error)[:1024]
+        ext.log("task board disabled; task authority/recovery still available:", service.board_error)
+    def ready():
+        service.start()
+        if service.board is not None:
+            service.board.start()
+    ext.run(on_ready=ready)
 
 
 if __name__ == "__main__":

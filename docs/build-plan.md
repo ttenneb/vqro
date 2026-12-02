@@ -807,8 +807,13 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   op inspection. Caller/selector precedence stays native; bridge/supervision secrets are filtered.
 - Shared package inventory includes native Pi/code/data assets for both installers/private fixtures. Nine tool
   tests pass (97 tasking total); installer inventory checks and actual private-core native CLI caller/original-op
-  smoke are included. Pi API-stub checks are not a live model/session qualification. Tool delta review pending;
-  board, fake-runtime team scenario and pre-live harness preparation remain pending.
+  smoke are included. Independent tool 936ebea9 PASS includes installed public Pi validator/real exec with exact
+  args/null, spaced path, invalid-UTF8 uncertainty and abort. No live model/session qualification.
+- Board candidate uses generic owned list/detail content and exact-version plain-client inspector, shared bounded
+  pages/revision guards, explicit same-authority actions and original-op handles. JSON segmentation preserves full
+  detail below client text limits. Bootstrap/publication failure cannot stop CRUD/recovery; native refs never accept.
+  Eight board tests (105 tasking total) and author private-core live-publication/inspection checks pass without task
+  mutation or workspace undo. Board delta review, fake-runtime team scenario and harness preparation remain pending.
 - Coordinator clarified one STANDARD full on final frozen slice 6 (including its bundled suites) is allowed and
   required for native asset/inventory changes. Separate 16 MiB rewrite/snapshot/layout/control measurement is
   harness-only until explicit lead clearance; do not run it alongside another full or infer live readiness.

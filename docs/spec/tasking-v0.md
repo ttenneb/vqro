@@ -369,5 +369,24 @@ read default is three rows if omitted, mutation inputs stay exact, aborted/overs
 explicitly unavailable, and empty-page continuations remain visible. It never installs into a running session.
 One shared asset inventory ships the Python helper, native Pi asset and command vocabulary; native Pi API-stub
 checks do not qualify a live Pi session/runtime or another backend. See [tool usage](../../extensions/tasking.md).
-Board/private team and harness preparation remain in progress. Standard full is required for this native asset
-and packaging change; the separate pre-live interference measurement MUST NOT execute before lead clearance.
+The board below is slice 6's next delta; private team and harness preparation remain in progress. Standard full
+is required for this native asset/packaging change; separate pre-live interference MUST NOT execute before lead clearance.
+
+## 13. Workspace-readable board (slice 6)
+
+`tasking.open {project?,owner?,state?,ready?,after?,revision?}` opens the owned generic panel. Published derived
+content is not task authority or undo history. Public commands register before autonomous view contributions;
+board import/publication failure is isolated from CRUD/recovery. Optional list_detail is scoped, with ordinary
+rows and exact-version `tasking.inspect {id,expect}` popup fallback for other clients. Missing/changed state
+never offers stale inspector actions. Canonical JSON is segmented below client text limits, not silently clipped.
+
+One shared bounded publication labels filters, snapshot revision and continuation. At most eight records and a
+strict byte envelope are shown; enrichment cuts resume at the last consumed key. Empty/stale pages are not
+all-clear. Parent/prerequisite ids, exact manifests/report/candidate/acceptance/history and declared native refs
+stay distinct. Historical dependency warnings do not undo acceptance, and native state cannot accept a task.
+
+Explicit UI claim/release/reconcile, submit-existing-report and accept-exact-candidate actions carry rendered CAS,
+claim tokens and stable original ops. They use the same caller/grant checks as CLI; no owner override, implicit
+assignment, report synthesis, process stop or retry. Original op handles are displayed; deliberate new intents
+following recorded refusal use CLI/Pi. Reasoned management/recovery and new evidence stay explicit CLI/Pi calls.
+This is generic public panel content, not a new client/task screen or a second authority.

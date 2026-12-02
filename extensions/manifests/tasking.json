@@ -2,9 +2,9 @@
   "name": "tasking", "title": "Shared tasking (experimental)", "version": "0.1.0",
   "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "interface",
   "summary": "Opt-in shared task authority, explicit work/review and protected archive recovery.",
-  "description": "Disabled by default. Explicit lifecycle and derived readiness; no board, automatic dispatch, notifications, native agent effects or input replay. Requires a full 16 MiB operational declaration; unavailable capacity fails visibly without fallback. Native Windows export and maximum-load tasking safety are not qualified for live use.",
+  "description": "Disabled by default. Explicit lifecycle, bounded workspace-readable board and derived readiness; no automatic dispatch, notifications, native agent effects or input replay. Requires a full 16 MiB operational declaration; unavailable capacity fails visibly without fallback. Native Windows export and maximum-load tasking safety are not qualified for live use.",
   "requires": {"protocol": 1},
-  "provides": ["command/tasking.status", "command/tasking.get", "command/tasking.list", "command/tasking.op",
+  "provides": ["view/tasking", "view/tasking-detail", "command/tasking.open", "command/tasking.inspect", "command/tasking.status", "command/tasking.get", "command/tasking.list", "command/tasking.op",
                "command/tasking.export", "command/tasking.create", "command/tasking.edit", "command/tasking.assign",
                "command/tasking.claim", "command/tasking.release", "command/tasking.reconcile", "command/tasking.report",
                "command/tasking.submit", "command/tasking.decide", "command/tasking.close", "doc/settings/tasking.limits"],
@@ -17,7 +17,7 @@
                  {"cap": "command/coord.membership.set", "without": "Shared Policy management vocabulary only; tasking never invokes this command."},
                  {"cap": "command/coord.names", "without": "Shared Policy management vocabulary only; tasking never invokes this command."},
                  {"cap": "command/coord.request_route", "without": "Shared Policy management vocabulary only; tasking never invokes this command."}],
-  "contributes": {"commands": ["tasking.status", "tasking.get", "tasking.list", "tasking.op", "tasking.export",
+  "contributes": {"panels": ["tasking", "tasking-detail"], "menu_items": ["tasking"], "commands": ["tasking.open", "tasking.inspect", "tasking.status", "tasking.get", "tasking.list", "tasking.op", "tasking.export",
                                 "tasking.create", "tasking.edit", "tasking.assign", "tasking.claim", "tasking.release",
                                 "tasking.reconcile", "tasking.report", "tasking.submit", "tasking.decide", "tasking.close"]}
 }
