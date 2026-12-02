@@ -10,13 +10,17 @@ Callbacks first require both explicit `VQRO_SOCKET` and `VQRO_OBSERVATION_CONTEX
 launch contexts (`VQRO_AGENT` / `VQRO_TIER1_LAUNCH`) are inert. There is no default endpoint, principal fallback,
 core autostart, configuration/store discovery, input, prompt/body, grant, command or workspace mutation.
 
-Only the one supplied activation marker is read, asynchronously and at most 4097 bytes, after context presence.
-A regular, private, owner-matching, single-link file must match v/id/revision/family/integration/enabled and have
-bounded nonempty installed_asset_revision. A missing/disabled/mismatched marker is inert on the next callback;
+Only the one supplied activation marker is read, at most 4097 bytes, after context presence: asynchronously for
+start, synchronously for shutdown. A regular, private, owner-matching, single-link file must match
+v/id/revision/family/integration/enabled and have nonempty installed_asset_revision of at most 256 UTF-8 bytes. A missing/disabled/mismatched marker is inert on the next callback;
 the consumer must independently reject stale/in-flight facts. Source configuration is never written.
 
-One unref'd socket/timer attempt is bounded at 200 ms; callbacks return without awaiting network. No reconnect,
-resend or queue is introduced. Only a hello advertising `ability/vqro.terminal-observation@1` and returning
+A start publication has one unref'd 200 ms attempt; callbacks return without awaiting network. A verified,
+publication-ACKed socket may remain idle and unref'd, with no idle timer or supervision. Shutdown rechecks the
+marker synchronously and makes at most one small best-effort write on that same healthy idle socket, then closes
+it. It creates no connection, timer, network await or retry. Dead/backpressured sockets and revoked markers yield
+a real gap, never synthetic end. The marker read is byte-bounded, not a hard real-time filesystem guarantee.
+No reconnect, resend or application queue is introduced. Stream is exactly `agent-session`. Only a hello advertising `ability/vqro.terminal-observation@1` and returning
 `observation:{verified:true,resource,provider,terminal_incarnation,context_id,epoch}` permits publication.
 Missing/partial/unverified binding is not success. Core binding fields are not native root/process evidence and
 are never supplied as a pane assertion by the observer. Publication ACK is not native-restoration evidence.
@@ -53,27 +57,36 @@ shutdown-quit. Exact resume keeps its id, new/fork change it, previous file and 
 credential-write-settlement service dependency is explicitly inert in this fixture. There are no models/logins or
 real saved conversations. Receipts contain exact source hashes; SDK/controller success is **not CLI qualification**.
 
-## Actual CLI gap — not ready for full lifecycle qualification
+## Actual CLI qualification and repaired shutdown gap
 
 `tests/pi_session_cli.mjs` separately loads each real package's CLI in RPC mode, with a private HOME, distinct
-agent/agent1 config root, empty project, offline mode and no tools. Only get_state/new_session are sent, never a
-prompt/model request. Installed global-extension discovery, startup identity, idle state, native new-session
-identity and previous-file linkage pass for both versions.
+agent/agent1 config root, private generated saved fixture, empty project, offline mode and no tools. It uses
+read-only state and native new/resume/fork controls plus a private native extension reload command. The reload
+control is transported as a slash command, not conversation content; a before_agent_start audit proves no model
+turn runs. No real saved conversations, credentials, login or model requests are used.
 
-**Quit end was absent in both real CLI controls.** RPC shutdown calls process.exit after native disposal, before
-the observer's asynchronous marker-read/connection attempt can finish. No shutdown wait was added. Receipts
-therefore say qualified:false; neither profile may be promoted to fully installable lifecycle support based on
-SDK/fake success. Keeping an idle verified connection or adding a shutdown wait changes the agreed mechanism and
-requires the owner's decision. TUI quit and native macOS execution remain unqualified.
+**Initial pin 24a71eca lost quit end in both real CLIs.** RPC shutdown calls process.exit before asynchronous
+marker-read/connect completes. Those initial qualified:false receipts remain valid historical gap evidence.
+The coordinator approved the narrow retained-socket/synchronous-marker repair, without network await or added
+shutdown wait. Corrected real private controls observe startup, all four native transitions and matching new
+starts, and quit end for both versions; receipts bind the exact observer source hash. The fixture lets a healthy
+start ACK settle before issuing controls; this is not a delay in the observer or native shutdown path.
 
-Observed overhead in isolated Node 22 type-stripping imports was approximately 22–23 ms. Real private RPC startup
-with observer was approximately 374 ms (Pi) / 382 ms (Pi1); these include native application startup and are **not
-incremental observer overhead or an SLA**. No zero-latency claim or timing/scale certification is made.
+Dead/backpressured/pending-unverified connections, partial publication ACK and revoked marker controls remain
+fail-closed with no new connection, timer, resend or synthetic end. A missing report still means unknown. TUI
+execution, a real new-core/backend composition and native macOS execution remain separate/unqualified; native
+RPC qualification does not override their gates or authorize installation.
+
+Initial isolated Node 22 type-stripping imports measured approximately 22–23 ms; corrected-source receipts
+measured 23.6 ms (Pi) / 23.2 ms (Pi1). Initial real private RPC startup
+with observer measured approximately 374 ms (Pi) / 382 ms (Pi1); corrected saved-fixture runs measured approximately
+349 / 357 ms. These include native application startup, use different fixtures, and are **not an incremental
+observer overhead measurement or an SLA**. No zero-latency claim or timing/scale certification is made.
 
 ## Reproduction
 
 `python3 -m unittest discover -s tests -p test_pi_session_observer.py` runs private API/wire fakes. Set explicit
 `VQRO_OBSERVER_PI_PACKAGE` and `VQRO_OBSERVER_PI1_PACKAGE` to selected package roots to opt into the separate native
-SDK tests; absence is a skip, not qualification. `node --experimental-strip-types tests/pi_session_cli.mjs
+SDK and real private CLI tests; absence is a skip, not qualification. `node --experimental-strip-types tests/pi_session_cli.mjs
 <selected-package-root> <pi|pi1>` emits a private real-CLI receipt including the quit gap. Use a scrubbed environment
 and private HOME; these controls never install into or inspect the user's runtime configuration.

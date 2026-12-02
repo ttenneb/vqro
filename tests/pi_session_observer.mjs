@@ -41,7 +41,7 @@ const server=net.createServer(socket=>{
         socket.write(JSON.stringify({id:1,result})+'\n');
       }else if(request.method==='terminal.observe'){
         const waiter=arrivals.shift();waiter?.(request.params.payload);
-        socket.write(JSON.stringify({id:2,result:{outcome:'observed',seq:1}})+'\n');
+        socket.write(JSON.stringify({id:request.id,result:mode==='bad-pub-ack'?{outcome:'observed'}:{outcome:'observed',seq:1}})+'\n');
       }else throw Error('unexpected authority-bearing RPC: '+request.method);
     }
   });
@@ -69,30 +69,42 @@ try{
     assert.equal(extra,0);
   }finally{fs.open=originalOpen;globalThis.setTimeout=originalTimeout;net.createConnection=originalConnect;}
 
-  env();writeMarker(activation);
+  env();writeMarker({...activation,installed_asset_revision:'a'.repeat(192)});
   process.env.VQRO_PRINCIPAL='NEVER INHERIT IDENTITY';process.env.VQRO_EXTENSION_TOKEN='NEVER INHERIT TOKEN';
   const h=handlers();let received=next();const started=performance.now();
   assert.equal(h.get('session_start')({reason:'startup',prompt:'NEVER'},context()),undefined);
   assert.ok(performance.now()-started<25,'native callback does not await marker/network');
-  let payload=await received;
+  let payload=await received;await delay(15); // let the start publication ACK establish the idle verified socket
   assert.deepEqual(payload.session,{id:'native-1',cwd:'/native/project',file:'/native/session-1.jsonl'});
   assert.equal(payload.profile,'pi-test');assert.equal(payload.profile_revision,3);assert.equal(payload.family,'pi');
   assert.equal(payload.event,'start');assert.equal(payload.source,'startup');assert.equal(payload.root,'native-root');
   assert.deepEqual(Object.keys(payload).sort(),['event','family','profile','profile_revision','root','session','source','v','writer'].sort());
   assert.deepEqual(calls[0].params,{client:'vqro-session-pi',observation_context:'opaque-test-proof'});
-  assert.equal(calls[1].method,'terminal.observe');assert.equal(calls[1].params.v,1);assert.equal(calls[1].params.stream,'vqro.session');
+  assert.equal(calls[1].method,'terminal.observe');assert.equal(calls[1].params.v,1);assert.equal(calls[1].params.stream,'agent-session');
   const writer=payload.writer.id;assert.equal(payload.writer.seq,1);
-  received=next();h.get('session_shutdown')({reason:'reload',targetSessionFile:'/native/next'},context());payload=await received;
+  writeMarker({...activation,installed_asset_revision:'a'.repeat(192)}); // frozen ABI permits up to256 bytes
+  const beforeShutdown=calls.length;
+  const savedTimeout=globalThis.setTimeout;
+  globalThis.setTimeout=()=>{throw Error('shutdown must not create a timer');};
+  received=undefined;
+  let shutdownPacket;
+  try{
+    arrivals.push(value=>{shutdownPacket=value;});
+    assert.equal(h.get('session_shutdown')({reason:'reload',targetSessionFile:'/native/next'},context()),undefined);
+  }finally{globalThis.setTimeout=savedTimeout;}
+  await delay(20);payload=shutdownPacket;
+  assert.ok(payload);assert.equal(calls.length,beforeShutdown+1,'shutdown reuses verified socket, no hello/retry');
   assert.equal(payload.event,'transition');assert.equal(payload.source,'reload');assert.equal(payload.writer.id,writer);assert.equal(payload.writer.seq,2);
   received=next();h.get('session_start')({reason:'resume',previousSessionFile:'/native/session-1.jsonl'},context('native-2','/native/session-2.jsonl'));
-  payload=await received;assert.deepEqual(payload.previous,{file:'/native/session-1.jsonl'});assert.equal(payload.session.id,'native-2');
+  payload=await received;await delay(15);assert.deepEqual(payload.previous,{file:'/native/session-1.jsonl'});assert.equal(payload.session.id,'native-2');
   received=next();h.get('session_shutdown')({reason:'quit'},context('native-2','/native/session-2.jsonl'));payload=await received;
   assert.equal(payload.event,'end');assert.equal(payload.source,'quit');
   assert.ok(!JSON.stringify(calls).includes('NEVER'),'no prompt, transcript or inherited credential leaked');
+  writeMarker(activation);
 
   // Bad/revoked/missing activation never contacts a core; next callback rechecks its revision.
   for(const bad of [{...activation,enabled:false},{...activation,revision:2},{...activation,id:'other'},
-                   {...activation,family:'codex'},{...activation,integration:'full'},{...activation,installed_asset_revision:''}]){
+                   {...activation,family:'codex'},{...activation,integration:'full'},{...activation,installed_asset_revision:''},{...activation,installed_asset_revision:'a'.repeat(257)}]){
     writeMarker(bad);const before=calls.length;h.get('session_start')({reason:'startup'},context());await delay(25);assert.equal(calls.length,before);
   }
   fs.writeFileSync(marker,'{malformed');let before=calls.length;h.get('session_start')({reason:'startup'},context());await delay(25);assert.equal(calls.length,before);
@@ -106,9 +118,42 @@ try{
     assert.deepEqual(calls.map(c=>c.method),['hello'],'no unverified publication or reconnect after '+response);
     assert.equal(sockets.size,0,'bounded attempt/socket cleanup: '+response);
   }
+  mode='bad-pub-ack';calls=[];
+  const partial=handlers();received=next();partial.get('session_start')({reason:'startup'},context());await received;await delay(20);
+  const partialCount=calls.length;partial.get('session_shutdown')({reason:'quit'},context());await delay(25);
+  assert.equal(calls.length,partialCount,'partial publication ACK cannot supply a retained shutdown socket');
+  assert.equal(sockets.size,0);
   mode='bound';calls=[];
-  const one=handlers(),two=handlers();received=next();one.get('session_start')({reason:'startup'},context('root-a','/native/a'));const a=await received;
-  received=next();two.get('session_start')({reason:'startup'},context('root-b','/native/b'));const b=await received;
+  // Shutdown may only use a healthy, already verified socket. Never reconnect/queue/retry.
+  for(const failure of ['dead','backpressure','write-false','revoked']){
+    const connect=net.createConnection;let client;let connections=0;
+    net.createConnection=(...args)=>{connections++;client=connect(...args);return client;};
+    try{
+      writeMarker(activation);const candidate=handlers();received=next();
+      candidate.get('session_start')({reason:'startup'},context());await received;await delay(15);
+      if(failure==='dead'){client.destroy();await delay(10);}
+      if(failure==='backpressure')Object.defineProperty(client,'writableLength',{get:()=>1});
+      let attempted=0;
+      if(failure==='write-false'){
+        const write=client.write.bind(client);
+        client.write=(data,...args)=>{if(JSON.parse(data).id===3){attempted++;return false;}return write(data,...args);};
+      }
+      if(failure==='revoked')writeMarker({...activation,enabled:false});
+      const prior=calls.length;
+      candidate.get('session_shutdown')({reason:'quit'},context());await delay(30);
+      assert.equal(connections,1,'shutdown cannot reconnect for '+failure);
+      assert.equal(calls.length,prior,'no synthetic end/queue for '+failure);
+      if(failure==='write-false')assert.equal(attempted,1,'one best-effort write, no retry');
+    }finally{net.createConnection=connect;client?.destroy();}
+  }
+  writeMarker(activation);mode='silent';calls=[];
+  const pending=handlers();pending.get('session_start')({reason:'startup'},context());await delay(25);
+  pending.get('session_shutdown')({reason:'quit'},context());await delay(230);
+  assert.deepEqual(calls.map(c=>c.method),['hello'],'shutdown cancels pending unverified start, no new attempt');
+  assert.equal(sockets.size,0);
+  mode='bound';calls=[];
+  const one=handlers(),two=handlers();received=next();one.get('session_start')({reason:'startup'},context('root-a','/native/a'));const a=await received;await delay(15);
+  received=next();two.get('session_start')({reason:'startup'},context('root-b','/native/b'));const b=await received;await delay(15);
   assert.notEqual(a.writer.id,b.writer.id,'independent/nested native runtimes never overwrite emitter identity');
   assert.equal(a.session.id,'root-a');assert.equal(b.session.id,'root-b');
 
@@ -119,6 +164,7 @@ try{
   assert.equal(nativePayload(native,'start',{reason:'reload',previousSessionFile:'/not-continuity'},context(),{id:'w',seq:3}).previous,undefined);
   assert.equal(nativePayload(native,'start',{},context(''),{id:'w',seq:4}).session,null);
   assert.equal(nativePayload(native,'start',{reason:'startup'},context(''),{id:'w',seq:5}).event,'unknown');
+  for(const invalid of ['\u0085','\ud800'])assert.equal(nativePayload(native,'start',{reason:'startup'},context(invalid),{id:'w',seq:5}).event,'unknown');
   const broken={sessionManager:{getSessionId(){throw Error('NEVER REPORT ERROR');}}};
   assert.equal(nativePayload(native,'start',{reason:'startup'},broken,{id:'w',seq:6}).source,'invalid_native_payload');
   received=next();one.get('session_start')({reason:'startup'},broken);const bad=await received;

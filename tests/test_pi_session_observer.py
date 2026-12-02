@@ -21,25 +21,38 @@ class PiSessionObserver(unittest.TestCase):
         self.assertEqual(result.stderr, '')
         self.assertIn('PASS Pi identity observer', result.stdout)
 
-    def qualify_sdk(self, variable, profile, version):
+    def qualify_sdk(self, variable, profile, version, cli=False):
         package = os.environ.get(variable)
         if not package:
             self.skipTest('explicit selected native package required: ' + variable)
         with tempfile.TemporaryDirectory(prefix='vqro-observer-native-home-') as home:
             env = {'HOME': home, 'PATH': os.environ.get('PATH', ''), 'NODE_NO_WARNINGS': '1', 'PI_OFFLINE': '1'}
             result = subprocess.run([shutil.which('node'), '--experimental-strip-types',
-                                     str(Path(__file__).with_name('pi_session_native.mjs')), package, profile],
+                                     str(Path(__file__).with_name('pi_session_cli.mjs' if cli else 'pi_session_native.mjs')), package, profile],
                                     env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = json.loads(result.stdout)
-        self.assertTrue(receipt['passed'])
-        self.assertEqual((receipt['profile'], receipt['version'], receipt['packets']), (profile, version, 10))
+        self.assertEqual((receipt['profile'], receipt['version']), (profile, version))
+        if cli:
+            self.assertTrue(receipt['qualified'], receipt)
+            self.assertTrue(receipt['idle_without_model_turn'])
+            self.assertTrue(receipt['quit_end_delivered'])
+            self.assertTrue(receipt['all_transitions_delivered'])
+        else:
+            self.assertTrue(receipt['passed'])
+            self.assertEqual(receipt['packets'], 10)
 
     def test_explicit_pi_sdk_qualification(self):
         self.qualify_sdk('VQRO_OBSERVER_PI_PACKAGE', 'pi', '0.87.0')
 
     def test_explicit_pi1_sdk_qualification(self):
         self.qualify_sdk('VQRO_OBSERVER_PI1_PACKAGE', 'pi1', '1.5.2')
+
+    def test_explicit_pi_cli_qualification(self):
+        self.qualify_sdk('VQRO_OBSERVER_PI_PACKAGE', 'pi', '0.87.0', cli=True)
+
+    def test_explicit_pi1_cli_qualification(self):
+        self.qualify_sdk('VQRO_OBSERVER_PI1_PACKAGE', 'pi1', '1.5.2', cli=True)
 
 
 if __name__ == '__main__':

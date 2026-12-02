@@ -36,7 +36,7 @@ const server=net.createServer(socket=>{
     assert.ok(['hello','terminal.observe'].includes(row.method));
     if(row.method==='hello')socket.write(JSON.stringify({id:1,result:{provides:['ability/vqro.terminal-observation@1'],observation:{verified:true,resource:'r-native',provider:'fake',
       terminal_incarnation:'inc-1',context_id:'ctx-1',epoch:'e1'}}})+'\n');
-    else{packets.push(row.params.payload);socket.write(JSON.stringify({id:2,result:{outcome:'observed',seq:packets.length}})+'\n');waiting?.();}
+    else{assert.equal(row.params.stream,'agent-session');packets.push(row.params.payload);socket.write(JSON.stringify({id:row.id,result:{outcome:'observed',seq:packets.length}})+'\n');waiting?.();}
   }});
 });
 await new Promise(resolve=>server.listen(endpoint,resolve));
@@ -46,7 +46,8 @@ async function expect(count, action){
     waiting=()=>{if(packets.length>=count){clearTimeout(timer);resolve();}};
     timer=setTimeout(()=>reject(Error(`expected ${count} observations, saw ${packets.length}`)),1000);
   });
-  try{await action();await promise;}finally{clearTimeout(timer);waiting=undefined;}
+  try{await action();await promise;await new Promise(resolve=>setTimeout(resolve,15));}
+  finally{clearTimeout(timer);waiting=undefined;}
 }
 function runnerFor(manager){
   const handlers=new Map();
@@ -109,7 +110,8 @@ try{
   }
   const sources=['dist/core/extensions/types.d.ts','dist/core/extensions/runner.js','dist/core/agent-session-runtime.js','dist/core/agent-session.js'];
   const hashes=Object.fromEntries(sources.map(name=>[name,createHash('sha256').update(fs.readFileSync(path.join(packageRoot,name))).digest('hex')]));
-  console.log(JSON.stringify({profile:profileName,version:metadata.version,passed:true,observer_load_ms:observerLoadMs,
+  const observerSha=createHash('sha256').update(fs.readFileSync(new URL('../extensions/vqro-session.ts',import.meta.url))).digest('hex');
+  console.log(JSON.stringify({profile:profileName,version:metadata.version,passed:true,observer_sha256:observerSha,observer_load_ms:observerLoadMs,
     qualification:'native SDK lifecycle/ExtensionRunner with private SessionManager and inert model factory; not CLI/model/login',
     events:nativeEvents.map(e=>[e.event,e.reason]),packets:packets.length,sources:hashes}));
 }finally{

@@ -5,8 +5,9 @@ import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {performance} from 'node:perf_hooks';
+import {createHash} from 'node:crypto';
 const [packageRoot,profileName]=process.argv.slice(2);
 assert.ok(packageRoot&&['pi','pi1'].includes(profileName));
 const version=JSON.parse(fs.readFileSync(path.join(packageRoot,'package.json'),'utf8')).version;
@@ -29,15 +30,27 @@ const server=net.createServer(socket=>{
     const i=buffer.indexOf('\n'),row=JSON.parse(buffer.slice(0,i));buffer=buffer.slice(i+1);
     if(row.method==='hello')socket.write(JSON.stringify({id:1,result:{provides:['ability/vqro.terminal-observation@1'],observation:{verified:true,resource:'r-cli',provider:'fake',
       terminal_incarnation:'inc-1',context_id:'ctx-1',epoch:'e1'}}})+'\n');
-    else{assert.equal(row.method,'terminal.observe');packets.push(row.params.payload);
-      socket.write(JSON.stringify({id:2,result:{outcome:'observed',seq:packets.length}})+'\n');notify?.();}
+    else{assert.equal(row.method,'terminal.observe');assert.equal(row.params.stream,'agent-session');packets.push(row.params.payload);
+      socket.write(JSON.stringify({id:row.id,result:{outcome:'observed',seq:packets.length}})+'\n');notify?.();}
   }});
 });
 await new Promise(resolve=>server.listen(endpoint,resolve));
 const environment={HOME:home,PATH:process.env.PATH,NODE_NO_WARNINGS:'1',PI_OFFLINE:'1',PI_CODING_AGENT_DIR:config,
   VQRO_SOCKET:endpoint,VQRO_OBSERVATION_CONTEXT:'private-cli-fixture'};
+const {SessionManager}=await import(pathToFileURL(path.join(packageRoot,'dist/core/session-manager.js')));
+const fixture=SessionManager.create(cwd,path.join(root,'fixture-sessions'));
+const forkEntry=fixture.appendMessage({role:'user',content:'private synthetic fork control',timestamp:0});
+fixture.appendMessage({role:'assistant',content:[{type:'text',text:'private synthetic saved fixture'}],api:'openai-completions',
+  provider:'fixture',model:'fixture',usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,
+  cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'stop',timestamp:0});
+const fixtureFile=fixture.getSessionFile();
+const audit=path.join(root,'unexpected-model-turn');
+fs.writeFileSync(path.join(config,'extensions','qualification-control.ts'),
+  'import fs from "node:fs"; export default function(pi) {'+
+  'pi.on("before_agent_start",()=>{fs.writeFileSync('+JSON.stringify(audit)+',"unexpected");});'+
+  'pi.registerCommand("vqro-qualification-reload",{description:"private native control",handler:async(_args,ctx)=>{await ctx.reload();}});}',{mode:0o600});
 const began=performance.now();
-const child=spawn(process.execPath,[path.join(packageRoot,'dist','bundle','cli.js'),'--mode','rpc','--offline','--no-tools'],
+const child=spawn(process.execPath,[path.join(packageRoot,'dist','bundle','cli.js'),'--mode','rpc','--offline','--no-tools','--session',fixtureFile],
   {cwd,env:environment,stdio:['pipe','pipe','pipe']});
 let stdout='',stderr='',responses=new Map(),responseNotify;
 child.stdout.on('data',chunk=>{stdout+=chunk;while(stdout.includes('\n')){
@@ -55,8 +68,9 @@ async function until(predicate, subscribe){
   });
   try{await promise;}finally{clearTimeout(timer);subscribe(undefined);}
 }
-async function command(id,type){
-  child.stdin.write(JSON.stringify({id,type})+'\n');
+async function command(id,type,args={}){
+  await new Promise(resolve=>setTimeout(resolve,20)); // healthy idle/ACKed socket, not a runtime shutdown wait
+  child.stdin.write(JSON.stringify({id,type,...args})+'\n');
   await until(()=>responses.has(id),fn=>{responseNotify=fn;});
   const response=responses.get(id);assert.equal(response.success,true,JSON.stringify(response));return response.data;
 }
@@ -71,6 +85,19 @@ try{
   const next=packets.find(p=>p.event==='start'&&p.source==='new');assert.notEqual(next.session.id,first.session.id);
   assert.equal(next.previous.file,first.session.file);
   const after=await command('after','get_state');assert.equal(after.isStreaming,false);
+  await command('resume','switch_session',{sessionPath:fixtureFile});
+  await until(()=>packets.some(p=>p.event==='start'&&p.source==='resume'),fn=>{notify=fn;});
+  const resumed=packets.find(p=>p.event==='start'&&p.source==='resume');assert.equal(resumed.session.id,first.session.id);
+  await command('fork','fork',{entryId:forkEntry});
+  await until(()=>packets.some(p=>p.event==='start'&&p.source==='fork'),fn=>{notify=fn;});
+  const forked=packets.find(p=>p.event==='start'&&p.source==='fork');assert.notEqual(forked.session.id,first.session.id);
+  // Native extension command transport only; before_agent_start audit must remain absent.
+  await command('reload','prompt',{message:'/vqro-qualification-reload'});
+  await until(()=>packets.some(p=>p.event==='start'&&p.source==='reload'),fn=>{notify=fn;});
+  const reloaded=packets.find(p=>p.event==='start'&&p.source==='reload');assert.equal(reloaded.session.id,forked.session.id);
+  const finalState=await command('final-state','get_state');assert.equal(finalState.isStreaming,false);
+  assert.ok(!fs.existsSync(audit),'native reload control must not enter a model turn');
+  await new Promise(resolve=>setTimeout(resolve,20));
   child.stdin.end();
   let exitTimer;
   let ended;
@@ -78,10 +105,19 @@ try{
   finally{clearTimeout(exitTimer);}
   assert.equal(ended.code,0,stderr);
   await new Promise(resolve=>setTimeout(resolve,25));
-  const quit=packets.some(p=>p.event==='end'&&p.source==='quit'&&p.session?.id===next.session.id);
-  console.log(JSON.stringify({profile:profileName,version,real_cli:true,private_config:true,idle_without_prompt:true,
-    startup_ms:startupMs,autoload_and_new_passed:true,quit_end_delivered:quit,qualified:quit,
-    gap:quit?null:'native forced exit can precede unref best-effort shutdown publication; no await was added',
+  const quit=packets.some(p=>p.event==='end'&&p.source==='quit'&&p.session?.id===reloaded.session.id);
+  const transitions=['new','resume','fork','reload'].every(reason=>packets.some(p=>p.event==='transition'&&p.source===reason));
+  for(const [reason,identity] of [['new',first.session.id],['resume',next.session.id],['fork',resumed.session.id],['reload',forked.session.id]]){
+    assert.equal(packets.find(p=>p.event==='transition'&&p.source===reason)?.session.id,identity);
+  }
+  assert.equal(resumed.previous.file,next.session.file);assert.equal(forked.previous.file,resumed.session.file);
+  assert.equal(reloaded.previous,undefined,'reload alone is not continuity evidence');
+  assert.ok(!JSON.stringify(packets).includes('private synthetic'),'observer must never publish fixture conversation content');
+  const observerSha=createHash('sha256').update(template).digest('hex');
+  console.log(JSON.stringify({profile:profileName,version,observer_sha256:observerSha,real_cli:true,private_config:true,idle_without_model_turn:true,
+    native_reload_control:true,startup_ms:startupMs,autoload_and_new_passed:true,exact_resume_and_fork_passed:true,
+    all_transitions_delivered:transitions,quit_end_delivered:quit,qualified:quit&&transitions,
+    gap:quit&&transitions?null:'native lifecycle publication missing; start-only/end not qualified',
     packets:packets.map(p=>({event:p.event,source:p.source,profile:p.profile,root:p.root}))}));
 }finally{
   if(child.exitCode===null&&!child.killed)child.kill('SIGKILL');

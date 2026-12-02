@@ -14,7 +14,7 @@ const MAX_REPLY = 32 * 1024;
 const START = new Set(["startup", "reload", "new", "resume", "fork"]);
 const SHUTDOWN = new Set(["quit", "reload", "new", "resume", "fork"]);
 const text = (value: unknown, bytes: number): value is string => typeof value === "string" && value.length > 0 &&
-  Buffer.byteLength(value, "utf8") <= bytes && !/[\u0000-\u001f\u007f]/u.test(value) &&
+  Buffer.byteLength(value, "utf8") <= bytes && !/\p{Cc}/u.test(value) &&
   Buffer.from(value, "utf8").toString("utf8") === value;
 
 function configured(profile: Profile | null): profile is Profile {
@@ -70,6 +70,35 @@ export function nativePayload(profile: Profile, surface: "start" | "shutdown", e
   } catch { return unknown(); }
 }
 
+function privateMarker(info: any) {
+  return info.isFile() && info.nlink === 1 && info.size <= MAX_MARKER && (info.mode & 0o077) === 0 &&
+    (!process.getuid || info.uid === process.getuid());
+}
+
+function markerMatches(profile: Profile, bytes: Buffer, count: number, size: number) {
+  if (count !== size || count > MAX_MARKER) return false;
+  try {
+    const marker = JSON.parse(bytes.subarray(0, count).toString("utf8"));
+    return marker?.v === 1 && marker.id === profile.profile && marker.revision === profile.profile_revision &&
+      marker.family === "pi" && marker.integration === "identity-only" && marker.enabled === true &&
+      text(marker.installed_asset_revision, 256);
+  } catch { return false; }
+}
+
+// Shutdown cannot await IO: exactly one bounded read, then at most one existing-socket write.
+function activationSync(profile: Profile) {
+  if (!fs.constants.O_NOFOLLOW || !fs.constants.O_NONBLOCK) return false;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(profile.activation_path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+    const info = fs.fstatSync(fd);
+    if (!privateMarker(info)) return false;
+    const bytes = Buffer.alloc(MAX_MARKER + 1);
+    return markerMatches(profile, bytes, fs.readSync(fd, bytes, 0, bytes.length, 0), info.size);
+  } catch { return false; }
+  finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* no retry */ } } }
+}
+
 // Bounded asynchronous read of the one owned marker; final symlinks/nonregular/public files reject.
 function activation(profile: Profile, cancelled: () => boolean, ready: (enabled: boolean) => void) {
   const flags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW;
@@ -79,20 +108,10 @@ function activation(profile: Profile, cancelled: () => boolean, ready: (enabled:
     const close = (enabled: boolean) => fs.close(fd, () => ready(enabled && !cancelled()));
     if (cancelled()) return close(false);
     fs.fstat(fd, (statError, info) => {
-      if (statError || cancelled() || !info.isFile() || info.nlink !== 1 || info.size > MAX_MARKER ||
-          (info.mode & 0o077) !== 0 || (process.getuid && info.uid !== process.getuid())) return close(false);
+      if (statError || cancelled() || !privateMarker(info)) return close(false);
       const bytes = Buffer.alloc(MAX_MARKER + 1);
       fs.read(fd, bytes, 0, bytes.length, 0, (readError, count) => {
-        let enabled = false;
-        if (!readError && count === info.size && count <= MAX_MARKER && !cancelled()) {
-          try {
-            const marker = JSON.parse(bytes.subarray(0, count).toString("utf8"));
-            enabled = marker?.v === 1 && marker.id === profile.profile && marker.revision === profile.profile_revision &&
-              marker.family === "pi" && marker.integration === "identity-only" && marker.enabled === true &&
-              text(marker.installed_asset_revision, 128);
-          } catch { /* Removed, malformed or stale profiles are inert. */ }
-        }
-        close(enabled);
+        close(!readError && !cancelled() && markerMatches(profile, bytes, count, info.size));
       });
     });
   });
@@ -111,11 +130,31 @@ export function createObserver(profile: Profile | null = INSTALLED_PROFILE) {
     let writer = "";
     let seq = 0;
     let cancel: (() => void) | undefined;
+    let retained: { socket: net.Socket; endpoint: string; proof: string } | undefined;
+    const discard = () => { const old = retained; retained = undefined; old?.socket.destroy(); };
+    const frame = (payload: any, id: number) => JSON.stringify({ jsonrpc: "2.0", id, method: "terminal.observe", params: {
+      v: 1, stream: "agent-session", packet_id: randomUUID(), payload } }) + "\n";
     const report = (surface: "start" | "shutdown", event: any, ctx: any) => {
       cancel?.(); // no queue/reconnect; cancelled/lost sequence positions remain visible as gaps
       cancel = undefined;
       const selected = context();
-      if (!selected || !configured(profile)) return;
+      if (!selected || !configured(profile)) { discard(); return; }
+      if (surface === "shutdown") {
+        const old = retained;
+        retained = undefined;
+        if (!old) return; // no fresh connection/hello/timer on shutdown
+        const socket = old.socket;
+        try {
+          if (old.endpoint !== selected.endpoint || old.proof !== selected.proof || socket.destroyed || socket.connecting ||
+              !socket.writable || socket.writableEnded || socket.readableEnded || socket.writableLength !== 0 ||
+              socket.writableNeedDrain || !activationSync(profile)) { socket.destroy(); return; }
+          const payload = nativePayload(profile, surface, event, ctx, { id: writer, seq: ++seq });
+          if (socket.write(frame(payload, 3))) socket.end(); // one small best-effort write; no network await
+          else socket.destroy(); // backpressure is a gap, never a queue/retry
+        } catch { socket.destroy(); }
+        return;
+      }
+      discard();
       let payload: any;
       try {
         if (!writer) writer = randomUUID();
@@ -127,22 +166,31 @@ export function createObserver(profile: Profile | null = INSTALLED_PROFILE) {
       let socket: net.Socket | undefined;
       let buffer = "";
       let published = false;
-      const finish = () => {
+      const finish = (keep = false) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
-        socket?.destroy();
+        if (cancel === stop) cancel = undefined;
+        if (keep && socket && !socket.destroyed && socket.writableLength === 0) {
+          retained = { socket, ...selected }; // verified, publication-ACKed and unref'd; no idle timer
+        } else socket?.destroy();
       };
-      const timer = setTimeout(finish, ATTEMPT_MS);
+      const stop = () => finish();
+      const drop = () => {
+        if (retained?.socket === socket) retained = undefined;
+        socket?.destroy();
+        finish();
+      };
+      const timer = setTimeout(stop, ATTEMPT_MS);
       timer.unref();
-      cancel = finish;
+      cancel = stop;
       activation(profile, () => finished || performance.now() - began >= ATTEMPT_MS, (enabled) => {
         if (!enabled || finished || performance.now() - began >= ATTEMPT_MS) return finish();
         try {
           socket = net.createConnection(selected.endpoint);
           socket.unref();
-          socket.on("error", finish);
-          socket.on("close", finish);
+          socket.on("error", drop);
+          socket.on("close", drop);
           socket.on("connect", () => {
             if (finished) return;
             socket!.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "hello",
@@ -150,19 +198,21 @@ export function createObserver(profile: Profile | null = INSTALLED_PROFILE) {
           });
           socket.on("data", (chunk) => {
             buffer += chunk.toString("utf8");
-            if (Buffer.byteLength(buffer) > MAX_REPLY) return finish();
+            if (Buffer.byteLength(buffer) > MAX_REPLY) return drop();
             let index;
-            while (!finished && (index = buffer.indexOf("\n")) >= 0) {
+            while (!socket!.destroyed && (index = buffer.indexOf("\n")) >= 0) {
               const line = buffer.slice(0, index);
               buffer = buffer.slice(index + 1);
               let row;
-              try { row = JSON.parse(line); } catch { return finish(); }
-              if (row.id === 1 && !published) {
+              try { row = JSON.parse(line); } catch { return drop(); }
+              if (row.id === 1 && !published && !finished) {
                 if (row.error || !boundHello(row.result)) return finish();
                 published = true;
-                socket!.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "terminal.observe", params: {
-                  v: 1, stream: "vqro.session", packet_id: randomUUID(), payload } }) + "\n");
-              } else if (row.id === 2) finish(); // ACK/refusal are both terminal; never resend
+                socket!.write(frame(payload, 2));
+              } else if (row.id === 2 && published && !finished) {
+                const ack = row.result;
+                finish(!row.error && ack?.outcome === "observed" && Number.isSafeInteger(ack.seq) && ack.seq > 0);
+              } // shutdown ACK/refusal adds no lifecycle claim or retry
             }
           });
         } catch { finish(); }
