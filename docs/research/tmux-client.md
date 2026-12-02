@@ -33,8 +33,9 @@ control client. There is no automatic reconnect or effect resend.
   (`Indeterminate`); neither is replayed. Newline/NUL command arguments fail locally.
 - `close()` signals teardown independently of the command queue, including during writes and late-reply
   drain. A pending command fails with `Indeterminate`; queued requests fail with `NotSent` and are never
-  written. For multi-command input, a later unsent chunk still reports earlier acknowledged bytes
-  as partial delivery (`Indeterminate` with the delivered count), never a wholly unsent input call.
+  written. For multi-command input, any error after an acknowledged chunk reports the known delivered
+  byte count as partial delivery (`Indeterminate`), including admission after close has completed.
+  With no acknowledged bytes, the original error classification is unchanged. Nothing is resent.
   Close acknowledges only after the control child is killed/reaped, watchers close and
   `Disconnected` is published. Concurrent/repeated callers share that completion. It only detaches:
   the server and its native jobs remain owned by tmux. Provider shutdown closes session clients

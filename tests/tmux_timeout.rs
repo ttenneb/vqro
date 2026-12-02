@@ -142,14 +142,45 @@ async fn input_preserves_acknowledged_progress_when_close_rejects_a_later_chunk(
         Poll::Ready(())
     }).await;
     tokio::time::timeout(Duration::from_secs(1), c.close()).await.unwrap();
-    assert_eq!(input.await, Err(Error::Indeterminate(
-        "connection closed; command never sent (after 2048 of 4096 bytes were delivered)".into()
-    )));
+    assert!(matches!(input.await, Err(Error::Indeterminate(reason))
+        if reason.contains("NotSent") && reason.contains("after 2048 of 4096 bytes were delivered")));
     assert_eq!(unsent.await, Err(Error::NotSent("connection closed; command never sent".into())));
     assert!(matches!(busy.await, Err(Error::Indeterminate(_))));
     let log = std::fs::read_to_string(log_path).unwrap();
     let chunks: Vec<_> = log.lines().filter(|line| line.starts_with("'send-keys'")).collect();
     assert_eq!(chunks.len(), 1, "never send the queued chunk or replay acknowledged input");
+    assert_eq!(chunks[0].split_whitespace().filter(|arg| *arg == "'41'").count(), 2048);
+}
+
+#[tokio::test]
+async fn input_preserves_acknowledged_progress_when_close_finishes_before_repoll() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let Some(_) = fake() else { return };
+    let dir = tempfile::Builder::new().prefix("pft").tempdir_in("/tmp").unwrap();
+    let c = client(dir.path(), "{}", 5000).await;
+    let other = c.clone();
+    let pane = PaneId::parse("%0").unwrap();
+    let mut bytes = vec![0x41; 2048];
+    bytes.extend_from_slice(&[0x42; 2048]);
+    let mut input = Box::pin(c.input(&pane, &bytes));
+    poll_fn(|cx| {
+        assert!(input.as_mut().poll(cx).is_pending()); // Submit only chunk one.
+        Poll::Ready(())
+    }).await;
+    // This FIFO reply proves the actor acknowledged chunk one's complete end barrier,
+    // while input remains unpolled with the successful first reply waiting in its oneshot.
+    assert_eq!(other.command(&["display-message", "-p", "ack-fence"]).await.unwrap(), vec![b"ack-fence".to_vec()]);
+    tokio::time::timeout(Duration::from_secs(1), other.close()).await.unwrap();
+    // Now input consumes the ACK and attempts chunk two against the already closed queue.
+    assert_eq!(input.await, Err(Error::Indeterminate(
+        "tmux: Disconnected (after 2048 of 4096 bytes were delivered)".into()
+    )));
+    assert_eq!(c.input(&pane, b"zero-progress").await, Err(Error::Disconnected));
+    let log = std::fs::read_to_string(dir.path().join("s.log")).unwrap();
+    let chunks: Vec<_> = log.lines().filter(|line| line.starts_with("'send-keys'")).collect();
+    assert_eq!(chunks.len(), 1, "no tail submission or replay after teardown");
     assert_eq!(chunks[0].split_whitespace().filter(|arg| *arg == "'41'").count(), 2048);
 }
 

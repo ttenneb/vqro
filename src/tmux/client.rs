@@ -342,13 +342,9 @@ impl Client {
             args.extend(hex.iter().map(String::as_str));
             match self.command(&args).await {
                 Ok(_) => sent += part.len(),
-                Err(Error::Rejected(mut lines)) if sent > 0 => {
-                    lines.insert(0, format!("input partly delivered: {sent} of {} bytes before tmux refused the rest", bytes.len()).into_bytes());
-                    return Err(Error::Rejected(lines));
-                }
-                Err(Error::Indeterminate(why) | Error::NotSent(why)) if sent > 0 => {
-                    // NotSent describes only this chunk, not earlier acknowledged input chunks.
-                    return Err(Error::Indeterminate(format!("{why} (after {sent} of {} bytes were delivered)", bytes.len())));
+                Err(error) if sent > 0 => {
+                    // Every later error describes only this chunk, not the whole input operation.
+                    return Err(Error::Indeterminate(format!("{error} (after {sent} of {} bytes were delivered)", bytes.len())));
                 }
                 Err(e) => return Err(e),
             }
