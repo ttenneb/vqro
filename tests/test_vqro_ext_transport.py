@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
 from vqro_ext import Vqro, MAX_RECORD_BYTES
@@ -26,6 +26,21 @@ class CountingInput(io.RawIOBase):
 
 
 class InputBufferTests(unittest.TestCase):
+    def test_oversize_reply_disconnects_before_json_or_handler(self):
+        raw = CountingInput(b' ' * 129 + b'{"id":1}\n')
+        client = Vqro.__new__(Vqro)
+        client.file = io.BufferedReader(raw, buffer_size=64 * 1024)
+        client._line = Mock()
+        try:
+            with patch('vqro_ext.MAX_RECORD_BYTES', 128), patch('vqro_ext.os._exit', side_effect=SystemExit(0)) as exit_process, patch('vqro_ext.json.loads') as decode:
+                with self.assertRaises(SystemExit):
+                    client._read()
+            exit_process.assert_called_once_with(0)
+            decode.assert_not_called()
+            client._line.assert_not_called()
+        finally:
+            client.file.close()
+
     def test_large_reply_is_chunk_read_without_changing_line_or_send_order(self):
         first = b'{"result":"' + b'x' * (512 * 1024) + b'"}\n'
         second = b'{"method":"next"}\n'
