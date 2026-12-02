@@ -354,4 +354,20 @@ are not transactions and never change accepted history. `list` accepts exact own
 and boolean ready filters, adds the same projections and retains revision CAS, 64-row/byte bounds. `ready` means
 structurally claim-ready open work, not a permission grant. An empty FILTERED page may have a continuation;
 consume `next` before claiming all-clear. Unknown/missing archive evidence is reported, never inferred success.
-Dedicated CLI/Pi wrappers, board presentation and wakeups are not implemented by this slice.
+Dedicated CLI/Pi wrappers, board presentation and wakeups are not implemented by slice 5.
+
+## 12. CLI/Pi tool (slice 6 first delta)
+
+`extensions/tasking_cli.py` is a bounded wrapper over existing native `vqro run tasking.<command>`; native CLI
+owns platform endpoint selection and caller/host-context, not a second transport or identity resolver. It never
+starts a core, mints op/submission identities, retries a write or infers acceptance. It requires explicit original
+mutation op ids and preserves opaque CLI errors with inspection pointers. Decoded `ok` is not task success.
+Standard terminal-marker/state-dir precedence remains native behavior. Supervision/bridge secrets are filtered.
+
+`tasking_tools/index.mjs` is an explicitly loaded native Pi tool using public registration/exec only. Its list
+read default is three rows if omitted, mutation inputs stay exact, aborted/oversized/invalid client output is
+explicitly unavailable, and empty-page continuations remain visible. It never installs into a running session.
+One shared asset inventory ships the Python helper, native Pi asset and command vocabulary; native Pi API-stub
+checks do not qualify a live Pi session/runtime or another backend. See [tool usage](../../extensions/tasking.md).
+Board/private team and harness preparation remain in progress. Standard full is required for this native asset
+and packaging change; the separate pre-live interference measurement MUST NOT execute before lead clearance.

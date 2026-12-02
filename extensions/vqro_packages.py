@@ -7,8 +7,9 @@ import json
 from pathlib import Path
 import shutil
 
-PACKAGE_ASSETS={'pi_accounts':('index.mjs','provider.mjs','limit_messages.json')}
-REQUIRED_PACKAGES=(*PACKAGE_ASSETS,'pi_bridge')
+PACKAGE_ASSETS={'pi_accounts':('index.mjs','provider.mjs','limit_messages.json'), 'pi_bridge':(),
+                'tasking_tools':('index.mjs','commands.json')}
+REQUIRED_PACKAGES=tuple(PACKAGE_ASSETS)
 
 
 def package_files(root,package=None):

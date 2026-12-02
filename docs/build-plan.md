@@ -799,6 +799,20 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   not an independent exact core rebuild claim. Final public-delta review/exact quick gate remain pending; dedicated
   CLI/Pi wrappers/board are later slices. No native effects, installation, live use or maximum-load qualification.
 
+## Tasking slice 6 — tools/board/private team (2026-12-01)
+
+- GO from corrected slice 5 pin 5b05cda9, unfrozen on tasking-slice6. First tool delta adds a bounded CLI over
+  existing native `vqro run`, not a duplicate endpoint/identity resolver, and an explicitly loaded public native
+  Pi tool. No op/submission generation, retry or inferred completion; cancellation/opaque error preserves original
+  op inspection. Caller/selector precedence stays native; bridge/supervision secrets are filtered.
+- Shared package inventory includes native Pi/code/data assets for both installers/private fixtures. Nine tool
+  tests pass (97 tasking total); installer inventory checks and actual private-core native CLI caller/original-op
+  smoke are included. Pi API-stub checks are not a live model/session qualification. Tool delta review pending;
+  board, fake-runtime team scenario and pre-live harness preparation remain pending.
+- Coordinator clarified one STANDARD full on final frozen slice 6 (including its bundled suites) is allowed and
+  required for native asset/inventory changes. Separate 16 MiB rewrite/snapshot/layout/control measurement is
+  harness-only until explicit lead clearance; do not run it alongside another full or infer live readiness.
+
 ## Current layout row without a tag (2026-11-30)
 
 - Per-window `current_when` marking no longer inserts a "current" badge. All three client models override the

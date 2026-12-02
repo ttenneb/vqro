@@ -122,6 +122,9 @@ def check(core, extensions, out):
         (out / name).mkdir()
     for source in extensions.glob("*.py"):
         shutil.copy2(source, out / "ext" / source.name)
+    sys.path.insert(0, str(extensions))
+    from vqro_packages import copy_packages
+    copy_packages(extensions, out / "ext")
     workspace = {"rev": 1, "next_txn": 2, "history": [], "entries": {
         "doc/principals/owner": {"version": 1, "value": PRINCIPAL},
         "doc/agents/grants/worker": {"version": 1, "value": {"who": WORKER, "can": ["task.work", "task.accept"], "on": "project:fixture"}},
@@ -145,6 +148,20 @@ def check(core, extensions, out):
             assert first.status["occupancy"] == {"retained_tasks": 0, "archive_markers": 0}
             assert first.status["lifecycle"] == "v0"
             epoch = first.status["epoch"]
+            def cli(command, args, principal=PRINCIPAL, expected=0):
+                env = {"HOME": str(out / "home"), "PATH": "/usr/bin:/bin", "VQRO_SOCKET": str(endpoint),
+                       "VQRO_STATE_DIR": str(out / "state"), "VQRO_PRINCIPAL": principal}
+                # Intentional explicit endpoint/state pair, not an inherited terminal marker.
+                result = subprocess.run([sys.executable, str(out / "ext/tasking_cli.py"), "--vqro", str(core), command,
+                                         json.dumps(args)], env=env, capture_output=True, text=True, timeout=80)
+                assert result.returncode == expected, result.stdout + result.stderr
+                return json.loads(result.stdout)
+            assert cli("status", {})["result"]["lifecycle"] == "v0"
+            denied_op = epoch + ":cli-forged-owner"
+            denied = cli("create", {"op": denied_op, "id": "not-created", "project": "fixture", "graph": 0,
+                         "submission": epoch + ":forged", "title": "No authority", "reviewer": WORKER, "principal": PRINCIPAL}, WORKER, 3)
+            assert not denied["ok"] and denied["operation"] == denied_op
+            assert cli("op", {"op": denied_op}, WORKER)["result"]["outcome"] == {"error": "no_grant"}
             for identifier in ("terminal-one", "terminal-two"):
                 first.create(identifier)
                 first.run("close", {"op": epoch + ":cancel-" + identifier, "id": identifier, "project": "fixture",
@@ -155,10 +172,11 @@ def check(core, extensions, out):
             claimed = worker.run("claim", {"op": epoch + ":worker-claim", "id": "work", "project": "fixture",
                                           "expect": first.run("get", {"id": "work"})["entry"]["version"]})
             row = first.run("get", {"id": "work"})["entry"]
-            worker.run("submit", {"op": epoch + ":worker-submit", "id": "work", "project": "fixture", "expect": row["version"],
+            submitted_cli = cli("submit", {"op": epoch + ":worker-submit", "id": "work", "project": "fixture", "expect": row["version"],
                        "generation": claimed["generation"], "incarnation": claimed["incarnation"], "definition_rev": 1,
                        "report": {"id": "candidate", "outcome": "candidate", "summary": "Private asserted result, no native validation",
-                                  "manifest": {"sha256": "f" * 64, "host": "private", "locator": "assertion:private-result"}}})
+                                  "manifest": {"sha256": "f" * 64, "host": "private", "locator": "assertion:private-result"}}}, WORKER)
+            assert submitted_cli["ok"] and submitted_cli["result"]["state"] == "submitted"
             row = first.run("get", {"id": "work"})["entry"]
             assert row["value"]["state"] == "submitted" and row["value"]["acceptance"] is None
             decision = {"op": epoch + ":self-accept", "id": "work", "project": "fixture", "expect": row["version"],
@@ -264,10 +282,12 @@ def check(core, extensions, out):
                         "physical": first.status["physical"], "phase_cuts": cuts,
                         "marker_free_cut_index": marker["value"][11], "cut_witnesses_survive_restart": True,
                         "public_create_claim_submit_review_restart": True, "worker_self_accept_refused": True,
+                        "native_cli_tool_preserves_caller_and_original_op": True,
                         "accepted_by": REVIEWER, "report_author": WORKER, "restart_requires_explicit_reconcile": True,
                         "task_mutations_excluded_from_history": True, "restart_replayed_export": False,
                         "source_sha256": {name: sha(out / "ext" / name) for name in (
                             "tasking.py", "tasking_authority.py", "tasking_exports.py", "tasking_model.py", "vqro_ext.py",
+                            "tasking_cli.py", "tasking_tools/__init__.py", "tasking_tools/index.mjs", "tasking_tools/commands.json",
                             "coordination_store.py", "coordination_archive.py", "coordination_policy.py")},
                         "native_effects": "none_requested"}
         finally:

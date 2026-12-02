@@ -58,6 +58,8 @@ class AccountInstallAssets(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='vq-package-missing-') as temporary:
             root=Path(temporary)/'source';package=root/'pi_accounts';package.mkdir(parents=True)
             bridge=root/'pi_bridge';bridge.mkdir();(bridge/'__init__.py').write_text('')
+            tools=root/'tasking_tools';tools.mkdir()
+            for name in ('__init__.py','index.mjs','commands.json'):(tools/name).write_text('')
             for name in ('__init__.py','limits.py','index.mjs','provider.mjs'):(package/name).write_text('')
             destination=Path(temporary)/'destination'
             with self.assertRaisesRegex(ValueError,'limit_messages.json'):copy_packages(root,destination)
