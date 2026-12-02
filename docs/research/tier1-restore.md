@@ -21,7 +21,12 @@ profiles remain backend-owned, not copied or attested; no credential/profile/ses
 Only a fresh matching hook/plugin session report carrying `{v:1,launch,bundle_sha256}` confirms resume.
 Without it, unknown stays closed/fenced; a positive startup exit may permit the existing shell fallback.
 Optional testing remains separately verified (or `NOT VERIFIED`) when invoked. Bundles survive unknown
-outcomes and are swept only after positively available terminal completion.
+outcomes and are swept only after exact owned launch/resource/manifest-digest intent binding plus positively
+available terminal completion. `restore_bundle` records that cleanup intent, never native execution proof;
+resource titles do not qualify. Every ancestor is opened without symlink following; recursive content deletion
+retains the exact inspected bundle descriptor, so a real-directory name replacement is not traversed. Only
+non-recursive best-effort `rmdir` of the entry follows; nonempty replacements stay untouched, and empty
+owned directories may remain. Unknown/unbound bundles are retained.
 
 Evidence: `test_tier1_staged_restore.py`, `test_tier1_assets.py`, native reporter fixtures and the private Linux
 herdr E2E now execute the actual staged pull/hook reporters. The tmux E2E demonstrates unknown-proof shell

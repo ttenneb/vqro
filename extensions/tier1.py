@@ -15,11 +15,13 @@ core's record of the caller, never args), the declaration's transaction also rec
 
 Nothing else depends on this extension; with it off, launched terminals keep running as plain terminals.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -465,6 +467,11 @@ class Tier1:
         try:
             nonce, principal, declaration, params = self.prepare_spawn(runtime, argv, settings, cwd, account,
                                                                       restoring=restoring, provider=provider, artifact_root=artifact_root)
+            if restoring:
+                from tier1_run import verify_bundle
+                # Catch already-observable local failures inside the no-dispatch refusal boundary.
+                # This is not backend evidence: the wrapper must repeat the reads before native exec.
+                verify_bundle(params['env']['VQRO_TIER1_MANIFEST'], params['env']['VQRO_TIER1_MANIFEST_SHA256'], nonce)
         except (VqroError, OSError, ValueError, KeyError, ImportError, RuntimeError) as error:
             if restoring:
                 raise VqroError(str(error), PRE_SPAWN_REFUSED) from None
@@ -486,7 +493,9 @@ class Tier1:
         # Both are creations (expect 0): an existing endpoint's configuration is never rewritten.
         ops = [{"op": "set", "key": "doc/agents/terminals/" + rid, "expect": 0,
                 "value": {"pull": declaration, "launch": nonce, "app": runtime, "launcher": launcher,
-                          **({'account':account_fact(account)} if account else {})}}]
+                          **({'account':account_fact(account)} if account else {}),
+                          **({'restore_bundle': {'v': 1, 'resource': rid, 'launch': nonce,
+                              'manifest_sha256': params['env']['VQRO_TIER1_MANIFEST_SHA256']}} if restoring else {})}}]
         caller, owner = self.ext.caller(), self.ext.owner()
         owner_started = not restoring and bool(caller) and owner is not None and caller.get("principal") == owner
         if owner_started:
@@ -555,24 +564,71 @@ class Tier1:
 
     def sweep_bundles(self):
         root = (getattr(self.ext, 'info', None) or {}).get('state_dir')
-        if not isinstance(root, str):
+        if not isinstance(root, str) or os.name != 'posix' or not shutil.rmtree.avoids_symlink_attacks:
             return
-        directory = Path(root) / 'tier1' / 'bundles'
-        if not directory.is_dir() or directory.is_symlink():
+        root = Path(root)
+        descriptors = []
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        try:
+            if not root.is_absolute() or root.resolve(strict=True) != root:
+                return
+            # Anchor every ancestor without following symlinks; subsequent deletion uses this directory fd,
+            # never a pathname that a replaced tier1/bundles ancestor could redirect elsewhere.
+            descriptors.append(os.open(root.anchor, flags))
+            for component in (*root.parts[1:], 'tier1', 'bundles'):
+                descriptors.append(os.open(component, flags, dir_fd=descriptors[-1]))
+            parent = descriptors[-1]
+            for nonce in os.listdir(parent):
+                if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]{0,63}', nonce):
+                    continue
+                bundle_fd = None
+                try:
+                    bundle_fd = os.open(nonce, flags, dir_fd=parent)
+                    fd = os.open('manifest.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=bundle_fd)
+                    with os.fdopen(fd, 'rb') as file:
+                        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                            continue
+                        encoded = file.read(65537)
+                    if len(encoded) > 65536:
+                        continue
+                    manifest = json.loads(encoded)
+                    if not isinstance(manifest, dict) or type(manifest.get('v')) is not int or manifest['v'] != 1 or manifest.get('nonce') != nonce:
+                        continue
+                    digest = hashlib.sha256(encoded).hexdigest()
+                    matches = []
+                    for key, entry in self.ext.entries.items():
+                        if not key.startswith('doc/agents/terminals/'):
+                            continue
+                        rid, value = key[len('doc/agents/terminals/'):], entry.get('value') or {}
+                        if not isinstance(value, dict):
+                            continue
+                        marker, launcher = value.get('restore_bundle'), value.get('launcher')
+                        expected = {'v': 1, 'resource': rid, 'launch': nonce, 'manifest_sha256': digest}
+                        if (isinstance(marker, dict) and type(marker.get('v')) is int
+                                and value.get('launch') == nonce and marker == expected
+                                and value.get('app') in ('claude', 'pi') and isinstance(launcher, dict)
+                                and launcher.get('runtime') == value['app']):
+                            matches.append((rid, self.ext.resources.get(rid) or {}))
+                    # Only our exact recorded launch/bundle binding can establish completion. A title,
+                    # missing declaration/resource, unavailable inventory or unknown dispatch never can.
+                    if matches and all(resource.get('id') == rid and resource.get('kind') == 'terminal'
+                            and resource.get('state') == 'finished' and resource.get('available') is True
+                            and not resource.get('stale') for rid, resource in matches):
+                        from tier1_assets import clear_directory
+                        # Custody stays with the inspected directory, even if its nonce name is rebound.
+                        clear_directory(bundle_fd)
+                        # Never recurse through the name again. A nonempty replacement cannot be removed.
+                        os.rmdir(nonce, dir_fd=parent)
+                except (OSError, ValueError, TypeError):
+                    continue  # best-effort cleanup cannot turn an unknown bundle into a deletion candidate
+                finally:
+                    if bundle_fd is not None:
+                        os.close(bundle_fd)
+        except (OSError, ValueError, RuntimeError):
             return
-        for bundle in directory.iterdir():
-            if bundle.name.startswith('.') or not bundle.is_dir() or bundle.is_symlink():
-                continue
-            nonce = bundle.name
-            declared = {key[len('doc/agents/terminals/'):] for key, entry in self.ext.entries.items()
-                        if key.startswith('doc/agents/terminals/') and entry.get('value', {}).get('launch') == nonce}
-            matches = [resource for resource in self.ext.resources.values()
-                       if resource.get('id') in declared or (isinstance(resource.get('name'), str)
-                           and resource['name'].endswith('-' + nonce))]
-            # Absence/silence cannot prove that an uncertain native dispatch stopped using its bundle.
-            if matches and all(resource.get('state') == 'finished' and resource.get('available') is True
-                               and not resource.get('stale') for resource in matches):
-                shutil.rmtree(bundle)
+        finally:
+            for fd in reversed(descriptors):
+                os.close(fd)
 
 
 def main():

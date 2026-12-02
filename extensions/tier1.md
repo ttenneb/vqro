@@ -52,15 +52,23 @@ file at that instant, not an entire directory, physical co-location or a future 
 
 Each restore stages a private, no-overwrite bundle under that exact state root: wrapper/transport, copied Claude
 hook and fresh settings, or Pi pull plus selected account/testing dependency closure. Missing required sources,
-symlinks or incomplete copies refuse before dispatch. The backend wrapper checks the launch nonce, manifest
+symlinks or incomplete copies refuse before dispatch. Staging uses retained no-follow directory descriptors
+for all writes, publication and unpublished cleanup, with parent identities checked before publication; no
+pathname-write fallback exists. The producer also runs the shared verifier before dispatch to catch already
+observable local failures. Only the backend reads establish backend access. The backend wrapper checks the launch nonce, manifest
 hash, every required regular confined file, size/digest and executable access **before native exec**; it also
 requires the fresh endpoint declaration to bind. Native executable/session/cwd and user-owned native profiles
 remain backend-owned inputs, not copied credentials or attested assets. Claude hook state is bundle-local.
 
 A matching fresh native hook/plugin report of `{v:1,launch,bundle_sha256}` is required before `resumed`.
 File checks alone, a spawn reply or silence cannot confirm it; unconfirmed dispatch remains closed and fenced.
-Optional setup-testing is separately qualified when used, otherwise `NOT VERIFIED`. Bundles are removed only
-on positively observed available terminal completion, not on absence or unavailable inventory. Private Linux
+Optional setup-testing is separately qualified when used, otherwise `NOT VERIFIED`. Cleanup has its own
+`restore_bundle: {v:1,resource,launch,manifest_sha256}` declaration binding (intent, **not** native execution
+evidence). It requires that exact owned terminal's available finished state and matching manifest/launch/digest;
+names never qualify. Missing/unknown bindings remain. POSIX cleanup opens every ancestor without following
+symlinks and recursively clears through the **same verified bundle descriptor**, never re-opening its nonce
+name. Only non-recursive best-effort `rmdir` follows; a nonempty replacement is untouched, and an empty
+owned directory may remain if its entry moved or removal fails. Private Linux
 herdr evidence covers actual staged reporters; native macOS/Windows runtime qualification is not claimed.
 
 On Windows it creates no launch/adoption

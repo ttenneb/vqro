@@ -15,6 +15,7 @@ sys.path.insert(0, str(EXT))
 import tier1_assets as assets
 
 
+@unittest.skipUnless(assets._secure_supported(), 'requires secure POSIX directory descriptors')
 class BundleTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='vqro-assets-')
@@ -149,6 +150,44 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
         self.assert_no_temporary()
 
+    def test_parent_swap_during_copy_never_writes_or_cleans_outside(self):
+        outside = self.base / 'outside'
+        outside.mkdir()
+        sentinel = outside / 'sentinel'
+        sentinel.write_bytes(b'outside must not change')
+        retired = self.root / 'retired-tier1'
+        original = assets._copy_regular
+        outside_stage = None
+        copies = 0
+        def swap(source, destination, executable, remaining):
+            nonlocal copies, outside_stage
+            result = original(source, destination, executable, remaining)
+            copies += 1
+            if copies == 1:
+                (self.root / 'tier1').rename(retired)
+                temporary = next(path for path in (retired / 'bundles').iterdir()
+                                 if path.name.startswith('.nonce-'))
+                # Mirror the pathname target: the old path-based implementation could write here.
+                outside_stage = outside / 'bundles' / temporary.name
+                outside_stage.mkdir(parents=True)
+                outside.chmod(0o755)
+                outside_stage.parent.chmod(0o755)
+                outside_stage.chmod(0o755)
+                (self.root / 'tier1').symlink_to(outside, target_is_directory=True)
+            return result
+        with patch.object(assets, '_copy_regular', side_effect=swap), self.assertRaises(ValueError):
+            self.bundle(files={'a/first': self.source, 'b/second': self.other})
+        self.assertEqual(copies, 2, 'later copies still use the original anchored directory')
+        self.assertEqual(sentinel.read_bytes(), b'outside must not change')
+        self.assertEqual(list(outside_stage.iterdir()), [], 'no bytes or manifest reached the symlink target')
+        self.assertTrue(outside_stage.exists(), 'cleanup must not touch the outside mirror either')
+        for path in (outside, outside_stage.parent, outside_stage):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o755, 'no pathname chmod outside the anchor')
+        self.assertEqual(list((retired / 'bundles').iterdir()), [], 'own unpublished temp and reservation removed by fd')
+        (self.root / 'tier1').unlink()
+        retired.rename(self.root / 'tier1')
+        self.assert_no_temporary()
+
     def test_competing_stagers_for_same_nonce_do_not_replace_publication(self):
         entered, release = threading.Event(), threading.Event()
         errors, results = [], []
@@ -177,6 +216,18 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(results), 1)
         self.assert_no_temporary()
+
+
+class UnsupportedPlatformTests(unittest.TestCase):
+    def test_unsupported_secure_dirfd_platform_refuses_before_any_writes(self):
+        with tempfile.TemporaryDirectory(prefix='vqro-assets-unsupported-') as temporary:
+            root = Path(temporary)
+            source = root / 'source'
+            source.write_bytes(b'unchanged')
+            with patch.object(assets, '_secure_supported', return_value=False), self.assertRaises(NotImplementedError):
+                assets.stage_bundle(root, 'nonce', {'file': source})
+            self.assertEqual(list(root.iterdir()), [source])
+            self.assertEqual(source.read_bytes(), b'unchanged')
 
 
 if __name__ == '__main__':

@@ -12,6 +12,7 @@ from unittest.mock import patch
 import test_tier1 as fixture
 import tier1
 import tier1_run
+import tier1_assets
 from tier1_assets import stage_bundle
 from vqro_ext import VqroError
 
@@ -50,6 +51,7 @@ class StagedRestore(unittest.TestCase):
     def test_posix_restore_closure_is_confined_and_backend_checks_all_bytes(self):
         for runtime in ('pi', 'claude'):
             with self.subTest(runtime=runtime):
+                self.f.core.entries.pop('doc/agents/terminals/r1', None)  # fixture reuses r1, unlike real spawn
                 self.f.configure(**{runtime: [runtime]}, hook=str(self.f.hook))
                 with patch.object(self.f.ext, 'confirm_restore', return_value={'outcome': 'resumed'}):
                     self.f.restore(self.f.record(runtime))
@@ -61,6 +63,10 @@ class StagedRestore(unittest.TestCase):
                 observed = tier1_run.verify_bundle(manifest, spawn['env']['VQRO_TIER1_MANIFEST_SHA256'],
                                                   spawn['env']['VQRO_TIER1_LAUNCH'])
                 self.assertEqual(observed['launch'], spawn['env']['VQRO_TIER1_LAUNCH'])
+                declaration = self.f.core.entries['doc/agents/terminals/r1']['value']
+                self.assertEqual(declaration['restore_bundle'], {'v': 1, 'resource': 'r1', 'launch': observed['launch'],
+                                                                 'manifest_sha256': observed['bundle_sha256']})
+                self.assertNotIn('artifacts', declaration, 'cleanup intent is not native execution evidence')
                 names = {row['path'] for row in json.loads(manifest.read_text())['files']}
                 self.assertTrue({'tier1_run.py', 'vqro_transport.py'} <= names)
                 if runtime == 'claude':
@@ -73,6 +79,25 @@ class StagedRestore(unittest.TestCase):
                         self.assertTrue({'tier1/vqro-testing.ts', 'tier1/skills/vqro-setup-testing/SKILL.md',
                                          'testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py'} <= names)
                         self.assertEqual(spawn['env']['VQRO_TESTING_EXTENSIONS_DIR'], str(bundle))
+
+    def test_local_missing_or_changed_bundle_refuses_before_dispatch(self):
+        original = self.f.ext.prepare_spawn
+        for mode in ('missing', 'changed'):
+            def prepare(*args, **kwargs):
+                result = original(*args, **kwargs)
+                manifest = Path(result[3]['env']['VQRO_TIER1_MANIFEST'])
+                member = manifest.parent / 'tier1/vqro-pull.ts'
+                if mode == 'missing':
+                    member.unlink()
+                else:
+                    member.write_text('// changed after preparation\n')
+                return result
+            record = self.f.record(session={'id': mode, 'cwd': '/project', 'file': '/session.jsonl'})
+            with self.subTest(mode=mode), patch.object(self.f.ext, 'prepare_spawn', side_effect=prepare):
+                with self.assertRaises(VqroError) as caught:
+                    self.f.restore(record)
+                self.assertEqual(caught.exception.kind, tier1.PRE_SPAWN_REFUSED)
+                self.assertFalse(self.f.spawns())
 
     def test_unexercised_bundle_or_wrong_launch_report_never_confirms_resume(self):
         self.f.core.resources['r1'] = {'id': 'r1', 'kind': 'terminal', 'state': 'live', 'available': True}
@@ -88,6 +113,7 @@ class StagedRestore(unittest.TestCase):
             self.assertEqual(self.f.ext.confirm_restore('r1', 'native-session', bundle='a' * 64, launch='fresh')['outcome'],
                              'resumed')
 
+    @unittest.skipIf(os.name == 'nt', 'bundle cleanup uses POSIX descriptor-safe removal')
     def test_unknown_bundle_survives_until_positive_terminal_end(self):
         bundle = stage_bundle(self.f.state, 'sweep', {'transport.py': tier1.HERE / 'vqro_transport.py'})
         self.f.ext.sweep_bundles()
@@ -97,7 +123,79 @@ class StagedRestore(unittest.TestCase):
         self.assertTrue(bundle['root'].exists())
         self.f.core.resources['host']['state'] = 'finished'
         self.f.ext.sweep_bundles()
+        self.assertTrue(bundle['root'].exists(), 'a name cannot resolve an unknown launch outcome')
+        self.bind_finished_bundle(bundle)
+        self.f.ext.sweep_bundles()
         self.assertFalse(bundle['root'].exists())
+
+    def bind_finished_bundle(self, bundle):
+        self.f.core.entries['doc/agents/terminals/owned'] = {'version': 1, 'value': {
+            'launch': bundle['nonce'], 'app': 'pi', 'launcher': {'runtime': 'pi'},
+            'restore_bundle': {'v': 1, 'resource': 'owned', 'launch': bundle['nonce'],
+                               'manifest_sha256': bundle['manifest_sha256']}}}
+        self.f.core.resources['owned'] = {'id': 'owned', 'kind': 'terminal', 'state': 'finished', 'available': True}
+
+    def test_mismatched_owned_launch_or_digest_cannot_authorize_cleanup(self):
+        bundle = stage_bundle(self.f.state, 'bound', {'transport.py': tier1.HERE / 'vqro_transport.py'})
+        self.bind_finished_bundle(bundle)
+        marker = self.f.core.entries['doc/agents/terminals/owned']['value']['restore_bundle']
+        for field, wrong in (('resource', 'different'), ('launch', 'different'), ('manifest_sha256', '0' * 64)):
+            correct = marker[field]
+            marker[field] = wrong
+            self.f.ext.sweep_bundles()
+            self.assertTrue(bundle['root'].exists())
+            marker[field] = correct
+        self.f.core.resources['owned']['available'] = False
+        self.f.ext.sweep_bundles()
+        self.assertTrue(bundle['root'].exists())
+
+    def test_unrelated_finished_nonterminal_suffix_cannot_delete_unbound_bundle(self):
+        bundle = stage_bundle(self.f.state, 'unbound', {'transport.py': tier1.HERE / 'vqro_transport.py'})
+        self.f.core.resources['unrelated'] = {'id': 'unrelated', 'kind': 'panel', 'name': 'other-unbound',
+                                             'state': 'finished', 'available': True}
+        self.f.ext.sweep_bundles()
+        self.assertTrue(bundle['root'].exists())
+
+    def test_rebound_real_directory_never_replaces_verified_cleanup_target(self):
+        bundle = stage_bundle(self.f.state, 'rebind', {'transport.py': tier1.HERE / 'vqro_transport.py'})
+        self.bind_finished_bundle(bundle)
+        moved = bundle['root'].with_name('inspected-moved')
+        other = bundle['root'].with_name('unrelated-replacement')
+        other.mkdir()
+        (other / 'sentinel').write_text('unrelated data')
+        rebound = False
+        def rebind():
+            nonlocal rebound
+            if not rebound:
+                bundle['root'].rename(moved)
+                other.rename(bundle['root'])
+                rebound = True
+        remove = tier1.shutil.rmtree
+        clear = tier1_assets._clear_directory
+        def old_remove(*args, **kwargs):
+            rebind()
+            return remove(*args, **kwargs)
+        def held_clear(fd):
+            rebind()
+            return clear(fd)
+        with patch.object(tier1.shutil, 'rmtree', side_effect=old_remove), \
+                patch.object(tier1_assets, 'clear_directory', side_effect=held_clear, create=True):
+            self.f.ext.sweep_bundles()
+        self.assertTrue(rebound)
+        self.assertEqual((bundle['root'] / 'sentinel').read_text(), 'unrelated data')
+        self.assertFalse((moved / 'transport.py').exists(), 'the held owned directory was reclaimed')
+
+    def test_symlinked_ancestor_cannot_redirect_cleanup_outside_challenged_root(self):
+        bundle = stage_bundle(self.f.state, 'anchored', {'transport.py': tier1.HERE / 'vqro_transport.py'})
+        self.bind_finished_bundle(bundle)
+        outside = self.f.state.parent / 'moved-tier1'
+        (self.f.state / 'tier1').rename(outside)
+        try:
+            (self.f.state / 'tier1').symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest('symlink creation unavailable')
+        self.f.ext.sweep_bundles()
+        self.assertTrue((outside / 'bundles/anchored').exists())
 
 
 class BackendReads(unittest.TestCase):
