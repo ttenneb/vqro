@@ -45,13 +45,15 @@ class Client:
             if deadline is not None:
                 self.sock.settimeout(max(.001, deadline - time.monotonic()))
             self.sock.connect(str(ROOT / 'p'))
+            # The reader must never inherit a startup socket timeout: a recv already
+            # in progress keeps it even if another thread later resets the socket.
+            self.sock.settimeout(None)
             self.file = self.sock.makefile('rb')
             self.reader = threading.Thread(target=self.read, daemon=True)
             self.reader.start()
             hello = {'client': 'k2-review'}
             if identity: hello['identity'] = identity
             self.call('hello', hello, timeout=20 if deadline is None else max(0, deadline - time.monotonic()))
-            self.sock.settimeout(None)
             self.startup_core = None
         except Exception:
             self.close()

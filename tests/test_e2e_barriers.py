@@ -30,7 +30,7 @@ class LayoutControls(unittest.TestCase):
                 state['invocations'] += 1
                 if not state['registered']:
                     return {'error': 'command unavailable'}
-                return {'accepted': True}
+                return {'client': {'focus': {'view': 'term-1'}}}
             if state['published']:
                 return {'entries': {'workspace/active': {'value': {'layout': 'main'}},
                                     'layout/main': {'value': {'tabs': [{'node': {'view': 'term-1'}}]}},
@@ -47,6 +47,12 @@ class LayoutControls(unittest.TestCase):
             if not state['registered']:
                 state['registered'] = True  # release registration barrier
             else:
+                # An unrelated automatic shell must not satisfy this invocation's barrier.
+                snapshot['entries'] = {
+                    'workspace/active': {'value': {'layout': 'main'}},
+                    'layout/main': {'value': {'view': 'automatic-shell'}},
+                    'view/automatic-shell': {'value': {'kind': 'terminal'}}}
+                self.assertFalse(pred())
                 state['published'] = True  # release publication barrier
             return pred()
 
@@ -68,6 +74,27 @@ class LayoutControls(unittest.TestCase):
 
 
 class NativeControls(unittest.TestCase):
+    def test_native_command_time_does_not_consume_observation_budget(self):
+        from types import SimpleNamespace
+        clock = SimpleNamespace(now=0.)
+        def sleep(seconds): clock.now += seconds
+        timeouts = []
+        def run(argv, **kwargs):
+            clock.now += .8
+            timeouts.append(kwargs['timeout'])
+            return SimpleNamespace(returncode=0, stdout='ack', stderr='')
+        row = {'42': {'start': 'birth', 'kind': 'tmux-server'}}
+        def alive(pid): return 'birth' if clock.now < 2. else None
+        with patch.object(barriers, 'owned_processes', return_value=row), \
+             patch.object(barriers, 'identity', alive), \
+             patch.object(barriers, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep)), \
+             patch.object(barriers.subprocess, 'run', run), contextlib.redirect_stdout(io.StringIO()):
+            report = barriers.native_stop('private-root', [(['fake-tmux'], {}), (['fake-hc'], {})], 1)
+        self.assertEqual(report['survivors'], {})
+        self.assertEqual(timeouts, [10, 10])
+        self.assertGreaterEqual(clock.now, 2.)
+        self.assertLess(clock.now, 2.6)
+
     def test_delayed_native_teardown_and_real_survivor(self):
         with tempfile.TemporaryDirectory(prefix='stop-control-') as root:
             # Both identities are real. One exits only when the observation barrier releases it.
@@ -105,6 +132,46 @@ class NativeControls(unittest.TestCase):
 
 
 class HelloControls(unittest.TestCase):
+    def test_successful_hello_does_not_leave_reader_timeout(self):
+        path = Path(__file__).with_name('e2e_coordination_review.py')
+        tree = ast.parse(path.read_text())
+        selected = [node for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef))
+                    and node.name in ('RPCError', 'Client', 'describe_timeout')]
+        with tempfile.TemporaryDirectory(prefix='quiet-hello-') as root:
+            namespace = dict(socket=socket, threading=threading, time=time, json=json,
+                             ROOT=Path(root), STEP={'case': 'quiet-owner'})
+            exec(compile(ast.Module(body=selected, type_ignores=[]), str(path), 'exec'), namespace)
+            server = socket.socket(socket.AF_UNIX)
+            server.bind(str(Path(root) / 'p')); server.listen()
+            release = threading.Event()
+            errors = []
+            def answer():
+                try:
+                    conn, _ = server.accept()
+                    with conn, conn.makefile('rb') as stream:
+                        hello = json.loads(stream.readline())
+                        conn.sendall((json.dumps({'id': hello['id'], 'result': {}})+'\n').encode())
+                        release.wait(2)
+                        request = json.loads(stream.readline())
+                        conn.sendall((json.dumps({'id': request['id'], 'result': {'ok': True}})+'\n').encode())
+                except Exception as error:
+                    errors.append(error)
+            thread = threading.Thread(target=answer)
+            thread.start()
+            client = None
+            try:
+                client = namespace['Client'](deadline=time.monotonic()+.2)
+                # Deterministically let a pending recv outlive the startup budget.
+                self.assertIsNone(client.sock.gettimeout())
+                self.assertFalse(release.wait(.4))
+                release.set()
+                self.assertEqual(client.call('probe', timeout=1), {'ok': True})
+            finally:
+                release.set()
+                if client: client.close()
+                server.close(); thread.join(2)
+            self.assertEqual(errors, [])
+
     def test_accept_without_hello_is_bounded_and_closed(self):
         # Load only definitions: importing the e2e driver would start its core.
         path = Path(__file__).with_name('e2e_coordination_review.py')

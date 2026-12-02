@@ -14,8 +14,12 @@ def initial_layout(call, wait):
                                 for c in call('command.list').get('commands', []))):
             raise TimeoutError('tabs.open unavailable')
         reply = call('command.invoke', {'name': 'tabs.open'})
+        # The CLI wrapper returns error for nonzero exit, including RPC errors.
         if 'error' in reply:
             raise RuntimeError('tabs.open rejected or indeterminate')
+        expected_view = reply.get('client', {}).get('focus', {}).get('view')
+        if not expected_view:
+            raise RuntimeError('tabs.open reply missing focus view identity')
 
         def published():
             nonlocal snapshot
@@ -27,7 +31,7 @@ def initial_layout(call, wait):
             def terminal(node):
                 if isinstance(node, dict):
                     view = entries.get('view/' + str(node.get('view')), {}).get('value', {})
-                    if view.get('kind') == 'terminal':
+                    if node.get('view') == expected_view and view.get('kind') == 'terminal':
                         return True
                     return any(terminal(v) for v in node.values())
                 return isinstance(node, list) and any(terminal(v) for v in node)
@@ -75,21 +79,22 @@ def owned_processes(root):
     return found
 
 
-def native_stop(root, commands, budget, recorded=None):
+def native_stop(root, commands, budget, recorded=None, command_timeout=10):
     """Issue each native stop once; retain status and observe birth identities, not a grace sleep."""
     recorded = dict(recorded or {})
     recorded.update(owned_processes(root))
-    end = time.monotonic() + budget
     statuses = []
     for argv, env in commands:
         try:
             result = subprocess.run(argv, env=env, capture_output=True, text=True,
-                                    timeout=max(.001, end - time.monotonic()))
+                                    timeout=command_timeout)
             statuses.append({'argv': argv, 'returncode': result.returncode,
                              'stdout': result.stdout, 'stderr': result.stderr})
         except subprocess.TimeoutExpired as error:
             statuses.append({'argv': argv, 'returncode': None, 'timeout': True,
                              'stdout': repr(error.stdout), 'stderr': repr(error.stderr)})
+    # Keep the existing survivor-observation budget AFTER native stop returns.
+    end = time.monotonic() + budget
     while True:
         # Include late children as facts, without repeating a stop to turn failure green.
         recorded.update(owned_processes(root))

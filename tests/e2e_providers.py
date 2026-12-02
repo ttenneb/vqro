@@ -257,7 +257,7 @@ try:
             diagnose(c, "herdr")
         check("herdr: old resource id retired", not any(x["id"] == rid for x in resources(c)))
 finally:
-    from e2e_barriers import native_stop, owned_processes
+    from e2e_barriers import native_stop, owned_processes, identity
     recorded = owned_processes(R)
     for p in procs:
         p.terminate()
@@ -276,7 +276,6 @@ finally:
                 cmdline = f"<{error}>"
             print(f"  diag left {pid}: {cmdline[:300]}", flush=True)
     for pid, row in left.items():
-        from e2e_barriers import identity
         if identity(pid) == row["start"]:
             try:
                 os.kill(int(pid), 9)

@@ -159,11 +159,24 @@ class Root:
                 found[int(pid)] = (parent, argv[0].rsplit(b"/", 1)[-1], argv)
             return found
 
-        # Until the core's providers are gone, vqro-tmux could still act on its server: wait (bounded) for them.
-        providers_gone = self.wait(lambda: all(row[1] not in (b"vqro-herdr", b"vqro-tmux")
-                                               for row in processes().values()), 15)
+        def backend_owned(pid, found):
+            # Control clients are backend-lifetime processes too, but the identity
+            # report classifies them separately from the tmux server.
+            seen = set()
+            while pid in found and pid not in seen:
+                seen.add(pid)
+                parent, program, argv = found[pid]
+                if program.startswith(b"tmux") or program == b"herdr-core":
+                    return True
+                pid = parent
+            return False
+
+        # Observe ALL non-backend processes gone (core, providers and extensions),
+        # not just providers, before attributing survivors to native backend stop.
+        providers_gone = self.wait(lambda: all(backend_owned(pid, found)
+                                               for found in [processes()] for pid in found), 15)
         if not providers_gone:
-            print(f"FAIL STOP {self.backend}: providers still running before native stop", flush=True)
+            print(f"FAIL STOP {self.backend}: non-backend processes still running before native stop", flush=True)
             self.provider_stop_failed = True
         self.stop_report = native_stop(self.r, [
             ([HC, "server", "stop"], {**self.env, "PATH": ""}),

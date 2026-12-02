@@ -64,12 +64,18 @@ def wait(pred, timeout=20):
 
 core = interactive = None
 try:
-    core = subprocess.Popen([VQRO, "serve", "--fake"], env=ENV, stdout=open(f"{R}/serve.log", "w"), stderr=subprocess.STDOUT)
+    core = subprocess.Popen([VQRO, "serve", "--fake", "--safe"], env=ENV, stdout=open(f"{R}/serve.log", "w"), stderr=subprocess.STDOUT)
     wait(lambda: os.path.exists(ENV["VQRO_SOCKET"]), 10)
-    wait(lambda: call("extension.list").get("extensions", {}).get("settings", {}).get("display_status") == "running")
+    # Seed policy before extension activation: only this fixture opens its initial tab.
+    configured = call("workspace.apply", {"ops": [{"op": "set", "key": "doc/settings/workspaces",
+                                                  "value": {"open_shell_when_empty": False}}]})
+    assert "error" not in configured, configured
     # The fake backend serves spawns: take the declared herdr default away (privately) and stop both providers.
     herdr = call("workspace.snapshot")["entries"]["extension/herdr"]["value"]
     call("workspace.apply", {"ops": [{"op": "set", "key": "extension/herdr", "value": dict(herdr, default=False, enabled=False)}]})
+    activated = call("command.invoke", {"name": "vqro.safe_mode", "args": {"on": False}})
+    assert "error" not in activated, activated
+    assert wait(lambda: call("extension.list").get("extensions", {}).get("settings", {}).get("display_status") == "running")
     opened = initial_layout(call, wait)
     check("initial tabs.open acknowledged and layout published", "error" not in opened, opened)
     listed = vqro("ui", "--list").stdout
