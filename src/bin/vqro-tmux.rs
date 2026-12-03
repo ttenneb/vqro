@@ -134,7 +134,7 @@ impl State {
     /// Publication repeats admission under the shutdown/membership lock. A connector which
     /// lost admission keeps ownership and must close/reap its new client before returning.
     fn publish_client(&mut self, session: &str, client: &Client) -> Option<u64> {
-        if self.stopping {
+        if self.stopping || self.clients.contains_key(session) || self.closing_clients.contains_key(session) {
             return None;
         }
         self.next_client_id = self.next_client_id.checked_add(1)?;
@@ -1046,7 +1046,7 @@ async fn close_registration(app: &Arc<App>, mut effects: tokio::task::JoinSet<()
     }
     // A spawn effect may be waiting on a connect outside the snapshot. Keep it owned until
     // its late publisher rejects stopping and closes/reaps that client, too.
-    effects.detach_all();
+    closing.spawn(async move { while effects.join_next().await.is_some() {} });
     while closing.join_next().await.is_some() {}
 }
 
