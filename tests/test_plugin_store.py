@@ -115,17 +115,45 @@ class PluginStore(unittest.TestCase):
         config = plan.entry_config(parsed)
         argv = ['/fixture/reporter', '--plugin-config', plan.canonical(config).decode()]
         fragment = {'Stop': {'matcher': '*', 'hooks': [{'type': 'command', 'command': shlex.join(argv), 'timeout': 1}]}}
-        for change in ('executable', 'revision', 'malformed-quote'):
+        for change in ('executable', 'revision', 'null-revision', 'schema', 'kind', 'malformed-quote'):
             actual = copy.deepcopy(fragment)
             if change == 'executable': changed = ['/different/reporter', *argv[1:]]
-            elif change == 'revision':
-                updated = copy.deepcopy(config); updated['binding']['profile_revision'] += 1
+            elif change in ('revision', 'null-revision', 'schema', 'kind'):
+                updated = copy.deepcopy(config)
+                if change == 'revision': updated['binding']['profile_revision'] += 1
+                elif change == 'null-revision': updated['binding']['profile_revision'] = None
+                elif change == 'schema': updated['v'] = None
+                else: updated['binding']['kind'] = None
                 changed = [argv[0], '--plugin-config', plan.canonical(updated).decode()]
             else: changed = argv
             actual['Stop']['hooks'][0]['command'] = shlex.join(changed) + (" '" if change == 'malformed-quote' else '')
             data = merge_hooks(None, actual)
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'edited'):
                 remove_hooks(data, fragment)
+
+    def test_malformed_owned_binding_cannot_report_store_cleanup_complete(self):
+        import shlex
+        value = copy.deepcopy(self.value)
+        value.update(runtime='codex', family='codex', package={'id': 'vqro.codex', 'version': value['package']['version']})
+        value['installed_native_tuple']['runtime'] = 'codex'
+        parsed = policy.parse_registry({'v': 2, 'profiles': [value]})['profiles']['p']
+        def fragments(config):
+            command = shlex.join(['/fixture/reporter', '--plugin-config', plan.canonical(config).decode()])
+            return {'Stop': {'matcher': '*', 'hooks': [{'type': 'command', 'command': command, 'timeout': 1}]}}
+        target = Path(value['config_dir']) / 'hooks.json'; target.parent.mkdir(mode=0o700)
+        original = b'{"foreign":"keep"}\n'; target.write_bytes(original); target.chmod(0o640)
+        expected = fragments(plan.entry_config(parsed))
+        preview = self.store.preview(value, [{'path': target, 'role': 'config', 'mode': 0o640,
+             'data': merge_hooks(original, expected)}], fragments=expected)
+        self.store.install(preview, self.published.append)
+        malformed = plan.entry_config(parsed); malformed['binding']['profile_revision'] = None
+        edited = merge_hooks(original, fragments(malformed)); target.write_bytes(edited)
+        with self.assertRaisesRegex(ValueError, 'edited'): self.store.remove(value, self.published.append)
+        self.assertFalse(self.published[-1]['enabled'])
+        self.assertEqual(target.read_bytes(), edited)
+        record = json.loads(self.store.receipt(value).read_bytes())
+        self.assertEqual(record['state'], 'partial/conflict')
+        self.assertFalse(record.get('cleanup_complete', False))
 
     def test_codex_state_hook_union_uses_owned_node_merge_and_preserves_foreign_bytes(self):
         value = copy.deepcopy(self.value)

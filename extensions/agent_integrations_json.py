@@ -131,15 +131,18 @@ def _flag_values(argv, flag):
 
 def _plugin_profiles(argv):
     """Negative ownership recognition only, never plugin admission or command execution."""
-    from vqro_plugin import parse_binding, PluginPolicyError
+    from vqro_plugin import SAFE_ID
     result = set()
     for raw in _flag_values(argv, '--plugin-config'):
         try:
             config = Document(raw.encode(), max_bytes=8192).value
-            binding = parse_binding(config.get('binding'))
-            if type(config.get('v')) is int and config['v'] == 1 and binding['kind'] == 'package':
-                result.add(binding['profile'])
-        except (ValueError, UnicodeError, PluginPolicyError):
+            binding = config.get('binding')
+            identifier = binding.get('profile') if isinstance(binding, dict) else None
+            # A selected-profile witness remains ours when other fields are malformed.
+            # Admission validation here would silently turn edited ownership into foreign data.
+            if isinstance(identifier, str) and SAFE_ID.fullmatch(identifier):
+                result.add(identifier)
+        except (ValueError, UnicodeError):
             continue
     return result
 
