@@ -129,6 +129,21 @@ def _flag_values(argv, flag):
         word[len(flag) + 1:] for word in argv if word.startswith(flag + '=')}
 
 
+def _plugin_profiles(argv):
+    """Negative ownership recognition only, never plugin admission or command execution."""
+    from vqro_plugin import parse_binding, PluginPolicyError
+    result = set()
+    for raw in _flag_values(argv, '--plugin-config'):
+        try:
+            config = Document(raw.encode(), max_bytes=8192).value
+            binding = parse_binding(config.get('binding'))
+            if type(config.get('v')) is int and config['v'] == 1 and binding['kind'] == 'package':
+                result.add(binding['profile'])
+        except (ValueError, UnicodeError, PluginPolicyError):
+            continue
+    return result
+
+
 def _owned_reference(value, fragment):
     """Recognize parsed reporter/profile/activation identity; NEVER execute shell text.
 
@@ -143,6 +158,13 @@ def _owned_reference(value, fragment):
             if not argv: continue
             profiles = _flag_values(argv, '--profile')
             states = _flag_values(argv, '--profile-state')
+            plugin_profiles = _plugin_profiles(argv)
+            if plugin_profiles & _plugin_profiles(actual):
+                return True  # changed revision/executable is a conflict, never newly foreign ownership
+            if not actual and '--plugin-config' in command and argv[0] in command and any(
+                    re.search(r'"profile"\s*:\s*"' + re.escape(identifier) + r'"', command.replace('\\"', '"'))
+                    for identifier in plugin_profiles):
+                return True
             if (argv[0] in actual and profiles & _flag_values(actual, '--profile')
                     or states & _flag_values(actual, '--profile-state')):
                 return True

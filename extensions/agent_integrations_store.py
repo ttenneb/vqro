@@ -45,6 +45,11 @@ def config_directory(value, family):
 
 
 def profile(value):
+    if isinstance(value, dict) and type(value.get('v')) is int and value['v'] == 2:
+        from vqro_plugin import parse_registry
+        parsed = next(iter(parse_registry({'v': 2, 'profiles': [value]})['profiles'].values()))
+        config_directory(parsed['config_dir'], parsed['family'])
+        return dict(parsed['descriptor'], lifecycle_qualified=value.get('lifecycle_qualified', False), native_mode=parsed['native_mode'])
     if not isinstance(value, dict) or value.get('v') != 1 or value.get('integration') != 'identity-only':
         raise ValueError('only version 1 identity-only profiles are supported')
     if not isinstance(value.get('id'), str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}', value['id']):
@@ -79,7 +84,12 @@ def profile(value):
 
 
 def activation(value, enabled):
-    return canonical({key: value[key] for key in ('v', 'id', 'revision', 'family', 'integration', 'installed_asset_revision')} | {'enabled': enabled})
+    result = {key: value[key] for key in ('v', 'id', 'revision', 'family', 'integration', 'installed_asset_revision')} | {'enabled': enabled}
+    if value['v'] == 2:
+        from vqro_plugin import parse_registry
+        parsed = next(iter(parse_registry({'v': 2, 'profiles': [value]})['profiles'].values()))
+        result.update(package=parsed['package'], features=parsed['features'])
+    return canonical(result)
 
 
 def byte_diff(before, after):
@@ -100,7 +110,19 @@ def marker_diff(before, after):
     for data in (before, after):
         if data is None: continue
         value = Document(data).value
-        if (set(value) != keys or value.get('v') != 1 or value.get('integration') != 'identity-only'
+        v2 = type(value.get('v')) is int and value['v'] == 2
+        if v2:
+            from vqro_plugin import FEATURES, PACKAGES
+            package, features = value.get('package'), value.get('features')
+            if (not isinstance(package, dict) or set(package) != {'id', 'version'}
+                    or (value.get('family'), package.get('id')) not in set(PACKAGES.values())
+                    or not isinstance(package.get('version'), str) or not 1 <= len(package['version'].encode()) <= 128
+                    or not isinstance(features, dict) or set(features) != set(FEATURES)
+                    or any(type(flag) is not bool for flag in features.values())):
+                raise ValueError('activation marker was modified; inspect privately')
+        if (set(value) != keys | ({'package', 'features'} if v2 else set())
+                or value.get('v') != (2 if v2 else 1)
+                or value.get('integration') != ('vqro-plugin' if v2 else 'identity-only')
                 or not isinstance(value.get('id'), str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}', value['id'])
                 or type(value.get('revision')) is not int or value['revision'] < 1
                 or value.get('family') not in ('claude-code', 'pi', 'codex') or type(value.get('enabled')) is not bool
@@ -145,16 +167,55 @@ class Store:
             return 'partial/conflict'
         return state
 
+    def _target(self, value, path, role):
+        """Finite native footprint, shared by admission and removal before target reads."""
+        path = absolute(path)
+        if role == 'config':
+            name = {'claude-code': 'settings.json', 'codex': 'hooks.json'}.get(value['family'])
+            if not name or path != Path(value['config_dir']) / name:
+                raise ValueError('only selected native hook settings may be edited')
+            return False
+        if role != 'asset':
+            raise ValueError('unsupported integration write role')
+        if value['v'] == 1:
+            shared = path == self.root / 'bin/vqro-session-report'
+            if not shared and path != Path(value['config_dir']) / 'extensions/vqro-session.ts':
+                raise ValueError('asset target outside approved locations')
+            return shared
+        if value['family'] == 'pi' and path == Path(value['config_dir']) / 'extensions/vqro/index.ts':
+            return False
+        from vqro_plugin_plan import ALLOWED_ASSETS
+        root = self.root / 'packages' / value['package']['id']
+        try: relative = path.relative_to(root)
+        except ValueError: raise ValueError('asset target outside approved package locations') from None
+        if (len(relative.parts) < 2 or not re.fullmatch(r'[a-f0-9]{64}', relative.parts[0])
+                or relative.as_posix().split('/', 1)[1] not in ALLOWED_ASSETS[value['runtime']]):
+            raise ValueError('asset target outside finite authenticated package footprint')
+        return True  # immutable code stays for cached native loaders; never automatically GC
+
+    def _receipt_files_match(self, value, entries):
+        if not isinstance(entries, list): return False
+        for row in entries:
+            if not isinstance(row, dict) or bool(row.get('shared')) != self._target(value, row.get('path'), row.get('role')):
+                raise ValueError('private receipt target/classification changed')
+            now = self.files.read(row['path'], content=False)
+            if now.get('sha256') != row.get('after_sha256') or now.get('mode') != row.get('mode'):
+                return False
+        return True
+
     def preview(self, value, writes, *, fragments=None, owner_command=None):
         value = profile(value)
+        if value['v'] == 2:
+            from vqro_plugin import parse_registry, installed_facts
+            parsed = next(iter(parse_registry({'v': 2, 'profiles': [value]})['profiles'].values()))
+            installed_facts(parsed)  # provenance shape only; caller owns capture/qualification/source CAS
         existing = self._json(self.receipt(value))
         if existing is not None:
             if (existing.get('state') in ('installed-unobserved', 'installed; awaiting native trust')
                     and existing.get('profile', {}).get('revision') == value['revision']
                     and {key: item for key, item in profile(existing['profile']).items() if key != 'enabled'}
                     == {key: item for key, item in value.items() if key != 'enabled'}
-                    and all(self.files.read(row['path'], content=False).get('sha256') == row['after_sha256']
-                            and self.files.read(row['path'], content=False).get('mode') == row['mode'] for row in existing['files'])
+                    and self._receipt_files_match(value, existing['files'])
                     and self._json(self.marker(value)) == json.loads(activation(value, True))):
                 return {'already_installed': existing, 'profile': value, 'changes': []}
             removed = existing.get('state') == 'off' or existing.get('state') == 'revoked-loaded' and existing.get('cleanup_complete') is True
@@ -165,22 +226,20 @@ class Store:
         seen = set()
         for entry in writes:
             path = absolute(entry['path'])
-            config_name = {'claude-code': 'settings.json', 'codex': 'hooks.json'}.get(value['family'])
-            allowed_config = Path(value['config_dir']) / config_name if config_name else None
-            allowed_plugin = Path(value['config_dir']) / 'extensions/vqro-session.ts'
-            shared_reporter = self.root / 'bin/vqro-session-report'
-            if entry['role'] == 'config' and path != allowed_config:
-                raise ValueError('only selected native hook settings may be edited; never auth/model/session files')
-            if entry['role'] == 'asset' and path not in (allowed_plugin, shared_reporter):
-                raise ValueError('asset target outside the approved plugin/reporter locations')
-            if bool(entry.get('shared')) != (path == shared_reporter):
+            shared = self._target(value, path, entry['role'])
+            if bool(entry.get('shared')) != shared:
                 raise ValueError('shared asset classification mismatch')
             if str(path) in seen:
                 raise ValueError('duplicate integration target')
             seen.add(str(path))
-            before = self.files.read(path, content=not entry.get('binary', False))
             data = entry['data']
             mode = entry.get('mode', 0o600)
+            if value['v'] == 2 and entry['role'] == 'asset':
+                from vqro_plugin_plan import REPORTER
+                reporter = path.as_posix().endswith('/' + REPORTER)
+                if type(mode) is not int or mode != (0o700 if reporter else 0o600) or bool(entry.get('binary')) != reporter:
+                    raise ValueError('package asset permissions/binary classification changed')
+            before = self.files.read(path, content=not entry.get('binary', False))
             if entry['role'] == 'asset' and before['exists']:
                 if not entry.get('shared') or before['sha256'] != digest(data) or before['mode'] != mode:
                     raise ValueError('foreign/changed asset collision; no overwrite')
@@ -189,8 +248,14 @@ class Store:
             if entry['role'] not in ('asset', 'config'):
                 raise ValueError('unsupported integration write role')
             if entry['role'] == 'config':
-                if set(fragments or {}) != {'SessionStart', 'SessionEnd'}:
-                    raise ValueError('both owned lifecycle definitions are required')
+                allowed = ({'SessionStart', 'SessionEnd'} if value['v'] == 1 else
+                           {'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PermissionRequest', 'Stop', 'Interrupt'}
+                           if value['family'] == 'codex' else
+                           {'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest',
+                            'PostToolBatch', 'Stop', 'StopFailure', 'Notification'})
+                if (not isinstance(fragments, dict) or not fragments or set(fragments) - allowed
+                        or value['v'] == 1 and set(fragments) != allowed):
+                    raise ValueError('owned native event definitions are outside the reviewed runtime footprint')
                 derived, edits = merge_hooks(self.files.bytes(before), fragments, with_edits=True)
                 if data != derived:
                     raise ValueError('native config bytes differ from the ownership-recorded insertions')
@@ -261,6 +326,8 @@ class Store:
                       'owner_command': plan['owner_command'],
                       'files': [{key: change[key] for key in ('path', 'role', 'mode', 'after_sha256')}
                                 | {'shared': bool(change.get('shared'))} for change in plan['changes']], 'steps': []}
+            if value['v'] == 2:
+                record['installed_native_tuple'] = value['installed_native_tuple']
             # The original bytes/existence/mode are durable BEFORE the first asset/config write.
             originals = {change['path']: change['before'] for change in plan['changes']}
             originals[plan['activation']] = plan['activation_before']
@@ -343,13 +410,11 @@ class Store:
             raise ValueError('missing private originals; revoked, but cleanup is partial')
         try:
             for entry in sorted(record['files'], key=lambda row: row['role'] == 'asset'):
-                config_name = {'claude-code': 'settings.json', 'codex': 'hooks.json'}.get(value['family'])
-                config = Path(value['config_dir']) / config_name if config_name else None
-                plugin = Path(value['config_dir']) / 'extensions/vqro-session.ts'
-                reporter = self.root / 'bin/vqro-session-report'
-                target = absolute(entry['path'])
-                if (entry['role'] == 'config' and target != config or entry['role'] == 'asset' and target not in (plugin, reporter)
-                        or entry['role'] not in ('config', 'asset') or bool(entry.get('shared')) != (target == reporter)):
+                try:
+                    shared = self._target(value, entry['path'], entry['role'])
+                except (ValueError, TypeError, KeyError):
+                    raise ValueError('private receipt target changed; revoked, inspect state') from None
+                if bool(entry.get('shared')) != shared:
                     raise ValueError('private receipt target changed; revoked, inspect state')
                 if entry.get('shared'):
                     continue  # cached commands stay executable; the registry rejects eligibility, not wire emission

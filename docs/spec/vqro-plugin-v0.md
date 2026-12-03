@@ -605,7 +605,15 @@ is the approved state directory, not Store.root (which already includes integrat
 bundle-directory key is a canonical manifest SHA256, never the opaque public asset revision. These
 helpers do no I/O and grant no native qualification; the guarded reader retains source CAS snapshots.
 `render_native_entry(profile,bundle)->bytes` renders Pi's measured `integrations/pi/vqro-plugin-entry.ts`
-(the fourth finite Pi source alongside the three helpers). Template has exactly one expression marker
+(the fourth source alongside the metadata helpers). The full Pi closure is EIGHT exact files: that
+entry, `integrations/pi/vqro-plugin.ts`, `integrations/pi/vqro-plugin-metadata.ts`,
+`extensions/vqro-session.ts`, `integrations/pi/vqro-pull.ts`, `integrations/pi/vqro-testing.ts`,
+`extensions/pi_accounts/index.mjs`, `extensions/pi_accounts/provider.mjs`; no wildcard/relocation.
+Existing pull/testing/accounts may gain explicit package options; defaults preserve legacy behaviour.
+Package-selected pull disables its legacy identity/status writers rather than duplicating/intercepting
+RPC. Retaining v1 means keeping installed/cached old bytes, NOT freezing repository source. C owns the
+separate explicit backend Python testing assets/selectors and complete backend verification set.
+Template has exactly one expression marker
 `/* VQRO_PLUGIN_CONFIG */ null` and one `/* VQRO_PLUGIN_PACKAGE_ROOT */ null`; substitutions affect
 original source spans only, never inserted data. B owns its import/factory semantics, not A's renderer.
 `entry_config(profile)` is `{v:1,binding,runtime,requested:{all six booleans}}`: producer requests only,
