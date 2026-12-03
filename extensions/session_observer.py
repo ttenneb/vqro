@@ -4,7 +4,8 @@ import copy
 from urllib.parse import quote
 
 from vqro_ext import Extension, VqroError
-from session_observer_policy import (STREAM, apply_observation, mark_gap, profile_map, reconcile_profiles,
+from session_observer_plugin import identity_profiles, state_fact, packet_for, STATE_STREAM, profiles as plugin_profiles, projection
+from session_observer_policy import (STREAM, apply_observation, mark_gap, reconcile_profiles,
                                      text, valid_state, valid_profile, native_session, integer, ORIGIN)
 
 REGISTRY = 'doc/settings/agent-integrations'
@@ -13,8 +14,12 @@ VIEW = 'agent-integrations-status'
 
 
 class Observer:
-    def __init__(self, ext):
+    def __init__(self, ext, catalogue=None):
         self.ext = ext
+        self.catalogue = catalogue
+        self.state_facts = {}  # volatile last-received metadata; never workspace/restore authority
+        self.state_overflow = False
+        self.state_errors = {}
         self.failed = set()
         self.confirmed = {}
         self.native_events = {}  # volatile, actual verified packets only; never restore coverage from documents
@@ -32,8 +37,8 @@ class Observer:
     def key(resource):
         return PREFIX + quote(resource, safe='')
 
-    def profiles(self):
-        return profile_map(self.ext.value(REGISTRY, {}))
+    def profiles(self, payload=None):
+        return identity_profiles(self.ext.value(REGISTRY, {}), self.catalogue, payload)
 
     def records(self):
         return {key: entry.get('value') for key, entry in list(self.ext.entries.items())
@@ -89,21 +94,28 @@ class Observer:
             # Core's event supplies provenance at publication. The cache proves this ID is a terminal,
             # not current native-process liveness; accepted historical end facts still matter.
             if (not current or current.get('kind') != 'terminal' or current.get('provider') != data.get('provider')
-                    or data.get('stream') != STREAM or getattr(self.ext, 'degraded', False)):
+                    or data.get('stream') not in (STREAM, STATE_STREAM) or getattr(self.ext, 'degraded', False)):
                 return
-            result = self.update(resource, lambda old: apply_observation(old, data, self.profiles(), self.ext.epoch))
+            if data['stream'] == STATE_STREAM:
+                self.accept_state(data)
+                self.publish()
+                return
             payload = data.get('payload')
+            profiles = self.profiles(payload)
+            result = self.update(resource, lambda old: apply_observation(old, data, profiles, self.ext.epoch))
             if (valid_state(result) and result['binding'] == {field: data.get(field) for field in ORIGIN} and result['core_seq'] == data.get('seq')
                     and result['epoch'] == self.ext.epoch and isinstance(payload, dict)
                     and type(payload.get('v')) is int and payload['v'] == 1
                     and payload.get('root') == 'native-root' and payload.get('event') in ('start', 'end')
                     and native_session(payload.get('session'), start=payload['event'] == 'start') is not None
                     and text(payload.get('profile'), 64)
-                    and valid_profile(self.profiles().get(payload['profile']), payload.get('family'), payload.get('profile_revision'))):
+                    and valid_profile(profiles.get(payload['profile']), payload.get('family'), payload.get('profile_revision'))):
                 key = (payload['profile'], payload['profile_revision'])
                 if key in self.native_events or len(self.native_events) < 128:
                     self.native_events.setdefault(key, set()).add(payload['event'])
         elif kind == 'missed':
+            self.state_facts.clear()
+            self.state_errors.clear()
             self.invalidate('observation_gap')
         elif kind == 'entries' and any(row.get('key') == REGISTRY for row in data.get('changes', [])):
             profiles = self.profiles()
@@ -117,7 +129,7 @@ class Observer:
         resource = args['resource']
         entry = self.ext.vqro.call('workspace.get', {'key': self.key(resource)})
         registry = self.ext.vqro.call('workspace.get', {'key': REGISTRY})
-        profiles = profile_map(registry.get('value') if registry else None)
+        profiles = identity_profiles(registry.get('value') if registry else None, self.catalogue)
         state = reconcile_profiles(entry.get('value') if entry else None, profiles)
         if (state is None or state['binding']['resource'] != resource):
             return {'v': 1, 'resource': resource, 'status': 'unknown', 'selection': None}
@@ -128,6 +140,42 @@ class Observer:
                 'binding': state['binding'], 'cursor': {'epoch': state['epoch'], 'seq': state['core_seq']},
                 'issues': state['issues'], 'record_version': entry['version'],
                 'profile_registry_version': registry['version'] if registry else 0}
+
+    def accept_state(self, data):
+        fact = state_fact(self.ext.value(REGISTRY, {}), self.catalogue, data, self.ext.epoch)
+        if fact is None:
+            payload = data.get('payload')
+            if isinstance(payload, dict) and isinstance(payload.get('profile'), str):
+                profile = plugin_profiles(self.ext.value(REGISTRY, {})).get(payload['profile'])
+                if profile and not profile['legacy'] and payload.get('profile_revision') == profile['revision']:
+                    policy = projection(profile, self.catalogue, 'state', payload)
+                    if not policy['admitted']:
+                        key = (data['resource'], profile['id'], profile['revision'])
+                        if key in self.state_errors or len(self.state_errors) < 128:
+                            self.state_errors[key] = policy['reasons'][:16]
+                        for old_key in list(self.state_facts):
+                            if old_key[:2] == key[:2]:
+                                self.state_facts.pop(old_key)
+            return
+        self.state_errors.pop((fact['resource'], fact['profile'], fact['profile_revision']), None)
+        for key, old in list(self.state_facts.items()):
+            if old['resource'] == fact['resource'] and old['binding'] != fact['binding']:
+                self.state_facts.pop(key)
+        session = fact['session'] or {}
+        key = (fact['resource'], fact['profile'], session.get('id'))
+        previous = self.state_facts.get(key)
+        if previous is not None:
+            if fact['core_seq'] <= previous['core_seq']:
+                return
+            if fact['writer']['id'] == previous['writer']['id']:
+                if fact['writer']['seq'] <= previous['writer']['seq']:
+                    return
+                if fact['writer']['seq'] != previous['writer']['seq'] + 1 or previous.get('issues'):
+                    fact['state'], fact['issues'] = 'unknown', ['producer_sequence_gap']
+        if key in self.state_facts or len(self.state_facts) < 128:
+            self.state_facts[key] = fact
+        else:
+            self.state_overflow = True
 
     def publish(self):
         profiles = self.profiles()
@@ -184,12 +232,32 @@ class Observer:
                     row['observation'] = 'observed'
                 elif all(c['lifecycle'] == 'ended' for c in current):
                     row['observation'] = 'ended'
-        self.ext.publish(VIEW, {'v': 1, 'profiles': rows})
+        for row in rows.values():
+            row['state_facts'], row['state_reasons'] = [], []
+        for key, reasons in list(self.state_errors.items()):
+            _, ident, revision = key
+            if ident not in rows or rows[ident]['revision'] != revision:
+                self.state_errors.pop(key)
+            else:
+                rows[ident]['state_reasons'] = sorted(set(rows[ident]['state_reasons']) | set(reasons))
+        for key, previous in list(self.state_facts.items()):
+            resource = self.ext.resources.get(previous['resource']) or {}
+            fact = state_fact(self.ext.value(REGISTRY, {}), self.catalogue, packet_for(previous), self.ext.epoch)
+            if (fact is None or fact['profile'] not in rows or resource.get('kind') != 'terminal'
+                    or resource.get('provider') != fact['binding']['provider'] or getattr(self.ext, 'degraded', False)):
+                self.state_facts.pop(key)
+                continue
+            if previous.get('issues'):
+                fact['state'], fact['issues'] = 'unknown', previous['issues']
+            rows[fact['profile']]['state_facts'].append(fact)
+        self.ext.publish(VIEW, {'v': 1, 'profiles': rows, 'state_overflow': self.state_overflow})
 
 
 def main():
     ext = Extension('session-observer', event_types=['terminal.observation', 'entries', 'resource', 'resource.removed'])
-    Observer(ext)
+    from pathlib import Path
+    from session_observer_plugin import load_catalogue
+    Observer(ext, load_catalogue(Path(__file__).resolve().parent / 'agent-integrations-assets.json'))
     ext.run()
 
 

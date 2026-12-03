@@ -15,7 +15,9 @@ class Consumer(unittest.TestCase):
         self.ext.epoch = 'core-1'
         self.ext.resources['r1'] = {'id': 'r1', 'kind': 'terminal', 'provider': 'backend', 'state': 'live', 'available': True}
         self.ext.entries[REGISTRY] = {'version': 1, 'value': {'v': 1, 'profiles': [
-            {'id': 'p', 'revision': 1, 'family': 'pi', 'runtime': 'pi1', 'enabled': True, 'integration': 'identity-only', 'lifecycle_qualified': True, 'native_mode': 'tui'}]}}
+            {'v': 1, 'id': 'p', 'revision': 1, 'family': 'pi', 'runtime': 'pi1', 'enabled': True, 'integration': 'identity-only',
+             'lifecycle_qualified': True, 'native_mode': 'tui', 'executable_argv': ['pi1'], 'config_dir': '/native/config',
+             'installed_asset_revision': 'legacy-observer'}]}}
         self.observer = Observer(self.ext)
         self.sequence = 0
 
