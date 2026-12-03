@@ -35,6 +35,16 @@ def descriptor(snapshot):
             'executable_prefix': list(value['executable_argv'])}
 
 
+def policy_paths(runtime, config_dir):
+    """One finite native-discovery footprint shared by both host-side readers."""
+    config = Path(config_dir)
+    if runtime in ('pi', 'pi1'):
+        return ([config / 'extensions' / name for name in
+                 ('package.json', 'index.ts', 'index.js', '.gitignore', '.ignore', '.fdignore')]
+                + [config / 'settings.json', config / 'extensions/vqro/package.json'])
+    return [config / name for name in {'codex': ('config.toml', 'hooks.json'), 'claude': ('settings.json',)}[runtime]]
+
+
 def _path(value):
     if (not isinstance(value, str) or not value or len(value.encode('utf-8')) > 4096
             or not value.isprintable() or not Path(value).is_absolute() or '..' in Path(value).parts
@@ -131,12 +141,10 @@ def verify(value, state_root):
             raise PackageChanged('installed_entry_descriptor_changed')
         bound = 128 * 1024 * 1024 if source and source['role'] == 'reporter' else 2 * 1024 * 1024
         if not _matches(_read(path, bound, deadline), row): raise PackageChanged('installed_asset_changed')
-    policy_paths = ([config / 'extensions' / name for name in ('package.json', 'index.ts', 'index.js', '.gitignore', '.ignore', '.fdignore')]
-                    + [config / 'settings.json']) if value['family'] == 'pi' else [config / name for name in (
-                        ('config.toml', 'hooks.json') if runtime == 'codex' else ('settings.json',))]
+    paths = policy_paths(runtime, config)
     policy = value.get('policy')
     if (not isinstance(policy, list) or any(not isinstance(row, dict) for row in policy)
-            or len(policy) != len(policy_paths) or {row.get('path') for row in policy} != {str(path) for path in policy_paths}):
+            or len(policy) != len(paths) or {row.get('path') for row in policy} != {str(path) for path in paths}):
         raise PackageChanged('installed_policy_set_changed')
     for row in policy:
         snapshot = row.get('snapshot') or {}

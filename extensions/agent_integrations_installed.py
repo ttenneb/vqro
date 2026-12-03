@@ -83,6 +83,18 @@ def verify_package(assets, value, store, *, require_resume=False):
     policies, entry, fragments = [], None, {}
     if parsed['family'] == 'pi':
         policies = assets.installed_autoload(value)
+        # Pi resolves child package entries before the conventional index.ts.
+        # No child manifest belongs to the canonical layout; presence can redirect
+        # native loading while leaving all owned package/entry bytes unchanged.
+        from plugin_installed_backend import policy_paths
+        captured = {row['path'] for row in policies}
+        for path in policy_paths(parsed['runtime'], parsed['config_dir']):
+            if str(path) in captured:
+                continue
+            snapshot = assets.files.read(path, content=False)
+            if snapshot['exists']:
+                raise ValueError('installed_entry_discovery_conflict')
+            policies.append({'path': str(path), 'snapshot': snapshot})
         entry_path = str(Path(parsed['config_dir']) / 'extensions/vqro/index.ts')
         entry_bytes = render_native_entry(parsed, bundle)
         entry = {'path': entry_path, 'sha256': digest(entry_bytes), 'size': len(entry_bytes), 'mode': 0o600, 'role': 'asset'}

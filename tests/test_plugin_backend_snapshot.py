@@ -47,6 +47,14 @@ class BackendSnapshot(unittest.TestCase):
         shadow.write_bytes(b'new shadow after frontend read')
         with self.assertRaises(backend.PackageChanged): self.verify()
 
+    def test_child_package_redirect_refuses_frontend_and_execution_host(self):
+        from agent_integrations_assets import Unsupported
+        child = self.package.entry.parent / 'package.json'
+        child.write_text('{"pi":{"extensions":["./shadow.ts"]}}')
+        child.with_name('shadow.ts').write_text('export default function shadow() {}')
+        with self.assertRaises(Unsupported): self.package.snapshot()
+        with self.assertRaises(backend.PackageChanged): self.verify()
+
     def test_private_receipt_change_refuses(self):
         self.package.store.receipt(self.package.value).write_bytes(b'changed receipt')
         with self.assertRaises(backend.PackageChanged): self.verify()
