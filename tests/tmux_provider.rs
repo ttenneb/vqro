@@ -645,14 +645,14 @@ async fn lifetime_eof_keeps_the_server_after_the_provider_exits() {
         let fd = std::fs::read_dir(format!("/proc/{}/fd", provider.0.id())).unwrap().flatten()
             .find(|fd| std::fs::read_link(fd.path()).ok().as_ref() == Some(&pipe)).expect("provider's stdout reader");
         let reader = std::fs::File::open(fd.path()).unwrap();
+        // One oversized write into a one-page pipe avoids partially occupied pipe slots
+        // looking full before FIONREAD reaches the nominal multi-page capacity.
+        assert_eq!(unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETPIPE_SZ, 4096) }, 4096);
         let capacity = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETPIPE_SZ) };
-        assert!(capacity > 0);
-        for _ in 0..(capacity as usize / 4096 + 2) {
-            let out = Command::new("/usr/bin/tmux").env_clear().args(["-N", "-S"])
-                .arg(root.path().join("tmux.sock"))
-                .args(["display-message", "-c", &format!("client-{control}"), &"x".repeat(4096)]).output().unwrap();
-            assert!(out.status.success(), "fill output: {}", String::from_utf8_lossy(&out.stderr));
-        }
+        let out = Command::new("/usr/bin/tmux").env_clear().args(["-N", "-S"])
+            .arg(root.path().join("tmux.sock"))
+            .args(["display-message", "-c", &format!("client-{control}"), &"x".repeat(12000)]).output().unwrap();
+        assert!(out.status.success(), "fill output: {}", String::from_utf8_lossy(&out.stderr));
         tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 let mut queued = 0;
