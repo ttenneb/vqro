@@ -27,6 +27,10 @@ class PiPluginFoundations(unittest.TestCase):
     def test_stream_scoped_metadata_planning(self):
         self.run_driver('pi_plugin_metadata.mjs', 'PASS pure Pi stream-scoped metadata planning')
 
+    @unittest.skipUnless(os.name == 'posix', 'private Unix peer fixture, not Windows native qualification')
+    def test_private_metadata_wire(self):
+        self.run_driver('pi_plugin_wire.mjs', 'PASS private Pi metadata wire controls')
+
 
 if __name__ == '__main__':
     unittest.main()
