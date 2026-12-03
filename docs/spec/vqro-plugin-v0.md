@@ -558,7 +558,7 @@ registry/package/qualification parser. Source signatures freeze with A's first s
 | `parse_binding(value)` | Durable binding DTO below | Validated package/legacy classification; unknown/malformed never defaults legacy |
 | `new_claim_policy(declaration,restore_record,registry,catalogue,context)` | Server-admitted launch facts and FRESH registry cut, not optional caller envelope | Fixed allow/hold/refusal decision for NEW claims only; engine owns real receive check/commit |
 
-`FeatureProjection` is `{profile,profile_revision,runtime,family,native_mode,package_id,asset_revision,
+`FeatureProjection` is `{profile,profile_revision,runtime,family,native_mode,native_version,package_id,asset_revision,
 feature,requested,supported,qualified,admitted,reasons,qualification}`. `profile` here is the safe profile id, not a second parsed profile object. Here admitted means POLICY-admissible
 only (enabled/requested/supported/exact qualification); NOT installed-byte proof, native activity or a
 grant. `qualification` carries bounded evidence/subclaim scope; identity lifecycle/resume remain separate.
@@ -581,6 +581,13 @@ missing package context or unavailable facts refuses new claims/restore rather t
 The non-authority VQRO_PLUGIN_SELECTION describes packaging choice and must agree; it is not this DTO.
 
 A owns pure native-write planning in its module; C applies glue changes in its owned shared assets file.
+`vqro_plugin_plan.package_manifest(normalized_profile,catalogue)` validates the finite authenticated
+asset closure; `package_bundle(normalized_profile,catalogue,source_bytes,state_root)` checks exact
+bytes and returns immutable package `root`, `writes` and a complete verifier `assets` set. `state_root`
+is the approved state directory, not Store.root (which already includes integrations). The physical
+bundle-directory key is a canonical manifest SHA256, never the opaque public asset revision. These
+helpers do no I/O and grant no native qualification; the guarded reader retains source CAS snapshots.
+Native entry renderer/template and reporter argv signatures freeze with runtime owners before writes.
 D owns `extensions/codex_plugin.py`: `build_hooks(validated_profile,requests,command_descriptor)` returns
 owned fragments/descriptors only; `native_policy(admitted_named_snapshots)` returns fixed prerequisite/
 refusal codes only. A supplies measured/platform-finalized reporter argv/command and feature binding;
