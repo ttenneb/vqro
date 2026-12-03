@@ -1,0 +1,49 @@
+"""Stdlib suspend-clock controls: no real suspend, backend or timer sleeps."""
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import patch
+
+CLOCK = runpy.run_path(str(Path(__file__).resolve().parents[1]/'scripts/suspend_clock.py'))
+
+
+def pair(boot, mono):
+    return {'status': 'available', 'boottime_seconds': boot, 'monotonic_seconds': mono}
+
+
+class SuspendClock(unittest.TestCase):
+    def test_elapsed_time_is_not_suspend_and_tolerance_is_strict(self):
+        compare = CLOCK['compare']
+        start = pair(100., 90.)
+        self.assertFalse(compare(start, pair(10100., 10090.))['suspended'])
+        self.assertFalse(compare(start, pair(101., 90.))['suspended'])
+        self.assertTrue(compare(start, pair(101.01, 90.))['suspended'])
+        self.assertFalse(compare(start, pair(99.999, 90.))['suspended'])
+
+    def test_non_linux_does_not_attempt_a_clock_read(self):
+        with patch.object(CLOCK['time'], 'clock_gettime', side_effect=AssertionError('must not probe'), create=True):
+            sample = CLOCK['sample']('Darwin')
+        self.assertEqual(sample['status'], 'unavailable')
+        result = CLOCK['compare'](sample, sample, 77, 77)
+        self.assertEqual(result['status'], 'unavailable')
+        self.assertIsNone(result['gap_seconds'])
+        self.assertFalse(result['suspended'])
+        self.assertEqual(result['command_exit_code'], 77)
+
+    @unittest.skipUnless(hasattr(CLOCK['time'], 'CLOCK_BOOTTIME'), 'Linux BOOTTIME not available')
+    def test_linux_uses_the_two_required_clock_ids(self):
+        time = CLOCK['time']
+        with patch.object(time, 'clock_gettime', side_effect=[123., 100.]) as read:
+            result = CLOCK['sample']('Linux')
+        self.assertEqual(result, pair(123., 100.))
+        self.assertEqual([call.args[0] for call in read.call_args_list], [time.CLOCK_BOOTTIME, time.CLOCK_MONOTONIC])
+
+    def test_observation_error_is_not_reported_as_no_suspend(self):
+        result = CLOCK['compare'](pair(100., 90.), {'status': 'error', 'reason': 'read failed'})
+        self.assertEqual(result['status'], 'error')
+        self.assertTrue(result['invalid'])
+        self.assertFalse(result['suspended'], 'do not invent a host suspend when evidence failed')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -25,6 +25,7 @@ fi
 # a JSON receipt to $CHECK_RECEIPT (default <target>/check-receipt.json), plus an exclusive read-only
 # check-receipt-<commit>-<stamp>.json sibling. Exit 77 means an intentional optional-dependency SKIP,
 # never PASS; skips are non-failing and listed explicitly in the table, summary and receipt.
+# Host suspend invalidates observations (exit 79), separately from product FAIL (1) or SKIP (77).
 # Needs: cargo, python3, Bash 4.4+; Linux full harnesses pin /usr/bin/tmux 3.7b
 # and ~/.local/bin/herdr-core. Non-Linux skips are recorded, never PASS.
 set -u
@@ -110,6 +111,8 @@ if [ -n "${ZIG:-}" ]; then CARGO+=("ZIG=$ZIG"); CLEAN+=("ZIG=$ZIG"); fi
 STEPS=$LOGS/steps.tsv
 : > "$STEPS"
 cd "$REPO" || exit 2
+# Span the whole workload, including registration, gaps between steps and cleanup.
+"$VQRO_PYTHON" -I "$REPO/scripts/suspend_clock.py" sample "$CHECK_SYSTEM" > "$LOGS/gate-clock-start.json"
 
 # Processes that belong to test roots: environment or a unix socket under a test root (tmux renames its
 # server to "tmux: server", so its command line no longer shows the socket path).
@@ -146,6 +149,17 @@ PY
 }
 
 # Registration order remains the public table/receipt order, independent of execution order.
+suspend_sample() {
+  /usr/bin/env -i HOME="$HOME" PATH="$PATH" "$VQRO_PYTHON" -I "$REPO/scripts/suspend_clock.py" sample "$CHECK_SYSTEM"
+}
+suspend_finish() {
+  local name=$1 args=()
+  [ -z "${2:-}" ] || args+=(--command-exit "$2")
+  [ -z "${3:-}" ] || args+=(--graded-exit "$3")
+  suspend_sample "$name" end > "$LOGS/$name-clock-end.json"
+  /usr/bin/env -i HOME="$HOME" PATH="$PATH" "$VQRO_PYTHON" -I "$REPO/scripts/suspend_clock.py" compare \
+    "$LOGS/$name-clock-start.json" "$LOGS/$name-clock-end.json" "$LOGS/$name-clock.json" "${args[@]}"
+}
 STEP_NAMES=()
 NEXT_RESULT=0
 step() {  # Capture argv as an array: paths/arguments never pass through eval or a shell string.
@@ -185,7 +199,8 @@ platform_skip_reason() {
 }
 platform_skip() { echo "SKIP: $*"; return "$SKIP_EXIT"; }
 run_step() {
-  local index=$1 name=${STEP_NAMES[$1]} start=$SECONDS rc
+  local index=$1 name=${STEP_NAMES[$1]} start=$SECONDS rc command_rc=
+  suspend_sample "$name" start > "$LOGS/$name-clock-start.json"
   local -n command="CHECK_STEP_$index"
   local log="$LOGS/$name.log" result=PASS
   local skip_reason
@@ -196,21 +211,41 @@ run_step() {
     if [ "$MODE" = timing ] || [ "${VQRO_GATE_EXCLUSIVE:-0}" = 1 ]; then strict=(--strict); fi
     ( "${command[@]}" ) > "$log" 2>&1 & pid=$!
     timing_python "$REPO/scripts/timing_contention.py" --pid "$pid" --output "$facts" >> "$log" 2>&1
-    wait "$pid"; rc=$?
+    wait "$pid"; rc=$?; command_rc=$rc
     timing_python "$REPO/scripts/timing_contention.py" --output "$facts" --grade "$rc" "${strict[@]}" >> "$log" 2>&1; rc=$?
   else
     "${command[@]}" > "$log" 2>&1; rc=$?
   fi
+  [ -n "$command_rc" ] || command_rc=$rc
   case "$rc" in 0) result=PASS ;; "$SKIP_EXIT") result=SKIP ;; *) result=FAIL ;; esac
+  local gap clock_rc
+  gap=$(suspend_finish "$name" "$command_rc" "$rc"); clock_rc=$?
+  if [ "$clock_rc" -eq 79 ]; then
+    result=INVALID
+    if [ "$gap" = unavailable ]; then
+      printf 'INVALID: suspend clock observation failed; command exit=%s; graded exit=%s\n' "$command_rc" "$rc" >> "$log"
+    else
+      printf 'INVALID: host suspended; gap=%s s; command exit=%s; graded exit=%s\n' "$gap" "$command_rc" "$rc" >> "$log"
+    fi
+  elif [ "$clock_rc" -ne 0 ]; then
+    result=INVALID; gap=unavailable
+    printf 'INVALID: suspend clock observation failed; command exit=%s; graded exit=%s\n' "$command_rc" "$rc" >> "$log"
+  fi
+  # Preserve the actual suite status even when timing grading or host validity overrides it.
   # A separate atomic result per worker; only the parent appends the ordered receipt.
-  printf '%s\t%s\t%s\t%s\n' "$name" "$result" "$((SECONDS-start))" "$log" > "$LOGS/step-$index.tmp"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$result" "$((SECONDS-start))" "$log" "$command_rc" "$rc" "$gap" > "$LOGS/step-$index.tmp"
   mv "$LOGS/step-$index.tmp" "$LOGS/step-$index.tsv"
 }
 show_ready() {
-  local name result seconds log
+  local name result seconds log command_rc graded_rc gap detail
   while [ "$NEXT_RESULT" -lt "${#STEP_NAMES[@]}" ] && [ -f "$LOGS/step-$NEXT_RESULT.tsv" ]; do
-    IFS=$'\t' read -r name result seconds log < "$LOGS/step-$NEXT_RESULT.tsv"
-    printf '%-28s %s  %4ss\n' "$name" "$result" "$seconds"
+    IFS=$'\t' read -r name result seconds log command_rc graded_rc gap < "$LOGS/step-$NEXT_RESULT.tsv"
+    detail=
+    if [ "$result" = INVALID ]; then
+      if [ "$gap" = unavailable ]; then detail=" (suspend clock observation failed; command exit=$command_rc)"
+      else detail=" (host suspended; gap=$gap s; command exit=$command_rc)"; fi
+    fi
+    printf '%-28s %s  %4ss%s\n' "$name" "$result" "$seconds" "$detail"
     cat "$LOGS/step-$NEXT_RESULT.tsv" >> "$STEPS"
     NEXT_RESULT=$((NEXT_RESULT+1))
   done
@@ -256,16 +291,25 @@ run_steps() {
     return 2
   fi
   for ((index=0; index<prefix; index++)); do run_step "$index"; show_ready; done
-  local build_result=FAIL ignored
-  if ! IFS=$'\t' read -r ignored build_result ignored < "$LOGS/step-$((prefix-1)).tsv"; then
+  local build_result=FAIL build_command_rc= ignored
+  if ! IFS=$'\t' read -r ignored build_result ignored ignored build_command_rc ignored < "$LOGS/step-$((prefix-1)).tsv"; then
     build_result=FAIL
     printf 'build stopped before recording its result\n' > "$LOGS/$BUILD_STEP.log"
     printf '%s\tFAIL\t0\t%s\n' "$BUILD_STEP" "$LOGS/$BUILD_STEP.log" > "$LOGS/step-$((prefix-1)).tsv"
   fi
+  # A successful build observed across suspend still produced its binaries;
+  # keep its INVALID row, but do not invent downstream product failures.
+  if [ "$build_result" = INVALID ] && [ "$build_command_rc" = 0 ]; then build_result=PASS; fi
   if [ "$build_result" != PASS ]; then
+    local blocked_result=FAIL
+    [ "$build_result" != INVALID ] || blocked_result=SKIP
     for ((index=prefix; index<${#STEP_NAMES[@]}; index++)); do
-      printf 'not run: build failed\n' > "$LOGS/${STEP_NAMES[$index]}.log"
-      printf '%s\tFAIL\t0\t%s\n' "${STEP_NAMES[$index]}" "$LOGS/${STEP_NAMES[$index]}.log" > "$LOGS/step-$index.tsv"
+      if [ "$build_result" = INVALID ]; then
+        printf 'not run: build observation invalid\n' > "$LOGS/${STEP_NAMES[$index]}.log"
+      else
+        printf 'not run: build failed\n' > "$LOGS/${STEP_NAMES[$index]}.log"
+      fi
+      printf '%s\t%s\t0\t%s\n' "${STEP_NAMES[$index]}" "$blocked_result" "$LOGS/${STEP_NAMES[$index]}.log" > "$LOGS/step-$index.tsv"
     done
     show_ready
     return 1
@@ -476,6 +520,7 @@ if [ "$MODE" = full ] || [ "$MODE" = timing ]; then
 fi
 run_steps
 sleep 2
+suspend_sample no-leftover-processes start > "$LOGS/no-leftover-processes-clock-start.json"
 if [ "$CHECK_SYSTEM" != Linux ]; then
   SCOPE="unavailable: /proc leftover scan requires Linux"
   LEFT=
@@ -487,46 +532,67 @@ else
   LEFT=$(comm -13 <(echo "$BEFORE") <(snapshot | cut -f1 | sort) | tr '\n' ' ')
 fi
 LEFT=${LEFT% }
+LEFT_RESULT=PASS LEFT_LOG=- LEFT_DETAIL=
 if [ "$CHECK_SYSTEM" != Linux ]; then
-  printf '%-28s SKIP  /proc leftover scan requires Linux\n' "no-leftover-processes"
-  printf 'no-leftover-processes\tSKIP\t0\t-\n' >> "$STEPS"
+  LEFT_RESULT=SKIP LEFT_DETAIL=' /proc leftover scan requires Linux'
 elif [ -n "$LEFT" ]; then
-  for pid in $LEFT; do printf '%s %s\n' "$pid" "$(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null | cut -c1-100)"; done > "$LOGS/leftovers.log"
+  LEFT_LOG="$LOGS/leftovers.log"
+  for pid in $LEFT; do printf '%s %s\n' "$pid" "$(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null | cut -c1-100)"; done > "$LEFT_LOG"
   if [ -n "$CGROUP" ]; then
-    printf '%-28s FAIL  pids %s (see %s)\n' "no-leftover-processes" "$LEFT" "$LOGS/leftovers.log"
-    printf 'no-leftover-processes\tFAIL\t0\t%s\n' "$LOGS/leftovers.log" >> "$STEPS"
-    # Recorded; now clean up what this run leaked (attributable only because they are in our scope).
+    LEFT_RESULT=FAIL LEFT_DETAIL=" pids $LEFT (see $LEFT_LOG)"
+    # Failure evidence is recorded before emergency cleanup of our own scoped processes.
     kill -9 $LEFT 2>/dev/null
   else
     # Unscoped: these may belong to other agents' concurrent runs. Report, never kill, never fail.
-    printf '%-28s UNSCOPED  possible leftovers %s (may be other runs; see %s)\n' "no-leftover-processes" "$LEFT" "$LOGS/leftovers.log"
-    printf 'no-leftover-processes\tUNSCOPED\t0\t%s\n' "$LOGS/leftovers.log" >> "$STEPS"
+    LEFT_RESULT=UNSCOPED LEFT_DETAIL=" possible leftovers $LEFT (may be other runs; see $LEFT_LOG)"
   fi
 elif [ -z "$CGROUP" ]; then
-  printf '%-28s UNSCOPED  none matched\n' "no-leftover-processes"
-  printf 'no-leftover-processes\tUNSCOPED\t0\t-\n' >> "$STEPS"
-else
-  printf '%-28s PASS\n' "no-leftover-processes"
-  printf 'no-leftover-processes\tPASS\t0\t-\n' >> "$STEPS"
+  LEFT_RESULT=UNSCOPED LEFT_DETAIL=' none matched'
 fi
+LEFT_GAP=$(suspend_finish no-leftover-processes); LEFT_CLOCK_RC=$?
+if [ "$LEFT_CLOCK_RC" -eq 79 ]; then
+  LEFT_RESULT=INVALID
+  if [ "$LEFT_GAP" = unavailable ]; then LEFT_DETAIL=' suspend clock observation failed'
+  else LEFT_DETAIL=" host suspended; gap=$LEFT_GAP s"; fi
+elif [ "$LEFT_CLOCK_RC" -ne 0 ]; then
+  LEFT_RESULT=INVALID LEFT_GAP=unavailable LEFT_DETAIL=' suspend clock observation failed'
+fi
+printf '%-28s %s%s\n' no-leftover-processes "$LEFT_RESULT" "$LEFT_DETAIL"
+# This census is not a subprocess: do not invent a command exit status for it.
+printf 'no-leftover-processes\t%s\t0\t%s\t-\t-\t%s\n' "$LEFT_RESULT" "$LEFT_LOG" "$LEFT_GAP" >> "$STEPS"
 rm -rf "$RUN"
-
-timing_python - "$STEPS" "$RECEIPT" "$MODE" "$(git describe --always --dirty 2>/dev/null)" "$LOGS" "$LEFT" "$SCOPE" "$STAMP" "$REPO" "$TARGET" "$(git rev-parse HEAD 2>/dev/null)" <<'PY'
-import hashlib, json, os, sys, time
+timing_python - "$STEPS" "$RECEIPT" "$MODE" "$(git describe --always --dirty 2>/dev/null)" "$LOGS" "$LEFT" "$SCOPE" "$STAMP" "$REPO" "$TARGET" "$(git rev-parse HEAD 2>/dev/null)" suspend-required "$CHECK_SYSTEM" <<'PY'
+import hashlib, json, os, sys, time, runpy
 from pathlib import Path
 steps_file, receipt, mode, commit, logs, left, scope, stamp = sys.argv[1:9]
-steps = [dict(zip(("name", "result", "seconds", "log"), l.split("\t"))) for l in open(steps_file).read().splitlines() if l]
+steps = [dict(zip(("name", "result", "seconds", "log", "command_exit_code", "graded_exit_code", "suspend_gap_seconds"), l.split("\t")))
+         for l in open(steps_file).read().splitlines() if l]
+def suspend_facts(name):
+    path = Path(logs) / (name + "-clock.json")
+    return json.loads(path.read_text()) if path.exists() else {"status": "unavailable", "gap_seconds": None, "suspended": False}
+gate_suspend = suspend_facts("gate")
 for s in steps:
     s["seconds"] = int(s["seconds"])
+    for key in ("command_exit_code", "graded_exit_code"):
+        s[key] = int(s[key]) if key in s and s[key] != "-" else None
+    if "suspend_gap_seconds" in s:
+        value = s["suspend_gap_seconds"]
+        s["suspend_gap_seconds"] = None if value == "unavailable" else float(value)
+    s["suspend"] = suspend_facts(s["name"])
     if s["result"] == "SKIP": s["result"] = "skip"
     facts = Path(logs) / (s["name"] + "-contention.json")
     if facts.exists():
         s["contention"] = json.loads(facts.read_text())
         s["reason"] = s["contention"].get("grading_reason")
+    if s["result"] == "INVALID":
+        s["reason"] = s["suspend"].get("reason", "suspend clock observation failed")
 skipped = [s["name"] for s in steps if s["result"] == "skip"]
-failed = [s["name"] for s in steps if s["result"] not in ("PASS", "UNSCOPED", "skip")]
+invalid = [s["name"] for s in steps if s["result"] == "INVALID"]
+failed = [s["name"] for s in steps if s["result"] not in ("PASS", "UNSCOPED", "skip", "INVALID")]
+is_invalid = bool(invalid or gate_suspend.get("suspended") or gate_suspend.get("invalid"))
 r = {"kind": "vqro.check-receipt", "version": 1, "mode": mode, "commit": commit, "finished_unix": int(time.time()),
-     "result": "fail" if failed else "pass", "failed": failed, "skipped": skipped, "steps": steps, "leftover_pids": left.split(), "leftover_scope": scope, "logs": logs}
+     "result": "invalid" if is_invalid else "fail" if failed else "pass", "failed": failed, "invalid": invalid,
+     "suspend": gate_suspend, "skipped": skipped, "steps": steps, "leftover_pids": left.split(), "leftover_scope": scope, "logs": logs}
 # This identifies what the caller graded, not which revision produced a binary.
 # No new build/cache framework: names, hashes and mtimes make the attestation auditable.
 checkout = Path(sys.argv[9]).resolve() if len(sys.argv) > 9 else Path.cwd().resolve()
@@ -559,6 +625,24 @@ try:
     r["scale"] = {"result": sr["result"], "exceeded": sr["exceeded"], "commit": sr["commit"]}
 except (OSError, ValueError, KeyError):
     pass
+# Take the whole-gate end sample AFTER receipt provenance work as well as all
+# steps/cleanup. Archive publication itself is the only remaining output work.
+if len(sys.argv) > 12 and sys.argv[12] == "suspend-required":
+    try:
+        clock = runpy.run_path(str(checkout / "scripts/suspend_clock.py"))
+        end = clock["sample"](sys.argv[13])
+        (Path(logs) / "gate-clock-end.json").write_text(json.dumps(end) + "\n")
+        start = json.loads((Path(logs) / "gate-clock-start.json").read_text())
+        gate_suspend = clock["compare"](start, end)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        gate_suspend = {"status": "error", "invalid": True, "suspended": False, "gap_seconds": None,
+                        "reason": "suspend clock observation failed: " + str(error)}
+    (Path(logs) / "gate-clock.json").write_text(json.dumps(gate_suspend, indent=2) + "\n")
+    is_invalid = bool(invalid or gate_suspend.get("suspended") or gate_suspend.get("invalid"))
+    r.update(result="invalid" if is_invalid else "fail" if failed else "pass", suspend=gate_suspend)
+if is_invalid:
+    r["invalid_reason"] = "host suspended" if gate_suspend.get("suspended") or any(
+        s["suspend"].get("suspended") for s in steps) else "suspend clock observation failed"
 latest = Path(receipt)
 # Keep Git's full label in the data; tag path separators must not create subdirectories.
 label = commit.replace("/", "_") or "unknown"
@@ -569,7 +653,13 @@ with immutable.open("x") as archive:
 # Preserve the caller's umask/read permissions, removing only write permission.
 immutable.chmod(immutable.stat().st_mode & 0o555)
 if latest != immutable: latest.write_text(payload)
-passed = len(steps) - len(failed) - len(skipped)
-print(f"{'PASS' if not failed else 'FAIL'}: {passed}/{len(steps)}, {len(skipped)} skipped; receipt {receipt}; immutable {immutable}")
-sys.exit(1 if failed else 0)
+passed = len(steps) - len(failed) - len(skipped) - len(invalid)
+verdict = "INVALID" if is_invalid else "FAIL" if failed else "PASS"
+reason = ""
+if is_invalid:
+    gaps = [s["suspend"]["gap_seconds"] for s in steps if s["suspend"].get("suspended")]
+    gap = gate_suspend.get("gap_seconds") if gate_suspend.get("suspended") else max(gaps, default=None)
+    reason = f"; host suspended; observed gap={gap:.6f} s" if gap is not None else "; invalid clock observation (see steps)"
+print(f"{verdict}: {passed}/{len(steps)}, {len(skipped)} skipped{reason}; receipt {receipt}; immutable {immutable}")
+sys.exit(79 if is_invalid else 1 if failed else 0)
 PY
