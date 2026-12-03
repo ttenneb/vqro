@@ -6,6 +6,7 @@
 mod claude;
 mod codex;
 pub mod facts;
+mod plugin;
 
 /// Bounded plugin decoder seam. No CLI activation or publication is implied by decoding.
 /// Native qualification remains consumer policy; legacy `payload`/CLI behavior is unchanged.
@@ -191,26 +192,28 @@ pub fn payload(
     {
         result["source"] = json!(reason);
     }
-    if let Some(proof) = artifacts
-        .filter(|value| value.len() <= 512)
-        .and_then(|value| serde_json::from_str::<Value>(value).ok())
-    {
-        if proof["v"].as_u64() == Some(1)
-            && proof["launch"].as_str().is_some_and(|v| text(v, 128))
-            && proof["bundle_sha256"].as_str().is_some_and(|v| {
-                v.len() == 64
-                    && v.bytes()
-                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-            })
-        {
-            result["artifacts"] =
-                json!({"v":1,"launch":proof["launch"],"bundle_sha256":proof["bundle_sha256"]});
-        }
+    if let Some(tag) = artifact_tag(artifacts) {
+        result["artifacts"] = tag;
     }
     if serde_json::to_vec(&result).ok()?.len() > 16 * 1024 {
         return Some(unknown("native_payload_too_large"));
     }
     Some(result)
+}
+
+fn artifact_tag(artifacts: Option<&str>) -> Option<Value> {
+    let proof: Value = serde_json::from_str(artifacts.filter(|value| value.len() <= 512)?).ok()?;
+    if proof["v"].as_u64() != Some(1)
+        || !proof["launch"].as_str().is_some_and(|v| text(v, 128))
+        || !proof["bundle_sha256"].as_str().is_some_and(|v| {
+            v.len() == 64
+                && v.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        })
+    {
+        return None;
+    }
+    Some(json!({"v":1,"launch":proof["launch"],"bundle_sha256":proof["bundle_sha256"]}))
 }
 
 struct Wire {
@@ -220,6 +223,44 @@ struct Wire {
     end: Instant,
 }
 impl Wire {
+    fn observation(endpoint: &Path, proof: &str, end: Instant) -> Option<Self> {
+        let writer = crate::transport::connect_sync(endpoint).ok()?;
+        let reader = BufReader::new(writer.try_clone().ok()?);
+        let mut wire = Self {
+            reader,
+            writer,
+            next: 0,
+            end,
+        };
+        // Never use ordinary client hello or inherited principal/context.
+        let hello = wire.call(
+            "hello",
+            json!({"client":"vqro-session-report","observation_context":proof}),
+        )?;
+        if !hello["provides"]
+            .as_array()?
+            .iter()
+            .any(|value| value.as_str() == Some(ABILITY))
+        {
+            return None;
+        }
+        let binding = &hello["observation"];
+        if binding["verified"].as_bool() != Some(true)
+            || [
+                "resource",
+                "provider",
+                "terminal_incarnation",
+                "context_id",
+                "epoch",
+            ]
+            .iter()
+            .any(|key| !binding[key].as_str().is_some_and(|value| text(value, 256)))
+        {
+            return None;
+        }
+        Some(wire)
+    }
+
     fn call(&mut self, method: &str, params: Value) -> Option<Value> {
         self.next += 1;
         let id = self.next;
@@ -282,40 +323,7 @@ fn attempt(
     if Instant::now() >= end {
         return None;
     }
-    let writer = crate::transport::connect_sync(endpoint).ok()?;
-    let reader = BufReader::new(writer.try_clone().ok()?);
-    let mut wire = Wire {
-        reader,
-        writer,
-        next: 0,
-        end,
-    };
-    // Deliberately do not use client::connect_with: it adopts inherited VQRO_PRINCIPAL.
-    let hello = wire.call(
-        "hello",
-        json!({"client":"vqro-session-report","observation_context":proof}),
-    )?;
-    if !hello["provides"]
-        .as_array()?
-        .iter()
-        .any(|value| value.as_str() == Some(ABILITY))
-    {
-        return None;
-    }
-    let binding = &hello["observation"];
-    if binding["verified"].as_bool() != Some(true)
-        || [
-            "resource",
-            "provider",
-            "terminal_incarnation",
-            "context_id",
-            "epoch",
-        ]
-        .iter()
-        .any(|key| !binding[key].as_str().is_some_and(|value| text(value, 256)))
-    {
-        return None;
-    }
+    let mut wire = Wire::observation(&endpoint, &proof, end)?;
     wire.call(
         "terminal.observe",
         json!({"v":1,"stream":STREAM,"packet_id":packet,"payload":report}),
@@ -331,16 +339,45 @@ pub fn run() {
     ) else {
         return;
     };
-    if endpoint.is_empty() || !text(&proof, 4096) || std::env::var_os("VQRO_AGENT").is_some() {
+    if endpoint.is_empty() || !text(&proof, 4096) {
         return;
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(args) = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().ok())
+        .collect::<Option<Vec<String>>>()
+    else {
+        return;
+    };
+    let plugin = if args.first().is_some_and(|arg| arg == "--plugin-config") {
+        let selection = std::env::var_os("VQRO_PLUGIN_SELECTION");
+        let launched = std::env::var_os("VQRO_AGENT").is_some()
+            || std::env::var_os("VQRO_TIER1_LAUNCH").is_some();
+        let Some(config) = plugin::PluginConfig::parse(&args, selection.as_deref(), launched)
+        else {
+            return;
+        };
+        Some(config)
+    } else {
+        if std::env::var_os("VQRO_AGENT").is_some() {
+            return;
+        }
+        None
+    };
     let artifacts = std::env::var("VQRO_TIER1_ARTIFACTS").ok();
     let end = Instant::now() + BUDGET;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let _ = attempt(args, endpoint.into(), proof, artifacts, end);
-        let _ = send.send(());
-    });
+    if std::thread::Builder::new()
+        .spawn(move || {
+            let _ = match plugin {
+                Some(config) => plugin::attempt(config, endpoint.into(), proof, artifacts, end),
+                None => attempt(args, endpoint.into(), proof, artifacts, end),
+            };
+            let _ = send.send(());
+        })
+        .is_err()
+    {
+        return;
+    }
     let _ = receive.recv_timeout(end.saturating_duration_since(Instant::now()));
 }
