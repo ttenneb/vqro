@@ -346,6 +346,17 @@ qualified scope. Correlation reuses existing native-root/session ambiguity rules
 become an inferred foreground winner. `state` alone grants no identity, lifecycle or restore eligibility,
 even if session metadata is needed for correlation. Missing/reordered/gapped evidence remains unknown.
 
+State ordering scope is `(core epoch, binding, producer ID)`, NEVER native session. An initial writer
+sequence greater than 1 or a skipped position is a gap; a contiguous session change is NOT a gap.
+Bound core/resource high-water marks, producer high-water marks and retired-binding tombstones survive
+row replacement, rejection and revocation within the consumer's ordering state. A packet at/below a
+high-water mark, or from an older binding/epoch, is ignored BEFORE any clearing or revival. A rejected
+NEW packet still advances the applicable fences and leaves unknown state; the same native writer
+position must not reappear as fresh after revocation. Bounds fail closed, never evict-to-fresh.
+Recovery is conservative: a fresh producer at sequence 1 may recover under current admission; no
+invented complete-snapshot bit or native-global-order guarantee is introduced. These are volatile
+observation ordering fences, not new runtime persistence/lifetime guarantees.
+
 Pi reports only real native events. Claude/Codex display the hook name/covered transitions and **partial**
 coverage, never screen detection or idle inferred from silence. Do not map a hook to a stronger state
 than the native inventory proves. Identity and state share the bounded nonblocking observer work budget, but have SEPARATE stream-scoped
