@@ -202,6 +202,13 @@ def validate_launcher(launcher, command):
         compile(source, str(launcher), "exec")
 
 
+class BundledSource(Source):
+    """Restore the repository defaults that control-only PrivateCore disables."""
+    def __init__(self, root, binary, scenario):
+        super().__init__(root, binary, scenario)
+        shutil.copyfile(REPO / "extensions/defaults.json", self.ext / "defaults.json")
+
+
 class Driver:
     def __init__(self, root, source, checks, timeout):
         self.root, self.source, self.checks, self.timeout = root, source, checks, timeout
@@ -434,13 +441,66 @@ def self_test(driver, source, checks):
             for row in controls), controls)
 
 
+def check_bundled_rows(checks, receipt, expected, manifests):
+    smoke_rows = (receipt.get("baseline") or {}).get("rows", [])
+    for name in sorted(expected):
+        for prefix in ("start", "commands", "views"):
+            selected = [row for row in smoke_rows if row.get("id") == prefix + "/" + name]
+            allowed = {"pass"}
+            # A manifest-declared resource family, not an arbitrary unverified
+            # result, is the deliberate startup-smoke coverage exception.
+            if prefix == "views" and any(cap.startswith("view/") and cap.split("@")[0].endswith("*")
+                                         for cap in manifests[name].get("provides", [])):
+                allowed = {"unverified"}
+            checks.check(f"bundled: {prefix}/{name}", len(selected) == 1 and selected[0].get("status") in allowed, selected)
+    failures = [row for row in receipt.get("rows", []) if row.get("status") == "fail"]
+    checks.check("bundled: no failed smoke/recovery rows", not failures, failures)
+    return failures
+
+
+def bundled_defaults(driver, unused_source, checks):
+    """Installed-equivalent Integration over real bundled defaults, not control fixtures."""
+    source = BundledSource(driver.root, driver.source.binary, "b")
+    try:
+        defaults = json.loads((source.ext / "defaults.json").read_text())["extensions"]
+        providers = {spec["name"] for spec in defaults if spec.get("kind") == "provider"}
+        expected = {spec["name"] for spec in defaults if spec.get("enabled", True) and spec["name"] not in providers}
+        # The installed-equivalent CLI executes discovered scenarios after smoke.
+        # This case covers startup only: fail closed if bundled executable scenarios
+        # are added, rather than accidentally invoking a runtime launcher in them.
+        scenarios = list((source.ext / "tests").glob("*/scenarios/*.json"))
+        if scenarios:
+            raise AssertionError(f"bundled smoke must not execute scenarios: {scenarios}")
+        source.start()  # safe source: defaults are materialized but never run here
+        entries = source.call("workspace.snapshot")["entries"]
+        ops = [{"op": "set", "key": "extension/" + name,
+                "value": dict(entries["extension/" + name]["value"], enabled=False)} for name in providers]
+        # No automatic fake terminal is needed to prove command registration.
+        ops.append({"op": "set", "key": "doc/settings/workspaces", "value": {"open_shell_when_empty": False}})
+        source.call("workspace.apply", {"ops": ops, "note": "bundled defaults: private fake-provider smoke"})
+        enabled = {name for name, fact in source.call("extension.list")["extensions"].items() if fact.get("enabled")}
+        checks.check("bundled: real default enabled set", enabled == expected, {"expected": sorted(expected), "actual": sorted(enabled)})
+        bundled = Driver(driver.root, source, checks, driver.timeout)
+        # Keep a distinct sandbox path from the other cases while retaining the
+        # standard CLI, canary, source-immutability and cleanup checks in Driver.
+        bundled.index = 100
+        process, receipt, rows, _, _ = bundled.run("bundled-defaults")
+        driver.groups.update(bundled.groups)
+        manifests = {name: json.loads((source.ext / "manifests" / (name + ".json")).read_text()) for name in expected}
+        failures = check_bundled_rows(checks, receipt, expected, manifests)
+        checks.check("bundled: Integration exits pass", process.returncode == 0 and receipt.get("verdict") == "pass",
+                     {"exit": process.returncode, "verdict": receipt.get("verdict"), "failures": failures})
+    finally:
+        source.stop()
+
+
 def main():
     if sys.platform != "linux":
         print("SKIP e2e_testing_integration: cleanup evidence requires Linux /proc process-group probes")
         raise SystemExit(77)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vqro", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target") / "debug" / "vqro")
-    parser.add_argument("--cases", default="isolation,smoke,comparison,self-test")
+    parser.add_argument("--cases", default="isolation,smoke,comparison,self-test,bundled-defaults")
     parser.add_argument("--source-only", action="store_true")
     parser.add_argument("--timeout", type=int, default=600)
     args = parser.parse_args()
@@ -473,7 +533,8 @@ def main():
         if not args.source_only:
             if not (REPO / "extensions/testing_integration.py").is_file():
                 raise RuntimeError("implementation not present: extensions/testing_integration.py")
-            runners = {"isolation": isolation, "smoke": smoke, "comparison": comparison, "self-test": self_test}
+            runners = {"isolation": isolation, "smoke": smoke, "comparison": comparison, "self-test": self_test,
+                       "bundled-defaults": bundled_defaults}
             for case in args.cases.split(","):
                 try:
                     runners[case](driver, source, checks)
