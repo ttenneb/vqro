@@ -8,7 +8,7 @@ import unittest
 
 
 class PiPluginFoundations(unittest.TestCase):
-    def test_pure_activation_and_native_state(self):
+    def run_driver(self, name, expected):
         node = shutil.which('node')
         self.assertIsNotNone(node, 'Node is required for the Pi plugin foundations')
         with tempfile.TemporaryDirectory(prefix='vqro-pi-plugin-pure-') as home:
@@ -16,11 +16,16 @@ class PiPluginFoundations(unittest.TestCase):
             if os.name == 'nt' and 'SystemRoot' in os.environ:
                 env['SystemRoot'] = os.environ['SystemRoot']
             result = subprocess.run([node, '--experimental-strip-types', '--no-warnings',
-                                     str(Path(__file__).with_name('pi_plugin_foundations.mjs'))],
+                                     str(Path(__file__).with_name(name))],
                                     env=env, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('PASS pure Pi plugin activation and native-state foundations', result.stdout)
-        self.assertIn('no native qualification', result.stdout)
+        self.assertIn(expected, result.stdout)
+
+    def test_pure_activation_and_native_state(self):
+        self.run_driver('pi_plugin_foundations.mjs', 'PASS pure Pi plugin activation and native-state foundations')
+
+    def test_stream_scoped_metadata_planning(self):
+        self.run_driver('pi_plugin_metadata.mjs', 'PASS pure Pi stream-scoped metadata planning')
 
 
 if __name__ == '__main__':

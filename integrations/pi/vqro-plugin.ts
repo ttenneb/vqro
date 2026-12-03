@@ -47,7 +47,7 @@ export function installedCandidates(runtime: PiRuntime, binding: PackageBinding 
     if (!observation && !launch) return inactive("no_vqro_context");
     if (!binding || binding.v !== 1 || binding.kind !== "package" || !text(binding.profile, 64) ||
         !Number.isSafeInteger(binding.profile_revision) || binding.profile_revision <= 0 ||
-        binding.package_id !== `vqro.${runtime}` || !text(binding.asset_revision, 128) || binding.selection !== "installed") {
+        binding.package_id !== `vqro.${runtime}` || !text(binding.asset_revision, 256) || binding.selection !== "installed") {
       return inactive("invalid_projected_binding");
     }
     const raw = env.VQRO_PLUGIN_SELECTION;

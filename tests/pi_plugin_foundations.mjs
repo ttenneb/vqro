@@ -57,6 +57,11 @@ try {
   for (const key of ['profile_revision','package_id','asset_revision']) {
     const bad={...binding('pi'),[key]:key==='profile_revision'?0:''};nothing(run(selected(),projected('pi'),bad));
   }
+  // A helper c57275ea permits a bounded 256-byte asset revision; native prerequisites must not narrow it.
+  const wide='x'.repeat(256), wideEnv=selected(), wideMarker=JSON.parse(wideEnv.VQRO_PLUGIN_SELECTION);
+  wideMarker.asset_revision=wide;wideEnv.VQRO_PLUGIN_SELECTION=JSON.stringify(wideMarker);
+  assert.equal(run(wideEnv,projected('pi').map(row=>({...row,asset_revision:wide})),{...binding('pi'),asset_revision:wide}).state,true);
+  nothing(run(wideEnv,projected('pi'),{...binding('pi'),asset_revision:wide+'x'}));
   const managed=run(selected());
   assert.equal(managed.owner,'installed');
   for (const name of ['identity_restore','state','inbox','testing']) assert.equal(managed[name],true);
