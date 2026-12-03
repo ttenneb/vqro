@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 #[test]
 fn real_parent_dispatches_codex_after_bounded_parse_without_identity_withdrawal() {
-    let input = json!({"hook_event_name":"Stop","session_id":"native-id","cwd":"/workspace","transcript_path":null,
+    let cwd = std::env::temp_dir();
+    let input = json!({"hook_event_name":"Stop","session_id":"native-id","cwd":cwd,"transcript_path":null,
         "prompt":"excluded secret","last_assistant_message":"excluded output"});
     let facts = plugin_facts(Runtime::Codex, &serde_json::to_vec(&input).unwrap()).unwrap();
     assert!(matches!(
