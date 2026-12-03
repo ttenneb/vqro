@@ -177,6 +177,12 @@ root/mode/session rules or turn state/inbox evidence into identity evidence. Exi
 registry-version restore fencing remains mandatory. A v2 reader must not manufacture eligibility from a
 v1 installed receipt, package default, native state, PATH match or alias.
 
+The same validator exposes a separate **state projection**: current package enabled, matching
+profile/revision, requested state and exact state-event qualification are required. It does NOT require
+identity_restore, lifecycle/end or resume qualification. Identity OFF + state ON works without creating
+identity/restore eligibility; state OFF rejects state even when identity is ON. Session metadata used
+only for state correlation never becomes a restore selection. Legacy v1 projects state OFF.
+
 The whole registry version participates in Preview and restore cuts. Any selection/package/asset change
 increments profile revision. Invalid schema mixtures remain visible as unsupported; no silent
 normalization, config-root substitution or startup migration.
@@ -202,17 +208,44 @@ stale-revision or unqualified features. This is not stop-before-wire confidentia
 
 Inbox requires **all** existing launch facts: VQRO_AGENT, the connection-known launch principal,
 matching launch nonce/declaration and current receive grant, plus explicit selection of this installed
-package. Environment strings and feature flags alone are not authority. Hand-started agents never
+package for its installed entry. An injected fallback uses only its injected handlers and still retains
+the durable package-policy binding described below. Environment strings and feature flags alone are not authority. Hand-started agents never
 get an inbox, receive grant, Unpause or team adoption from this plugin. Preserve existing framing,
 claim/reconcile/report, safe-point and no-replay semantics.
 
-**Required join for review:** installed pull calls carry profile/revision/package context through the
-existing grant-checked pull path, which fresh-checks current package/feature admission before new claims.
-A cached baked flag is not sufficient. This is extension policy on existing public primitives, not a new
-core service or grant. Claims admitted before withdrawal retain existing ledger reconciliation; no
-universal atomicity across native input/setting changes and no replay of uncertain insertion is promised.
-B/C must identify the common enforcement point before implementing this join; if unavailable, flag it
-as a blocker rather than claim immediate revocation.
+**Required shared admission join:** the launcher's durable terminal declaration binds plugin
+profile/revision/package independently of caller arguments and environment. The authenticated grant-known
+principal/terminal selects that declaration. If package-bound, missing/mismatched caller context or a
+changed `injected` marker NEVER selects legacy policy. Unknown/malformed binding or missing/invalid
+launch declaration denies NEW claims; only a positively validated genuinely unbound legacy declaration
+retains existing legacy policy. An installed-profile launch remains package-policy-bound even when
+missing/stale/unqualified installed bytes force per-launch injection. Packaging selection cannot erase
+current inbox OFF, disabled package, revision withdrawal or qualification failure.
+
+At the shared server-side pull admission point, fresh-check this durable binding against the authoritative
+registry before NEW claims, alongside existing receive permission and native declaration validation.
+Owner/callsite: **stream A**, `coordination_engine.take` after existing receive/native lookup, using
+`coordination_policy`'s native declaration resolver for `doc/agents/terminals/<rid>`. Resolve/fresh-read
+ordinary configuration with the existing workspace.get/snapshot public primitives; commit claims through
+the existing coordination operational-store path. One implementation serves all runtimes; producer-side
+flags or a new wrapper callers can bypass are insufficient. No new core API, grant, magic context
+argument or identical-value CAS fence is introduced. B/C/D supply their declaration/selection wiring
+through the shared launcher owner; nobody else edits coordination_engine.
+
+Durable declaration field `plugin_binding` carries `{v:1,kind:"package",profile,profile_revision,
+package_id,asset_revision,selection:"installed"|"injected"}` for a package-policy-bound launch. It persists whether its packaging selection is
+installed or injected. Current feature requests/qualification are re-read, not trusted from a historical
+feature snapshot. Missing binding is NOT by itself proof of legacy: declaration validation must establish
+a genuinely legacy/unbound launch; malformed/unknown package-policy records cannot downgrade by
+omission. The concrete shared declaration schema is owned with the launcher/validator joins below.
+
+Preserve existing operation lookup, receipts, reports and reconciliation for ALREADY-admitted claims;
+feature withdrawal must not strand their ledger recovery or replay an uncertain insertion. Existing
+principal/grant checks on those operations are not weakened. Claims admitted before the current policy
+cut retain their existing semantics; no universal atomicity across native input/setting changes and no
+stop-before-wire promise. Required negatives cover valid receive grant plus package-bound launch with
+omitted package args, malformed binding or injected marker after OFF/revision change; required positives
+retain unchanged unbound legacy and already-admitted recovery.
 
 Per the assignment, v0 hand-start activation is identity/state only. Testing/accounts use only selected
 launches and their existing explicit contexts and separately qualified native APIs. A pane
@@ -221,8 +254,8 @@ with a reason. No side-channel owner/supervisor identity or credentials are inhe
 
 ## 8. Metadata routing and partial state
 
-Keep identity on existing `agent-session` packets/consumer semantics. State uses a separately versioned opaque stream (proposed `agent-state`) through the SAME observation
-primitive; no new core transport/capability is needed. Current agents.status is owner/launcher-principal-only:
+Keep identity on existing `agent-session` packets/consumer semantics. State uses a separately versioned
+opaque stream (proposed `agent-state`) through the SAME observation primitive; no new core transport/capability is needed. Current agents.status is owner/launcher-principal-only:
 a hand start MUST NOT call it, enable pull to reach it, or adopt owner credentials. Extend the existing
 observation consumer to validate the pane-bound state facts, publish them in its live status, and let the
 existing agents/UI projection consume that data without changing the agents.status authority check.
@@ -235,7 +268,7 @@ Candidate payload inside the existing terminal.observe envelope, for runtime/gen
 {
   "v": 1, "profile": "<id>", "profile_revision": 1,
   "family": "pi", "native_mode": "tui", "root": "native-root",
-  "writer": {"id": "<native writer>", "seq": 1},
+  "writer": {"id": "<bounded producer nonce>", "seq": 1, "ordering": "unreported"},
   "event": "<actual native event>", "state": "running",
   "coverage": "partial", "session": {"id": "<native id>"}
 }
@@ -245,30 +278,64 @@ State vocabulary is existing running/requires_action/idle plus unknown; native_m
 Exact native event-to-state mappings and session/writer availability must be accepted from B/C/D inventories,
 not invented to populate this example. A missing native id or stronger state mapping remains unknown. Pi
 settled is not agent_end; Claude Esc may leave working stale; Codex Stop is not definitive settled idle.
-For independently invoked hooks without native ordering, display the last RECEIVED hook fact as partial,
-not a globally ordered/current-state guarantee. Core receipt seq is not native lifecycle seq.
+Pi mapping uses native agent_start -> running, agent_settled -> idle and extension ui_prompt_start ->
+requires_action. ui_prompt_end samples native ctx.isIdle (idle if true, running if false), NEVER assumes
+running; session_start likewise samples current native state rather than assuming idle. Missing/failed
+native sampling stays unknown. Extension-UI coverage is partial, not every native permission/login prompt.
+Writer means **bounded producer scope**, NOT OS/runtime/native writer identity. Independently invoked
+Codex/Claude hooks may generate a fresh producer nonce with seq1 for each invocation; ordering is
+unreported. No persistent counter, file workaround, PID/clock inference or native predecessor is invented.
+An in-process producer may report only its own callback order, never a stronger native global order.
+Display the last RECEIVED hook fact as partial, not a globally ordered/current-state guarantee. Core
+receipt seq is not native lifecycle seq. Root/subagent classification uses native agent_id BEFORE that
+field is discarded; child observations never become the pane's root.
 
-State records carry core-derived pane provenance plus profile/revision, native writer/event and the
+Codex0.170.0 initial source-permitted table (still requires native package qualification):
+
+| Native hook | Reportable fact | Generic state |
+|---|---|---|
+| SessionStart | Native root session metadata/source | unknown; no activity inferred |
+| SessionEnd | Native matching end, reason other | unknown/end metadata, not reusable idle/crash classification |
+| UserPromptSubmit | Submission hook reached | unknown + partial hook label; another hook may block execution |
+| PermissionRequest | Permission hook reached | unknown + partial hook label; not proof of subsequent user wait |
+| Stop | Stop attempt reached | unknown + partial hook label; never settled idle |
+| Interrupt | Native interruption hook reached | unknown + partial hook label, not session end |
+
+Other phases may remain unoffered; if later included, they report only their native phase. Prompt,
+last-assistant text, tool arguments/results and transcript contents are excluded from metadata.
+
+State records carry core-derived pane provenance plus profile/revision, producer scope/native event and the
 qualified scope. Correlation reuses existing native-root/session ambiguity rules; multiple writers do not
 become an inferred foreground winner. `state` alone grants no identity, lifecycle or restore eligibility,
 even if session metadata is needed for correlation. Missing/reordered/gapped evidence remains unknown.
 
 Pi reports only real native events. Claude/Codex display the hook name/covered transitions and **partial**
 coverage, never screen detection or idle inferred from silence. Do not map a hook to a stronger state
-than the native inventory proves. Identity and state must share bounded nonblocking observation work;
-qualification covers contention/lost packets, including shutdown. No retries, watch loops or deferred
-filesystem work are added to the observation path to hide missing native evidence.
+than the native inventory proves. Identity and state share the bounded nonblocking observer work budget, but have SEPARATE stream-scoped
+writer incarnations/counters: agent-state never consumes an agent-session sequence position. State-only
+NotApplicable never emits identity Unknown/gap. State coalescing/cancellation cannot cancel identity or
+shutdown work. Identity/shutdown is serviced FIRST; only bounded remaining state work is allowed, never
+a state queue that delays/starves identity. Qualification covers contention/lost second packets and
+shutdown within the existing200ms total observer budget. No retry, background worker, persistent counter,
+watch loop or deferred filesystem workaround is added to conceal a lost fact.
 
 ## 9. Native writes and one entry point
 
 Reuse existing ownership-aware planners and approved literal executable prefixes. Runtime owners must
 confirm native discovery/merge grammar at qualified versions before finalizing entry paths.
 
-| Runtime | Candidate native writes | Must NOT do |
+The table pins the target footprint; a layout remains unavailable until its platform/version grammar and
+backend verifier are qualified. The existing one-file allowlist must be expanded ONLY to this table, in the SAME native-writer change,
+never bypassed. Until platform accepts this table, work may start only on inert/schema/registry/consumer
+parts, NOT native-config writers.
+Let `P` be the selected native config root and `S` the selected private state root. `B` below is a safe
+measured bundle-digest directory key, NEVER an arbitrary registry revision string used as a path.
+
+| Runtime | Target/asset placement and removal | Must NOT do |
 |---|---|---|
-| Pi/pi1 | One native-autoload entry in the explicitly selected extension root plus reviewed package assets; one literal binding/config snapshot | Autoload multiple feature files, expand aliases, alter auth/models/sessions, or read workspace config from a callback |
-| Claude | Owned `settings.json` command-hook nodes and reviewed `vqro-claude-hook`/`vqro-session-report` assets; event set depends on selected features | Replace hooks maps, erase other plugins, infer unsupported events or enable inbox for hand starts |
-| Codex | Owned `hooks.json` command-hook nodes and reviewed reporter assets | Bypass native trust, synthesize review hashes or silently enable managed/disabled hooks |
+| Pi/pi1 | `P/extensions/vqro/index.ts` is the ONE child-package native entry, containing a bounded binding/config snapshot; reviewed helper/modules in `S/integrations/packages/<package-id>/B/`. On remove, delete only unchanged owned native entry; preserve siblings and retained helper bytes | Create root extensions/index, autoload feature files separately, expand aliases, alter auth/models/sessions, or callback config reads |
+| Claude | Owned nodes only in `P/settings.json`; measured shared reporter/full-hook assets in the versioned private package tree above; selected event union has one activation owner. Remove only unchanged owned hook nodes; retain executable bytes | Replace hooks maps, erase other plugins, infer unsupported events or enable inbox for hand starts |
+| Codex | Owned nodes only in `P/hooks.json`; same versioned measured reporter tree. Identity OR state selects SessionStart/SessionEnd; state adds UserPromptSubmit/PermissionRequest/Stop/Interrupt, ONE combined command per event. Remove only unchanged owned nodes; retain executable bytes | Bypass native trust, synthesize review hashes or silently enable managed/disabled hooks |
 
 For Codex0.170.0, `[features] hooks` defaults TRUE: vqro writes nothing to config.toml. If explicitly
 false, show the manual enable step rather than overriding it. Native hook-review/trust stays the user's own
@@ -278,6 +345,33 @@ show awaiting native enable/trust, not On. No automatic login or sign-in is part
 Codex inbox is **not offered in v0**: show "Codex has no native idle wake; not offered in v0". Source-level
 additionalContext at SessionStart/UserPromptSubmit is not an autonomous inbox; do not offer a misleading
 safe-point-only mode or port Claude's Notification/asyncRewake machinery.
+
+Legacy footprint remains `P/extensions/vqro-session.ts` and `S/integrations/bin/vqro-session-report`.
+Migration may remove an unchanged legacy native autoload entry after the replacement verifies, but must
+RETAIN the legacy shared reporter AND measured legacy source/catalogue bytes needed by unupgraded
+profiles/cached code. New package versions use new immutable measured asset directories: withdrawal is
+not permission to delete/overwrite shared executable/modules that old native code may still reference.
+Removal reports retained code assets explicitly; no automatic garbage collection/unload proof in v0.
+The package subtree is NOT a wildcard write grant: only the finite authenticated manifest asset list
+(exact relative path, role, measured hash and platform access policy) is writable, within existing byte/
+count limits. Reject absolute/traversing/linked/duplicate-alias targets and unlisted helpers. C's installed
+snapshot and backend verifier cover the identical complete list. Pi helper roles are identity/pull/testing/
+account modules and explicit testing-helper closure; Claude roles are metadata reporter/full-inbox hook;
+Codex is the shared reporter with its registered decoder. No arbitrary native-profile helper directory.
+
+Permissions are platform-tagged native policy, not shared POSIX masks. Existing Linux/macOS rules retain
+owner-private state directories/data, executable reporter access and native-config original modes;
+Windows next-phase needs equivalent handle/ACL/execution checks, not a numeric-mode translation.
+Runtime owners supply the native command execution grammar; A's existing planner owns final literal
+argv/quoting. D's pure fragment builder receives that admitted command descriptor and never invents
+another shell/Windows quoting layer. Shell/execution ownership must be qualified separately per platform. Reuse the opaque core endpoint/
+transport abstraction: no Unix socket or shell assumption in public DTOs, no endpoint discovery/Herdr
+fallback. Metadata-only errors/timeouts exit neutrally for the native hook and never block input/approve
+permissions/kill the runtime; only the reporter's own bounded helper work may be cancelled. Granted
+inbox/testing/accounts retain their separately qualified native semantics (including existing explicitly
+selected-account fail-closed input safety), never inherited by the metadata lane. Windows next phase
+must inventory native hook argv-versus-shell execution/quoting, endpoint/handle semantics, permissions
+and neutral hook-exit behavior before a writer/layout is enabled.
 
 Preview lists exact operations per selected feature, including shared assets and registration overlap.
 Turning a feature OFF may still leave shared entry/assets needed by another feature; deleting a file is
@@ -336,8 +430,22 @@ new shared validator and retained originals; never replay an old Install token a
 This changes existing Pi/Claude tier-1 preparation only; Codex gains no fabricated pull launcher.
 Before dispatch, tier-1 preparation chooses installed **only if** the exact package/profile/assets/feature
 selection is current and usable on the execution host. A local receipt is not proof about another host.
-Otherwise it retains today's per-launch injection. Never spawn once then relaunch as a fallback after
-an unknown outcome; existing pre-dispatch-only fallback rules remain.
+Otherwise it may retain today's per-launch packaging/injection, but a package-bound launch retains
+its authoritative package feature-policy cut and durable binding through that fallback. `injected` changes
+packaging, NEVER the policy class; OFF/revocation cannot become legacy ON because installed bytes are
+missing/stale/unqualified. A genuinely unbound legacy launch keeps its existing behavior. Never spawn
+once then relaunch as a fallback after an unknown outcome; existing pre-dispatch-only fallback rules remain.
+
+Fallback/activation matrix (runtime marker is not the server policy source):
+
+| Case | Native activation owner | NEW inbox claim policy |
+|---|---|---|
+| Current installed package, feature ON/qualified | Installed-selected entry only | Durable package binding +fresh current feature policy +real receive grant |
+| Installed package, inbox OFF/disabled/revoked | Installed entry cannot enable inbox | Refused/held, never injected legacy ON |
+| Missing/stale/unusable installed bytes for a package-bound launch | Injected packaging only if existing pre-dispatch rules permit, retaining the SAME binding/policy cut | Refused when OFF/unqualified/stale; valid current ON still requires all original grants |
+| Genuinely unbound legacy injected launch, VQRO_AGENT and no marker | Installed global entry stands down entirely | Existing positively validated legacy policy unchanged |
+| Genuine hand start, no launch indicators | Installed metadata lane only | No inbox, principal, receive grant or team adoption |
+| Missing/malformed/unknown required selection or durable context | No guessed alternate activation owner | NEW claim refused; no optional-argument downgrade; admitted recovery unchanged |
 
 A non-authority launch-selection marker distinguishes `installed` from `injected` and is the SINGLE
 activation owner when global hooks and per-launch settings coexist; native hook merging/dedup is not assumed.
@@ -345,8 +453,10 @@ Proposed concrete marker: `VQRO_PLUGIN_SELECTION` is bounded nonsecret JSON, eit
 `{v:1,source:"installed",profile,revision,package_id,asset_revision}` or `{v:1,source:"injected"}`.
 The installed binding and current launch declaration must agree with the installed selection; malformed,
 stale or mismatched selection never activates grant-only features. Under `injected` the installed global
-entry stands down before registering ANY duplicate feature handlers. With no selection, only the
-hand-started metadata lane is eligible. Existing injected code needs no new marker to retain its behavior.
+entry stands down before registering ANY duplicate feature handlers. With no selection AND no launch indicators, only the genuine hand-started metadata lane is eligible.
+No selection plus VQRO_AGENT/VQRO_TIER1_LAUNCH or a legacy granted launch makes the installed global
+entry stand down; it must not duplicate legacy injected handlers or reinterpret a legacy launch as a
+hand start. Existing injected code needs no new marker to retain its behavior.
 This marker expresses selection only, not proof of a native root or a defense against copied environments;
 existing launch binding/principal/grants remain mandatory.
 Installed inbox/testing/account launch wiring checks that selection; legacy injection must not load the same
@@ -370,7 +480,9 @@ Before A2/runtime code: review v2 registry/projection, per-feature gate enforcem
 B/C/D supply native event/config inventories and exact preconditions. Qualification tables start empty
 for the new package until reviewed evidence explicitly permits each tuple/feature.
 
-Tests reuse private homes/cores and the existing gate: dormant-without-context including denied filesystem,
+Tests explicitly cover state-only admission without identity/lifecycle promotion, identity-only rejecting
+agent-state, affected stale revisions/revocations rejecting each lane, and unknown/unqualified features
+remaining inactive. Tests reuse private homes/cores and the existing gate: dormant-without-context including denied filesystem,
 no credential fallback, no hand-start inbox, grant/revision/off/unknown negatives, one native entry,
 owned edits/drift/moved hooks, legacy upgrade with no feature expansion, no double insertion/registration,
 existing testing/accounts safety, partial state/gaps and native start/end/restore boundaries. Every declared
@@ -380,7 +492,71 @@ spend, live accounts and installed cutover require their separate human/coordina
 Quick only while iterating; one full only when coordinator permits the single shared full slot.
 Do not run repeated suites during a full. No install/merge/push from stream agents.
 
-## 14. Source map and open review items
+## 14. Implementation ownership (coordinator ruling)
+
+One owner per shared file/layer. Other streams send a small patch/request to that owner; no parallel
+replacement of shared validators, reporters or launcher methods.
+
+| Owner | Shared responsibility |
+|---|---|
+| A pane-copy | Registry v2, shared feature/package validator and identity AND state projections; Settings; coordination_engine NEW-claim gate and common package-policy helper |
+| C tier1-claude | Shared Rust vqro-session-report/reporter core; session_observer consumer; agent_integrations_assets installed/restore verification; tier1.py/identity_restore shared restore and launcher layer, exposing per-runtime registration hook |
+| B tier1-pi | Pi package and Pi-specific modules; requests launcher changes through C and validator/gate changes through A |
+| D adopt-impl | Codex-specific hook adapter as a separate reporter module; Codex restore entry registered through C's hook; requests shared changes through A/C |
+
+A helpers and C shared-layer commits land first, small and early; B/D build on those interfaces. All
+runtime owners own their declaration/selection/native-consumer semantics, with common-file edits applied
+by its designated owner. No A2 code until the revised contract receives coordinator GO.
+
+## 15. Shared helper and runtime registration seam (A/C proposal)
+
+A owns ONE pure validator module, proposed `extensions/vqro_plugin.py`; no consumer builds another
+registry/package/qualification parser. Source signatures freeze with A's first small helper pin after GO:
+
+| A helper | Input | Return / invariant |
+|---|---|---|
+| `parse_registry(value)` | Raw v1/v2 public value | Normalized profiles plus schema classification, preserving descriptor identity; malformed data yields fixed refusal code, no I/O |
+| `feature_projection(profile,feature,catalogue,tuple)` | A-normalized profile, feature id, measured catalogue, explicit runtime/version/platform/mode tuple | ONE FeatureProjection shape below; no version probe/filesystem/current-process inference |
+| `identity_projection(...)` / `state_projection(...)` | Same inputs | Thin feature-specific projections, NOT independent parsers; state has no identity/lifecycle prerequisite |
+| `parse_binding(value)` | Durable binding DTO below | Validated package/legacy classification; unknown/malformed never defaults legacy |
+| `new_claim_policy(declaration,restore_record,registry,catalogue,context)` | Server-admitted launch facts and FRESH registry cut, not optional caller envelope | Fixed allow/hold/refusal decision for NEW claims only; engine owns real receive check/commit |
+
+`FeatureProjection` is `{profile,profile_revision,runtime,family,native_mode,package_id,asset_revision,
+feature,requested,supported,qualified,admitted,reasons,qualification}`. `profile` here is the safe profile id, not a second parsed profile object. Here admitted means POLICY-admissible
+only (enabled/requested/supported/exact qualification); NOT installed-byte proof, native activity or a
+grant. `qualification` carries bounded evidence/subclaim scope; identity lifecycle/resume remain separate.
+Qualification scope includes installed versus injected activation source; old injected evidence never
+qualifies global installed callbacks by name alone. Identity may expose verified reporting while lifecycle/
+resume remain not verified; UI must show those subclaims, never aggregate them into a fully verified
+restore feature. Unknown tuple/data => admitted false with fixed reasons. C's `InstalledSnapshot` adds registry/record
+cuts, approved argv/config root, the SAME per-feature projections, complete measured entry/module/binding
+asset set and read-only native policy descriptors. Backend verification covers that WHOLE set, never a
+renamed-basename shortcut. No private original/config contents are serialized to the public registry.
+
+ONE durable field/DTO in BOTH terminal declaration and durable restore record:
+`plugin_binding={v:1,kind:"package",profile,profile_revision,package_id,asset_revision,
+selection:"installed"|"injected"}`. New explicitly
+unbound records use `{v:1,kind:"legacy"}`. New record envelopes have an explicit plugin-schema/version
+discriminator so omission of plugin_binding cannot look pre-plugin legacy. C freezes that envelope with
+A's shared validator; old records need positive existing legacy validation, not a missing-argument test.
+Any package-origin evidence in either record requires matching validated binding in both; disagreement,
+missing package context or unavailable facts refuses new claims/restore rather than legacy fallback.
+The non-authority VQRO_PLUGIN_SELECTION describes packaging choice and must agree; it is not this DTO.
+
+A owns pure native-write planning in its module; C applies glue changes in its owned shared assets file.
+D owns `extensions/codex_plugin.py`: `build_hooks(validated_profile,requests,command_descriptor)` returns
+owned fragments/descriptors only; `native_policy(admitted_named_snapshots)` returns fixed prerequisite/
+refusal codes only. A supplies measured/platform-finalized reporter argv/command and feature binding;
+D does not open files, probe, merge, write TOML or synthesize trust. C's installed verifier calls the SAME
+D policy interpreter with admitted config.toml/hooks.json snapshots, while retaining receipt/hash/mode/
+source checks. Unknown native policy refuses. C exposes runtime registration for D's
+`extensions/codex_identity_restore.py` pure resume/policy adapter; C's Rust parent supplies fact types to
+D's pure `src/session_observer/codex.rs` decoder. Unknown registrations refuse, no broad launcher imports.
+B uses A/C snapshots/helpers and its Pi-specific adapter only. These are extension seams over existing
+public primitives, not new core capabilities. Exact code-level signatures are sent before B/D depend on
+an early helper pin; semantic DTOs above cannot diverge across owners.
+
+## 16. Source map and open review items
 
 Existing mechanisms inspected at baseline (links are repository-relative):
 
@@ -401,9 +577,14 @@ pull policy enforcement point; launch-selection marker and native autoload order
 feature-specific testing/account contexts; Codex enable/trust UX; provenance carry versus new qualification.
 These are not permission to infer missing native semantics.
 
-Codex identity restore IS stream D scope: extend the existing piece-4 guarded installed-asset verification,
-claim/re-read and native resume-template path. It is Pi-only at baseline; a preview template alone does not
-implement or qualify Codex resume. Do not route it through rich-bridge authority or add inbox rights.
+Claude identity-only restore IS stream C scope and Codex identity-only restore IS stream D scope:
+extend the existing piece-4 guarded installed-asset verification, claim/final re-read, backend proof,
+artifact custody/confirmation and native resume-template path. BOTH families are Pi-only/missing in
+that path at baseline (`agent_integrations_assets.py:194–202`, `tier1.py:289–291`). Reporting identity,
+an existing preview template or full Claude/rich Codex restore is not an implementation or qualification
+of hand-started installed-plugin restoration. Until implemented AND native-qualified, each family's
+resume subclaim remains installed/not verified. No full principal/pull/grant setup shortcut or authority
+upgrade; this is existing feature1 scope, not a new feature.
 
 Windows next-phase note: current installer requires POSIX descriptor/no-follow/lock safety
 (`agent_integrations_files.py:42–47,123–128`) and version probing explicitly supports Linux/macOS only
