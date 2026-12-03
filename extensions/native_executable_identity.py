@@ -130,6 +130,11 @@ def capture(prefix, *, env=None, expected=None):
         raise NativeIdentityError() from None
 
 
-def verify(prefix, expected, *, env=None):
+def validate(prefix, expected):
+    """Pure descriptor validation for a sealed plan, not a filesystem verification."""
     _expected(expected, len(_prefix(prefix)))
+
+
+def verify(prefix, expected, *, env=None):
+    validate(prefix, expected)
     capture(prefix, env=env, expected=expected)

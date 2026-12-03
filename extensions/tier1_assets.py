@@ -167,8 +167,15 @@ def _copy_regular(source, destination, executable, remaining):
             return {'sha256': digest.hexdigest(), 'size': size, 'executable': executable, '_identity': identity}
 
 
-def stage_bundle(root, nonce, files, executables=()):
-    """Stage under an existing absolute symlink-free state root; return the unchanged Path-valued API."""
+def stage_bundle(root, nonce, files, executables=(), *, metadata=None):
+    """Stage exact files and optional bounded v2 metadata under the existing private root."""
+    if metadata is not None:
+        if not isinstance(metadata, dict) or len(metadata) > 16 or set(metadata) & {'v', 'nonce', 'files'}:
+            raise ValueError('invalid reserved bundle metadata')
+        encoded_metadata = json.dumps(metadata, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+        if len(encoded_metadata) > MAX_MANIFEST_BYTES:
+            raise ValueError('bundle metadata exceeds bound')
+        metadata = json.loads(encoded_metadata)  # immutable-for-this-operation plain data snapshot
     if not _secure_supported():
         raise NotImplementedError('secure POSIX directory-descriptor staging is unavailable')
     root = Path(root)
@@ -216,7 +223,10 @@ def stage_bundle(root, nonce, files, executables=()):
                 identities[name] = record.pop('_identity')
                 records.append({'path': name, **record})
                 total += record['size']
-            encoded = (json.dumps({'v': 1, 'nonce': nonce, 'files': records}, sort_keys=True,
+            manifest = {'v': 1 if metadata is None else 2, 'nonce': nonce, 'files': records}
+            if metadata is not None:
+                manifest.update(metadata)
+            encoded = (json.dumps(manifest, sort_keys=True,
                                   separators=(',', ':')) + '\n').encode('utf-8')
             if len(encoded) > MAX_MANIFEST_BYTES:
                 raise ValueError('bundle manifest byte limit exceeded')

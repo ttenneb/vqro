@@ -77,7 +77,7 @@ def resolve(core, nonce, *, require_grant=True):
     return None
 
 
-def verify_bundle(manifest, expected, nonce):
+def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=None, identity_lane=None):
     """Backend-context reads, not an inference that a D23 nonce attests a whole tree."""
     if not isinstance(expected, str) or len(expected) != 64 or any(c not in '0123456789abcdef' for c in expected):
         raise ValueError('missing bundle digest')
@@ -92,7 +92,8 @@ def verify_bundle(manifest, expected, nonce):
         raise ValueError('manifest differs')
     value = json.loads(wire)
     entries = value.get('files')
-    if value.get('v') != 1 or value.get('nonce') != nonce or not isinstance(entries, list) or not 1 <= len(entries) <= 512:
+    if (type(value.get('v')) is not int or value['v'] not in (1, 2) or value.get('nonce') != nonce
+            or not isinstance(entries, list) or not 1 <= len(entries) <= 512):
         raise ValueError('invalid bundle manifest')
     root, total, seen = source.parent, 0, set()
     deadline = time.monotonic() + DEADLINE_S
@@ -127,7 +128,44 @@ def verify_bundle(manifest, expected, nonce):
                 raise ValueError('artifact grew')
         if actual.hexdigest() != digest:
             raise ValueError('artifact differs')
+    if value['v'] == 2:
+        required = {'tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py',
+                    'native_executable_identity.py', 'tier1_assets.py'}
+        if not required <= seen:
+            raise ValueError('package guard closure is incomplete')
+        verify_native_guard(value, native_command, native_env, identity_lane)
+    elif any(key in value for key in ('plugin_contract', 'plugin_binding', 'native_guard', 'integration')):
+        raise ValueError('package-origin artifacts cannot downgrade to legacy')
     return {'v': 1, 'launch': nonce, 'bundle_sha256': expected}
+
+
+def verify_native_guard(manifest, command=None, env=None, identity_lane=None):
+    """Mandatory sealed v2 binding/guard; runtime env/caller omission cannot choose legacy.
+
+    The producer stages this inside the hashed manifest, not an optional marker. Frontend
+    verification validates the descriptor only; the backend passes its actual command/env
+    and checks its real files before any native execution. No CLI probe is performed.
+    """
+    from vqro_plugin import parse_binding, PACKAGES
+    from native_executable_identity import validate, verify
+    if (manifest.get('plugin_contract') != 1 or type(manifest.get('plugin_contract')) is not int
+            or manifest.get('integration') != 'identity-only'):
+        raise ValueError('missing identity-only package restore envelope')
+    if command is not None and identity_lane is not True:
+        raise ValueError('identity-only bundle cannot enter the full principal lane')
+    binding = parse_binding(manifest.get('plugin_binding'))
+    guard = manifest.get('native_guard')
+    if (binding['kind'] != 'package' or binding.get('selection') != 'installed'
+            or not isinstance(guard, dict) or set(guard) != {'runtime', 'prefix', 'executable_identity'}
+            or not isinstance(guard.get('runtime'), str) or guard['runtime'] not in PACKAGES
+            or PACKAGES[guard['runtime']][1] != binding['package_id']):
+        raise ValueError('invalid package native guard')
+    prefix, images = guard['prefix'], guard['executable_identity']
+    validate(prefix, images)
+    if command is not None:
+        if not isinstance(command, list) or command[:len(prefix)] != list(prefix):
+            raise ValueError('native command differs from the sealed prefix')
+        verify(prefix, images, env=env)
 
 
 def verify_installed_asset(raw):
@@ -181,11 +219,17 @@ def main(argv):
     installed_asset = env.pop('VQRO_IDENTITY_ASSET', None)
     manifest = env.pop('VQRO_TIER1_MANIFEST', None)
     digest = env.pop('VQRO_TIER1_MANIFEST_SHA256', None)
+    if not restoring and (manifest is not None or digest is not None):
+        print('tier1: a staged restore cannot opt into the ordinary launch lane', file=sys.stderr)
+        return 2
     if restoring:
         try:
-            proof = verify_bundle(manifest, digest, nonce)
-        except (OSError, ValueError, TypeError, AttributeError):
-            print('tier1: staged artifacts could not be verified; native runtime not started', file=sys.stderr)
+            proof = verify_bundle(manifest, digest, nonce, native_command=command, native_env=env, identity_lane=identity)
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            if getattr(error, 'reason', None) == 'runtime_changed':
+                print('tier1: runtime changed since install, re-verify; native runtime not started', file=sys.stderr)
+            else:
+                print('tier1: staged artifacts could not be verified; native runtime not started', file=sys.stderr)
             return 2
         env['VQRO_TIER1_ARTIFACTS'] = json.dumps(proof, separators=(',', ':'))
     if identity:
