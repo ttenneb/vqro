@@ -190,9 +190,9 @@ def _owned_reference(value, fragment):
     return False
 
 
-def remove_hooks(data, fragments, _owner_command=None):
+def remove_hooks(data, fragments, _owner_command=None, *, with_edits=False):
     """Selective semantic removal; changed owned commands/fragments require human conflict resolution."""
-    result = data
+    result, edits = data, []
     hooks = Document(result).value.get('hooks', {})
     if not isinstance(hooks, dict): raise ValueError('hooks changed type; removal conflict')
     for event, entries in hooks.items():
@@ -218,5 +218,12 @@ def remove_hooks(data, fragments, _owner_command=None):
         elif i:
             start = doc.spans[('hooks', event, i - 1)][1]
         result = (doc.text[:start] + doc.text[end:]).encode('utf-8')
+        offset = len(doc.text[:start].encode('utf-8'))
+        removed = doc.text[start:end]
+        edits.append({'stage': len(edits) + 1, 'before_offset': offset,
+                      'before_end': offset + len(removed.encode('utf-8')), 'after_offset': offset,
+                      'after_end': offset, 'removed': removed, 'added': '',
+                      'before_sha256': hashlib.sha256(doc.text.encode('utf-8')).hexdigest(),
+                      'after_sha256': hashlib.sha256(result).hexdigest()})
     Document(result)
-    return result
+    return (result, edits) if with_edits else result

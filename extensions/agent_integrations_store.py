@@ -203,14 +203,40 @@ class Store:
                 return False
         return True
 
-    def preview(self, value, writes, *, fragments=None, owner_command=None):
+    def preview(self, value, writes, *, fragments=None, owner_command=None, update=False):
         value = profile(value)
+        if type(update) is not bool:
+            raise ValueError('explicit update boolean required')
         if value['v'] == 2:
             from vqro_plugin import parse_registry, installed_facts
             parsed = next(iter(parse_registry({'v': 2, 'profiles': [value]})['profiles'].values()))
             installed_facts(parsed)  # provenance shape only; caller owns capture/qualification/source CAS
         existing = self._json(self.receipt(value))
-        if existing is not None:
+        replaces, retained, retained_sources, old_files = None, {}, [], {}
+        selective = False
+        if update:
+            if (value['v'] != 2 or not existing or existing.get('state') not in
+                    ('installed-unobserved', 'installed; awaiting native trust')):
+                raise ValueError('update requires a verified installed v2 receipt')
+            old = profile(existing['profile'])
+            fixed = ('v', 'id', 'family', 'runtime', 'integration', 'executable_argv', 'config_dir', 'native_mode')
+            if old['v'] != 2 or any(old.get(key) != value.get(key) for key in fixed) or value['revision'] <= old['revision']:
+                raise ValueError('feature update requires the same native profile and a newer revision')
+            if (not isinstance(existing.get('nonce'), str) or not re.fullmatch(r'[0-9a-f]{32}', existing['nonce'])
+                    or existing.get('backup') != str(self.directory(value) / ('originals-' + existing['nonce'] + '.json'))
+                    or digest(canonical(existing.get('fragments'))) != existing.get('fragments_sha256')):
+                raise ValueError('retained update receipt/originals changed')
+            snapshot = self.files.read(existing['backup'])
+            if not snapshot['exists'] or snapshot['mode'] != 0o600 or snapshot['sha256'] != existing.get('backup_sha256'):
+                raise ValueError('retained update originals changed')
+            retained = Document(self.files.bytes(snapshot), max_bytes=MAX_BYTES).value
+            retained_sources = [{'path': existing['backup'], 'snapshot': snapshot}]
+            for row in existing['files']:
+                if bool(row.get('shared')) != self._target(old, row['path'], row['role']) or row['path'] in old_files:
+                    raise ValueError('retained update target changed')
+                old_files[row['path']] = row
+            replaces, selective = old, existing.get('selective_config_cleanup') is True
+        if existing is not None and not update:
             if (existing.get('state') in ('installed-unobserved', 'installed; awaiting native trust')
                     and existing.get('profile', {}).get('revision') == value['revision']
                     and {key: item for key, item in profile(existing['profile']).items() if key != 'enabled'}
@@ -232,7 +258,7 @@ class Store:
             if str(path) in seen:
                 raise ValueError('duplicate integration target')
             seen.add(str(path))
-            data = entry['data']
+            data = entry.get('data')
             mode = entry.get('mode', 0o600)
             if value['v'] == 2 and entry['role'] == 'asset':
                 from vqro_plugin_plan import REPORTER
@@ -240,11 +266,15 @@ class Store:
                 if type(mode) is not int or mode != (0o700 if reporter else 0o600) or bool(entry.get('binary')) != reporter:
                     raise ValueError('package asset permissions/binary classification changed')
             before = self.files.read(path, content=not entry.get('binary', False))
+            previous = old_files.get(str(path))
+            owned_replace = bool(update and previous and not previous.get('shared') and previous['role'] == 'asset')
+            if owned_replace and (not before['exists'] or before['sha256'] != previous['after_sha256'] or before['mode'] != previous['mode']):
+                raise ValueError('owned entry drift; update cannot adopt human bytes')
             if entry['role'] == 'asset' and before['exists']:
-                if not entry.get('shared') or before['sha256'] != digest(data) or before['mode'] != mode:
+                if not owned_replace and (not entry.get('shared') or before['sha256'] != digest(data) or before['mode'] != mode):
                     raise ValueError('foreign/changed asset collision; no overwrite')
-                # Identical shared entry points are reused without rewriting or claiming removal ownership.
-                entry = dict(entry, reuse=True)
+                elif not owned_replace:
+                    entry = dict(entry, reuse=True)
             if entry['role'] not in ('asset', 'config'):
                 raise ValueError('unsupported integration write role')
             if entry['role'] == 'config':
@@ -253,21 +283,39 @@ class Store:
                            if value['family'] == 'codex' else
                            {'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest',
                             'PostToolBatch', 'Stop', 'StopFailure', 'Notification'})
-                if (not isinstance(fragments, dict) or not fragments or set(fragments) - allowed
+                if (not isinstance(fragments, dict) or not fragments and not update or set(fragments) - allowed
                         or value['v'] == 1 and set(fragments) != allowed):
                     raise ValueError('owned native event definitions are outside the reviewed runtime footprint')
-                derived, edits = merge_hooks(self.files.bytes(before), fragments, with_edits=True)
+                base, removals = self.files.bytes(before), []
+                if update and previous:
+                    if not before['exists']:
+                        raise ValueError('owned native config is missing; inspect before updating')
+                    base, removals = remove_hooks(base, existing['fragments'], with_edits=True)
+                    selective |= before['sha256'] != previous['after_sha256'] or before['mode'] != previous['mode']
+                derived, additions = merge_hooks(base, fragments, with_edits=True)
+                edits = [dict(edit, stage=index + 1) for index, edit in enumerate(removals + additions)]
+                if entry.get('derive_config') is True and value['v'] == 2:
+                    data = derived; entry = dict(entry, data=data)
                 if data != derived:
-                    raise ValueError('native config bytes differ from the ownership-recorded insertions')
+                    raise ValueError('native config bytes differ from the ownership-recorded edits')
             else:
-                edits = byte_diff(self.files.bytes(before), data) if not entry.get('binary') else None
+                if owned_replace:
+                    old_data = self.files.bytes(before) or b''
+                    edits = [] if old_data == data else [{'before_offset': 0, 'before_end': len(old_data),
+                        'after_offset': 0, 'after_end': len(data), 'removed': old_data.decode(), 'added': data.decode()}]
+                else:
+                    edits = byte_diff(self.files.bytes(before), data) if not entry.get('binary') else None
             changes.append({**entry, 'path': str(path), 'mode': mode, 'before': before,
                             'after_sha256': digest(data), 'diff': edits})
+        if update and any(not row.get('shared') and path not in seen for path, row in old_files.items()):
+            raise ValueError('update must account for every previous native target')
         activation_before = self.files.read(self.marker(value))
         if activation_before['exists'] and existing is None:
             raise ValueError('activation marker exists without an ownership receipt; inspect privately')
+        marker_values = ([json.loads(activation(existing['profile'], enabled)) for enabled in (False, True)] if update else
+                         [json.loads(activation(existing['profile'], False))] if existing else [])
         if activation_before['exists'] and (activation_before['mode'] != 0o600
-                or Document(self.files.bytes(activation_before)).value != json.loads(activation(existing['profile'], False))):
+                or Document(self.files.bytes(activation_before)).value not in marker_values):
             raise ValueError('owned activation marker changed; inspect privately instead of overwriting')
         activation_edits = marker_diff(self.files.bytes(activation_before), activation(value, True))
         backup = str(self.directory(value) / ('originals-' + nonce + '.json'))
@@ -280,11 +328,16 @@ class Store:
                 'receipt': str(self.receipt(value)), 'receipt_before': self.files.read(self.receipt(value)),
                 'backup': backup, 'backup_before': backup_before,
                 'journal': str(self.directory(value) / ('journal-' + nonce + '.json')),
-                'fragments': fragments or {}, 'owner_command': owner_command}
+                'fragments': fragments or {}, 'owner_command': owner_command,
+                'replaces_profile': replaces, 'retained_originals': retained, 'retained_sources': retained_sources,
+                'selective_config_cleanup': selective}
 
     @contextmanager
     def _lock(self, plan):
         with self.files.lock(self.directory(plan['profile']) / 'lock'):
+            for source in plan.get('retained_sources', []):
+                if not self._unchanged(source['snapshot'], self.files.read(source['path'], content=False)):
+                    raise ValueError('retained originals changed while waiting for update lock')
             for change in plan['changes']:
                 if not self._unchanged(change['before'], self.files.read(change['path'], content=False)):
                     raise ValueError('preview drift while waiting for integration lock')
@@ -312,6 +365,11 @@ class Store:
             if 'already_installed' not in current:
                 raise ValueError('installed profile drift; inspect before proceeding')
             return current['already_installed']
+        if plan.get('replaces_profile'):
+            publish(dict(plan['replaces_profile'], enabled=False))  # confirmed withdrawal BEFORE Store file/lock access
+        for source in plan.get('retained_sources', []):
+            if self.files.read(source['path']) != source['snapshot']:
+                raise ValueError('retained originals changed after update preview')
         # All original snapshots are rechecked before taking ANY config/asset action.
         for change in plan['changes']:
             if self.files.read(change['path'], content=not change.get('binary', False)) != change['before']:
@@ -329,7 +387,11 @@ class Store:
             if value['v'] == 2:
                 record['installed_native_tuple'] = value['installed_native_tuple']
             # The original bytes/existence/mode are durable BEFORE the first asset/config write.
-            originals = {change['path']: change['before'] for change in plan['changes']}
+            originals = dict(plan.get('retained_originals', {}))
+            for change in plan['changes']: originals.setdefault(change['path'], change['before'])
+            if plan.get('replaces_profile'):
+                record['replaces_revision'] = plan['replaces_profile']['revision']
+                record['selective_config_cleanup'] = plan['selective_config_cleanup']
             originals[plan['activation']] = plan['activation_before']
             originals[plan['receipt']] = plan['receipt_before']
             original_bytes = canonical(originals)
@@ -422,7 +484,8 @@ class Store:
                 before = originals[entry['path']]
                 if not now['exists']:
                     continue
-                if now['sha256'] == entry['after_sha256'] and now['mode'] == entry['mode']:
+                if (now['sha256'] == entry['after_sha256'] and now['mode'] == entry['mode']
+                        and not (entry['role'] == 'config' and record.get('selective_config_cleanup'))):
                     data, mode = self.files.bytes(before), before.get('mode', 0o600)
                 elif entry['role'] == 'config':
                     data = remove_hooks(self.files.bytes(now), record['fragments'], record['owner_command'])

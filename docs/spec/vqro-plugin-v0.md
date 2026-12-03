@@ -100,6 +100,8 @@ Illustrative shape; placeholders are NOT deployable hashes/qualification:
   "runtimes": {
     "pi": {
       "package": {"id": "vqro.pi", "version": "0.1.0", "asset_revision": "<measured bundle revision>"},
+      "version_query_argv": ["{executable}", "--version"],
+      "qualified_prefixes": [],
       "assets": [{"path": "<relative packaged entry>", "sha256": "<measured digest>", "role": "entry"}],
       "install_layouts": [],
       "features": {
@@ -407,6 +409,13 @@ snapshot and backend verifier cover the identical complete list. Pi helper roles
 account modules and explicit testing-helper closure; Claude roles are metadata reporter/full-inbox hook;
 Codex is the shared reporter with its registered decoder. No arbitrary native-profile helper directory.
 
+The native Pi child directory `P/extensions/vqro/` has exactly the one expected `index.ts` entry;
+extra package.json/index.js/other source/subdirectory/link refuses both front-end snapshot and backend
+verification (UNKNOWN/plain shell). Membership is set equality from the retained directory FD, not
+just reads of expected names. No deleting/replacing the human's extra entries or discovering a shadow
+entry. The eight helper assets live in the separate immutable private tree, not this native child.
+The writer has no target grant for persistent extras in the native child.
+
 Permissions are platform-tagged native policy, not shared POSIX masks. Existing Linux/macOS rules retain
 owner-private state directories/data, executable reporter access and native-config original modes;
 Windows next-phase needs equivalent handle/ACL/execution checks, not a numeric-mode translation.
@@ -446,6 +455,14 @@ existing bounded, sanitized literal `--version` query; it reads only the selecte
 - For update/migration/feature changes, first confirm public withdrawal of the old revision before
   file/lock effects, then reuse existing durable originals/receipt and individual atomic replacements.
   Publish the new enabled revision only AFTER all required files and receipts verify.
+- Internal `Store.preview(...,update=True)` is an explicit v2-only, newer-revision path, not a
+  receipt bypass or implicit legacy migration. It fixes runtime/argv/config/mode identity; retains
+  the authenticated original backup and CAS snapshots; requires every old native target in the plan;
+  derives hook removals/additions as owned spans, never generic private-file diff. Install confirms
+  old-revision withdrawal before Store file/lock access, rechecks retained sources before AND under
+  the lock, then reuses normal originals/receipt/enable-last handling. Uncertain enable never replays.
+  Human foreign-node/mode drift makes later cleanup selective; it never restores an older private
+  original over that drift. Original backups/shared code remain retained for inspection.
 - `remove {id}` confirms public disable/revision withdrawal BEFORE even private lock creation. Unknown
   acknowledgement stops all further filesystem work. Remove only unchanged owned nodes/bytes; preserve
   human edits, moved registrations, other plugins and exact private originals/modes.
