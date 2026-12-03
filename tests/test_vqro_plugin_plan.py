@@ -16,7 +16,9 @@ def fixture():
     value = profile()
     parsed = policy.parse_registry({'v': 2, 'profiles': [value]})['profiles']['p']
     data = {name: ('fixture:' + name).encode() for name in plan.PI_ASSETS}
-    assets = [{'path': name, 'role': 'module', 'sha256': hashlib.sha256(body).hexdigest()} for name, body in data.items()]
+    data[plan.PI_ENTRY] = b'const config = ' + plan.CONFIG_SENTINEL + b'; const root = ' + plan.ROOT_SENTINEL + b';'
+    assets = [{'path': name, 'role': 'entry' if name == plan.PI_ENTRY else 'module',
+               'sha256': hashlib.sha256(body).hexdigest()} for name, body in data.items()]
     catalogue = {'v': 2, 'runtimes': {'pi': {'family': 'pi', 'package': dict(value['package'], asset_revision=value['installed_asset_revision']),
                                            'assets': assets}}}
     return parsed, catalogue, data
@@ -84,6 +86,55 @@ class PackagePlan(unittest.TestCase):
         for root in ('relative', '/private/../state', '/private//state', '/private/state/', 'C:\\private'):
             with self.subTest(root=root), self.assertRaises(policy.PluginPolicyError):
                 plan.package_bundle(parsed, catalogue, data, root)
+
+    def test_measured_template_exact_substitution_and_no_admission_flags(self):
+        parsed, catalogue, data = fixture()
+        bundle = plan.package_bundle(parsed, catalogue, data, '/private/state')
+        expected = b'const config = ' + plan.canonical(plan.entry_config(parsed)) + b'; const root = ' + plan.canonical(bundle['root']) + b';'
+        self.assertEqual(plan.render_native_entry(parsed, bundle), expected)
+        config = plan.entry_config(parsed)
+        self.assertEqual(config['binding'], policy.binding_for(parsed, 'installed'))
+        self.assertNotIn('admitted', config)
+        self.assertNotIn('native_version', config)
+        self.assertFalse(config['requested']['shared_tasks'])
+        self.assertFalse(config['requested']['accounts'])
+
+    def test_opaque_marker_values_are_not_reinterpreted_as_template_source(self):
+        parsed, catalogue, data = fixture()
+        value = plan.ROOT_SENTINEL.decode()
+        parsed['installed_asset_revision'] = value
+        catalogue['runtimes']['pi']['package']['asset_revision'] = value
+        bundle = plan.package_bundle(parsed, catalogue, data, '/private/state')
+        expected = b'const config = ' + plan.canonical(plan.entry_config(parsed)) + b'; const root = ' + plan.canonical(bundle['root']) + b';'
+        self.assertEqual(plan.render_native_entry(parsed, bundle), expected)
+
+    def test_entry_mutation_missing_or_duplicate_markers_refuse(self):
+        for kind in ('changed', 'missing', 'duplicate'):
+            parsed, catalogue, data = fixture()
+            if kind != 'changed':
+                data[plan.PI_ENTRY] = data[plan.PI_ENTRY].replace(plan.CONFIG_SENTINEL, b'null' if kind == 'missing' else plan.CONFIG_SENTINEL * 2)
+                next(row for row in catalogue['runtimes']['pi']['assets'] if row['path'] == plan.PI_ENTRY)['sha256'] = hashlib.sha256(data[plan.PI_ENTRY]).hexdigest()
+            bundle = plan.package_bundle(parsed, catalogue, data, '/private/state')
+            if kind == 'changed': next(row for row in bundle['writes'] if row['relative_path'] == plan.PI_ENTRY)['data'] += b'changed'
+            with self.subTest(kind=kind), self.assertRaises(policy.PluginPolicyError):
+                plan.render_native_entry(parsed, bundle)
+
+    def test_hook_command_is_exact_argv_quoting_not_a_version_probe(self):
+        import shlex
+        parsed, catalogue, data = fixture()
+        value = copy.deepcopy(parsed['descriptor'])
+        value.update(runtime='codex', family='codex', package={'id': 'vqro.codex', 'version': value['package']['version']})
+        parsed = policy.parse_registry({'v': 2, 'profiles': [value]})['profiles']['p']
+        data = {plan.REPORTER: b'fixture reporter'}
+        row = {'family': 'codex', 'package': dict(value['package'], asset_revision=value['installed_asset_revision']),
+               'assets': [{'path': plan.REPORTER, 'role': 'reporter', 'sha256': hashlib.sha256(data[plan.REPORTER]).hexdigest()}]}
+        bundle = plan.package_bundle(parsed, {'v': 2, 'runtimes': {'codex': row}}, data, '/private/state with space')
+        argv = plan.reporter_argv(parsed, bundle)
+        self.assertEqual(shlex.split(plan.reporter_command(parsed, bundle)), argv)
+        self.assertEqual(argv[1], '--plugin-config')
+        self.assertEqual(len(argv), 3)
+        self.assertNotIn('--version', argv)
+        self.assertFalse(plan.entry_config(parsed)['requested']['inbox'])
 
     def test_no_io_or_query_and_no_qualification_claim(self):
         parsed, catalogue, data = fixture()

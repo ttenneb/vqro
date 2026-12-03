@@ -7,10 +7,15 @@ Native registration templates/argv remain runtime-owned, never guessed from base
 import hashlib
 import json
 from pathlib import PurePosixPath
+import re
+import shlex
 
-from vqro_plugin import PACKAGES, PluginPolicyError, SHA256, _require, _text
+from vqro_plugin import FEATURES, PACKAGES, SHA256, PluginPolicyError, _require, _text, binding_for
 
-PI_ASSETS = frozenset(('integrations/pi/vqro-plugin.ts',
+PI_ENTRY = 'integrations/pi/vqro-plugin-entry.ts'
+CONFIG_SENTINEL = b'/* VQRO_PLUGIN_CONFIG */ null'
+ROOT_SENTINEL = b'/* VQRO_PLUGIN_PACKAGE_ROOT */ null'
+PI_ASSETS = frozenset(('integrations/pi/vqro-plugin.ts', PI_ENTRY,
                        'integrations/pi/vqro-plugin-metadata.ts', 'extensions/vqro-session.ts'))
 REPORTER = 'observer-bin/vqro-session-report'
 ALLOWED_ASSETS = {'pi': PI_ASSETS, 'pi1': PI_ASSETS,
@@ -46,7 +51,7 @@ def package_manifest(profile, catalogue):
                  and name not in names, 'package_asset_path_invalid')
         names.add(name)
         reporter = name == REPORTER
-        _require(asset.get('role') == ('reporter' if reporter else 'module')
+        _require(asset.get('role') == ('reporter' if reporter else 'entry' if name == PI_ENTRY else 'module')
                  and isinstance(asset.get('sha256'), str) and SHA256.fullmatch(asset['sha256']),
                  'package_asset_invalid')
         mode = asset.get('mode', 0o700 if reporter else 0o600)
@@ -83,3 +88,67 @@ def package_bundle(profile, catalogue, source_bytes, state_root):
                        'sha256': asset['sha256']})
     return {'manifest': manifest, 'root': str(root), 'writes': writes,
             'assets': [{key: write[key] for key in ('path', 'relative_path', 'mode', 'sha256')} for write in writes]}
+
+
+def entry_config(profile):
+    """Bounded producer requests, NOT projections, grants or a running-version assertion."""
+    requested = {feature: profile['features'][feature] for feature in FEATURES}
+    requested['shared_tasks'] = False
+    if profile['runtime'] != 'pi1': requested['accounts'] = False
+    if profile['family'] == 'codex': requested['inbox'] = False
+    return {'v': 1, 'binding': binding_for(profile, 'installed'),
+            'runtime': profile['runtime'], 'requested': requested}
+
+
+def _bundle_asset(profile, bundle, name):
+    manifest = bundle['manifest']
+    _require(manifest['package']['id'] == profile['package']['id']
+             and manifest['package']['version'] == profile['package']['version']
+             and manifest['package']['asset_revision'] == profile['installed_asset_revision'], 'package_descriptor_stale')
+    unsigned = {key: manifest[key] for key in ('package', 'assets')}
+    key = hashlib.sha256(canonical(unsigned)).hexdigest()
+    _require(key == manifest['bundle_digest'] and _text(bundle.get('root'))
+             and PurePosixPath(bundle['root']).is_absolute()
+             and str(PurePosixPath(bundle['root'])) == bundle['root']
+             and '..' not in PurePosixPath(bundle['root']).parts
+             and bundle['root'].endswith('/integrations/packages/' + profile['package']['id'] + '/' + key),
+             'package_bundle_invalid')
+    declared = [row for row in manifest['assets'] if row['path'] == name]
+    candidates = [row for row in bundle['writes'] if row['relative_path'] == name]
+    _require(len(declared) == len(candidates) == 1, 'package_entry_missing')
+    asset = candidates[0]
+    _require(isinstance(asset.get('data'), bytes) and len(asset['data']) <= (128 * 1024 * 1024 if name == REPORTER else 128 * 1024)
+             and hashlib.sha256(asset['data']).hexdigest() == declared[0]['sha256']
+             and asset['path'] == bundle['root'] + '/' + name, 'package_source_changed')
+    return asset
+
+
+def render_native_entry(profile, bundle):
+    """Exact Pi thin-entry bytes from its measured runtime-owned template.
+
+    Template registration/import semantics belong to B. The two expression markers
+    each occur ONCE. No code is invented here and no native factory is executed.
+    Callers retain these expected bytes in the receipt/verifier, not public views.
+    """
+    _require(profile['family'] == 'pi', 'pi_entry_required')
+    template = _bundle_asset(profile, bundle, PI_ENTRY)['data']
+    _require(template.count(CONFIG_SENTINEL) == 1 and template.count(ROOT_SENTINEL) == 1,
+             'package_entry_template_invalid')
+    try: template.decode('utf-8', 'strict')
+    except UnicodeError: raise PluginPolicyError('package_entry_template_invalid') from None
+    replacements = {CONFIG_SENTINEL: canonical(entry_config(profile)), ROOT_SENTINEL: canonical(bundle['root'])}
+    # Substitute original source spans once; an opaque value may itself contain a marker.
+    return re.sub(b'|'.join(re.escape(marker) for marker in replacements),
+                  lambda match: replacements[match.group()], template)
+
+
+def reporter_argv(profile, bundle):
+    """Plugin-config-v1 reporter ABI; native support/qualification remains C's proof."""
+    _require(profile['family'] in ('claude-code', 'codex'), 'hook_entry_required')
+    reporter = _bundle_asset(profile, bundle, REPORTER)
+    return [reporter['path'], '--plugin-config', canonical(entry_config(profile)).decode()]
+
+
+def reporter_command(profile, bundle):
+    """Linux/macOS shell quoting only; never execute or accept a raw user command."""
+    return shlex.join(reporter_argv(profile, bundle))

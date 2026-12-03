@@ -587,7 +587,18 @@ bytes and returns immutable package `root`, `writes` and a complete verifier `as
 is the approved state directory, not Store.root (which already includes integrations). The physical
 bundle-directory key is a canonical manifest SHA256, never the opaque public asset revision. These
 helpers do no I/O and grant no native qualification; the guarded reader retains source CAS snapshots.
-Native entry renderer/template and reporter argv signatures freeze with runtime owners before writes.
+`render_native_entry(profile,bundle)->bytes` renders Pi's measured `integrations/pi/vqro-plugin-entry.ts`
+(the fourth finite Pi source alongside the three helpers). Template has exactly one expression marker
+`/* VQRO_PLUGIN_CONFIG */ null` and one `/* VQRO_PLUGIN_PACKAGE_ROOT */ null`; substitutions affect
+original source spans only, never inserted data. B owns its import/factory semantics, not A's renderer.
+`entry_config(profile)` is `{v:1,binding,runtime,requested:{all six booleans}}`: producer requests only,
+NOT current projections/grants/native version. Shared tasks, unsupported accounts and Codex inbox stay OFF.
+`reporter_argv(profile,bundle)` returns `[reporter,"--plugin-config",COMPACT_JSON]`, with NO legacy
+runtime positional argument; the legacy CLI is unchanged. `reporter_command` performs Linux/macOS
+shell quoting without execution. C supplies Claude `build_hooks(profile,requests,command_descriptor)`;
+D supplies the same Codex signature. C's first metadata registration does NOT qualify inbox/wait handling.
+These are byte-generation seams, never proof that the runtime factory/reporter ABI has been implemented
+or natively qualified. Outer native-policy/source/owner checks and Store's finite write gate still apply.
 D owns `extensions/codex_plugin.py`: `build_hooks(validated_profile,requests,command_descriptor)` returns
 owned fragments/descriptors only; `native_policy(admitted_named_snapshots)` returns fixed prerequisite/
 refusal codes only. A supplies measured/platform-finalized reporter argv/command and feature binding;
