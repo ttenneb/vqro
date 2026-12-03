@@ -17,6 +17,21 @@ def _same_profile(left, right):
         key: value for key, value in right.items() if key != 'enabled'}
 
 
+def restore_metadata(snapshot):
+    """Data for the hashed private bundle; common claim/cuts still precede dispatch."""
+    from plugin_installed_backend import descriptor
+    identity = snapshot.get('features', {}).get('identity_restore', {})
+    qualification = identity.get('qualification', {})
+    if (not identity.get('admitted') or not qualification.get('lifecycle_qualified')
+            or not qualification.get('resume_qualified')):
+        raise ValueError('native_resume_unqualified')
+    return {'plugin_contract': 1, 'integration': 'identity-only', 'plugin_binding': copy.deepcopy(snapshot['binding']),
+            'native_guard': {'runtime': snapshot['profile']['runtime'],
+                             'prefix': list(snapshot['profile']['executable_argv']),
+                             'executable_identity': copy.deepcopy(snapshot['native_tuple']['executable_identity'])},
+            'installed_package': descriptor(snapshot)}
+
+
 def verify_package(assets, value, store, *, require_resume=False):
     """Return complete exact descriptors only after current owned bytes/receipt/policy agree.
 
@@ -34,6 +49,12 @@ def verify_package(assets, value, store, *, require_resume=False):
                            or not identity['qualification']['resume_qualified']):
         raise ValueError('native_resume_unqualified')
     manifest = package_manifest(parsed, catalogue)
+    declaration = catalogue['runtimes'][parsed['runtime']]
+    prefix, query = parsed['executable_argv'], declaration.get('version_query_argv')
+    if not (len(prefix) == 1 and query == ['{executable}', '--version']
+            or len(prefix) == 2 and query == ['{executable}', '{script}', '--version']
+            and prefix in declaration.get('qualified_prefixes', [])):
+        raise ValueError('approved_executable_prefix_unqualified')
     receipt_snapshot, receipt = store._json(store.receipt(value), with_snapshot=True)
     if (not isinstance(receipt, dict) or type(receipt.get('v')) is not int or receipt['v'] != 1
             or receipt.get('state') not in ('installed-unobserved', 'installed; awaiting native trust')

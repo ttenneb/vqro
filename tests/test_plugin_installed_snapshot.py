@@ -25,10 +25,14 @@ class InstalledPackage(unittest.TestCase):
         parsed, self.catalogue, data = fixture()
         self.value = copy.deepcopy(parsed['descriptor'])
         self.value['config_dir'] = str(self.root / 'native')
+        self.value['executable_argv'] = list(getattr(self, 'executable_prefix', ['pi']))
+        row = self.catalogue['runtimes']['pi']
+        row['version_query_argv'] = ['{executable}', '--version'] if len(self.value['executable_argv']) == 1 else ['{executable}', '{script}', '--version']
+        row['qualified_prefixes'] = [self.value['executable_argv']]
         self.value['installed_native_tuple'] = {'runtime': 'pi', 'version_stdout': '0.87.0', 'platform': 'linux',
             'native_mode': 'tui', 'activation_source': 'installed', 'profile_revision': self.value['revision'],
-            'asset_revision': self.value['installed_asset_revision'], 'executable_identity': [
-                {'canonical_path': '/synthetic/pi', 'size': 1, 'mtime_ns': '1', 'sha256': 'a' * 64}]}
+            'asset_revision': self.value['installed_asset_revision'], 'executable_identity': getattr(self, 'image_facts', [
+                {'canonical_path': '/synthetic/pi', 'size': 1, 'mtime_ns': '1', 'sha256': 'a' * 64}])}
         parsed = parse_registry({'v': 2, 'profiles': [self.value]})['profiles']['p']
         self.catalogue['runtimes']['pi']['features'] = feature_catalogue()['runtimes']['pi']['features']
         self.store = Store(self.root / 'state')
@@ -108,6 +112,11 @@ class InstalledPackage(unittest.TestCase):
         self.receipt['profile']['installed_native_tuple'] = copy.deepcopy(self.value['installed_native_tuple'])
         self.write_receipt()
         self.put(Path(self.value['config_dir']) / 'extensions/index.ts', b'shadow native discovery', 0o600)
+        with self.assertRaises(Unsupported): self.snapshot()
+        self.assertEqual(self.probes, [])
+
+    def test_unqualified_prefix_descriptor_never_becomes_a_runtime_probe(self):
+        self.catalogue['runtimes']['pi']['version_query_argv'] = ['{executable}', '--other']
         with self.assertRaises(Unsupported): self.snapshot()
         self.assertEqual(self.probes, [])
 

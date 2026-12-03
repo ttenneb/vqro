@@ -129,12 +129,19 @@ def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=
         if actual.hexdigest() != digest:
             raise ValueError('artifact differs')
     if value['v'] == 2:
-        required = {'tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py',
-                    'native_executable_identity.py', 'tier1_assets.py'}
+        required = {'tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py',
+                    'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py'}
         if not required <= seen:
             raise ValueError('package guard closure is incomplete')
         verify_native_guard(value, native_command, native_env, identity_lane)
-    elif any(key in value for key in ('plugin_contract', 'plugin_binding', 'native_guard', 'integration')):
+        package = value.get('installed_package')
+        if (not isinstance(package, dict) or package.get('binding') != value['plugin_binding']
+                or package.get('executable_prefix') != value['native_guard']['prefix']):
+            raise ValueError('package snapshot/binding is missing or changed')
+        if native_command is not None:
+            from plugin_installed_backend import verify
+            verify(package, source.parents[3])
+    elif any(key in value for key in ('plugin_contract', 'plugin_binding', 'native_guard', 'integration', 'installed_package')):
         raise ValueError('package-origin artifacts cannot downgrade to legacy')
     return {'v': 1, 'launch': nonce, 'bundle_sha256': expected}
 

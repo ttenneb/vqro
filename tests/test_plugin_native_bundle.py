@@ -12,12 +12,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
 import tier1_run as runner
+import test_plugin_installed_snapshot as installed_fixture
+from plugin_installed_backend import descriptor
 from tier1_assets import stage_bundle
 from native_executable_identity import capture, NativeIdentityError
 
 HERE = Path(__file__).resolve().parents[1] / 'extensions'
-FILES = {name: HERE / name for name in ('tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py',
-                                       'native_executable_identity.py', 'tier1_assets.py')}
+FILES = {name: HERE / name for name in ('tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py',
+                                       'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py')}
 
 
 class SealedNativeGuard(unittest.TestCase):
@@ -29,12 +31,17 @@ class SealedNativeGuard(unittest.TestCase):
         self.loader.write_bytes(b'private loader bytes, never executed')
         self.script.write_bytes(b'private script bytes, never executed')
         self.prefix = [str(self.loader), str(self.script)]
+        package = installed_fixture.InstalledPackage()
+        package.executable_prefix, package.image_facts = self.prefix, capture(self.prefix)
+        package.setUp()
+        self.addCleanup(package.doCleanups)
+        snapshot = package.snapshot()
         self.metadata = {'plugin_contract': 1, 'integration': 'identity-only',
-            'plugin_binding': {'v': 1, 'kind': 'package', 'profile': 'codex-one', 'profile_revision': 2,
-                               'package_id': 'vqro.codex', 'asset_revision': 'bundle-1', 'selection': 'installed'},
-            'native_guard': {'runtime': 'codex', 'prefix': self.prefix, 'executable_identity': capture(self.prefix)}}
-        self.bundle = stage_bundle(self.root, 'private-nonce', FILES, metadata=self.metadata)
-        self.command = [*self.prefix, 'resume', 'native-id']
+            'plugin_binding': snapshot['binding'],
+            'native_guard': {'runtime': 'pi', 'prefix': self.prefix, 'executable_identity': capture(self.prefix)},
+            'installed_package': descriptor(snapshot)}
+        self.bundle = stage_bundle(package.root / 'state', 'private-nonce', FILES, metadata=self.metadata)
+        self.command = [*self.prefix, '--session', '/private/exact-session']
 
     def verify(self, **kwargs):
         return runner.verify_bundle(str(self.bundle['manifest']), self.bundle['manifest_sha256'], 'private-nonce', **kwargs)
@@ -66,6 +73,20 @@ class SealedNativeGuard(unittest.TestCase):
     def test_identity_manifest_cannot_select_full_lane_by_omitting_flag(self):
         with self.assertRaisesRegex(ValueError, 'full principal lane'):
             self.verify(native_command=self.command, native_env={}, identity_lane=False)
+
+    def test_missing_whole_package_descriptor_refuses_even_with_native_images(self):
+        del self.metadata['installed_package']
+        bundle = stage_bundle(self.root, 'missing-package', FILES, metadata=self.metadata)
+        with self.assertRaises(ValueError):
+            runner.verify_bundle(str(bundle['manifest']), bundle['manifest_sha256'], 'missing-package')
+
+    def test_whole_package_marker_cannot_downgrade_to_legacy_bundle(self):
+        bundle = stage_bundle(self.root, 'legacy-package-marker', FILES)
+        path = Path(bundle['manifest'])
+        value = json.loads(path.read_text()); value['installed_package'] = {}
+        path.write_text(json.dumps(value))
+        with self.assertRaises(ValueError):
+            runner.verify_bundle(str(path), hashlib.sha256(path.read_bytes()).hexdigest(), 'legacy-package-marker')
 
     def test_missing_guard_and_legacy_downgrade_refuse(self):
         self.rewrite(lambda value: value.pop('native_guard'))
