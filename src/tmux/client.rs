@@ -662,10 +662,13 @@ async fn actor(
             let _ = reply.send(Err(Error::NotSent("connection closed; command never sent".into())));
         }
     }
-    reader.abort();
     drop(stdin);
     let _ = child.start_kill();
     let _ = child.wait().await;
+    // tmux's server holds a duplicate of this stdout writer. Keep our read end alive
+    // until the control child has exited, so EPIPE cannot strand native exit buffering.
+    reader.abort();
+    let _ = reader.await;
     panes.lock().unwrap().clear();
     let _ = notifications.send(Notification::Disconnected { reason });
     let _ = closed.send(true);

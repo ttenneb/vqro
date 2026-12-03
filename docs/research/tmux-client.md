@@ -39,7 +39,11 @@ control client. There is no automatic reconnect or effect resend.
   Close acknowledges only after the control child is killed/reaped, watchers close and
   `Disconnected` is published. Concurrent/repeated callers share that completion. It only detaches:
   the server and its native jobs remain owned by tmux. Provider shutdown closes session clients
-  concurrently rather than multiplying teardown time by the number of sessions. Regression:
+  concurrently rather than multiplying teardown time by the number of sessions. Managed lifetime EOF
+  requests this same cleanup (one-second bound inside the supervisor's 1.5-second grace), never an
+  immediate process exit. Expiry reports control-client exit unconfirmed. The stdout read end stays
+  open until the owned control child has exited. See [the native shutdown diagnosis](tmux-stop.md).
+  Regression:
   `tests/tmux.rs::close_interrupts_pending_work_and_rejects_the_full_unsent_queue` (private server,
   three-second `run-shell`, full unsent queue, control PID gone, close under one second).
 - **Timeouts (2026-11-17).** A *read-only* command (`list-*`, `display-message`, `capture-pane`, `show-*`,

@@ -635,7 +635,37 @@ async fn lifetime_eof_keeps_the_server_after_the_provider_exits() {
     }
     let _control = Control(control, birth(control).expect("attached control child"));
     assert_eq!(unsafe { libc::kill(control, libc::SIGSTOP) }, 0);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        assert_eq!(unsafe { libc::kill(provider.0.id() as i32, libc::SIGSTOP) }, 0);
+        // Fill the actual control stdout pipe while its provider cannot read. tmux's server
+        // writes this descriptor directly, even while the control child itself is stopped.
+        let pipe = std::fs::read_link(format!("/proc/{control}/fd/1")).unwrap();
+        let fd = std::fs::read_dir(format!("/proc/{}/fd", provider.0.id())).unwrap().flatten()
+            .find(|fd| std::fs::read_link(fd.path()).ok().as_ref() == Some(&pipe)).expect("provider's stdout reader");
+        let reader = std::fs::File::open(fd.path()).unwrap();
+        let capacity = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        assert!(capacity > 0);
+        for _ in 0..(capacity as usize / 4096 + 2) {
+            let out = Command::new("/usr/bin/tmux").env_clear().args(["-N", "-S"])
+                .arg(root.path().join("tmux.sock"))
+                .args(["display-message", "-c", &format!("client-{control}"), &"x".repeat(4096)]).output().unwrap();
+            assert!(out.status.success(), "fill output: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let mut queued = 0;
+                assert_eq!(unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &mut queued) }, 0);
+                if queued == capacity { break; }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("control output pipe is full before lifetime EOF");
+        drop(reader); // Do not leak an extra reader into the sequence under test.
+    }
     drop(provider.0.stdin.take()); // EOF on the lifetime pipe, as on graceful core shutdown
+    #[cfg(target_os = "linux")]
+    assert_eq!(unsafe { libc::kill(provider.0.id() as i32, libc::SIGCONT) }, 0);
     let status = tokio::time::timeout(Duration::from_millis(1500), async {
         loop {
             if let Some(status) = provider.0.try_wait().unwrap() { break status; }

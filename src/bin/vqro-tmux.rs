@@ -103,6 +103,7 @@ struct PaneInfo {
 }
 
 struct State {
+    stopping: bool,
     clients: BTreeMap<String, Client>,
     panes: BTreeMap<String, PaneInfo>,
     killed: HashSet<String>,
@@ -230,8 +231,10 @@ impl App {
     async fn attach_sessions(self: &Arc<Self>) -> Result<(), String> {
         let list = tmux_cli(&self.bin, &self.socket, &["list-sessions", "-F", "#{session_name}"])?;
         for session in list.lines().filter(|s| !s.is_empty()) {
-            if self.state.lock().unwrap().clients.contains_key(session) {
-                continue;
+            {
+                let st = self.state.lock().unwrap();
+                if st.stopping { return Err("provider stopping".into()); }
+                if st.clients.contains_key(session) { continue; }
             }
             let mut config = tmux::Config::new(self.socket.clone(), session);
             config.binary = self.bin.clone();
@@ -243,8 +246,18 @@ impl App {
                 self.backend_lost("the tmux server was replaced (new instance)");
                 return Err("tmux server replaced".into());
             }
-            let app = self.clone();
             let mut notes = client.notifications();
+            // Shutdown fences insertion under the same lock as its client snapshot. A connect
+            // already in progress must close itself, and the reconciler is joined, not aborted.
+            let inserted = {
+                let mut st = self.state.lock().unwrap();
+                if st.stopping { false } else { st.clients.insert(session.to_string(), client.clone()); true }
+            };
+            if !inserted {
+                client.close().await;
+                return Err("provider stopping".into());
+            }
+            let app = self.clone();
             let name = session.to_string();
             tokio::spawn(async move {
                 loop {
@@ -261,7 +274,6 @@ impl App {
                     }
                 }
             });
-            self.state.lock().unwrap().clients.insert(session.to_string(), client);
         }
         Ok(())
     }
@@ -735,17 +747,25 @@ fn capabilities() -> Map<String, Value> {
     .clone()
 }
 
-/// Exit when the core's lifetime pipe closes (managed extensions, core-protocol.md).
-fn watch_lifetime() {
+/// EOF requests ordered cleanup; process::exit here would abandon the control children.
+fn watch_lifetime() -> tokio::sync::watch::Receiver<bool> {
+    let (stop, stopping) = tokio::sync::watch::channel(false);
     if std::env::var("VQRO_EXTENSION_LIFETIME").as_deref() == Ok("stdin") {
-        std::thread::spawn(|| {
+        std::thread::spawn(move || {
             use std::io::Read;
             let mut buf = [0u8; 4096];
             let mut stdin = std::io::stdin();
             while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
-            // Only the provider belongs to this lifetime. Backend terminals do not.
-            std::process::exit(0);
+            let _ = stop.send(true);
         });
+    }
+    stopping
+}
+
+async fn lifetime_ended(stopping: &mut tokio::sync::watch::Receiver<bool>) {
+    if stopping.wait_for(|stop| *stop).await.is_err() {
+        // Unmanaged providers have no lifetime pipe (and no sender).
+        std::future::pending::<()>().await;
     }
 }
 
@@ -780,8 +800,21 @@ fn main() {
     let result = if server_command {
         runtime.block_on(owned_server::command(&argv[2..]))
     } else {
-        watch_lifetime();
-        runtime.block_on(run())
+        let mut stopping = watch_lifetime();
+        runtime.block_on(async {
+            let running = run(stopping.clone());
+            tokio::pin!(running);
+            tokio::select! {
+                biased;
+                _ = lifetime_ended(&mut stopping) => {
+                    // Leave room inside the supervisor's 1.5 s grace. This is cleanup of our
+                    // control clients only, never a stop of the backend server or its terminals.
+                    tokio::time::timeout(Duration::from_secs(1), &mut running).await
+                        .unwrap_or_else(|_| Err("lifetime cleanup timed out; control-client exit unconfirmed".into()))
+                }
+                result = &mut running => result,
+            }
+        })
     };
     let code = match result {
         Ok(()) => 0,
@@ -793,7 +826,8 @@ fn main() {
     std::process::exit(code);
 }
 
-async fn run() -> Result<(), String> {
+async fn run(mut stopping: tokio::sync::watch::Receiver<bool>) -> Result<(), String> {
+    if *stopping.borrow() { return Ok(()); }
     let a = args()?;
     let endpoint = std::env::var("VQRO_SOCKET").map_err(|_| "VQRO_SOCKET is not set")?;
     let socket = match a.socket.clone() {
@@ -808,12 +842,17 @@ async fn run() -> Result<(), String> {
     // replaced, the registration ends (the core marks our resources unavailable), and we register
     // again once a server answers: same instance keeps ids, a new instance retires them.
     loop {
-        match registration(&a, &endpoint, &socket).await {
+        if *stopping.borrow() { return Ok(()); }
+        match registration(&a, &endpoint, &socket, &mut stopping).await {
             Ok(()) => {
                 // Wait without creating another server. An explicit stop must remain stopped
                 // while this provider is running; only a new provider start creates an absent server.
                 while tmux_cli(&a.tmux, &socket, &["list-sessions", "-F", "#{session_name}"]).map(|s| s.trim().is_empty()).unwrap_or(true) {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    tokio::select! {
+                        biased;
+                        _ = lifetime_ended(&mut stopping) => return Ok(()),
+                        _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    }
                 }
             }
             Err(e) => return Err(e),
@@ -823,11 +862,15 @@ async fn run() -> Result<(), String> {
 
 /// Register once for the current tmux server and serve until the core goes (Err) or the server is
 /// gone or replaced (Ok).
-async fn registration(a: &Args, endpoint: &str, socket: &PathBuf) -> Result<(), String> {
+async fn registration(a: &Args, endpoint: &str, socket: &PathBuf, stopping: &mut tokio::sync::watch::Receiver<bool>) -> Result<(), String> {
     let sessions = loop {
         match tmux_cli(&a.tmux, socket, &["list-sessions", "-F", "#{session_name}"]) {
             Ok(s) if !s.trim().is_empty() => break s,
-            _ => tokio::time::sleep(Duration::from_millis(500)).await,
+            _ => tokio::select! {
+                biased;
+                _ = lifetime_ended(stopping) => return Ok(()),
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            },
         }
     };
     let spawn_session = a.session.clone().or_else(|| sessions.lines().next().map(String::from)).ok_or("the tmux server has no session")?;
@@ -871,6 +914,7 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf) -> Result<(), 
         spawn_session: spawn_session.clone(),
         default_shell,
         state: Mutex::new(State {
+            stopping: false,
             clients: BTreeMap::new(),
             panes: BTreeMap::new(),
             killed: HashSet::new(),
@@ -883,15 +927,20 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf) -> Result<(), 
         lost: Notify::new(),
         lost_flag: std::sync::atomic::AtomicBool::new(false),
     });
-    let first_sync = app.reconcile(true).await;
+    let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+    let (stop_reconcile, mut reconcile_stopping) = tokio::sync::watch::channel(false);
     let reconciler = {
         let app = app.clone();
         tokio::spawn(async move {
+            let _ = first_tx.send(app.reconcile(true).await);
             loop {
                 tokio::select! {
+                    biased;
+                    _ = lifetime_ended(&mut reconcile_stopping) => return,
                     _ = app.reconcile.notified() => tokio::time::sleep(Duration::from_millis(30)).await,
                     _ = tokio::time::sleep(RECONCILE_EVERY) => {}
                 }
+                if *reconcile_stopping.borrow() { return; }
                 if let Err(e) = app.reconcile(false).await {
                     eprintln!("vqro-tmux: reconcile: {e}");
                     if app.provider.is_closed() {
@@ -901,11 +950,20 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf) -> Result<(), 
             }
         })
     };
-    let ended = if let Err(e) = first_sync {
+    let first_sync = tokio::select! {
+        biased;
+        _ = lifetime_ended(stopping) => None,
+        result = first_rx => Some(result.unwrap_or_else(|_| Err("reconciler stopped before initial sync".into()))),
+    };
+    let ended = if first_sync.is_none() {
+        Ok(())
+    } else if let Some(Err(e)) = first_sync {
         if app.lost_flag.load(std::sync::atomic::Ordering::Relaxed) { Ok(()) } else { Err(e) }
     } else {
         loop {
             tokio::select! {
+                biased;
+                _ = lifetime_ended(stopping) => break Ok(()),
                 r = requests.recv() => match r {
                     Some(Request::Effect(e)) => { tokio::spawn(app.clone().effect(e)); }
                     Some(Request::Open(o)) => { tokio::spawn(app.clone().open(o)); }
@@ -916,11 +974,17 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf) -> Result<(), 
             }
         }
     };
-    reconciler.abort();
     provider.close();
-    let clients: Vec<Client> = app.state.lock().unwrap().clients.values().cloned().collect();
+    let clients: Vec<Client> = {
+        let mut st = app.state.lock().unwrap();
+        st.stopping = true;
+        st.clients.values().cloned().collect()
+    };
+    let _ = stop_reconcile.send(true);
     // Start every detach together: per-session teardown must not multiply the supervisor grace.
+    // Join the reconciler too: an in-flight connect is not necessarily in the snapshot yet.
     let mut closing = tokio::task::JoinSet::new();
+    closing.spawn(async move { let _ = reconciler.await; });
     for c in clients {
         closing.spawn(async move { c.close().await });
     }
