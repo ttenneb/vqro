@@ -108,7 +108,7 @@
       "since": 17,
       "enabled": false,
       "argv": ["python3", "tasking.py"],
-      "description": "Experimental shared task storage/recovery, disabled until explicit opt-in and safety qualification. No task lifecycle, board or agent effects yet."
+      "description": "Experimental shared task lifecycle, review, board and opt-in tools. Disabled until explicit opt-in and safety qualification; no automatic dispatch, native agent effects or input replay."
     },
     {
       "name": "settings",
