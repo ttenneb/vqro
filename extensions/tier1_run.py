@@ -130,7 +130,8 @@ def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=
             raise ValueError('artifact differs')
     if value['v'] == 2:
         required = {'tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py',
-                    'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py'}
+                    'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py',
+                    'agent_integrations_files.py'}
         if not required <= seen:
             raise ValueError('package guard closure is incomplete')
         verify_native_guard(value, native_command, native_env, identity_lane)

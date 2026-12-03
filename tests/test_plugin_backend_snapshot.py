@@ -1,5 +1,8 @@
 """Execution-host real reads of synthetic installed packages; no native execution."""
 import copy
+import os
+import stat
+from types import SimpleNamespace
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -46,6 +49,62 @@ class BackendSnapshot(unittest.TestCase):
         shadow = entry.parent.parent / 'index.ts'
         shadow.write_bytes(b'new shadow after frontend read')
         with self.assertRaises(backend.PackageChanged): self.verify()
+
+    def test_any_extra_entry_directory_member_refuses_both_readers(self):
+        from agent_integrations_assets import Unsupported
+        folder = self.package.entry.parent
+        for name, kind in (('index.js', 'file'), ('extra.ts', 'file'), ('subdir', 'directory'), ('link', 'link')):
+            path = folder / name
+            if kind == 'directory': path.mkdir()
+            elif kind == 'link': path.symlink_to(self.package.entry)
+            else: path.write_bytes(b'extra')
+            try:
+                with self.subTest(name=name):
+                    with self.assertRaises(Unsupported): self.package.snapshot()
+                    with self.assertRaises(backend.PackageChanged): self.verify()
+            finally:
+                path.rmdir() if kind == 'directory' else path.unlink()
+
+    def test_retained_fd_membership_is_rechecked_after_byte_reads(self):
+        original = backend._read
+        created = False
+        def drift(*args):
+            nonlocal created
+            result = original(*args)
+            if not created:
+                created = True
+                (self.package.entry.parent / 'late.ts').write_bytes(b'late extra')
+            return result
+        with mock.patch.object(backend, '_read', side_effect=drift), mock.patch.object(backend.os, 'listdir', wraps=os.listdir) as listing:
+            with self.assertRaises(backend.PackageChanged): self.verify()
+        self.assertTrue(all(type(call.args[0]) is int for call in listing.call_args_list))
+
+    def test_shared_writable_state_or_native_ancestry_refuses_both_readers(self):
+        from agent_integrations_assets import Unsupported
+        for path in (self.state, self.package.entry.parent):
+            old = path.stat().st_mode & 0o777
+            path.chmod(0o777)
+            try:
+                with self.subTest(path=path):
+                    with self.assertRaises(Unsupported): self.package.snapshot()
+                    with self.assertRaises(backend.PackageChanged): self.verify()
+            finally: path.chmod(old)
+
+    def test_foreign_owner_refuses_but_sticky_system_ancestor_predicate_is_preserved(self):
+        # Synthetic fstat owner/mode only: no chown, privilege, native process or live path.
+        original = os.fstat
+        target = self.state.stat()
+        owner = os.getuid() + 1
+        mode = target.st_mode
+        def metadata(fd):
+            result = original(fd)
+            if (result.st_dev, result.st_ino) != (target.st_dev, target.st_ino): return result
+            fields = {name: getattr(result, name) for name in dir(result) if name.startswith('st_')}
+            return SimpleNamespace(**dict(fields, st_uid=owner, st_mode=mode))
+        with mock.patch.object(os, 'fstat', side_effect=metadata):
+            with self.assertRaises(backend.PackageChanged): self.verify()
+            owner, mode = 0, stat.S_IFDIR | stat.S_ISVTX | 0o777
+            self.verify()
 
     def test_child_package_redirect_refuses_frontend_and_execution_host(self):
         from agent_integrations_assets import Unsupported

@@ -19,7 +19,8 @@ from native_executable_identity import capture, NativeIdentityError
 
 HERE = Path(__file__).resolve().parents[1] / 'extensions'
 FILES = {name: HERE / name for name in ('tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py',
-                                       'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py')}
+                                       'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py',
+                                       'agent_integrations_files.py')}
 
 
 class SealedNativeGuard(unittest.TestCase):

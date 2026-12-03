@@ -4,6 +4,7 @@ A byte-verified snapshot is NOT native loading/activity or a grant. The common c
 still owns current registry/record cuts and backend re-verification before effects.
 """
 import copy
+from contextlib import ExitStack
 from pathlib import Path
 
 from agent_integrations_json import Document, remove_hooks
@@ -33,6 +34,11 @@ def restore_metadata(snapshot):
 
 
 def verify_package(assets, value, store, *, require_resume=False):
+    with ExitStack() as stack:
+        return _verify_package(assets, value, store, stack, require_resume=require_resume)
+
+
+def _verify_package(assets, value, store, stack, *, require_resume=False):
     """Return complete exact descriptors only after current owned bytes/receipt/policy agree.
 
     No catalogue-first version selection, default root, path wildcard or basename substitution.
@@ -82,6 +88,8 @@ def verify_package(assets, value, store, *, require_resume=False):
                 for write in bundle['writes']}
     policies, entry, fragments = [], None, {}
     if parsed['family'] == 'pi':
+        from plugin_installed_backend import retain_pi_entry_directory
+        retain_pi_entry_directory(parsed['config_dir'], stack)
         policies = assets.installed_autoload(value)
         # Pi resolves child package entries before the conventional index.ts.
         # No child manifest belongs to the canonical layout; presence can redirect
