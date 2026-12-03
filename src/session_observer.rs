@@ -3,15 +3,13 @@
 
 // Inert shared DTO/planning seam for the separately qualified plugin lanes.
 // The legacy CLI below does not activate these lanes or change native configuration.
+mod claude;
 mod codex;
 pub mod facts;
 
 /// Bounded plugin decoder seam. No CLI activation or publication is implied by decoding.
-/// Unsupported adapters remain absent; legacy `payload`/CLI behavior below is unchanged.
+/// Native qualification remains consumer policy; legacy `payload`/CLI behavior is unchanged.
 pub fn plugin_facts(runtime: Runtime, input: &[u8]) -> Option<facts::NativeFacts> {
-    if runtime != Runtime::Codex {
-        return None;
-    }
     let unknown = |reason| facts::NativeFacts::Observed {
         identity: Some(Err(reason)),
         state: Some(Err(reason)),
@@ -23,7 +21,10 @@ pub fn plugin_facts(runtime: Runtime, input: &[u8]) -> Option<facts::NativeFacts
         Ok(value) => value,
         Err(_) => return Some(unknown(facts::UnknownReason::InvalidNativePayload)),
     };
-    Some(codex::decode(&value))
+    Some(match runtime {
+        Runtime::Claude => claude::decode(&value),
+        Runtime::Codex => codex::decode(&value),
+    })
 }
 
 #[cfg(test)]

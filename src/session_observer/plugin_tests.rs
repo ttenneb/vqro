@@ -40,7 +40,7 @@ fn real_parent_dispatches_codex_after_bounded_parse_without_identity_withdrawal(
 }
 
 #[test]
-fn common_parse_errors_are_fixed_bounded_and_unsupported_adapter_inert() {
+fn common_parse_errors_are_fixed_bounded_for_each_adapter() {
     for input in [b"{secret invalid".to_vec(), vec![b'x'; 65537]] {
         let NativeFacts::Observed { identity, state } =
             plugin_facts(Runtime::Codex, &input).unwrap()
@@ -55,5 +55,11 @@ fn common_parse_errors_are_fixed_bounded_and_unsupported_adapter_inert() {
         ));
         assert!(state.unwrap().is_err());
     }
-    assert!(plugin_facts(Runtime::Claude, b"{}").is_none());
+    assert!(matches!(
+        plugin_facts(Runtime::Claude, b"{}"),
+        Some(NativeFacts::Observed {
+            identity: Some(Err(UnknownReason::InvalidNativePayload)),
+            state: Some(Err(_))
+        })
+    ));
 }
