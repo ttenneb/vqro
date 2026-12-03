@@ -144,7 +144,7 @@ impl State {
 
     fn begin_shutdown(&mut self) -> Vec<Client> {
         self.stopping = true;
-        self.clients.values().cloned().collect()
+        self.clients.values().chain(self.closing_clients.values()).cloned().collect()
     }
 }
 
