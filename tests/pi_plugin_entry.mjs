@@ -1,0 +1,58 @@
+// Source-only rendered fixture with injected modules/API; never placed in native config or loaded by Pi.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+import unrendered from '../integrations/pi/vqro-plugin-entry.ts';
+import * as policy from '../integrations/pi/vqro-plugin.ts';
+import {PiMetadataScopes} from '../integrations/pi/vqro-plugin-metadata.ts';
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'vqe-'));
+const source=fs.readFileSync(new URL('../integrations/pi/vqro-plugin-entry.ts',import.meta.url),'utf8');
+const config={v:1,runtime:'pi1',binding:{v:1,kind:'package',profile:'pi-test',profile_revision:3,package_id:'vqro.pi1',asset_revision:'asset-test',selection:'installed'},
+ requested:{identity_restore:true,state:true,inbox:true,testing:false,accounts:false,shared_tasks:false}};
+const packageRoot=path.join(root,'immutable-root');
+const native={mode:'rpc',cwd:'/native/cwd',isIdle:()=>true,sessionManager:{getSessionId:()=>'native-id',getSessionFile:()=>'/native/exact.jsonl',getCwd:()=>'/native/cwd'}};
+let loads=[],packets=[],factories=[],version='1.5.2',versionReads=0;
+class Scopes extends PiMetadataScopes{constructor(...args){super(...args);factories.push(args);}}
+class Wire{publish(...args){packets.push(args);}}
+const load=async specifier=>{
+ loads.push(specifier);
+ if(specifier.startsWith('node:'))return import(specifier);
+ if(specifier.endsWith('/integrations/pi/vqro-plugin.ts'))return policy;
+ if(specifier.endsWith('/integrations/pi/vqro-plugin-metadata.ts'))return{PiMetadataScopes:Scopes,PiMetadataWire:Wire};
+ if(specifier==='@earendil-works/pi-coding-agent')return{get VERSION(){versionReads++;return version;}};
+ throw Error('unexpected module');
+};
+const keys=['VQRO_SOCKET','VQRO_OBSERVATION_CONTEXT','VQRO_PLUGIN_SELECTION','VQRO_AGENT','VQRO_PRINCIPAL','VQRO_TIER1_LAUNCH'];
+const original=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+const clear=()=>{for(const key of keys)delete process.env[key];loads=[];packets=[];factories=[];};
+const api=()=>{const hooks=new Map();return{hooks,on:(name,callback)=>{assert.ok(!hooks.has(name));hooks.set(name,callback);}};};
+try{
+ assert.equal(source.split('/* VQRO_PLUGIN_CONFIG */ null').length,2);
+ assert.equal(source.split('/* VQRO_PLUGIN_PACKAGE_ROOT */ null').length,2);
+ const fixture=path.join(root,'rendered-fixture.ts');
+ fs.writeFileSync(fixture,source.replace('/* VQRO_PLUGIN_CONFIG */ null',JSON.stringify(config)).replace('/* VQRO_PLUGIN_PACKAGE_ROOT */ null',JSON.stringify(packageRoot)));
+ const entry=(await import(pathToFileURL(fixture).href)).default;
+ clear();let pi=api();await entry(pi,load);assert.equal(loads.length,0);assert.equal(pi.hooks.size,0);
+ process.env.VQRO_SOCKET='/private/fake-endpoint';process.env.VQRO_OBSERVATION_CONTEXT='fixture-proof';
+ await unrendered(pi,load);assert.equal(loads.length,0);assert.equal(pi.hooks.size,0);
+ // Launch without package selection belongs to the legacy owner: no native SDK or metadata factory import.
+ process.env.VQRO_AGENT='fixture-agent';await entry(pi,load);
+ assert.ok(!loads.includes('@earendil-works/pi-coding-agent'));assert.equal(pi.hooks.size,0);
+ clear();process.env.VQRO_SOCKET='/private/fake-endpoint';process.env.VQRO_OBSERVATION_CONTEXT='fixture-proof';
+ pi=api();await entry(pi,load);assert.equal(pi.hooks.size,6);assert.equal(versionReads,1);
+ assert.equal(factories[0][3],'1.5.2');
+ pi.hooks.get('session_start')({reason:'startup'},native);
+ assert.equal(packets[0][0].length,2);
+ for(const row of packets[0][0]){assert.equal(row.payload.native_version,'1.5.2');assert.equal(row.payload.native_mode,'rpc');}
+ pi.hooks.get('session_shutdown')({reason:'quit'},native);assert.equal(packets[1][3],true);
+ // Missing SDK value remains null in actual planner packets; no installation/config version is substituted.
+ version=undefined;pi=api();await entry(pi,load);pi.hooks.get('session_start')({reason:'startup'},native);
+ for(const row of packets.at(-1)[0])assert.equal(row.payload.native_version,null);
+ assert.equal(versionReads,2);assert.ok(loads.every(spec=>spec.startsWith('node:')||spec==='@earendil-works/pi-coding-agent'||spec.startsWith(pathToFileURL(packageRoot).href)));
+ console.log('PASS inert Pi entry template controls (NOT native qualification or config activation)');
+}finally{
+ for(const key of keys){if(original[key]===undefined)delete process.env[key];else process.env[key]=original[key];}
+ fs.rmSync(root,{recursive:true,force:true});
+}
