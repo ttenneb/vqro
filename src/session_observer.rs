@@ -3,7 +3,31 @@
 
 // Inert shared DTO/planning seam for the separately qualified plugin lanes.
 // The legacy CLI below does not activate these lanes or change native configuration.
+mod codex;
 pub mod facts;
+
+/// Bounded plugin decoder seam. No CLI activation or publication is implied by decoding.
+/// Unsupported adapters remain absent; legacy `payload`/CLI behavior below is unchanged.
+pub fn plugin_facts(runtime: Runtime, input: &[u8]) -> Option<facts::NativeFacts> {
+    if runtime != Runtime::Codex {
+        return None;
+    }
+    let unknown = |reason| facts::NativeFacts::Observed {
+        identity: Some(Err(reason)),
+        state: Some(Err(reason)),
+    };
+    if input.len() > MAX_INPUT as usize {
+        return Some(unknown(facts::UnknownReason::NativePayloadTooLarge));
+    }
+    let value: Value = match serde_json::from_slice(input) {
+        Ok(value) => value,
+        Err(_) => return Some(unknown(facts::UnknownReason::InvalidNativePayload)),
+    };
+    Some(codex::decode(&value))
+}
+
+#[cfg(test)]
+mod plugin_tests;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
