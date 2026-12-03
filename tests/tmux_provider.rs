@@ -617,14 +617,34 @@ async fn lifetime_eof_keeps_the_server_after_the_provider_exits() {
         }).collect()
     };
     assert_eq!(servers().len(), 1, "our private server runs");
+    let clients = Command::new("/usr/bin/tmux").env_clear().args(["-N", "-S"])
+        .arg(root.path().join("tmux.sock")).args(["list-clients", "-F", "#{client_pid}"]).output().unwrap();
+    let control: i32 = String::from_utf8(clients.stdout).unwrap().trim().parse().unwrap();
+    // EOF alone is not teardown: tmux's server owns the control pipe descriptors and may
+    // retain pending output after EPIPE. Stop the exact child so it cannot exit by itself;
+    // the provider must close and reap it, not rely on native EOF or process::exit.
+    fn birth(pid: i32) -> Option<String> {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?
+            .rsplit_once(')')?.1.split_whitespace().nth(19).map(String::from)
+    }
+    struct Control(i32, String);
+    impl Drop for Control {
+        fn drop(&mut self) {
+            if birth(self.0).as_ref() == Some(&self.1) { unsafe { libc::kill(self.0, libc::SIGKILL); } }
+        }
+    }
+    let _control = Control(control, birth(control).expect("attached control child"));
+    assert_eq!(unsafe { libc::kill(control, libc::SIGSTOP) }, 0);
     drop(provider.0.stdin.take()); // EOF on the lifetime pipe, as on graceful core shutdown
-    let status = tokio::task::spawn_blocking(move || {
-        let s = provider.0.wait().unwrap();
-        (s, provider)
-    })
-    .await
-    .unwrap();
-    assert!(status.0.success(), "provider exits cleanly on EOF");
+    let status = tokio::time::timeout(Duration::from_millis(1500), async {
+        loop {
+            if let Some(status) = provider.0.try_wait().unwrap() { break status; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("provider exits within the supervisor grace");
+    assert!(status.success(), "provider exits cleanly on EOF");
+    assert!(!Path::new(&format!("/proc/{control}")).exists(), "provider exited without reaping its attached control client");
     assert_eq!(servers().len(), 1, "server died after provider EOF");
+    // One native stop, no retries or increased observation budget.
     lifetime::stop(root.path());
 }
