@@ -8,6 +8,8 @@ import json
 import re
 import shlex
 
+EDITED_ENTRY = 'conflict: edited vqro entry left in place, remove it by hand or restore it'
+
 
 class Document:
     def __init__(self, data, *, max_bytes=256 * 1024):
@@ -154,6 +156,16 @@ def _owned_reference(value, fragment):
     Another runtime's generic --profile flag alone does not make its hook ours.
     """
     expected = [shlex.split(command) for command in _commands(fragment)]
+    selected = set().union(*(_plugin_profiles(argv) for argv in expected))
+    if selected:
+        # Negative witness only. Syntax damage cannot erase our marker or grant admission.
+        # Scan the bounded hook entry, not a repaired/parsed command; preserve moved markers too.
+        raw = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+        if len(raw.encode()) > 1024 * 1024:
+            raise ValueError(EDITED_ENTRY)  # uncertainty fails closed, never "foreign"
+        witness = raw.replace('\\', '')
+        if any(re.search(r'"profile"\s*:\s*"' + re.escape(identifier) + r'"', witness) for identifier in selected):
+            return True
     for command in _commands(value):
         try: actual = shlex.split(command)
         except ValueError: actual = []
@@ -185,7 +197,7 @@ def remove_hooks(data, fragments, _owner_command=None):
     if not isinstance(hooks, dict): raise ValueError('hooks changed type; removal conflict')
     for event, entries in hooks.items():
         if event not in fragments and any(_owned_reference(entries, fragment) for fragment in fragments.values()):
-            raise ValueError('owned hook registration moved/edited outside consented lifecycle events; preserve it for a fresh decision')
+            raise ValueError(EDITED_ENTRY)
     for event, fragment in fragments.items():
         doc = Document(result)
         hooks = doc.value.get('hooks', {})
@@ -194,7 +206,7 @@ def remove_hooks(data, fragments, _owner_command=None):
         if not isinstance(entries, list): raise ValueError('hook event changed type; removal conflict')
         indexes = [i for i, value in enumerate(entries) if value == fragment]
         if any(value != fragment and _owned_reference(value, fragment) for value in entries):
-            raise ValueError('owned hook was edited; keep it and request a fresh removal decision')
+            raise ValueError(EDITED_ENTRY)
         if len(indexes) > 1:
             raise ValueError('duplicated owned fragment; removal conflict')
         if not indexes:

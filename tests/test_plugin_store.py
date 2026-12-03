@@ -115,7 +115,7 @@ class PluginStore(unittest.TestCase):
         config = plan.entry_config(parsed)
         argv = ['/fixture/reporter', '--plugin-config', plan.canonical(config).decode()]
         fragment = {'Stop': {'matcher': '*', 'hooks': [{'type': 'command', 'command': shlex.join(argv), 'timeout': 1}]}}
-        for change in ('executable', 'revision', 'null-revision', 'schema', 'kind', 'malformed-quote'):
+        for change in ('executable', 'revision', 'null-revision', 'schema', 'kind', 'json-syntax', 'moved-marker', 'malformed-quote'):
             actual = copy.deepcopy(fragment)
             if change == 'executable': changed = ['/different/reporter', *argv[1:]]
             elif change in ('revision', 'null-revision', 'schema', 'kind'):
@@ -125,13 +125,22 @@ class PluginStore(unittest.TestCase):
                 elif change == 'schema': updated['v'] = None
                 else: updated['binding']['kind'] = None
                 changed = [argv[0], '--plugin-config', plan.canonical(updated).decode()]
-            else: changed = argv
+            else: changed = list(argv)
+            if change == 'json-syntax': changed[-1] += ' trailing-junk'
             actual['Stop']['hooks'][0]['command'] = shlex.join(changed) + (" '" if change == 'malformed-quote' else '')
+            if change == 'moved-marker':
+                actual['Stop']['hooks'][0].update(command='unrelated', note=plan.canonical(config).decode())
             data = merge_hooks(None, actual)
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'edited'):
                 remove_hooks(data, fragment)
 
     def test_malformed_owned_binding_cannot_report_store_cleanup_complete(self):
+        self.assert_edited_hook_conflict()
+
+    def test_invalid_json_with_profile_marker_cannot_report_store_cleanup_complete(self):
+        self.assert_edited_hook_conflict(invalid_json=True)
+
+    def assert_edited_hook_conflict(self, invalid_json=False):
         import shlex
         value = copy.deepcopy(self.value)
         value.update(runtime='codex', family='codex', package={'id': 'vqro.codex', 'version': value['package']['version']})
@@ -146,8 +155,13 @@ class PluginStore(unittest.TestCase):
         preview = self.store.preview(value, [{'path': target, 'role': 'config', 'mode': 0o640,
              'data': merge_hooks(original, expected)}], fragments=expected)
         self.store.install(preview, self.published.append)
-        malformed = plan.entry_config(parsed); malformed['binding']['profile_revision'] = None
-        edited = merge_hooks(original, fragments(malformed)); target.write_bytes(edited)
+        malformed = plan.entry_config(parsed)
+        if not invalid_json: malformed['binding']['profile_revision'] = None
+        edited_fragments = fragments(malformed)
+        if invalid_json:
+            argv = shlex.split(edited_fragments['Stop']['hooks'][0]['command']); argv[-1] += ' trailing-junk'
+            edited_fragments['Stop']['hooks'][0]['command'] = shlex.join(argv)
+        edited = merge_hooks(original, edited_fragments); target.write_bytes(edited)
         with self.assertRaisesRegex(ValueError, 'edited'): self.store.remove(value, self.published.append)
         self.assertFalse(self.published[-1]['enabled'])
         self.assertEqual(target.read_bytes(), edited)

@@ -438,5 +438,6 @@ class Store:
             return record
         except Exception:
             record['state'] = 'partial/conflict'
+            record['cleanup_complete'] = False
             self.files.replace(self.receipt(value), receipt_expected, canonical(record))
             raise
