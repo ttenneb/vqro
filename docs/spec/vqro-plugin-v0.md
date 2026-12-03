@@ -457,7 +457,8 @@ existing bounded, sanitized literal `--version` query; it reads only the selecte
   Publish the new enabled revision only AFTER all required files and receipts verify.
 - Internal `Store.preview(...,update=True)` is an explicit v2-only, newer-revision path, not a
   receipt bypass or implicit legacy migration. It fixes runtime/argv/config/mode identity; retains
-  the authenticated original backup and CAS snapshots; requires every old native target in the plan;
+  the authenticated original backup and CAS snapshots; the SAME retained receipt snapshot supplies
+  derivation and the Apply/under-lock CAS base (never reread human drift as a new base); requires every old native target in the plan;
   derives hook removals/additions as owned spans, never generic private-file diff. Install confirms
   old-revision withdrawal before Store file/lock access, rechecks retained sources before AND under
   the lock, then reuses normal originals/receipt/enable-last handling. Uncertain enable never replays.

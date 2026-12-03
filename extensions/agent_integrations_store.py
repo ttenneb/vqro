@@ -211,7 +211,7 @@ class Store:
             from vqro_plugin import parse_registry, installed_facts
             parsed = next(iter(parse_registry({'v': 2, 'profiles': [value]})['profiles'].values()))
             installed_facts(parsed)  # provenance shape only; caller owns capture/qualification/source CAS
-        existing = self._json(self.receipt(value))
+        receipt_before, existing = self._json(self.receipt(value), with_snapshot=True)
         replaces, retained, retained_sources, old_files = None, {}, [], {}
         selective = False
         if update:
@@ -325,7 +325,7 @@ class Store:
         return {'v': 1, 'nonce': nonce, 'profile': value, 'changes': changes,
                 'lock': str(self.directory(value) / 'lock'),
                 'activation': str(self.marker(value)), 'activation_before': activation_before, 'activation_diff': activation_edits,
-                'receipt': str(self.receipt(value)), 'receipt_before': self.files.read(self.receipt(value)),
+                'receipt': str(self.receipt(value)), 'receipt_before': receipt_before,
                 'backup': backup, 'backup_before': backup_before,
                 'journal': str(self.directory(value) / ('journal-' + nonce + '.json')),
                 'fragments': fragments or {}, 'owner_command': owner_command,

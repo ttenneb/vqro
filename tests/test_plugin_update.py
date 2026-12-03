@@ -79,6 +79,27 @@ class Updates(fixtures.PluginStore):
         self.assertTrue(json.loads(self.store.marker(self.value).read_bytes())['enabled'])
         self.assertTrue(record['profile']['features']['testing'])
 
+    def test_receipt_derivation_snapshot_is_the_same_cas_base(self):
+        self.store.install(self.preview(), self.published.append)
+        receipt = self.store.receipt(self.value)
+        read = self.store.files.read; changed = False
+        def racing_read(path, **kwargs):
+            nonlocal changed
+            snapshot = read(path, **kwargs)
+            if Path(path) == receipt and not changed:
+                changed = True
+                human = json.loads(self.store.files.bytes(snapshot))
+                human['profile']['executable_argv'] = ['changed-native-identity']
+                receipt.write_text(json.dumps(human))
+            return snapshot
+        native = Path(self.value['config_dir']) / 'extensions/vqro/index.ts'
+        before = native.read_bytes()
+        with mock.patch.object(self.store.files, 'read', side_effect=racing_read):
+            preview = self.update_preview()
+        with self.assertRaisesRegex(ValueError, 'state changed'): self.store.install(preview, self.published.append)
+        self.assertEqual(native.read_bytes(), before)
+        self.assertFalse(self.published[-1]['enabled'])
+
     def test_hook_update_preserves_foreign_drift_and_private_diffs(self):
         import shlex
         value = copy.deepcopy(self.value)
