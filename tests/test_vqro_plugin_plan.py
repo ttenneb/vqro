@@ -108,6 +108,16 @@ class PackagePlan(unittest.TestCase):
         expected = b'const config = ' + plan.canonical(plan.entry_config(parsed)) + b'; const root = ' + plan.canonical(bundle['root']) + b';'
         self.assertEqual(plan.render_native_entry(parsed, bundle), expected)
 
+    def test_client_requests_are_baked_not_a_live_registry_reference(self):
+        parsed, catalogue, data = fixture()
+        bundle = plan.package_bundle(parsed, catalogue, data, '/private/state')
+        loaded = plan.entry_config(parsed)
+        rendered = plan.render_native_entry(parsed, bundle)
+        parsed['features']['testing'] = True
+        self.assertFalse(loaded['requested']['testing'])
+        self.assertTrue(plan.entry_config(parsed)['requested']['testing'])
+        self.assertNotEqual(plan.render_native_entry(parsed, bundle), rendered)
+
     def test_entry_mutation_missing_or_duplicate_markers_refuse(self):
         for kind in ('changed', 'missing', 'duplicate'):
             parsed, catalogue, data = fixture()

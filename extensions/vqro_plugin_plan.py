@@ -91,7 +91,13 @@ def package_bundle(profile, catalogue, source_bytes, state_root):
 
 
 def entry_config(profile):
-    """Bounded producer requests, NOT projections, grants or a running-version assertion."""
+    """Baked producer requests, NOT projections, grants or a running-version assertion.
+
+    Client-only testing/accounts keep this loaded set until the next agent start.
+    Settings re-renders on change and says applies when the agent restarts. Inbox
+    remains fresh server-enforced; observations remain consumer-gated. Never read
+    registry files or infer qualification in native callbacks from this config.
+    """
     requested = {feature: profile['features'][feature] for feature in FEATURES}
     requested['shared_tasks'] = False
     if profile['runtime'] != 'pi1': requested['accounts'] = False

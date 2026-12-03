@@ -426,6 +426,12 @@ existing bounded, sanitized literal `--version` query; it reads only the selecte
   applied selection (or fresh-install defaults); unknown/nonboolean flags refuse. No native write.
 - `install {token}` consumes exactly that plan after all identity/digest/mode/parent/profile/version
   checks. A feature switch opens this Preview/Apply path, not a direct enabling registry write.
+- Render the requested feature set as constants in the owned native entry/config at install or feature
+  change, covered by its exact digest; the plugin never reads registry files for feature admission.
+  Inbox remains fresh server-enforced (real receive grant plus Coordinator.take package policy).
+  Client-only testing/accounts take effect at the next agent start. Settings re-renders the entry and
+  says **"applies when the agent restarts"**; a running agent keeps its loaded set. This is not a stop
+  promise. Raw observations remain consumer-gated; clients never infer qualification.
 - For update/migration/feature changes, first confirm public withdrawal of the old revision before
   file/lock effects, then reuse existing durable originals/receipt and individual atomic replacements.
   Publish the new enabled revision only AFTER all required files and receipts verify.
@@ -597,6 +603,9 @@ NOT current projections/grants/native version. Shared tasks, unsupported account
 runtime positional argument; the legacy CLI is unchanged. `reporter_command` performs Linux/macOS
 shell quoting without execution. C supplies Claude `build_hooks(profile,requests,command_descriptor)`;
 D supplies the same Codex signature. C's first metadata registration does NOT qualify inbox/wait handling.
+Build order is deliberately source-first: B commits the inert fourth-file Pi template (not referenced
+by native config); A authenticates/renders those measured bytes; C includes them in its complete
+snapshot. Any activation that makes Pi load it still waits for C's verified snapshot AND A's writers.
 These are byte-generation seams, never proof that the runtime factory/reporter ABI has been implemented
 or natively qualified. Outer native-policy/source/owner checks and Store's finite write gate still apply.
 D owns `extensions/codex_plugin.py`: `build_hooks(validated_profile,requests,command_descriptor)` returns
