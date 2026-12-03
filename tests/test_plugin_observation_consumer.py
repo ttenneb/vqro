@@ -62,8 +62,9 @@ class PluginConsumer(unittest.TestCase):
     def test_native_version_missing_or_changed_never_inherits_install_version(self):
         self.assertTrue(self.emit())
         parsed = profiles(self.ext.value(REGISTRY))['p']
-        for version, reason in [(None, 'runtime_version_unknown'), ('next', 'runtime_version_changed')]:
-            data = self.data(native_version=version)
+        for sequence, (version, reason) in enumerate([(None, 'runtime_version_unknown'), ('next', 'runtime_version_changed')], 2):
+            data = self.data(native_version=version, writer={'id': 'producer-1', 'seq': sequence, 'ordering': 'callback'})
+            data.update(seq=sequence, packet_id='version-' + str(sequence))
             self.assertEqual(self.emit(data), [])
             self.assertIn(reason, projection(parsed, catalogue(), 'state', data['payload'])['reasons'])
             self.assertIn(reason, self.ext.live[VIEW]['profiles']['p']['state_reasons'])
@@ -96,6 +97,60 @@ class PluginConsumer(unittest.TestCase):
         self.assertTrue(self.emit())
         self.observer.on_event('missed', {})
         self.assertEqual(self.ext.live[VIEW]['profiles']['p']['state_facts'], [])
+
+    def test_first_and_cross_session_gaps_use_the_producer_scope(self):
+        first = self.data(writer={'id': 'state-scope', 'seq': 3, 'ordering': 'callback'})
+        self.assertEqual(self.emit(first)[0]['state'], 'unknown')
+        fresh = self.data(writer={'id': 'fresh', 'seq': 1, 'ordering': 'callback'})
+        fresh.update(seq=2, packet_id='fresh')
+        self.assertEqual(self.emit(fresh)[0]['state'], 'running')
+        skipped = self.data(session={'id': 'second', 'cwd': '/work'}, writer={'id': 'fresh', 'seq': 3, 'ordering': 'callback'})
+        skipped.update(seq=3, packet_id='skipped')
+        facts = self.emit(skipped)
+        self.assertTrue(all(fact['state'] == 'unknown' for fact in facts if fact['writer']['id'] == 'fresh'))
+
+    def test_contiguous_cross_session_positions_do_not_invent_a_gap(self):
+        for sequence, session in [(1, 'native-one'), (2, 'second'), (3, 'native-one')]:
+            data = self.data(session={'id': session, 'cwd': '/work'},
+                             writer={'id': 'state-scope', 'seq': sequence, 'ordering': 'callback'})
+            data.update(seq=sequence, packet_id=str(sequence))
+            facts = self.emit(data)
+        self.assertTrue(all(fact['state'] == 'running' for fact in facts))
+
+    def test_rejected_version_revocation_and_new_binding_keep_replay_fences(self):
+        old = self.data()
+        self.emit(old)
+        bad = self.data(native_version='next', writer={'id': 'producer-1', 'seq': 3, 'ordering': 'callback'})
+        bad.update(seq=3, packet_id='bad')
+        self.assertEqual(self.emit(bad), [])
+        replay = self.data(writer={'id': 'producer-1', 'seq': 2, 'ordering': 'callback'})
+        replay.update(seq=2, packet_id='replay')
+        self.assertEqual(self.emit(replay), [])
+        fresh = self.data(writer={'id': 'new', 'seq': 1, 'ordering': 'callback'})
+        fresh.update(seq=4, packet_id='new', context_id='new-binding')
+        self.assertTrue(self.emit(fresh))
+        self.assertTrue(all(fact['binding']['context_id'] == 'new-binding' for fact in self.emit(old)))
+        # Even a later receipt cannot resurrect an already retired binding.
+        old.update(seq=5, packet_id='retired')
+        self.assertTrue(all(fact['binding']['context_id'] == 'new-binding' for fact in self.emit(old)))
+        self.profile['features']['state'] = False
+        self.observer.publish()
+        self.profile['features']['state'] = True
+        self.assertEqual(self.emit(fresh), [])  # unchanged receipt cannot revive after withdrawal
+
+    def test_writer_highwater_ignores_reused_position_with_newer_receipt(self):
+        self.emit()
+        replay = self.data()
+        replay.update(seq=2, packet_id='new-receipt-old-writer')
+        before = self.ext.live[VIEW]['profiles']['p']['state_facts']
+        self.assertEqual(self.emit(replay), before)
+        self.assertEqual(self.observer.state_core['r1']['seq'], 2)
+
+    def test_ordering_capacity_exhaustion_is_bounded_unknown_not_fresh_activity(self):
+        self.observer.state_writers = {('retained', index): {'seq': 1, 'gap': False} for index in range(4096)}
+        self.assertEqual(self.emit(), [])
+        self.assertTrue(self.ext.live[VIEW]['state_overflow'])
+        self.assertEqual(len(self.observer.state_writers), 4096)
 
     def test_registry_lifecycle_flag_cannot_qualify_new_package_identity(self):
         self.profile['features'].update(identity_restore=True, state=False)

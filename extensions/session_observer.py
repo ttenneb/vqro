@@ -20,6 +20,9 @@ class Observer:
         self.state_facts = {}  # volatile last-received metadata; never workspace/restore authority
         self.state_overflow = False
         self.state_errors = {}
+        # Replay fences are NOT the live rows: replacement/rejection/revocation cannot erase them.
+        self.state_core = {}  # bounded resource/epoch high-water + retired binding tombstones
+        self.state_writers = {}  # (epoch, core binding, producer scope), never a native session key
         self.failed = set()
         self.confirmed = {}
         self.native_events = {}  # volatile, actual verified packets only; never restore coverage from documents
@@ -141,7 +144,67 @@ class Observer:
                 'issues': state['issues'], 'record_version': entry['version'],
                 'profile_registry_version': registry['version'] if registry else 0}
 
+    def clear_state_resource(self, resource):
+        for key, fact in list(self.state_facts.items()):
+            if fact['resource'] == resource:
+                self.state_facts.pop(key)
+
+    def state_cursor(self, data):
+        """Admit receipt order FIRST, then producer order; retain fences even on policy refusal."""
+        if (data.get('epoch') != self.ext.epoch or not integer(data.get('seq'))
+                or not all(text(data.get(key), 256) for key in ORIGIN)):
+            return None
+        resource, sequence = data['resource'], data['seq']
+        binding = tuple(data[key] for key in ORIGIN)
+        cursor = self.state_core.get(resource)
+        if cursor is None or cursor['epoch'] != self.ext.epoch:
+            if cursor is None and len(self.state_core) >= 1024:
+                self.state_overflow = True
+                self.clear_state_resource(resource)
+                return None
+            cursor = {'epoch': self.ext.epoch, 'seq': 0, 'binding': binding, 'retired': set(), 'blocked': False}
+            self.state_core[resource] = cursor
+            self.clear_state_resource(resource)
+        if sequence <= cursor['seq'] or cursor['blocked']:
+            return None
+        cursor['seq'] = sequence  # rejection still fences every older core receipt
+        if binding != cursor['binding']:
+            if binding in cursor['retired']:
+                return None  # a retired binding can never clear a newer binding's rows
+            if len(cursor['retired']) >= 16:
+                cursor['blocked'], self.state_overflow = True, True
+                self.clear_state_resource(resource)
+                return None
+            cursor['retired'].add(cursor['binding'])
+            cursor['binding'] = binding
+            self.clear_state_resource(resource)
+        payload = data.get('payload')
+        writer = payload.get('writer') if isinstance(payload, dict) else None
+        if (not isinstance(writer, dict) or not text(writer.get('id'), 128) or not integer(writer.get('seq'))
+                or writer.get('ordering') not in ('unreported', 'callback')):
+            self.clear_state_resource(resource)
+            return None
+        key = (self.ext.epoch, binding, writer['id'])
+        previous = self.state_writers.get(key)
+        if previous is not None and writer['seq'] <= previous['seq']:
+            return None
+        if previous is None and len(self.state_writers) >= 4096:
+            self.state_overflow = True
+            self.clear_state_resource(resource)
+            return None
+        gap = (writer['seq'] != (previous['seq'] + 1 if previous else 1)
+               or bool(previous and previous['gap']))
+        self.state_writers[key] = {'seq': writer['seq'], 'gap': gap}
+        if gap:
+            for fact in self.state_facts.values():
+                if fact['binding'] == {field: data[field] for field in ORIGIN} and fact['writer']['id'] == writer['id']:
+                    fact['state'], fact['issues'] = 'unknown', ['producer_sequence_gap']
+        return gap
+
     def accept_state(self, data):
+        gap = self.state_cursor(data)
+        if gap is None:
+            return
         fact = state_fact(self.ext.value(REGISTRY, {}), self.catalogue, data, self.ext.epoch)
         if fact is None:
             payload = data.get('payload')
@@ -156,22 +219,13 @@ class Observer:
                         for old_key in list(self.state_facts):
                             if old_key[:2] == key[:2]:
                                 self.state_facts.pop(old_key)
+            self.clear_state_resource(data['resource'])
             return
         self.state_errors.pop((fact['resource'], fact['profile'], fact['profile_revision']), None)
-        for key, old in list(self.state_facts.items()):
-            if old['resource'] == fact['resource'] and old['binding'] != fact['binding']:
-                self.state_facts.pop(key)
         session = fact['session'] or {}
         key = (fact['resource'], fact['profile'], session.get('id'))
-        previous = self.state_facts.get(key)
-        if previous is not None:
-            if fact['core_seq'] <= previous['core_seq']:
-                return
-            if fact['writer']['id'] == previous['writer']['id']:
-                if fact['writer']['seq'] <= previous['writer']['seq']:
-                    return
-                if fact['writer']['seq'] != previous['writer']['seq'] + 1 or previous.get('issues'):
-                    fact['state'], fact['issues'] = 'unknown', ['producer_sequence_gap']
+        if gap:
+            fact['state'], fact['issues'] = 'unknown', ['producer_sequence_gap']
         if key in self.state_facts or len(self.state_facts) < 128:
             self.state_facts[key] = fact
         else:
