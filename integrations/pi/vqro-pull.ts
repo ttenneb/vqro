@@ -57,11 +57,15 @@ export type TestHooks = {
 
 export default createPlugin();
 
-export function createPlugin(hooks: TestHooks = {}) {
-  return (pi: any) => plugin(pi, hooks);
+// Package composition can delegate metadata to its observation lane. Defaults preserve legacy behaviour;
+// these are explicit native factory options, never selected by inherited environment or test fault hooks.
+export type MetadataWriters = {identity_restore?: boolean; state?: boolean};
+export function createPlugin(hooks: TestHooks = {}, writers: MetadataWriters = {}) {
+  const loaded = {identity_restore: writers.identity_restore !== false, state: writers.state !== false};
+  return (pi: any) => plugin(pi, hooks, loaded);
 }
 
-function plugin(pi: any, hooks: TestHooks) {
+function plugin(pi: any, hooks: TestHooks, writers: MetadataWriters) {
   if (!SOCK || !AGENT) return;
   let conn: net.Socket | undefined;
   let connecting: Promise<void> | undefined;
@@ -203,6 +207,7 @@ function plugin(pi: any, hooks: TestHooks) {
   // Native session identity is an observation, not a resume promise. Preserve the launcher's declaration,
   // attribute the CAS to our hello principal, and never recreate a removed endpoint or retry a lost write.
   async function reportSession() {
+    if (writers.identity_restore === false) return;
     const ctx = current;
     try {
       const id = ctx?.sessionManager.getSessionId();
@@ -279,6 +284,7 @@ function plugin(pi: any, hooks: TestHooks) {
   }
 
   async function status(state: string, source: string) {
+    if (writers.state === false) return;
     const args: any = { terminal: AGENT, app: "pi", state, seq: Date.now() };
     const facts = viewFacts();
     if (facts) args.facts = facts;
