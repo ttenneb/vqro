@@ -109,12 +109,19 @@ struct PaneInfo {
     watcher: Option<tokio::task::JoinHandle<()>>,
 }
 
+#[derive(Clone)]
+struct SessionClient {
+    id: u64,
+    client: Client,
+}
+
 #[derive(Default)]
 struct State {
     stopping: bool,
-    clients: BTreeMap<String, Client>,
+    next_client_id: u64,
+    clients: BTreeMap<String, SessionClient>,
     /// Native Exit precedes actor completion. Keep shutdown ownership until Disconnected.
-    closing_clients: BTreeMap<String, Client>,
+    closing_clients: BTreeMap<String, SessionClient>,
     panes: BTreeMap<String, PaneInfo>,
     killed: HashSet<String>,
     argv: HashMap<String, Vec<String>>,
@@ -124,18 +131,32 @@ struct State {
 }
 
 impl State {
-    /// Returns true only when the actor has reaped its child and joined its reader.
-    fn client_lifecycle(&mut self, session: &str, note: &Notification) -> bool {
+    /// Publication repeats admission under the shutdown/membership lock. A connector which
+    /// lost admission keeps ownership and must close/reap its new client before returning.
+    fn publish_client(&mut self, session: &str, client: &Client) -> Option<u64> {
+        if self.stopping {
+            return None;
+        }
+        self.next_client_id = self.next_client_id.checked_add(1)?;
+        let id = self.next_client_id;
+        self.clients.insert(session.to_string(), SessionClient { id, client: client.clone() });
+        Some(id)
+    }
+
+    /// Returns true only when this actor has reaped its child and joined its reader.
+    /// An old watcher must never remove another attachment of the same native session.
+    fn client_lifecycle(&mut self, session: &str, id: u64, note: &Notification) -> bool {
         match note {
             Notification::Exit(_) => {
-                if let Some(client) = self.clients.remove(session) {
+                if self.clients.get(session).is_some_and(|entry| entry.id == id) {
+                    let client = self.clients.remove(session).unwrap();
                     self.closing_clients.insert(session.to_string(), client);
                 }
                 false
             }
             Notification::Disconnected { .. } => {
-                self.clients.remove(session);
-                self.closing_clients.remove(session);
+                if self.clients.get(session).is_some_and(|entry| entry.id == id) { self.clients.remove(session); }
+                if self.closing_clients.get(session).is_some_and(|entry| entry.id == id) { self.closing_clients.remove(session); }
                 true
             }
             _ => false,
@@ -144,7 +165,7 @@ impl State {
 
     fn begin_shutdown(&mut self) -> Vec<Client> {
         self.stopping = true;
-        self.clients.values().chain(self.closing_clients.values()).cloned().collect()
+        self.clients.values().chain(self.closing_clients.values()).map(|entry| entry.client.clone()).collect()
     }
 }
 
@@ -156,6 +177,8 @@ struct App {
     /// The shell an empty argv runs (and is reported as running).
     default_shell: String,
     state: Mutex<State>,
+    /// Background and spawn effects both reconcile; serialize the whole attach/query/publication pass.
+    reconciling: tokio::sync::Mutex<()>,
     reconcile: Notify,
     /// The tmux server this registration describes (its identity at registration).
     instance: String,
@@ -253,13 +276,13 @@ impl App {
     }
 
     fn any_client(&self) -> Option<Client> {
-        self.state.lock().unwrap().clients.values().next().cloned()
+        self.state.lock().unwrap().clients.values().next().map(|entry| entry.client.clone())
     }
 
     fn client_for(&self, pane: &str) -> Option<(Client, String)> {
         let st = self.state.lock().unwrap();
         let info = st.panes.get(pane)?;
-        Some((st.clients.get(&info.session)?.clone(), info.window.clone()))
+        Some((st.clients.get(&info.session)?.client.clone(), info.window.clone()))
     }
 
     /// Connect a control client for every session we don't have yet.
@@ -282,23 +305,18 @@ impl App {
                 return Err("tmux server replaced".into());
             }
             let mut notes = client.notifications();
-            // Shutdown fences insertion under the same lock as its client snapshot. A connect
-            // already in progress must close itself, and the reconciler is joined, not aborted.
-            let inserted = {
-                let mut st = self.state.lock().unwrap();
-                if st.stopping { false } else { st.clients.insert(session.to_string(), client.clone()); true }
-            };
-            if !inserted {
+            let published = self.state.lock().unwrap().publish_client(session, &client);
+            let Some(id) = published else {
                 client.close().await;
-                return Err("provider stopping".into());
-            }
+                continue;
+            };
             let app = self.clone();
             let name = session.to_string();
             tokio::spawn(async move {
                 loop {
                     match notes.recv().await {
                         Ok(note @ (Notification::Disconnected { .. } | Notification::Exit(_))) => {
-                            let done = app.state.lock().unwrap().client_lifecycle(&name, &note);
+                            let done = app.state.lock().unwrap().client_lifecycle(&name, id, &note);
                             app.reconcile.notify_one();
                             if done { return; }
                         }
@@ -315,6 +333,8 @@ impl App {
 
     /// List panes and publish the differences. The first call is the full sync.
     async fn reconcile(self: &Arc<Self>, first: bool) -> Result<(), String> {
+        let _serial = self.reconciling.lock().await;
+        if self.state.lock().unwrap().stopping { return Err("provider stopping".into()); }
         if let Err(e) = self.attach_sessions().await {
             eprintln!("vqro-tmux: sessions: {e}");
         }
@@ -484,7 +504,7 @@ impl App {
             Value::Array(a) if a.iter().all(Value::is_string) => a.iter().map(|v| v.as_str().unwrap().to_string()).collect(),
             _ => return Err(ProviderError::new("invalid", "argv must be strings")),
         };
-        let client = self.state.lock().unwrap().clients.get(&self.spawn_session).cloned().ok_or_else(|| ProviderError::new("backend", "spawn session is gone"))?;
+        let client = self.state.lock().unwrap().clients.get(&self.spawn_session).map(|entry| entry.client.clone()).ok_or_else(|| ProviderError::new("backend", "spawn session is gone"))?;
         let target = format!("{}:", self.spawn_session);
         let mut cmd: Vec<String> = ["new-window", "-d", "-P", "-F", "#{pane_id}:#{window_id}", "-t", &target].iter().map(|s| s.to_string()).collect();
         if let Some(name) = args["name"].as_str() {
@@ -804,6 +824,11 @@ async fn lifetime_ended(stopping: &mut tokio::sync::watch::Receiver<bool>) {
     }
 }
 
+async fn finish_lifetime(running: impl std::future::Future<Output = Result<(), String>>) -> Result<(), String> {
+    tokio::time::timeout(Duration::from_secs(1), running).await
+        .unwrap_or_else(|_| Err("lifetime cleanup timed out; control-client exit unconfirmed".into()))
+}
+
 fn default_name(instance: &str) -> String {
     // Native server-lifetime nonce: portable and independent of display hostname.
     format!("tmux@{}", instance.rsplit(':').next().unwrap_or(instance))
@@ -844,8 +869,7 @@ fn main() {
                 _ = lifetime_ended(&mut stopping) => {
                     // Leave room inside the supervisor's 1.5 s grace. This is cleanup of our
                     // control clients only, never a stop of the backend server or its terminals.
-                    tokio::time::timeout(Duration::from_secs(1), &mut running).await
-                        .unwrap_or_else(|_| Err("lifetime cleanup timed out; control-client exit unconfirmed".into()))
+                    finish_lifetime(&mut running).await
                 }
                 result = &mut running => result,
             }
@@ -949,6 +973,7 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf, stopping: &mut
         spawn_session: spawn_session.clone(),
         default_shell,
         state: Mutex::new(State::default()),
+        reconciling: tokio::sync::Mutex::new(()),
         reconcile: Notify::new(),
         instance,
         lost: Notify::new(),
@@ -982,6 +1007,9 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf, stopping: &mut
         _ = lifetime_ended(stopping) => None,
         result = first_rx => Some(result.unwrap_or_else(|_| Err("reconciler stopped before initial sync".into()))),
     };
+    // Spawn effects can reconcile/connect outside the background task. Own them until
+    // completion too, rather than claiming quiescence after joining only that one task.
+    let mut effects = tokio::task::JoinSet::new();
     let ended = if first_sync.is_none() {
         Ok(())
     } else if let Some(Err(e)) = first_sync {
@@ -991,8 +1019,9 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf, stopping: &mut
             tokio::select! {
                 biased;
                 _ = lifetime_ended(stopping) => break Ok(()),
+                _ = effects.join_next(), if !effects.is_empty() => {},
                 r = requests.recv() => match r {
-                    Some(Request::Effect(e)) => { tokio::spawn(app.clone().effect(e)); }
+                    Some(Request::Effect(e)) => { effects.spawn(app.clone().effect(e)); }
                     Some(Request::Open(o)) => { tokio::spawn(app.clone().open(o)); }
                     None => break Err(format!("disconnected from the core: {}", provider.failure().unwrap_or_default())),
                 },
@@ -1001,23 +1030,67 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf, stopping: &mut
             }
         }
     };
-    provider.close();
-    let clients = app.state.lock().unwrap().begin_shutdown();
     let _ = stop_reconcile.send(true);
-    // Start every detach together: per-session teardown must not multiply the supervisor grace.
-    // Join the reconciler too: an in-flight connect is not necessarily in the snapshot yet.
+    // Both connector-owning paths are joined. The outer lifetime budget bounds the whole
+    // join, including a slow connect or mutex holder; expiry is explicitly unconfirmed.
+    let _ = tokio::join!(reconciler, close_registration(&app, effects));
+    ended
+}
+
+async fn close_registration(app: &Arc<App>, mut effects: tokio::task::JoinSet<()>) {
+    app.provider.close();
+    let clients = app.state.lock().unwrap().begin_shutdown();
     let mut closing = tokio::task::JoinSet::new();
-    closing.spawn(async move { let _ = reconciler.await; });
     for c in clients {
         closing.spawn(async move { c.close().await });
     }
+    // A spawn effect may be waiting on a connect outside the snapshot. Keep it owned until
+    // its late publisher rejects stopping and closes/reaps that client, too.
+    effects.detach_all();
     while closing.join_next().await.is_some() {}
-    ended
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn fixture_config(root: &std::path::Path, socket: &str) -> tmux::Config {
+        let wrapper = root.join("tmux");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_tmux_cc.py");
+        test_script::write_executable(&wrapper, format!("#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
+            test_python::python().replace('\'', "'\\''"), fixture.to_string_lossy().replace('\'', "'\\''")).as_bytes());
+        let mut config = tmux::Config::new(root.join(socket), "work");
+        config.binary = wrapper;
+        config
+    }
+
+    #[cfg(unix)]
+    async fn fixture_client(root: &std::path::Path, socket: &str) -> Client {
+        Client::connect(fixture_config(root, socket)).await.unwrap()
+    }
+
+    #[cfg(unix)]
+    async fn fixture_app(root: &std::path::Path, client: &Client) -> Arc<App> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (io, core) = tokio::io::duplex(65536);
+        tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(core);
+            let mut lines = BufReader::new(r).lines();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let result = if request["method"] == "provider.register" { json!({"provider":"fixture", "generation":1}) } else { json!({}) };
+                if w.write_all(format!("{}\n", json!({"jsonrpc":"2.0", "id":request["id"], "result":result})).as_bytes()).await.is_err() { return; }
+            }
+        });
+        let (provider, _requests) = Provider::connect(io, Config::new("fixture", client.instance(), capabilities())).await.unwrap();
+        Arc::new(App {
+            provider, bin: root.join("tmux"), socket: root.join("s"), spawn_session: "work".into(),
+            default_shell: "/bin/sh".into(), state: Mutex::new(State::default()),
+            reconciling: tokio::sync::Mutex::new(()), reconcile: Notify::new(), instance: client.instance().into(),
+            lost: Notify::new(), lost_flag: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
 
     #[cfg(unix)]
     #[tokio::test]
@@ -1026,24 +1099,18 @@ mod tests {
         use std::task::Poll;
 
         let root = tempfile::Builder::new().prefix("pt-exit").tempdir().unwrap();
-        let wrapper = root.path().join("tmux");
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_tmux_cc.py");
-        test_script::write_executable(&wrapper, format!("#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
-            test_python::python().replace('\'', "'\\''"), fixture.to_string_lossy().replace('\'', "'\\''")).as_bytes());
-        let mut config = tmux::Config::new(root.path().join("s"), "work");
-        config.binary = wrapper;
-        let client = Client::connect(config).await.unwrap();
+        let client = fixture_client(root.path(), "s").await;
         let mut notes = client.notifications();
         let mut state = State::default();
-        state.clients.insert("work".into(), client.clone());
+        let id = state.publish_client("work", &client).unwrap();
 
         // Inject the watcher's native Exit transition before allowing the client actor any
         // teardown progress on this current-thread runtime. No timing race or native SIGSTOP
         // is needed: Exit is NOT the later Disconnected/closed completion witness.
-        assert!(!state.client_lifecycle("work", &Notification::Exit(Vec::new())));
+        assert!(!state.client_lifecycle("work", id, &Notification::Exit(Vec::new())));
         assert!(state.clients.is_empty(), "an exiting client is not a usable session attachment");
         assert_eq!(state.closing_clients.len(), 1);
-        assert!(!state.client_lifecycle("work", &Notification::Exit(Vec::new())));
+        assert!(!state.client_lifecycle("work", id, &Notification::Exit(Vec::new())));
         let clients = state.begin_shutdown(); // lifetime EOF snapshots after Exit, before completion
         assert_eq!(clients.len(), 1, "EOF must join the actor removed from the active map");
         let mut close = Box::pin(clients[0].close());
@@ -1055,9 +1122,117 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), close).await.unwrap();
         let disconnected = notes.recv().await.unwrap();
         assert!(matches!(disconnected, Notification::Disconnected { .. }));
-        assert!(state.client_lifecycle("work", &disconnected));
+        assert!(state.client_lifecycle("work", id, &disconnected));
         assert!(state.closing_clients.is_empty());
         assert!(state.begin_shutdown().is_empty(), "completed actors need no further join");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn failed_connect_returns_only_after_its_control_actor_is_reaped() {
+        let root = tempfile::Builder::new().prefix("pt-init").tempdir().unwrap();
+        std::fs::write(root.path().join("s.conf"), r#"{"bad_identity":true}"#).unwrap();
+        let result = Client::connect(fixture_config(root.path(), "s")).await;
+        assert!(matches!(result, Err(tmux::Error::Protocol(_))));
+        let pid = std::fs::read_to_string(root.path().join("s.connecting.work")).unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "an error result must not outlive its actor's reap");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn late_publication_and_stale_disconnect_cannot_erase_another_attachment() {
+        let root = tempfile::Builder::new().prefix("pt-late").tempdir().unwrap();
+        let a = fixture_client(root.path(), "a").await;
+        let b = fixture_client(root.path(), "b").await;
+        let mut state = State::default();
+        let a_id = state.publish_client("work", &a).unwrap();
+        assert!(state.publish_client("work", &b).is_none(), "late B must not replace active A");
+        state.client_lifecycle("work", a_id, &Notification::Exit(Vec::new()));
+        assert!(state.publish_client("work", &b).is_none(), "late B must not replace closing A");
+        a.close().await;
+        let disconnected = Notification::Disconnected { reason: "fixture child reaped".into() };
+        state.client_lifecycle("work", a_id, &disconnected);
+        let b_id = state.publish_client("work", &b).unwrap();
+        assert_ne!(a_id, b_id);
+        state.client_lifecycle("work", a_id, &Notification::Exit(Vec::new()));
+        state.client_lifecycle("work", a_id, &disconnected);
+        assert_eq!(state.clients["work"].id, b_id, "stale A must not remove active B");
+        state.client_lifecycle("work", b_id, &Notification::Exit(Vec::new()));
+        state.client_lifecycle("work", a_id, &disconnected);
+        assert_eq!(state.closing_clients["work"].id, b_id, "stale A must not remove closing B");
+        let closing = state.begin_shutdown();
+        assert_eq!(closing.len(), 1, "EOF retains B through its own teardown");
+        assert!(state.publish_client("other", &b).is_none(), "stopping rejects any new publication");
+        for client in closing { client.close().await; }
+        state.client_lifecycle("work", b_id, &disconnected);
+        assert!(state.begin_shutdown().is_empty());
+    }
+
+    #[cfg(unix)]
+    async fn spawn_reconcile_at_eof(times_out: bool) {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+        let root = tempfile::Builder::new().prefix("pt-spawn").tempdir().unwrap();
+        std::fs::write(root.path().join("s.conf"), r#"{"spawn_gone":true}"#).unwrap();
+        let work = fixture_client(root.path(), "s").await;
+        let app = fixture_app(root.path(), &work).await;
+        let work_id = app.state.lock().unwrap().publish_client("work", &work).unwrap();
+        std::fs::write(root.path().join("s.conf"), r#"{"spawn_gone":true,"sessions":["work","other"],"gated_session":"other"}"#).unwrap();
+        let mut effects = tokio::task::JoinSet::new();
+        let spawning = app.clone();
+        effects.spawn(async move { let _ = spawning.spawn(&json!({"argv":["/bin/sh"]})).await; });
+        let connecting = root.path().join("s.connecting.other");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !connecting.exists() { tokio::time::sleep(Duration::from_millis(5)).await; }
+        }).await.expect("spawn's reconcile reached the gated connect");
+        assert!(app.reconciling.try_lock().is_err(), "spawn holds the shared reconciliation guard");
+        let competing = app.clone();
+        let (queued, waiting) = tokio::sync::oneshot::channel();
+        effects.spawn(async move { let _ = queued.send(()); let _ = competing.reconcile(false).await; });
+        waiting.await.unwrap(); // competing pass has polled and is blocked by the same guard
+
+        // The earlier attachment can finish before EOF while the new connector still owns
+        // a child outside both maps. Only joining the effect path can observe its cleanup.
+        app.state.lock().unwrap().client_lifecycle("work", work_id, &Notification::Exit(Vec::new()));
+        work.close().await;
+        app.state.lock().unwrap().client_lifecycle("work", work_id, &Notification::Disconnected { reason:"reaped".into() });
+        assert!(app.state.lock().unwrap().clients.is_empty());
+        let mut shutdown = Box::pin(async { close_registration(&app, effects).await; Ok(()) });
+        poll_fn(|cx| {
+            assert!(shutdown.as_mut().poll(cx).is_pending(), "EOF cannot complete while spawn's connect is held");
+            Poll::Ready(())
+        }).await;
+        assert!(app.state.lock().unwrap().stopping, "stop is published before waiting on the holder");
+        if times_out {
+            tokio::time::pause();
+            let mut bounded = Box::pin(finish_lifetime(&mut shutdown));
+            poll_fn(|cx| { assert!(bounded.as_mut().poll(cx).is_pending()); Poll::Ready(()) }).await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(bounded.await.unwrap_err().contains("control-client exit unconfirmed"));
+            tokio::time::resume();
+            assert!(app.state.lock().unwrap().stopping, "expiry never reopens publication");
+        }
+        std::fs::write(root.path().join("s.release.other"), b"continue").unwrap();
+        tokio::time::timeout(Duration::from_secs(1), shutdown).await.unwrap().unwrap();
+        let state = app.state.lock().unwrap();
+        assert!(state.clients.is_empty() && state.closing_clients.is_empty(), "late connector closed instead of publishing");
+        #[cfg(target_os = "linux")]
+        {
+            let pid = std::fs::read_to_string(connecting).unwrap();
+            assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "late control child was reaped before completion");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn eof_joins_spawn_reconcile_in_flight_and_fences_queued_reconcile() {
+        spawn_reconcile_at_eof(false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn eof_reports_unconfirmed_when_spawn_connect_exceeds_cleanup_budget() {
+        spawn_reconcile_at_eof(true).await;
     }
 
     #[test]

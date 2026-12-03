@@ -209,7 +209,6 @@ impl Client {
             config.command_timeout,
             reader,
         ));
-        ready_rx.await.map_err(|_| Error::Disconnected)??;
         let mut client = Self {
             commands,
             close,
@@ -222,25 +221,35 @@ impl Client {
             config: Arc::new(config.clone()),
             recovery: Arc::new(tokio::sync::Mutex::new(())),
         };
-        // A server-only nonce survives reconnects, but not server restart (unlike reused %N ids).
-        // Native set-option -o performs the conditional assignment atomically on the server.
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|e| Error::Invalid(e.to_string()))?;
-        let nonce: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        match client.command(&["set-option", "-s", "-o", "@vqro_control_instance", &nonce]).await {
-            Ok(_) => {}
-            Err(Error::Rejected(lines)) if lines == [b"already set: @vqro_control_instance".to_vec()] => {}
-            Err(e) => return Err(e),
+        let initialized = async {
+            ready_rx.await.map_err(|_| Error::Disconnected)??;
+            // A server-only nonce survives reconnects, but not server restart (unlike reused %N ids).
+            // Native set-option -o performs the conditional assignment atomically on the server.
+            let mut random = [0u8; 16];
+            getrandom::fill(&mut random).map_err(|e| Error::Invalid(e.to_string()))?;
+            let nonce: String = random.iter().map(|b| format!("{b:02x}")).collect();
+            match client.command(&["set-option", "-s", "-o", "@vqro_control_instance", &nonce]).await {
+                Ok(_) => {}
+                Err(Error::Rejected(lines)) if lines == [b"already set: @vqro_control_instance".to_vec()] => {}
+                Err(e) => return Err(e),
+            }
+            let identity = client.command(&["display-message", "-p", "#{pid}:#{start_time}:#{@vqro_control_instance}"]).await?;
+            client.instance = String::from_utf8(identity.into_iter().next().ok_or_else(|| Error::Protocol("empty server identity".into()))?)
+                .map_err(|_| Error::Protocol("invalid server identity".into()))?;
+            if !client.instance.ends_with(&nonce)
+                && client.instance.rsplit(':').next().is_none_or(|n| n.len() != 32 || !n.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(Error::Protocol("missing server-lifetime nonce".into()));
+            }
+            client.command(&["refresh-client", "-f", &format!("pause-after={}", config.pause_after)]).await?;
+            Ok(())
+        }.await;
+        if let Err(error) = initialized {
+            // A joined connector is not quiescent if its failed initialization left an actor
+            // still reaping. Return errors only after that owned control child is closed too.
+            client.close().await;
+            return Err(error);
         }
-        let identity = client.command(&["display-message", "-p", "#{pid}:#{start_time}:#{@vqro_control_instance}"]).await?;
-        client.instance = String::from_utf8(identity.into_iter().next().ok_or_else(|| Error::Protocol("empty server identity".into()))?)
-            .map_err(|_| Error::Protocol("invalid server identity".into()))?;
-        if !client.instance.ends_with(&nonce)
-            && client.instance.rsplit(':').next().is_none_or(|n| n.len() != 32 || !n.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err(Error::Protocol("missing server-lifetime nonce".into()));
-        }
-        client.command(&["refresh-client", "-f", &format!("pause-after={}", config.pause_after)]).await?;
         Ok(client)
     }
     pub fn instance(&self) -> &str {

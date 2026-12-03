@@ -40,7 +40,14 @@ concurrent control-client closes, bounded to one second after EOF (inside the su
 read end until its owned control child has been killed/reaped, then joins reader cancellation.
 Native `Exit` is earlier than that completion: the provider moves that handle from active sessions
 to a separate closing set, retained until `Disconnected`. EOF snapshots both sets. A session still
-closing cannot be reattached, so an old actor's completion cannot remove a newer attachment.
+closing cannot be reattached. Every attachment has a registration-local id: lifecycle notes remove
+only that matching handle, never a newer attachment of the same session. All reconciliation passes
+(including spawn effects) share one async mutex, and publication repeats the stopping/active/closing
+checks under the state lock. A rejected late connector closes/reaps its own client before returning.
+Both the background reconciler and effect-task JoinSet are joined at EOF; joining only the former
+does not cover spawn's connection path. The one-second outer cleanup budget includes pending
+connects and mutex waiters; expiry remains unconfirmed. Failed connection initialization also waits
+for its owned actor's close before returning an error.
 Close does not stop the server or its terminals and never replays pending effects.
 
 A separate native `detach-client` command is unnecessary: it can queue behind stalled native work,
@@ -63,3 +70,15 @@ takes the EOF snapshot before allowing actor teardown to run. It requires the cl
 the snapshot, observes its close still pending, and retains ownership until real `Disconnected`
 after close completes. This tests the membership seam deterministically, not a claimed native
 survivor reproduction for that narrow interleaving.
+
+A further call-site audit found concurrent reconciliation from detached spawn effects. The
+`late_publication_and_stale_disconnect_cannot_erase_another_attachment` control covers A active,
+A Exit with B late publication, then stale A lifecycle notes against active and closing B.
+`eof_joins_spawn_reconcile_in_flight_and_fences_queued_reconcile` runs the actual spawn/reconcile
+path with a fixture attachment held before its startup reply; EOF must stay pending outside both
+client maps until that effect's late connector closes/reaps. A competing pass queues on the same
+mutex and must not start another connect after stopping. The timeout variant advances Tokio's
+clock through the actual one-second lifetime wrapper, requires an explicit unconfirmed error,
+then releases the connector and observes late cleanup while the test runtime remains alive.
+These are deterministic ownership/deadline controls, not a claim of physical timer preemption or
+late cleanup after the provider process has already exited.

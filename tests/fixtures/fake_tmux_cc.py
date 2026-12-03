@@ -8,9 +8,13 @@ The client clears its environment, so settings come from `SOCKET.conf` (JSON):
   {"attach_delay": 0.3}          -- sleep before the attach block (a slow start or a busy host).
   {"spawn_gone": true}         -- provider fixture: a session exists, new-window succeeds,
                                      but list-panes sees no pane (already exited after sizing).
+  {"sessions": ["work", "other"], "gated_session": "other"} -- record a connecting PID before
+                                     attach, then wait for SOCKET.release.other.
+  {"bad_identity": true}      -- fail nonce validation while the control child still runs.
 Every control command line is appended to `SOCKET.log`.
 """
 import json
+import os
 import shlex
 import sys
 import time
@@ -23,7 +27,7 @@ except FileNotFoundError:
     conf = {}
 if conf.get("spawn_gone") and "-C" not in sys.argv:
     if "list-sessions" in sys.argv:
-        print("work")
+        print("\n".join(conf.get("sessions", ["work"])))
     elif "-V" in sys.argv:
         print("tmux 3.7b")
     elif "show-options" in sys.argv:
@@ -48,6 +52,13 @@ def block(lines, error=False):
     out.flush()
 
 
+if "-C" in sys.argv:
+    session = sys.argv[sys.argv.index("-t") + 1]
+    with open(socket + ".connecting." + session, "w") as marker:
+        marker.write(str(os.getpid()))
+    if conf.get("gated_session") == session:
+        while not os.path.exists(socket + ".release." + session):
+            time.sleep(.005)
 time.sleep(conf.get("attach_delay", 0))
 block([])  # the attach block
 options = {}
@@ -65,7 +76,7 @@ for raw in sys.stdin.buffer:
         text = args[-1]
         if "#{pid}" in text:
             nonce = "0" * 32 if conf.get("spawn_gone") else options.get('@vqro_control_instance', '')
-            text = f"4242:1700000000:{nonce}"
+            text = "missing-native-nonce" if conf.get("bad_identity") else f"4242:1700000000:{nonce}"
         block([text])
     elif command == "set-option":
         name, value = args[-2], args[-1]
