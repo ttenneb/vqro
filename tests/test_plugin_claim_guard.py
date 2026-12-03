@@ -21,7 +21,7 @@ class PluginClaimGuard(unittest.TestCase):
     def setUp(self):
         self.make()
 
-    def make(self, *, package=True, selection='installed'):
+    def make(self, *, package=True, selection='installed', follow_current=False):
         self.n = 0
         self.config = {'doc/principals/owner': {'value': 'p:owner', 'version': 1},
                        'doc/agents/grants/worker': {'version': 1, 'value': {'who': 'p:worker', 'can': ['receive'], 'on': 'agent:r1', 'until_ms': None}}}
@@ -53,6 +53,7 @@ class PluginClaimGuard(unittest.TestCase):
                            'expect': self.engine.scope_preview('workspace')['expect']}, OWNER)
         op = self.op()
         self.sent = self.engine.send({'op': op, 'submission': op, 'to': 'r1', 'mode': 'boundary',
+                                     'follow_current_session': follow_current,
                                      'content': [{'type': 'text', 'text': 'private fixture'}]}, OWNER)
 
     def op(self):
@@ -115,6 +116,51 @@ class PluginClaimGuard(unittest.TestCase):
         self.assertEqual(len(self.engine.take(self.args(), WORKER)['records']), 1)
         self.make(package=False)
         self.assertEqual(len(self.engine.take(self.args(), WORKER)['records']), 1)
+
+    def assert_no_content(self):
+        try:
+            result = self.engine.take(self.args(), WORKER)
+        except PolicyError:
+            return
+        self.assertEqual(result['records'], [])
+        self.assertNotEqual(self.engine.get(self.sent['delivery'])['state'], 'claimed')
+
+    def test_fresh_unavailable_or_new_session_never_reuses_cached_facts(self):
+        for changed in ('unavailable', 'session'):
+            with self.subTest(changed=changed):
+                self.make()
+                fresh = copy.deepcopy(self.resources)
+                if changed == 'unavailable': fresh['r1']['available'] = False
+                else: fresh['r1']['data']['agent']['session'] = {'id': 'session-B'}
+                self.engine.plugin_cut = lambda: {'entries': copy.deepcopy(self.authoritative), 'resources': copy.deepcopy(fresh)}
+                self.assert_no_content()
+
+    def test_two_individually_inadmissible_cuts_cannot_be_mixed_to_claim(self):
+        def cut_then_notification():
+            entries = copy.deepcopy(self.authoritative)
+            fresh = copy.deepcopy(self.resources); fresh['r1']['available'] = False
+            self.authoritative[REGISTRY]['value']['profiles'][0]['features']['inbox'] = False
+            self.config[REGISTRY]['value']['profiles'][0]['features']['inbox'] = False
+            self.resources['r1']['available'] = True
+            return {'entries': entries, 'resources': fresh}
+        self.engine.plugin_cut = cut_then_notification
+        self.assert_no_content()
+
+    def test_claim_attempt_uses_the_same_fresh_follow_current_session(self):
+        self.make(follow_current=True)
+        fresh = copy.deepcopy(self.resources); fresh['r1']['data']['agent']['session'] = {'id': 'session-B'}
+        self.engine.plugin_cut = lambda: {'entries': copy.deepcopy(self.authoritative), 'resources': fresh}
+        result = self.engine.take(self.args(), WORKER)
+        self.assertEqual(len(result['records']), 1)
+        self.assertEqual(self.engine.get(self.sent['delivery'])['attempt']['session'], 'session-B')
+
+    def test_native_package_origin_vetoes_legacy_shaped_durable_records(self):
+        self.make(package=False)
+        value = profile(); value['features']['inbox'] = False
+        parsed = plugin.parse_registry({'v': 2, 'profiles': [value]})['profiles']['p']
+        self.resources['r1']['data']['agent'].update(plugin_contract=1, plugin_binding=plugin.binding_for(parsed, 'installed'))
+        self.authoritative[REGISTRY] = {'version': 1, 'value': {'v': 2, 'profiles': [value]}}
+        self.assert_no_content()
 
     def test_production_cut_refreshes_and_refuses_degraded_state(self):
         import threading

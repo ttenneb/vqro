@@ -300,13 +300,17 @@ Candidate payload inside the existing terminal.observe envelope, for runtime/gen
 ```json
 {
   "v": 1, "profile": "<id>", "profile_revision": 1,
-  "family": "pi", "native_mode": "tui", "root": "native-root",
+  "family": "pi", "native_mode": "tui", "native_version": "0.87.0", "root": "native-root",
   "writer": {"id": "<bounded producer nonce>", "seq": 1, "ordering": "unreported"},
   "event": "<actual native event>", "state": "running",
   "coverage": "partial", "session": {"id": "<native id>"}
 }
 ```
 
+Both identity and state carry `native_version:string|null`: Pi uses the exact public runtime SDK VERSION
+export (the same constant as native --version), NOT ctx/session-format version, package.json reads, argv,
+a probe or installed metadata. Missing/unknown is null and leaves Pi inactive. Claude/Codex hooks retain
+null when unreported. C passes native_version and actual mode to A's shared selector for comparison.
 State vocabulary is existing running/requires_action/idle plus unknown; native_mode may be not-reported.
 Exact native event-to-state mappings and session/writer availability must be accepted from B/C/D inventories,
 not invented to populate this example. A missing native id or stronger state mapping remains unknown. Pi

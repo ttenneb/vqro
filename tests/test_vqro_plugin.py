@@ -70,6 +70,9 @@ class PluginPolicy(unittest.TestCase):
             cat = catalogue(); cat['runtimes']['pi']['features']['state']['qualification'][0][field] = changed
             self.assertFalse(plugin.state_projection(self.parsed(), cat, native_tuple())['admitted'], field)
         self.assertFalse(plugin.state_projection(self.parsed(), {'v': 2, 'runtimes': {}}, native_tuple())['admitted'])
+        for version in ('new', None, '', True):
+            facts = native_tuple(); facts['native_version'] = version
+            self.assertFalse(plugin.state_projection(self.parsed(), catalogue(), facts)['admitted'])
 
     def test_schema_unknowns_and_malformed_values_fail_closed(self):
         for value in ({'v': True, 'profiles': []}, {'v': 3, 'profiles': []},
@@ -95,6 +98,7 @@ class PluginPolicy(unittest.TestCase):
         parsed = self.parsed(value)
         result = plugin.installed_facts(parsed, event='agent_start', reported_mode='tui', reported_version='0.87.0')
         self.assertEqual(result['version_provenance'], 'installed-config')
+        self.assertEqual(result['native_version'], '0.87.0')
         self.assertTrue(plugin.state_projection(parsed, catalogue(), result)['admitted'])
         for reported in ('rpc', None, ''):
             with self.assertRaises(plugin.PluginPolicyError): plugin.installed_facts(parsed, reported_mode=reported)

@@ -992,15 +992,15 @@ class Coordinator:
             if count:
                 self.wake(agent, count)  # count only; never content
 
-    def _facts(self, agent):
-        resource = self.resources().get(agent)
+    def _facts(self, agent, *, resource_cut=None):
+        resource = (self.resources() if resource_cut is None else resource_cut).get(agent)
         native = ((resource or {}).get("data") or {}).get("agent") or {}
         return resource, native
 
     def _caps(self, resource, native):
         return native.get("caps") or {}
 
-    def _eligibility(self, record, policy, *, at=None, ordering_heads=None, frozen=None):
+    def _eligibility(self, record, policy, *, at=None, ordering_heads=None, frozen=None, resource_cut=None):
         agent = record["to"]["agent"]
         archived = (self._archive_frozen("message/" + record["delivery"]) if frozen is None
                     else "message/" + record["delivery"] in frozen)
@@ -1013,7 +1013,7 @@ class Coordinator:
             return "agent_retired"
         if stone.get("lifecycle") == "ended":
             return "agent_ended"
-        resource, native = self._facts(agent)
+        resource, native = self._facts(agent, resource_cut=resource_cut)
         lifecycle = native.get("lifecycle", "live")
         if lifecycle == "ended":
             return "agent_ended"
@@ -1102,9 +1102,9 @@ class Coordinator:
             return "agent_busy"
         return None
 
-    def _claim(self, work, record, *, consumer=None, at=None):
+    def _claim(self, work, record, *, consumer=None, at=None, resource_cut=None):
         agent = record["to"]["agent"]
-        resource, native = self._facts(agent)
+        resource, native = self._facts(agent, resource_cut=resource_cut)
         observed_session = (native.get("session") or {}).get("id")
         effective_session = observed_session if record.get("follow_current_session") else record["to"]["session"]
         if observed_session != effective_session or resource is None or resource.get("incarnation", "") != record["to"]["incarnation"]:
@@ -1367,7 +1367,7 @@ class Coordinator:
     def _pull_policy(self, requested, agent, context):
         # _mutate has ALREADY handled known operation IDs. This cut applies ONLY
         # to new claims, never reports/reconciliation or recovery of admitted work.
-        from vqro_plugin import resolve_launch_binding, new_claim_policy, PluginPolicyError
+        from vqro_plugin import resolve_launch_binding, new_claim_policy, parse_binding, PluginPolicyError
         try:
             cut = self.plugin_cut() if self.plugin_cut else {'entries': self.config(), 'resources': self.resources()}
             if not isinstance(cut, dict) or not isinstance(cut.get('entries'), dict) or not isinstance(cut.get('resources'), dict):
@@ -1400,6 +1400,13 @@ class Coordinator:
             legacy_validated = (resource.get('kind') == 'agent' or
                                 resource.get('kind') == 'terminal' and declared_pull)
             binding = resolve_launch_binding(declaration, restored, legacy_validated=legacy_validated)
+            if 'plugin_contract' in native or 'plugin_binding' in native:
+                # Native evidence is never a grant, but contradictory package origin
+                # must veto a legacy downgrade even when a declaration dict exists.
+                if type(native.get('plugin_contract')) is not int or native['plugin_contract'] != 1:
+                    raise PluginPolicyError('native_package_origin_invalid')
+                if parse_binding(native.get('plugin_binding')) != binding:
+                    raise PluginPolicyError('native_package_origin_conflict')
             catalogue = self.plugin_catalogue() if binding['kind'] == 'package' else None
             registry = (entries.get('doc/settings/agent-integrations') or {}).get('value')
             new_claim_policy(declaration, restored, registry, catalogue, {'legacy_validated': legacy_validated})
@@ -1460,7 +1467,8 @@ class Coordinator:
             heads, frozen = self._ordering_heads(records), self._frozen_records(work.rows)
             for record in records:
                 if (record["to"]["agent"] != agent or record["state"] not in PENDING
-                        or self._eligibility(record, policy, at=at, ordering_heads=heads, frozen=frozen) is not None):
+                        or self._eligibility(record, policy, at=at, ordering_heads=heads, frozen=frozen,
+                                             resource_cut=policy.resources) is not None):
                     continue
                 reason = "unsupported_content" if any(block["type"] not in accept for block in record["content"]) else (
                     "too_large_for_consumer" if encoded(record["content"]) > max_bytes else None)
@@ -1480,7 +1488,7 @@ class Coordinator:
                 if record is None:
                     break
                 eligible.remove(record)
-                claimed = self._claim(work, record, consumer=consumer, at=at)
+                claimed = self._claim(work, record, consumer=consumer, at=at, resource_cut=policy.resources)
                 if claimed is None:
                     if changed_bytes() > 112 * 1024:
                         work.changes.pop("message/" + record["delivery"], None)

@@ -165,6 +165,10 @@ def installed_facts(profile, *, event=None, reported_mode=_NOT_PROVIDED, reporte
         _require(_text(reported_version, 128), 'runtime_version_unknown')
         _require(reported_version == raw['version_stdout'], 'runtime_version_changed')
     facts = {key: raw[key] for key in ('runtime', 'version_stdout', 'platform', 'native_mode', 'activation_source')}
+    if reported_version is not _NOT_PROVIDED:
+        facts['native_version'] = reported_version
+    elif profile['family'] != 'pi':
+        facts['native_version'] = None
     facts['executable_identity'] = _executable_identity(raw.get('executable_identity'), len(profile['executable_argv']))
     facts['version_provenance'] = 'installed-config'
     if event is not None:
@@ -224,7 +228,9 @@ def feature_projection(profile, feature, catalogue, facts):
     """Policy only; facts/catalogue must come from the caller's admitted source, never user flags."""
     package = profile['package'] or {}
     result = {'profile': profile['id'], 'profile_revision': profile['revision'], 'runtime': profile['runtime'],
-              'family': profile['family'], 'native_mode': profile['native_mode'], 'package_id': package.get('id'),
+              'family': profile['family'], 'native_mode': profile['native_mode'],
+              'native_version': facts.get('native_version') if isinstance(facts, dict) and _text(facts.get('native_version'), 128) else None,
+              'package_id': package.get('id'),
               'asset_revision': profile['installed_asset_revision'], 'feature': feature,
               'requested': profile['features'].get(feature, False), 'supported': False, 'qualified': False,
               'admitted': False, 'reasons': [],
@@ -233,6 +239,11 @@ def feature_projection(profile, feature, catalogue, facts):
         result['reasons'] = ['feature_unknown']; return result
     if not isinstance(facts, dict) or facts.get('runtime') != profile['runtime'] or facts.get('native_mode') != profile['native_mode']:
         result['reasons'] = ['native_tuple_unknown']; return result
+    if profile['family'] == 'pi' and 'native_version' in facts:
+        if not _text(facts['native_version'], 128):
+            result['reasons'] = ['runtime_version_unknown']; return result
+        if facts['native_version'] != facts.get('version_stdout'):
+            result['reasons'] = ['runtime_version_changed']; return result
     if feature == 'shared_tasks':
         result['reasons'] = ['feature_locked_off']; return result
     if feature == 'accounts' and (profile['runtime'] != 'pi1' or facts.get('version_stdout') != '1.5.2'):
