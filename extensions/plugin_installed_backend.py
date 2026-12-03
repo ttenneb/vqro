@@ -48,17 +48,32 @@ def policy_paths(runtime, config_dir):
 
 def _entry_members(fd, links):
     """Check the retained owned entry-directory descriptor, never pathname enumeration."""
-    before = os.fstat(fd)
-    if set(os.listdir(fd)) != {'index.ts'}:
-        raise PackageChanged('installed_entry_directory_changed')
-    entry = os.stat('index.ts', dir_fd=fd, follow_symlinks=False)
-    if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
-        raise PackageChanged('installed_entry_directory_changed')
-    after = os.fstat(fd)
-    stable = lambda meta: (meta.st_dev, meta.st_ino, meta.st_mtime_ns, meta.st_ctime_ns)
-    if stable(before) != stable(after):
+    stable = lambda meta: (meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns,
+                           meta.st_ctime_ns, meta.st_mode, meta.st_uid, meta.st_nlink)
+    before = stable(os.fstat(fd))
+    # A dup shares a directory offset. Open '.' relative to the retained FD for
+    # an independent fresh enumeration, without reopening a mutable pathname.
+    fresh = os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    try:
+        names = tuple(sorted(os.listdir(fresh)))
+        if names != ('index.ts',):
+            raise PackageChanged('installed_entry_directory_changed')
+        entry = os.stat('index.ts', dir_fd=fresh, follow_symlinks=False)
+        if not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+            raise PackageChanged('installed_entry_directory_changed')
+        if stable(os.fstat(fresh)) != before:
+            raise PackageChanged('installed_entry_directory_changed')
+    finally:
+        os.close(fresh)
+    if stable(os.fstat(fd)) != before:
         raise PackageChanged('installed_entry_directory_changed')
     Files._verify(links)
+    return before, names, stable(entry)
+
+
+def _entry_members_unchanged(fd, links, initial):
+    if _entry_members(fd, links) != initial:
+        raise PackageChanged('installed_entry_directory_changed')
 
 
 def retain_pi_entry_directory(config_dir, stack):
@@ -67,9 +82,10 @@ def retain_pi_entry_directory(config_dir, stack):
     parent, links = Files()._parent(Path(config_dir) / 'extensions/vqro/index.ts', stack)
     if parent is None:
         raise PackageChanged('installed_entry_directory_unavailable')
-    _entry_members(parent, links)
-    # Keep the descriptor and repeat membership/identity after all byte reads.
-    stack.callback(_entry_members, parent, links)
+    initial = _entry_members(parent, links)
+    # Keep the descriptor and compare both independent membership/identity
+    # snapshots after all byte reads, before closing any retained descriptor.
+    stack.callback(_entry_members_unchanged, parent, links, initial)
 
 
 def _path(value):

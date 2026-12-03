@@ -79,6 +79,30 @@ class BackendSnapshot(unittest.TestCase):
             with self.assertRaises(backend.PackageChanged): self.verify()
         self.assertTrue(all(type(call.args[0]) is int for call in listing.call_args_list))
 
+    def test_frontend_final_fresh_enumeration_refuses_late_extra(self):
+        from agent_integrations_assets import Unsupported
+        original = self.package.assets.files.read
+        def drift(path, **kwargs):
+            result = original(path, **kwargs)
+            if Path(path) == self.package.entry:
+                (self.package.entry.parent / 'late.ts').write_bytes(b'late')
+            return result
+        with mock.patch.object(self.package.assets.files, 'read', side_effect=drift):
+            with self.assertRaises(Unsupported): self.package.snapshot()
+
+    def test_identity_change_refuses_even_when_names_and_bytes_remain_identical(self):
+        original = backend._read
+        def drift(*args):
+            result = original(*args)
+            if str(args[0]) == self.desc['receipt']['path']:
+                entry = self.package.entry
+                replacement = entry.with_name('replacement')
+                replacement.write_bytes(entry.read_bytes()); replacement.chmod(0o600)
+                replacement.replace(entry)
+            return result
+        with mock.patch.object(backend, '_read', side_effect=drift):
+            with self.assertRaises(backend.PackageChanged): self.verify()
+
     def test_shared_writable_state_or_native_ancestry_refuses_both_readers(self):
         from agent_integrations_assets import Unsupported
         for path in (self.state, self.package.entry.parent):

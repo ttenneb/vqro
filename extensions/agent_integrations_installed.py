@@ -47,6 +47,9 @@ def _verify_package(assets, value, store, stack, *, require_resume=False):
     parsed = parse_registry({'v': 2, 'profiles': [value]})['profiles'][value['id']]
     if parsed['legacy'] or not parsed['enabled']:
         raise ValueError('package_disabled_or_legacy')
+    if parsed['family'] == 'pi':
+        from plugin_installed_backend import retain_pi_entry_directory
+        retain_pi_entry_directory(parsed['config_dir'], stack)
     facts = installed_facts(parsed)
     catalogue = assets._catalogue()
     projections = {feature: feature_projection(parsed, feature, catalogue, facts) for feature in FEATURES}
@@ -88,8 +91,6 @@ def _verify_package(assets, value, store, stack, *, require_resume=False):
                 for write in bundle['writes']}
     policies, entry, fragments = [], None, {}
     if parsed['family'] == 'pi':
-        from plugin_installed_backend import retain_pi_entry_directory
-        retain_pi_entry_directory(parsed['config_dir'], stack)
         policies = assets.installed_autoload(value)
         # Pi resolves child package entries before the conventional index.ts.
         # No child manifest belongs to the canonical layout; presence can redirect
