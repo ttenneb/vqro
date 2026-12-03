@@ -85,12 +85,14 @@ class CheckTests(unittest.TestCase):
         clock_setup = clock_finish = ''
         if clocks is not None:
             injected = self.root/'clock-input.json'
+            clocks = {key: dict(value, uncertainty_seconds=value.get('uncertainty_seconds', 0.))
+                      if value.get('status') == 'available' else value for key, value in clocks.items()}
             injected.write_text(json.dumps(clocks))
             reader = self.root/'clock-input.py'
             reader.write_text('import json,sys\nfrom pathlib import Path\n'
                               'samples=json.loads(Path(sys.argv[1]).read_text())\n'
                               'print(json.dumps(samples.get(sys.argv[2]+":"+sys.argv[3], '
-                              '{"status":"available","boottime_seconds":100.,"monotonic_seconds":90.})))\n')
+                              '{"status":"available","boottime_seconds":100.,"monotonic_seconds":90.,"uncertainty_seconds":0.})))\n')
             clock_setup = ('suspend_sample() { python3 ' + shlex.quote(str(reader)) + ' ' +
                            shlex.quote(str(injected)) + ' "$1" "$2"; }\n'
                            'suspend_sample gate start > "$LOGS/gate-clock-start.json"')
@@ -177,9 +179,9 @@ class CheckTests(unittest.TestCase):
         helper = checkout/'scripts/suspend_clock.py'
         helper.write_text('import runpy\nclock=runpy.run_path(' + repr(str(ROOT/'scripts/suspend_clock.py')) + ')\n'
                           'compare=clock["compare"]\n'
-                          'def sample(system): return {"status":"available","boottime_seconds":107.,"monotonic_seconds":90.}\n')
+                          'def sample(system): return {"status":"available","boottime_seconds":107.,"monotonic_seconds":90.,"uncertainty_seconds":0.}\n')
         (self.root/'gate-clock-start.json').write_text(json.dumps(
-            {'status': 'available', 'boottime_seconds': 100., 'monotonic_seconds': 90.}))
+            {'status': 'available', 'boottime_seconds': 100., 'monotonic_seconds': 90., 'uncertainty_seconds': 0.}))
         result = self.receipt(['PASS'], provenance=(checkout, self.root/'target', 'fixture', 'suspend-required', 'Linux'))
         self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
         receipt = json.loads(self.latest.read_text())
@@ -196,6 +198,21 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(receipt['failed'], [])
         self.assertEqual(receipt['suspend']['status'], 'error')
         self.assertNotIn('host suspended', result.stdout)
+
+    def test_uncertain_suspend_check_is_visible_invalid_not_host_suspended(self):
+        uncertain = {'status': 'uncertain', 'boottime_seconds': 100., 'monotonic_seconds': 90.,
+                     'uncertainty_seconds': 2., 'reason': 'suspend check uncertain'}
+        result, receipt, logs = self.gate('step build-zero-warnings true\nstep probe true', mode='quick',
+                                          clocks={'probe:end': uncertain, 'gate:end': uncertain})
+        self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
+        self.assertEqual(receipt['invalid_reason'], 'suspend check uncertain')
+        self.assertEqual(receipt['failed'], [])
+        self.assertEqual(receipt['steps'][1]['reason'], 'suspend check uncertain')
+        self.assertFalse(receipt['steps'][1]['suspend']['suspended'])
+        self.assertEqual(receipt['steps'][1]['suspend']['uncertainty_seconds'], 2.)
+        self.assertIn('suspend check uncertain; uncertainty=2.000000 s', result.stdout)
+        self.assertNotIn('host suspended', result.stdout)
+        self.assertIn('uncertain:2.000000', (logs/'steps.tsv').read_text())
 
     def test_suspend_non_linux_is_explicitly_unavailable(self):
         unavailable = {'status': 'unavailable', 'reason': 'CLOCK_BOOTTIME requires Linux stdlib support'}

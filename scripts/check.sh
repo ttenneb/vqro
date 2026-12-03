@@ -25,7 +25,8 @@ fi
 # a JSON receipt to $CHECK_RECEIPT (default <target>/check-receipt.json), plus an exclusive read-only
 # check-receipt-<commit>-<stamp>.json sibling. Exit 77 means an intentional optional-dependency SKIP,
 # never PASS; skips are non-failing and listed explicitly in the table, summary and receipt.
-# Host suspend invalidates observations (exit 79), separately from product FAIL (1) or SKIP (77).
+# Host suspend or uncertain clock acquisition invalidates observations (exit 79), separately from product FAIL (1)
+# or SKIP (77). The receipt distinguishes "host suspended" from "suspend check uncertain".
 # Needs: cargo, python3, Bash 4.4+; Linux full harnesses pin /usr/bin/tmux 3.7b
 # and ~/.local/bin/herdr-core. Non-Linux skips are recorded, never PASS.
 set -u
@@ -222,7 +223,9 @@ run_step() {
   gap=$(suspend_finish "$name" "$command_rc" "$rc"); clock_rc=$?
   if [ "$clock_rc" -eq 79 ]; then
     result=INVALID
-    if [ "$gap" = unavailable ]; then
+    if [[ "$gap" = uncertain:* ]]; then
+      printf 'INVALID: suspend check uncertain; uncertainty=%s s; command exit=%s; graded exit=%s\n' "${gap#uncertain:}" "$command_rc" "$rc" >> "$log"
+    elif [ "$gap" = unavailable ]; then
       printf 'INVALID: suspend clock observation failed; command exit=%s; graded exit=%s\n' "$command_rc" "$rc" >> "$log"
     else
       printf 'INVALID: host suspended; gap=%s s; command exit=%s; graded exit=%s\n' "$gap" "$command_rc" "$rc" >> "$log"
@@ -242,7 +245,8 @@ show_ready() {
     IFS=$'\t' read -r name result seconds log command_rc graded_rc gap < "$LOGS/step-$NEXT_RESULT.tsv"
     detail=
     if [ "$result" = INVALID ]; then
-      if [ "$gap" = unavailable ]; then detail=" (suspend clock observation failed; command exit=$command_rc)"
+      if [[ "$gap" = uncertain:* ]]; then detail=" (suspend check uncertain; uncertainty=${gap#uncertain:} s; command exit=$command_rc)"
+      elif [ "$gap" = unavailable ]; then detail=" (suspend clock observation failed; command exit=$command_rc)"
       else detail=" (host suspended; gap=$gap s; command exit=$command_rc)"; fi
     fi
     printf '%-28s %s  %4ss%s\n' "$name" "$result" "$seconds" "$detail"
@@ -552,7 +556,8 @@ fi
 LEFT_GAP=$(suspend_finish no-leftover-processes); LEFT_CLOCK_RC=$?
 if [ "$LEFT_CLOCK_RC" -eq 79 ]; then
   LEFT_RESULT=INVALID
-  if [ "$LEFT_GAP" = unavailable ]; then LEFT_DETAIL=' suspend clock observation failed'
+  if [[ "$LEFT_GAP" = uncertain:* ]]; then LEFT_DETAIL=" suspend check uncertain; uncertainty=${LEFT_GAP#uncertain:} s"
+  elif [ "$LEFT_GAP" = unavailable ]; then LEFT_DETAIL=' suspend clock observation failed'
   else LEFT_DETAIL=" host suspended; gap=$LEFT_GAP s"; fi
 elif [ "$LEFT_CLOCK_RC" -ne 0 ]; then
   LEFT_RESULT=INVALID LEFT_GAP=unavailable LEFT_DETAIL=' suspend clock observation failed'
@@ -577,7 +582,7 @@ for s in steps:
         s[key] = int(s[key]) if key in s and s[key] != "-" else None
     if "suspend_gap_seconds" in s:
         value = s["suspend_gap_seconds"]
-        s["suspend_gap_seconds"] = None if value == "unavailable" else float(value)
+        s["suspend_gap_seconds"] = None if value == "unavailable" or value.startswith("uncertain:") else float(value)
     s["suspend"] = suspend_facts(s["name"])
     if s["result"] == "SKIP": s["result"] = "skip"
     facts = Path(logs) / (s["name"] + "-contention.json")
@@ -641,8 +646,12 @@ if len(sys.argv) > 12 and sys.argv[12] == "suspend-required":
     is_invalid = bool(invalid or gate_suspend.get("suspended") or gate_suspend.get("invalid"))
     r.update(result="invalid" if is_invalid else "fail" if failed else "pass", suspend=gate_suspend)
 if is_invalid:
-    r["invalid_reason"] = "host suspended" if gate_suspend.get("suspended") or any(
-        s["suspend"].get("suspended") for s in steps) else "suspend clock observation failed"
+    if gate_suspend.get("suspended") or any(s["suspend"].get("suspended") for s in steps):
+        r["invalid_reason"] = "host suspended"
+    elif gate_suspend.get("status") == "uncertain" or any(s["suspend"].get("status") == "uncertain" for s in steps):
+        r["invalid_reason"] = "suspend check uncertain"
+    else:
+        r["invalid_reason"] = "suspend clock observation failed"
 latest = Path(receipt)
 # Keep Git's full label in the data; tag path separators must not create subdirectories.
 label = commit.replace("/", "_") or "unknown"
@@ -659,7 +668,14 @@ reason = ""
 if is_invalid:
     gaps = [s["suspend"]["gap_seconds"] for s in steps if s["suspend"].get("suspended")]
     gap = gate_suspend.get("gap_seconds") if gate_suspend.get("suspended") else max(gaps, default=None)
-    reason = f"; host suspended; observed gap={gap:.6f} s" if gap is not None else "; invalid clock observation (see steps)"
+    if gap is not None:
+        reason = f"; host suspended; observed gap={gap:.6f} s"
+    elif r["invalid_reason"] == "suspend check uncertain":
+        uncertainties = [entry["uncertainty_seconds"] for entry in [gate_suspend, *(s["suspend"] for s in steps)]
+                         if entry.get("status") == "uncertain"]
+        reason = f"; suspend check uncertain; uncertainty={max(uncertainties):.6f} s"
+    else:
+        reason = "; invalid clock observation (see steps)"
 print(f"{verdict}: {passed}/{len(steps)}, {len(skipped)} skipped{reason}; receipt {receipt}; immutable {immutable}")
 sys.exit(79 if is_invalid else 1 if failed else 0)
 PY
