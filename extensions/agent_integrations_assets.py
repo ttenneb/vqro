@@ -193,6 +193,12 @@ class Assets:
 
     def installed(self, value, store, *, require_resume=False):
         """Read-only restore verification; NEVER run --version or repair a native profile."""
+        if isinstance(value, dict) and value.get('v') == 2:
+            from agent_integrations_installed import verify_package
+            try:
+                return verify_package(self, value, store, require_resume=require_resume)
+            except (ValueError, OSError, KeyError, TypeError, AttributeError, ImportError) as error:
+                raise Unsupported(getattr(error, 'reason', 'package_snapshot_unavailable')) from None
         value = profile(value)
         if (not value['enabled'] or not value['lifecycle_qualified'] or value['native_mode'] != 'tui'
                 or value['runtime'] not in ('pi', 'pi1') or value['family'] != 'pi'):
