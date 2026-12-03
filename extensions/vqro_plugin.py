@@ -13,6 +13,7 @@ FEATURES = ('identity_restore', 'state', 'inbox', 'testing', 'accounts', 'shared
 PACKAGES = {'pi': ('pi', 'vqro.pi'), 'pi1': ('pi', 'vqro.pi1'),
             'claude': ('claude-code', 'vqro.claude-code'), 'codex': ('codex', 'vqro.codex')}
 MAX_REVISION = 2**53 - 1
+_NOT_PROVIDED = object()
 SAFE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
 SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 
@@ -125,6 +126,36 @@ def parse_registry(value):
         _require(parsed['id'] not in profiles, 'duplicate_profile')
         profiles[parsed['id']] = parsed
     return {'v': value['v'], 'profiles': profiles}
+
+
+def installed_facts(profile, *, event=None, reported_mode=_NOT_PROVIDED, reported_version=_NOT_PROVIDED):
+    """Configured install-time tuple, NOT proof of the running executable/version.
+
+    The installer mirrors its verified private receipt only after explicit Preview
+    and final asset verification. Missing legacy tuples require C's existing
+    read-only installed verifier, never a catalogue-first-row guess.
+    """
+    raw = profile['descriptor'].get('installed_native_tuple')
+    _require(isinstance(raw, dict), 'installed_tuple_missing')
+    _require(all(_text(raw.get(key), 128) for key in
+                 ('runtime', 'version_stdout', 'platform', 'native_mode', 'activation_source'))
+             and raw['runtime'] == profile['runtime'] and raw['native_mode'] == profile['native_mode']
+             and raw['activation_source'] == 'installed'
+             and type(raw.get('profile_revision')) is int and raw['profile_revision'] == profile['revision']
+             and raw.get('asset_revision') == profile['installed_asset_revision'], 'installed_tuple_stale')
+    if reported_mode is not _NOT_PROVIDED:
+        _require(_text(reported_mode, 128) and reported_mode == raw['native_mode'], 'reported_mode_mismatch')
+        if profile['family'] == 'pi':
+            _require(_text(reported_version, 128), 'runtime_version_unknown')
+    if reported_version is not _NOT_PROVIDED:
+        _require(_text(reported_version, 128), 'runtime_version_unknown')
+        _require(reported_version == raw['version_stdout'], 'runtime_version_changed')
+    facts = {key: raw[key] for key in ('runtime', 'version_stdout', 'platform', 'native_mode', 'activation_source')}
+    facts['version_provenance'] = 'installed-config'
+    if event is not None:
+        _require(_text(event, 128), 'event_invalid')
+        facts['event'] = event
+    return facts
 
 
 def parse_binding(value):
@@ -243,6 +274,45 @@ def identity_projection(profile, catalogue, facts):
 
 def state_projection(profile, catalogue, facts):
     return feature_projection(profile, 'state', catalogue, facts)
+
+
+def resolve_launch_binding(declaration, restore_record, *, legacy_validated=False):
+    """Only server-admitted durable records classify origin; never caller marker/arguments."""
+    def marked(record):
+        if not isinstance(record, dict):
+            return None
+        if 'plugin_contract' not in record and 'plugin_binding' not in record:
+            return None  # old shape; caller must positively validate the old declaration
+        _require(type(record.get('plugin_contract')) is int and record['plugin_contract'] == 1,
+                 'launch_context_invalid')
+        return parse_binding(record.get('plugin_binding'))
+    expected, saved = marked(declaration), marked(restore_record)
+    if expected is None and saved is None:
+        _require(legacy_validated is True, 'legacy_origin_unverified')
+        return {'v': 1, 'kind': 'legacy'}
+    _require(expected is not None and saved is not None and expected == saved, 'launch_binding_mismatch')
+    _require(legacy_validated is True, 'launch_origin_unverified')
+    return expected
+
+
+def new_claim_policy(declaration, restore_record, registry, catalogue, context):
+    """Fresh NEW-claim policy only; existing claims/operation recovery never call this gate."""
+    _require(isinstance(context, dict), 'launch_context_invalid')
+    binding = resolve_launch_binding(declaration, restore_record,
+                                     legacy_validated=context.get('legacy_validated', False))
+    if binding['kind'] == 'legacy':
+        return {'admitted': True, 'kind': 'legacy', 'reasons': []}
+    profiles = parse_registry(registry)['profiles']
+    current = profiles.get(binding['profile'])
+    _require(current is not None and not current['legacy'], 'package_profile_missing')
+    _require(current['revision'] == binding['profile_revision']
+             and current['package']['id'] == binding['package_id']
+             and current['installed_asset_revision'] == binding['asset_revision'], 'package_binding_stale')
+    facts = declaration.get('plugin_native_tuple')
+    _require(isinstance(facts, dict) and facts.get('activation_source') == binding['selection'], 'native_tuple_unknown')
+    decision = feature_projection(current, 'inbox', catalogue, facts)
+    _require(decision['admitted'], 'plugin_inbox_inactive')
+    return dict(decision, kind='package')
 
 
 def migrate_registry(value, identifier, package):

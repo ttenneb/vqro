@@ -86,6 +86,25 @@ class PluginPolicy(unittest.TestCase):
         value = profile(); value['features']['shared_tasks'] = True
         self.assertFalse(plugin.feature_projection(self.parsed(value), 'shared_tasks', catalogue(), native_tuple())['admitted'])
 
+    def test_install_tuple_is_explicit_bound_configuration_not_runtime_attestation(self):
+        with self.assertRaises(plugin.PluginPolicyError): plugin.installed_facts(self.parsed())
+        value = profile()
+        facts = native_tuple(); facts.pop('event')
+        value['installed_native_tuple'] = dict(facts, profile_revision=2, asset_revision='bundle-1')
+        parsed = self.parsed(value)
+        result = plugin.installed_facts(parsed, event='agent_start', reported_mode='tui', reported_version='0.87.0')
+        self.assertEqual(result['version_provenance'], 'installed-config')
+        self.assertTrue(plugin.state_projection(parsed, catalogue(), result)['admitted'])
+        for reported in ('rpc', None, ''):
+            with self.assertRaises(plugin.PluginPolicyError): plugin.installed_facts(parsed, reported_mode=reported)
+        for reported in ('next', None, ''):
+            with self.assertRaises(plugin.PluginPolicyError):
+                plugin.installed_facts(parsed, reported_mode='tui', reported_version=reported)
+        with self.assertRaises(plugin.PluginPolicyError): plugin.installed_facts(parsed, reported_mode='tui')
+        for key, bad in (('profile_revision', 1), ('asset_revision', 'other'), ('runtime', 'pi1'), ('activation_source', 'injected')):
+            changed = copy.deepcopy(value); changed['installed_native_tuple'][key] = bad
+            with self.assertRaises(plugin.PluginPolicyError): plugin.installed_facts(self.parsed(changed))
+
     def test_binding_dto_distinguishes_legacy_and_package_without_defaulting(self):
         value = {'v': 1, 'kind': 'package', 'profile': 'p', 'profile_revision': 2,
                  'package_id': 'vqro.pi', 'asset_revision': 'bundle-1', 'selection': 'injected'}

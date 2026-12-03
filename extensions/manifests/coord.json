@@ -11,7 +11,9 @@
     "doc/agents/names/*", "doc/agents/members/*", "doc/agents/grants/*", "doc/agents/terminals/*", "doc/agents/request-routes/*", "view/coord-requests-*", "view/coord-status"],
   "needs": [{"cap": "ability/vqro.operational-domains@1", "why": "Requires the generic protected, separately persisted operational domain; unavailable cores fail closed."},
             {"cap": "ability/vqro.principals", "why": "Requires core-resolved callback principals; undeclared calls never gain coordination rights."}],
-  "works_with": [{"cap": "ability/vqro.agents", "suggest": "pi", "why": "Native agent endpoints supply declared delivery and control operations."},
+  "works_with": [{"cap": "doc/settings/agent-integrations", "suggest": "agent-integrations", "why": "Package-bound new claims require current profile feature admission; unbound legacy remains independent."},
+                 {"cap": "doc/agent-restore/views/*", "suggest": "agent-restore", "why": "Cross-check durable package launch bindings without changing admitted-claim recovery."},
+                 {"cap": "ability/vqro.agents", "suggest": "pi", "why": "Native agent endpoints supply declared delivery and control operations."},
                  {"cap": "command/agents.show", "suggest": "agents", "why": "Optional agent UI displays the inbox and scope state."}],
   "contributes": {"commands": ["coord.*: standard coordination operations"], "panels": ["Coordination count-only wake and status data"]}
 }

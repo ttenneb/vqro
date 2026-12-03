@@ -183,6 +183,29 @@ identity_restore, lifecycle/end or resume qualification. Identity OFF + state ON
 identity/restore eligibility; state OFF rejects state even when identity is ON. Session metadata used
 only for state correlation never becomes a restore selection. Legacy v1 projects state OFF.
 
+### Installed tuple provenance (A/C implementation clarification)
+
+New v2 applied profiles carry `installed_native_tuple={runtime,version_stdout,platform,native_mode,
+activation_source:"installed",profile_revision,asset_revision}`. It is mirrored from the private verified
+install receipt only after explicit Preview's native --version/config-layout/qualification match and final
+asset verification. It binds the CURRENT profile revision and measured asset revision. Missing/stale
+mirror => inactive v2 projection, never choose the first catalogue candidate or trust a payload flag.
+
+A's `installed_facts` selects that explicit CONFIGURATION/install-time provenance; it is NOT attestation
+of the running CLI version after a user upgrade. Consumers label this limit and do not claim current-process
+version proof. Packet consumers MUST also pass the actually reported native mode (missing mode refuses,
+not inferred TUI) and actual event to the projection. Where the runtime reports its version natively in observed events (Pi), consumers compare it: mismatch
+makes the feature inactive with "runtime version changed since install, re-verify"; missing expected native
+version stays unknown/inactive, not inherited from configured data. Where the hooks do not report it
+(Claude/Codex), UI explicitly labels the version "as installed" and restore retains the existing approved
+catalogue version_query_argv check before any native resume. Current source/version proof, when available,
+must agree; unknown/new-version tuples never inherit a native qualification. Launch/restore uses C's fresh
+installed/backend asset checks and independently guarded native semantics; metadata does not replace them.
+Legacy profiles use C's existing exact read-only legacy installed-snapshot source, not catalogue enumeration
+as new evidence. Injected package-bound claims instead use the durable declaration's `plugin_native_tuple`
+from its admitted launch snapshot (source injected), not environment/request arguments. No producer profile
+I/O/version probing is introduced.
+
 The whole registry version participates in Preview and restore cuts. Any selection/package/asset change
 increments profile revision. Invalid schema mixtures remain visible as unsupported; no silent
 normalization, config-root substitution or startup migration.

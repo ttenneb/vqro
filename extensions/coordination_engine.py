@@ -84,11 +84,14 @@ class Working:
 
 class Coordinator:
     def __init__(self, store, *, config=None, resources=None, invoke=None, config_apply=None,
-                 clock=None, core_epoch="fixture-core", owner_incarnation=None, wake=None, providers=None):
+                 clock=None, core_epoch="fixture-core", owner_incarnation=None, wake=None, providers=None,
+                 plugin_cut=None, plugin_catalogue=None):
         self.store = store
         self.config = config or (lambda: {})
         self.resources = resources or (lambda: {})
         self.providers = providers or (lambda: {})
+        self.plugin_cut = plugin_cut
+        self.plugin_catalogue = plugin_catalogue or (lambda: None)
         self.invoke = invoke or (lambda target, op, args, deadline_ms: {"outcome": "indeterminate", "error": {"kind": "unavailable"}})
         self.config_apply = config_apply
         self.clock = clock or (lambda: int(time.time() * 1000))
@@ -108,9 +111,11 @@ class Coordinator:
         self._boot()
         self._safe_maintain()
 
-    def policy(self):
+    def policy(self, entries=None, resources=None):
         limits = QuotaLimits(domain_bytes=self.store.byte_limit, domain_records=min(self.store.record_limit, 1024), scope_capacity=SCOPE_CAPACITY)
-        return Policy(self.config(), self.resources(), now_ms=self.clock(), tombstones=self.tombstones(), limits=limits)
+        return Policy(self.config() if entries is None else entries,
+                      self.resources() if resources is None else resources,
+                      now_ms=self.clock(), tombstones=self.tombstones(), limits=limits)
 
     def _reservation(self, rows):
         charge = self.store.charge(rows)
@@ -1359,10 +1364,58 @@ class Coordinator:
             self.attention.pop(record["delivery"], None)
             return copy.deepcopy(result)
 
+    def _pull_policy(self, requested, agent, context):
+        # _mutate has ALREADY handled known operation IDs. This cut applies ONLY
+        # to new claims, never reports/reconciliation or recovery of admitted work.
+        from vqro_plugin import resolve_launch_binding, new_claim_policy, PluginPolicyError
+        try:
+            cut = self.plugin_cut() if self.plugin_cut else {'entries': self.config(), 'resources': self.resources()}
+            if not isinstance(cut, dict) or not isinstance(cut.get('entries'), dict) or not isinstance(cut.get('resources'), dict):
+                raise PluginPolicyError('claim_cut_unavailable')
+            entries, resources = cut['entries'], cut['resources']
+            policy = self.policy(entries, resources)
+            if policy.resolve_target(requested) != agent:
+                raise PluginPolicyError('claim_target_changed')
+            policy.require(context['principal'], 'receive', agent)  # current cut, not cached rights
+            resource = resources.get(agent, {})
+            declaration = (entries.get('doc/agents/terminals/' + agent) or {}).get('value')
+            records = [row.get('value') for key, row in entries.items()
+                       if key.startswith('doc/agent-restore/views/') and isinstance(row, dict)
+                       and isinstance(row.get('value'), dict) and row['value'].get('resource') == agent]
+            marked = [row for row in records if 'plugin_contract' in row or 'plugin_binding' in row]
+            if marked and any((row.get('plugin_contract'), row.get('plugin_binding')) !=
+                              (marked[0].get('plugin_contract'), marked[0].get('plugin_binding')) for row in marked):
+                raise PluginPolicyError('restore_binding_conflict')
+            restored = marked[0] if marked else records[0] if records else None
+            native = ((resource.get('data') or {}).get('agent') or {})
+            if ('plugin_contract' in native or 'plugin_binding' in native) and not isinstance(declaration, dict):
+                raise PluginPolicyError('launch_context_missing')
+            # A declared core agent endpoint already has legacy native authority;
+            # terminal pull instead needs its validated terminal declaration.
+            pull = declaration.get('pull') if isinstance(declaration, dict) else None
+            points = pull.get('points') if isinstance(pull, dict) else None
+            declared_pull = (isinstance(points, dict) and all(isinstance(point, dict)
+                             and point.get('precision') in ('exact', 'approximate') for point in points.values())
+                             and pull.get('insert') in ('user', 'context') and pull.get('evidence') in ('entry', 'none'))
+            legacy_validated = (resource.get('kind') == 'agent' or
+                                resource.get('kind') == 'terminal' and declared_pull)
+            binding = resolve_launch_binding(declaration, restored, legacy_validated=legacy_validated)
+            catalogue = self.plugin_catalogue() if binding['kind'] == 'package' else None
+            registry = (entries.get('doc/settings/agent-integrations') or {}).get('value')
+            new_claim_policy(declaration, restored, registry, catalogue, {'legacy_validated': legacy_validated})
+            return policy
+        except PolicyError:
+            raise
+        except PluginPolicyError as error:
+            raise CoordinationError('unavailable', error.reason) from None
+        except Exception:
+            raise CoordinationError('unavailable', 'plugin_claim_cut_unavailable') from None
+
     def take(self, args, context):
         def pull(work, policy):
             agent = policy.resolve_target(args.get("agent"))
             policy.require(context["principal"], "receive", agent)
+            policy = self._pull_policy(args.get('agent'), agent, context)
             limit = args.get("limit", 16)
             if type(limit) is not int or not 1 <= limit <= 16:
                 raise CoordinationError("invalid", "take limit is 1..16")
@@ -1374,9 +1427,10 @@ class Coordinator:
             max_bytes = args.get("max_bytes", policy.limits.content_bytes)
             if type(max_bytes) is not int or not 1 <= max_bytes <= 256 * 1024:
                 raise CoordinationError("invalid", "max_bytes must be 1..262144 UTF-8 content bytes")
-            _, pull_native = self._facts(agent)
-            pull_resource = self.resources().get(agent, {})
-            declaration = pull_native.get("pull") or pull_resource.get("pull")
+            pull_resource = policy.resources.get(agent, {})
+            pull_native = ((pull_resource.get('data') or {}).get('agent') or {})
+            terminal = (policy.entries.get('doc/agents/terminals/' + agent) or {}).get('value')
+            declaration = (terminal.get('pull') if isinstance(terminal, dict) else None) or pull_native.get("pull") or pull_resource.get("pull")
             if declaration:
                 points = declaration.get("points") if isinstance(declaration, dict) else None
                 if (not isinstance(points, dict) or any(not isinstance(point, dict)

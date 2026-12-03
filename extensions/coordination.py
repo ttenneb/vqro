@@ -152,7 +152,8 @@ class CoordinationService:
             self.bootstrap_state = "recovering"
             engine = Coordinator(self.store, config=self.config, resources=self.resources,
                                  providers=self.providers, core_epoch=self.ext.epoch,
-                                 invoke=self.invoke, config_apply=self.config_apply, wake=self.wake)
+                                 invoke=self.invoke, config_apply=self.config_apply, wake=self.wake,
+                                 plugin_cut=self.plugin_cut, plugin_catalogue=self.plugin_catalogue)
             # Do not expose a partially recovered engine or any of its permits.
             # Every Coordinator boot write has confirmed before this publication.
             engine.notice_principal = self.ext.info.get("principal")
@@ -199,6 +200,21 @@ class CoordinationService:
     def config(self):
         with self.ext.cache_lock:
             return copy.deepcopy(self.ext.entries)
+
+    def plugin_cut(self):
+        # NEW claims only: a delivered command/cache is not current feature or grant consent.
+        self.ext.fresh()
+        with self.ext.cache_lock:
+            if getattr(self.ext, 'degraded', None):
+                raise VqroError('plugin claim state is degraded', 'unavailable')
+            return {'entries': self.config(), 'resources': self.resources()}
+
+    @staticmethod
+    def plugin_catalogue():
+        # Reuse the existing descriptor-confined catalogue reader. Never build,
+        # probe --version or touch a native profile from a pull callback.
+        from agent_integrations_assets import Assets
+        return Assets(Path(__file__).resolve().parent)._catalogue()
 
     def resources(self):
         with self.ext.cache_lock:
