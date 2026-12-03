@@ -1,6 +1,10 @@
 //! Identity-only native lifecycle reporting. No inbox, discovery, autostart, or inherited identity.
 //! All active IO runs in one disposable worker; the hook's caller never waits beyond its budget.
 
+// Inert shared DTO/planning seam for the separately qualified plugin lanes.
+// The legacy CLI below does not activate these lanes or change native configuration.
+pub mod facts;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
