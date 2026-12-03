@@ -472,13 +472,17 @@ def bundled_defaults(driver, unused_source, checks):
         if scenarios:
             raise AssertionError(f"bundled smoke must not execute scenarios: {scenarios}")
         source.start()  # safe source: defaults are materialized but never run here
-        entries = source.call("workspace.snapshot")["entries"]
-        ops = [{"op": "set", "key": "extension/" + name,
-                "value": dict(entries["extension/" + name]["value"], enabled=False)} for name in providers]
+        # Keep original provider declarations in the SAFE source so the existing
+        # Integration auditor can identify dependencies neutralized by fake mode.
+        # No source extension executes; the sandbox auditor disables providers
+        # before activation (rather than losing their original enabled identity).
+        facts = source.call("extension.list")["extensions"]
+        checks.check("bundled: safe source executes no extensions", all(not fact.get("running") for fact in facts.values()), facts)
         # No automatic fake terminal is needed to prove command registration.
-        ops.append({"op": "set", "key": "doc/settings/workspaces", "value": {"open_shell_when_empty": False}})
-        source.call("workspace.apply", {"ops": ops, "note": "bundled defaults: private fake-provider smoke"})
-        enabled = {name for name, fact in source.call("extension.list")["extensions"].items() if fact.get("enabled")}
+        source.call("workspace.apply", {"ops": [{"op": "set", "key": "doc/settings/workspaces",
+                                                  "value": {"open_shell_when_empty": False}}],
+                                        "note": "bundled defaults: private fake-provider smoke"})
+        enabled = {name for name, fact in facts.items() if fact.get("enabled") and name not in providers}
         checks.check("bundled: real default enabled set", enabled == expected, {"expected": sorted(expected), "actual": sorted(enabled)})
         bundled = Driver(driver.root, source, checks, driver.timeout)
         # Keep a distinct sandbox path from the other cases while retaining the
@@ -486,6 +490,11 @@ def bundled_defaults(driver, unused_source, checks):
         bundled.index = 100
         process, receipt, rows, _, _ = bundled.run("bundled-defaults")
         driver.groups.update(bundled.groups)
+        audit_rows = (receipt.get("baseline") or {}).get("rows", [])
+        for name in sorted(providers):
+            checks.check("bundled: fake provider disabled " + name, any(
+                row.get("id") == "audit/" + name and "provider disabled for fake backend" in row.get("evidence", "")
+                for row in audit_rows), audit_rows)
         manifests = {name: json.loads((source.ext / "manifests" / (name + ".json")).read_text()) for name in expected}
         failures = check_bundled_rows(checks, receipt, expected, manifests)
         checks.check("bundled: Integration exits pass", process.returncode == 0 and receipt.get("verdict") == "pass",
