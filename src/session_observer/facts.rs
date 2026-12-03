@@ -240,7 +240,7 @@ fn render(
 ) -> Value {
     let unknown = |reason: UnknownReason| {
         let mut value = json!({"v":1,"profile":config.profile,"profile_revision":config.revision,"family":config.runtime.family(),
-            "writer":writer,"event":"unknown","session":null,"root":"unknown","native_mode":"not-reported","source":reason.name()});
+            "writer":writer,"event":"unknown","session":null,"root":"unknown","native_mode":"not-reported","native_version":null,"source":reason.name()});
         if state {
             value["state"] = json!("unknown");
             value["coverage"] = json!("partial");
@@ -257,6 +257,8 @@ fn render(
     value["profile_revision"] = json!(config.revision);
     value["family"] = json!(config.runtime.family());
     value["writer"] = writer.clone();
+    // Claude/Codex hooks do not report their current CLI version. Never substitute the install tuple.
+    value["native_version"] = Value::Null;
     if serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= MAX_PAYLOAD) {
         value
     } else {

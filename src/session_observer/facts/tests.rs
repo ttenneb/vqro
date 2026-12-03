@@ -93,6 +93,10 @@ fn identity_and_shutdown_are_first_with_separate_scopes() {
         for publication in plan {
             assert_eq!(publication.payload["writer"]["ordering"], "unreported");
             assert_eq!(publication.payload["writer"]["seq"], 1);
+            assert_eq!(
+                publication.payload.get("native_version"),
+                Some(&serde_json::Value::Null)
+            );
         }
     }
 }
