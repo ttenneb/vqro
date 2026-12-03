@@ -128,6 +128,20 @@ def parse_registry(value):
     return {'v': value['v'], 'profiles': profiles}
 
 
+def _executable_identity(value, prefix_length):
+    _require(isinstance(value, list) and len(value) == prefix_length, 'executable_identity_missing')
+    for image in value:
+        _require(isinstance(image, dict) and set(image) == {'canonical_path', 'size', 'mtime_ns', 'sha256'},
+                 'executable_identity_invalid')
+        path = image.get('canonical_path')
+        _require(_text(path) and (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute())
+                 and type(image.get('size')) is int and 0 < image['size'] <= MAX_REVISION
+                 and isinstance(image.get('mtime_ns'), str) and re.fullmatch(r'-?[0-9]{1,20}', image['mtime_ns'])
+                 and isinstance(image.get('sha256'), str) and SHA256.fullmatch(image['sha256']),
+                 'executable_identity_invalid')
+    return copy.deepcopy(value)
+
+
 def installed_facts(profile, *, event=None, reported_mode=_NOT_PROVIDED, reported_version=_NOT_PROVIDED):
     """Configured install-time tuple, NOT proof of the running executable/version.
 
@@ -151,6 +165,7 @@ def installed_facts(profile, *, event=None, reported_mode=_NOT_PROVIDED, reporte
         _require(_text(reported_version, 128), 'runtime_version_unknown')
         _require(reported_version == raw['version_stdout'], 'runtime_version_changed')
     facts = {key: raw[key] for key in ('runtime', 'version_stdout', 'platform', 'native_mode', 'activation_source')}
+    facts['executable_identity'] = _executable_identity(raw.get('executable_identity'), len(profile['executable_argv']))
     facts['version_provenance'] = 'installed-config'
     if event is not None:
         _require(_text(event, 128), 'event_invalid')

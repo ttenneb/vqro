@@ -90,7 +90,8 @@ class PluginPolicy(unittest.TestCase):
         with self.assertRaises(plugin.PluginPolicyError): plugin.installed_facts(self.parsed())
         value = profile()
         facts = native_tuple(); facts.pop('event')
-        value['installed_native_tuple'] = dict(facts, profile_revision=2, asset_revision='bundle-1')
+        image = {'canonical_path': '/native/bin/pi', 'size': 42, 'mtime_ns': '1796000000000000000', 'sha256': 'b' * 64}
+        value['installed_native_tuple'] = dict(facts, profile_revision=2, asset_revision='bundle-1', executable_identity=[image])
         parsed = self.parsed(value)
         result = plugin.installed_facts(parsed, event='agent_start', reported_mode='tui', reported_version='0.87.0')
         self.assertEqual(result['version_provenance'], 'installed-config')
@@ -101,6 +102,9 @@ class PluginPolicy(unittest.TestCase):
             with self.assertRaises(plugin.PluginPolicyError):
                 plugin.installed_facts(parsed, reported_mode='tui', reported_version=reported)
         with self.assertRaises(plugin.PluginPolicyError): plugin.installed_facts(parsed, reported_mode='tui')
+        for images in (None, [], [dict(image, mtime_ns=42)], [dict(image, sha256='bad')], [dict(image, canonical_path='relative')], [image, image]):
+            changed = copy.deepcopy(value); changed['installed_native_tuple']['executable_identity'] = images
+            with self.assertRaises(plugin.PluginPolicyError): plugin.installed_facts(self.parsed(changed))
         for key, bad in (('profile_revision', 1), ('asset_revision', 'other'), ('runtime', 'pi1'), ('activation_source', 'injected')):
             changed = copy.deepcopy(value); changed['installed_native_tuple'][key] = bad
             with self.assertRaises(plugin.PluginPolicyError): plugin.installed_facts(self.parsed(changed))

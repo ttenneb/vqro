@@ -186,7 +186,7 @@ only for state correlation never becomes a restore selection. Legacy v1 projects
 ### Installed tuple provenance (A/C implementation clarification)
 
 New v2 applied profiles carry `installed_native_tuple={runtime,version_stdout,platform,native_mode,
-activation_source:"installed",profile_revision,asset_revision}`. It is mirrored from the private verified
+activation_source:"installed",profile_revision,asset_revision,executable_identity}`. It is mirrored from the private verified
 install receipt only after explicit Preview's native --version/config-layout/qualification match and final
 asset verification. It binds the CURRENT profile revision and measured asset revision. Missing/stale
 mirror => inactive v2 projection, never choose the first catalogue candidate or trust a payload flag.
@@ -197,10 +197,20 @@ version proof. Packet consumers MUST also pass the actually reported native mode
 not inferred TUI) and actual event to the projection. Where the runtime reports its version natively in observed events (Pi), consumers compare it: mismatch
 makes the feature inactive with "runtime version changed since install, re-verify"; missing expected native
 version stays unknown/inactive, not inherited from configured data. Where the hooks do not report it
-(Claude/Codex), UI explicitly labels the version "as installed" and restore retains the existing approved
-catalogue version_query_argv check before any native resume. Current source/version proof, when available,
+(Claude/Codex), UI explicitly labels the version "as installed". No real --version execution occurs
+before resume or outside explicit owner Preview control. The catalogue version_query_argv descriptor
+check remains a NON-executing shape/prefix check; it does not attest current CLI version. Current source/version proof, when available,
 must agree; unknown/new-version tuples never inherit a native qualification. Launch/restore uses C's fresh
 installed/backend asset checks and independently guarded native semantics; metadata does not replace them.
+`executable_identity` is an ordered list for EVERY approved executable-prefix file (loader AND script
+when a pair is used): `{canonical_path,size,mtime_ns,sha256}`. mtime_ns is an exact decimal string, not
+a potentially rounded JSON/JS number. Capture resolved identity using bounded reads at approved install,
+retain it in private receipt and public mirror; no callback reads or copying native executables. Before
+any Claude/Codex native resume, the existing BACKEND-verified path compares the complete identity set;
+missing/changed path,size,mtime or SHA means "runtime changed since install, re-verify" and UNKNOWN/plain
+shell BEFORE dispatch, never resume or a post-dispatch retry. Legacy data with no such proof cannot
+magically acquire it; explicit re-verification is needed for those new restore paths.
+
 Legacy profiles use C's existing exact read-only legacy installed-snapshot source, not catalogue enumeration
 as new evidence. Injected package-bound claims instead use the durable declaration's `plugin_native_tuple`
 from its admitted launch snapshot (source injected), not environment/request arguments. No producer profile
