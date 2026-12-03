@@ -38,6 +38,9 @@ Managed lifetime EOF is a sticky async stop request. The provider closes its tra
 concurrent control-client closes, bounded to one second after EOF (inside the supervisor's
 1.5-second grace). Expiry reports cleanup unconfirmed, never success. The client retains stdout's
 read end until its owned control child has been killed/reaped, then joins reader cancellation.
+Native `Exit` is earlier than that completion: the provider moves that handle from active sessions
+to a separate closing set, retained until `Disconnected`. EOF snapshots both sets. A session still
+closing cannot be reattached, so an old actor's completion cannot remove a newer attachment.
 Close does not stop the server or its terminals and never replays pending effects.
 
 A separate native `detach-client` command is unnecessary: it can queue behind stalled native work,
@@ -51,3 +54,12 @@ observes `FIONREAD == F_GETPIPE_SZ` before closing the lifetime pipe and resumin
 Closing the lifetime pipe must exit the provider within the unchanged supervisor grace, with its control child already
 reaped. The server must survive that provider exit, then stop after one native kill-server (through
 the existing explicit stop helper), without retrying the destructive command or extending waits.
+
+The secondary review identified an inherited early-removal gap in the new EOF snapshot: the watcher
+removed clients on native `Exit`, although the actor publishes that before child reap/reader join.
+`vqro-tmux`'s `exit_before_eof_retains_shutdown_ownership_until_disconnected` regression injects
+that exact watcher transition with a connected fixture client on a current-thread runtime, then
+takes the EOF snapshot before allowing actor teardown to run. It requires the closing handle in
+the snapshot, observes its close still pending, and retains ownership until real `Disconnected`
+after close completes. This tests the membership seam deterministically, not a claimed native
+survivor reproduction for that narrow interleaving.

@@ -30,6 +30,13 @@ use tokio::sync::Notify;
 #[path = "vqro-tmux/server.rs"]
 mod owned_server;
 
+#[cfg(all(test, unix))]
+#[path = "../../tests/support/python.rs"]
+mod test_python;
+#[cfg(all(test, unix))]
+#[path = "../../tests/support/script.rs"]
+mod test_script;
+
 /// tmux replaces control characters (tabs too) and, without a UTF-8 locale, non-ASCII bytes in format
 /// output, so fields are split on a printable ASCII token that names and titles are unlikely to contain.
 const SEP: &str = "|@vqro@|";
@@ -102,15 +109,43 @@ struct PaneInfo {
     watcher: Option<tokio::task::JoinHandle<()>>,
 }
 
+#[derive(Default)]
 struct State {
     stopping: bool,
     clients: BTreeMap<String, Client>,
+    /// Native Exit precedes actor completion. Keep shutdown ownership until Disconnected.
+    closing_clients: BTreeMap<String, Client>,
     panes: BTreeMap<String, PaneInfo>,
     killed: HashSet<String>,
     argv: HashMap<String, Vec<String>>,
     /// Open stream count per pane, for closing them when the pane goes.
     streams: HashMap<String, Vec<Arc<Notify>>>,
     resuming: HashSet<String>,
+}
+
+impl State {
+    /// Returns true only when the actor has reaped its child and joined its reader.
+    fn client_lifecycle(&mut self, session: &str, note: &Notification) -> bool {
+        match note {
+            Notification::Exit(_) => {
+                if let Some(client) = self.clients.remove(session) {
+                    self.closing_clients.insert(session.to_string(), client);
+                }
+                false
+            }
+            Notification::Disconnected { .. } => {
+                self.clients.remove(session);
+                self.closing_clients.remove(session);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn begin_shutdown(&mut self) -> Vec<Client> {
+        self.stopping = true;
+        self.clients.values().cloned().collect()
+    }
 }
 
 struct App {
@@ -234,7 +269,7 @@ impl App {
             {
                 let st = self.state.lock().unwrap();
                 if st.stopping { return Err("provider stopping".into()); }
-                if st.clients.contains_key(session) { continue; }
+                if st.clients.contains_key(session) || st.closing_clients.contains_key(session) { continue; }
             }
             let mut config = tmux::Config::new(self.socket.clone(), session);
             config.binary = self.bin.clone();
@@ -262,10 +297,10 @@ impl App {
             tokio::spawn(async move {
                 loop {
                     match notes.recv().await {
-                        Ok(Notification::Disconnected { .. }) | Ok(Notification::Exit(_)) => {
-                            app.state.lock().unwrap().clients.remove(&name);
+                        Ok(note @ (Notification::Disconnected { .. } | Notification::Exit(_))) => {
+                            let done = app.state.lock().unwrap().client_lifecycle(&name, &note);
                             app.reconcile.notify_one();
-                            return;
+                            if done { return; }
                         }
                         Ok(Notification::Subscription { .. }) | Ok(Notification::Pause(_)) | Ok(Notification::Continue(_)) => {}
                         // Structural (layout, windows, sessions, renames, unknown): re-list.
@@ -913,15 +948,7 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf, stopping: &mut
         socket: socket.clone(),
         spawn_session: spawn_session.clone(),
         default_shell,
-        state: Mutex::new(State {
-            stopping: false,
-            clients: BTreeMap::new(),
-            panes: BTreeMap::new(),
-            killed: HashSet::new(),
-            argv: HashMap::new(),
-            streams: HashMap::new(),
-            resuming: HashSet::new(),
-        }),
+        state: Mutex::new(State::default()),
         reconcile: Notify::new(),
         instance,
         lost: Notify::new(),
@@ -975,11 +1002,7 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf, stopping: &mut
         }
     };
     provider.close();
-    let clients: Vec<Client> = {
-        let mut st = app.state.lock().unwrap();
-        st.stopping = true;
-        st.clients.values().cloned().collect()
-    };
+    let clients = app.state.lock().unwrap().begin_shutdown();
     let _ = stop_reconcile.send(true);
     // Start every detach together: per-session teardown must not multiply the supervisor grace.
     // Join the reconciler too: an in-flight connect is not necessarily in the snapshot yet.
@@ -995,6 +1018,47 @@ async fn registration(a: &Args, endpoint: &str, socket: &PathBuf, stopping: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exit_before_eof_retains_shutdown_ownership_until_disconnected() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+
+        let root = tempfile::Builder::new().prefix("pt-exit").tempdir().unwrap();
+        let wrapper = root.path().join("tmux");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_tmux_cc.py");
+        test_script::write_executable(&wrapper, format!("#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
+            test_python::python().replace('\'', "'\\''"), fixture.to_string_lossy().replace('\'', "'\\''")).as_bytes());
+        let mut config = tmux::Config::new(root.path().join("s"), "work");
+        config.binary = wrapper;
+        let client = Client::connect(config).await.unwrap();
+        let mut notes = client.notifications();
+        let mut state = State::default();
+        state.clients.insert("work".into(), client.clone());
+
+        // Inject the watcher's native Exit transition before allowing the client actor any
+        // teardown progress on this current-thread runtime. No timing race or native SIGSTOP
+        // is needed: Exit is NOT the later Disconnected/closed completion witness.
+        assert!(!state.client_lifecycle("work", &Notification::Exit(Vec::new())));
+        assert!(state.clients.is_empty(), "an exiting client is not a usable session attachment");
+        assert_eq!(state.closing_clients.len(), 1);
+        assert!(!state.client_lifecycle("work", &Notification::Exit(Vec::new())));
+        let clients = state.begin_shutdown(); // lifetime EOF snapshots after Exit, before completion
+        assert_eq!(clients.len(), 1, "EOF must join the actor removed from the active map");
+        let mut close = Box::pin(clients[0].close());
+        poll_fn(|cx| {
+            assert!(close.as_mut().poll(cx).is_pending(), "actor teardown has not run yet");
+            Poll::Ready(())
+        }).await;
+        assert_eq!(state.closing_clients.len(), 1, "ownership cannot end at native Exit");
+        tokio::time::timeout(Duration::from_secs(1), close).await.unwrap();
+        let disconnected = notes.recv().await.unwrap();
+        assert!(matches!(disconnected, Notification::Disconnected { .. }));
+        assert!(state.client_lifecycle("work", &disconnected));
+        assert!(state.closing_clients.is_empty());
+        assert!(state.begin_shutdown().is_empty(), "completed actors need no further join");
+    }
 
     #[test]
     fn osc7501_reports_replace_records_and_bad_reports_are_discarded() {
