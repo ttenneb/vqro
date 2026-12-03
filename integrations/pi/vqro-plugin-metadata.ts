@@ -40,15 +40,19 @@ const writer = (scope: Scope) => Number.isSafeInteger(scope.seq + 1) ?
 export class PiMetadataScopes {
   private identity: Scope;
   private state: Scope;
+  private nativeVersion: string | null;
   private profile: {profile: string; profile_revision: number; activation_path: string};
 
-  constructor(binding: PackageBinding, identityId: string, stateId: string) {
+  // Native entry supplies the public host SDK VERSION value, NEVER the installed tuple or a file/probe.
+  // This inert planner does not import/resolve an SDK or assume the host binding has been qualified.
+  constructor(binding: PackageBinding, identityId: string, stateId: string, nativeVersion: unknown = null) {
     if (!text(identityId, 128) || !text(stateId, 128) || identityId === stateId ||
         !text(binding.profile, 64) || !Number.isSafeInteger(binding.profile_revision) || binding.profile_revision <= 0) {
       throw new Error("invalid_metadata_scope");
     }
     this.identity = {id: identityId, seq: 0};
     this.state = {id: stateId, seq: 0};
+    this.nativeVersion = text(nativeVersion, 128) && nativeVersion !== "0.0.0" ? nativeVersion : null;
     this.profile = {profile: binding.profile, profile_revision: binding.profile_revision, activation_path: ""};
   }
 
@@ -63,8 +67,17 @@ export class PiMetadataScopes {
     const result: Publication[] = [];
     if (identity) {
       const scope = writer(this.identity);
-      if (scope) result.push({stream: "agent-session", payload: nativePayload(this.profile,
-        eventName === "session_start" ? "start" : "shutdown", event, native, scope)});
+      if (scope) {
+        let payload = {...nativePayload(this.profile,
+          eventName === "session_start" ? "start" : "shutdown", event, native, scope), native_version: this.nativeVersion};
+        // The retained encoder bounded its old shape; the NEW complete shape must fit too.
+        if (Buffer.byteLength(JSON.stringify(payload), "utf8") > 16 * 1024) payload = {
+          v: 1, profile: this.profile.profile, profile_revision: this.profile.profile_revision, family: "pi",
+          writer: scope, native_mode: mode, native_version: this.nativeVersion,
+          event: "unknown", session: null, root: "unknown", source: "native_payload_too_large",
+        };
+        result.push({stream: "agent-session", payload});
+      }
     }
     if (state) {
       const scope = writer(this.state);
@@ -74,7 +87,8 @@ export class PiMetadataScopes {
         const status = session ? stateForEvent(eventName, ctx) ?? "unknown" : "unknown";
         result.push({stream: "agent-state", payload: {
           v: 1, profile: this.profile.profile, profile_revision: this.profile.profile_revision, family: "pi",
-          writer: scope, native_mode: mode, event: eventName, state: status, coverage: "partial",
+          writer: scope, native_mode: mode, native_version: this.nativeVersion,
+          event: eventName, state: status, coverage: "partial",
           session, root: session ? "native-root" : "unknown",
           ...(session ? {} : {source: "missing_native_identity"}),
         }});

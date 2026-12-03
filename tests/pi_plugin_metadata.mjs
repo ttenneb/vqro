@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import childProcess from 'node:child_process';
 import {PiMetadataScopes, boundedBatch} from '../integrations/pi/vqro-plugin-metadata.ts';
+import {nativePayload} from '../extensions/vqro-session.ts';
 const binding={v:1,kind:'package',profile:'pi-test',profile_revision:3,package_id:'vqro.pi',asset_revision:'fixture',selection:'installed'};
 const both={identity_restore:true,state:true};
 const scopes=()=>new PiMetadataScopes(binding,'identity-producer','state-producer');
@@ -19,6 +20,17 @@ try {
  assert.throws(()=>new PiMetadataScopes(binding,'same','same'),/invalid_metadata_scope/);
  assert.throws(()=>new PiMetadataScopes(binding,'bad\nSECRET','state'),/invalid_metadata_scope/);
  assert.throws(()=>new PiMetadataScopes(binding,'identity','x'.repeat(129)),/invalid_metadata_scope/);
+ for(const actual of ['0.87.0','1.5.2']) {
+  const versioned=new PiMetadataScopes(binding,'identity-producer','state-producer',actual);
+  const plan=versioned.plan('session_start',start,ctx(),both);
+  for(const row of plan)assert.equal(row.payload.native_version,actual); // exact native API value, not binding/version inference
+ }
+ for(const missing of [undefined,null,'','0.0.0','SECRET_VERSION\n',()=>{throw Error('must not probe');},'x'.repeat(129)]) {
+  const unreported=new PiMetadataScopes({...binding,native_version:'SECRET_INSTALLED_VERSION'},'identity-producer','state-producer',missing);
+  const plan=unreported.plan('session_start',start,ctx(),both);
+  for(const row of plan)assert.equal(row.payload.native_version,null);
+  assert.ok(!JSON.stringify(plan).includes('SECRET'));
+ }
  const producer=scopes();
  for(let seq=1;seq<=20;seq++) {
   const plan=producer.plan('agent_start',poison,ctx(),both);
@@ -85,6 +97,17 @@ try {
  const bounded=scopes().plan('session_start',start,big,both);
  assert.equal(bounded[0].payload.event,'unknown');assert.equal(bounded[1].payload.state,'idle');
  for(const row of bounded)assert.ok(Buffer.byteLength(JSON.stringify(row.payload))<=16384);
+ // The old encoder's near-bound packet must be bounded AGAIN after the new native version field.
+ const near=ctx();near.cwd='\\'.repeat(4096);near.sessionManager.getSessionFile=()=>'a';
+ const profile={profile:'pi-test',profile_revision:3,activation_path:''};
+ const stamp={id:'identity-producer',seq:1,ordering:'unreported'};
+ const base=Buffer.byteLength(JSON.stringify(nativePayload(profile,'start',start,near,stamp)));
+ const count=Math.floor((16384-64-base+1)/2);assert.ok(count>0&&count<=4096);
+ near.sessionManager.getSessionFile=()=>'\\'.repeat(count);
+ assert.equal(nativePayload(profile,'start',start,near,stamp).event,'start');
+ const augmented=new PiMetadataScopes(binding,'identity-producer','state-producer','v'.repeat(128)).plan('session_start',start,near,both);
+ assert.equal(augmented[0].payload.event,'unknown');assert.equal(augmented[0].payload.source,'native_payload_too_large');
+ for(const row of augmented)assert.ok(Buffer.byteLength(JSON.stringify(row.payload))<=16384);
  const unknownMode=ctx();Object.defineProperty(unknownMode,'mode',{get(){throw Error('SECRET_MODE');}});
  const unknown=scopes().plan('session_start',start,unknownMode,both);
  for(const row of unknown)assert.equal(row.payload.native_mode,'unknown');
@@ -92,7 +115,7 @@ try {
  // Literal shared-wire shape agrees with C cb61a9f7; values are fixture facts, never native qualification.
  assert.deepEqual(scopes().plan('agent_start',poison,ctx(),both)[0],{stream:'agent-state',payload:{
   v:1,profile:'pi-test',profile_revision:3,family:'pi',writer:{id:'state-producer',seq:1,ordering:'unreported'},
-  native_mode:'tui',event:'agent_start',state:'running',coverage:'partial',session:{id:'native-id'},root:'native-root'}});
+  native_mode:'tui',native_version:null,event:'agent_start',state:'running',coverage:'partial',session:{id:'native-id'},root:'native-root'}});
  assert.equal(effects,0);
 } finally {for(const restore of original.reverse())restore();}
 console.log('PASS pure Pi stream-scoped metadata planning (no connector/native qualification)');
