@@ -35,8 +35,10 @@ def verify_package(assets, value, store, *, require_resume=False):
         raise ValueError('native_resume_unqualified')
     manifest = package_manifest(parsed, catalogue)
     receipt_snapshot, receipt = store._json(store.receipt(value), with_snapshot=True)
-    if (not isinstance(receipt, dict) or receipt.get('state') not in ('installed-unobserved', 'installed; awaiting native trust')
-            or not isinstance(receipt.get('profile'), dict)):
+    if (not isinstance(receipt, dict) or type(receipt.get('v')) is not int or receipt['v'] != 1
+            or receipt.get('state') not in ('installed-unobserved', 'installed; awaiting native trust')
+            or not isinstance(receipt.get('profile'), dict)
+            or receipt.get('installed_native_tuple') != value.get('installed_native_tuple')):
         raise ValueError('owned_package_receipt_unavailable')
     private = parse_registry({'v': 2, 'profiles': [receipt['profile']]})['profiles'].get(parsed['id'])
     if (private is None or not _same_profile(private['descriptor'], parsed['descriptor'])

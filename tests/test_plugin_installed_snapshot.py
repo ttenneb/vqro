@@ -45,7 +45,8 @@ class InstalledPackage(unittest.TestCase):
         self.put(self.entry, body, 0o600)
         self.files.append({'path': str(self.entry), 'role': 'asset', 'mode': 0o600, 'after_sha256': digest(body)})
         private = copy.deepcopy(self.value); private['enabled'] = False
-        self.receipt = {'v': 2, 'profile': private, 'state': 'installed-unobserved', 'files': self.files, 'fragments': {}}
+        self.receipt = {'v': 1, 'profile': private, 'state': 'installed-unobserved', 'files': self.files, 'fragments': {},
+                        'installed_native_tuple': copy.deepcopy(self.value['installed_native_tuple'])}
         self.write_receipt()
         self.probes = []
         self.assets = Assets(self.sources, catalogue=self.catalogue, version_runner=lambda *args: self.probes.append(args))
@@ -107,6 +108,12 @@ class InstalledPackage(unittest.TestCase):
         self.receipt['profile']['installed_native_tuple'] = copy.deepcopy(self.value['installed_native_tuple'])
         self.write_receipt()
         self.put(Path(self.value['config_dir']) / 'extensions/index.ts', b'shadow native discovery', 0o600)
+        with self.assertRaises(Unsupported): self.snapshot()
+        self.assertEqual(self.probes, [])
+
+    def test_receipt_tuple_mirror_is_required_independently_of_profile_copy(self):
+        self.receipt['installed_native_tuple']['version_stdout'] = 'changed'
+        self.write_receipt()
         with self.assertRaises(Unsupported): self.snapshot()
         self.assertEqual(self.probes, [])
 
