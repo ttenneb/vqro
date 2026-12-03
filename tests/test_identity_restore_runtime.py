@@ -112,6 +112,16 @@ class Registry(unittest.TestCase):
                     self.registry.plan(context)
         self.assertEqual(calls, [])
 
+    def test_restore_setup_explicitly_registers_same_codex_policy_no_legacy_default(self):
+        from identity_restore import runtime_registry
+        from codex_plugin import native_policy
+        registry = runtime_registry()
+        self.assertIs(registry.require('codex', 'codex').native_policy, native_policy)
+        with self.assertRaisesRegex(RuntimeRefused, '^runtime_unavailable$'):
+            registry.require('unknown', 'codex')
+        with self.assertRaisesRegex(RuntimeRefused, '^runtime_unavailable$'):
+            RuntimeRegistry().require('codex', 'codex')
+
     def test_file_target_uses_exact_recorded_file_without_extra_effects(self):
         self.registry.register(RuntimeHooks('pi', 'pi', 'PI_CODING_AGENT_DIR',
                                           lambda context: ResumeTemplate(('--session',), 'file'),

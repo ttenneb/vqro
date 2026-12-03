@@ -11,6 +11,19 @@ FIELDS = ('v', 'id', 'revision', 'runtime', 'family', 'executable_argv', 'config
           'enabled', 'installed_asset_revision', 'native_mode', 'lifecycle_qualified')
 
 
+def runtime_registry():
+    """Explicit restore-setup registration only; no discovery or effect/eligibility change.
+
+    The common installed/proof/claim path must admit a runtime before using its template.
+    Registration alone never replaces the existing Pi-only installed/dispatch guards.
+    """
+    from identity_restore_runtime import RuntimeRegistry
+    from codex_identity_restore import register
+    registry = RuntimeRegistry()
+    register(registry)
+    return registry
+
+
 def identity_record(value):
     return isinstance(value, dict) and value.get('integration') == 'identity-only'
 

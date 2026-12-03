@@ -335,6 +335,7 @@ class Restore:
     def __init__(self, ext, attempts, asynchronous=True, retry_delay=0.5, retry_max=5.0):
         import identity_restore  # only the restore policy path loads integration-dependent code
         self.handtyped = identity_restore
+        self.native_restore_runtimes = identity_restore.runtime_registry()
         self.ext, self.attempts = ext, attempts
         self.asynchronous = asynchronous
         self.epoch = None
