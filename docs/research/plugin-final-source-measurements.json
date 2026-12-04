@@ -1,0 +1,64 @@
+{
+  "v": 1,
+  "scope": "source bytes only; not native or release qualification",
+  "pi_testing_source": "e46f61e062c17269ba9f451a38b52b2731a6acc3",
+  "producer": "scripts/install_observer_assets.py",
+  "assets": [
+    {
+      "path": "extensions/pi_accounts/index.mjs",
+      "sha256": "d47f8c63019e8e856bbf5f89642a754125b94240737d4440c64a72e5cacfb44c",
+      "size": 7721,
+      "staged_source_mode": 420,
+      "native_asset_mode": 384
+    },
+    {
+      "path": "extensions/pi_accounts/provider.mjs",
+      "sha256": "3fa6f8af2b576eb2361ee5ff103442bc42f6a8ea8376d89bef1947d35451b681",
+      "size": 3218,
+      "staged_source_mode": 420,
+      "native_asset_mode": 384
+    },
+    {
+      "path": "extensions/vqro-session.ts",
+      "sha256": "5ee05ab359ea3bb6857759675fc9d5ff9e60cdd033e8512e30632ecf70087d1c",
+      "size": 9469,
+      "staged_source_mode": 420,
+      "native_asset_mode": 384
+    },
+    {
+      "path": "integrations/pi/vqro-plugin-entry.ts",
+      "sha256": "0b6c2d40eae5e63575223b2e46667cb443b250f3567f74434d8ba337fabf5752",
+      "size": 5521,
+      "staged_source_mode": 420,
+      "native_asset_mode": 384
+    },
+    {
+      "path": "integrations/pi/vqro-plugin-metadata.ts",
+      "sha256": "b4f0d4d907bbaa33343f7460a57a1824131b7037256b571fe9c09cbb98884d91",
+      "size": 13978,
+      "staged_source_mode": 420,
+      "native_asset_mode": 384
+    },
+    {
+      "path": "integrations/pi/vqro-plugin.ts",
+      "sha256": "b48ea4af716039b1bb2e9c83988731c3a55760f314a542ffc1f4b76993fb7e5b",
+      "size": 6219,
+      "staged_source_mode": 420,
+      "native_asset_mode": 384
+    },
+    {
+      "path": "integrations/pi/vqro-pull.ts",
+      "sha256": "367441b1295d525745d3b95090578ef8be9586692ce12386dc8d21774a6f2df9",
+      "size": 26006,
+      "staged_source_mode": 420,
+      "native_asset_mode": 384
+    },
+    {
+      "path": "integrations/pi/vqro-testing.ts",
+      "sha256": "51ac1cf7b5d0205e9fc5764e88f3b2bca2965095fee3e6a18b5a6461a80c1c67",
+      "size": 22727,
+      "staged_source_mode": 420,
+      "native_asset_mode": 384
+    }
+  ]
+}

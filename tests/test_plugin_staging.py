@@ -127,6 +127,27 @@ class Staging(unittest.TestCase):
         self.assertEqual(store.marker(value).read_bytes(), marker)
         self.assertEqual((native / 'extensions/vqro-session.ts').read_bytes(), before)
 
+    def test_final_pi_testing_sources_are_remeasured_in_the_staged_eight_file_tree(self):
+        receipt = json.loads((source.ROOT / 'docs/research/plugin-final-source-measurements.json').read_bytes())
+        self.assertEqual(receipt['scope'], 'source bytes only; not native or release qualification')
+        expected = {row['path']: row for row in receipt['assets']}
+        self.assertEqual(set(expected), compiler.PI_ASSETS)
+        self.assertEqual(expected[compiler.PI_ENTRY]['sha256'], '0b6c2d40eae5e63575223b2e46667cb443b250f3567f74434d8ba337fabf5752')
+        self.assertEqual(expected['integrations/pi/vqro-testing.ts']['sha256'], '51ac1cf7b5d0205e9fc5764e88f3b2bca2965095fee3e6a18b5a6461a80c1c67')
+        self.f.install(platform='linux')
+        catalogue = json.loads((self.f.destination / 'agent-integrations-assets.json').read_bytes())
+        for runtime in ('pi', 'pi1'):
+            measured = {row['path']: row for row in catalogue['runtimes'][runtime]['assets']}
+            self.assertEqual(set(measured), set(expected))
+            for name, row in expected.items():
+                staged = self.f.destination / name
+                self.assertEqual(assets.digest(staged.read_bytes()), row['sha256'])
+                self.assertEqual(staged.stat().st_size, row['size'])
+                self.assertEqual(staged.stat().st_mode & 0o777, row['staged_source_mode'])
+                self.assertEqual(measured[name]['sha256'], row['sha256'])
+                self.assertEqual(measured[name]['mode'], row['native_asset_mode'])
+            self.assertTrue(all(not feature['qualification'] for feature in catalogue['runtimes'][runtime]['features'].values()))
+
     def test_finite_measured_closure_and_no_qualification_transfer(self):
         files = assets.contents(self.f.source, self.f.binary, 'linux')
         catalogue = json.loads(files['agent-integrations-assets.json'][0])
