@@ -431,6 +431,55 @@ class OriginalReconnect(unittest.TestCase):
         self.assertEqual(record['title'], 'newer at CAS')
         self.assertTrue(record['account_unknown'])
 
+    def test_clear_ack_epoch_claim_record_or_live_cut_change_never_retires_fence(self):
+        for mutation in ('epoch', 'claim', 'record', 'live'):
+            for lost in (False, True):
+                with self.subTest(mutation=mutation, lost=lost):
+                    self.setUp()
+                    key = 'handback/' + self.view
+                    self.attempts.put(key, {'epoch': self.ext.epoch, 'resource': 'r134',
+                                           'session': 'native-original', 'state': 'pending'})
+                    self.policy.handbacks[self.view] = ('r134', 'native-original')
+                    put = self.attempts.put
+                    def changed(k, value):
+                        put(k, value)
+                        if k == key and value == {}:
+                            if mutation == 'epoch': self.ext.epoch = 'new-core'
+                            if mutation == 'claim': put(self.view, {'epoch': self.ext.epoch, 'source': 'r134'})
+                            if mutation == 'record':
+                                self.ext.apply([{'op': 'set', 'key': PREFIX + self.view,
+                                    'value': dict(self.record, title='newer at clear ACK')}], 'human updated record')
+                            if mutation == 'live': self.reconnect()
+                            if lost: raise VqroError('clear committed; ACK unknown', 'indeterminate')
+                    self.attempts.put = changed
+                    deferred, _ = self.policy.hand_back_original(self.view, copy.deepcopy(self.record),
+                                                                  copy.deepcopy(self.ext.entries['view/' + self.view]))
+                    self.assertTrue(deferred)
+                    self.assertTrue(self.policy.handback_fenced(self.view, self.record))
+                    self.assertFalse(self.calls)
+
+    def test_done_clear_epoch_cut_keeps_dispatch_safety_without_freezing_active_new_session(self):
+        self.reconnect()
+        self.policy.reconcile()
+        self.ext.resources.pop('r134')
+        put = self.attempts.put
+        def changed(key, value):
+            put(key, value)
+            if key == 'handback/' + self.view and value == {}:
+                self.ext.epoch = 'new-core'
+                self.agent['data']['agent']['session']['id'] = 'new-native-session'
+                self.reconnect()
+        self.attempts.put = changed
+        self.assertTrue(self.policy.defer_original_restore(self.view, self.ext.value(PREFIX + self.view)))
+        self.attempts.put = put
+        self.policy.reconcile()
+        current = self.ext.value(PREFIX + self.view)
+        self.assertEqual(current['session']['id'], 'new-native-session')
+        self.assertTrue(self.policy.handback_fenced(self.view, current))
+        self.assertTrue(self.policy.defer_original_restore(self.view, current))
+        self.assertFalse(self.ext.value('view/' + self.view)['publication_paused'])
+        self.assertEqual(len(self.calls), 1)
+
     def real_attempts_fixture(self, lose=()):
         from agent_restore import Attempts, ATTEMPTS
         rows, lost = {}, set()
