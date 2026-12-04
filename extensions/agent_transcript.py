@@ -340,6 +340,48 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     return rows + body
 
 
+def native_retry(value):
+    """Pi's reported system note, not a lookalike sentence from an agent/user."""
+    native = value.get("native")
+    return value.get("role") == "system" and isinstance(native, dict) and native.get("type") == "auto_retry_start"
+
+
+def retry_row(notes, names, receipts):
+    """One stable display row; originals stay in the canonical stream and its details.
+
+    Latest reported facts only, no countdown/attempt inference. Pi's canonical native
+    object has attempt/delayMs but no HTTP status; 429 is explicit only at the start
+    of its rendered errorMessage (runtime_notice in vqro-bridge-pi/state.rs).
+    """
+    _, latest = notes[-1]
+    native = latest["native"]
+    parts = ["Retrying"]
+    reported = text_of(latest)
+    if re.match(r"^Native retry scheduled(?: \(attempt [0-9]+\))?(?: after [0-9]+ms)?(?:; (?:success|failed))?: 429(?=\s|:|$)", reported):
+        parts[0] += " after rate limit (429)"
+    attempt, delay = native.get("attempt"), native.get("delayMs")
+    if type(attempt) is int and attempt >= 0:
+        parts.append(f"attempt {attempt}")
+    if type(delay) is int and delay >= 0:
+        whole, fraction = divmod(delay, 1000)
+        seconds = str(whole) + ("." + f"{fraction:03}".rstrip("0") if fraction else "")
+        parts.append(f"next in {seconds} s")
+    children = []
+    for note_id, value in notes:
+        children.extend(message_rows(note_id, value, names, receipts))
+        raw = json.dumps(value, ensure_ascii=False, indent=2)
+        # Large JSON remains copyable in chunks before relay-41's ordinary pane
+        # allocation (explicit middle omissions, canonical entities untouched).
+        chunks = [{"type": "text", "wrap": True, "focusable": True, "style": "dim",
+                   "text": plain(raw[index:index + COPY_BYTES // 4]), "copy": raw[index:index + COPY_BYTES // 4]}
+                  for index in range(0, len(raw), COPY_BYTES // 4)]
+        payload = copyable(raw)
+        children.append({"id": "retry-json:" + note_id, "text": "Raw JSON", "style": "dim", "expanded": False,
+                         "children": chunks, **({"copy": payload} if payload else {})})
+    return {"id": "retry:" + notes[0][0], "text": " · ".join(parts), "style": "dim",
+            "focusable": True, "expanded": False, "children": children}
+
+
 def framed(eid, value, plain_rows, own=False, fold=OTHER_FOLD):
     """A message as a block on the card background (the human's relay-12 cards; feature `card`):
     - another sender's: framed too (`frame: true`), folding after OTHER_FOLD lines; clients without `card` draw today's
@@ -1229,7 +1271,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     # Entities of other kinds without a position (a notice, say) are state, not timeline: shown after it, in id order.
     unplaced = sorted((kind, eid, v) for (kind, eid), (_, v) in entities.items()
                       if isinstance(v, dict) and type(v.get("position")) is not int and generic_kind(kind))
-    blocks, tools, hidden = [], [], {}
+    blocks, tools, hidden, retries = [], [], {}, []
     tail = {"agent": None, "work": None}  # the last block, if it is the agent's message / its unlabelled work
 
     def work(rows_, value=None):
@@ -1315,7 +1357,25 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
             work([group], next(value for _, value in tools if "__thought__" not in value))
         tools.clear()
 
+    def end_retries():
+        if retries:
+            if view["system"] == "hide":
+                hidden["system"] = hidden.get("system", 0) + len(retries)
+            else:
+                flush_hidden()
+                # Already a dim, expandable summary in either shown mode; never
+                # label native retries as tools or add another summary wrapper.
+                blocks.append([retry_row(retries, names, receipts)])
+            retries.clear()
+
     for _, kind, eid, value in timeline:
+        if kind == "message" and native_retry(value):
+            end_tools()
+            retries.append((eid, value))
+            continue
+        # Any intervening item ends consecutive notes, even if view settings or
+        # an empty body later hide it. Never join across another turn/system note.
+        end_retries()
         if kind == "tool":
             tools.append((eid, value))
             continue
@@ -1374,6 +1434,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
             blocks.append([{"type": "header", "text": "Plan", "style": "heading"}] + lines(json.dumps(value.get("entries", value), ensure_ascii=False, indent=1), "muted", 40))
         else:
             other_kind(kind, eid, value)
+    end_retries()
     end_tools()
     for kind, eid, value in unplaced:
         other_kind(kind, eid, value)
