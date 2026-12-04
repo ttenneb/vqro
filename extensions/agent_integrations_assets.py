@@ -442,7 +442,9 @@ class Assets:
         resume = value['executable_argv'] + {'claude-code': ['--resume', '<exact native id>'],
                                            'pi': ['--session', '<exact native file>'],
                                            'codex': ['resume', '<exact native id>']}[value['family']]
-        existing = store._json(store.receipt(value))
+        final_receipt_snapshot, existing = store._json(store.receipt(value), with_snapshot=True)
+        if retained_receipt is not None and (existing != retained_receipt or final_receipt_snapshot != legacy_receipt_snapshot):
+            raise Unsupported('legacy receipt changed during unchanged Preview')
         if existing and existing.get('state') in ('installed-unobserved', 'installed; awaiting native trust'):
             plan = store.preview(value, [])
             if retained_receipt is not None and (plan.get('already_installed') != retained_receipt

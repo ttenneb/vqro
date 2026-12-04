@@ -81,6 +81,20 @@ class Staging(unittest.TestCase):
             current.build(value, store, self.f.root)
         self.assertEqual((native / 'extensions/vqro-session.ts').read_bytes(), before)
 
+    def test_retained_receipt_disappearance_cannot_fall_back_to_fresh_install(self):
+        value, store, native = self.old_install()
+        self.f.install(platform='linux')
+        def removed(profile, home):
+            # Concurrent removal of ONLY this test's private receipt/marker/native file.
+            for path in (store.receipt(value), store.marker(value), native / 'extensions/vqro-session.ts'):
+                path.unlink()
+            return '0.87.0'
+        current = Assets(self.f.destination, version_runner=removed)
+        with self.assertRaisesRegex(ValueError, 'legacy receipt changed'):
+            current.build(value, store, self.f.root)
+        self.assertFalse(store.receipt(value).exists())
+        self.assertFalse(store.marker(value).exists())
+
     def test_new_legacy_revisions_depend_only_on_used_runtime_asset(self):
         before = json.loads(assets.contents(self.f.source, self.f.binary, 'linux')['agent-integrations-assets.json'][0])['legacy_identity']
         self.f.binary.write_bytes(self.f.binary.read_bytes() + b'\nnew reporter build')
