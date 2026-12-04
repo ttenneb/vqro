@@ -1,0 +1,231 @@
+"""Reconnect presentation recovery only; no native runtime, input or gate effects."""
+import copy
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'extensions'))
+from agent_restore import PREFIX, MENU_PREFIX, Restore, record_launch
+from vqro_ext import VqroError
+from test_agent_restore import Fake, MemoryAttempts
+
+
+class OriginalReconnect(unittest.TestCase):
+    def setUp(self):
+        self.view = 'agents-r134'
+        self.ext = Fake()
+        self.ext.entries = {'view/' + self.view: {'version': 1, 'value': {
+            'kind': 'panel', 'owner': 'agents', 'resource': 'r134', 'agent_binding': True}}}
+        self.agent = {'id': 'r134', 'host': 'r133', 'kind': 'agent', 'state': 'live',
+                      'available': True, 'name': 'Pi r134', 'data': {'agent': {
+                          'session': {'id': 'native-original', 'native': {'file': '/native/saved'}}}}}
+        self.ext.resources = {'r134': self.agent, 'r133': {
+            'id': 'r133', 'kind': 'terminal', 'state': 'live', 'provider': 'fake'}}
+        record_launch(self.ext, self.agent, self.view, 'pi')
+        self.record = copy.deepcopy(self.ext.value(PREFIX + self.view))
+        self.attempts = MemoryAttempts()
+        self.calls = []
+        self.ext.invoke = self.invoke
+        self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        self.ext.resources.pop('r134')
+        self.policy.notice(self.view, self.record, 'Original bridge disconnected')
+        self.calls.clear()
+        self.ext.published.clear()
+        self.ext.writes.clear()
+
+    def invoke(self, name, args):
+        self.calls.append((name, copy.deepcopy(args)))
+        if name != 'agents.bind':
+            raise AssertionError('hand-back must not launch/input/grant/pause/focus: ' + name)
+        key = 'view/' + args['view']
+        value = copy.deepcopy(self.ext.value(key))
+        if args.get('resource') is None:
+            value['publication_paused'] = True
+        else:
+            value.update(resource=args['resource'], publication_paused=False, agent_binding=True,
+                         agent_notice=args.get('notice_items', []))
+        self.ext.apply([{'op': 'set', 'key': key, 'expect': args['expect'], 'value': value}], 'fake agents bind')
+        return {'bound': args.get('resource') is not None, 'version': self.ext.version(key)}
+
+    def reconnect(self):
+        self.ext.resources['r134'] = self.agent
+
+    def assert_stays(self):
+        self.assertTrue(self.ext.value('view/' + self.view)['publication_paused'])
+        self.assertFalse(self.calls)
+        self.assertFalse(self.ext.published)
+        self.assertFalse(self.ext.effects)
+
+    def test_r134_original_reconnect_ends_card_and_returns_same_pane_without_unpause(self):
+        self.reconnect()
+        self.policy.reconcile()
+        value = self.ext.value('view/' + self.view)
+        self.assertFalse(value['publication_paused'])
+        self.assertEqual(value['resource'], 'r134')
+        self.assertNotIn(self.view, self.policy.cards)
+        self.assertIsNone(self.ext.value(MENU_PREFIX + self.view))
+        self.assertIn('reconnected; nothing to restore', value['agent_notice'][0]['text'])
+        self.assertEqual(self.ext.published, [(self.view, None)])
+        self.assertEqual([name for name, _ in self.calls], ['agents.bind'])
+        self.assertEqual(self.attempts.get(self.view)['state'], 'reconnected')
+        self.assertEqual(self.ext.value(PREFIX + self.view), self.record)
+        self.policy.reconcile()
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse(self.ext.effects)
+
+    def test_real_agents_publisher_adopts_only_after_restore_releases_card(self):
+        from agents import Agents
+        from agent_fixture import FakeCore
+        self.reconnect()
+        core = FakeCore()
+        core.add_agent()
+        core.entries, core.resources = self.ext.entries, self.ext.resources
+        owners = {self.view: 'agent-restore'}
+        publications = []
+        def publish(author, view, content):
+            if owners.get(view) not in (None, author):
+                raise VqroError('another author owns live content', 'conflict')
+            if content is None:
+                owners.pop(view, None)
+            else:
+                owners[view] = author
+            publications.append((author, view, content))
+        core.publish = lambda view, content: publish('agents', view, content)
+        controller = Agents(core)
+        self.ext.publish = lambda view, content: publish('agent-restore', view, content)
+        self.ext.invoke = lambda name, args: controller.bind(args) if name == 'agents.bind' else self.invoke(name, args)
+        self.policy.reconcile()
+        self.assertEqual(owners[self.view], 'agents')
+        release = next(index for index, item in enumerate(publications)
+                       if item == ('agent-restore', self.view, None))
+        adopted = next(index for index, (author, view, content) in enumerate(publications)
+                       if index > release and author == 'agents' and view == self.view and content is not None)
+        self.assertLess(release, adopted)
+        self.assertFalse(self.ext.value('view/' + self.view)['publication_paused'])
+
+    def test_reconnect_survives_restore_extension_restart(self):
+        self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        self.reconnect()
+        self.policy.reconcile()
+        self.assertFalse(self.ext.value('view/' + self.view)['publication_paused'])
+
+    def test_presentation_only_reservation_is_not_a_launch_claim(self):
+        self.attempts.put(self.view, {'epoch': self.ext.epoch,
+            'binding_version': self.ext.version('view/' + self.view),
+            'reason': 'Session already reserved; use Start fresh.'})
+        self.reconnect()
+        self.policy.reconcile()
+        self.assertFalse(self.ext.value('view/' + self.view)['publication_paused'])
+
+    def test_launch_claim_or_confirmed_restore_never_hands_back(self):
+        for extra in ({'source': 'r134', 'reason': 'Restore attempted; no automatic replay.'},
+                      {'state': 'resumed'}, {'confirmed_restore': True},
+                      {'source': 'r134', 'epoch': 'older-core'}, {'state': 'unpaused'},
+                      {'state': 'unknown'}, {'pause_receipt': 'known-pause'}, {'future_marker': True}):
+            with self.subTest(extra=extra):
+                self.setUp()
+                self.attempts.put(self.view, {'epoch': self.ext.epoch, **extra})
+                self.reconnect()
+                self.policy.reconcile()
+                self.assert_stays()
+
+    def test_different_resource_and_host_same_native_session_is_not_original(self):
+        self.ext.resources['r201'] = dict(copy.deepcopy(self.agent), id='r201', host='r200')
+        self.policy.reconcile()
+        self.assert_stays()
+
+    def test_different_resource_even_same_recorded_host_is_running_elsewhere(self):
+        self.ext.resources['r201'] = dict(copy.deepcopy(self.agent), id='r201')
+        self.policy.reconcile()
+        self.assert_stays()
+
+    def test_native_ended_original_is_not_live_even_if_endpoint_is_connected(self):
+        self.agent['data']['agent']['lifecycle'] = 'ended'
+        self.reconnect()
+        self.policy.reconcile()
+        self.assert_stays()
+
+    def test_unknown_bind_ack_is_reconciled_from_fresh_binding_not_replayed(self):
+        self.reconnect()
+        invoke = self.ext.invoke
+        def lost_ack(name, args):
+            result = invoke(name, args)
+            raise VqroError('ACK lost', 'indeterminate')
+        self.ext.invoke = lost_ack
+        self.policy.reconcile()
+        self.assertIsNone(self.attempts.get(self.view))
+        self.assertFalse(self.ext.value('view/' + self.view)['publication_paused'])
+        self.ext.invoke = invoke
+        self.policy.reconcile()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.attempts.get(self.view)['state'], 'reconnected')
+        self.assertIsNone(self.ext.value(MENU_PREFIX + self.view))
+
+    def test_ended_or_unavailable_original_stays_paused(self):
+        for state, available in [('finished', True), ('live', False)]:
+            with self.subTest(state=state, available=available):
+                self.setUp()
+                self.agent.update(state=state, available=available)
+                self.reconnect()
+                self.policy.reconcile()
+                self.assert_stays()
+
+    def test_changed_native_session_never_becomes_original_after_repeated_refresh(self):
+        self.agent['data']['agent']['session']['id'] = 'different-native-session'
+        self.reconnect()
+        self.policy.reconcile()
+        self.policy.reconcile()
+        self.assert_stays()
+        self.assertEqual(self.ext.value(PREFIX + self.view)['session']['id'], 'native-original')
+
+    def test_new_launch_claim_during_fresh_resource_read_prevents_release(self):
+        self.reconnect()
+        old_call = self.ext.call
+        def call(name, args):
+            if name == 'resource.list':
+                self.attempts.put(self.view, {'epoch': self.ext.epoch, 'source': 'r134'})
+            return old_call(name, args)
+        self.ext.call = call
+        self.policy.reconcile()
+        self.assert_stays()
+
+    def test_human_rebind_during_resource_read_is_not_overwritten(self):
+        self.reconnect()
+        old_call = self.ext.call
+        def call(name, args):
+            if name == 'resource.list':
+                key = 'view/' + self.view
+                value = dict(self.ext.value(key), resource='r201', publication_paused=False)
+                self.ext.apply([{'op': 'set', 'key': key, 'value': value}], 'human rebind')
+            return old_call(name, args)
+        self.ext.call = call
+        self.policy.reconcile()
+        self.assertFalse(self.calls)
+        self.assertFalse(self.ext.published)
+        self.assertEqual(self.ext.value('view/' + self.view)['resource'], 'r201')
+
+    def test_changed_record_during_resource_read_is_not_used_for_handback(self):
+        self.reconnect()
+        old_call = self.ext.call
+        def call(name, args):
+            if name == 'resource.list':
+                key = PREFIX + self.view
+                value = dict(self.ext.value(key), session={'id': 'human-selected-other'})
+                self.ext.apply([{'op': 'set', 'key': key, 'value': value}], 'changed record')
+            return old_call(name, args)
+        self.ext.call = call
+        self.policy.reconcile()
+        self.assert_stays()
+        self.assertEqual(self.ext.value(PREFIX + self.view)['session']['id'], 'human-selected-other')
+
+    def test_stale_unpause_action_cannot_open_a_gate_after_handback(self):
+        self.reconnect()
+        self.policy.reconcile()
+        before = copy.deepcopy(self.calls)
+        with self.assertRaises(VqroError):
+            self.policy.unpause({'view': self.view})
+        self.assertEqual(self.calls, before)
+
+
+if __name__ == '__main__':
+    unittest.main()

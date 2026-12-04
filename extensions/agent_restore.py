@@ -654,6 +654,66 @@ class Restore:
         epoch = (preview.get('expect') or {}).get('control_epoch')
         return isinstance(epoch, str) and epoch.startswith(self.ext.epoch + ':')
 
+    def owns_restart_card(self, view, row):
+        value = mapping(mapping(row).get('value'))
+        menu = mapping(self.ext.value(MENU_PREFIX + view))
+        return (value.get('kind') == 'panel' and value.get('owner') == 'agents'
+                and (view in self.cards or menu.get('owner') == 'agent-restore'))
+
+    @staticmethod
+    def presentation_only_attempt(prior):
+        # notice/reservation/settings cards are not launch evidence. Unknown fields/states,
+        # protected source/receipt/completion markers and old uncertain launches stay fenced.
+        return prior is None or (isinstance(prior, dict)
+            and not (set(prior) - {'epoch', 'binding_version', 'reason', 'state'})
+            and prior.get('state') in (None, 'settings_unknown'))
+
+    def hand_back_original(self, view, rec, cached_binding):
+        """Return presentation only, never runtime/grants/pause policy, after fresh source checks."""
+        ext, epoch = self.ext, self.ext.epoch
+        if is_tier1(rec) or rec.get('pause_reason') or not self.owns_restart_card(view, cached_binding):
+            return False
+        prior = self.attempts.get(view)
+        native_id = mapping(rec.get('session')).get('id')
+        if not self.presentation_only_attempt(prior) or not isinstance(native_id, str) or not native_id:
+            return False
+        try:
+            saved = ext.vqro.call('workspace.get', {'key': PREFIX + view})
+            if (not saved or saved.get('value') != rec or saved.get('version') != ext.version(PREFIX + view)):
+                return False
+            binding = ext.vqro.call('workspace.get', {'key': 'view/' + view})
+            value = mapping(mapping(binding).get('value'))
+            if (binding != cached_binding or not self.owns_restart_card(view, binding)
+                    or value.get('resource') not in (None, rec.get('resource'))):
+                return False
+            rows = ext.vqro.call('resource.list', {'id': rec.get('resource')}).get('resources', [])
+            resource = next((row for row in rows if row.get('id') == rec.get('resource')), {})
+            if (resource.get('kind') != 'agent' or resource.get('available') is not True
+                    or resource.get('state') != 'live' or facts(resource).get('lifecycle', 'live') != 'live'
+                    or session(resource).get('id') != native_id):
+                return False
+            # Never broaden to a same-session endpoint on even the exact recorded host.
+            if (ext.epoch != epoch or self.attempts.get(view) != prior
+                    or ext.vqro.call('workspace.get', {'key': PREFIX + view}) != saved
+                    or ext.vqro.call('workspace.get', {'key': 'view/' + view}) != binding):
+                return False
+            note = label(resource.get('name') or rec.get('title') or rec['resource'], 128) + ' reconnected; nothing to restore'
+            if value.get('publication_paused') is True:
+                # One author at a time: release our live card BEFORE agents.bind republishes.
+                # Unknown replies stop this attempt; a later reconcile starts with fresh reads.
+                ext.publish(view, None)
+                result = ext.invoke('agents.bind', {'view': view, 'resource': rec['resource'], 'expect': binding['version'],
+                                                   'notice_items': [{'type': 'text', 'pin': 'bottom', 'style': 'dim', 'text': note}]})
+                if not isinstance(result, dict) or result.get('bound') is not True:
+                    return False
+            self.attempts.put(view, {'epoch': epoch, 'resource': rec['resource'], 'session': native_id,
+                                     'state': 'reconnected', 'reason': note})
+            self.cards.discard(view)
+            self.menu(view, False)
+            return True
+        except VqroError:
+            return False  # no replay/reacquisition after a conflict or indeterminate handoff
+
     def reconcile(self, *_):
         with self.lock:
             if self.running:
@@ -678,6 +738,9 @@ class Restore:
                     rec = followed
                     self.ext.notify(SUPERSEDED, 'warn')
                     self.menu(view, False)
+                paused_card = self.owns_restart_card(view, view_row) and mapping(mapping(view_row).get('value')).get('publication_paused') is True
+                if self.hand_back_original(view, rec, view_row):
+                    continue
                 resource = ext.resources.get(rec.get('resource'), {})
                 if identity_record(rec):
                     try:
@@ -696,7 +759,7 @@ class Restore:
                 if resource.get('state') == 'live' or (is_tier1(rec) and native):
                     changed = {}
                     old = rec.get('session') or {}
-                    if native and (native != old if is_tier1(rec) else
+                    if native and not paused_card and (native != old if is_tier1(rec) else
                                    (native.get('id'), native.get('native')) != (old.get('id'), old.get('native'))):
                         changed.update(session=native, model=native.get('model'),
                                        cwd=native.get('cwd') or resource.get('cwd'))
@@ -1059,7 +1122,7 @@ class Restore:
                     if current.get('kind') == 'agent' and session(current).get('id') == prior['session']:
                         self.remember_restore(view, {'resource': prior['source']}, rec,
                                               {'receipt': prior.get('pause_receipt')})
-                if prior.get('state') not in ('resumed', 'unpaused', 'superseded'):
+                if prior.get('state') not in ('resumed', 'unpaused', 'superseded', 'reconnected'):
                     self.notice(view, rec, prior.get('reason') or 'Restore previously attempted; no automatic replay.',
                                 prior.get('binding_version'))
                 return
@@ -1209,7 +1272,7 @@ class Restore:
             raise VqroError('identity-only observers have no inbox/Unpause authority', 'unsupported')
         attempt = self.attempts.get(str(view)) or {}
         if not isinstance(record, dict) or attempt.get('epoch') != self.ext.epoch \
-                or attempt.get('state') == 'superseded' or attempt.get('resource') != record.get('resource'):
+                or attempt.get('state') in ('superseded', 'reconnected') or attempt.get('resource') != record.get('resource'):
             raise VqroError('No confirmed restored runtime is available; use Start fresh.', 'unavailable')
         if is_tier1(record):
             require_tier1_restore_platform()
