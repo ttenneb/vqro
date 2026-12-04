@@ -6,7 +6,35 @@ extensions, plugins, trust, models and history are not split into account folder
 Native runtimes own subscription login, token storage and refresh. vqro does not
 open native credential/profile files, copy tokens or replay earlier input.
 
-Example Pi subscription registration:
+### Guided Add account
+
+Choose **Add account…** in Accounts, then pick a runtime:
+
+- **Pi:** pick Anthropic or OpenAI Codex and enter a label, such as `Pi B`.
+  Review the generated `pi-b` ID and `vqro-pi-b` native alias, then save.
+  Both are checked against existing registrations; a collision adds a numeric
+  suffix. Kind is derived as subscription. Other Pi providers remain available
+  through **Advanced: add account metadata JSON…**, not a free-text default.
+- **Codex:** choose an existing managed setup and native saved login, then enter
+  its label. The existing protected picker rechecks the native reference and
+  registry revision; the guided route derives OpenAI/subscription and a
+  collision-checked label slug. No session/account IDs are fabricated.
+- **Claude:** enter a label, choose a connected **execution backend**, and enter
+  only the existing 32-character opaque keychain reference. Anthropic/subscription
+  is derived. Changing the backend clears the reference. Native shared sign-in
+  does not create this private-helper reference; never paste a token into Accounts.
+
+This is a guided panel using existing inputs and pickers, not a credential
+import/login wizard. When Codex has no selectable saved login, the picker explains
+**Accounts → Sign in…** and explicit refresh (a managed Codex setup is also needed).
+Claude explains missing execution backends/references instead of manufacturing one.
+Saving uses the same expected-version metadata transaction; a stale preview refuses
+rather than silently choosing a different ID/alias. It does not verify login or quota,
+change running agents, open credential files, or perform native sign-in/store calls.
+
+**Advanced: add account metadata JSON…** retains the existing JSON registration
+route and validation; direct `accounts.add` metadata objects also remain supported.
+For example, an advanced Pi subscription registration:
 
 ```json
 {"id":"capacity-a","label":"Capacity A","runtime":"pi","provider":"openai-codex","kind":"subscription","native_provider":"vqro-account-a"}

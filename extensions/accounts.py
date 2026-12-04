@@ -12,6 +12,7 @@ from accounts_claude import ClaudeCutover, eligible_episode as claude_episode, c
 from accounts_pi import PiCutover, eligible_error as pi_error, native_error_episode, error_inference, displayed_error_binding
 from accounts_dispatch import Dispatch
 from accounts_codex_logins import SavedLogins
+from accounts_form import AddAccountForm, advanced_row
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError, command_payload
 from vqro_display import label
@@ -30,6 +31,7 @@ class Accounts:
         self.pi = PiCutover(ext)
         self.dispatch = Dispatch(self)
         self.saved_logins = SavedLogins(ext,self.register)
+        self.add_form = AddAccountForm(ext,self.register)
         self.seen = {}
         self.pending = set()
         self.observations = {}
@@ -51,6 +53,7 @@ class Accounts:
                 ('remove',self.remove,'Remove account metadata'), ('sign_in',self.sign_in,'Sign in with native runtime')]:
             ext.command('accounts.'+name,title)(method)
         ext.contribute({'view/accounts':{'kind':'panel','title':'Accounts','items':[]},
+                        'view/accounts-add':{'kind':'panel','title':'Add account','items':[]},
                         'view/accounts-restarts':{'kind':'panel','title':'Continue this conversation','items':[]},
                         'view/accounts-restart-warning':{'kind':'panel','title':'Claude background-loss warning','items':[]},
                         'view/accounts-continuation':{'kind':'panel','title':'Confirm continuation','items':[]},
@@ -160,8 +163,8 @@ class Accounts:
             items.append({'type':'text','style':'bold','text':runtime})
             items.append({'text':'Shared runtime login', 'command':COMMANDS[runtime], 'args':{'account':'normal'}})
             if runtime=='codex':
-                items.extend([{'text':'Add Codex saved login…','command':'accounts.codex.logins'},
-                              {'text':'Refresh saved logins','command':'accounts.codex.logins.refresh'}])
+                items.extend([{'text':'Add Codex saved login…','command':'accounts.codex.logins','args':{'_guided':True}},
+                              {'text':'Refresh saved logins','command':'accounts.codex.logins.refresh','args':{'_guided':True}}])
             items.append({'text':'Sign in… (shared '+runtime+' login)', 'command':'accounts.sign_in',
                           'args':{'account':'normal','runtime':runtime}})
             for row in rows:
@@ -185,12 +188,14 @@ class Accounts:
                                   'command':'accounts.sign_in', 'args':{'account':row['id'],'_account_revision':revision}})
                 items.append({'text':'Remove account metadata', 'command':'accounts.remove',
                               'args':{'account':row['id'],'expect':revision}, 'style':'dim'})
-        items.append({'text':'Add account…', 'input':'JSON {id,label,runtime,provider?,kind,native_provider?|login_ref?|secret_ref?,host?}; opaque references, never tokens',
-                      'command':'accounts.add'})
+        items.extend([{'text':'Add account…', 'command':'accounts.add'}, advanced_row()])
         self.ext.publish('accounts',{'title':'Accounts','requires':['menu','input'],'items':items})
         return {'client':{'popup':{'view':'accounts','width':90}}}
 
     def add(self, args):
+        args = command_payload(args)
+        if not args or '_form' in args:
+            return self.add_form.handle(args)
         try: row = json.loads(args['text']) if 'text' in args else args
         except (ValueError,TypeError): raise VqroError('enter a metadata-only account JSON object','invalid') from None
         return self.register(row)

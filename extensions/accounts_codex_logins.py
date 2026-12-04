@@ -5,6 +5,7 @@ from accounts_policy import facts
 from codex_cutover import evidence_complete
 from vqro_display import label
 from vqro_ext import VqroError
+from accounts_form import propose_account
 
 VIEW = 'accounts-codex-logins'
 
@@ -56,14 +57,18 @@ class SavedLogins:
         return {'client':{'popup':{'view':VIEW,'width':90}}}
 
     def open(self,args):
+        guided = {'_guided': True} if args.get('_guided') is True else {}
         items=[{'type':'text','text':'Choose the managed Codex agent/setup to inspect. Listing and registration do not sign in or switch accounts.'}]
         rows=self.ext.vqro.call('resource.list',{}).get('resources',[])
         for row in rows:
             try:selection=self._witness(row)
             except VqroError:continue
             items.append({'text':label('Agent '+selection['resource']+' · setup '+selection['setup_id']+' · execution host '+selection['execution_host']),
-                          'command':'accounts.codex.logins.list','args':{'selection':selection}})
-        if len(items)==1:items.append({'type':'text','style':'warn','text':'No available managed Codex host with setup_id. Launch through Codex runtime settings first.'})
+                          'command':'accounts.codex.logins.list','args':{'selection':selection, **guided}})
+        if len(items)==1:
+            items.extend([{'type':'text','style':'warn','text':'No available managed Codex host. Start a managed Codex agent/setup, then use Accounts → Sign in… and refresh saved logins.'},
+                          {'text':'Accounts → Sign in…','command':'accounts.show'}])
+        if guided:items.insert(0,{'type':'text','text':'Provider: OpenAI · Kind: subscription. Choose an existing native reference, then enter its label; the account id is generated from that label.'})
         return self._publish(items)
 
     def _logins(self,selection):
@@ -97,23 +102,28 @@ class SavedLogins:
                          'login_ref':{key:login.get(key) for key in ('sessionId','accountId')}})
 
     def list(self,args):
+        guided = {'_guided': True} if args.get('_guided') is True else {}
         selection=args.get('selection');logins=self._logins(selection)
         rows,revision=snapshot(self.ext)
         self._host(selection)
         existing={credential_identity(row):row for row in rows}
         items=[{'type':'text','text':label('Setup '+selection['setup_id']+' · execution host '+selection['execution_host']+' · native host '+selection['native_host'])},
                {'type':'text','text':'Native IDs only, not verified email/name labels. Type your own account name to register; this does not change the active login.'},
-               {'text':'Refresh saved logins','command':'accounts.codex.logins.list','args':{'selection':selection}},
-               {'text':'Choose another Codex host','command':'accounts.codex.logins'}]
+               {'text':'Refresh saved logins','command':'accounts.codex.logins.list','args':{'selection':selection, **guided}},
+               {'text':'Choose another Codex host','command':'accounts.codex.logins','args':guided}]
+        addable = False
         for login in logins:
             title=label('sessionId: '+login['sessionId']+' · accountId: '+login['accountId']+' · active: '+str(login['active']).lower(),1024)
             known=existing.get(credential_identity(self._account(login,'saved login')))
             if known:
                 items.append({'type':'text','style':'dim','text':title+' · Already registered: '+label(known['label'])})
             else:
+                addable = True
                 items.append({'text':title,'input':'Name for this saved login (1–128 printable characters)',
-                              'command':'accounts.codex.logins.add','args':{'selection':selection,'login':login,'_account_revision':revision}})
-        if not logins:items.append({'type':'text','text':'No saved logins reported. Sign in natively, then choose Refresh saved logins.'})
+                              'command':'accounts.codex.logins.add','args':{'selection':selection,'login':login,'_account_revision':revision, **guided}})
+        if not addable:
+            items.extend([{'type':'text','text':('No saved logins reported. ' if not logins else 'All reported saved logins are already registered. ') + 'Use Accounts → Sign in… for another native login, then choose Refresh saved logins.'},
+                          {'text':'Accounts → Sign in…','command':'accounts.show'}])
         return self._publish(items)
 
     def add(self,args):
@@ -125,6 +135,8 @@ class SavedLogins:
         if type(expected) is not int or expected<0:fail('Invalid account registry revision.','invalid')
         rows,revision=snapshot(self.ext)
         if revision!=expected:fail('Account registry changed; refresh saved logins.')
+        if args.get('_guided') is True:
+            account = propose_account(rows, 'codex', 'openai', account['label'], login_ref=account['login_ref'])
         if any(credential_identity(row)==credential_identity(account) for row in rows):
             fail('This Codex saved login is already registered.','conflict')
         selection=args.get('selection')
