@@ -1306,7 +1306,7 @@ class AgentPane(unittest.TestCase):
         gear = self.gear()
         self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: show", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "Senders: all",
                                                          "Summary: time, tokens, tools",
-                                                         "Make these the default for agent panes", "Agent",
+                                                         "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
                                                          "Bridge terminal (pi-bridge-1)", "Stop agent…"])
         self.core.calls.clear()
         bridge, stop = gear[-2], gear[-1]

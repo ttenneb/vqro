@@ -297,6 +297,7 @@ PANE_KEYS = {
 # The message box starts at one line and grows with the draft up to this many lines (mockup: about a third of the pane),
 # then scrolls; clients that can't grow draw it at this height.
 COMPOSER_ROWS = 8
+COMPOSER_COMMAND_HELP = "/exact-name invokes a command (idle auto/start only)"
 VIEW_DEFAULTS = "doc/settings/agents"  # {"view": {...}}: defaults for new agent panes (agent_transcript.view_settings)
 VIEW_PANE = "doc/agents/view/"  # + rid: this agent pane's own view settings (AS10d: per pane, workspace defaults)
 OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-stop-", "view/agents-send-", "view/agents-pane-",
@@ -838,6 +839,7 @@ class Agents:
         items.append({"type": "header", "text": "Agent", "style": "heading"})
         if self.has_settings(r) and r.get("available"):
             items.append({"text": "Agent settings…", "command": "agents.config", "args": {"resource": rid}})
+        items.append({"type": "text", "style": "dim", "text": COMPOSER_COMMAND_HELP})
         host = self.ext.resources.get(r.get("host"))
         if host and host.get("kind") == "terminal":
             items.append({"text": "Bridge terminal (" + label(host.get("name") or host["id"], 60) + ")", "command": "agents.pane",
@@ -1019,7 +1021,7 @@ class Agents:
                          "command": "agents.compose", "args": {"resource": rid, "caps_rev": caps(r).get("rev"),
                                                                    "inventory_rev": self.invocation_inventory(r)[0],
                                                                    "inventory_epoch": self.invocation_inventory(r)[3]},
-                         "placeholder": f"Message {name}… /exact-name invokes a command (idle auto/start only)", "rows": COMPOSER_ROWS, "max_bytes": 65536, "submit": "Enter",
+                         "placeholder": f"Message {name}…", "rows": COMPOSER_ROWS, "max_bytes": 65536, "submit": "Enter",
                          "autofocus": True, "requires": ["composer"], "send_button": False,  # Enter sends (the human, relay-11)
                          # One input-settings button (the human, relay-11): the delivery mode now, more input options later.
                          # Then the pane's ⚙ (the human, 17:00: no top bar; the settings button at the bottom).
