@@ -47,19 +47,20 @@ def session(resource):
     return value if isinstance(value, dict) else {}
 
 
-def put_record(ext, view, record, *, create=False):
+def put_record(ext, view, record, *, create=False, expected=None):
     record = copy.deepcopy(record)
     if len(json.dumps(record).encode()) > MAX_BYTES:
         raise VqroError('Agent restore record exceeds 16 KiB', 'too_large')
     key = PREFIX + view
     if not ext.version(key) and len(agent_restore_views(ext)) >= MAX_RECORDS:
         raise VqroError('Agent restore record limit reached', 'too_large')
-    if not create and ext.value(key) == record:
+    if not create and expected is None and ext.value(key) == record:
         return
-    result = ext.apply([{'op': 'set', 'key': key, 'value': record, 'expect': 0 if create else ext.version(key)}],
+    version = 0 if create else ext.version(key) if expected is None else expected
+    result = ext.apply([{'op': 'set', 'key': key, 'value': record, 'expect': version}],
                        'agent-restore: launch/session changed')
     for change in result.get('changes', []):
-        if change['key'] == key:
+        if change['key'] == key and ext.version(key) <= change['version']:
             ext.entries[key] = {'value': record, 'version': change['version']}
 
 
@@ -674,7 +675,7 @@ class Restore:
         scope = (rec.get('resource'), mapping(rec.get('session')).get('id'))
         prior = mapping(self.attempts.get(HANDBACK_PREFIX + view))
         return (self.handbacks.get(view) == scope or
-                (prior.get('state') in ('pending', 'reconnected')
+                (prior.get('state') == 'pending'
                  and (prior.get('resource'), prior.get('session')) == scope))
 
     def hand_back_original(self, view, rec, cached_binding):
@@ -703,6 +704,11 @@ class Restore:
             if (binding != cached_binding or value.get('kind') != 'panel' or value.get('owner') != 'agents'
                     or value.get('resource') not in (None, rec.get('resource'))):
                 return fenced, observed
+            if (mapping(receipt).get('state') == 'done' and value.get('resource') == rec.get('resource')
+                    and value.get('publication_paused') is not True):
+                self.cards.discard(view)
+                self.menu(view, False)
+                return False, None  # completed active panes resume ordinary native-session tracking
             inventory = ext.vqro.call('resource.list', {'id': rec.get('resource')})
             rows = inventory.get('resources') if isinstance(inventory, dict) else None
             if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
@@ -747,14 +753,79 @@ class Restore:
             # or declare presentation completion; keep our independent pending fence.
             if ext.epoch != epoch or self.attempts.get(view) != prior:
                 return True, observed
-            completed = {'epoch': epoch, 'resource': rec['resource'], 'session': native_id, 'state': 'reconnected'}
+            completed = {'epoch': epoch, 'resource': rec['resource'], 'session': native_id, 'state': 'done'}
             if self.attempts.get(key) != completed:
                 self.attempts.put(key, completed)
+            self.handbacks.pop(view, None)
             self.cards.discard(view)
             self.menu(view, False)
-            return True, observed
+            return False, observed
         except VqroError:
             return self.handback_fenced(view, rec), observed
+
+    def defer_original_restore(self, view, rec):
+        if self.handback_fenced(view, rec):
+            return True
+        key = HANDBACK_PREFIX + view
+        completed = mapping(self.attempts.get(key))
+        if completed.get('state') != 'done' or completed.get('resource') != rec.get('resource'):
+            return False
+        # Completion retires the session freeze, NOT the fresh proof required before dispatch
+        # from a stale cache. This is independent of normal /new session tracking.
+        epoch, prior = self.ext.epoch, self.attempts.get(view)
+        try:
+            result = self.ext.vqro.call('resource.list', {'id': rec.get('resource')})
+            rows = result.get('resources') if isinstance(result, dict) else None
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                return True
+            resource = next((row for row in rows if row.get('id') == rec.get('resource')), {})
+            ended = resource.get('state') == 'finished' or (facts(resource).get('lifecycle') == 'ended'
+                and session(resource).get('id') == mapping(rec.get('session')).get('id'))
+            if resource and not ended:
+                return True
+            saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
+            if ((saved or {}).get('value') != rec or self.ext.epoch != epoch
+                    or self.attempts.get(view) != prior or self.attempts.get(key) != completed):
+                return True
+            self.attempts.put(key, {})
+            return False
+        except VqroError:
+            return True
+
+    def observe_agent_record(self, view, resource, freeze_identity, epoch):
+        """Derive from a fresh body and CAS exactly that read; never write an old cached body."""
+        if resource.get('kind') != 'agent' or resource.get('state') != 'live':
+            return
+        for retry in range(2):
+            try:
+                if retry:
+                    result = self.ext.vqro.call('resource.list', {'id': resource.get('id')})
+                    rows = result.get('resources') if isinstance(result, dict) else None
+                    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                        return
+                    resource = next((row for row in rows if row.get('id') == resource.get('id')), {})
+                    if resource.get('kind') != 'agent' or resource.get('state') != 'live':
+                        return
+                saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
+                current = mapping((saved or {}).get('value'))
+                version = (saved or {}).get('version')
+                if (current.get('resource') != resource.get('id') or is_tier1(current)
+                        or type(version) is not int or self.ext.epoch != epoch):
+                    return
+                native, old = session(resource), mapping(current.get('session'))
+                changed = {}
+                if native and not freeze_identity and (native.get('id'), native.get('native')) != (old.get('id'), old.get('native')):
+                    changed.update(session=native, model=native.get('model'), cwd=native.get('cwd') or resource.get('cwd'))
+                observed = account_observation(resource)
+                if observed != current.get('account_observation'):
+                    changed.update(switched_binding(self.ext, current, observed))
+                if not changed or self.ext.epoch != epoch:
+                    return
+                put_record(self.ext, view, dict(current, **changed), expected=version)
+                return
+            except VqroError as error:
+                if error.kind != 'conflict' or retry:
+                    return  # no blind old-body write; a later fresh observation can try again
 
     def reconcile(self, *_):
         with self.lock:
@@ -781,6 +852,7 @@ class Restore:
                     self.ext.notify(SUPERSEDED, 'warn')
                     self.menu(view, False)
                 paused_card = self.owns_restart_card(view, view_row) and mapping(mapping(view_row).get('value')).get('publication_paused') is True
+                observation_epoch = ext.epoch
                 deferred, observed_resource = self.hand_back_original(view, rec, view_row)
                 resource = observed_resource if observed_resource is not None else ext.resources.get(rec.get('resource'), {})
                 if identity_record(rec):
@@ -804,10 +876,10 @@ class Restore:
                                    (native.get('id'), native.get('native')) != (old.get('id'), old.get('native'))):
                         changed.update(session=native, model=native.get('model'),
                                        cwd=native.get('cwd') or resource.get('cwd'))
-                    observed = account_observation(resource)
-                    if not is_tier1(rec) and observed != rec.get('account_observation'):
-                        changed.update(switched_binding(ext, rec, observed))
-                    if changed:
+                    if not is_tier1(rec):
+                        if changed or account_observation(resource) != rec.get('account_observation'):
+                            self.observe_agent_record(view, resource, paused_card or deferred, observation_epoch)
+                    elif changed:
                         put_record(ext, view, dict(rec, **changed))
             state = ((ext.live.get(PASS_VIEW) or {}).get('data') or {})
             if state.get('epoch') != ext.epoch or not (state.get('done') is True or state.get('enabled') is False):
@@ -1148,7 +1220,7 @@ class Restore:
             self.ext.notify('Terminal resume unconfirmed; observed terminal preserved, no automatic replay.', 'warn')
 
     def restore_view(self, view, rec, record_version, binding, plan, reserved, selected=False):
-            if self.handback_fenced(view, rec):
+            if self.defer_original_restore(view, rec):
                 reserved.add(restore_key(rec))
                 return  # fresh-live original overrides a stale/missing event cache, across epochs
             prior = self.attempts.get(view)

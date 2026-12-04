@@ -67,7 +67,7 @@ class OriginalReconnect(unittest.TestCase):
         self.assertIn('reconnected; nothing to restore', value['agent_notice'][0]['text'])
         self.assertEqual(self.ext.published, [(self.view, None)])
         self.assertEqual([name for name, _ in self.calls], ['agents.bind'])
-        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'reconnected')
+        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'done')
         self.assertEqual(self.ext.value(PREFIX + self.view), self.record)
         self.policy.reconcile()
         self.assertEqual(len(self.calls), 1)
@@ -158,7 +158,7 @@ class OriginalReconnect(unittest.TestCase):
         self.ext.invoke = invoke
         self.policy.reconcile()
         self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'reconnected')
+        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'done')
         self.assertIsNone(self.ext.value(MENU_PREFIX + self.view))
 
     def test_ended_or_unavailable_original_stays_paused(self):
@@ -367,6 +367,69 @@ class OriginalReconnect(unittest.TestCase):
         self.policy.reconcile()
         self.assertFalse(self.attempts.get('handback/' + self.view))
         self.assertFalse(self.policy.handback_fenced(self.view, self.record))
+
+    def test_completed_active_pane_tracks_new_native_session_again(self):
+        self.reconnect()
+        self.policy.reconcile()
+        self.agent['data']['agent']['session']['id'] = 'new-native-session'
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value(PREFIX + self.view)['session']['id'], 'new-native-session')
+        self.assertFalse(self.ext.value('view/' + self.view)['publication_paused'])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_done_after_new_session_still_blocks_restore_with_missing_cache_in_new_epoch(self):
+        launches = self.stale_cache_fixture('unknown')
+        self.policy.reconcile()
+        self.policy.reconcile()  # fresh active binding confirms lost ACK, completion retires freeze
+        self.ext.resources['r134'] = self.agent
+        self.agent['data']['agent']['session']['id'] = 'new-native-session'
+        self.policy.reconcile()
+        self.assertEqual(self.ext.value(PREFIX + self.view)['session']['id'], 'new-native-session')
+        self.ext.resources.pop('r134')
+        self.ext.epoch = 'new-core-after-completion'
+        self.ext.live['restore.pass']['data']['epoch'] = self.ext.epoch
+        self.policy.reconcile()
+        self.assertEqual(launches, [])
+        self.assertFalse(self.ext.value('view/' + self.view)['publication_paused'])
+        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'done')
+
+    def test_account_update_uses_changed_fresh_record_body_not_old_cached_body(self):
+        self.reconnect()
+        self.agent['data']['agent']['account'] = {'id': 'changed-account', 'native_provider': 'native-provider'}
+        old_call = self.ext.call
+        reads = [0]
+        def changed(name, args):
+            if name == 'workspace.get' and args.get('key') == PREFIX + self.view:
+                reads[0] += 1
+                if reads[0] == 2:
+                    key = PREFIX + self.view
+                    value = dict(self.ext.value(key), title='newer human title', session={'id': 'human-kept-session'})
+                    self.ext.apply([{'op': 'set', 'key': key, 'value': value}], 'human changed record')
+            return old_call(name, args)
+        self.ext.call = changed
+        self.policy.reconcile()
+        record = self.ext.value(PREFIX + self.view)
+        self.assertEqual(record['title'], 'newer human title')
+        self.assertEqual(record['session']['id'], 'human-kept-session')
+        self.assertTrue(record['account_unknown'])
+
+    def test_account_observation_conflict_rereads_current_body_before_retry(self):
+        self.reconnect()
+        self.agent['data']['agent']['account'] = {'id': 'changed-account', 'native_provider': 'native-provider'}
+        old_apply = self.ext.apply
+        conflicted = [False]
+        def changed(ops, note):
+            if note == 'agent-restore: launch/session changed' and not conflicted[0]:
+                conflicted[0] = True
+                key = PREFIX + self.view
+                old_apply([{'op': 'set', 'key': key, 'value': dict(self.ext.value(key), title='newer at CAS')}], 'human race')
+            return old_apply(ops, note)
+        self.ext.apply = changed
+        self.policy.reconcile()
+        self.assertTrue(conflicted[0])
+        record = self.ext.value(PREFIX + self.view)
+        self.assertEqual(record['title'], 'newer at CAS')
+        self.assertTrue(record['account_unknown'])
 
     def test_stale_unpause_action_cannot_open_a_gate_after_handback(self):
         self.reconnect()
