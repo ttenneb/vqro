@@ -78,6 +78,18 @@ def resolve(core, nonce, *, require_grant=True):
 
 
 def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=None, identity_lane=None, native_cwd=None):
+    """Restore entry: NEVER admits a v3 fresh installed launch."""
+    return _verify_bundle(manifest, expected, nonce, native_command=native_command, native_env=native_env,
+                          identity_lane=identity_lane, native_cwd=native_cwd, purpose='restore')
+
+
+def verify_installed_launch(manifest, expected, nonce, *, native_command=None, native_env=None, native_cwd=None):
+    """Fresh launch entry: NEVER admits v1/v2 restore artifacts."""
+    return _verify_bundle(manifest, expected, nonce, native_command=native_command, native_env=native_env,
+                          identity_lane=False, native_cwd=native_cwd, purpose='installed-launch')
+
+
+def _verify_bundle(manifest, expected, nonce, *, native_command, native_env, identity_lane, native_cwd, purpose):
     """Backend-context reads, not an inference that a D23 nonce attests a whole tree."""
     if not isinstance(expected, str) or len(expected) != 64 or any(c not in '0123456789abcdef' for c in expected):
         raise ValueError('missing bundle digest')
@@ -92,7 +104,9 @@ def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=
         raise ValueError('manifest differs')
     value = json.loads(wire)
     entries = value.get('files')
-    if (type(value.get('v')) is not int or value['v'] not in (1, 2) or value.get('nonce') != nonce
+    if (type(value.get('v')) is not int or value['v'] not in ((3,) if purpose == 'installed-launch' else (1, 2))
+            or (value.get('purpose') != 'installed-launch' if purpose == 'installed-launch' else 'purpose' in value)
+            or value.get('nonce') != nonce
             or not isinstance(entries, list) or not 1 <= len(entries) <= 512):
         raise ValueError('invalid bundle manifest')
     root, total, seen = source.parent, 0, set()
@@ -128,20 +142,41 @@ def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=
                 raise ValueError('artifact grew')
         if actual.hexdigest() != digest:
             raise ValueError('artifact differs')
-    if value['v'] == 2:
+    if value['v'] in (2, 3):
         required = {'tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py',
                     'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py',
                     'agent_integrations_files.py', 'identity_saved_file.py', 'identity_restore_runtime.py'}
+        if value['v'] == 3:
+            required = (required - {'identity_saved_file.py', 'identity_restore_runtime.py'}) | {'plugin_testing_context.py'}
         if not required <= seen:
             raise ValueError('package guard closure is incomplete')
-        verify_native_guard(value, native_command, native_env, identity_lane)
+        verify_native_guard(value, native_command, native_env, identity_lane, launch=value['v'] == 3)
         package = value.get('installed_package')
         if (not isinstance(package, dict) or package.get('binding') != value['plugin_binding']
                 or package.get('executable_prefix') != value['native_guard']['prefix']):
             raise ValueError('package snapshot/binding is missing or changed')
-        from identity_saved_file import resume
-        resume(value.get('native_saved_file'), package, value.get('native_resume'),
-               native_command, native_env, native_cwd)
+        if value['v'] == 2:
+            from identity_saved_file import resume
+            resume(value.get('native_saved_file'), package, value.get('native_resume'),
+                   native_command, native_env, native_cwd)
+        else:
+            if any(key in value for key in ('native_saved_file', 'native_resume')):
+                raise ValueError('fresh installed launch cannot carry restore proof')
+            features = value.get('client_features')
+            if (not isinstance(features, dict) or set(features) != {'testing', 'accounts', 'inbox'}
+                    or any(type(flag) is not bool for flag in features.values()) or 'testing_context' not in value):
+                raise ValueError('installed client feature cut missing')
+            if not features['testing'] and value['testing_context'] is not None:
+                raise ValueError('inactive testing cannot carry a backend context')
+            if package.get('runtime') not in ('pi', 'pi1', 'claude'):
+                raise ValueError('fresh installed tier1 runtime unsupported')
+            if native_command is not None:
+                config_env = {'pi': 'PI_CODING_AGENT_DIR', 'pi1': 'PI_CODING_AGENT_DIR', 'claude': 'CLAUDE_CONFIG_DIR'}[package['runtime']]
+                if not isinstance(native_env, dict) or native_env.get(config_env) != package.get('config_dir'):
+                    raise ValueError('native config root differs from installed package')
+            if native_command is not None and features['testing']:
+                from plugin_testing_context import verify as verify_testing
+                verify_testing(value['testing_context'], source.parents[3], native_env)
         if native_command is not None:
             from plugin_installed_backend import verify
             verify(package, source.parents[3])
@@ -149,12 +184,14 @@ def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=
                                       'installed_package', 'native_saved_file', 'native_resume')):
         raise ValueError('package-origin artifacts cannot downgrade to legacy')
     result = {'v': 1, 'launch': nonce, 'bundle_sha256': expected}
-    if value['v'] == 2:
+    if value['v'] in (2, 3):
         result['package_verified'] = native_command is not None
+    if value['v'] == 3:
+        result['client_features'] = value['client_features']
     return result
 
 
-def verify_native_guard(manifest, command=None, env=None, identity_lane=None):
+def verify_native_guard(manifest, command=None, env=None, identity_lane=None, *, launch=False):
     """Mandatory sealed v2 binding/guard; runtime env/caller omission cannot choose legacy.
 
     The producer stages this inside the hashed manifest, not an optional marker. Frontend
@@ -164,9 +201,11 @@ def verify_native_guard(manifest, command=None, env=None, identity_lane=None):
     from vqro_plugin import parse_binding, PACKAGES
     from native_executable_identity import validate, verify
     if (manifest.get('plugin_contract') != 1 or type(manifest.get('plugin_contract')) is not int
-            or manifest.get('integration') != 'identity-only'):
-        raise ValueError('missing identity-only package restore envelope')
-    if command is not None and identity_lane is not True:
+            or manifest.get('integration') != ('vqro-plugin' if launch else 'identity-only')):
+        raise ValueError('missing purpose-specific package envelope')
+    if launch and (manifest.get('v') != 3 or manifest.get('purpose') != 'installed-launch' or identity_lane is True):
+        raise ValueError('installed launch purpose mismatch')
+    if not launch and command is not None and identity_lane is not True:
         raise ValueError('identity-only bundle cannot enter the full principal lane')
     binding = parse_binding(manifest.get('plugin_binding'))
     guard = manifest.get('native_guard')
@@ -234,6 +273,39 @@ def main(argv):
     installed_asset = env.pop('VQRO_IDENTITY_ASSET', None)
     manifest = env.pop('VQRO_TIER1_MANIFEST', None)
     digest = env.pop('VQRO_TIER1_MANIFEST_SHA256', None)
+    launch_manifest = env.pop('VQRO_PLUGIN_LAUNCH_MANIFEST', None)
+    launch_digest = env.pop('VQRO_PLUGIN_LAUNCH_SHA256', None)
+    plain = env.pop('VQRO_PLUGIN_PLAIN', None) == '1'
+    launched = None
+    if plain and (restoring or identity or manifest is not None or digest is not None
+                  or launch_manifest is not None or launch_digest is not None):
+        print('tier1: plain launch cannot opt out of sealed verification', file=sys.stderr)
+        return 2
+    if launch_manifest is not None or launch_digest is not None:
+        try:
+            if restoring or identity or plain:
+                raise ValueError('launch/restore purpose mismatch')
+            launched = verify_installed_launch(launch_manifest, launch_digest, nonce,
+                native_command=command, native_env=env, native_cwd=os.getcwd())
+            if not launched['client_features']['testing']:
+                for key in ('VQRO_TESTING_EXTENSIONS_DIR', 'VQRO_TESTING_STATE_DIR', 'VQRO_TESTING_SOCKET'):
+                    env.pop(key, None)
+        except (OSError, ValueError, TypeError, AttributeError):
+            print('tier1: installed launch backend verification refused; native runtime not started', file=sys.stderr)
+            return 2
+    if not restoring and not plain and launch_manifest is None:
+        try:
+            selected = json.loads(env.get('VQRO_PLUGIN_SELECTION', 'null'))
+            if isinstance(selected, dict) and selected.get('source') == 'installed':
+                raise ValueError('installed source requires its sealed launch guard')
+        except (ValueError, TypeError):
+            print('tier1: installed launch manifest is missing or invalid; native runtime not started', file=sys.stderr)
+            return 2
+    if plain:
+        for key in ('VQRO_PRINCIPAL', 'VQRO_EXTENSION', 'VQRO_EXTENSION_TOKEN', 'VQRO_HOST_CONTEXT',
+                    'VQRO_BRIDGE_TOKEN', 'VQRO_RESUME_TOKEN', 'VQRO_TESTING_EXTENSIONS_DIR',
+                    'VQRO_TESTING_STATE_DIR', 'VQRO_TESTING_SOCKET'):
+            env.pop(key, None)
     if not restoring and (manifest is not None or digest is not None):
         print('tier1: a staged restore cannot opt into the ordinary launch lane', file=sys.stderr)
         return 2
@@ -262,15 +334,15 @@ def main(argv):
                     'VQRO_BRIDGE_TOKEN', 'VQRO_RESUME_TOKEN'):
             env.pop(key, None)
     why = None
-    if identity:
-        pass  # installed observer gets only the pane observation credential, never VQRO_AGENT
+    if identity or plain:
+        pass  # no full Core/principal lane for metadata identity or an explicitly plain launch
     elif not nonce or not path:
         why = "no launch nonce or core endpoint"
     else:
         try:
             core = Core(path)
             try:
-                rid = resolve(core, nonce, require_grant=not restoring)
+                rid = resolve(core, nonce, require_grant=not restoring and (launched is None or launched['client_features']['inbox']))
             finally:
                 core.close()
             if rid:

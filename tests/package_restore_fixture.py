@@ -12,7 +12,7 @@ from test_vqro_plugin import profile
 from identity_saved_file import capture as saved_capture
 
 
-def installed_cut(root, runtime):
+def installed_cut(root, runtime, feature_requests=None):
     def put(path, data, mode=0o600):
         path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(data); path.chmod(mode)
     family, package, version = {'pi': ('pi', 'vqro.pi', '0.87.0'), 'pi1': ('pi', 'vqro.pi1', '1.5.2'),
@@ -20,6 +20,8 @@ def installed_cut(root, runtime):
     value = profile(); value.update(runtime=runtime, family=family, config_dir=str(root / 'config'),
                                     package={'id': package, 'version': '0.1.0'})
     value['features']['identity_restore'] = True
+    if feature_requests:
+        value['features'].update(feature_requests)
     executable = root / 'native-never-executed'; put(executable, b'private native image, NOT executed', 0o700)
     value['executable_argv'] = [str(executable)]
     value['installed_native_tuple'] = {'runtime': runtime, 'version_stdout': version, 'platform': 'linux',

@@ -18,6 +18,23 @@ def _same_profile(left, right):
         key: value for key, value in right.items() if key != 'enabled'}
 
 
+def launch_metadata(snapshot, testing_context=None):
+    """Sealed fresh-launch data only; never a saved-file/identity-restore proof."""
+    from plugin_installed_backend import descriptor
+    features = {name: snapshot['features'][name]['admitted'] is True for name in ('testing', 'accounts', 'inbox')}
+    for name in ('testing', 'accounts'):
+        if snapshot['profile']['features'][name] and not features[name]:
+            raise ValueError('client_feature_unqualified')
+    if features['testing'] != (testing_context is not None):
+        raise ValueError('testing_backend_context_unavailable')
+    return {'plugin_contract': 1, 'integration': 'vqro-plugin', 'plugin_binding': copy.deepcopy(snapshot['binding']),
+            'native_guard': {'runtime': snapshot['profile']['runtime'],
+                             'prefix': list(snapshot['profile']['executable_argv']),
+                             'executable_identity': copy.deepcopy(snapshot['native_tuple']['executable_identity'])},
+            'installed_package': descriptor(snapshot), 'client_features': features,
+            'testing_context': copy.deepcopy(testing_context)}
+
+
 def restore_metadata(snapshot):
     """Data for the hashed private bundle; common claim/cuts still precede dispatch."""
     from plugin_installed_backend import descriptor

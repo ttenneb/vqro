@@ -126,9 +126,9 @@ def find_hook(configured=None):
     return shutil.which("vqro-claude-hook")
 
 
-def pi_declaration():
+def pi_declaration(source=None):
     """The Pi plugin's own declaration (`PULL_DECLARATION`, one JSON line in the plugin source)."""
-    match = re.search(r"^export const PULL_DECLARATION = (.*);$", PI_PLUGIN.read_text(encoding="utf-8"), re.M)
+    match = re.search(r"^export const PULL_DECLARATION = (.*);$", (source or PI_PLUGIN).read_text(encoding="utf-8"), re.M)
     if not match:
         raise VqroError("the installed Pi plugin declares no PULL_DECLARATION", "unavailable")
     return json.loads(match.group(1))["pull"]
@@ -520,12 +520,107 @@ class Tier1:
                 return {'outcome': 'unknown'}
             time.sleep(0.1)
 
+    def recheck_normal_package(self, runtime, argv, context):
+        """Fresh policy/source cut after all preparation, before resource.spawn."""
+        from plugin_launch_selection import select
+        from agent_integrations_store import REGISTRY, Store
+        from agent_integrations_assets import Assets
+        selected = select(self.ext.vqro.call('workspace.get', {'key': REGISTRY}), runtime, argv)
+        if selected != context['selection']:
+            raise VqroError('plugin profile selection changed before launch', PRE_SPAWN_REFUSED)
+        current = Assets(HERE).installed(context['profile'], Store(self.ext.info['state_dir']))
+        if current != context['snapshot']:
+            raise VqroError('installed package changed before launch', PRE_SPAWN_REFUSED)
+        if context['testing_context'] is not None:
+            from plugin_testing_context import capture
+            if capture(self.ext, HERE) != context['testing_context']:
+                raise VqroError('testing backend selection changed before launch', PRE_SPAWN_REFUSED)
+
+    def prepare_normal_package(self, runtime, argv, cwd, account, provider, nonce, principal):
+        """Installed-first normal preparation; exact matching, no native process/effect."""
+        from plugin_launch_selection import select
+        from agent_integrations_store import REGISTRY, Store
+        from agent_integrations_assets import Assets
+        from agent_integrations_installed import launch_metadata
+        from tier1_assets import stage_bundle
+        from tier1_run import verify_installed_launch
+        try:
+            registry = self.ext.vqro.call('workspace.get', {'key': REGISTRY})
+            selected = select(registry, runtime, argv)
+        except VqroError:
+            selected = {'kind': 'plain', 'notice': 'vqro plugin profile registry is unavailable; starting plainly'}
+        if selected['kind'] == 'legacy':
+            return None
+        value = selected.get('profile')
+        notice = selected.get('notice')
+        snapshot = None
+        if value:
+            try:
+                snapshot = Assets(HERE).installed(value, Store(self.ext.info['state_dir']))
+                if account and not snapshot['features']['accounts']['admitted']:
+                    raise VqroError('the selected package does not admit the requested account', 'unsupported')
+                if any(value['features'][name] and not snapshot['features'][name]['admitted'] for name in ('testing', 'accounts')):
+                    snapshot = None
+                    notice = 'vqro plugin client feature is not verified; starting plainly'
+            except (ValueError, OSError, KeyError, TypeError):
+                notice = 'vqro plugin package is unavailable or inactive; starting plainly'
+        config_env = {'pi': 'PI_CODING_AGENT_DIR', 'claude': 'CLAUDE_CONFIG_DIR'}[runtime]
+        if snapshot is None:
+            if account:
+                raise VqroError('cannot bind the requested account without one admitted package', 'unsupported')
+            self.ext.notify(notice or 'vqro plugin selection is unknown; starting plainly', 'warn')
+            env = {'VQRO_PLUGIN_PLAIN': '1', 'VQRO_PLUGIN_SELECTION': json.dumps({'v': 1, 'source': 'injected'})}
+            if value: env[config_env] = value['config_dir']
+            context = {'plain': True, 'selection': selected, 'inbox': False}
+            params = {'argv': ['python3', str(RUN), '--', *argv], 'name': runtime + '-' + nonce,
+                      'env': env, '_plugin_context': context}
+            if cwd: params['cwd'] = cwd
+            if provider: params['provider'] = provider
+            return nonce, None, None, params
+        testing = None
+        env = account_environment(account, {'VQRO_PRINCIPAL': principal, 'VQRO_TIER1_LAUNCH': nonce,
+                                            config_env: value['config_dir']})
+        if snapshot['features']['testing']['admitted']:
+            from plugin_testing_context import capture, SELECTORS
+            testing = capture(self.ext, HERE)
+            env.update(dict(zip(SELECTORS, (testing['extensions_dir'], testing['state_dir'], testing['socket']))))
+        env[config_env] = value['config_dir']  # account helpers cannot redirect the approved native root
+        metadata = launch_metadata(snapshot, testing)
+        binding = snapshot['binding']
+        env['VQRO_PLUGIN_SELECTION'] = json.dumps({'v': 1, 'source': 'installed', 'profile': binding['profile'],
+            'revision': binding['profile_revision'], 'package_id': binding['package_id'], 'asset_revision': binding['asset_revision']})
+        declaration = None
+        if metadata['client_features']['inbox']:
+            if runtime != 'pi':
+                raise VqroError('installed Claude inbox is not implemented/qualified yet', 'unsupported')
+            declaration = pi_declaration(Path(snapshot['bundle']['root']) / 'integrations/pi/vqro-pull.ts')
+        if account:
+            argv = [*argv, '--vqro-account', json.dumps({key: account[key] for key in ('id', 'label', 'provider', 'native_provider')}, separators=(',', ':'))]
+        names = ('tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py', 'native_executable_identity.py',
+                 'tier1_assets.py', 'plugin_installed_backend.py', 'agent_integrations_files.py', 'plugin_testing_context.py')
+        bundle = stage_bundle(Store(self.ext.info['state_dir']).root.parent, nonce, {name: HERE / name for name in names},
+                              metadata=metadata, purpose='installed-launch')
+        env.update(VQRO_PLUGIN_LAUNCH_MANIFEST=str(bundle['manifest']), VQRO_PLUGIN_LAUNCH_SHA256=bundle['manifest_sha256'])
+        verify_installed_launch(str(bundle['manifest']), bundle['manifest_sha256'], nonce)
+        context = {'plain': False, 'selection': selected, 'profile': value, 'binding': binding,
+                   'native_tuple': value['installed_native_tuple'], 'inbox': metadata['client_features']['inbox'],
+                   'snapshot': snapshot, 'testing_context': testing}
+        params = {'argv': ['python3', str(bundle['paths']['tier1_run.py']), '--', *argv], 'name': runtime + '-' + nonce,
+                  'env': env, '_plugin_context': context, 'observation': True}
+        if cwd: params['cwd'] = cwd
+        if provider: params['provider'] = provider
+        return nonce, principal, declaration, params
+
     def prepare_spawn(self, runtime, argv, settings, cwd, account, *, restoring=False, provider=None, artifact_root=None):
         """Build runtime wiring only. This function must never dispatch resource.spawn."""
         # herdr-core terminal names cap at 32 ASCII bytes; keep the full runtime prefix plus a fresh nonce.
         nonce, principal = uuid.uuid4().hex[:24], "p:" + uuid.uuid4().hex
         if restoring and artifact_root is None:
             raise VqroError('restore artifacts have no challenged root', PRE_SPAWN_REFUSED)
+        if not restoring:
+            package = self.prepare_normal_package(runtime, argv, cwd, account, provider, nonce, principal)
+            if package is not None:
+                return package
         hook, settings_path = None, None
         native_count = len(argv)
         testing_selected = []
@@ -635,6 +730,15 @@ class Tier1:
         try:
             nonce, principal, declaration, params = self.prepare_spawn(runtime, argv, settings, cwd, account,
                                                                       restoring=restoring, provider=provider, artifact_root=artifact_root)
+            plugin_context = params.pop('_plugin_context', None)
+            if plugin_context and not plugin_context['plain']:
+                self.recheck_normal_package(runtime, launcher['argv'], plugin_context)
+            if plugin_context and plugin_context.get('profile'):
+                launcher.update(plugin_contract=1, plugin_binding=plugin_context['binding'],
+                                plugin_native_tuple=plugin_context['native_tuple'], profile=plugin_context['profile'])
+            elif plugin_context and plugin_context.get('selection', {}).get('profile'):
+                selected = plugin_context['selection']
+                launcher.update(plugin_contract=1, plugin_binding=selected['binding'], profile=selected['profile'])
             if restoring:
                 from tier1_run import verify_bundle
                 # Catch already-observable local failures inside the no-dispatch refusal boundary.
@@ -660,7 +764,9 @@ class Tier1:
         # wrapper waits for) and, for an agent the owner starts, its request route `human` (coordination-v0 6.2).
         # Both are creations (expect 0): an existing endpoint's configuration is never rewritten.
         ops = [{"op": "set", "key": "doc/agents/terminals/" + rid, "expect": 0,
-                "value": {"pull": declaration, "launch": nonce, "app": runtime, "launcher": launcher,
+                "value": {**({'pull': declaration} if declaration is not None else {}), "launch": nonce, "app": runtime, "launcher": launcher,
+                          **({key: launcher[key] for key in ('plugin_contract', 'plugin_binding', 'plugin_native_tuple') if key in launcher}
+                             if plugin_context else {}),
                           **({'account':account_fact(account)} if account else {}),
                           **({'restore_bundle': {'v': 1, 'resource': rid, 'launch': nonce,
                               'manifest_sha256': params['env']['VQRO_TIER1_MANIFEST_SHA256']}} if restoring else {})}}]
@@ -678,6 +784,8 @@ class Tier1:
         granted = False
         if restoring:
             problems.append('inbox default-denied; owner Unpause must grant receive')
+        elif plugin_context and not plugin_context.get('inbox'):
+            problems.append('inbox inactive/unqualified; no receive grant created')
         else:
             try:
                 self.coord("grants", {"id": "tier1-" + rid, "expect": 0,

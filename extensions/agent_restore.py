@@ -196,13 +196,24 @@ def tier1_record_launch(ext, resource, view, runtime, argv, cwd, account=None):
     if sys.platform == 'win32':
         return  # no native restart reservation or promise on an unqualified platform
     declaration = ext.vqro.call('workspace.get', {'key': 'doc/agents/terminals/' + resource['id']})
-    native = mapping(mapping((declaration or {}).get('value')).get('session'))
+    declared = mapping((declaration or {}).get('value'))
+    native = mapping(declared.get('session'))
     record = {'resource': resource['id'], 'host': resource['id'], 'runtime': 'tier1-' + runtime,
               'argv': copy.deepcopy(argv), 'cwd': native.get('cwd') or cwd or resource.get('cwd'),
               'session': copy.deepcopy(native), 'provider': resource.get('provider'),
               'principal': resource.get('principal'), 'title': resource.get('name') or runtime,
               'account': ({key: copy.deepcopy(account[key]) for key in ('id', 'provider', 'native_provider', 'kind', 'revision')
                            if key in account} if isinstance(account, dict) else None)}
+    launcher = mapping(declared.get('launcher'))
+    if any(key in declared or key in launcher for key in ('plugin_contract', 'plugin_binding', 'plugin_native_tuple')):
+        # Retain package origin before the first authoritative native observation.
+        record.update(integration='identity-only', principal=None)
+        for key in ('plugin_contract', 'plugin_binding', 'plugin_native_tuple', 'profile'):
+            if key in declared or key in launcher:
+                record[key] = copy.deepcopy(declared.get(key, launcher.get(key)))
+        selected = record.get('profile') or {}
+        if isinstance(selected, dict) and selected.get('runtime') in ('pi', 'pi1', 'claude'):
+            record['runtime'] = 'tier1-' + selected['runtime']
     put_record(ext, view, record, create=True)
 
 
