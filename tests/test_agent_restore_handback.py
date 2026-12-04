@@ -431,6 +431,72 @@ class OriginalReconnect(unittest.TestCase):
         self.assertEqual(record['title'], 'newer at CAS')
         self.assertTrue(record['account_unknown'])
 
+    def real_attempts_fixture(self, lose=()):
+        from agent_restore import Attempts, ATTEMPTS
+        rows, lost = {}, set()
+        call = self.ext.call
+        def operational(name, args):
+            if name == 'operational.register': return {}
+            if name == 'operational.snapshot': return {'entries': copy.deepcopy(rows)}
+            if name == 'operational.get':
+                return {'epoch': self.ext.epoch, 'entry': copy.deepcopy(rows.get(args['key']))}
+            if name == 'operational.apply':
+                changes = []
+                for op in args['ops']:
+                    version = rows.get(op['key'], {}).get('version', 0)
+                    if op['expect'] != version:
+                        raise VqroError('private CAS changed', 'conflict')
+                    rows[op['key']] = {'version': version + 1, 'value': copy.deepcopy(op['value'])}
+                    changes.append({'key': op['key'], 'version': version + 1})
+                    state = op['value'].get('state', 'cleared')
+                    if op['key'] == ATTEMPTS + 'handback/' + self.view and state in lose and state not in lost:
+                        lost.add(state)
+                        raise VqroError('private write committed; ACK lost before local cache update', 'indeterminate')
+                return {'changes': changes}
+            return call(name, args)
+        self.ext.call = operational
+        self.attempts = Attempts(self.ext)
+        self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        return rows
+
+    def test_real_attempts_lost_done_ack_refreshes_and_retires_memory_before_fresh_absence(self):
+        self.real_attempts_fixture(('done',))
+        self.reconnect()
+        self.policy.reconcile()
+        self.policy.reconcile()
+        self.assertFalse(self.policy.handback_fenced(self.view, self.ext.value(PREFIX + self.view)))
+        self.ext.resources.pop('r134')
+        self.ext.epoch = 'next-core'
+        self.assertFalse(self.policy.defer_original_restore(self.view, self.ext.value(PREFIX + self.view)))
+        self.assertEqual(len(self.calls), 1)  # no bind replay
+
+    def test_real_attempts_lost_clear_ack_readback_confirms_without_repeat_write(self):
+        rows = self.real_attempts_fixture(('cleared',))
+        self.reconnect()
+        self.policy.reconcile()
+        self.ext.resources.pop('r134')
+        record = self.ext.value(PREFIX + self.view)
+        self.assertFalse(self.policy.defer_original_restore(self.view, record))
+        versions = {key: row['version'] for key, row in rows.items()}
+        self.assertFalse(self.policy.defer_original_restore(self.view, record))
+        self.assertEqual(versions, {key: row['version'] for key, row in rows.items()})
+
+    def test_real_attempts_fresh_claim_during_bind_ack_keeps_pending_not_done(self):
+        from agent_restore import ATTEMPTS
+        rows = self.real_attempts_fixture()
+        self.reconnect()
+        invoke = self.ext.invoke
+        claim = {'epoch': self.ext.epoch, 'source': 'r134', 'state': 'claimed'}
+        def changed(name, args):
+            result = invoke(name, args)
+            rows[ATTEMPTS + self.view] = {'version': 1, 'value': copy.deepcopy(claim)}
+            return result
+        self.ext.invoke = changed
+        self.policy.reconcile()
+        self.assertEqual(rows[ATTEMPTS + self.view]['value'], claim)
+        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'pending')
+        self.assertTrue(self.policy.owns_restart_card(self.view, self.ext.entries['view/' + self.view]))
+
     def test_stale_unpause_action_cannot_open_a_gate_after_handback(self):
         self.reconnect()
         self.policy.reconcile()

@@ -335,6 +335,21 @@ class Attempts:
     def get(self, key):
         return copy.deepcopy(self.rows.get(ATTEMPTS + key, {}).get('value'))
 
+    def refresh(self, key):
+        """Fresh protected read, including version recovery after a committed/lost ACK."""
+        wire_key = ATTEMPTS + key
+        result = self.ext.vqro.call('operational.get', {'domain': 'agent-restore', 'key': wire_key})
+        if not isinstance(result, dict) or result.get('epoch') != self.ext.epoch:
+            raise VqroError('Operational read epoch changed', 'conflict')
+        entry = result.get('entry')
+        if entry is None:
+            self.rows.pop(wire_key, None)
+        elif isinstance(entry, dict) and type(entry.get('version')) is int:
+            self.rows[wire_key] = copy.deepcopy(entry)
+        else:
+            raise VqroError('Operational read entry is unknown', 'invalid')
+        return self.get(key)
+
     def put(self, key, value):
         key = ATTEMPTS + key
         result = self.ext.vqro.call('operational.apply', {'domain': 'agent-restore',
@@ -695,7 +710,16 @@ class Restore:
             return fenced, observed
         key = HANDBACK_PREFIX + view
         receipt = self.attempts.get(key)
+        absence_proven = False
         try:
+            receipt = self.attempts.refresh(key)
+            if (mapping(receipt).get('state') == 'done' and mapping(receipt).get('resource') == rec.get('resource')
+                    and mapping(receipt).get('session') == native_id):
+                self.handbacks.pop(view, None)
+            fenced = self.handback_fenced(view, rec)
+            prior = self.attempts.refresh(view)
+            if not self.presentation_only_attempt(prior):
+                return self.handback_fenced(view, rec), observed
             saved = ext.vqro.call('workspace.get', {'key': PREFIX + view})
             if not saved or saved.get('value') != rec or saved.get('version') != ext.version(PREFIX + view):
                 return fenced, observed
@@ -706,6 +730,12 @@ class Restore:
                 return fenced, observed
             if (mapping(receipt).get('state') == 'done' and value.get('resource') == rec.get('resource')
                     and value.get('publication_paused') is not True):
+                self.attempts.refresh(key)
+                self.attempts.refresh(view)
+                if (ext.epoch != epoch or self.attempts.get(view) != prior
+                        or self.attempts.get(key) != receipt):
+                    return True, observed
+                self.handbacks.pop(view, None)
                 self.cards.discard(view)
                 self.menu(view, False)
                 return False, None  # completed active panes resume ordinary native-session tracking
@@ -723,8 +753,13 @@ class Restore:
                 # Unavailable, changed-session and failed reads do NOT prove the original gone.
                 if fenced and (not observed or ended):
                     fresh = ext.vqro.call('workspace.get', {'key': PREFIX + view})
-                    if (fresh == saved and ext.epoch == epoch and self.attempts.get(key) == receipt):
-                        self.attempts.put(key, {})
+                    self.attempts.refresh(key)
+                    self.attempts.refresh(view)
+                    if (fresh == saved and ext.epoch == epoch and self.attempts.get(key) == receipt
+                            and self.attempts.get(view) == prior):
+                        absence_proven = True
+                        if receipt:
+                            self.attempts.put(key, {})
                         self.handbacks.pop(view, None)
                         return False, observed
                 return fenced, observed
@@ -735,6 +770,8 @@ class Restore:
                 self.attempts.put(key, receipt)
             fresh_record = ext.vqro.call('workspace.get', {'key': PREFIX + view})
             fresh_binding = ext.vqro.call('workspace.get', {'key': 'view/' + view})
+            self.attempts.refresh(key)
+            self.attempts.refresh(view)
             # These guards must be AFTER the final RPC, including epoch/launch receipt changes.
             if (fresh_record != saved or fresh_binding != binding or ext.epoch != epoch
                     or self.attempts.get(view) != prior or not self.presentation_only_attempt(prior)
@@ -749,9 +786,12 @@ class Restore:
                                                    'notice_items': [{'type': 'text', 'pin': 'bottom', 'style': 'dim', 'text': note}]})
                 if not isinstance(result, dict) or result.get('bound') is not True:
                     return True, observed
-            # An ACK can race a newer launch claim/epoch too. Never replace that receipt
-            # or declare presentation completion; keep our independent pending fence.
-            if ext.epoch != epoch or self.attempts.get(view) != prior:
+            # An ACK can race a newer launch claim/epoch too. Read through the protected
+            # store, not just Attempts.rows, before declaring presentation completion.
+            self.attempts.refresh(key)
+            self.attempts.refresh(view)
+            if (ext.epoch != epoch or self.attempts.get(view) != prior
+                    or self.attempts.get(key) != receipt):
                 return True, observed
             completed = {'epoch': epoch, 'resource': rec['resource'], 'session': native_id, 'state': 'done'}
             if self.attempts.get(key) != completed:
@@ -761,6 +801,19 @@ class Restore:
             self.menu(view, False)
             return False, observed
         except VqroError:
+            try:
+                # An uncertain/conflicting journal write may already be committed. Adopt the
+                # actual protected value/version; never repeat agents.bind to recover its ACK.
+                actual = mapping(self.attempts.refresh(key))
+                if (actual.get('resource'), actual.get('session')) == (rec.get('resource'), native_id):
+                    if actual.get('state') == 'done':
+                        self.handbacks.pop(view, None)
+                    elif actual.get('state') == 'pending':
+                        self.handbacks[view] = (rec['resource'], native_id)
+                elif not actual and absence_proven:
+                    self.handbacks.pop(view, None)
+            except VqroError:
+                pass  # retain the known-live local fence when the read itself is unknown
             return self.handback_fenced(view, rec), observed
 
     def defer_original_restore(self, view, rec):
@@ -773,7 +826,12 @@ class Restore:
         # Completion retires the session freeze, NOT the fresh proof required before dispatch
         # from a stale cache. This is independent of normal /new session tracking.
         epoch, prior = self.ext.epoch, self.attempts.get(view)
+        absence_proven = False
         try:
+            completed = mapping(self.attempts.refresh(key))
+            prior = self.attempts.refresh(view)
+            if completed.get('state') != 'done' or completed.get('resource') != rec.get('resource'):
+                return self.handback_fenced(view, rec)
             result = self.ext.vqro.call('resource.list', {'id': rec.get('resource')})
             rows = result.get('resources') if isinstance(result, dict) else None
             if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
@@ -784,12 +842,24 @@ class Restore:
             if resource and not ended:
                 return True
             saved = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
+            self.attempts.refresh(key)
+            self.attempts.refresh(view)
             if ((saved or {}).get('value') != rec or self.ext.epoch != epoch
                     or self.attempts.get(view) != prior or self.attempts.get(key) != completed):
                 return True
+            absence_proven = True
             self.attempts.put(key, {})
             return False
         except VqroError:
+            try:
+                # Confirm a possibly committed clear instead of retrying a stale CAS version.
+                actual = self.attempts.refresh(key)
+                claim = self.attempts.refresh(view)
+                if absence_proven and not actual and self.ext.epoch == epoch and claim == prior:
+                    self.handbacks.pop(view, None)
+                    return False
+            except VqroError:
+                pass
             return True
 
     def observe_agent_record(self, view, resource, freeze_identity, epoch):

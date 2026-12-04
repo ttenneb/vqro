@@ -79,6 +79,9 @@ class MemoryAttempts:
     def get(self, key):
         return copy.deepcopy(self.rows.get(key))
 
+    def refresh(self, key):
+        return self.get(key)
+
     def put(self, key, value):
         self.rows[key] = copy.deepcopy(value)
 
