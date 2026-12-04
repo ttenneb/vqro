@@ -67,7 +67,7 @@ class OriginalReconnect(unittest.TestCase):
         self.assertIn('reconnected; nothing to restore', value['agent_notice'][0]['text'])
         self.assertEqual(self.ext.published, [(self.view, None)])
         self.assertEqual([name for name, _ in self.calls], ['agents.bind'])
-        self.assertEqual(self.attempts.get(self.view)['state'], 'reconnected')
+        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'reconnected')
         self.assertEqual(self.ext.value(PREFIX + self.view), self.record)
         self.policy.reconcile()
         self.assertEqual(len(self.calls), 1)
@@ -158,7 +158,7 @@ class OriginalReconnect(unittest.TestCase):
         self.ext.invoke = invoke
         self.policy.reconcile()
         self.assertEqual(len(self.calls), 1)
-        self.assertEqual(self.attempts.get(self.view)['state'], 'reconnected')
+        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'reconnected')
         self.assertIsNone(self.ext.value(MENU_PREFIX + self.view))
 
     def test_ended_or_unavailable_original_stays_paused(self):
@@ -217,6 +217,156 @@ class OriginalReconnect(unittest.TestCase):
         self.policy.reconcile()
         self.assert_stays()
         self.assertEqual(self.ext.value(PREFIX + self.view)['session']['id'], 'human-selected-other')
+
+    def stale_cache_fixture(self, outcome):
+        # Fresh core RPC has the live original while the event cache still misses it.
+        old_call, old_invoke = self.ext.call, self.ext.invoke
+        launches = []
+        def call(name, args):
+            if name == 'resource.list' and args.get('id') == 'r134':
+                return {'resources': [copy.deepcopy(self.agent)]}
+            return old_call(name, args)
+        def invoke(name, args):
+            if name == 'coord.status': return {'state': 'ready'}
+            if name == 'coord.scope' and args == {'action': 'inspect', 'scope': 'workspace'}:
+                return {'expect': {'control_epoch': self.ext.epoch + ':owner'}}
+            if name == 'coord.inbox.window': return {'epoch': 'private-window'}
+            if name == 'pi.restore':
+                launches.append(copy.deepcopy(args))
+                return {'outcome': 'refused', 'reason': 'already running'}
+            if name == 'agents.bind' and args.get('resource') == 'r134':
+                if outcome == 'unknown':
+                    old_invoke(name, args)
+                    raise VqroError('ACK lost', 'indeterminate')
+                raise VqroError('CAS changed', 'conflict')
+            return old_invoke(name, args)
+        self.ext.call, self.ext.invoke = call, invoke
+        self.ext.live['restore.pass'] = {'data': {'epoch': self.ext.epoch, 'done': True}}
+        return launches
+
+    def test_fresh_live_missing_cache_unknown_bind_never_launches_in_first_or_later_epoch(self):
+        launches = self.stale_cache_fixture('unknown')
+        self.policy.reconcile()
+        self.assertEqual(launches, [])
+        self.assertFalse(self.ext.value('view/' + self.view)['publication_paused'])
+        self.assertEqual(len([args for name, args in self.calls if name == 'agents.bind']), 1)
+        self.policy = Restore(self.ext, self.attempts, asynchronous=False)
+        self.policy.reconcile()
+        self.ext.epoch = 'another-core'
+        self.ext.live['restore.pass']['data']['epoch'] = self.ext.epoch
+        self.policy.reconcile()
+        self.assertEqual(launches, [])
+        self.assertEqual(len([args for name, args in self.calls if name == 'agents.bind']), 1)
+
+    def test_fresh_live_missing_cache_bind_conflict_remains_pending_without_rebind(self):
+        launches = self.stale_cache_fixture('conflict')
+        self.policy.reconcile()
+        self.policy.reconcile()
+        self.assertEqual(launches, [])
+        self.assertTrue(self.ext.value('view/' + self.view)['publication_paused'])
+        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'pending')
+        self.assertFalse(self.calls)  # conflict stub never applies; no notice(None) reclaim either
+
+    def test_final_rpc_claim_or_epoch_change_never_binds_or_overwrites_launch_receipt(self):
+        for mutation in ('claim', 'epoch'):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                self.reconnect()
+                call = self.ext.call
+                reads = [0]
+                def changed(name, args):
+                    result = call(name, args)
+                    if name == 'workspace.get' and args.get('key') == 'view/' + self.view:
+                        reads[0] += 1
+                        if reads[0] == 2:
+                            if mutation == 'claim':
+                                self.attempts.put(self.view, {'epoch': self.ext.epoch, 'source': 'r134'})
+                            else:
+                                self.ext.epoch = 'new-core'
+                    return result
+                self.ext.call = changed
+                self.policy.reconcile()
+                self.assertFalse(self.calls)
+                self.assertFalse(self.ext.published)
+                if mutation == 'claim':
+                    self.assertEqual(self.attempts.get(self.view)['source'], 'r134')
+
+    def test_claim_or_epoch_during_bind_ack_keeps_independent_pending_receipt(self):
+        for mutation in ('claim', 'epoch'):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                self.reconnect()
+                invoke = self.ext.invoke
+                marker = {'epoch': self.ext.epoch, 'source': 'r134', 'state': 'claimed'}
+                def changed(name, args):
+                    result = invoke(name, args)
+                    if mutation == 'claim':
+                        self.attempts.put(self.view, marker)
+                    else:
+                        self.ext.epoch = 'next-core'
+                    return result
+                self.ext.invoke = changed
+                self.policy.reconcile()
+                self.assertIn(self.view, self.policy.cards)
+                self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'pending')
+                if mutation == 'claim':
+                    self.assertEqual(self.attempts.get(self.view), marker)
+
+    def test_successful_handback_keeps_fresh_account_observation_with_missing_cache(self):
+        self.agent['data']['agent']['account'] = {'id': 'changed-account', 'native_provider': 'native-provider'}
+        call = self.ext.call
+        def fresh(name, args):
+            if name == 'resource.list' and args.get('id') == 'r134':
+                return {'resources': [copy.deepcopy(self.agent)]}
+            return call(name, args)
+        self.ext.call = fresh
+        self.policy.reconcile()
+        record = self.ext.value(PREFIX + self.view)
+        self.assertTrue(record['account_unknown'])
+        self.assertEqual(record['account_observation']['account']['id'], 'changed-account')
+        self.assertFalse(self.ext.value('view/' + self.view)['publication_paused'])
+
+    def test_pending_fence_only_clears_on_fresh_absent_or_ended_proof(self):
+        launches = self.stale_cache_fixture('conflict')
+        self.policy.reconcile()
+        self.assertEqual(launches, [])
+        self.agent['available'] = False
+        self.policy.reconcile()
+        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'pending')
+        self.agent['state'] = 'finished'
+        self.policy.reconcile()
+        self.assertFalse(self.attempts.get('handback/' + self.view))
+
+    def test_pending_survives_failed_malformed_or_different_session_fresh_inventory(self):
+        self.stale_cache_fixture('conflict')
+        self.policy.reconcile()
+        call = self.ext.call
+        for result in (None, {'resources': None}, {'resources': [{'id': 'r134', 'state': 'live',
+                           'data': {'agent': {'lifecycle': 'ended', 'session': {'id': 'other-native'}}}}]}):
+            def unavailable(name, args):
+                if name == 'resource.list': return result
+                return call(name, args)
+            self.ext.call = unavailable
+            self.policy.reconcile()
+            self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'pending')
+        def failed(name, args):
+            if name == 'resource.list': raise VqroError('read unconfirmed', 'indeterminate')
+            return call(name, args)
+        self.ext.call = failed
+        self.policy.reconcile()
+        self.assertEqual(self.attempts.get('handback/' + self.view)['state'], 'pending')
+
+    def test_pending_clears_on_successful_fresh_absence_not_on_missing_cache(self):
+        self.stale_cache_fixture('conflict')
+        self.policy.reconcile()
+        call = self.ext.call
+        def absent(name, args):
+            if name == 'resource.list': return {'resources': []}
+            return call(name, args)
+        self.ext.call = absent
+        self.policy.reconcile()
+        self.assertFalse(self.attempts.get('handback/' + self.view))
+        self.assertFalse(self.policy.handback_fenced(self.view, self.record))
 
     def test_stale_unpause_action_cannot_open_a_gate_after_handback(self):
         self.reconnect()
