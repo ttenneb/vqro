@@ -552,6 +552,14 @@ ledger, but installed-package-origin restore still checks the current identity_r
 installed features must be visibly inactive; do not bypass an explicit OFF selection by injecting that
 same feature from the legacy path.
 
+Saved-session restore proof is **custody + name/root binding, NOT transcript content**. The dedicated
+restore guard hashes only the exact observed bytes of the approved named file: Claude
+`config/projects/<project>/<uuid>.jsonl`, Codex `config/{sessions,archived_sessions}/rollout-*-uuid.jsonl`,
+and Pi's existing exact saved file. It never parses, retains, summarizes or publishes transcripts,
+and never scans other sessions to guess a match. This is not installer/metadata-lane session access.
+A digest is not native capability, liveness, identity/state promotion or qualification. Changed
+bytes/name/root fail the pre-dispatch guard (UNKNOWN/plain shell); no native retry/replay is implied.
+
 ## 13. Acceptance and review gates
 
 Before A2/runtime code: review v2 registry/projection, per-feature gate enforcement and launch deduplication;
