@@ -783,7 +783,7 @@ class Agents:
         elif what in agent_transcript.KINDS and value in agent_transcript.MODES:
             change = {what: value}
         elif what == "density" and value in ("detailed", "compact"):
-            change = {"density": value}
+            change = {"density": value}  # old cached controls may write it; rendering ignores it
         elif what == "sender" and isinstance(value, str):
             hidden = [k for k in current["hidden_senders"] if k != value] + ([] if value in current["hidden_senders"] else [value])
             change = {"hidden_senders": hidden}
@@ -807,7 +807,7 @@ class Agents:
         return {"ok": True}
 
     def view_rows(self, rid, view, seen):
-        """The pane's view filters, one row each (pick show/summary/hide, senders, density, summary fields)."""
+        """The pane's view filters: show/summary/hide, senders and summary fields."""
         def row(text, what, options):
             return {"text": text, "command": "agents.view", "args": {"resource": rid, "set": what}, "options": options}
         modes = [{"label": m, "value": m} for m in agent_transcript.MODES]
@@ -817,7 +817,6 @@ class Agents:
             row("Senders: all" if not set(hidden) & set(seen) else f"Senders: {len(set(hidden) & set(seen))} hidden", "sender",
                 [{"label": ("hidden: " if key in hidden else "shown: ") + name, "value": key} for key, name in seen.items()]
                 or [{"label": "no senders yet", "value": ""}]),
-            row("Layout: " + view["density"], "density", [{"label": d, "value": d} for d in ("detailed", "compact")]),
             row("Summary: " + (", ".join(view["summary"]) or "title only"), "summary",
                 [{"label": ("✓ " if f in view["summary"] else "  ") + f, "value": f} for f in agent_transcript.SUMMARY_FIELDS]),
             {"text": "Make these the default for agent panes", "command": "agents.view", "args": {"resource": rid, "set": "defaults"}}]

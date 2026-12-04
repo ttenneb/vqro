@@ -38,19 +38,19 @@ THOUGHT_BLOCKS = ("thought", "thinking")
 TOOL_CALL_BLOCKS = ("toolCall", "tool_call", "tool_use")
 PACK_WIDTH = 120  # short one-word output lines (a file listing) are packed several to a row up to this width
 BUDGET = 160 * 1024  # encoded bytes of the conversation in one panel; older blocks give way first
-FOLD_LINES = 40  # compact view: longer messages fold after this many lines
+FOLD_LINES = 40  # long messages always fold after this many lines
 
 # View settings (AS10: nothing hidden by default; per pane, with workspace defaults). Each kind is shown, replaced by a
 # one-line summary (expandable), or hidden with a count left in its place.
 KINDS = ("thinking", "tools", "system")
 MODES = ("show", "summary", "hide")
 SUMMARY_FIELDS = ("time", "tokens", "tools", "lines", "words", "files")
-DEFAULT_VIEW = {"thinking": "show", "tools": "show", "system": "show", "summary": ["time", "tokens", "tools"],
-                "density": "detailed", "hidden_senders": []}
+DEFAULT_VIEW = {"thinking": "show", "tools": "summary", "system": "show", "summary": ["time", "tokens", "tools"],
+                "hidden_senders": []}
 
 
 def view_settings(*layers):
-    """Workspace defaults, then this pane's overrides; anything invalid falls back to the default."""
+    """Workspace defaults, then pane overrides; ignore legacy density without rewriting saved data."""
     out = dict(DEFAULT_VIEW)
     for layer in layers:
         if not isinstance(layer, dict):
@@ -60,8 +60,6 @@ def view_settings(*layers):
                 out[kind] = layer[kind]
         if isinstance(layer.get("summary"), list):
             out["summary"] = [f for f in SUMMARY_FIELDS if f in layer["summary"]]
-        if layer.get("density") in ("detailed", "compact"):
-            out["density"] = layer["density"]
         if isinstance(layer.get("hidden_senders"), list):
             out["hidden_senders"] = [k for k in layer["hidden_senders"] if isinstance(k, str)][:64]
     return out
@@ -317,9 +315,25 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     else:
         body = []  # hidden, or no reasoning
     body += content_rows(value.get("content"), body_style)
-    if fold and len(body) > fold:  # long messages fold (compact view, other senders); the sender and quote stay
-        body = body[:fold] + [{"id": "f:" + eid, "text": f"{len(body) - fold} more {plural(len(body) - fold)}", "style": "dim",
-                               "children": body[fold:], "expanded": False}]
+    if fold:  # share the message's source-line budget across plain and markdown blocks
+        def row_lines(row):
+            return row.get("text", "").count("\n") + 1 if row.get("format") == "markdown" else 1
+        visible, hidden, used = [], [], 0
+        for index, row in enumerate(body):
+            if used >= fold:
+                hidden.append(row)
+                continue
+            count = row_lines(row)
+            if count > fold - used:
+                # Preserve markup whole; existing generic text folding handles this row.
+                row = dict(row, id=f"fm:{eid}:{index}", fold=fold - used, expanded=False)
+            visible.append(row)
+            used += count
+        if hidden:
+            count = sum(row_lines(row) for row in hidden)
+            visible.append({"id": "f:" + eid, "text": f"{count} more {plural(count)}", "style": "dim",
+                            "children": hidden, "expanded": False})
+        body = visible
     return rows + body
 
 
@@ -964,7 +978,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     view = view or view_settings()
     startup = startup_row(entities.get(("startup", "current"), (None, None))[1])
     budget = BUDGET - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
-    compact = view["density"] == "compact"
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()
                 if kind == "receipt" and isinstance(v, dict) and isinstance(v.get("stage"), str)}
     timeline = sorted(((v.get("position"), kind, eid, v) for (kind, eid), (_, v) in entities.items()
@@ -974,7 +987,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     # Entities of other kinds without a position (a notice, say) are state, not timeline: shown after it, in id order.
     unplaced = sorted((kind, eid, v) for (kind, eid), (_, v) in entities.items()
                       if isinstance(v, dict) and type(v.get("position")) is not int and generic_kind(kind))
-    blocks, tools, hidden, last_sender = [], [], {}, None
+    blocks, tools, hidden = [], [], {}
     tail = {"agent": None, "work": None}  # the last block, if it is the agent's message / its unlabelled work
 
     def work(rows_, value=None):
@@ -1016,9 +1029,24 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
             blocks.append(rows_)
 
     def end_tools():
-        """A run of tool calls: one Activity group. Summary collapses it under a summary line; the group row itself
-        already stands in for its calls."""
+        """Show each work step inline, preserve the summary Activity, or hide tool calls."""
         if not tools:
+            return
+        if view["tools"] == "show":
+            flush_hidden()
+            for eid, value in tools:
+                if "__thought__" in value:
+                    if view["thinking"] == "hide":
+                        continue
+                    source = value.get("__source__", {})
+                    shown = thought_rows(eid, value["__thought__"])
+                    if view["thinking"] == "summary":
+                        shown = [{"id": "s:" + eid, "text": summary_text("Thinking", [source], view["summary"]),
+                                  "style": "dim", "children": shown, "expanded": False}]
+                    work(shown, source)
+                else:
+                    work([tool_row(eid, value, cwd)], value)
+            tools.clear()
             return
         if all("__thought__" in v for _, v in tools):  # thinking steps with no tool call: just the thinking
             if view["thinking"] != "hide":
@@ -1039,6 +1067,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
             if mode == "summary":
                 real = [v for _, v in tools if "__thought__" not in v]
                 group["text"], group["style"] = summary_text("Activity", real, view["summary"], len(real)), "dim"
+                failed = sum(value.get("status") == "failed" for value in real)
+                if failed:
+                    group["text"] += f" · {failed} failed"
             work([group], next(value for _, value in tools if "__thought__" not in value))
         tools.clear()
 
@@ -1050,7 +1081,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
             # A step of the agent's work with no text of its own (thinking and tool calls): it continues the current
             # Activity instead of starting a labelled block.
             if thought_text(value) and view["thinking"] != "hide":
-                tools.append(("~" + eid, {"__thought__": thought_text(value)}))
+                tools.append(("~" + eid, {"__thought__": thought_text(value), "__source__": value}))
             continue
         if run_goes_on(kind, eid, value):
             continue  # nothing to show: it doesn't end the Activity either (the same rule as tool_runs)
@@ -1067,11 +1098,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
                 continue  # a finished message with nothing to show and no delivery to report: no bare label
             label_, _, key = names.sender(value)
             role = value.get("role")
-            show_time = not compact or key != last_sender
-            last_sender = key
             other = role not in ("thought", "system") and key not in ("agent", "you", "user", "human:undeclared")
-            fold = min(OTHER_FOLD, FOLD_LINES) if other and compact else OTHER_FOLD if other else FOLD_LINES if compact else None
-            body = message_rows(eid, value, names, receipts, show_time, fold, view["thinking"], view["summary"])
+            fold = OTHER_FOLD if other else FOLD_LINES
+            body = message_rows(eid, value, names, receipts, True, fold, view["thinking"], view["summary"])
             if role == "thought":  # a separate thinking entity: the block alone, under the agent's last label
                 add("thinking", thought_rows(eid, thought_text(value)), "Thinking", [value], eid)
             elif role == "system":
@@ -1093,7 +1122,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
                 elif other:
                     blocks.append(framed(eid, value, body))
                 elif role == "user":  # your own message: a card, no frame (relay-12)
-                    blocks.append(framed(eid, value, body, own=True, fold=FOLD_LINES if compact else None))
+                    blocks.append(framed(eid, value, body, own=True, fold=FOLD_LINES))
                 else:
                     blocks.append(body)
         elif kind == "compaction":

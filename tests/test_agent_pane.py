@@ -159,7 +159,9 @@ class TranscriptRows(unittest.TestCase):
 
     def rows(self, entities=CONVERSATION, coverage=None):
         names = agent_transcript.Names({"r2": {"name": "Pi"}, "r7": {"name": "vqro-lead", "kind": "agent", "principal": "p:lead"}}, "r2")
-        return base(agent_transcript.rows({k: (1, v) for k, v in entities.items()}, names, coverage))
+        # These established Activity/card tests select summary explicitly; show is now inline.
+        return base(agent_transcript.rows({k: (1, v) for k, v in entities.items()}, names, coverage,
+                                          agent_transcript.view_settings({"tools": "summary"})))
 
     def test_senders_come_from_the_recorded_origin_in_order(self):
         headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith("m:")]
@@ -296,7 +298,7 @@ class TranscriptRows(unittest.TestCase):
     def test_tool_calls_are_one_line_each_under_one_collapsed_activity_line(self):
         """Redesign (mockup rev 3, reply-13): Activity collapsed, one line per tool, readable arguments, output cut."""
         group = next(r for r in self.rows() if r.get("text", "").startswith("Activity"))
-        self.assertEqual((group["text"], group["expanded"]), ("Activity · 2 tools · 4.8s · 1 failed", False))
+        self.assertEqual((group["text"], group["expanded"]), ("Activity · 4.8s · 2 tools · 1 failed", False))
         self.assertEqual([b["text"] for b in group["badges"]], ["✓ read", "✗ bash"])
         header, read, test = group["children"]
         self.assertEqual(header["columns"], ["Tool", "Target", "Status", "Time", "Output"])
@@ -371,7 +373,7 @@ class TranscriptRows(unittest.TestCase):
         """Mockup Screens A and C: an Activity continues the agent's block, or the reply's label moves above it."""
         texts = [r.get("text") for r in self.rows()]
         i = texts.index("Let me look.")
-        self.assertEqual(texts[i:i + 3], ["Let me look.", "First the CI log.", "Activity · 2 tools · 4.8s · 1 failed"], "no break")
+        self.assertEqual(texts[i:i + 3], ["Let me look.", "First the CI log.", "Activity · 4.8s · 2 tools · 1 failed"], "no break")
         work_first = {("tool", "t1"): dict(CONVERSATION[("tool", "t1")], position=1),
                       ("message", "a"): {"position": 2, "role": "assistant", "final": True, "content": text("Done.")}}
         streaming = self.rows({("tool", "t1"): work_first[("tool", "t1")]})
@@ -383,11 +385,11 @@ class TranscriptRows(unittest.TestCase):
             shown = self.rows(snapshot)
             self.assertTrue(shown[0]["text"].startswith("Pi"))
             self.assertEqual(shown[1]["id"], streaming[1]["id"], "Activity never crosses the label")
-        self.assertEqual([r.get("text") for r in self.rows(work_first)], ["Pi", "Activity · 1 tool · 0.2s", "Done."])
+        self.assertEqual([r.get("text") for r in self.rows(work_first)], ["Pi", "Activity · 0.2s · 1 tool", "Done."])
         again = {**work_first, ("tool", "t2"): dict(CONVERSATION[("tool", "t1")], position=3),
                  ("message", "b"): {"position": 4, "role": "assistant", "final": True, "content": text("Next.")}}
         self.assertEqual([r.get("text") for r in self.rows(again)],
-                         ["Pi", "Activity · 1 tool · 0.2s", "Done.", "Activity · 1 tool · 0.2s", "", "Pi", "Next."],
+                         ["Pi", "Activity · 0.2s · 1 tool", "Done.", "Activity · 0.2s · 1 tool", "", "Pi", "Next."],
                          "each reply keeps one label; later work continues the earlier reply's block")
 
     def test_your_messages_and_other_senders_are_cards_replies_stay_plain(self):
@@ -396,7 +398,7 @@ class TranscriptRows(unittest.TestCase):
         rows = agent_transcript.rows({k: (1, v) for k, v in CONVERSATION.items()},
                                      agent_transcript.Names({"r2": {"name": "Pi"}, "r7": {"name": "vqro-lead", "kind": "agent", "principal": "p:lead"}}, "r2"))
         mine = next(r for r in rows if r.get("id") == "m:m1")
-        self.assertEqual((mine["type"], mine["look"], "frame" in mine, mine["requires"]), ("message", "card", False, ["message", "card"]))
+        self.assertEqual((mine["type"], mine["look"], "frame" in mine, mine["requires"]), ("message", "card", False, ["message", "card", "fold"]))
         self.assertEqual(mine["body"], "Why is the build red?")
         plain_rows = base([mine], ("message", "fold"))
         self.assertEqual(([r.get("type") for r in plain_rows][:2], plain_rows[1]["text"]), (["text", "text"], "Why is the build red?"),
@@ -429,7 +431,8 @@ class TranscriptRows(unittest.TestCase):
         huge = dict(CONVERSATION)
         huge[("tool", "t2")] = dict(huge[("tool", "t2")], content=text("a b\n" * 16000))
         rows = agent_transcript.rows({k: (1, v) for k, v in huge.items()},
-                                     agent_transcript.Names({"r2": {"name": "Pi"}}, "r2"))
+                                     agent_transcript.Names({"r2": {"name": "Pi"}}, "r2"),
+                                     view=agent_transcript.view_settings({"tools": "summary"}))
         self.assertLessEqual(len(json.dumps(rows).encode()), agent_transcript.BUDGET)
         self.assertIn("Why is the build red?", [r.get("text") for r in base(rows)], "the older conversation survives")
         group = next(r for r in rows if r.get("text", "").startswith("Activity"))
@@ -443,7 +446,8 @@ class TranscriptRows(unittest.TestCase):
         names = agent_transcript.Names({"r2": {"name": "Pi", "kind": "agent"}}, "r2")
         reads = {("tool", f"t{i}"): {"position": i, "title": "read", "status": "completed", "input": {"path": f"file-{i}.txt"},
                                      "content": text(("x" * 1000 + "\n") * 12)} for i in range(40)}
-        rows = agent_transcript.rows({k: (1, v) for k, v in reads.items()}, names, "all_retained")
+        rows = agent_transcript.rows({k: (1, v) for k, v in reads.items()}, names, "all_retained",
+                                     agent_transcript.view_settings({"tools": "summary"}))
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), agent_transcript.BUDGET)
         group = next(r for r in rows if r.get("text", "").startswith("Activity · 40 tools"))
         self.assertRegex(group["children"][1]["text"], r"^… \d+ earlier steps not shown here \(pane limit\)$")
@@ -454,7 +458,8 @@ class TranscriptRows(unittest.TestCase):
         names = agent_transcript.Names({"r2": {"name": "Pi", "kind": "agent"}}, "r2")
         for count in (10, 3000):
             value = {"position": 1, "title": "custom_tool", "status": "completed", "input": {f"k{i}": 0 for i in range(count)}}
-            rows = agent_transcript.rows({("tool", "one"): (1, value)}, names, "all_retained")
+            rows = agent_transcript.rows({("tool", "one"): (1, value)}, names, "all_retained",
+                                         agent_transcript.view_settings({"tools": "summary"}))
             self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), agent_transcript.BUDGET, count)
             step = next(row for row in rows if row.get("id") == "g:one")["children"][1]
             if count == 10:
@@ -635,7 +640,7 @@ class ViewSettings(unittest.TestCase):
         self.assertFalse(thinking["expanded"])
         self.assertIn("┊ Config change, not code.", [c.get("text") for c in thinking["children"]], "one expand away")
         tools = self.find(rows, "Activity ·")
-        self.assertEqual((tools["text"], tools["expanded"]), ("Activity · 4.8s · 2 tools", False))
+        self.assertEqual((tools["text"], tools["expanded"]), ("Activity · 4.8s · 2 tools · 1 failed", False))
         lines = self.rows(thinking="summary", summary=["lines", "words"])
         self.assertEqual(self.find(lines, "Thinking ·")["text"], "Thinking · 1 lines · Config change, not code.…")
 
@@ -648,21 +653,22 @@ class ViewSettings(unittest.TestCase):
         folded = self.find(self.rows(hidden_senders=["principal:p:lead"]), "Message from vqro-lead")
         self.assertFalse(folded["expanded"])
 
-    def test_compact_collapses_tools_folds_long_messages_and_drops_repeat_times(self):
+    def test_old_compact_setting_keeps_long_folding_but_never_drops_reported_times(self):
         names = agent_transcript.Names({}, "r2")
         long = {("message", f"m{i}"): {"position": i, "role": "user", "at_ms": 1_763_600_000_000, "final": True,
                                        "origin": {"kind": "human"}, "content": text("\n".join(f"line {n}" for n in range(60)))}
                 for i in range(2)}
         rows = base(agent_transcript.rows({k: (1, v) for k, v in long.items()}, names, None, agent_transcript.view_settings({"density": "compact"})))
         headers = [r["text"] for r in rows if str(r.get("id", "")).startswith("m:")]
-        self.assertEqual(headers, ["Human (undeclared) · " + agent_transcript.when(1_763_600_000_000), "Human (undeclared)"],
-                         "time only when the sender changes")
+        self.assertEqual(headers, ["Human (undeclared) · " + agent_transcript.when(1_763_600_000_000)] * 2,
+                         "density is ignored and every message keeps its reported time")
         fold = next(r for r in rows if r.get("text") == "20 more lines")
         self.assertEqual((fold["expanded"], len(fold["children"])), (False, 20))
 
     def test_invalid_settings_fall_back(self):
         view = agent_transcript.view_settings({"thinking": "explode", "summary": ["time", "bogus"], "density": 3})
-        self.assertEqual((view["thinking"], view["summary"], view["density"]), ("show", ["time"], "detailed"))
+        self.assertEqual((view["thinking"], view["summary"]), ("show", ["time"]))
+        self.assertNotIn("density", view)
 
 
 class FormattingAndFacts(unittest.TestCase):
@@ -704,7 +710,7 @@ class AgentPane(unittest.TestCase):
 
     def test_gear_make_defaults_keeps_displayed_agent_when_popup_matches_bound_origin(self):
         self.feed(snapshot(CONVERSATION))
-        self.core.handlers['agents.view']({'resource': 'r2', 'set': 'density', 'value': 'compact'})
+        self.core.handlers['agents.view']({'resource': 'r2', 'set': 'tools', 'value': 'summary'})
         target = 'agents-pane-r2'
         self.core.handlers['agents.bind']({'view': target, 'resource': 'r7'})
         origin = {'view': target, 'resource': 'r7', 'resource_kind': 'agent'}
@@ -712,7 +718,7 @@ class AgentPane(unittest.TestCase):
         self.assertEqual(opened['client']['popup']['view'], target)
         row = next(row for row in self.core.live[target]['items'] if row.get('args', {}).get('set') == 'defaults')
         self.core.handlers[row['command']](dict(row['args'], context=dict(origin, panel_view=target)))
-        self.assertEqual(self.core.value(agents_module.VIEW_DEFAULTS)['view']['density'], 'compact')
+        self.assertEqual(self.core.value(agents_module.VIEW_DEFAULTS)['view']['tools'], 'summary')
 
     def test_native_work_and_scoped_child_popup_follow_item_only_updates(self):
         values = {
@@ -772,6 +778,7 @@ class AgentPane(unittest.TestCase):
         self.assertNotIn('OLD EPOCH', current)
 
     def test_hidden_unfinished_user_keeps_activity_actions_and_tool_tables_coherent(self):
+        self.core.handlers['agents.view']({'resource': 'r2', 'set': 'tools', 'value': 'summary'})
         values = {
             ('tool', 'a'): {'position': 1, 'title': 'read', 'status': 'completed', 'input': {'path': 'A'}},
             ('message', 'hidden'): {'position': 2, 'role': 'user', 'content': [], 'final': False},
@@ -1279,8 +1286,8 @@ class AgentPane(unittest.TestCase):
                          "no message box here: the ⚙ is a bottom row for every client")
         self.assertFalse(any(r.get("text") in ("Bridge terminal", "Agent settings…") for r in items), "no old panel rows")
         gear = self.gear()
-        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: show", "Tools: show", "System: show", "Senders: all",
-                                                         "Layout: detailed", "Summary: time, tokens, tools",
+        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: show", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "Senders: all",
+                                                         "Summary: time, tokens, tools",
                                                          "Make these the default for agent panes", "Agent",
                                                          "Bridge terminal (pi-bridge-1)", "Stop agent…"])
         self.core.calls.clear()
@@ -1716,6 +1723,7 @@ class AgentPane(unittest.TestCase):
 
     def test_pane_keys_copy_fields_and_search(self):
         """S3/S4: keys without the prefix (scoped to agent panes), copy fields, search over collapsed rows."""
+        self.core.handlers['agents.view']({'resource': 'r2', 'set': 'tools', 'value': 'summary'})
         keys = {k: self.core.value(k) for k in self.core.entries if k.startswith("binding/agents.") and k != "binding/agents.list"}
         scoped = {v["key"]: (v.get("scope"), v["command"], v.get("args")) for v in keys.values() if v.get("scope")}
         self.assertEqual(scoped["y"], ("pane", "client.copy", None))
