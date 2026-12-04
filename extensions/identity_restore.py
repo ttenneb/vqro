@@ -74,7 +74,7 @@ def adopt_views(ext):
             continue
 
 
-def decision(ext, resource, *, assets=None, store=None, require_resume=False):
+def decision(ext, resource, *, assets=None, store=None, require_resume=False, saved_files=None):
     """Read both authoritative versions; a raw unique document is never sufficient."""
     provides = (getattr(ext, 'info', {}) or {}).get('provides')
     if not isinstance(provides, list) or 'ability/vqro.terminal-observation@1' not in provides:
@@ -121,11 +121,15 @@ def decision(ext, resource, *, assets=None, store=None, require_resume=False):
                     or require_resume and (not identity.get('qualification', {}).get('lifecycle_qualified')
                                            or not identity.get('qualification', {}).get('resume_qualified'))):
                 raise ValueError('installed package identity lane is unavailable')
+            saved_file = None
+            if require_resume:
+                from identity_saved_file import capture
+                saved_file = capture(value, selection['session'], files=saved_files)
             return {'v': 2, 'resource': resource, 'registry_version': registry['version'],
                     'observation_version': observed['record_version'], 'binding': copy.deepcopy(observed['binding']),
                     'selection': copy.deepcopy(selection), 'profile': {key: copy.deepcopy(value[key]) for key in PACKAGE_FIELDS},
                     'plugin_contract': 1, 'plugin_binding': copy.deepcopy(verified['binding']),
-                    'installed': copy.deepcopy(verified)}
+                    'installed': copy.deepcopy(verified), 'native_saved_file': copy.deepcopy(saved_file)}
         except (ValueError, KeyError, TypeError) as error:
             raise VqroError(str(error), 'restore_pre_spawn_refused') from None
     return {'v': 1, 'resource': resource, 'registry_version': registry['version'],

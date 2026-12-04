@@ -14,13 +14,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
 import tier1_run as runner
 import test_plugin_installed_snapshot as installed_fixture
 from plugin_installed_backend import descriptor
+from identity_saved_file import capture as saved_capture
 from tier1_assets import stage_bundle
 from native_executable_identity import capture, NativeIdentityError
 
 HERE = Path(__file__).resolve().parents[1] / 'extensions'
 FILES = {name: HERE / name for name in ('tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py',
                                        'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py',
-                                       'agent_integrations_files.py')}
+                                       'agent_integrations_files.py', 'identity_saved_file.py', 'identity_restore_runtime.py')}
 
 
 class SealedNativeGuard(unittest.TestCase):
@@ -41,10 +42,20 @@ class SealedNativeGuard(unittest.TestCase):
             'plugin_binding': snapshot['binding'],
             'native_guard': {'runtime': 'pi', 'prefix': self.prefix, 'executable_identity': capture(self.prefix)},
             'installed_package': descriptor(snapshot)}
+        self.native_file = package.root / 'exact-native-session'
+        self.native_file.write_bytes(b'private saved bytes, not parsed'); self.native_file.chmod(0o600)
+        self.command = [*self.prefix, '--session', str(self.native_file)]
+        self.native_env = {'PI_CODING_AGENT_DIR': snapshot['profile']['config_dir']}
+        self.native_cwd = str(package.root)
+        self.metadata['native_saved_file'] = saved_capture(snapshot['profile'],
+            {'id': 'native-id', 'file': str(self.native_file), 'cwd': self.native_cwd})
+        self.metadata['native_resume'] = {'argv': self.command, 'env': self.native_env, 'cwd': self.native_cwd}
         self.bundle = stage_bundle(package.root / 'state', 'private-nonce', FILES, metadata=self.metadata)
-        self.command = [*self.prefix, '--session', '/private/exact-session']
 
     def verify(self, **kwargs):
+        if kwargs.get('native_command') is not None:
+            kwargs['native_env'] = dict(self.native_env, **kwargs.get('native_env', {}))
+            kwargs.setdefault('native_cwd', self.native_cwd)
         return runner.verify_bundle(str(self.bundle['manifest']), self.bundle['manifest_sha256'], 'private-nonce', **kwargs)
 
     def rewrite(self, change):

@@ -267,6 +267,33 @@ class Tier1:
                 "cwd": observed.get('session', {}).get('cwd') or cwd,
                 **({'problems': result['problems']} if result['problems'] else {})}
 
+    def prepare_package_identity(self, cut, root, nonce):
+        """Stage a sealed common adapter plan; no native process, principal or grant."""
+        from identity_restore import runtime_registry
+        from identity_restore_runtime import RestoreContext
+        from identity_saved_file import validate, reference
+        from agent_integrations_installed import restore_metadata
+        from tier1_assets import stage_bundle
+        value, session = cut['profile'], cut['selection']['session']
+        saved = cut.get('native_saved_file')
+        validate(saved, value, session)
+        plan = runtime_registry().plan(RestoreContext(value, session, cut['installed']['native_tuple'], reference(saved)))
+        metadata = restore_metadata(cut['installed'])
+        metadata.update(native_saved_file=saved, native_resume={'argv': list(plan.argv), 'env': dict(plan.env), 'cwd': plan.cwd})
+        names = ('tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py',
+                 'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py',
+                 'agent_integrations_files.py', 'identity_saved_file.py', 'identity_restore_runtime.py')
+        bundle = stage_bundle(root, nonce, {name: HERE / name for name in names}, metadata=metadata)
+        binding = cut['plugin_binding']
+        selected = {'v': 1, 'source': 'installed', 'profile': binding['profile'], 'revision': binding['profile_revision'],
+                    'package_id': binding['package_id'], 'asset_revision': binding['asset_revision']}
+        env = dict(plan.env)
+        env.update(VQRO_TIER1_LAUNCH=nonce, VQRO_TIER1_RESTORE='1', VQRO_IDENTITY_RESTORE='1',
+                   VQRO_TIER1_MANIFEST=str(bundle['manifest']), VQRO_TIER1_MANIFEST_SHA256=bundle['manifest_sha256'],
+                   VQRO_PLUGIN_SELECTION=json.dumps(selected, separators=(',', ':')))
+        return bundle, {'argv': ['python3', str(bundle['paths']['tier1_run.py']), '--', *plan.argv],
+                        'env': env, 'cwd': plan.cwd, 'observation': True}
+
     def restore_identity(self, args):
         """Metadata-only native resume; never call full-plugin prepare/spawn/grant paths."""
         from identity_restore import identity_record, unchanged
@@ -286,7 +313,12 @@ class Tier1:
         profile, native = cut.get('profile') or {}, cut.get('selection') or {}
         session = native.get('session') or {}
         target, cwd = session.get('file'), session.get('cwd')
-        if (profile != record.get('profile') or session != record.get('session') or profile.get('family') != 'pi'
+        package = cut.get('v') == 2
+        if (package and (record.get('plugin_contract') != 1 or record.get('plugin_binding') != cut.get('plugin_binding')
+                         or record.get('plugin_native_tuple') != profile.get('installed_native_tuple'))):
+            raise VqroError('durable package identity binding changed', PRE_SPAWN_REFUSED)
+        if (profile != record.get('profile') or session != record.get('session')
+                or not package and profile.get('family') != 'pi'
                 or not native_string(session.get('id')) or not native_string(target) or not Path(target).is_absolute()
                 or not native_string(cwd) or not native_string(record.get('provider'))):
             raise VqroError('approved native identity/profile target is unavailable', PRE_SPAWN_REFUSED)
@@ -317,17 +349,21 @@ class Tier1:
                 raise VqroError('native session restore already attempted; never replay', 'conflict')
         try:
             nonce = uuid.uuid4().hex[:24]
-            bundle = stage_bundle(root, nonce, {'tier1_run.py': RUN, 'vqro_transport.py': HERE / 'vqro_transport.py'})
-            asset = cut['asset']
-            params = {'argv': ['python3', str(bundle['paths']['tier1_run.py']), '--',
-                               *profile['executable_argv'], '--session', target],
-                      'name': profile['runtime'] + '-' + nonce, 'cwd': cwd, 'provider': record['provider'],
-                      'observation': True,
-                      'env': {'PI_CODING_AGENT_DIR': profile['config_dir'], 'VQRO_TIER1_LAUNCH': nonce,
-                              'VQRO_TIER1_RESTORE': '1', 'VQRO_IDENTITY_RESTORE': '1',
-                              'VQRO_IDENTITY_ASSET': json.dumps(asset, separators=(',', ':')),
-                              'VQRO_TIER1_MANIFEST': str(bundle['manifest']),
-                              'VQRO_TIER1_MANIFEST_SHA256': bundle['manifest_sha256']}}
+            if package:
+                bundle, params = self.prepare_package_identity(cut, root, nonce)
+                params.update(name=profile['runtime'] + '-' + nonce, provider=record['provider'])
+            else:
+                bundle = stage_bundle(root, nonce, {'tier1_run.py': RUN, 'vqro_transport.py': HERE / 'vqro_transport.py'})
+                asset = cut['asset']
+                params = {'argv': ['python3', str(bundle['paths']['tier1_run.py']), '--',
+                                   *profile['executable_argv'], '--session', target],
+                          'name': profile['runtime'] + '-' + nonce, 'cwd': cwd, 'provider': record['provider'],
+                          'observation': True,
+                          'env': {'PI_CODING_AGENT_DIR': profile['config_dir'], 'VQRO_TIER1_LAUNCH': nonce,
+                                  'VQRO_TIER1_RESTORE': '1', 'VQRO_IDENTITY_RESTORE': '1',
+                                  'VQRO_IDENTITY_ASSET': json.dumps(asset, separators=(',', ':')),
+                                  'VQRO_TIER1_MANIFEST': str(bundle['manifest']),
+                                  'VQRO_TIER1_MANIFEST_SHA256': bundle['manifest_sha256']}}
             verify_bundle(str(bundle['manifest']), bundle['manifest_sha256'], nonce)
             if (self.ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view}) != saved
                     or self.ext.vqro.call('workspace.get', {'key': 'view/' + view}) != binding):
@@ -350,7 +386,9 @@ class Tier1:
         rid = result['resource']['id']
         try:
             self.ext.apply([{'op': 'set', 'key': 'doc/agents/terminals/' + rid, 'expect': 0,
-                             'value': {'integration': 'identity-only', 'app': 'pi', 'launch': nonce,
+                             'value': {'integration': 'identity-only', 'app': profile['family'], 'launch': nonce,
+                                       **({'plugin_contract': 1, 'plugin_binding': cut['plugin_binding'],
+                                           'plugin_native_tuple': profile['installed_native_tuple']} if package else {}),
                                        'restore_bundle': {'v': 1, 'resource': rid, 'launch': nonce,
                                                           'manifest_sha256': bundle['manifest_sha256']}}}],
                            'tier1: identity-only restore bundle custody (no pull or grant)')

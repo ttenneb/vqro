@@ -84,6 +84,29 @@ def validate(value, profile, session=None):
     return selected
 
 
+def resume(value, package, plan, command=None, env=None, cwd=None):
+    """Check the sealed common adapter plan against the actual execution inputs."""
+    profile = {'runtime': package.get('runtime'), 'config_dir': package.get('config_dir')}
+    selected = validate(value, profile)
+    if not isinstance(plan, dict) or set(plan) != {'argv', 'env', 'cwd'}:
+        raise SavedFileRefused('native_resume_plan_invalid')
+    prefix = package.get('executable_prefix')
+    argv = plan['argv']
+    config_env = {'pi': 'PI_CODING_AGENT_DIR', 'pi1': 'PI_CODING_AGENT_DIR',
+                  'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME'}[selected['runtime']]
+    target = selected['file'] if selected['runtime'] in ('pi', 'pi1') else selected['session_id']
+    if (not isinstance(prefix, list) or not isinstance(argv, list) or len(argv) <= len(prefix) + 1
+            or argv[:len(prefix)] != prefix or argv[-1] != target
+            or any(not isinstance(word, str) or not word or not word.isprintable() for word in argv)
+            or plan['env'] != {config_env: selected['config_dir']} or plan['cwd'] != selected['cwd']):
+        raise SavedFileRefused('native_resume_plan_invalid')
+    if command is not None:
+        if (list(command) != argv or not isinstance(env, dict) or env.get(config_env) != selected['config_dir']
+                or cwd != selected['cwd']):
+            raise SavedFileRefused('native_resume_inputs_changed')
+        verify(value, profile)
+
+
 def verify(value, profile):
     selected = validate(value, profile)
     actual = capture(profile, {'id': selected['session_id'], 'file': selected['file'], 'cwd': selected['cwd']})

@@ -23,6 +23,8 @@ class PackageDecisions(unittest.TestCase):
             'binding': binding_for(parsed, 'installed'), 'assets': [{'path': '/synthetic/entry', 'sha256': 'a' * 64}],
             'features': {'identity_restore': {'admitted': True, 'qualification': {'lifecycle_qualified': True, 'resume_qualified': True}}}}
         self.options['assets'] = SimpleNamespace(installed=self.installed)
+        self.options['saved_files'] = SimpleNamespace(read=lambda *args, **kwargs:
+            {'exists': True, 'sha256': 'a' * 64, 'size': 12, 'mode': 0o600})
 
     call = legacy.Decisions.call
     invoke = legacy.Decisions.invoke

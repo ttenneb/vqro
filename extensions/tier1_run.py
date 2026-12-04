@@ -77,7 +77,7 @@ def resolve(core, nonce, *, require_grant=True):
     return None
 
 
-def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=None, identity_lane=None):
+def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=None, identity_lane=None, native_cwd=None):
     """Backend-context reads, not an inference that a D23 nonce attests a whole tree."""
     if not isinstance(expected, str) or len(expected) != 64 or any(c not in '0123456789abcdef' for c in expected):
         raise ValueError('missing bundle digest')
@@ -131,7 +131,7 @@ def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=
     if value['v'] == 2:
         required = {'tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py',
                     'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py',
-                    'agent_integrations_files.py'}
+                    'agent_integrations_files.py', 'identity_saved_file.py', 'identity_restore_runtime.py'}
         if not required <= seen:
             raise ValueError('package guard closure is incomplete')
         verify_native_guard(value, native_command, native_env, identity_lane)
@@ -139,12 +139,19 @@ def verify_bundle(manifest, expected, nonce, *, native_command=None, native_env=
         if (not isinstance(package, dict) or package.get('binding') != value['plugin_binding']
                 or package.get('executable_prefix') != value['native_guard']['prefix']):
             raise ValueError('package snapshot/binding is missing or changed')
+        from identity_saved_file import resume
+        resume(value.get('native_saved_file'), package, value.get('native_resume'),
+               native_command, native_env, native_cwd)
         if native_command is not None:
             from plugin_installed_backend import verify
             verify(package, source.parents[3])
-    elif any(key in value for key in ('plugin_contract', 'plugin_binding', 'native_guard', 'integration', 'installed_package')):
+    elif any(key in value for key in ('plugin_contract', 'plugin_binding', 'native_guard', 'integration',
+                                      'installed_package', 'native_saved_file', 'native_resume')):
         raise ValueError('package-origin artifacts cannot downgrade to legacy')
-    return {'v': 1, 'launch': nonce, 'bundle_sha256': expected}
+    result = {'v': 1, 'launch': nonce, 'bundle_sha256': expected}
+    if value['v'] == 2:
+        result['package_verified'] = native_command is not None
+    return result
 
 
 def verify_native_guard(manifest, command=None, env=None, identity_lane=None):
@@ -232,19 +239,21 @@ def main(argv):
         return 2
     if restoring:
         try:
-            proof = verify_bundle(manifest, digest, nonce, native_command=command, native_env=env, identity_lane=identity)
+            proof = verify_bundle(manifest, digest, nonce, native_command=command, native_env=env,
+                                  identity_lane=identity, native_cwd=os.getcwd())
         except (OSError, ValueError, TypeError, AttributeError) as error:
             if getattr(error, 'reason', None) == 'runtime_changed':
                 print('tier1: runtime changed since install, re-verify; native runtime not started', file=sys.stderr)
             else:
                 print('tier1: staged artifacts could not be verified; native runtime not started', file=sys.stderr)
             return 2
-        env['VQRO_TIER1_ARTIFACTS'] = json.dumps(proof, separators=(',', ':'))
+        env['VQRO_TIER1_ARTIFACTS'] = json.dumps({key: proof[key] for key in ('v', 'launch', 'bundle_sha256')}, separators=(',', ':'))
     if identity:
         try:
             if not restoring or not nonce:
                 raise ValueError('identity restore requires its verified bundle')
-            verify_installed_asset(installed_asset)
+            if proof.get('package_verified') is not True:
+                verify_installed_asset(installed_asset)
             identity_binding(path, env.get('VQRO_OBSERVATION_CONTEXT'))
         except (OSError, ValueError, TypeError, AttributeError):
             print('vqro identity restore: installed observer/backend binding unavailable; native runtime not started', file=sys.stderr)
