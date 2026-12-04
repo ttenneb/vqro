@@ -44,7 +44,7 @@ class Codex:
         ext.command('codex.restore', 'Restore exact Codex session after restart')(self.restorer.restore)
         for name, fn, title in [('new', self.new, 'New Codex agent'), ('settings', self.settings, 'Codex runtime settings'),
                                 ('configure', self.configure, 'Configure Codex runtime argv/profile')]:
-            ext.command('codex.' + name, title)(self.guarded(fn))
+            ext.command('codex.' + name, title, input='JSON list of {name, argv}' if name == 'configure' else None)(self.guarded(fn))
         def initialize():
             if not ext.version(SETTINGS):
                 ext.apply([{'op': 'set', 'key': SETTINGS, 'expect': 0, 'value': DEFAULTS}], 'codex: default runtimes')

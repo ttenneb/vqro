@@ -556,6 +556,7 @@ class Extension:
         self.view_content = view_content
         self.handlers = {}
         self.titles = {}
+        self.inputs = {}
         self.listeners = []
         self.entries = {}
         self.resources = {}
@@ -571,10 +572,12 @@ class Extension:
 
     # -- setup --------------------------------------------------------------------------------
 
-    def command(self, name, title):
+    def command(self, name, title, input=None):
+        """Register a command; input is an optional short inline-argument prompt for palettes."""
         def deco(fn):
             self.handlers[name] = fn
             self.titles[name] = title
+            self.inputs[name] = input
             return fn
         return deco
 
@@ -631,7 +634,10 @@ class Extension:
     def run(self, *, on_ready=None):
         """Register recovery surfaces before optional nonblocking startup work."""
         for name, title in self.titles.items():
-            self.vqro.call("command.register", {"name": name, "title": title})
+            params = {"name": name, "title": title}
+            if self.inputs.get(name) is not None:
+                params["input"] = self.inputs[name]
+            self.vqro.call("command.register", params)
         sub = {"from": self.seq, "epoch": self.epoch, "partial_resources": True}
         if self.event_types is not None:
             sub["types"] = list(self.event_types)

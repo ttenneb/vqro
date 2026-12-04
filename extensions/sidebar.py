@@ -1129,7 +1129,7 @@ def search_rows(query):
     return found, more
 
 
-@ext.command("sidebar.search", "Search every sidebar row, collapsed and off-page ones too (args: text)")
+@ext.command("sidebar.search", "Search every sidebar row, collapsed and off-page ones too (args: text)", input="Search text")
 def search_cmd(args):
     query = str(args.get("text") or "")
     if not query.strip():
@@ -1142,7 +1142,7 @@ def search_cmd(args):
     return {"client": {"popup": {"view": "sidebar.search", "width": 60}}}
 
 
-@ext.command("sidebar.preset", "Choose what the sidebar shows (args: preset, or show: {...})")
+@ext.command("sidebar.preset", "Choose what the sidebar shows (args: preset, or show: {...})", input="Preset name")
 def preset(args):
     if isinstance(args.get("show"), dict):
         new = dict(show(), **{k: bool(v) for k, v in args["show"].items() if k in SHOW_DEFAULT})

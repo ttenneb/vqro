@@ -161,7 +161,7 @@ def on_event(t, d):
         publish()  # display change only: never reconcile/rewrite bindings for a label preference
 
 
-@ext.command("keys.profile", "Apply a keymap profile (args: value = vqro | tmux | screen)")
+@ext.command("keys.profile", "Apply a keymap profile (args: value = vqro | tmux | screen)", input="Profile: vqro, tmux or screen")
 def apply_profile(args):
     name = args.get("value") or args.get("text")
     if name not in PROFILES:

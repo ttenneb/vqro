@@ -229,7 +229,7 @@ def remove_tab(args, key, ver, root, tabs, i, shell, guards):
         client["close"] = True  # from the popup
     return dict(result or {}, client=client) if client else result
 
-@ext.command("tabs.rename", "Rename a tab (args: text)")
+@ext.command("tabs.rename", "Rename a tab (args: text)", input="Tab name")
 def rename_tab(args):
     key, ver, root, tabs, i = tab_target(args)
     text = (args.get("text") or "").strip()

@@ -30,7 +30,7 @@ class Extension:
     def retrying(self, fn, attempts=3):
         return fn()
     def on_event(self, fn): return fn
-    def command(self, *_): return lambda fn: fn
+    def command(self, *_, **kwargs): return lambda fn: fn
     def contribute(self, *_): pass
     def run(self): pass
     def publish(self, name, value): self.published.append((name, copy.deepcopy(value)))

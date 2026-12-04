@@ -546,7 +546,7 @@ class Agents:
             ext.command("agents."+name, title)(self.guarded(fn))
         for op, title in EFFECTS.items():
             fn = self.answer if op == "answer" else lambda args, op=op: self.effect(op, args)
-            ext.command("agents."+op, title)(self.guarded(fn))
+            ext.command("agents."+op, title, input="Message" if op in V0_MODE else None)(self.guarded(fn))
         self.signature = self.current_signature()
         declarations = {"binding/agents.list": {"key": "A", "command": "agents.list", "label": "agents"},  # off the tab bar
                         "view/agents-list": {"kind": "panel", "title": "Agents", "items": []},

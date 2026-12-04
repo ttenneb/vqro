@@ -136,6 +136,7 @@ class ServiceTests(unittest.TestCase):
     def test_sdk_ready_hook_runs_only_after_all_command_and_subscription_acks(self):
         ext = Extension.__new__(Extension)
         ext.titles = {"tasking.status": "Status", "tasking.get": "Read"}
+        ext.inputs = {}
         ext.seq, ext.epoch, ext.event_types, ext.view_content = 1, "core", ["entries"], None
         calls = []
         ext.vqro = types.SimpleNamespace(patient=True, call=lambda method, params: calls.append(method))

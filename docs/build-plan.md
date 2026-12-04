@@ -911,3 +911,16 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   Bundle staging/cleanup use anchored no-follow descriptors; cleanup needs exact owned launch/resource/hash
   intent, never titles. Exact corrected-pin quick/review and composition gates remain pending.
   Details: `research/tier1-restore.md`. No live sessions, install, merge or push.
+
+## Command palette inline arguments (2026-12-04)
+
+- Command registration accepts an optional bounded `input` prompt, carried through lists, snapshots and events
+  and charged to the existing command metadata budget. The Python extension SDK sends this optional metadata.
+- TUI palette Enter stages `name ` for hinted commands without arguments, like Tab, and displays the prompt.
+  Enter with arguments still invokes; unhinted commands retain their existing action/menu/picker behaviour.
+- Bundled required-text commands declare prompts, including workspace creation, tab/pane naming and agent messages.
+  Existing no-argument pickers/popups (notably `panes.move`) and optional/contextual arguments are unchanged.
+  Worktree creation still requires explicit `repo` plus `text`; its hint calls out the JSON fields.
+- RED-first core, SDK and TUI tests cover metadata propagation/bounds, inline staging, hint rendering and invocation.
+  Additional regressions cover encoded metadata-budget pressure and bundled prompt/picker declarations.
+  No live sessions, installation or backend effects changed.

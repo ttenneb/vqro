@@ -18,6 +18,29 @@ def event(seq, value):
     return {"epoch": "boot", "seq": seq, "type": "entries", "data": {"changes": [{"key": "doc/test/value", "version": seq, "value": value}]}}
 
 
+class CommandInputHints(unittest.TestCase):
+    def test_run_registers_optional_hint_and_replacement_clears_it(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        ext = Extension.__new__(Extension)
+        ext.handlers, ext.titles, ext.inputs = {}, {}, {}
+        ext.seq, ext.epoch, ext.event_types, ext.view_content = 0, "boot", [], None
+        calls = []
+        ext.vqro = SimpleNamespace(call=lambda method, params: calls.append((method, params)))
+        ext.command("hinted", "Needs text", input="Message")(lambda args: None)
+        ext.command("plain", "No text")(lambda args: None)
+        with patch("vqro_ext.threading.Event"):
+            ext.run()
+        self.assertEqual(calls[:2], [
+            ("command.register", {"name": "hinted", "title": "Needs text", "input": "Message"}),
+            ("command.register", {"name": "plain", "title": "No text"})])
+        calls.clear()
+        ext.command("hinted", "No longer needs text")(lambda args: None)
+        with patch("vqro_ext.threading.Event"):
+            ext.run()
+        self.assertNotIn("input", calls[0][1])
+
+
 class LayoutSnapshotCoherence(unittest.TestCase):
     def test_active_layout_cannot_mix_a_version_with_a_concurrent_delete(self):
         ext=Extension.__new__(Extension)

@@ -20,6 +20,12 @@ class AgentsTests(unittest.TestCase):
         self.core = FakeCore()
         self.agents = Agents(self.core)
 
+    def test_message_commands_hint_but_context_and_popup_commands_do_not(self):
+        for op in ("prompt", "steer", "follow_up"):
+            self.assertEqual(self.core.inputs["agents." + op], "Message")
+        for op in ("send", "answer", "abort", "config", "list"):
+            self.assertIsNone(self.core.inputs["agents." + op], op)
+
     def command(self, name, **args):
         return self.core.handlers["agents."+name](args)
 

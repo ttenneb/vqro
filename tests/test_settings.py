@@ -32,7 +32,7 @@ class Extension:
         if method == "command.list": return {"commands":[{"name":"demo.configure","available":True}]}
         raise AssertionError(method)
     def value(self,key): return self.entries.get(key,{}).get("value")
-    def command(self,*_): return lambda f:f
+    def command(self,*_, **kwargs): return lambda f:f
     def invoke(self,name,args): self.invoked=getattr(self,"invoked",[])+[(name,args)]; return {}
     def on_event(self,f): return f
     def contribute(self,*_): pass

@@ -655,7 +655,7 @@ def toggle(args):
         ext.apply([{"op": "set", "key": TUI, "value": t, "expect": ext.version(TUI)}], "settings: interface")
 
 
-@ext.command("settings.prefix", "Set the client prefix key (args: value or text)")
+@ext.command("settings.prefix", "Set the client prefix key (args: value or text)", input="Prefix key (e.g. C-g)")
 def set_prefix(args):
     want = (args.get("value") or args.get("text") or "").strip()
     key = norm_key(want)

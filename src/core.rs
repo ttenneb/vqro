@@ -88,6 +88,8 @@ impl CapturedSnapshot {
 pub struct CommandInfo {
     pub name: String,
     pub title: String,
+    /// Optional inline-argument prompt for command palettes.
+    pub input: Option<String>,
     pub owner: String,
     /// Connection that registered this command; author names may be shared across replacements.
     pub connection: Option<u64>,
@@ -98,7 +100,9 @@ pub struct CommandInfo {
 
 impl CommandInfo {
     pub fn to_json(&self) -> Value {
-        json!({"name": self.name, "title": self.title, "owner": self.owner, "available": self.available})
+        let mut row = json!({"name": self.name, "title": self.title, "owner": self.owner, "available": self.available});
+        if let Some(input) = &self.input { row["input"] = json!(input); }
+        row
     }
 }
 
@@ -183,7 +187,7 @@ impl Core {
         let (events, _) = broadcast::channel(4096);
         let mut commands = BTreeMap::new();
         for (name, title) in BUILTINS {
-            commands.insert(name.to_string(), CommandInfo { name: name.to_string(), title: title.to_string(), owner: "core".into(), connection: None, available: true, peer: None, lifetime:None });
+            commands.insert(name.to_string(), CommandInfo { name: name.to_string(), title: title.to_string(), input: None, owner: "core".into(), connection: None, available: true, peer: None, lifetime:None });
         }
         let operational=crate::operational::Registry::open(state_dir.as_deref(),&store);
         Ok(Core {

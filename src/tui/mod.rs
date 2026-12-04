@@ -2200,6 +2200,10 @@ impl App {
                     };
                     return self.run_command(&name, args, ctx, None);
                 }
+                if self.ws.commands.get(&name).and_then(|c| c["input"].as_str()).is_some_and(|s| !s.trim().is_empty()) {
+                    self.overlay = Some(Overlay::Palette { query: format!("{name} "), sel: 0 });
+                    return;
+                }
                 // A command with a menu entry asks for what it needs (prompt, pick) like the menu does.
                 let item = self.ws.entries.iter().filter(|(k, v)| k.starts_with("menu/") && v["command"] == name.as_str() && self.visible(v)).map(|(_, v)| Item::from_entry(v)).next();
                 match item {
@@ -3887,8 +3891,10 @@ impl App {
             }
             Some(Overlay::Palette { query, sel }) => {
                 let items: Vec<String> = self.palette_items().into_iter().map(|n| format!("{n}  {}", self.ws.commands[&n]["title"].as_str().unwrap_or(""))).collect();
-                let _ = query;
-                (" commands (type to filter) ".to_string(), items.clone(), *sel, None, items)
+                let input = query.split_once(' ').and_then(|(name, _)| self.ws.commands.get(name))
+                    .and_then(|c| c["input"].as_str()).filter(|s| !s.trim().is_empty());
+                let title = input.map(|hint| format!(" commands · {hint} ")).unwrap_or_else(|| " commands (type to filter) ".into());
+                (title, items.clone(), *sel, None, items)
             }
             Some(Overlay::Pick { sel, query, .. }) => {
                 let rows = self.pick_lines();
@@ -6590,6 +6596,49 @@ mod tests {
         assert_eq!(app.binding_for("P", &app.ctx_leaf(shell)), None);
         app.focus = agent;
         assert!(app.prefix_items().iter().any(|r| r.binding["command"] == "agents.config" && r.key.as_deref() == Some("P")));
+    }
+
+    #[tokio::test]
+    async fn palette_enter_stages_hinted_commands_but_invokes_arguments_and_plain_commands() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let (client, server) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(client);
+        let (peer, _) = Peer::spawn(reader, writer);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut app = App::new(peer, tx);
+        let mut requests = BufReader::new(server);
+        for (name, input) in [("hinted", json!("Folder path")), ("plain", Value::Null), ("unknown", json!({"future":true}))] {
+            app.ws.commands.insert(name.into(), json!({"name":name,"title":"Example","available":true,"input":input}));
+        }
+        // Even a menu contribution must not bypass inline staging for a hinted command.
+        app.ws.entries.insert("menu/hinted".into(), json!({"where":"pane","command":"hinted","input":"Old prompt"}));
+        app.overlay = Some(Overlay::Palette { query: "hint".into(), sel: 0 });
+        app.on_overlay_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(&app.overlay, Some(Overlay::Palette { query, sel: 0 }) if query == "hinted "));
+        let mut line = String::new();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), requests.read_line(&mut line)).await.is_err(), "staging sends no invocation");
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| app.draw_menu_overlay(f, Rect::new(0, 0, 80, 23), &Palette::default(), &Icons::new(None, false))).unwrap();
+        let screen: String = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("Folder path"), "palette renders the input hint");
+        // Empty/whitespace arguments keep staging; Tab uses the same inline prompt.
+        app.overlay = Some(Overlay::Palette { query: "hinted   ".into(), sel: 0 });
+        app.on_overlay_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(&app.overlay, Some(Overlay::Palette { query, .. }) if query == "hinted "));
+        app.overlay = Some(Overlay::Palette { query: "hint".into(), sel: 0 });
+        app.on_overlay_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(matches!(&app.overlay, Some(Overlay::Palette { query, .. }) if query == "hinted "));
+        for (query, name, text) in [("hinted /some folder", "hinted", Some("/some folder")), ("hinted {\"text\":\"json path\"}", "hinted", Some("json path")), ("plain", "plain", None), ("unknown", "unknown", None)] {
+            app.overlay = Some(Overlay::Palette { query: query.into(), sel: 0 });
+            app.on_overlay_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(app.overlay.is_none());
+            line.clear();
+            tokio::time::timeout(std::time::Duration::from_secs(1), requests.read_line(&mut line)).await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "command.invoke");
+            assert_eq!(request["params"]["name"], name);
+            assert_eq!(request["params"]["args"]["text"].as_str(), text);
+        }
     }
 
     fn winner(cands: &[(String, Value)], key: &str) -> String {

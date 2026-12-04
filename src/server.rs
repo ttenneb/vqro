@@ -553,6 +553,7 @@ struct StreamParams {
 struct Register {
     name: String,
     title: Option<String>,
+    input: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -758,6 +759,9 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             if r.name.starts_with("vqro.") {
                 return Err(RpcError::new("forbidden", "`vqro.` commands belong to the core"));
             }
+            if r.input.as_ref().is_some_and(|input| input.trim().is_empty() || input.len() > 256) {
+                return Err(RpcError::invalid("command input must be a nonblank prompt of at most 256 UTF-8 bytes"));
+            }
             let mut c = core.lock().unwrap();
             caller.check(&c)?;
             if let Some(existing) = c.commands.get(&r.name) {
@@ -765,7 +769,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
                     return Err(RpcError::new("conflict", format!("{} is owned by {}", r.name, existing.owner)));
                 }
             }
-            let info = CommandInfo { name: r.name.clone(), title: r.title.unwrap_or_else(|| r.name.clone()), owner: conn.author(), connection: Some(conn.id), available: true, peer: Some(conn.peer.clone()), lifetime:caller.owner.clone() };
+            let info = CommandInfo { name: r.name.clone(), title: r.title.unwrap_or_else(|| r.name.clone()), input: r.input, owner: conn.author(), connection: Some(conn.id), available: true, peer: Some(conn.peer.clone()), lifetime:caller.owner.clone() };
             let j = info.to_json();
             let bytes=crate::limits::encoded_bytes(&j);
             if bytes.saturating_add(2)>crate::limits::COMMAND_BYTES {return Err(crate::limits::too_large("command metadata",bytes.saturating_add(2),crate::limits::COMMAND_BYTES));}

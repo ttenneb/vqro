@@ -21,6 +21,7 @@ class Core:
 
     def __init__(self, *_, **__):
         self.entries, self.live, self.resources, self.handlers = {}, {}, {}, {}
+        self.inputs = {}
         self.cache_lock = threading.RLock()
         self.calls, self.notes, self.next_id = [], [], 1
         self.vqro, self.name = self, "fake"
@@ -71,7 +72,9 @@ class Core:
         return fn()
 
     def fresh(self): pass
-    def command(self, name, title=None): return lambda fn: self.handlers.setdefault(name, fn)
+    def command(self, name, title=None, input=None):
+        self.inputs[name] = input
+        return lambda fn: self.handlers.setdefault(name, fn)
     def on_event(self, fn): return fn
     def publish(self, view, content): self.live[view] = copy.deepcopy(content)
     def notify(self, *_): pass
@@ -138,6 +141,15 @@ class WorkspaceTabs(unittest.TestCase):
 
     def spawns(self):
         return [p for m, p in self.core.calls if m == "resource.spawn"]
+
+    def test_required_text_commands_hint_but_optional_and_picker_commands_do_not(self):
+        self.assertEqual(self.core.inputs["workspaces.add"], "Folder path")
+        self.assertIn("Branch name", self.core.inputs["workspaces.worktree"])
+        self.assertEqual(self.core.inputs["tabs.rename"], "Tab name")
+        self.assertEqual(self.core.inputs["panes.rename"], "Pane name")
+        self.assertEqual(self.core.inputs["sidebar.search"], "Search text")
+        for name in ("panes.move", "tabs.open", "tabs.move", "workspaces.switch", "sidebar.view"):
+            self.assertIsNone(self.core.inputs[name], name)
 
     def test_each_workspace_gets_its_own_tabs_started_in_its_folder(self):
         self.core.handlers["workspaces.open"]({"path": self.a})

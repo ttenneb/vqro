@@ -46,7 +46,7 @@ class ClaudeCode:
                                 ('restore', self.restore, 'Restore exact Claude Code session (paused)'),
                                 ('settings', self.settings, 'Claude Code headless runtime settings'),
                                 ('configure', self.configure, 'Configure Claude Code executable/options')]:
-            ext.command('claude-code.' + name, title)(self.guarded(fn))
+            ext.command('claude-code.' + name, title, input='JSON list of {name, argv}' if name == 'configure' else None)(self.guarded(fn))
         def initialize():
             if not ext.version(SETTINGS):
                 ext.apply([{'op': 'set', 'key': SETTINGS, 'expect': 0, 'value': DEFAULTS}], 'claude-code: default runtime')

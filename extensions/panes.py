@@ -48,7 +48,7 @@ def split(args):
         return {"client": {"focus": {"view": view}}}
 
 
-@ext.command("panes.rename", "Rename a pane (args: text; empty resets)")
+@ext.command("panes.rename", "Rename a pane (args: text; empty resets)", input="Pane name")
 def rename(args):
     ctx, key, ver, root = target(args)
     view = ctx.get("view")

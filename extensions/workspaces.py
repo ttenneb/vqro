@@ -366,7 +366,7 @@ def set_startup(args):
 
 # -- commands -------------------------------------------------------------------------------------
 
-@ext.command("workspaces.add", "Add a workspace folder (args: text = path)")
+@ext.command("workspaces.add", "Add a workspace folder (args: text = path)", input="Folder path")
 def add(args):
     raw = (args.get("text") or args.get("path") or "").strip()
     if not raw:
@@ -477,7 +477,7 @@ def switch_cmd(args):
     return {"client": {"popup": {"view": "workspaces.switch", "width": 52}}}
 
 
-@ext.command("workspaces.worktree", "New git worktree (args: repo, text = branch)")
+@ext.command("workspaces.worktree", "New git worktree (args: repo, text = branch)", input="Branch name (JSON: repo, text)")
 def new_worktree(args):
     repo, branch = args.get("repo"), (args.get("text") or "").strip()
     if not repo or not branch:

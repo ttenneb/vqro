@@ -1002,8 +1002,8 @@ load/pruning/forget/no-reconnect regression is `tests/e2e_herdr_drift.py`. No po
 
 | Method | Params | Result |
 |---|---|---|
-| `command.register` | `name`, `title?` | the command; `vqro.*` is reserved for the core |
-| `command.list` | | `commands` |
+| `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes) | the command (`name`, `title`, `owner`, `available`, optional `input`); `vqro.*` is reserved for the core |
+| `command.list` | | `commands` (same rows, including optional `input`) |
 | `command.invoke` | `name`, `args?`, `deadline_ms?`, `invocation?` (proof), `on_behalf_of?` (target principal) | whatever the owner returns; closing owners can be unavailable/disconnected, removed names are `not_found` |
 
 Built-in, non-replaceable commands (recovery surface, D15): `vqro.layout.reset`, `vqro.revert`
@@ -1016,8 +1016,16 @@ with the same extension identity may re-register a command; closing the old conn
 the replacement's command. Commands left registered only by the closing connection are **removed**, not retained
 as historical names. The existing `command {name, available:false, ...}` event withdraws the row; clients remove it
 from live caches. Built-in core commands remain. The live registry is bounded to 1 MiB of encoded rows/separators,
-including names/titles/owners and built-ins. A single oversized row is `too_large`; aggregate pressure is `overloaded`
+including names/titles/input prompts/owners and built-ins. A single oversized row is `too_large`; aggregate pressure is `overloaded`
 without changing registration. Same-name replacement releases its old charge before admission; disconnect frees it.
+
+`input` is optional command metadata, included in snapshots and command events as well as registration/list
+replies. It hints that a human should supply inline arguments; it is not an invocation schema or core-side
+required-argument check. Omitted/null means no hint; clients ignore unknown hint representations. The TUI palette
+stages `name ` on Enter when a hinted command has no inline arguments, and shows the prompt in the palette.
+Tab stages the same input; Enter with arguments invokes as before (JSON object or plain `text`). Commands without
+an input hint keep their existing Enter/menu behaviour. Extensions should not hint commands whose arguments are
+optional, contextual, or obtained through their existing no-argument popup/picker.
 
 `vqro.revert` accepts an omitted `txn` for default/latest selection. A supplied target must be an unsigned JSON
 integer; strings, floats, booleans, objects and explicit null are `invalid` before any undo selection or mutation,
