@@ -359,7 +359,7 @@ class SettingsProfiles(unittest.TestCase):
     def setUp(self):
         from agent_fixture import FakeCore
         from agent_integrations import Integrations
-        from agent_integrations_assets import Assets
+        from agent_integrations_assets import Assets, defaults
         from agent_integrations_files import digest
         self.temp = tempfile.TemporaryDirectory(prefix='vqro-settings-home-')
         self.addCleanup(self.temp.cleanup)
@@ -390,6 +390,9 @@ class SettingsProfiles(unittest.TestCase):
                           native_trust='required', hooks_enabled_without_config_write=True)}}
         self.probes = []
         self.core = FakeCore('agent-integrations'); self.core.info = {'state_dir': str(self.state)}
+        # These are legacy-v1 behavior fixtures, not fresh-workspace v2 defaults.
+        self.core.entries['doc/settings/agent-integrations'] = {'version': 1,
+            'value': {'v': 1, 'profiles': defaults(self.home, {})}}
         self.assets = Assets(self.installed, catalogue=self.catalogue,
                              version_runner=lambda value, home: self.probes.append(value['id']) or 'fixture-version')
         self.app = Integrations(self.core, home=self.home, environment={}, assets=self.assets)
@@ -578,6 +581,7 @@ class SettingsProfiles(unittest.TestCase):
         self.assertEqual(self.probes, [])
 
     def test_unsupported_claude_override_is_visible_without_hiding_other_profiles(self):
+        self.core.entries.pop('doc/settings/agent-integrations')  # explicitly exercise fresh defaults
         self.app.environment['CLAUDE_CONFIG_DIR'] = ''
         self.app.refresh()
         shown = json.dumps(self.core.live['settings.page.agent-integrations'])

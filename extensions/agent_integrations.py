@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Settings -> Agent integrations: explicit per-profile identity-only consent.
+"""Settings -> The vqro plugin: explicit per-profile feature consent, legacy-safe.
 
 No writes/native probes on startup. Preview reads only the selected profile; Install
 consumes a private one-shot plan after digest/identity CAS. Never auto-repair/replay.
@@ -10,12 +10,22 @@ from pathlib import Path
 import sys
 import threading
 import uuid
+import shutil
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, command_payload
 from vqro_display import label
 from agent_integrations_assets import Assets, Unsupported, collisions, defaults
 from agent_integrations_store import Store, REGISTRY, MAX_PROFILES, profile, UnsupportedConfigDirectory
+from vqro_plugin import FEATURES, PACKAGES, parse_registry, feature_projection, installed_facts, migrate_registry, binding_for
+
+DEFAULT_FEATURES = {feature: feature in ('identity_restore', 'state', 'inbox') for feature in FEATURES}
+
+
+def plugin_profile(value):
+    return profile(dict(value, v=2, integration='vqro-plugin', enabled=False, installed_asset_revision='',
+                        package={'id': PACKAGES[value['runtime']][1], 'version': ''}, features=dict(DEFAULT_FEATURES),
+                        lifecycle_qualified=False))
 
 PAGE = 'settings.page.agent-integrations'
 STATUS = 'agent-integrations-status'
@@ -32,11 +42,13 @@ class Integrations:
         self.unsupported_defaults = {}
         self.lock = threading.RLock()
         ext.contribute({'view/agent-integrations.preview': {'kind': 'panel',
-                        'title': 'Agent integration preview',
-                        'items': [{'text': 'No preview requested. Choose a profile and Preview in Agent integrations.'}]}})
+                        'title': 'vqro plugin preview',
+                        'items': [{'text': 'No preview requested. Choose a profile and Preview in The vqro plugin.'}]}})
         for name, method, title in [('show', self.show, 'Agent integrations: explicit per-profile Preview, Install and Remove'),
                 ('configure', self.configure, 'Configure an identity-only integration profile'),
-                ('add', self.add, 'Add an explicit runtime integration profile'),
+                ('add', self.add, 'Add an explicit runtime plugin profile'),
+                ('features', self.features, 'Preview a vqro plugin feature change'),
+                ('upgrade', self.upgrade, 'Revoke/remove a legacy observer and prepare an identity-only plugin upgrade'),
                 ('prefer', self.prefer, 'Choose preferred resume profile for shared native config'),
                 ('preview', self.preview, 'Preview exact integration changes without installing'),
                 ('install', self.install, 'Install only a current consent-bound integration preview'),
@@ -56,14 +68,10 @@ class Integrations:
         value = self.ext.value(REGISTRY)
         self.unsupported_defaults.clear()
         if value is None:
-            return defaults(self.home, self.environment, on_unsupported=lambda identifier, raw, reason:
-                            self.unsupported_defaults.update({identifier: (raw, reason)}))
-        if not isinstance(value, dict) or value.get('v') != 1 or not isinstance(value.get('profiles'), list) or len(value['profiles']) > MAX_PROFILES:
-            raise ValueError('integration registry is invalid; no native configuration read')
-        rows = [profile(row) for row in value['profiles']]
-        if len({row['id'] for row in rows}) != len(rows):
-            raise ValueError('duplicate integration profile ids')
-        return rows
+            return [plugin_profile(row) for row in defaults(self.home, self.environment,
+                    on_unsupported=lambda identifier, raw, reason: self.unsupported_defaults.update({identifier: (raw, reason)}))]
+        parsed = parse_registry(value)
+        return [profile(row['descriptor']) for row in parsed['profiles'].values()]
 
     def selected(self, identifier):
         rows = self.values()
@@ -76,7 +84,8 @@ class Integrations:
 
     def save(self, values, expected):
         self.ext.apply([{'op': 'set', 'key': REGISTRY, 'expect': expected,
-                         'value': {'v': 1, 'profiles': values}}], 'agent integrations: explicit profile consent')
+                         'value': {'v': 2 if any(row['v'] == 2 for row in values) or (self.ext.value(REGISTRY) or {}).get('v') == 2 else 1,
+                                   'profiles': values}}], 'vqro plugin: explicit profile consent')
 
     def replace_profile(self, value):
         old, values = self.selected(value['id'])
@@ -115,9 +124,42 @@ class Integrations:
             return None
         return row
 
+    def plugin_items(self, value, observed):
+        parsed = parse_registry({'v': 2, 'profiles': [value]})['profiles'][value['id']]
+        try: catalogue = self.assets._catalogue()
+        except (ValueError, OSError): catalogue = {}
+        try: facts = installed_facts(parsed)
+        except ValueError: facts = {'runtime': parsed['runtime'], 'native_mode': parsed['native_mode'], 'activation_source': 'installed'}
+        version = value.get('installed_native_tuple', {}).get('version_stdout', 'not verified')
+        items = [{'type': 'text', 'text': 'Package version (configured; receipt status above): ' + label(value['package']['version'] or 'not installed')},
+                 {'type': 'text', 'text': 'Runtime version as installed: ' + label(version) + '; not current-process attestation.'}]
+        for feature in FEATURES:
+            projection = feature_projection(parsed, feature, catalogue, facts)
+            reason = ', '.join(projection['reasons']) or 'policy only; native activation is separate'
+            items.append({'type': 'text', 'text': feature + ' · requested ' + ('ON' if parsed['features'][feature] else 'OFF')
+                          + ' · qualified ' + ('yes' if projection['qualified'] else 'not verified')
+                          + ' · policy eligible ' + ('yes' if projection['admitted'] else 'no') + ' · ' + reason})
+            locked = feature == 'shared_tasks' or feature == 'accounts' and parsed['runtime'] != 'pi1' or feature == 'inbox' and parsed['family'] == 'codex'
+            if locked:
+                items.append({'type': 'text', 'style': 'dim', 'text': feature + ': unavailable/locked OFF for this runtime.'})
+            else:
+                items.append({'text': 'Preview ' + feature + (' OFF' if parsed['features'][feature] else ' ON'),
+                              'command': 'agent-integrations.features', 'args': {'id': value['id'], 'feature': feature, 'enabled': not parsed['features'][feature]}})
+        if observed:
+            for fact in observed.get('state_facts', [])[:128]:
+                if isinstance(fact, dict):
+                    items.append({'type': 'text', 'text': 'Partial last-received state (not foreground): '
+                                  + label(str(fact.get('resource', 'unknown'))) + ' · ' + label(str(fact.get('state', 'unknown')))
+                                  + ' · ' + label(str(fact.get('event', 'unreported')))})
+            reasons = observed.get('state_reasons', [])
+            if reasons: items.append({'type': 'text', 'style': 'warn', 'text': 'State not verified: ' + label(', '.join(str(reason) for reason in reasons[:32]))})
+        items.append({'type': 'text', 'style': 'dim', 'text': 'Accounts: Pi1 1.5.2 only; no Pi 0.87 shim. Testing does not configure require_unit or veto prose. '
+                      'Testing/accounts changes apply when the agent restarts; a running agent keeps its loaded set. No stop promise.'})
+        return items
+
     def refresh(self, *_):
-        items = [{'type': 'text', 'text': 'Identity-only session observation. Off until Preview -> Install. '
-                  'No input, inbox, grants, auth/model/session stores or shell-startup edits. Never put credentials in argv. Existing shells are not reopened.'}]
+        items = [{'type': 'text', 'text': 'One vqro plugin per explicit runtime/profile. Desired, installed, qualified, policy eligible and observed are independent. '
+                  'Preview -> Apply only; no startup migration/probe, grants or auth/model/session edits. Never put credentials in argv.'}]
         try:
             values = self.values()
             for identifier, (raw, reason) in self.unsupported_defaults.items():
@@ -141,7 +183,15 @@ class Integrations:
                           {'type': 'text', 'text': 'Resolved config: ' + label(value['config_dir'], 4096)},
                           {'type': 'text', 'text': 'Activation: ' + str(self.store.marker(value))},
                           {'type': 'text', 'text': 'Receipt: ' + str(self.store.receipt(value))}]
-                if value['enabled'] and not value['lifecycle_qualified']:
+                recommendation = shutil.which(value['executable_argv'][0], path=self.environment.get('PATH', os.environ.get('PATH', '')))
+                items.append({'type': 'text', 'style': 'dim', 'text': 'PATH recommendation only: ' + label(recommendation or 'not found') + ' · not qualification or automatic installation.'})
+                if value['v'] == 2:
+                    items += self.plugin_items(value, observed)
+                else:
+                    items.append({'type': 'text', 'text': 'Legacy observer: identity only; no plugin features implied.'})
+                    items.append({'text': 'Revoke/remove legacy observer and prepare identity-only upgrade',
+                                  'command': 'agent-integrations.upgrade', 'args': {'id': value['id']}})
+                if value['v'] == 1 and value['enabled'] and not value['lifecycle_qualified']:
                     items.append({'type': 'text', 'style': 'warn', 'text': 'End/liveness is not qualified; start-only identity is not automatic-restore eligibility.'})
                 if observed:
                     items.append({'type': 'text', 'text': f"Observed: {observed['unique_panes']} unique panes, {observed['ambiguous_panes']} ambiguous panes; native events: "
@@ -164,7 +214,7 @@ class Integrations:
                        'Windows and unqualified native versions are not supported yet.'}]
         except (ValueError, OSError, NotImplementedError) as error:
             items.append({'type': 'text', 'style': 'warn', 'text': label(str(error), 1024)})
-        self.ext.publish(PAGE, {'title': 'Agent integrations', 'items': items})
+        self.ext.publish(PAGE, {'title': 'The vqro plugin', 'items': items})
 
     def event(self, kind, data):
         if (kind == 'missed' or kind == 'entries' and any(change['key'] == REGISTRY for change in data.get('changes', []))
@@ -184,13 +234,46 @@ class Integrations:
         value = json.loads(args.get('value', ''))
         if not isinstance(value, dict) or set(value) != {'id', 'family', 'runtime', 'executable_argv', 'config_dir'}:
             raise ValueError('explicit id, runtime family/name, argv and config directory required; only TUI profiles are readied')
-        value = profile(dict(value, v=1, revision=1, integration='identity-only', enabled=False, installed_asset_revision='', native_mode='tui'))
+        if value['runtime'] not in PACKAGES:
+            raise ValueError('select an explicitly supported runtime, never an alias')
+        value = plugin_profile(dict(value, revision=1, native_mode='tui'))
         values = self.values()
         if len(values) >= MAX_PROFILES or any(row['id'] == value['id'] for row in values):
             raise ValueError('duplicate id or integration profile limit')
         self.save(values + [value], self.ext.version(REGISTRY))
         self.refresh()
         return {'profile': value['id'], 'state': 'off'}
+
+    def features(self, args):
+        feature, enabled = args.get('feature'), args.get('enabled')
+        if feature not in FEATURES or type(enabled) is not bool or feature == 'shared_tasks':
+            raise ValueError('explicit supported feature boolean required; shared tasks locked OFF')
+        return self.preview({'id': args.get('id'), 'features': {feature: enabled}})
+
+    def upgrade(self, args):
+        with self.lock:
+            self.authorize()
+            old, _ = self.selected(args.get('id'))
+            if old['v'] != 1: raise ValueError('select a legacy observer for explicit upgrade')
+            if old['runtime'] not in PACKAGES: raise ValueError('legacy runtime requires explicit supported profile selection')
+            catalogue = self.assets._catalogue()
+            row = catalogue.get('runtimes', {}).get(old['runtime']) if catalogue.get('v') == 2 else None
+            if not isinstance(row, dict) or not isinstance(row.get('package'), dict):
+                raise ValueError('measured plugin package must be available before removing the legacy observer')
+            package = row['package']
+            candidate = migrate_registry({'v': 1, 'profiles': [old]}, old['id'], package)['profiles'][0]
+            # The labelled command explicitly consents to revoke/selectively remove the old observer.
+            removed = self.store.remove(old, self.publish_profile(old, self.ext.version(REGISTRY)))
+            if removed.get('state') != 'off' and removed.get('cleanup_complete') is not True:
+                raise ValueError('legacy cleanup is incomplete; upgrade remains unprepared')
+            self.authorize()
+            current, values = self.selected(old['id'])
+            if current != dict(old, enabled=False):
+                raise ValueError('legacy descriptor changed during removal; upgrade not published')
+            candidate = profile(candidate)
+            self.save([candidate if row['id'] == old['id'] else row for row in values], self.ext.version(REGISTRY))
+            self.plans.clear(); self.refresh()
+            return {'profile': candidate['id'], 'state': 'upgrade-prepared-off', 'features': candidate['features']}
 
     def configure(self, args):
         with self.lock:
@@ -205,7 +288,11 @@ class Integrations:
             raise ValueError('only explicit config directory and literal argv can be configured; native-mode proof is not a user toggle')
         value = args.get('value')
         if field == 'executable_argv': value = json.loads(value)
-        new = profile(dict(old, **{field: value}, revision=old['revision'] + 1))
+        changed = dict(old, **{field: value}, revision=old['revision'] + 1)
+        if old['v'] == 2:
+            changed.update(installed_asset_revision='', package=dict(old['package'], version=''), lifecycle_qualified=False)
+            changed.pop('installed_native_tuple', None)
+        new = profile(changed)
         if old['enabled'] or self.store.status(old) not in ('off', 'revoked-loaded'):
             raise ValueError('remove/resolve the existing installation before reconfiguring')
         self.save([new if row['id'] == old['id'] else row for row in values], self.ext.version(REGISTRY))
@@ -238,6 +325,16 @@ class Integrations:
                     raise Unsupported('choose this profile explicitly as the shared-directory resume profile before preview')
             receipt = self.store._json(self.store.receipt(value))
             candidate = dict(value)
+            requests = args.get('features')
+            if requests is not None:
+                if (value['v'] != 2 or not isinstance(requests, dict) or not requests or set(requests) - set(FEATURES)
+                        or any(type(flag) is not bool for flag in requests.values())
+                        or requests.get('shared_tasks') is True
+                        or requests.get('accounts') is True and value['runtime'] != 'pi1'
+                        or requests.get('inbox') is True and value['family'] == 'codex'):
+                    raise ValueError('feature selection is unavailable or malformed')
+                candidate['features'] = dict(value['features'], **requests)
+                if candidate['features'] != value['features']: candidate['revision'] += 1
             if receipt and (receipt.get('state') == 'off' or receipt.get('state') == 'revoked-loaded' and receipt.get('cleanup_complete') is True):
                 candidate['revision'] = max(candidate['revision'], receipt['profile']['revision'] + 1)
             try:
@@ -254,7 +351,7 @@ class Integrations:
             self.plans[token] = plan
             rows = [{'type': 'text', 'text': 'Exact selected profile: ' + value['id'] + '; revision ' + str(plan['profile']['revision'])},
                     {'type': 'text', 'text': 'Resolved config: ' + value['config_dir']},
-                    {'type': 'text', 'text': 'Qualification (not native trust or future restore): ' + json.dumps(plan.get('qualification'))},
+                    {'type': 'text', 'text': 'Write-layout evidence ONLY (not feature/native-loaded/restore qualification): ' + json.dumps(plan.get('qualification'))},
                     {'type': 'text', 'text': 'End/liveness qualified: ' + str(plan['profile']['lifecycle_qualified']) + ' (independent of installation qualification)'},
                     {'type': 'text', 'text': 'Approved resume command: ' + json.dumps(plan.get('resume'))}]
             for change in plan['changes']:
@@ -277,13 +374,18 @@ class Integrations:
                 rows.append({'type': 'text', 'text': 'Create directory: ' + directory + ' · mode 0700'})
             for field in ('activation', 'backup', 'journal', 'receipt', 'lock'):
                 if field in plan: rows.append({'type': 'text', 'text': field + ': ' + plan[field] + ' · mode 0600'})
-            rows.append({'type': 'text', 'style': 'warn', 'text': 'Start AND end hooks are included. Files are individually atomic, not one multi-file transaction; partial/uncertain state requires inspection. '
-                         'Codex: approve exact definitions using native /hooks separately; no trust hashes or config.toml writes.'})
+            if plan['profile']['v'] == 2:
+                for feature, projection in plan.get('features', {}).items():
+                    rows.append({'type': 'text', 'text': feature + ': requested=' + str(projection.get('requested'))
+                                 + ', qualified=' + str(projection.get('qualified')) + ', policy eligible=' + str(projection.get('admitted'))})
+                rows.append({'type': 'text', 'style': 'warn', 'text': 'Testing/accounts applies when the agent restarts; the running loaded set is not stopped.'})
+            rows.append({'type': 'text', 'style': 'warn', 'text': 'Only selected owned registrations are changed. Files are individually atomic, not one multi-file transaction; partial/uncertain state requires inspection. '
+                         'Codex native /hooks approval is separate; no trust hashes or config.toml writes.'})
             if 'already_installed' in plan:
                 rows.append({'type': 'text', 'text': 'Already installed unchanged; no write required.'})
             else:
                 rows.append({'text': 'Install this exact preview', 'command': 'agent-integrations.install', 'args': {'preview': token}})
-            self.ext.publish('agent-integrations.preview', {'title': 'Preview identity-only integration', 'items': rows})
+            self.ext.publish('agent-integrations.preview', {'title': 'Preview the vqro plugin' if value['v'] == 2 else 'Preview legacy identity-only observer', 'items': rows})
             return {'state': 'preview', 'client': {'popup': {'view': 'agent-integrations.preview', 'width': 140}}}
 
     def install(self, args):
@@ -297,7 +399,24 @@ class Integrations:
             for source in plan.get('sources', []):
                 if self.store.files.read(source['path'], content=source.get('content', True)) != source['snapshot']:
                     raise ValueError('packaged asset changed after preview; fresh consent required')
-            result = self.store.install(plan, self.publish_profile(plan['original_profile'], plan['registry_version']))
+            identity = plan.get('executable_identity')
+            if plan.get('verify_installed') and 'already_installed' not in plan:
+                if not isinstance(identity, dict): raise ValueError('Preview image verification context missing')
+                from native_executable_identity import verify
+                verify(identity['prefix'], identity['expected'], env=identity['env'])  # no process/version query
+            publish = self.publish_profile(plan['original_profile'], plan['registry_version'])
+            def verified_publish(value):
+                if value['enabled'] and plan.get('verify_installed'):
+                    self.authorize()
+                    from native_executable_identity import verify
+                    verify(identity['prefix'], identity['expected'], env=identity['env'])
+                    snapshot = self.assets.installed(value, self.store)
+                    parsed = parse_registry({'v': 2, 'profiles': [value]})['profiles'][value['id']]
+                    if (snapshot.get('bytes_verified') is not True or snapshot.get('kind') != 'installed-package'
+                            or snapshot.get('binding') != binding_for(parsed, 'installed')):
+                        raise ValueError('complete installed package verification refused')
+                publish(value)
+            result = self.store.install(plan, verified_publish)
             self.refresh()
             return {'state': result['state']}
 

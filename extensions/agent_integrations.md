@@ -1,95 +1,67 @@
-# Agent integrations (identity only)
+# The vqro plugin
 
-The separate `agent-integrations` extension adds **Settings -> Agent integrations** via
-`settings.page.agent-integrations`. It does not install anything on startup. Only the
-core-known workspace owner's explicit **Preview -> Install** can change native configuration.
+`agent-integrations` contributes **Settings → The vqro plugin** through the existing
+`settings.page.agent-integrations` page. Public command identifiers stay unchanged for recovery.
+Only the core-known owner can Preview, Apply, configure or remove. Startup does not migrate,
+probe, install, grant permissions or open native sessions.
 
-Each approved profile records literal executable argv, actual config directory, runtime family,
-identity-only mode and revision in `doc/settings/agent-integrations = {v:1,profiles:[...]}`.
-Defaults resolve Claude `CLAUDE_CONFIG_DIR` / `~/.claude`, Pi `PI_CODING_AGENT_DIR` /
-`~/.pi/agent`, separate selected pi1 `~/.pi/agent1`, and Codex `CODEX_HOME` / `~/.codex`.
-Claude directory selection preserves raw override presence: explicit empty `CLAUDE_CONFIG_DIR` is unsupported,
-never silently replaced by `~/.claude`. Following the Claude transcript reader's exact-mapping subset, empty,
-non-ASCII/non-NFC, dot/dotdot or duplicate-separator Claude roots (including explicit profiles) refuse before
-any configuration I/O. The page shows the unsupported default separately; another directory requires an
-explicit new supported profile, not a fallback. Pi/pi1/Codex semantics are not normalized by this Claude guard.
+## Profiles and independent facts
 
-Alternate roots/argv are explicit selections, never discovered through aliases or other homes. Profiles accept one
-executable, or an exact loader + absolute-script prefix qualified by the packaged catalogue; no prompt, auth,
-session or subcommand flags. Never put credentials in profile argv.
-Profiles sharing a directory require an explicit preferred resume profile. The page shows the
-resolved roots and approved exact-session resume template; observation is not a restoration promise.
+The same `doc/settings/agent-integrations` registry supports v2 plugin profiles and validated
+legacy v1 observers. Fresh defaults are disabled v2 profiles for Claude, Pi, pi1 and Codex:
+identity_restore/state/inbox requested ON; testing/accounts OFF; shared_tasks locked OFF.
+Codex inbox is unavailable; accounts are Pi1 1.5.2 only, with no Pi0.87 shim. Requested does
+not mean installed, qualified, policy eligible, observed or natively loaded.
 
-## Consent and qualification
+The page separates these facts, labels versions **as installed**, and shows partial last-received
+state without choosing a foreground writer or granting identity/restore eligibility. Native
+qualification remains exact-version/platform/mode/feature/composition evidence. Layout/source/
+fixture evidence does not promote a feature or native load. Testing does not configure require_unit
+or veto prose. Testing/accounts changes apply when the agent restarts; running code keeps its
+loaded set. Inbox remains fresh server-enforced; raw observations remain consumer-gated.
 
-Preview reads only selected native hook settings and packaged assets. It performs a bounded
-catalogue-owned `version_query_argv` query only when the runtime has a reviewed asset qualification.
-The single-executable form is `["{executable}","--version"]`; a loader/script form uses
-`["{executable}","{script}","--version"]` only when both absolute words match an exact row in
-`qualified_prefixes`. A template alone cannot authorize an arbitrary script. Arbitrary suffixes are never probed. Unknown
-versions/assets stay **not supported yet**. No model, authentication or session-store reads are
-used to qualify an installation. Windows is unsupported; missing POSIX descriptor/flush guards
-have no pathname-write fallback.
+Defaults retain explicit native roots and literal argv. Empty/non-ASCII/non-NFC/dot/dotdot or
+duplicate-separator Claude roots refuse rather than fall back. One executable or a reviewed exact
+loader+absolute-script prefix is allowed, never prompt/auth/session/subcommand flags. Never put
+credentials in argv. PATH results are recommendations only, not qualification or automatic installs.
+Shared roots still require an explicit preferred resume profile.
 
-The preview includes ownership-recorded insertion spans with byte offsets and stage hashes, never generic
-alignment over private native settings (which can expose unchanged secrets). Final config bytes must be derived
-only from those recorded owned insertions against the same before hash. It includes permissions and config, observer,
-activation, private-original, journal and receipt paths. Both start and end hook definitions are
-included for Claude/Codex. Pi/pi1 use only auto-discovery of `extensions/vqro-session.ts`, never a
-second `settings.json` extensions-array registration. Plugin configuration binds profile id,
-revision and legacy activation path; it adds no input, inbox hooks, coordination rights or context text.
-Current no-FS producers ignore that legacy path: the private marker is compatibility/receipt metadata, not
-admission authority. Only the current public registry's enabled/revision state gates consumer eligibility.
+## Preview and Apply
 
-Installation qualification is separate from `lifecycle_qualified` (default false). Hand-typed profiles are explicitly
-`native_mode:"tui"`; missing mode is unqualified, and there is no user toggle that turns RPC proof into TUI proof.
-Evidence must match the descriptor's exact native mode. The lifecycle flag can be true only from the owner's
-explicit runtime flag plus matching reviewed private-native start/end controls; fixture-only evidence or a start
-observation never upgrades it. Matching-revision live status reports counts/events, not foreground-process
-proof or guaranteed restoration. Without end/liveness qualification, identity may be installed but remains
-ineligible for automatic native restoration.
+A feature button creates a private one-shot Preview, not a direct enabling registry write. Preview
+uses the shipped exact source tree and reviewed write-layout/prefix declarations. Only that explicit
+consented path may run the bounded version query and nonexecuting executable-image capture. A
+missing/ambiguous layout refuses before probe/capture. Feature qualification stays independent.
 
-Codex native `/hooks` approval is a separate human action. Install does not synthesize trust hashes,
-replace notify or bypass disabled/managed-only policy. Unknown TOML/policy/feature qualification is
-unsupported and `config.toml` is never written by this release. Installed Codex remains awaiting
-native trust/observation, not falsely active.
+Preview displays exact owned edit spans, hashes, modes and private journal paths, never generic
+alignment over private settings. Apply consumes the token, rechecks owner/profile/registry/source
+and executable identities, and uses retained CAS snapshots. Updates withdraw the old revision before
+Store file/lock access, retain original backups and require an explicit newer same-identity candidate.
+Foreign config drift makes later cleanup selective rather than restoring older private originals.
 
-## Filesystem effects and removal
+Pi owns only `P/extensions/vqro/index.ts`; the native child directory must contain exactly that entry.
+Eight measured helper files live in a separate immutable private digest tree. Claude edits owned
+nodes in settings.json; Codex edits owned nodes in hooks.json, never config.toml or trust hashes.
+Disabled/managed/unknown native policies refuse. Codex native /hooks approval remains separate.
 
-Every mutating action takes a fresh authoritative owner/profile/version cut after local serialization and refuses
-degraded/unavailable state before filesystem admission; cached command delivery is not consent evidence.
-Private originals (including existence and mode), planned after-hashes and step receipts are durable
-under the selected vqro state `integrations/profiles/<id>/` **before** native writes. Originals never
-enter workspace transactions, logs or command results. Parent descriptors, no-follow regular-file
-checks, ownership/single-link checks and immediate identity/digest/mode checks fence ordinary
-concurrent drift. Each adjacent-temp/file-flush/rename/parent-flush is atomic independently; the
-multi-file operation is **not** one atomic transaction, and this is not a lock against arbitrary
-non-cooperating same-user editors. No uncertain install is replayed.
+Images are verified without a process/version query before Apply. Before final public enable, Apply
+rechecks images and C's complete installed package snapshot. Assets/config/activation/receipts are
+verified before enabled publication, which is LAST. Unknown enable acknowledgements never trigger
+compensation or replay. Individual files are atomic, not one multi-file transaction or perpetual
+ownership lock. Windows physical installation is next phase.
 
-Assets precede references. All private activation and receipt writes are verified before the public registry's
-enabled commit, which is the last successful effect. A lost enable acknowledgement stops without filesystem
-compensation or install replay; the public registry, not a private activation file, controls consumer admission. Partial or uncertain work remains inspectable through
-the private receipt, originals and journal. Failure cleanup first confirms a public disabled withdrawal; unknown
-withdrawal stops without further filesystem effects. Any marker/receipt cleanup uses only the retained preview or
-verified last-owned CAS snapshot, never a fresh read that would consent to human drift. Changed bytes remain
-preserved and partial/conflicted.
+## Legacy upgrade and removal
 
-**Remove** commits public disable before even filesystem lock effects, then revokes private activation and removes unchanged
-owned references before per-profile assets. Exact unchanged files restore their original bytes/mode
-or original nonexistence. Human-edited settings get selective removal of unchanged owned hook nodes,
-not whole-backup restoration. Edited owned fragments/assets conflict and remain in place for a new
-human decision; unrelated edits are retained. Parsed reporter/profile/activation argv markers detect even
-re-spaced or re-quoted edited commands, rather than falsely treating them as already removed. Moving a selected
-profile's reference into another native hook event also conflicts; removal scans the whole hook registration map
-before claiming cleanup complete. An unchanged shared reporter is reused without rewriting,
-retained on removal for cached commands, and never overwritten by a different asset version. The shared reporter
-has a finite 128 MiB bound; unchanged binary source/target rechecks stream hashes without per-profile binary backups.
+Existing v1 observers stay identity-only; no startup expansion. The explicitly labelled upgrade action
+revokes/selectively removes the old observer, then prepares a disabled incremented v2 candidate with
+only its previously requested identity feature. It preserves id/root/argv, clears applied asset state,
+and requires a fresh Preview/Apply. A measured package must be available before legacy removal.
 
-Successful removal reports **revoked-loaded**: already-running native code may remain cached until
-the human reloads/restarts it and may still send local raw identity metadata. The consumer rejects its eligibility
-from the public disabled/revision gate; this is not a stop-before-wire confidentiality promise. No runtime is
-stopped or reloaded. Reinstalling uses a strictly newer profile revision so cached old callbacks cannot
-adopt a new activation. Private originals/journals are intentionally retained for recovery.
+Remove withdraws public eligibility before lock/private/native access. Unchanged owned bytes/nodes
+are removed or restored using retained originals; human edits are preserved. A hook carrying the
+selected profile marker is owned even when its JSON/shell argument is malformed: it stays in place,
+reports a manual-resolution conflict, and cleanup_complete is false. No silent foreign classification.
 
-Tests in `tests/test_agent_integrations.py` use only private fake homes/assets and fake version runners.
-They never install into the human's configuration, contact a real backend or spend model tokens.
+Cached/shared code, old backups and v1 compatibility assets remain retained; no automatic garbage
+collection, native unload, restart or stop-before-wire guarantee. Partial/uncertain state stays inspectable.
+Tests use disposable fixtures and fake runners, not the human's config, native models or credentials.
