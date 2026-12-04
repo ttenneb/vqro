@@ -401,7 +401,8 @@ def extension_main():
     _, state_dir, extensions_dir = endpoints(cli_parser().parse_args([]))
     state_dir = ext.info.get("state_dir") or state_dir
     tracker = SetupStore(state_dir)
-    last = {"result": None, "receipt": None, "status": None, "observer_error": None}
+    last = {"result": None, "receipt": None, "status": None, "observer_error": None, "startup_pending": True}
+    startup_epoch = ext.info.get("epoch")
     wake, stopping = threading.Event(), threading.Event()
 
     def policy_on():
@@ -409,6 +410,15 @@ def extension_main():
 
     def refresh():
         with lock:
+            # Remember this managed lifetime while OFF without touching the Unix
+            # recorder. Its first ON refresh must persist the captured epoch
+            # before ordinary clients' latest-instance observations can mask it.
+            if last["startup_pending"] and policy_on():
+                try:
+                    tracker.restart(startup_epoch)
+                    last["startup_pending"] = False
+                except Exception as failure:
+                    last["observer_error"] = str(failure)
             if last["observer_error"] and policy_on():
                 try:
                     tracker.invalidate("previous setup observation failed; evidence invalidated")
@@ -535,11 +545,6 @@ def extension_main():
 
     ext.contribute({"view/test-unit.report": {"kind": "panel", "title": "Unit health report", "items": panel()["items"]},
                     "menu/testing.status": {"where": "status", "label": "Testing", "view": "testing.status", "command": "test.unit.show", "order": 6}})
-    if policy_on():
-        try:
-            tracker.restart(ext.info.get("epoch"))
-        except Exception as failure:
-            last["observer_error"] = str(failure)
     refresh()
     thread = threading.Thread(target=worker, daemon=True, name="setup-evidence")
     thread.start()

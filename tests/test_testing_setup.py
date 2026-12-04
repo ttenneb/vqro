@@ -171,6 +171,44 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(after["unit"]["state"], "pass", after)
         self.assertEqual(after["integration"]["state"], "pass", after)
 
+    def test_off_startup_then_on_still_detects_same_core_observer_restart(self):
+        def start_managed():
+            handlers = {}
+            ext = Mock()
+            ext.info, ext.vqro = copy.deepcopy(self.hello), self.client
+            ext.entries = self.snapshot["entries"]
+            ext.value.side_effect = lambda key, default=None: self.snapshot["entries"].get(key, {}).get("value", default)
+            ext.command.side_effect = lambda name, title: lambda fn: handlers.setdefault(name, fn)
+            with patch("vqro_ext.Extension", return_value=ext), patch.object(unit.threading, "Thread"), \
+                 patch.dict(os.environ, {"VQRO_EXTENSIONS_DIR": str(self.ext)}):
+                unit.extension_main()
+            return handlers
+
+        first = start_managed()
+        self.record()
+        self.record(suite="integration")
+        self.assertEqual(first["test.setup.status"]({})["unit"]["state"], "pass")
+        self.snapshot["entries"][setup.POLICY_KEY]["value"] = False
+        first["test.setup.status"]({})
+        persisted = self.store.path.read_bytes()
+        self.snapshot["epoch"] = self.hello["epoch"] = "core-started-while-off"
+        with patch.object(setup.SetupStore, "locked", side_effect=AssertionError("OFF startup must not lock recorder")) as locked:
+            second = start_managed()
+            locked.assert_not_called()
+        self.assertEqual(self.store.path.read_bytes(), persisted)
+        self.snapshot["entries"][setup.POLICY_KEY]["value"] = True
+        second["test.setup.status"]({})
+        self.record()
+        self.record(suite="integration")
+        before = second["test.setup.status"]({})
+        self.assertEqual(before["unit"]["state"], "pass")
+        self.assertEqual(before["integration"]["state"], "pass")
+        third = start_managed()  # Extension-only restart, still in the second core.
+        after = third["test.setup.status"]({})
+        self.assertGreater(after["generation"], before["generation"])
+        self.assertEqual(after["unit"]["state"], "stale", after)
+        self.assertEqual(after["integration"]["state"], "stale", after)
+
     def test_all_recording_contexts_leave_managed_observer_epoch_unchanged(self):
         base = self.state
         for writer in ("unit", "integration-start", "integration-end", "perf-start", "perf-end"):

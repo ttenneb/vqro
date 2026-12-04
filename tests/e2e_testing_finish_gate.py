@@ -384,6 +384,49 @@ def check_gate(core, oracle):
     core.notice(oracle, "policy off with RPC launcher", segment="")
 
 
+def check_policy_off_lifecycle(core, oracle):
+    core.start()
+    core.seed("ctl-pass", test=PASS_TEST)
+    core.enable_reporter()
+    core.set_value(POLICY, True)
+    core.stable_status()
+    tracker_path = core.state / "test-unit/setup-state.json"
+    epoch_a = json.loads(tracker_path.read_text())["observer_epoch"]
+    core.set_value(POLICY, False)
+    core.stable_status()
+    persisted = tracker_path.read_bytes()
+    core.stop()
+    core.start()
+    off = core.stable_status()
+    oracle.check("OFF startup does not write recorder state", tracker_path.read_bytes() == persisted)
+    oracle.check("OFF startup changed core epoch", off["instance"]["epoch"] != epoch_a, off)
+    core.set_value(POLICY, True)
+    core.stable_status()
+    core.record(oracle, "fresh Unit after OFF core startup")
+    output = core.state / "test-integration/receipt-policy-cycle.json"
+    output.parent.mkdir(exist_ok=True)
+    process = core.command([sys.executable, str(core.ext / "testing_integration.py"), "--json", "--vqro", str(core.binary),
+                            "--backend", "fake", "--root", str(core.root / "i"), "--out", str(output)], timeout=180)
+    integration = decode(oracle, "fresh Integration after OFF core startup", process)
+    oracle.check("policy-cycle Integration passes", process.returncode == 0 and integration.get("verdict") == "pass", integration)
+    before = core.stable_status()
+    oracle.check("policy-cycle fresh receipts are current", all(before[suite].get("current") and before[suite]["state"] == "pass"
+                 for suite in ("unit", "integration")), before)
+    oracle.check("ON managed observer owns its startup epoch", json.loads(tracker_path.read_text())["observer_epoch"]
+                 == before["instance"]["epoch"])
+    generation = core.call("extension.list")["extensions"]["test-unit"]["generation"]
+    core.invoke("vqro.extension.restart", {"name": "test-unit"})
+    wait_for(lambda: core.call("extension.list")["extensions"]["test-unit"]["generation"] > generation,
+             "same-core observer lifetime replaced")
+    wait_for(lambda: any(c.get("name") == "test.setup.status" and c.get("available")
+                         for c in core.call("command.list")["commands"]), "same-core observer reconnected")
+    after = core.stable_status()
+    oracle.check("policy-cycle observer-only restart keeps setup identity", after["setup_id"] == before["setup_id"], after)
+    oracle.check("policy-cycle observer-only restart invalidates generation", after["generation"] > before["generation"], after)
+    for suite in ("unit", "integration"):
+        oracle.check("policy-cycle observer-only restart stales " + suite, after[suite]["state"] == "stale", after)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vqro", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target") / "debug/vqro")
@@ -398,6 +441,9 @@ def main():
     try:
         core = FinishCore(root, args.vqro.resolve(), "g")
         check_gate(core, oracle)
+        core.stop()
+        core = FinishCore(root, args.vqro.resolve(), "off")
+        check_policy_off_lifecycle(core, oracle)
     except Exception as failure:
         oracle.check("harness execution", False, repr(failure))
     finally:
