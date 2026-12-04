@@ -131,6 +131,137 @@ class SetupTests(unittest.TestCase):
         self.store.restart(self.hello["epoch"])
         return self.status()
 
+    def cli_status(self):
+        output = io.StringIO()
+        def call(method, *args):
+            return {"resources": []} if method == "resource.list" else self.call(method, *args)
+        with patch.object(shared, "PlainClient", return_value=self.client), \
+             patch.object(self.client, "call", side_effect=call), contextlib.redirect_stdout(output):
+            code = unit.main(["--setup-status", "--json", "--socket", self.hello["socket"],
+                              "--state-dir", str(self.state), "--extensions-dir", str(self.ext)])
+        self.assertEqual(code, 0, output.getvalue())
+        return json.loads(output.getvalue())
+
+    def test_setup_status_cli_does_not_create_recorder_state_or_lock(self):
+        self.assertFalse(self.store.directory.exists())
+        self.cli_status()
+        self.assertFalse(self.store.directory.exists(), "read-only status must not initialize the recorder")
+
+    def test_setup_status_cli_does_not_persist_a_read_only_epoch_observation(self):
+        self.record()
+        self.record(suite="integration")
+        before = self.store.path.read_bytes()
+        self.snapshot["epoch"] = self.hello["epoch"] = "new-private-core"
+        early = self.cli_status()
+        self.assertEqual(early["unit"]["state"], "pass", early)
+        self.assertEqual(early["integration"]["state"], "pass", early)
+        self.assertEqual(self.store.path.read_bytes(), before, "read-only status must not advance persisted observer epoch")
+
+    def test_status_before_managed_observer_start_does_not_make_core_restart_stale(self):
+        self.record()
+        self.record(suite="integration")
+        before = self.status()
+        self.snapshot["epoch"] = self.hello["epoch"] = "new-private-core"
+        early = self.cli_status()  # deterministic cut before extension_main calls restart(epoch)
+        self.assertEqual(early["setup_id"], before["setup_id"])
+        self.store.restart(self.hello["epoch"])
+        after = self.status()
+        self.assertEqual(after["setup_id"], before["setup_id"])
+        self.assertEqual(after["generation"], before["generation"], after)
+        self.assertEqual(after["unit"]["state"], "pass", after)
+        self.assertEqual(after["integration"]["state"], "pass", after)
+
+    def test_all_recording_contexts_leave_managed_observer_epoch_unchanged(self):
+        base = self.state
+        for writer in ("unit", "integration-start", "integration-end", "perf-start", "perf-end"):
+            with self.subTest(writer=writer):
+                self.state = base / writer
+                self.state.mkdir()
+                self.store = setup.SetupStore(self.state)
+                self.snapshot["epoch"] = self.hello["epoch"] = "before-" + writer
+                self.hello["state_dir"] = str(self.state)
+                self.record()
+                self.record(suite="integration")
+                before = self.status()
+                self.snapshot["epoch"] = self.hello["epoch"] = "after-" + writer
+                if writer == "unit":
+                    with patch.object(unit, "tests_row", return_value=shared.row("tests", "sample", "pass", "fixture")):
+                        result = unit.collect(self.state, self.ext, client=self.client, hello=self.hello, record=True)
+                    self.assertTrue(result["recorded"], result)
+                    shared.write_receipt(result, result["receipt"])
+                elif writer.endswith("start"):
+                    setup.bind_start({}, self.value(), self.snapshot, self.state, writer.split("-")[0])
+                else:
+                    context = self.store.context(self.store.preview(self.value(), self.snapshot))
+                    result = {"not_covered": []}
+                    setup.bind_end(result, context, self.client, self.hello, self.state, self.ext)
+                    self.assertTrue(result["closure"]["matched"], result)
+                observed = self.store.read()
+                self.assertEqual(observed["instance"]["epoch"], self.hello["epoch"])
+                self.assertEqual(observed["observer_epoch"], before["instance"]["epoch"])
+                self.store.restart(self.hello["epoch"])
+                after = self.status()
+                self.assertEqual(after["generation"], before["generation"], after)
+                self.assertEqual(after["unit"]["state"], "pass", after)
+                self.assertEqual(after["integration"]["state"], "pass", after)
+
+    def test_read_only_startup_status_does_not_hide_a_real_setting_change(self):
+        self.record()
+        self.record(suite="integration")
+        before = self.status()
+        self.snapshot["epoch"] = self.hello["epoch"] = "new-private-core"
+        self.cli_status()
+        self.snapshot["entries"]["doc/settings/changed"] = {"version": 2, "value": True}
+        early = self.cli_status()
+        self.assertEqual(early["unit"]["state"], "stale", early)
+        self.assertEqual(early["integration"]["state"], "stale", early)
+        self.store.restart(self.hello["epoch"])
+        after = self.status()
+        self.assertNotEqual(after["setup_id"], before["setup_id"])
+        self.assertEqual(after["unit"]["state"], "stale", after)
+        self.assertEqual(after["integration"]["state"], "stale", after)
+
+    def test_extension_only_restart_still_invalidates_after_read_only_status(self):
+        self.record()
+        self.record(suite="integration")
+        before = self.status()
+        self.cli_status()
+        self.store.restart(self.hello["epoch"])
+        after = self.status()
+        self.assertGreater(after["generation"], before["generation"])
+        self.assertEqual(after["unit"]["state"], "stale", after)
+        self.assertEqual(after["integration"]["state"], "stale", after)
+
+    def test_actual_legacy_state_migrates_once_and_survives_restart(self):
+        # Actual pre-fix incident state: portable paths and the corresponding
+        # cached signature only; schema, versions and identity binding are retained.
+        fixture = Path(__file__).parent / "fixtures/testing-setup-legacy.json"
+        legacy = json.loads(fixture.read_text())
+        self.assertEqual(legacy["version"], 1)
+        self.assertNotIn("observer_epoch", legacy)
+        self.store.directory.mkdir()
+        self.store.path.write_text(json.dumps(legacy))
+        value = copy.deepcopy(legacy["fingerprint"])
+        self.snapshot = {"epoch": value["instance"]["epoch"], "entries": {
+            key: {"version": version, "value": True if key == setup.POLICY_KEY else {}}
+            for key, version in legacy["versions"].items()}}
+        with patch.object(self, "value", return_value=value):
+            self.record()
+            self.record(suite="integration")
+            self.assertEqual(self.store.read()["observer_epoch"], legacy["instance"]["epoch"])
+            self.assertEqual(self.store.read()["generation"], legacy["generation"])
+            stable = self.store.path.read_bytes()
+            self.status()
+            self.assertEqual(self.store.path.read_bytes(), stable)
+            value["instance"]["epoch"] = self.snapshot["epoch"] = "restarted-legacy-core"
+            self.context()  # A recording client can arrive before the managed observer.
+            self.assertEqual(self.store.read()["observer_epoch"], legacy["instance"]["epoch"])
+            self.store.restart(value["instance"]["epoch"])
+            after = self.status()
+            self.assertEqual(after["generation"], legacy["generation"], after)
+            self.assertEqual(after["unit"]["state"], "pass", after)
+            self.assertEqual(after["integration"]["state"], "pass", after)
+
     def test_identical_restart_retains_both_receipts_and_finish(self):
         self.record()
         self.record(suite="integration")
@@ -251,6 +382,7 @@ class SetupTests(unittest.TestCase):
         ext.command.side_effect = lambda name, title: lambda fn: handlers.setdefault(name, fn)
         with patch("vqro_ext.Extension", return_value=ext), patch.object(unit.threading, "Thread"), \
              patch.object(setup.SetupStore, "invalidate", side_effect=OSError("evidence store inaccessible")), \
+             patch.object(setup.SetupStore, "restart", side_effect=OSError("evidence store inaccessible")), \
              patch.dict(os.environ, {"VQRO_EXTENSIONS_DIR": str(self.ext)}):
             unit.extension_main()
             for raw, expected in ((True, "on"), (False, "off"), ("malformed", "unknown")):

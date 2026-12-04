@@ -122,29 +122,42 @@ class SetupStore:
             return {"version": STATE_VERSION, "observer": uuid.uuid4().hex, "generation": 0,
                     "pending": {}, "changed_extensions": [], "changed_at": utc_now()}
 
+    @staticmethod
+    def _invalidate_state(state, reason, keys=()):
+        state.update(generation=state["generation"] + 1, dirty=True, changed_at=utc_now(), reason=text(reason))
+        state["changed_extensions"] = sorted(set(state.get("changed_extensions", [])) |
+                                             {key.removeprefix("extension/") for key in keys if key.startswith("extension/")})
+        state["exception"] = state["skip"] = None
+
     def invalidate(self, reason, keys=()):
         with self.locked():
             state = self.read()
-            state.update(generation=state["generation"] + 1, dirty=True, changed_at=utc_now(), reason=text(reason))
-            state["changed_extensions"] = sorted(set(state.get("changed_extensions", [])) |
-                                                 {key.removeprefix("extension/") for key in keys if key.startswith("extension/")})
-            state["exception"] = state["skip"] = None
+            self._invalidate_state(state, reason, keys)
             write_receipt(state, self.path)
 
     def restart(self, epoch):
-        # An extension-only restart still loses observation within an epoch. A new
-        # core epoch is assessed by preview's fresh fingerprint, not invalidated blindly.
-        previous = self.read().get("instance", {}).get("epoch")
-        if epoch is None or previous is None or epoch == previous:
-            self.invalidate("testing observer restarted within the core epoch")
+        # Other status/recording clients can observe a new core before this managed
+        # observer starts. Their latest instance is not this observer's lifetime.
+        with self.locked():
+            state = self.read()
+            previous = state.get("observer_epoch", state.get("instance", {}).get("epoch"))
+            if epoch is None or previous is None or epoch == previous:
+                self._invalidate_state(state, "testing observer restarted within the core epoch")
+            state["observer_epoch"] = epoch
+            write_receipt(state, self.path)
 
     def preview(self, value, snapshot):
-        """Read-only assessment while policy is OFF: no recorder lock or state writes."""
+        """Read-only assessment: no recorder lock or state writes, even while ON."""
         entries = relevant_entries(snapshot)
         versions = {key: entry.get("version") for key, entry in entries.items()}
         signature = digest([canonical({key: value.get(key) for key in ("setup_id", "declarations", "settings", "extensions", "executables", "instance", "unknown")})])
         state = self.read()
         previous_instance = state.get("instance", {})
+        # Additive v1 migration: retain the legacy prior epoch BEFORE any CLI
+        # recorder advances instance (or use the first observed epoch for a new
+        # store). Only restart() advances this marker later; older v1 readers
+        # preserve unknown state keys and need no format/version migration.
+        state.setdefault("observer_epoch", previous_instance.get("epoch", value["instance"].get("epoch")))
         restarted = (previous_instance.get("epoch") is not None
                      and value["instance"].get("epoch") is not None
                      and previous_instance["epoch"] != value["instance"]["epoch"])
@@ -315,9 +328,9 @@ class SetupStore:
                     return stale
         return stale or {"state": "missing", "receipt": None, "verdict": None, "why": "no current recorded receipt"}
 
-    def status(self, value, snapshot, *, rpc_principal=None):
+    def status(self, value, snapshot, *, rpc_principal=None, persist_observation=True):
         required = snapshot.get("entries", {}).get(POLICY_KEY, {}).get("value", False) is True
-        state = self.observe(value, snapshot) if required else self.preview(value, snapshot)
+        state = self.observe(value, snapshot) if required and persist_observation else self.preview(value, snapshot)
         unit, integration, performance = (self.receipt(suite, state) for suite in ("unit", "integration", "perf"))
         reasons = list(value.get("unknown", [])) + list(value.get("not_covered", []))
         scope_notice = rpc_rule_notice(snapshot, rpc_principal)

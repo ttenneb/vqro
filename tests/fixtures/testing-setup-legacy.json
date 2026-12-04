@@ -1,0 +1,334 @@
+{
+  "version": 1,
+  "observer": "e412195732264b40ab0af71600eeb40f",
+  "generation": 38,
+  "pending": {
+    "unit": {
+      "setup_id": "8425f8bf264a45fd14c4e53a8805b434206843ae500dd18fec24c158c13e223a",
+      "generation": 37,
+      "instance": {
+        "socket": "/fixture/.local/state/vqro/vqro.sock",
+        "state_dir": "/fixture/.local/state/vqro",
+        "extensions_dir": "/fixture/.local/share/vqro/extensions",
+        "epoch": "6c1ace9494af1791880a6172ce307a5e"
+      },
+      "setup_observer": "e412195732264b40ab0af71600eeb40f",
+      "changed_at": "2026-12-04T04:02:48.099102+00:00",
+      "receipt": "/fixture/.local/state/vqro/test-unit/receipt-20261204T072429872136Z-87d98704.json",
+      "pid": 2972640,
+      "process_identity": [
+        22296732,
+        "R"
+      ]
+    },
+    "integration": {
+      "setup_id": "8425f8bf264a45fd14c4e53a8805b434206843ae500dd18fec24c158c13e223a",
+      "generation": 37,
+      "instance": {
+        "socket": "/fixture/.local/state/vqro/vqro.sock",
+        "state_dir": "/fixture/.local/state/vqro",
+        "extensions_dir": "/fixture/.local/share/vqro/extensions",
+        "epoch": "71b174cfc030527916db6b3d2c2c7dca"
+      },
+      "setup_observer": "e412195732264b40ab0af71600eeb40f",
+      "changed_at": "2026-12-04T04:02:48.099102+00:00",
+      "receipt": "/fixture/.local/state/vqro/test-integration/receipt-20261204T040305-1796356985403856935.json",
+      "pid": 2284027,
+      "process_identity": [
+        21088365,
+        "R"
+      ]
+    }
+  },
+  "changed_extensions": [
+    "agent-integrations",
+    "agent-restore",
+    "coord",
+    "herdr",
+    "session-observer",
+    "tier1"
+  ],
+  "changed_at": "2026-12-04T07:26:41.936160+00:00",
+  "exception": null,
+  "skip": null,
+  "signature": "5f4222f6109bdf7a1d537990de97e3f19385551ee064a3bc31e7a5615af462f3",
+  "setup_id": "5fc1b9f44a41bc064ff0fd1f86cfb78e43bc6984c8e2633c1e923cf29b4a2775",
+  "fingerprint": {
+    "version": 2,
+    "setup_id": "5fc1b9f44a41bc064ff0fd1f86cfb78e43bc6984c8e2633c1e923cf29b4a2775",
+    "vqro": {
+      "server": "vqro",
+      "version": "0.1.0",
+      "core": {
+        "path": "/fixture/.local/bin/vqro",
+        "sha256": "16891773d56acb44c22472c64cefcafd80fe2ced41dcd7335c6f2df96226a0b3"
+      }
+    },
+    "extensions_dir": "9bfa8f7489fb582de768ee4ec813a527b2d7259c2d3b922778dd0f2cb135a99a",
+    "declarations": "96890d5eb44377be27e943a164e1f5bd6781607f4e67c0f5fc8f68dd370c1cf9",
+    "settings": "eb24a1e79e90e515fbcf40659b4f25ef412e59e070427d04d7ccf923c2d4b97d",
+    "extensions": {
+      "accounts": "7593d917ec377ddaf079f4b8891d2b0351ed2c329416adf26f642aeaaebcab8d",
+      "agent-integrations": "12c57a0420721e6f6ff5dd074ab7149eea3c637e21e8a0ea42bdf9ee716d6c24",
+      "agent-restore": "22f9e4b346678b5cd8dff999c3a577c94597e6967a8197df4b6a6801be4c3901",
+      "agents": "a05edb22e09e275d231840d56a134d06e0288b0e427a9b1d454e8fee06d3f975",
+      "claude-code": "7b61f2263bbbb69434b497d2f3c8ca785c2387aa65b8f39b6caad4c45a449708",
+      "codex": "8d69d1cdce68552fedda61c8045dd4bf7f2576d871971f0155ba0b37c97e6fcb",
+      "coord": "5b51555db50f87b3216a8ce0918f070f5f3327ab38793da9df8995ccf6a0b15a",
+      "gestures": "ae1f182b9b6b2d9add930e5af5bc9f759b1534be784bb1939c727b6c1108d916",
+      "herdr": "fbf1f9119981182a3e2f2f3a7b9b2c4b5fb66f8b4e041223299dc1f03c02e726",
+      "icons": "03e0e891eb7509e73adf13a4e3c0a25ada6d9b7fbcdb1bcb23a72a9d4f065e5a",
+      "keys": "c5b87422c75dbeca3ac7d2003f758cc7b422e30a73abbd56814fcf6d98251374",
+      "links": "2d19a8ce3fc69ece20cd8aca9af34e8af37dbc23549612e8c379a98866e9bbf6",
+      "logs": "a245c05545b013c36516d9693cbe4604b63e29318b64710de82d9258dcfd2117",
+      "panes": "d4084d7d0367fdc14c83569e35011bbfbddd4841dbe9d174878b4ef972d9c123",
+      "pi": "52733ccddc43ea1f5425ecee86fc36b00388adb553c1df6ee4323268e7cbec29",
+      "restore": "ce600240534e2a510e453ca66ba16a77ebf997adc2d4aae09c115c33d0133775",
+      "retention": "d490d82bf96b3d3687cb4ad0ff71e3153923fd7131710f9abc6395a715bfc678",
+      "session-observer": "f15bfdd8374d0237a98aa9be207492ec2220e1d34f975c429ce05c0ef62a8602",
+      "settings": "69aae52385c019bddc3979849d685da76f334a7cfa04c7b44be14f84e8dd4fa7",
+      "sidebar": "5bdb2a72e773f47dd0ebe507afc6dd9e2a32076d5a9602d8acfa35875ebfd663",
+      "tabs": "d68b4076a04bd13c7a883fce21dcb5f939a4700c13798b3cc49603a451e8b457",
+      "tasking": "93ac2a174e604727c961e6fac996f6121c21f0218cf98bac0e6db768c8326e1a",
+      "test-integration": "f6455d7f497165a6a976f9fd7ffef63f27ce169216e664a25858706d6aa10754",
+      "test-perf": "191d4466c0f966dd5a7e49b893bb1160a6d834d343f107ce20c304d6bfb7ad21",
+      "test-unit": "586ec56d944d14930c21a0a83212586126965f393bcae2aa9f30177d5b349a48",
+      "themes": "12a8def617fef8cb241d8526449190761616a7e6eb335d9f7e36762d4014c580",
+      "tier1": "2319e683327fa66bbef9823f8d599f2ac802f299f81d095bee6ab6c6796aa875",
+      "tmux": "e619a8789aae7109fd694f26484c7601340190f429ecf978ed31e89fbf5e993f",
+      "tmux-server": "68818aaee127d32842f72d4c11669200d45028c549ee223a86e5f18a68a5872f",
+      "workspaces": "04ac2946c71bef323b6c8d36173099bd1717354fca04b26f8457dd0d588317e5"
+    },
+    "executables": {
+      "accounts": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "agent-integrations": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "agent-restore": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "agents": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "claude-code": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "codex": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "coord": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "gestures": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "herdr": {
+        "path": "/fixture/.local/bin/vqro-herdr",
+        "sha256": "1db1dece2bad7892f29e0cd35af36bf7730a1e535211a100ebfeb458124895e7",
+        "resolution": "resolved"
+      },
+      "icons": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "keys": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "links": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "logs": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "panes": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "pi": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "restore": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "retention": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "session-observer": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "settings": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "sidebar": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "tabs": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "tasking": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "test-integration": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "test-perf": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "test-unit": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "themes": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "tier1": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "tmux": {
+        "path": "/fixture/.local/bin/vqro-tmux",
+        "sha256": "a5a9ae6b4bc801ad75cc66f7f031c4060e5c3e8b5d6ab332196940f09acb4d2e",
+        "resolution": "resolved"
+      },
+      "tmux-server": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      },
+      "workspaces": {
+        "path": "/usr/bin/python3.14",
+        "sha256": "7af874aca05879e1823cd820913b42fb8d8b994738a05ec39ce4256d85b03861",
+        "resolution": "resolved"
+      }
+    },
+    "instance": {
+      "socket": "/fixture/.local/state/vqro/vqro.sock",
+      "state_dir": "/fixture/.local/state/vqro",
+      "extensions_dir": "/fixture/.local/share/vqro/extensions",
+      "epoch": "6c1ace9494af1791880a6172ce307a5e"
+    },
+    "unknown": [],
+    "not_covered": [],
+    "scope": {
+      "installed_assets": "recursive, including packages/tests/scenarios",
+      "asset_count": 187,
+      "bytes_hashed": 24948800,
+      "excluded": [
+        ".cache",
+        ".git",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".run",
+        "__pycache__",
+        "logs",
+        "receipts",
+        "results",
+        "test-integration",
+        "test-perf",
+        "test-results",
+        "test-unit"
+      ],
+      "limit": "configured executable bytes, not loaded images or unmanaged external imports"
+    }
+  },
+  "versions": {
+    "doc/settings/agents": 5922,
+    "doc/settings/claude-code": 5481,
+    "doc/settings/codex": 3113,
+    "doc/settings/icons": 151,
+    "doc/settings/pi": 510,
+    "doc/settings/sidebar": 5560,
+    "doc/settings/testing.require_unit": 5497,
+    "doc/settings/theme": 3832,
+    "doc/settings/tui": 1572,
+    "extension/accounts": 4711,
+    "extension/agent-integrations": 5799,
+    "extension/agent-restore": 5608,
+    "extension/agents": 142,
+    "extension/claude-code": 5426,
+    "extension/codex": 2631,
+    "extension/coord": 1048,
+    "extension/gestures": 3,
+    "extension/herdr": 391,
+    "extension/icons": 7,
+    "extension/keys": 8,
+    "extension/links": 971,
+    "extension/logs": 628,
+    "extension/panes": 2,
+    "extension/pi": 98,
+    "extension/restore": 5592,
+    "extension/retention": 280,
+    "extension/session-observer": 5800,
+    "extension/settings": 10,
+    "extension/sidebar": 5,
+    "extension/tabs": 1,
+    "extension/tasking": 5725,
+    "extension/test-integration": 4712,
+    "extension/test-perf": 4793,
+    "extension/test-unit": 4664,
+    "extension/themes": 6,
+    "extension/tier1": 1177,
+    "extension/tmux": 392,
+    "extension/tmux-server": 393,
+    "extension/workspaces": 4
+  },
+  "instance": {
+    "socket": "/fixture/.local/state/vqro/vqro.sock",
+    "state_dir": "/fixture/.local/state/vqro",
+    "extensions_dir": "/fixture/.local/share/vqro/extensions",
+    "epoch": "6c1ace9494af1791880a6172ce307a5e"
+  },
+  "dirty": false,
+  "reason": "observed setup entries changed",
+  "startup_generation": 37
+}

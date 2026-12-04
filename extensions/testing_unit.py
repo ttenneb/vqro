@@ -300,7 +300,8 @@ def error_status(reason, snapshot=None):
             "finish_ok": False, "not_verified_reasons": reasons, "coverage_gaps": [], "instance": None, "error": text(reason)}
 
 
-def setup_status(state_dir, extensions_dir, *, client=None, hello=None, endpoint=None, rpc_principal=None):
+def setup_status(state_dir, extensions_dir, *, client=None, hello=None, endpoint=None, rpc_principal=None,
+                 persist_observation=True):
     snapshot = None
     try:
         snapshot = read_snapshot(client, state_dir)
@@ -313,7 +314,8 @@ def setup_status(state_dir, extensions_dir, *, client=None, hello=None, endpoint
                 snapshot = {**snapshot, "rpc_resources": resources}
             except Exception as failure:
                 snapshot = {**snapshot, "rpc_resources": [], "rpc_lookup_error": text(str(failure))}
-        return SetupStore(state_dir).status(value, snapshot, rpc_principal=rpc_principal)
+        return SetupStore(state_dir).status(value, snapshot, rpc_principal=rpc_principal,
+                                            persist_observation=persist_observation)
     except Exception as failure:
         return error_status(f"setup status unavailable: {failure}", snapshot)
 
@@ -571,7 +573,8 @@ def main(argv=None):
     try:
         if args.setup_status:
             status = (error_status("live setup is unavailable: " + str(error)) if client is None and not args.offline else
-                      setup_status(state_dir, extensions_dir, client=client, hello=hello, endpoint=socket, rpc_principal=args.rpc_principal))
+                      setup_status(state_dir, extensions_dir, client=client, hello=hello, endpoint=socket,
+                                   rpc_principal=args.rpc_principal, persist_observation=False))
             if args.json:
                 print(json.dumps(status, ensure_ascii=False))
             else:

@@ -162,6 +162,11 @@ python3 extensions/testing_unit.py --setup-status --json --socket SOCKET --state
 python3 extensions/testing_unit.py --record --json --socket SOCKET --state-dir STATE --extensions-dir EXTENSIONS
 ```
 
+The CLI `--setup-status` is assessment-only even while Unit is required: it does not create or write recorder
+state/locks. The managed testing observer still persists its observations; explicit run/record paths still persist
+receipt context. A reader or recorder that connects early after a core restart cannot advance the managed observer's
+separate epoch marker and turn that core restart into an apparent extension-only restart.
+
 A status evidence-store/observer failure still exits 2 and refuses finish. Its version-1
 `vqro.setup-status-error` JSON document carries policy only from that call's successfully read snapshot:
 ON remains mandatory despite the evidence error; an unavailable/malformed policy is unknown, never a cached ON.

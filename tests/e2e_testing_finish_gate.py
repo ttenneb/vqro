@@ -39,6 +39,19 @@ class ConcurrentControl(unittest.TestCase):
 '''
 
 
+OBSERVER_BARRIER = '''import os, time
+from pathlib import Path
+state = Path(os.environ["VQRO_STATE_DIR"])
+(state / "controlled-observer-started").touch()
+if (state / "delay-observer").exists():
+    (state / "observer-waiting").touch()
+    while not (state / "release-observer").exists():
+        time.sleep(.01)
+from testing_unit import extension_main
+extension_main()
+'''
+
+
 def identities():
     result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO,
                             env={"HOME": os.environ["HOME"], "PATH": os.environ.get("PATH", "/usr/bin:/bin")},
@@ -134,7 +147,14 @@ def check_gate(core, oracle):
     core.seed("ctl-pass", test=PASS_TEST)
     core.seed("ctl-gap")
     core.enable_reporter()
+    # Stable installed bytes; only private state files gate its later startup.
+    wrapper = core.ext / "testing_unit_startup_control.py"
+    wrapper.write_text(OBSERVER_BARRIER)
+    core.set_value("extension/test-unit", {"argv": ["python3", str(wrapper)], "cwd": str(core.ext)})
+    wait_for(lambda: (core.state / "controlled-observer-started").exists(), "controlled wrapper started")
     core.settled({"ctl-pass": "running", "ctl-gap": "running", "test-unit": "running"})
+    wait_for(lambda: any(c.get("name") == "test.setup.status" and c.get("available")
+                         for c in core.call("command.list")["commands"]), "controlled observer ready")
     status = core.stable_status()
     oracle.check("policy off: default remains off", status.get("require_unit") is False, status)
     oracle.check("policy off: finish allowed without receipt", status.get("finish_ok") is True, status)
@@ -293,6 +313,34 @@ def check_gate(core, oracle):
                      and after_restart[suite].get("receipt") == before_restart[suite].get("receipt")
                      and after_restart[suite].get("state") == before_restart[suite].get("state"), after_restart)
     oracle.check("identical restart preserves finish_ok", after_restart.get("finish_ok") == before_restart.get("finish_ok"), after_restart)
+
+    # A status reader can connect before the managed observer's startup. It must
+    # not persist that new epoch and misclassify this as an extension-only restart.
+    core.stop()
+    (core.state / "delay-observer").touch()
+    core.start()
+    wait_for(lambda: (core.state / "observer-waiting").exists(), "managed observer held before startup")
+    tracker_path = core.state / "test-unit/setup-state.json"
+    persisted = tracker_path.read_bytes()
+    try:
+        process = core.command(core.cli_args("--setup-status"))
+        early = decode(oracle, "early read-only CLI status", process)
+        oracle.check("early status exits successfully", process.returncode == 0, process.stderr)
+        oracle.check("early status does not persist observation", tracker_path.read_bytes() == persisted)
+        oracle.check("early status preserves setup and generation", all(early.get(key) == after_restart.get(key)
+                     for key in ("setup_id", "generation")), early)
+    finally:
+        (core.state / "release-observer").touch()
+    wait_for(lambda: any(c.get("name") == "test.setup.status" and c.get("available")
+                         for c in core.call("command.list")["commands"]), "managed observer released")
+    after_early = core.stable_status()
+    oracle.check("early reader cannot invalidate observer generation", all(after_early.get(key) == after_restart.get(key)
+                 for key in ("setup_id", "generation")), after_early)
+    for suite in ("unit", "integration"):
+        oracle.check("early reader restart preserves current " + suite,
+                     after_early[suite].get("current") is True
+                     and after_early[suite].get("receipt") == after_restart[suite].get("receipt")
+                     and after_early[suite].get("state") == after_restart[suite].get("state"), after_early)
     core.stop()
     with (core.ext / "ctl-pass.py").open("a") as stream:
         stream.write("\n# one stopped-core byte change\n")
