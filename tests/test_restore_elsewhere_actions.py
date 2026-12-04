@@ -115,6 +115,9 @@ class ElsewhereActions(unittest.TestCase):
         self.assertNotIn('stop', args)
         self.assertIn('closes that pane', str(self.policy.card(self.view, self.record, 'blocked')))
         self.assertFalse(self.ext.effects)
+        self.ext.entries.pop('layout/main')
+        self.policy.elsewhere_action({'view': self.view, 'resource': 'other', 'action': 'switch'})
+        self.assertEqual(self.calls[-1], ('tabs.show', {'resource': 'other'}))
 
     def test_stop_end_or_new_epoch_never_automatically_dispatches_resume(self):
         self.block()
