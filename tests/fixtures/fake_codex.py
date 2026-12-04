@@ -116,6 +116,9 @@ def handle(request):
                                  'turns': [{'id': 'past-turn', 'items': items}]}}
         assert len(json.dumps(result).encode()) > 1024 * 1024
         reply(request, result)
+        if args.history_gate:
+            event("item/started", {"threadId": params['threadId'], "item": {
+                "id": "history-drained", "type": "agentMessage", "text": "history reply drained"}})
         return
     if method == "initialize":
         reply(request, {"userAgent": "fake-codex/fixture-1", "platformFamily": "test", "platformOs": "test"})

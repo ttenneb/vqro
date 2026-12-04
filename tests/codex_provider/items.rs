@@ -203,6 +203,9 @@ async fn late_oversized_history_after_timeout_does_not_disconnect_the_next_contr
         "ref":"endpoint-1","incarnation":incarnation,"op":"agent.session","args":{"v":0,"action":"list"},"deadline_ms":50}), Duration::from_secs(1)).await.unwrap_err();
     assert!(blocked.message.contains("still loading earlier messages"), "{blocked}");
     std::fs::write(&gate, b"release").unwrap();
+    // The release file only lets the native peer begin its reply; it does not
+    // prove the bridge has drained the oversized record and released admission.
+    core.wait_items(|c| String::from_utf8_lossy(&c.bytes(73)).contains("history reply drained")).await;
     assert_eq!(core.effect("late-list", "endpoint-1", "agent.session", json!({"v":0,"action":"list"}), 2000).await["outcome"], "observed");
     finish(child).await; core.close().await;
 }
