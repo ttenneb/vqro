@@ -706,6 +706,16 @@ A per-viewer credited stream of JSON records (core addition §9.1). P3 confirmed
   sequence if either exceeds the record bound. Adapters must handle that refusal explicitly, never silently lose
   content or emit a snapshot that cannot fit the declared bound.
 
+**Pi RPC updates.** Pi's delta-only `message_update` envelope omits a full message/partial snapshot. The adapter
+normalizes its typed text/thinking/tool updates and usage onto the most recently **started** assistant entity,
+only while that exact current start is still open and retained. It never falls back to an older open row after
+current completion, nor adopts an unmatched legacy full update as a start. A legacy identity overwrite makes
+an identity-free update unknown, not permission to guess another target. Full-message updates retain their normal identity path. An update without a retained open
+assistant (or with an unsupported/invalid delta) is ignored and marks item coverage incomplete; the optional
+`data.agent.diagnostics.ignored_message_updates` is a saturating bridge-lifetime refusal count, absent when zero.
+Native partial JSON argument fragments remain unknown argument objects until the final toolcall event. These
+are observed-output normalization/diagnostics, not a change to model input or inferred sender evidence.
+
 **Partial publication.** An entity, including a message, may carry optional `incomplete: true` when the adapter
 cut or refused part of its content to honor publication bounds. This is an explicit public indication that the
 entity's published content is partial, not a claim about what the native runtime generated. Viewers should show

@@ -1,0 +1,224 @@
+[
+  {
+    "type": "agent_start"
+  },
+  {
+    "type": "message_start",
+    "message": {
+      "role": "assistant",
+      "content": [],
+      "api": "test",
+      "provider": "fixture",
+      "model": "fixture",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 0,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        }
+      },
+      "timestamp": 1700
+    }
+  },
+  {
+    "type": "message_update",
+    "usage": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 0,
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+      }
+    },
+    "assistantMessageEvent": {
+      "type": "text_start",
+      "contentIndex": 0
+    }
+  },
+  {
+    "type": "message_update",
+    "usage": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 0,
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+      }
+    },
+    "assistantMessageEvent": {
+      "type": "text_delta",
+      "contentIndex": 0,
+      "delta": "Synthetic reply"
+    }
+  },
+  {
+    "type": "message_update",
+    "usage": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 0,
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+      }
+    },
+    "assistantMessageEvent": {
+      "type": "text_end",
+      "contentIndex": 0,
+      "content": "Synthetic reply"
+    }
+  },
+  {
+    "type": "message_update",
+    "usage": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 0,
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+      }
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_start",
+      "contentIndex": 1,
+      "id": "setup1",
+      "toolName": "vqro_setup_finish"
+    }
+  },
+  {
+    "type": "message_update",
+    "usage": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 0,
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+      }
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_delta",
+      "contentIndex": 1,
+      "delta": "{}"
+    }
+  },
+  {
+    "type": "message_update",
+    "usage": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 0,
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "total": 0
+      }
+    },
+    "assistantMessageEvent": {
+      "type": "toolcall_end",
+      "contentIndex": 1,
+      "toolCall": {
+        "type": "toolCall",
+        "id": "setup1",
+        "name": "vqro_setup_finish",
+        "arguments": {}
+      }
+    }
+  },
+  {
+    "type": "message_end",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Synthetic reply"
+        },
+        {
+          "type": "toolCall",
+          "id": "setup1",
+          "name": "vqro_setup_finish",
+          "arguments": {}
+        }
+      ],
+      "api": "test",
+      "provider": "fixture",
+      "model": "fixture",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 0,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        }
+      },
+      "timestamp": 1700,
+      "stopReason": "toolUse"
+    }
+  },
+  {
+    "type": "tool_execution_start",
+    "toolCallId": "setup1",
+    "toolName": "vqro_setup_finish",
+    "args": {}
+  },
+  {
+    "type": "tool_execution_end",
+    "toolCallId": "setup1",
+    "toolName": "vqro_setup_finish",
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Synthetic receipt"
+        }
+      ]
+    },
+    "isError": false
+  }
+]

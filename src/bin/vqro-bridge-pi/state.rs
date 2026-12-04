@@ -67,6 +67,8 @@ pub struct Agent {
     // Open message entities by native identity (role, creation timestamp), oldest first, bounded: a record for one
     // message never writes into another's entity, and an interleaved stray record does not lose an open message.
     open:Vec<(Value,Value,String)>,starting:bool,
+    // Identity-free RPC deltas belong only to the current native start, never an older retained open row.
+    current_assistant:Option<String>,ignored_message_updates:u64,
     position:u64,serial:u64,epoch_number:u64,instance:String,boot:String,
     pub session:Option<Value>,pub session_pending:bool,pub run:Option<String>,pub completion:Option<Value>,
     reason:String,error:Option<String>,native_error:Option<Value>,exit:Option<Exit>,caps:Value,
@@ -84,7 +86,7 @@ impl Agent {
         let mut journal=ItemJournal::new(format!("{boot}.e1"),JournalConfig {max_entities:ENTITY_COUNT,max_entity_bytes:ENTITY_TOTAL,snapshot_buffer_bytes:1024*1024,..Default::default()});
         journal.set_coverage(Coverage::Tail);
         let mut agent=Self {journal,signals,incomplete:BTreeSet::new(),receipts:BTreeMap::new(),queue:None,queue_version:0,account:None,testing_plugin:None,tool_principal_env:false,view:None,view_error:None,configuration:Default::default(),commands:Default::default(),availability:None,origins:Default::default(),start_origin:None,current_origin:None,requests:Default::default(),ui_cancels:Vec::new(),ui_unconfirmed:BTreeSet::new(),ui_overflow:false,receipt_order:VecDeque::new(),history:VecDeque::new(),tools:HashMap::new(),open:Vec::new(),starting:false,
-            position:0,serial:0,epoch_number:1,instance,boot,session:None,session_pending:false,run:None,completion:None,reason:"unknown".into(),error:None,native_error:None,exit:None,caps:Value::Null,launch_cwd:None,startup:Default::default(),expanders_on:true,usage:None,usage_revision:0};
+            current_assistant:None,ignored_message_updates:0,position:0,serial:0,epoch_number:1,instance,boot,session:None,session_pending:false,run:None,completion:None,reason:"unknown".into(),error:None,native_error:None,exit:None,caps:Value::Null,launch_cwd:None,startup:Default::default(),expanders_on:true,usage:None,usage_revision:0};
         agent.refresh();agent
     }
     pub fn with_cwd(instance:String,signals:Arc<Signals>,cwd:String)->Self{let mut agent=Self::new(instance,signals);agent.startup.cwd(&cwd);agent.publish_startup();if cwd.len()<=4096{agent.launch_cwd=Some(cwd);}else{agent.incomplete.insert("session.cwd".into());}agent}
@@ -164,6 +166,9 @@ impl Agent {
                 "tool_principal":if self.tool_principal_env{std::env::var("VQRO_PRINCIPAL").ok()}else{None},"epoch":self.epoch(),"caps":self.caps,"completion":self.completion,"queue":self.queue,"requests":self.request_summaries(),"background":null,
                 "config":self.configuration.options(),"commands":self.commands.facts(),"usage":if self.session_pending || self.configuration.pending{None}else{self.usage.as_ref()},"incomplete":self.incomplete,
                 "items":{"retain_bytes":131072,"entities":ENTITY_COUNT,"entity_bytes":ENTITY_TOTAL,"snapshot_buffer_bytes":1048576,"coverage":self.journal.coverage().as_str()}},"views":self.view.iter().collect::<Vec<_>>(),"view_error":self.view_error}});
+        if self.ignored_message_updates>0 {
+            facts["data"]["agent"]["diagnostics"]=json!({"ignored_message_updates":self.ignored_message_updates});
+        }
         if let Some(account)=&self.account{facts["data"]["agent"]["account"]=account.clone();}
         if let Some(plugin)=&self.testing_plugin{facts["data"]["agent"]["testing_plugin"]=plugin.fact();}
         if self.commands.incomplete{facts["data"]["agent"]["incomplete"].as_array_mut().unwrap().push(json!("commands"));}
@@ -186,7 +191,7 @@ impl Agent {
     pub fn startup_failed(&mut self,fields:&[&str]){self.startup.failed(fields);self.publish_startup();}
     pub fn new_session_epoch(&mut self){
         self.invalidate_usage();
-        self.cancel_requests("epoch_changed");self.epoch_number+=1;self.journal.new_epoch(format!("{}.e{}",self.boot,self.epoch_number));self.journal.set_coverage(Coverage::Tail);self.history.clear();self.tools.clear();self.availability=None;self.open.clear();self.origins.reset();self.start_origin=None;self.current_origin=None;self.run=None;self.completion=None;self.native_error=None;
+        self.cancel_requests("epoch_changed");self.epoch_number+=1;self.journal.new_epoch(format!("{}.e{}",self.boot,self.epoch_number));self.journal.set_coverage(Coverage::Tail);self.history.clear();self.tools.clear();self.availability=None;self.open.clear();self.current_assistant=None;self.origins.reset();self.start_origin=None;self.current_origin=None;self.run=None;self.completion=None;self.native_error=None;
         self.publish_startup(); // same process, same native reports: the new epoch carries them again
     }
     pub fn ensure_session_epoch(&mut self,prior:&str){if self.epoch()==prior{self.new_session_epoch();if let Some(session)=self.session.clone(){self.store("session","current",session,false);}self.refresh();}}
@@ -338,7 +343,67 @@ impl Agent {
         }
     }
 
-    fn message(&mut self,record:&Value,final_value:bool) {
+    fn ignored_message_update(&mut self) {
+        self.ignored_message_updates=self.ignored_message_updates.saturating_add(1);
+        self.incomplete.insert("items".into());
+    }
+
+    /// Current Pi RPC removes `message`/`partial` from updates. Normalize its typed deltas onto the
+    /// existing open assistant; the journal remains the only retained message document. No start means
+    /// no identity to update, never a new roleless entity (which otherwise looks like "User · writing…").
+    fn message_delta(&mut self,record:&Value) {
+        let normalized=(||->Option<(String,Value,bool)> {
+            let current=self.current_assistant.as_ref()?;
+            let (_,timestamp,id)=self.open.iter().find(|(role,_,id)|role=="assistant" && id==current)?;
+            let (_,old)=self.journal.entity("message",id)?;
+            // A legacy ambiguous full update may have replaced this entity's native identity.
+            if old["role"]!="assistant" || old["final"]!=false || old["native"]["timestamp"]!=*timestamp{return None;}
+            let mut message=old["native"].as_object()?.clone();
+            let mut content=old["content"].as_array()?.clone();
+            let event=&record["assistantMessageEvent"];
+            let index=usize::try_from(event["contentIndex"].as_u64()?).ok()?;
+            if index>content.len(){return None;} // no sparse allocation from a native index
+            let (kind,field)=match event["type"].as_str()? {
+                "text_start"|"text_delta"|"text_end"=>("text","text"),
+                "thinking_start"|"thinking_delta"|"thinking_end"=>("thought","text"),
+                "toolcall_start"|"toolcall_delta"|"toolcall_end"=>("toolCall","arguments"),
+                _=>return None,
+            };
+            let start=matches!(event["type"].as_str(),Some("text_start"|"thinking_start"|"toolcall_start"));
+            if start && index==content.len() {
+                content.push(if kind=="toolCall" {
+                    json!({"type":kind,"id":event["id"].as_str()?,"name":event["toolName"].as_str()?,"arguments":null})
+                }else{json!({"type":kind,field:""})});
+            }
+            let block=content.get_mut(index)?;
+            if block["type"]!=kind{return None;}
+            match event["type"].as_str()? {
+                "text_delta"|"thinking_delta"=>{
+                    let mut text=block[field].as_str()?.to_string();text.push_str(event["delta"].as_str()?);block[field]=text.into();
+                },
+                "text_end"|"thinking_end"=>block[field]=event["content"].as_str()?.into(),
+                "toolcall_end"=>{
+                    let tool=&event["toolCall"];
+                    if tool["type"]!="toolCall" || tool["id"]!=block["id"] || tool["name"]!=block["name"]{return None;}
+                    *block=tool.clone();
+                },
+                // Native argument deltas are JSON fragments, not known argument objects. Tool execution
+                // supplies its own arguments; the message's arguments remain unknown until toolcall_end.
+                _=>{},
+            }
+            let usage_changed=record.get("usage").is_some_and(|usage|old["native"].get("usage")!=Some(usage));
+            if let Some(usage)=record.get("usage"){message.insert("usage".into(),usage.clone());}
+            message.insert("role".into(),json!("assistant"));message.insert("content".into(),json!(content));
+            Some((id.clone(),Value::Object(message),usage_changed))
+        })();
+        let Some((id,message,usage_changed))=normalized else{self.ignored_message_update();return;};
+        // Reuse bounds/text appends but bind the exact start ID, even when native timestamps are absent.
+        // A usage change needs a put, not a text-only append.
+        self.message_at(&json!({"message":message,"assistantMessageEvent":if usage_changed{Value::Null}else{record["assistantMessageEvent"].clone()}}),false,Some(&id));
+    }
+
+    fn message(&mut self,record:&Value,final_value:bool) {self.message_at(record,final_value,None);}
+    fn message_at(&mut self,record:&Value,final_value:bool,started:Option<&str>) {
         let message=&record["message"];
         if message["role"]=="toolResult" {return;}
         // Pi keeps a message's role and creation timestamp from start to end: an update/end continues the open entity
@@ -347,7 +412,10 @@ impl Agent {
         let identity=(message["role"].clone(),message["timestamp"].clone());
         let starting=std::mem::take(&mut self.starting);
         // An exact identity (same role and the same valid timestamp) wins; only without one may a missing timestamp match.
-        let found=if starting {None} else {
+        let found=if let Some(started)=started {
+            let Some(index)=self.open.iter().position(|(role,_,id)|role=="assistant" && id==started) else{self.ignored_message_update();return;};
+            Some(index)
+        }else if starting {None} else {
             self.open.iter().rposition(|(role,timestamp,_)|*role==identity.0 && count(timestamp).is_some() && *timestamp==identity.1)
                 .or_else(||self.open.iter().rposition(|(role,timestamp,_)|*role==identity.0
                     && (*timestamp==identity.1 || count(timestamp).is_none() || count(&identity.1).is_none())))
@@ -362,6 +430,7 @@ impl Agent {
             }
             id
         };
+        if starting && message["role"]=="assistant"{self.current_assistant=Some(id.clone());}
         self.start_origin=None;
         let position=self.journal.entity("message",&id).and_then(|(_,value)|value["position"].as_u64()).unwrap_or(self.position);
         // A correlated bridge send keeps its core-bound origin/delivery only while this entity still holds exactly what
@@ -396,6 +465,11 @@ impl Agent {
                         "error_message_complete":message["errorMessage"].as_str().is_some_and(|text|text.chars().count()<=1024)
                     }))
                 }else{None};
+            }
+            // End the exact current witness. An ambiguous timestamp-free assistant end also revokes
+            // it conservatively; a known end for another retained assistant cannot steal it.
+            if self.current_assistant.as_ref()==Some(&id) || (message["role"]=="assistant" && count(&message["timestamp"]).is_none()) {
+                self.current_assistant=None;
             }
             self.open.retain(|(_,_,open)|*open!=id);
             if self.current_origin.as_ref().is_some_and(|(bound,_,_)|*bound==id){self.current_origin=None;}
@@ -503,12 +577,14 @@ impl Agent {
                         "native":if reason=="error"{self.native_error.as_ref()}else{None}}));}
                 }
                 Some("message_start")=>{
+                    if record["message"]["role"]=="assistant"{self.current_assistant=None;}
                     // An ignored toolResult start must not mark the next record as a start.
                     self.starting=record["message"]["role"]!="toolResult";
                     // Only a user message the bridge sent, under the evidence rules in origins.rs; never inferred.
                     self.start_origin=if record["message"]["role"]=="user"{self.origins.user_message(&record["message"])}else{None};
                     self.message(record,false);
                 },
+                Some("message_update") if record["message"].is_null()=>self.message_delta(record),
                 Some("message_update")=>self.message(record,false),Some("message_end")=>self.message(record,true),
                 Some("tool_execution_start")=>self.tool(record,"running"),Some("tool_execution_update")=>self.tool(record,"running"),
                 Some("tool_execution_end")=>self.tool(record,if record["isError"]==true{"failed"}else{"completed"}),

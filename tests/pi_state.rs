@@ -23,6 +23,156 @@ fn make()->Agent {let mut agent=Agent::new("private".into(),Signals::new());meta
 fn entities(agent:&Agent,kind:&str)->Vec<Value> {String::from_utf8(agent.journal.snapshot()).unwrap().lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).filter(|row|row["op"]=="put" && row["kind"]==kind).collect()}
 fn message(agent:&mut Agent,text:&str,reason:&str) {event(agent,json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":text}],"stopReason":reason}}));}
 
+/// Independent runtime-review controls: identity-free deltas need CURRENT message_start evidence.
+#[test]
+fn rev_b_delta_does_not_adopt_an_unmatched_legacy_update_as_current_start() {
+    let mut a=make();
+    event(&mut a,json!({"type":"message_start","message":{"role":"assistant","timestamp":10,"content":[{"type":"text","text":"current"}]}}));
+    event(&mut a,json!({"type":"message_update","message":{"role":"assistant","timestamp":20,"content":[{"type":"text","text":"stray"}]}}));
+    event(&mut a,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" delta"}}));
+    let rows=entities(&a,"message");
+    let stray=rows.iter().find(|row|row["value"]["native"]["timestamp"]==20).unwrap();
+    assert_eq!(stray["value"]["content"][0]["text"],"stray","unmatched full update is not current-start evidence");
+    let current=rows.iter().find(|row|row["value"]["native"]["timestamp"]==10).unwrap();
+    assert_eq!(current["value"]["content"][0]["text"],"current delta");
+}
+
+#[test]
+fn rev_b_delta_after_latest_started_assistant_end_cannot_reopen_an_older_assistant() {
+    let mut a=make();
+    for (stamp,text) in [(10,"older"),(20,"current")] {
+        event(&mut a,json!({"type":"message_start","message":{"role":"assistant","timestamp":stamp,"content":[{"type":"text","text":text}]}}));
+    }
+    event(&mut a,json!({"type":"message_end","message":{"role":"assistant","timestamp":20,"content":[{"type":"text","text":"current"}]}}));
+    event(&mut a,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" late"}}));
+    let rows=entities(&a,"message");
+    let older=rows.iter().find(|row|row["value"]["native"]["timestamp"]==10).unwrap();
+    assert_eq!(older["value"]["content"][0]["text"],"older","ended current start must not fall back to an older open assistant");
+    assert_eq!(a.facts("private","/private")["data"]["agent"]["diagnostics"]["ignored_message_updates"],1);
+}
+
+#[test]
+fn relay48_ambiguous_full_update_cannot_replace_the_delta_start_identity() {
+    let mut a=make();
+    event(&mut a,json!({"type":"message_start","message":{"role":"assistant","content":[{"type":"text","text":"current"}]}}));
+    let started=entities(&a,"message")[0]["id"].clone();
+    event(&mut a,json!({"type":"message_update","message":{"role":"assistant","timestamp":20,"content":[{"type":"text","text":"stray"}]}}));
+    event(&mut a,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" delta"}}));
+    let rows=entities(&a,"message");
+    let current=rows.iter().find(|row|row["id"]==started).unwrap();
+    // Preserve the legacy full-message fallback, but do not mistake its changed native identity for a start.
+    assert_eq!(current["value"]["content"][0]["text"],"stray");
+    assert_eq!(a.facts("private","/private")["data"]["agent"]["diagnostics"]["ignored_message_updates"],1);
+}
+
+#[test]
+fn relay48_started_assistant_without_timestamp_accepts_its_own_delta() {
+    let mut a=make();
+    event(&mut a,json!({"type":"message_start","message":{"role":"assistant","content":[{"type":"text","text":"current"}]}}));
+    event(&mut a,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" delta"}}));
+    let rows=entities(&a,"message");assert_eq!(rows.len(),1);
+    assert_eq!(rows[0]["value"]["content"][0]["text"],"current delta");
+    assert!(rows[0]["value"].get("at_ms").is_none());
+}
+
+#[test]
+fn relay48_other_message_events_do_not_retarget_the_current_assistant() {
+    let mut a=make();
+    for (stamp,text) in [(10,"older"),(20,"current")] {
+        event(&mut a,json!({"type":"message_start","message":{"role":"assistant","timestamp":stamp,"content":[{"type":"text","text":text}]}}));
+    }
+    let user=json!({"role":"user","timestamp":30,"content":[{"type":"text","text":"interleaved"}]});
+    event(&mut a,json!({"type":"message_start","message":user}));
+    event(&mut a,json!({"type":"message_end","message":user}));
+    event(&mut a,json!({"type":"message_end","message":{"role":"assistant","timestamp":10,"content":[{"type":"text","text":"older"}]}}));
+    event(&mut a,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" delta"}}));
+    let rows=entities(&a,"message");
+    assert_eq!(rows.iter().find(|row|row["value"]["native"]["timestamp"]==20).unwrap()["value"]["content"][0]["text"],"current delta");
+    assert!(a.facts("private","/private")["data"]["agent"].get("diagnostics").is_none());
+}
+
+/// Real Pi RPC `toJsonEvent` output: updates omit `message` and partial snapshots.
+/// Generated model-free from both installed serializers (identical bytes), not a full-message approximation.
+#[test]
+fn relay48_delta_only_rpc_updates_never_create_a_roleless_user_message() {
+    let records:Vec<Value>=serde_json::from_str(include_str!("fixtures/pi/relay48-delta-envelopes.json")).unwrap();
+    let mut a=make();
+    for record in records {
+        let update=record["type"]=="message_update";
+        let delta=record["assistantMessageEvent"]["type"].as_str().unwrap_or("").to_string();
+        event(&mut a,record);
+        if update {
+            let rows=entities(&a,"message");
+            // Synthetic bridge-produced rows let the pane reviewer replay this SAME native sequence.
+            println!("relay48_snapshot={}",json!(rows));
+            assert_eq!(rows.len(),1,"delta-only native updates must update the open assistant, not create User · writing…: {rows:?}");
+            assert_eq!(rows[0]["value"]["role"],"assistant");
+            let value=&rows[0]["value"];
+            if delta=="text_start" {assert_eq!(value["content"][0]["text"],"");}
+            else {assert_eq!(value["content"][0]["text"],"Synthetic reply");}
+            if delta=="toolcall_start" || delta=="toolcall_delta" {
+                assert_eq!(value["content"][1]["id"],"setup1");
+                assert_eq!(value["content"][1]["name"],"vqro_setup_finish");
+                assert!(value["content"][1]["arguments"].is_null());
+            }
+            if delta=="toolcall_end" {assert_eq!(value["content"][1]["arguments"],json!({}));}
+        }
+    }
+    let rows=entities(&a,"message");
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0]["value"]["final"],true);
+    assert_eq!(rows[0]["value"]["content"][0]["text"],"Synthetic reply");
+    assert_eq!(entities(&a,"tool").len(),1);
+}
+
+#[test]
+fn relay48_orphan_deltas_are_counted_without_creating_messages() {
+    let mut a=make();
+    let update=json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"orphan"}});
+    event(&mut a,update.clone());event(&mut a,update.clone());
+    assert!(entities(&a,"message").is_empty());
+    assert_eq!(a.facts("private","/private")["data"]["agent"]["diagnostics"]["ignored_message_updates"],2);
+    let assistant=json!({"role":"assistant","timestamp":20,"content":[{"type":"text","text":"done"}],"stopReason":"stop"});
+    event(&mut a,json!({"type":"message_start","message":assistant}));
+    event(&mut a,json!({"type":"message_end","message":assistant}));
+    event(&mut a,update);
+    assert_eq!(entities(&a,"message").len(),1,"late delta must not reopen a finalized assistant");
+    assert_eq!(a.facts("private","/private")["data"]["agent"]["diagnostics"]["ignored_message_updates"],3);
+}
+
+#[test]
+fn relay48_delta_thought_text_and_usage_share_the_existing_assistant() {
+    let mut a=make();
+    event(&mut a,json!({"type":"message_start","message":{"role":"assistant","timestamp":30,"content":[],"usage":{"output":0}}}));
+    for delta in [json!({"type":"thinking_start","contentIndex":0}),
+                  json!({"type":"thinking_delta","contentIndex":0,"delta":"Private synthetic thought"}),
+                  json!({"type":"thinking_end","contentIndex":0,"content":"Private synthetic thought"}),
+                  json!({"type":"text_start","contentIndex":1}),
+                  json!({"type":"text_delta","contentIndex":1,"delta":"Hello"})] {
+        event(&mut a,json!({"type":"message_update","usage":{"output":3},"assistantMessageEvent":delta}));
+    }
+    let rows=entities(&a,"message");assert_eq!(rows.len(),1);
+    let value=&rows[0]["value"];
+    assert_eq!(value["role"],"assistant");assert_eq!(value["native"]["usage"]["output"],3);
+    assert_eq!(value["content"][0],json!({"type":"thought","text":"Private synthetic thought"}));
+    assert_eq!(value["content"][1],json!({"type":"text","text":"Hello"}));
+    assert!(value.get("origin").is_none());
+}
+
+#[test]
+fn relay48_full_message_updates_keep_the_normal_identity_path() {
+    let mut a=make();
+    event(&mut a,json!({"type":"message_start","message":{"role":"assistant","timestamp":40,"content":[]}}));
+    let message=json!({"role":"assistant","timestamp":40,"content":[{"type":"text","text":"Legacy reply"}]});
+    event(&mut a,json!({"type":"message_update","message":message}));
+    let open=entities(&a,"message");assert_eq!(open.len(),1);
+    assert_eq!(open[0]["value"]["content"][0]["text"],"Legacy reply");
+    event(&mut a,json!({"type":"message_end","message":message}));
+    let closed=entities(&a,"message");assert_eq!(closed.len(),1);
+    assert_eq!(open[0]["id"],closed[0]["id"]);assert_eq!(closed[0]["value"]["final"],true);
+    assert!(a.facts("private","/private")["data"]["agent"].get("diagnostics").is_none());
+}
+
 /// Replay Pi's native user start/end pairs around an assistant reply, for direct and queued input.
 /// The bridge has one user entity per native pair, not a second composer-owned "You" entity.
 #[test]
