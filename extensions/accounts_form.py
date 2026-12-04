@@ -1,6 +1,8 @@
 """Guided metadata UI over existing panel inputs/options and the existing registry writer.
 No credential files, native login/store calls, or invented native references live here.
 """
+import hashlib
+import json
 import re
 import unicodedata
 from account_credentials import MAX_ACCOUNTS, snapshot, validate, selection_problem, credential_backend
@@ -66,9 +68,14 @@ def propose_account(rows, runtime, provider, name, *, login_ref=None, host=None,
     return row
 
 
+def preview_hash(account):
+    """Bind every normalized metadata field, not just the generated names."""
+    return hashlib.sha256(json.dumps(account, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+
+
 class AddAccountForm:
     FIELDS = {'_form', 'runtime', 'provider', 'label', 'host', 'secret_ref', 'value', 'text',
-              '_account_revision', '_proposed_id', '_proposed_alias'}
+              '_account_revision', '_preview_hash'}
 
     def __init__(self, ext, register):
         self.ext, self.register = ext, register
@@ -128,10 +135,10 @@ class AddAccountForm:
             raise VqroError('Choose a real Codex login from the saved-logins picker.', 'invalid')
         rows, revision = snapshot(self.ext)
         if type(args.get('_account_revision')) is not int or args['_account_revision'] != revision:
-            raise VqroError('The account list changed. Reopen Add account and review the generated name.', 'stale')
+            raise VqroError('Account changed since preview; preview again.', 'stale')
         account = self.proposal(rows, state)
-        if account['id'] != args.get('_proposed_id') or account.get('native_provider') != args.get('_proposed_alias'):
-            raise VqroError('The generated account name changed. Reopen Add account to review it.', 'invalid')
+        if preview_hash(account) != args.get('_preview_hash'):
+            raise VqroError('Account changed since preview; preview again.', 'stale')
         # Same canonical writer and CAS. No native action follows this transaction.
         return self.register(account, expected=revision)
 
@@ -183,7 +190,7 @@ class AddAccountForm:
                           *([{'type': 'text', 'text': 'Generated native alias: ' + account['native_provider']}] if runtime == 'pi' else []),
                           {'type': 'text', 'style': 'dim', 'text': 'Kind: subscription. Metadata only; login and quota have not been verified.'},
                           {'text': 'Save account metadata', **self.action('save', dict(state, _account_revision=revision,
-                              _proposed_id=account['id'], **({'_proposed_alias': account['native_provider']} if runtime == 'pi' else {})))}]
+                              _preview_hash=preview_hash(account)))}]
         items += [advanced_row(), {'text': 'Accounts → Sign in…', 'command': 'accounts.show'}]
         self.ext.publish(VIEW, {'title': 'Add account', 'requires': ['menu', 'input'], 'items': items})
         return {'client': {'popup': {'view': VIEW, 'width': 92}}}

@@ -114,8 +114,43 @@ class AddAccountForm(unittest.TestCase):
         self.assertEqual(snapshot(self.core), before)
         args = self.pi_preview('New')
         with self.assertRaises(VqroError):
-            self.app.add(dict(args, _proposed_id='different'))
+            self.app.add(dict(args, _preview_hash='0' * 64))
         self.assertEqual(snapshot(self.core), before)
+
+    def test_provider_change_after_preview_requires_another_preview(self):
+        args = self.pi_preview('Bound provider', 'anthropic')
+        args['provider'] = 'openai-codex'
+        before = len(self.core.transactions)
+        with self.assertRaisesRegex(VqroError, 'changed since preview; preview again'):
+            self.app.add(args)
+        self.assertEqual(len(self.core.transactions), before)
+        self.assertEqual(snapshot(self.core)[0], [])
+
+    def test_preview_hash_covers_the_whole_normalized_record(self):
+        from accounts_form import preview_hash, propose_account
+        pi = propose_account([], 'pi', 'anthropic', 'Pi B')
+        claude = propose_account([], 'claude', 'anthropic', 'Claude B', host='credential-host', secret_ref='a' * 32)
+        for account in (pi, claude):
+            self.assertEqual(preview_hash(account), preview_hash(dict(reversed(list(account.items())))))
+            for field in account:
+                changed = dict(account, **{field: account[field] + '-different'})
+                with self.subTest(runtime=account['runtime'], field=field):
+                    self.assertNotEqual(preview_hash(account), preview_hash(changed))
+        args = self.pi_preview('Hash body')
+        expected = propose_account([], 'pi', 'anthropic', 'Hash body')
+        self.assertEqual(args['_preview_hash'], preview_hash(expected))
+
+    def test_backend_change_with_old_reference_after_preview_requires_another_preview(self):
+        self.core.providers['other-host'] = {'role': 'backend', 'state': 'connected'}
+        self.open(); self.change('runtime', value='claude'); self.change('label', text='Bound backend')
+        self.change('host', value='credential-host'); self.change('reference', text='a' * 32)
+        args = copy.deepcopy(self.field('save')['args'])
+        args['host'] = 'other-host'  # bypassing the ordinary backend-stage reference clearing
+        before = len(self.core.transactions)
+        with self.assertRaisesRegex(VqroError, 'changed since preview; preview again'):
+            self.app.add(args)
+        self.assertEqual(len(self.core.transactions), before)
+        self.assertEqual(snapshot(self.core)[0], [])
 
     def test_claude_collects_only_existing_backend_and_opaque_reference(self):
         self.open(); self.change('runtime', value='claude')

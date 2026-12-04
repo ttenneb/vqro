@@ -28,8 +28,10 @@ This is a guided panel using existing inputs and pickers, not a credential
 import/login wizard. When Codex has no selectable saved login, the picker explains
 **Accounts → Sign in…** and explicit refresh (a managed Codex setup is also needed).
 Claude explains missing execution backends/references instead of manufacturing one.
-Saving uses the same expected-version metadata transaction; a stale preview refuses
-rather than silently choosing a different ID/alias. It does not verify login or quota,
+Saving binds the whole normalized preview record with a hash plus the registry
+revision, then uses the same expected-version metadata transaction. Any changed
+provider, label, generated ID/alias, backend or reference requires another preview;
+a backend change clears its old reference rather than carrying it across hosts. It does not verify login or quota,
 change running agents, open credential files, or perform native sign-in/store calls.
 
 **Advanced: add account metadata JSON…** retains the existing JSON registration
