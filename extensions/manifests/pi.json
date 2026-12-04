@@ -6,7 +6,7 @@
   "provides":["command/pi.restore","command/pi.resume.recover","command/pi.resume.prepare","command/pi.resume","command/pi.new","command/pi.settings","command/pi.configure","view/pi-runtimes","view/pi-settings","view/accounts-choice-pi-new","doc/settings/pi","doc/settings/agents",
               "ability/vqro.agents","view/agent-*"],
   "needs":[{"cap":"ability/vqro.terminals","suggest":"herdr","why":"Pi agents run in a backend terminal"}],
-  "works_with":[{"cap":"doc/agent-restore/views/*","suggest":"agent-restore","without":"Reboot restore refuses without a durable record"},
+  "works_with":[{"cap":"doc/agents/terminals/*","suggest":"coord","without":"Optional terminal identity guards have no terminal-session declaration."},{"cap":"doc/agent-restore/views/*","suggest":"agent-restore","without":"Reboot restore refuses without a durable record"},
                 {"cap":"command/accounts.claim.read","suggest":"accounts","without":"Protected same-conversation resume is unavailable"},
                 {"cap":"command/accounts.claim.resume.consume","suggest":"accounts","without":"Resume refuses before native launch"},
                 {"cap":"command/accounts.claim.resume.validate","suggest":"accounts","without":"Resume prevalidation refuses before stopping"},

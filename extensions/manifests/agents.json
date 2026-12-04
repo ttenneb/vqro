@@ -9,6 +9,7 @@
   "needs":[{"cap":"ability/vqro.agents","suggest":"pi","why":"Agents come from a runtime integration such as the Pi launcher"},
            {"cap":"command/tabs.show","suggest":"tabs","why":"Agent panels open in a tab"}],
   "works_with":[{"cap":"command/accounts.show","suggest":"accounts","without":"Pi terminal-command guidance remains visible; use Pi's full-screen terminal if Accounts is unavailable"},
+                {"cap":"doc/agents/terminals/*","suggest":"coord","without":"Optional terminal identity guards have no terminal-session declaration."},
                 {"cap":"doc/agents/request-routes/*","suggest":"coord","without":"Requests remain human-routed when no route is configured"},
                 {"cap":"view/coord-requests-*","suggest":"coord","without":"Waiting requests show a visible human fallback; manual Control remains available"},
                 {"cap":"command/coord.control","suggest":"coord","without":"V0 answers require raw core Control for recovery; no native fallback after an uncertain response"},

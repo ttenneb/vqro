@@ -90,6 +90,35 @@ def elsewhere_refusal(record, resources, entries=None):
             'runtime': runtime, 'session': native, 'resources': sorted(matches)}
 
 
+def writer_session(resource, entries):
+    if resource.get('kind') == 'terminal':
+        value = mapping(mapping(entries.get('doc/agents/terminals/' + str(resource.get('id')))).get('value'))
+        return mapping(value.get('session'))
+    return session(resource)
+
+
+def capture_conflict_target(resource, cut):
+    """A declared owning host is useful only when its complete incarnation is bound."""
+    declaration = mapping(facts(resource).get('host'))
+    host_id = declaration.get('resource')
+    host = next((row for row in cut['resources'] if isinstance(row, dict) and row.get('id') == host_id), {})
+    keys = {'id': 'backend_ref', 'provider': 'provider', 'instance': 'instance',
+            'incarnation': 'incarnation', 'kind': 'kind'}
+    qualified = (resource.get('kind') == 'agent' and declaration.get('owns_lifecycle') is True
+                 and isinstance(host_id, str) and bool(host_id) and bool(host)
+                 and all(isinstance(declaration.get(key), str) and declaration[key] == host.get(field)
+                         for key, field in keys.items())
+                 and all(declaration.get(key) for key in ('id', 'provider', 'kind')))
+    return {'identity': resource_identity(resource, cut['entries'], cut['epoch']),
+            'owns_lifecycle': bool(qualified), 'host': host_id if qualified else None,
+            'host_identity': {field: host.get(field) for field in ('id', 'provider', 'instance', 'incarnation', 'backend_ref', 'kind')}
+                             if qualified else None}
+
+
+def terminal_end(resource):
+    return resource.get('state') == 'finished' and isinstance(resource.get('exit'), dict) and bool(resource['exit'])
+
+
 def record_fingerprint(record):
     return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode()).hexdigest()
 
@@ -466,6 +495,7 @@ class Restore:
         self.pending_results = {}
         self.handbacks = {}  # fail closed locally even when the protected presentation journal fails
         self.elsewhere_rendered = {}
+        self.elsewhere_seen = {}  # pending monotonic custody survives an uncertain journal acknowledgement
         self.adoption_failures = set()
 
     def elsewhere_snapshot(self):
@@ -488,15 +518,16 @@ class Restore:
         if self.attempts.refresh(view) != expected_claim or self.ext.epoch != cut['epoch']:
             return False
         rows = {row['id']: row for row in cut['resources'] if isinstance(row, dict) and isinstance(row.get('id'), str)}
-        targets = {}
+        previous = mapping(expected_claim.get('refusal'))
+        same_scope = all(previous.get(key) == refusal.get(key) for key in ('source', 'runtime', 'session'))
+        targets = copy.deepcopy(mapping(expected_claim.get('targets'))) if same_scope else {}
         for rid in refusal['resources']:
-            row = rows.get(rid, {})
-            targets[rid] = {'identity': resource_identity(row, cut['entries'], cut['epoch']),
-                'host': row.get('host'), 'owns_lifecycle': facts(row).get('host', {}).get('owns_lifecycle', True)
-                if isinstance(facts(row).get('host', {}), dict) else False}
+            if rid not in targets:
+                targets[rid] = capture_conflict_target(rows.get(rid, {'id': rid}), cut)
         marker = dict(expected_claim, state='blocked_elsewhere', refusal=copy.deepcopy(refusal),
                       record_version=version, record_fingerprint=record_fingerprint(rec), targets=targets,
                       refusal_token=uuid.uuid4().hex, binding_version=binding['version'])
+        marker = self.merge_writers(view, rec, marker, cut)
         if is_tier1(rec):
             template = binding['value'] if binding['value'].get('kind') == 'terminal' else expected_claim.get('terminal_view')
             if not isinstance(template, dict) or template.get('kind') != 'terminal':
@@ -527,7 +558,151 @@ class Restore:
         self.menu(view, True)
         return True
 
+    def merge_writers(self, view, rec, marker, cut):
+        scope = tuple(marker['refusal'].get(key) for key in ('source', 'runtime', 'session'))
+        local = self.elsewhere_seen.get(view, {})
+        targets = copy.deepcopy(mapping(marker.get('targets')))
+        rows = {row.get('id'): row for row in cut['resources'] if isinstance(row, dict) and isinstance(row.get('id'), str)}
+        for rid in marker['refusal']['resources']:
+            targets.setdefault(rid, capture_conflict_target(rows.get(rid, {'id': rid}), cut))
+        overflow = bool(marker.get('conflict_overflow'))
+        if local.get('scope') == scope:
+            for rid, target in local.get('targets', {}).items():
+                targets.setdefault(rid, copy.deepcopy(target))
+                if target.get('owns_lifecycle') is not True:
+                    targets[rid]['owns_lifecycle'] = False
+            overflow = overflow or local.get('overflow', False)
+        for row in cut['resources']:
+            if not isinstance(row, dict) or writer_session(row, cut['entries']).get('id') != scope[2]:
+                continue
+            rid = row.get('id')
+            if not isinstance(rid, str) or not rid or len(rid.encode()) > 128:
+                overflow = True
+            elif rid not in targets:
+                if len(targets) >= 32:
+                    overflow = True
+                else:
+                    targets[rid] = capture_conflict_target(row, cut)
+            elif targets[rid].get('owns_lifecycle') is True:
+                declaration = mapping(facts(row).get('host'))
+                bound = mapping(targets[rid].get('host_identity'))
+                expected = {key: bound.get(field) for key, field in {'resource': 'id', 'id': 'backend_ref',
+                    'provider': 'provider', 'instance': 'instance', 'incarnation': 'incarnation', 'kind': 'kind'}.items()}
+                if ((row.get('available') is True or 'owns_lifecycle' in declaration)
+                        and (declaration.get('owns_lifecycle') is not True
+                             or any(declaration.get(key) != value for key, value in expected.items()))):
+                    targets[rid]['owns_lifecycle'] = False  # changed/unknown scope cannot inherit an older host's authority
+        self.elsewhere_seen[view] = {'scope': scope, 'targets': copy.deepcopy(targets), 'overflow': overflow}
+        updated = dict(marker, targets=targets)
+        updated['refusal'] = dict(marker['refusal'], resources=sorted(set(marker['refusal']['resources']) |
+                                     {rid for rid in targets if rid != rec.get('resource')}))
+        if overflow:
+            updated['conflict_overflow'] = True
+        return updated
+
+    def remember_writers(self, view, rec, marker, cut):
+        updated = self.merge_writers(view, rec, marker, cut)
+        if updated == marker:
+            return
+        if self.attempts.refresh(view) != marker or self.ext.epoch != cut['epoch']:
+            raise VqroError('Writer custody claim changed; no retry allowed', 'stale')
+        self.attempts.put(view, updated)
+        marker.clear()
+        marker.update(updated)
+
+    def original_bound(self, view, rec, marker, cut):
+        value = mapping(mapping(cut['entries'].get('view/' + view)).get('value'))
+        row = next((r for r in cut['resources'] if isinstance(r, dict) and r.get('id') == rec.get('resource')), {})
+        held = mapping(marker.get('refusal'))
+        scope = dict(rec, session=dict(mapping(rec.get('session')), id=held.get('session')))
+        return (not is_tier1(rec) and not identity_record(rec) and refusal_matches(held, scope)
+                and isinstance(mapping(rec.get('session')).get('id'), str) and bool(rec['session']['id'])
+                and rec.get('resource') == held.get('source')
+                and rec.get('runtime') == mapping(marker.get('refusal')).get('runtime')
+                and value.get('kind') == 'panel' and value.get('owner') == 'agents'
+                and value.get('resource') == rec.get('resource') and value.get('publication_paused') is not True
+                and row.get('kind') == 'agent' and row.get('state') == 'live' and row.get('available') is True
+                and facts(row).get('lifecycle', 'live') == 'live' and session(row).get('id') == mapping(rec.get('session')).get('id'))
+
+    def original_conflict_notice(self, view, rec, marker):
+        marker = mapping(marker)
+        refusal = mapping(marker.get('refusal'))
+        row = self.ext.resources.get(rec.get('resource'), {})
+        if (marker.get('state') not in ('blocked_elsewhere', 'retry_ready')
+                or mapping(rec.get('session')).get('id') != refusal.get('session')
+                or (row and session(row).get('id') not in (None, refusal.get('session')))):
+            return []
+        where = ', '.join(label(str(self.ext.resources.get(rid, {}).get('name') or rid), 80)
+                          for rid in refusal.get('resources', []))
+        ended = not marker.get('conflict_overflow') and all(self.conflict_ended(rid, marker,
+                {'resources': list(self.ext.resources.values())}) for rid in marker.get('targets', {}) if rid != rec.get('resource'))
+        text = ('Other writer ends are proven; Unpause can continue here.' if ended else
+                'this conversation is also open in ' + where + '; stop one to continue')
+        return [{'type': 'text', 'pin': 'bottom', 'style': 'warn', 'text': label(text, 1800)},
+                {'type': 'button', 'label': 'Switch / Stop conflicting writers', 'command': 'agent-restore.elsewhere',
+                 'args': {'view': view, 'action': 'show'}},
+                {'type': 'button', 'label': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}]
+
+    def existing_original(self, view, marker, args=None):
+        """Existing live admission only: never a native restore RPC."""
+        cut = self.elsewhere_snapshot()
+        saved = mapping(cut['entries'].get(PREFIX + view)); rec = mapping(saved.get('value'))
+        if not self.original_bound(view, rec, marker, cut):
+            return None
+        changed = mapping(rec.get('session')).get('id') != mapping(marker.get('refusal')).get('session')
+        if args is None and not changed:
+            return None
+        if not changed:
+            self.remember_writers(view, rec, marker, cut)
+            if marker.get('conflict_overflow') or not all(self.conflict_ended(rid, marker, cut)
+                    for rid in marker['targets'] if rid != rec['resource']):
+                raise VqroError('Another writer end is not proven; original remains live but paused', 'unavailable')
+        if (self.ext.epoch != cut['epoch'] or self.attempts.refresh(view) != marker
+                or self.ext.vqro.call('workspace.get', {'key': PREFIX + view}) != saved
+                or self.ext.vqro.call('workspace.get', {'key': 'view/' + view}) != cut['entries'].get('view/' + view)
+                or self.ext.epoch != cut['epoch']):
+            raise VqroError('Existing original proof changed; nothing admitted', 'stale')
+        if changed:
+            prepared = {'epoch': cut['epoch'], 'state': 'resumed', 'resource': rec['resource'],
+                        'source': rec['resource'], 'session': rec['session']['id'], 'confirmed_existing': True}
+        else:
+            prepared = dict(marker, epoch=cut['epoch'], resource=rec['resource'], session=rec['session']['id'], confirmed_existing=True)
+        self.attempts.put(view, prepared)
+        fresh = self.elsewhere_snapshot()
+        current = mapping(mapping(fresh['entries'].get(PREFIX + view)).get('value'))
+        if (fresh['epoch'] != cut['epoch'] or current != rec or self.attempts.refresh(view) != prepared
+                or not self.original_bound(view, rec, marker, fresh)):
+            raise VqroError('Existing original changed after observation; no admission', 'stale')
+        if not changed:
+            self.remember_writers(view, rec, prepared, fresh)
+            if prepared.get('conflict_overflow') or not all(self.conflict_ended(rid, prepared, fresh)
+                    for rid in prepared['targets'] if rid != rec['resource']):
+                raise VqroError('Another writer appeared; original remains paused', 'unavailable')
+        if args is None:
+            return {'state': 'observed', 'native_dispatch': False}
+        result = self.unpause_restored(args)
+        accepted = result.get('state') == 'unpaused' or any(row.get('agent') == rec['resource'] and row.get('state') == 'unpaused'
+                                                              for row in result.get('members', []))
+        actual = mapping(self.attempts.refresh(view))
+        if accepted and actual in (prepared, dict(prepared, state='unpaused')) and self.ext.epoch == fresh['epoch']:
+            self.attempts.put(view, dict(prepared, state='unpaused'))
+            self.menu(view, False)
+            self.render_elsewhere(view, rec)
+        return result
+
     def render_elsewhere(self, view, rec):
+        marker = mapping(self.attempts.get(view))
+        bound = mapping(mapping(self.ext.entries.get('view/' + view)).get('value'))
+        if bound.get('resource') == rec.get('resource') and bound.get('publication_paused') is not True:
+            existing = bound.get('agent_notice', [])
+            hold_note = any(isinstance(item, dict) and item.get('args', {}).get('action') == 'show' for item in existing)
+            active = (marker.get('state') in ('blocked_elsewhere', 'retry_ready')
+                      and session(self.ext.resources.get(rec.get('resource'), {})).get('id') == mapping(marker.get('refusal')).get('session'))
+            notices = existing if active and hold_note else self.original_conflict_notice(view, rec, marker)
+            if existing != notices:
+                self.ext.apply([{'op': 'set', 'key': 'view/' + view, 'expect': self.ext.version('view/' + view),
+                                 'value': dict(bound, agent_notice=notices)}], 'agent-restore: original writer hold')
+            return
         content = self.card(view, rec, 'Native session conflict; Stop never resumes automatically.')
         fingerprint = (self.ext.epoch, record_fingerprint(content))
         if self.elsewhere_rendered.get(view) != fingerprint:
@@ -564,6 +739,10 @@ class Restore:
                     title = 'Stop it (closes that pane) and resume here' if row.get('kind') == 'terminal' else 'Stop it and resume here'
                     items.append({'text': title, 'style': 'warn', 'command': 'agent-restore.elsewhere',
                                   'args': {'view': view, 'resource': rid, 'action': 'stop'}})
+        if rec.get('resource') in marker.get('targets', {}):
+            proved = self.conflict_ended(rec['resource'], marker, {'resources': list(self.ext.resources.values())})
+            items.append({'type': 'text', 'style': 'dim', 'text': 'Original writer ' + label(str(rec['resource']), 128)
+                          + (': end proven.' if proved else ': native end is not proven.')})
         items.append({'type': 'text', 'style': 'dim', 'text': 'Stop asks for confirmation. Only after end is proven may you click Unpause; nothing resumes automatically.'})
         return items
 
@@ -575,11 +754,17 @@ class Restore:
         cut = self.elsewhere_snapshot()
         saved = mapping(cut['entries'].get(PREFIX + str(view)))
         rec = mapping(saved.get('value'))
-        if (marker.get('state') != 'blocked_elsewhere' or not refusal_matches(marker.get('refusal'), rec)
-                or marker.get('record_version') != saved.get('version')
-                or marker.get('record_fingerprint') != record_fingerprint(rec)
-                or rid not in marker['refusal']['resources']):
+        original = self.original_bound(str(view), rec, marker, cut)
+        if (marker.get('state') not in ('blocked_elsewhere', 'retry_ready') or not refusal_matches(marker.get('refusal'), rec)
+                or (not original and (marker.get('record_version') != saved.get('version')
+                    or marker.get('record_fingerprint') != record_fingerprint(rec)))
+                or (args.get('action') != 'show' and rid not in marker['refusal']['resources'])):
             raise VqroError('Restore conflict changed; nothing sent', 'stale')
+        self.remember_writers(view, rec, marker, cut)
+        if args.get('action') == 'show':
+            popup = 'agent-restore-conflicts-' + str(view)
+            self.ext.publish(popup, {'title': 'Conflicting writers', 'items': self.elsewhere_items(str(view), rec)})
+            return {'client': {'popup': {'view': popup}}}
         row = next((r for r in cut['resources'] if isinstance(r, dict) and r.get('id') == rid), {})
         positive = elsewhere_refusal(rec, [row], cut['entries'])
         if not positive:
@@ -627,7 +812,7 @@ class Restore:
         marker = mapping(self.attempts.get(view))
         blocked = marker.get('state') in ('blocked_elsewhere', 'retry_ready') and refusal_matches(marker.get('refusal'), rec)
         ended = (blocked and not marker.get('conflict_overflow') and all(self.conflict_ended(rid, marker, {'resources': list(self.ext.resources.values())})
-                                for rid in marker['refusal']['resources']))
+                                for rid in marker['targets']))
         for title, command in [('Unpause', 'agent-restore.unpause'), ('Start fresh', 'agent-restore.fresh'),
                                ('Close', 'agent-restore.close')]:
             if title == 'Unpause' and blocked and (not ended or identity_record(rec)):
@@ -931,9 +1116,13 @@ class Restore:
                 and (view in self.cards or menu.get('owner') == 'agent-restore'))
 
     @staticmethod
-    def presentation_only_attempt(prior):
+    def presentation_only_attempt(prior, rec=None):
         # notice/reservation/settings cards are not launch evidence. Unknown fields/states,
         # protected source/receipt/completion markers and old uncertain launches stay fenced.
+        if (isinstance(prior, dict) and prior.get('state') in ('blocked_elsewhere', 'retry_ready')
+                and isinstance(rec, dict) and refusal_matches(prior.get('refusal'), rec)
+                and prior.get('record_fingerprint') == record_fingerprint(rec)):
+            return True
         return prior is None or (isinstance(prior, dict)
             and not (set(prior) - {'epoch', 'binding_version', 'reason', 'state'})
             and prior.get('state') in (None, 'settings_unknown'))
@@ -996,14 +1185,14 @@ class Restore:
         prior = self.attempts.get(view)
         if (is_tier1(rec) or rec.get('pause_reason') or not (owned or fenced)
                 or not isinstance(native_id, str) or not native_id
-                or (not fenced and not self.presentation_only_attempt(prior))):
+                or (not fenced and not self.presentation_only_attempt(prior, rec))):
             return fenced, observed
         key = HANDBACK_PREFIX + view
         receipt = self.attempts.get(key)
         try:
             receipt = self.attempts.refresh(key)
             prior = self.attempts.refresh(view)
-            if ext.epoch != epoch or not self.presentation_only_attempt(prior):
+            if ext.epoch != epoch or not self.presentation_only_attempt(prior, rec):
                 return self.handback_fenced(view, rec), observed
             if (mapping(receipt).get('state') == 'done' and mapping(receipt).get('resource') == rec.get('resource')
                     and mapping(receipt).get('session') == native_id):
@@ -1054,7 +1243,7 @@ class Restore:
             self.attempts.refresh(view)
             # These guards must be AFTER the final RPC, including epoch/launch receipt changes.
             if (fresh_record != saved or fresh_binding != binding or ext.epoch != epoch
-                    or self.attempts.get(view) != prior or not self.presentation_only_attempt(prior)
+                    or self.attempts.get(view) != prior or not self.presentation_only_attempt(prior, rec)
                     or self.attempts.get(key) != receipt):
                 return True, observed
             note = label(observed.get('name') or rec.get('title') or rec['resource'], 128) + ' reconnected; nothing to restore'
@@ -1063,7 +1252,8 @@ class Restore:
                     return True, observed  # unknown/conflicted earlier bind is never resubmitted
                 ext.publish(view, None)  # release our author BEFORE agents.bind republishes
                 result = ext.invoke('agents.bind', {'view': view, 'resource': rec['resource'], 'expect': binding['version'],
-                                                   'notice_items': [{'type': 'text', 'pin': 'bottom', 'style': 'dim', 'text': note}]})
+                                                   'notice_items': self.original_conflict_notice(view, rec, prior) or
+                                                   [{'type': 'text', 'pin': 'bottom', 'style': 'dim', 'text': note}]})
                 if not isinstance(result, dict) or result.get('bound') is not True:
                     return True, observed
             # An ACK can race a newer launch claim/epoch too. Read through the protected
@@ -1155,6 +1345,14 @@ class Restore:
         with self.lock:
             if self.running:
                 self.dirty = True
+                # Observation custody is conservative even while the restore RPC is in flight.
+                # No private claim or no-effect proof is fabricated by this cache-only sample.
+                cut = {'epoch': self.ext.epoch, 'entries': self.ext.entries, 'resources': list(self.ext.resources.values())}
+                for view in tuple(self.cards):
+                    rec = mapping(self.ext.value(PREFIX + view))
+                    if isinstance(rec.get('resource'), str) and isinstance(mapping(rec.get('session')).get('id'), str):
+                        self.merge_writers(view, rec, {'refusal': {'source': rec['resource'], 'runtime': rec.get('runtime'),
+                            'session': rec['session']['id'], 'resources': []}, 'targets': {}}, cut)
                 return
             ext = self.ext
             self.elsewhere_rendered = {view: value for view, value in self.elsewhere_rendered.items()
@@ -1187,13 +1385,26 @@ class Restore:
                 blocked_card = (attempt.get('state') in ('blocked_elsewhere', 'retry_ready', 'retry_dispatched')
                                 and attempt.get('record_fingerprint') == record_fingerprint(rec))
                 if attempt.get('state') in ('blocked_elsewhere', 'retry_ready') and blocked_card:
+                    try:
+                        self.remember_writers(view, rec, attempt, {'epoch': ext.epoch, 'entries': ext.entries,
+                                               'resources': list(ext.resources.values())})
+                    except VqroError:
+                        pass  # pending custody remains local; no positive authorization comes from this cache
                     self.render_elsewhere(view, rec)
                 paused_card = self.owns_restart_card(view, view_row) and mapping(mapping(view_row).get('value')).get('publication_paused') is True
                 observation_epoch = ext.epoch
                 deferred, observed_resource = self.hand_back_original(view, rec, view_row)
                 pending_card = (deferred and (self.owns_restart_card(view, view_row)
                                 or mapping(self.attempts.get(HANDBACK_PREFIX + view)).get('state') == 'pending'))
-                freeze_identity = paused_card or pending_card or blocked_card
+                active_original = (mapping(mapping(view_row).get('value')).get('resource') == rec.get('resource')
+                                   and mapping(mapping(view_row).get('value')).get('publication_paused') is not True)
+                freeze_identity = paused_card or pending_card or (blocked_card and not active_original)
+                if active_original and attempt.get('state') in ('blocked_elsewhere', 'retry_ready'):
+                    try:
+                        if self.existing_original(view, attempt) is not None:
+                            self.render_elsewhere(view, rec)
+                    except VqroError:
+                        pass
                 resource = observed_resource if observed_resource is not None else ext.resources.get(rec.get('resource'), {})
                 if identity_record(rec):
                     try:
@@ -1219,6 +1430,12 @@ class Restore:
                     if not is_tier1(rec):
                         if changed or account_observation(resource) != rec.get('account_observation'):
                             self.observe_agent_record(view, resource, freeze_identity, observation_epoch)
+                            if active_original and attempt.get('state') in ('blocked_elsewhere', 'retry_ready'):
+                                try:
+                                    if self.existing_original(view, attempt) is not None:
+                                        self.render_elsewhere(view, mapping(ext.value(PREFIX + view)))
+                                except VqroError:
+                                    pass
                     elif changed:
                         put_record(ext, view, dict(rec, **changed))
             state = ((ext.live.get(PASS_VIEW) or {}).get('data') or {})
@@ -1780,7 +1997,8 @@ class Restore:
         if identity.get('kind') not in ('agent', 'terminal'):
             return False
         if row is not None:
-            if row.get('kind') != identity.get('kind') or row.get('provider') != identity.get('provider'):
+            if (row.get('kind') != identity.get('kind') or row.get('provider') != identity.get('provider')
+                    or any(key in identity and row.get(key) != identity[key] for key in ('instance', 'incarnation', 'backend_ref'))):
                 return False
             epoch = identity.get('epoch')
             if epoch is not None and facts(row).get('epoch') not in (None, epoch):
@@ -1789,15 +2007,14 @@ class Restore:
                             and session(row).get('id') == marker['refusal']['session'])
             if native_ended:
                 return True
-            if row.get('state') == 'finished':
-                return row.get('kind') == 'terminal' or (captured.get('owns_lifecycle') is True
-                    and mapping(facts(row).get('host')).get('owns_lifecycle') is not False)
-            return False
-        # A missing/disconnected writer is NOT ended. Only its explicitly known
-        # lifecycle-owning host's positive terminal end can stand in for a removed agent.
+            if row.get('kind') == 'terminal':
+                return terminal_end(row)
+        # A finished/missing endpoint or bridge is not native end. Only an explicitly
+        # owning, qualified host incarnation may substitute its own positive end.
         host = rows.get(captured.get('host'), {})
-        return (identity.get('kind') == 'agent' and captured.get('owns_lifecycle') is True
-                and host.get('kind') == 'terminal' and host.get('state') == 'finished')
+        bound = mapping(captured.get('host_identity'))
+        return (identity.get('kind') == 'agent' and captured.get('owns_lifecycle') is True and bool(bound)
+                and all(host.get(key) == value for key, value in bound.items()) and terminal_end(host))
 
     def retry_cut(self, view, marker):
         cut = self.elsewhere_snapshot()
@@ -1810,46 +2027,12 @@ class Restore:
                 or saved.get('version') != marker.get('record_version')
                 or record_fingerprint(rec) != marker.get('record_fingerprint') or identity_record(rec)):
             raise VqroError('Known pre-dispatch refusal or restore record changed; no retry', 'stale')
-        if not all(self.conflict_ended(rid, marker, cut) for rid in marker['refusal']['resources']):
-            raise VqroError('Conflicting writer end is not proven; accepted Stop, missing and unavailable are not enough', 'unavailable')
+        # Custody grows BEFORE any end-check failure, including finished/unknown writers.
+        self.remember_writers(view, rec, marker, cut)
         if marker.get('conflict_overflow'):
             raise VqroError('Conflict inventory overflowed; no end proof or retry can be inferred', 'unavailable')
-        potential = {}
-        for row in cut['resources']:
-            if not isinstance(row, dict) or row.get('id') == rec.get('resource'):
-                continue
-            native = session(row)
-            if row.get('kind') == 'terminal':
-                native = mapping(mapping(mapping(cut['entries'].get('doc/agents/terminals/' + str(row.get('id')))).get('value')).get('session'))
-            if (native.get('id') == marker['refusal']['session'] and row.get('state') != 'finished'
-                    and not (row.get('kind') == 'agent' and facts(row).get('lifecycle') == 'ended')):
-                potential[row.get('id')] = row
-        if potential:
-            ids = set(marker['refusal']['resources']) | set(potential)
-            updated = copy.deepcopy(marker)
-            updated['state'] = 'blocked_elsewhere'
-            if len(ids) > 32 or any(not isinstance(rid, str) or not rid or len(rid.encode()) > 128 for rid in ids):
-                updated['conflict_overflow'] = True
-            else:
-                updated['refusal']['resources'] = sorted(ids)
-                for rid, row in potential.items():
-                    if rid not in updated['targets']:
-                        updated['targets'][rid] = {'identity': resource_identity(row, cut['entries'], cut['epoch']),
-                            'host': row.get('host'), 'owns_lifecycle': facts(row).get('host', {}).get('owns_lifecycle', True)
-                            if isinstance(facts(row).get('host', {}), dict) else False}
-            if self.attempts.refresh(view) != marker or self.ext.epoch != cut['epoch']:
-                raise VqroError('Conflict changed; no retry dispatched', 'stale')
-            values = {view: updated}
-            if marker.get('session_claim'):
-                child = mapping(self.attempts.refresh(marker['session_claim']))
-                if child.get('refusal_token') != marker.get('refusal_token') or child.get('state') not in ('blocked_elsewhere', 'retry_ready'):
-                    raise VqroError('Native reservation changed; no retry dispatched', 'stale')
-                values[marker['session_claim']] = dict(child, state='blocked_elsewhere')
-            if self.attempts.refresh(view) != marker or self.ext.epoch != cut['epoch']:
-                raise VqroError('Conflict claim changed; nothing dispatched', 'stale')
-            self.attempts.put_many(values)
-            self.render_elsewhere(view, rec)
-            raise VqroError('Another writer still reports this native session; its end must be proved too', 'conflict')
+        if not all(self.conflict_ended(rid, marker, cut) for rid in marker['targets']):
+            raise VqroError('Every observed writer needs positive native end proof; accepted Stop, missing and unavailable are not enough', 'unavailable')
         binding = self.binding_snapshot(view, rec)
         current = self.ext.vqro.call('workspace.get', {'key': PREFIX + view})
         actual = self.attempts.refresh(view)
@@ -1911,6 +2094,12 @@ class Restore:
         view = args.get('view') or mapping(args.get('context')).get('view')
         marker = mapping(self.attempts.refresh(str(view)))
         if marker.get('state') in ('blocked_elsewhere', 'retry_ready'):
+            with self.lock:
+                if self.running or not self.coordination_ready():
+                    raise VqroError('Restore/coordination is not ready; nothing admitted', 'unavailable')
+                result = self.existing_original(str(view), marker, args)
+                if result is not None:
+                    return result
             return self.retry_elsewhere(args, str(view))
         if marker.get('state') == 'retry_dispatched':
             raise VqroError('Native retry outcome is unconfirmed; never replay or unpause it', 'unavailable')

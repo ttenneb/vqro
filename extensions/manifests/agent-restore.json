@@ -4,8 +4,8 @@
   "summary": "Restore native sessions idle with delivery paused after restart.",
   "description": "Records launches and native session changes. After shell restore settles and coordination is default-denied, serially dispatches native restore launchers into the same agent views without input or model calls. Missing launchers show a paused restart notice. The owner can Unpause a restored reporting subtree through its notice or pane menu, parent first, preserving newer pauses. Source-scoped re-key grants link restored identities; without them individual Unpause remains available. Start fresh remains reserved. Explicitly enabled identity-only hand-typed sessions use fresh consumer proof and approved installed observers; they never gain pull, inbox, grants, pause scopes or Unpause.",
   "requires": {"protocol": 1, "client_features": ["items"]},
-  "contributes": {"commands": ["agent-restore.unpause", "agent-restore.configure", "agent-restore.fresh", "agent-restore.close"], "menu_items": ["Restored reporting-subtree Unpause (owner only)"]},
-  "provides": ["doc/agent-restore/views/*", "command/agent-restore.unpause", "command/agent-restore.configure", "command/agent-restore.fresh", "command/agent-restore.close"],
+  "contributes": {"commands": ["agent-restore.elsewhere", "agent-restore.unpause", "agent-restore.configure", "agent-restore.fresh", "agent-restore.close"], "menu_items": ["Restored reporting-subtree Unpause (owner only)"]},
+  "provides": ["command/agent-restore.elsewhere", "doc/agent-restore/views/*", "command/agent-restore.unpause", "command/agent-restore.configure", "command/agent-restore.fresh", "command/agent-restore.close"],
   "needs": [{"cap": "ability/vqro.operational-domains@1", "why": "Durable bounded restore no-replay claims"}],
   "works_with": [
     {"cap": "command/agent-integrations.observation.inspect", "suggest": "session-observer", "without": "Hand-typed native identity cannot be selected; plain shell only."},
@@ -32,6 +32,8 @@
     {"cap": "doc/agents/members/*", "suggest": "coord", "without": "No reporting membership can be linked; individual Unpause still works."},
     {"cap": "command/coord.membership.set", "suggest": "coord", "without": "Reporting identities remain in the old forest; individual Unpause still works."},
     {"cap": "command/coord.status", "suggest": "coord", "without": "Restore fails closed without current-epoch coordination."},
+    {"cap": "command/agents.show", "suggest": "agents", "without": "Unshown conflicting agents cannot be opened; existing bound views remain navigable."},
+    {"cap": "command/agents.stop", "suggest": "agents", "without": "The agent's existing confirmed Stop is unavailable; native retry remains blocked until end is proven."},
     {"cap": "command/agents.bind", "suggest": "agents", "without": "Restored endpoints cannot replace their old panels."},
     {"cap": "command/tabs.show", "suggest": "tabs", "without": "Superseded in-flight resumes cannot be shown in a recovery tab."},
     {"cap": "command/panes.close", "suggest": "panes", "without": "Close the paused view through workspace primitives."}

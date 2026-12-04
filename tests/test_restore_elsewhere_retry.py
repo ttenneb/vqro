@@ -8,8 +8,13 @@ from vqro_ext import VqroError
 
 
 class ExplicitRetry(ElsewhereActions):
-    def setUp(self):
+    def setUp(self, owned_host=False, declaration=...):
         super().setUp()
+        if owned_host:
+            self.configure_owned_host()
+        if declaration is not Ellipsis:
+            if declaration is None: self.other['data']['agent'].pop('host', None)
+            else: self.other['data']['agent']['host'] = copy.deepcopy(declaration)
         self.block()
         self.native, self.admitted = [], []
         self.policy.rekey_memberships = lambda: None
@@ -28,6 +33,7 @@ class ExplicitRetry(ElsewhereActions):
 
     def ended(self):
         self.other['state'] = 'finished'
+        self.other['data']['agent']['lifecycle'] = 'ended'
 
     def test_one_owner_click_retries_once_then_existing_fenced_unpause(self):
         self.ended()
@@ -49,12 +55,30 @@ class ExplicitRetry(ElsewhereActions):
                 self.assertFalse(self.native)
                 self.assertFalse(self.admitted)
 
+    def configure_owned_host(self):
+        self.other['data']['agent']['host'] = {'id': 'native-host', 'provider': 'remote', 'instance': 'provider-instance',
+            'incarnation': 'host-incarnation', 'kind': 'terminal', 'resource': 'host-other', 'owns_lifecycle': True}
+        self.ext.resources['host-other'].update(provider='remote', instance='provider-instance',
+            incarnation='host-incarnation', backend_ref='native-host')
+
+    def declare_owned_host(self):
+        self.setUp(owned_host=True)  # a new fixture declares/binds before its FIRST card capture
+
     def test_disappeared_agent_can_use_known_owned_host_positive_end(self):
+        self.declare_owned_host()
         self.ext.resources.pop('other')
-        self.ext.resources['host-other']['state'] = 'finished'
+        self.ext.resources['host-other'].update(state='finished', exit={'reason': 'killed'})
         self.policy.unpause({'view': self.view})
         self.assertEqual(len(self.native), 1)
         self.assertEqual(len(self.admitted), 1)
+
+    def test_end_from_different_host_incarnation_never_qualifies(self):
+        self.declare_owned_host()
+        self.ext.resources.pop('other')
+        self.ext.resources['host-other'].update(state='finished', exit={'reason': 'killed'}, incarnation='different')
+        with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+        self.assertFalse(self.native)
+        self.assertFalse(self.admitted)
 
     def test_remote_host_not_owning_lifecycle_never_proves_native_end(self):
         marker = self.attempts.get(self.view)
@@ -75,6 +99,65 @@ class ExplicitRetry(ElsewhereActions):
         self.policy.unpause({'view': self.view})
         self.assertEqual(len(self.native), 1)
         self.assertEqual(len(self.admitted), 1)
+
+    def test_omitted_malformed_false_or_unbound_ownership_cannot_use_host_end(self):
+        for declaration in (None, {}, {'owns_lifecycle': False}, {'owns_lifecycle': 'true'},
+                            {'owns_lifecycle': True}, {'owns_lifecycle': True, 'resource': 'host-other',
+                             'id': 'native-host', 'provider': 'remote', 'instance': 'wrong', 'incarnation': '', 'kind': 'terminal'}):
+            with self.subTest(declaration=declaration):
+                self.setUp(owned_host=True, declaration=declaration)
+                self.ext.resources.pop('other')
+                self.ext.resources['host-other'].update(state='finished', exit={'reason': 'killed'})
+                with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+                self.assertFalse(self.native)
+                self.assertFalse(self.admitted)
+
+    def test_background_card_observation_remembers_writer_before_any_unpause(self):
+        self.ext.resources['another'] = live('another')
+        self.policy.reconcile()
+        self.assertIn('another', self.attempts.get(self.view)['targets'])
+        self.ext.resources.pop('another'); self.ended()
+        with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+        self.assertFalse(self.native)
+
+    def test_inflight_card_observation_remembers_writer(self):
+        self.policy.cards.add(self.view); self.policy.running = True
+        self.ext.resources['another'] = live('another'); self.policy.reconcile()
+        self.ext.resources.pop('another'); self.policy.running = False; self.ended()
+        with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+        self.assertIn('another', self.attempts.get(self.view)['targets'])
+        self.assertFalse(self.native)
+
+    def test_observed_ownership_downgrade_is_not_forgotten_when_endpoint_disappears(self):
+        self.declare_owned_host()
+        self.other['data']['agent']['host']['owns_lifecycle'] = False
+        self.policy.reconcile()
+        self.ext.resources.pop('other')
+        self.ext.resources['host-other'].update(state='finished', exit={'reason': 'killed'})
+        with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+        self.assertFalse(self.native)
+
+    def test_writer_custody_survives_unapplied_or_committed_unknown_journal_write(self):
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                self.setUp(); self.ended(); self.ext.resources['another'] = live('another')
+                put = self.attempts.put; put_many = self.attempts.put_many
+                def uncertain_many(values):
+                    if self.view in values and 'another' in values[self.view].get('targets', {}):
+                        if committed: put_many(values)
+                        raise VqroError('journal outcome unknown', 'indeterminate')
+                    return put_many(values)
+                def uncertain(key, value):
+                    if key == self.view and 'another' in value.get('targets', {}):
+                        if committed: put(key, value)
+                        raise VqroError('journal outcome unknown', 'indeterminate')
+                    return put(key, value)
+                self.attempts.put = uncertain; self.attempts.put_many = uncertain_many
+                with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+                self.ext.resources.pop('another'); self.attempts.put = put; self.attempts.put_many = put_many
+                with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+                self.assertIn('another', self.attempts.get(self.view)['targets'])
+                self.assertFalse(self.native)
 
     def test_unknown_native_outcome_is_not_retried_on_new_click_or_new_epoch(self):
         self.ended()
@@ -108,7 +191,8 @@ class ExplicitRetry(ElsewhereActions):
         self.ext.resources.pop('another')
         with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
         self.assertFalse(self.native)
-        another['state'] = 'finished'; self.ext.resources['another'] = another
+        another['state'] = 'finished'; another['data']['agent']['lifecycle'] = 'ended'
+        self.ext.resources['another'] = another
         self.policy.unpause({'view': self.view})
         self.assertEqual(len(self.native), 1)
         self.assertEqual(len(self.admitted), 1)

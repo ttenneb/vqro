@@ -15,12 +15,16 @@ def resource_identity(resource, entries, epoch):
     data = resource.get('data') if isinstance(resource.get('data'), dict) else {}
     agent = data.get('agent') if isinstance(data.get('agent'), dict) else {}
     native = agent.get('session') if isinstance(agent.get('session'), dict) else {}
+    host = agent.get('host') if isinstance(agent.get('host'), dict) else {}
+    execution_host = {key: host.get(key) for key in ('resource', 'id', 'provider', 'instance', 'incarnation', 'kind', 'owns_lifecycle')}
     if resource.get('kind') == 'terminal':
         entry = entries.get('doc/agents/terminals/' + str(resource.get('id'))) or {}
         value = entry.get('value') if isinstance(entry.get('value'), dict) else {}
         native = value.get('session') if isinstance(value.get('session'), dict) else {}
     return {'resource': resource.get('id'), 'kind': resource.get('kind'), 'provider': resource.get('provider'),
-            'host': resource.get('host'), 'core_epoch': epoch, 'epoch': agent.get('epoch'), 'session': native.get('id')}
+            'host': resource.get('host'), 'instance': resource.get('instance'), 'incarnation': resource.get('incarnation'),
+            'backend_ref': resource.get('backend_ref'), 'execution_host': execution_host,
+            'core_epoch': epoch, 'epoch': agent.get('epoch'), 'session': native.get('id')}
 
 
 def title(resource, resources):

@@ -48,7 +48,7 @@ class Pipeline(ElsewhereActions):
         raise AssertionError(name)
 
     def test_rich_actual_presenter_retries_once_and_calls_existing_unpause(self):
-        self.block(); self.other['state'] = 'finished'
+        self.block(); self.other['state'] = 'finished'; self.other['data']['agent']['lifecycle'] = 'ended'
         result = self.policy.unpause({'view': self.view})
         self.assertEqual(result['state'], 'unpaused')
         self.assertEqual(self.native, ['pi.restore'])
@@ -58,7 +58,7 @@ class Pipeline(ElsewhereActions):
         self.assertFalse(self.ext.value('view/here')['publication_paused'])
 
     def test_actual_unknown_reply_keeps_consumed_claim_across_click_and_epoch(self):
-        self.block(); self.other['state'] = 'finished'; self.native_outcome = 'unknown'
+        self.block(); self.other['state'] = 'finished'; self.other['data']['agent']['lifecycle'] = 'ended'; self.native_outcome = 'unknown'
         self.policy.unpause({'view': self.view})
         self.assertEqual(self.native, ['pi.restore'])
         self.assertFalse(self.admitted)
@@ -68,7 +68,7 @@ class Pipeline(ElsewhereActions):
         self.assertEqual(self.native, ['pi.restore'])
 
     def test_existing_admission_rejects_wrong_native_readback_even_after_resumed_reply(self):
-        self.block(); self.other['state'] = 'finished'; self.native_sid = 'wrong'
+        self.block(); self.other['state'] = 'finished'; self.other['data']['agent']['lifecycle'] = 'ended'; self.native_sid = 'wrong'
         self.policy.unpause_restored = self.original_unpause
         with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
         self.assertEqual(self.native, ['pi.restore'])
@@ -86,7 +86,7 @@ class Pipeline(ElsewhereActions):
         self.attempts.put(key, {'epoch': self.ext.epoch, 'view': self.view, 'source': 'old', 'state': 'claimed'})
         self.policy.record_elsewhere(self.view, self.record, 1, self.claim,
             elsewhere_refusal(self.record, [self.other], self.ext.entries), session_claim=key)
-        self.other['state'] = 'finished'
+        self.other.update(state='finished', exit={'exit_code': 0})
         self.policy.terminal_inventory = lambda: {'providers': {'remote': {'connected': True, 'synced': True}}, 'resources': {}}
         return original
 

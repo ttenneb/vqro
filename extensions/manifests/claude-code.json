@@ -5,7 +5,7 @@
   "requires":{"protocol":1,"client_features":["items","input","menu"]},
   "provides":["command/claude-code.restore","command/claude-code.new","command/claude-code.settings","command/claude-code.configure","view/claude-code-runtimes","view/claude-code-settings","view/accounts-choice-claude-code-new","doc/settings/claude-code","ability/vqro.agents","view/agent-*"],
   "needs":[{"cap":"ability/vqro.terminals","suggest":"herdr","why":"The headless bridge and native CLI execute in one backend-owned terminal"}],
-  "works_with":[{"cap":"doc/agent-restore/views/*","suggest":"agent-restore","without":"Reboot restore refuses missing durable records"},{"cap":"doc/settings/accounts-policy","suggest":"accounts","without":"Named-account choices default to ask"},
+  "works_with":[{"cap":"doc/agents/terminals/*","suggest":"coord","without":"Optional terminal identity guards have no terminal-session declaration."},{"cap":"doc/agent-restore/views/*","suggest":"agent-restore","without":"Reboot restore refuses missing durable records"},{"cap":"doc/settings/accounts-policy","suggest":"accounts","without":"Named-account choices default to ask"},
                 {"cap":"doc/settings/accounts","suggest":"accounts","without":"Native default login/settings remain unchanged"},
                 {"cap":"command/coord.request_route","suggest":"coord","without":"Human Control remains available; route initialization is unconfirmed and never replays the launch"},
                 {"cap":"command/coord.inbox.window","suggest":"coord","without":"Request routing remains unconfirmed, never a native launch retry"},

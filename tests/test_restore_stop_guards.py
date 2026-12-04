@@ -28,6 +28,20 @@ class StopGuards(unittest.TestCase):
         with self.assertRaises(VqroError): obj.stop(button['args'])
         self.assertFalse(any(name in ('resource.kill', 'resource.invoke') for name, _ in core.calls))
 
+    def test_observation_guard_changes_with_qualified_host_scope_or_incarnation(self):
+        resource = {'id': 'r2', 'kind': 'agent', 'provider': 'runtime', 'instance': 'instance-a',
+                    'incarnation': '', 'backend_ref': 'endpoint', 'data': {'agent': {'session': {'id': 'native'},
+                    'host': {'resource': 'host', 'id': 'process', 'provider': 'host-provider', 'instance': 'host-instance',
+                             'incarnation': '', 'kind': 'process', 'owns_lifecycle': True}}}}
+        guard = resource_identity(resource, {}, 'core-a')
+        for key, value in (('owns_lifecycle', False), ('resource', 'other-host'), ('instance', 'other-instance'), ('incarnation', 'new')):
+            old = resource['data']['agent']['host'][key]
+            resource['data']['agent']['host'][key] = value
+            self.assertNotEqual(guard, resource_identity(resource, {}, 'core-a'))
+            resource['data']['agent']['host'][key] = old
+        resource['incarnation'] = 'new'
+        self.assertNotEqual(guard, resource_identity(resource, {}, 'core-a'))
+
     def terminal(self):
         module, core = load('panes'); core.epoch = 'core-a'
         core.resources.pop('r2')
