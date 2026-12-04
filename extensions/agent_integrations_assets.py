@@ -77,14 +77,18 @@ class Assets:
         return Document(data).value
 
     @staticmethod
+    def _version_environment(value, home):
+        return {'HOME': str(home), 'PATH': os.environ.get('PATH', ''),
+                {'claude-code': 'CLAUDE_CONFIG_DIR', 'pi': 'PI_CODING_AGENT_DIR', 'codex': 'CODEX_HOME'}[value['family']]: value['config_dir']}
+
+    @staticmethod
     def _version(value, home):
         # Explicit Preview is the only caller; --version is not run in the background or during discovery.
         # A selected literal executable is not a shell alias; no inherited Herdr/session credentials.
         if sys.platform not in ('linux', 'darwin'):
             raise Unsupported('native integration version probing unsupported on this platform')
         value = profile(value)
-        env = {'HOME': str(home), 'PATH': os.environ.get('PATH', ''),
-               {'claude-code': 'CLAUDE_CONFIG_DIR', 'pi': 'PI_CODING_AGENT_DIR', 'codex': 'CODEX_HOME'}[value['family']]: value['config_dir']}
+        env = Assets._version_environment(value, home)
         query = value.get('_version_query_argv')
         if not isinstance(query, list) or query != value['executable_argv'] + ['--version']:
             raise Unsupported('version query requires an explicitly qualified executable prefix')
@@ -239,8 +243,128 @@ class Assets:
         return {'profile': value, 'asset': {'path': target, 'sha256': digest(expected), 'size': len(expected)},
                 'sources': [source], 'version': versions[0], 'autoload': autoload}
 
+    def _build_package(self, value, store, home):
+        """Explicit owner Preview only; shared custody/compiler, never discovery or resume."""
+        from vqro_plugin import FEATURES, parse_registry, feature_projection
+        from vqro_plugin_plan import package_manifest, package_bundle, native_plan
+        from native_executable_identity import capture
+        if sys.platform not in ('linux', 'darwin') or value['native_mode'] != 'tui':
+            raise Unsupported('package native layout unsupported on this platform/mode')
+        catalogue = self._catalogue()
+        row = catalogue.get('runtimes', {}).get(value['runtime']) if catalogue.get('v') == 2 else None
+        if not isinstance(row, dict) or not isinstance(row.get('package'), dict):
+            raise Unsupported('reviewed package catalogue unavailable')
+        declared = row['package']
+        candidate = dict(value, enabled=False, lifecycle_qualified=False,
+                         package={key: declared.get(key) for key in ('id', 'version')},
+                         installed_asset_revision=declared.get('asset_revision'))
+        initial_receipt, receipt = store._json(store.receipt(value), with_snapshot=True)
+        updating = bool(receipt and receipt.get('state') in ('installed-unobserved', 'installed; awaiting native trust'))
+        if receipt:
+            if not updating and not (receipt.get('state') == 'off' or receipt.get('state') == 'revoked-loaded'
+                                      and receipt.get('cleanup_complete') is True):
+                raise Unsupported('inspect partial package receipt before another Preview')
+            if updating and receipt.get('profile', {}).get('v') != 2:
+                raise Unsupported('explicitly remove the legacy observer before package migration')
+            if candidate['revision'] < receipt['profile']['revision']:
+                raise Unsupported('selected revision is older than its ownership receipt')
+        parsed = parse_registry({'v': 2, 'profiles': [candidate]})['profiles'][candidate['id']]
+        manifest = package_manifest(parsed, catalogue)
+        platform = 'macos' if sys.platform == 'darwin' else sys.platform
+        query = row.get('version_query_argv')
+        prefix = candidate['executable_argv']
+        if not (len(prefix) == 1 and query == ['{executable}', '--version'] or len(prefix) == 2
+                and query == ['{executable}', '{script}', '--version'] and prefix in row.get('qualified_prefixes', [])):
+            raise Unsupported('approved executable prefix qualification missing')
+        layouts = row.get('install_layouts')
+        layouts = [layout for layout in layouts if isinstance(layout, dict)
+                   and layout.get('runtime') == parsed['runtime']
+                   and layout.get('asset_revision') == parsed['installed_asset_revision']
+                   and self._qualified(layout, layout.get('version_stdout'), platform, parsed['native_mode'])
+                   ] if isinstance(layouts, list) and len(layouts) <= 64 else []
+        if not layouts:
+            raise Unsupported('reviewed package install layout is pending; no version query')
+        sources = [self.catalogue_source] if self.catalogue_source else []
+        source_bytes = {}
+        for asset in manifest['assets']:
+            path = self.root / asset['path']  # EXACT Assets.root-relative preserved tree, no fallback
+            snapshot = self.files.read(path)
+            data = self.files.bytes(snapshot)
+            bound = 128 * 1024 * 1024 if asset['role'] == 'reporter' else 128 * 1024
+            if data is None or not 0 < len(data) <= bound or digest(data) != asset['sha256']:
+                raise Unsupported('measured package source missing/changed')
+            source_bytes[asset['path']] = data
+            if asset['role'] == 'reporter': snapshot.pop('data', None)
+            sources.append({'path': str(path), 'snapshot': snapshot, 'content': asset['role'] != 'reporter'})
+        named = {}
+        if parsed['family'] == 'pi':
+            sources.extend(self.installed_autoload(candidate))
+            # Snapshot membership from a retained directory descriptor; never delete human extras.
+            from contextlib import ExitStack
+            with ExitStack() as stack:
+                parent, links = self.files._parent(Path(candidate['config_dir']) / 'extensions/vqro/index.ts', stack)
+                if parent is not None:
+                    fresh = os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                    try: names = set(os.listdir(fresh))
+                    finally: os.close(fresh)
+                    if names not in (set(), {'index.ts'}):
+                        raise Unsupported('native package entry directory contains extra entries')
+                    self.files._verify(links)
+            path = Path(candidate['config_dir']) / 'extensions/vqro/index.ts'
+            named['index.ts'] = self.files.read(path)
+            sources.append({'path': str(path), 'snapshot': named['index.ts']})
+        else:
+            names = ('config.toml', 'hooks.json') if parsed['family'] == 'codex' else ('settings.json',)
+            for name in names:
+                path = Path(candidate['config_dir']) / name
+                named[name] = self.files.read(path)
+                sources.append({'path': str(path), 'snapshot': named[name]})
+        bundle = package_bundle(parsed, catalogue, source_bytes, str(store.root.parent))
+        compiled = native_plan(parsed, bundle, named, update=updating)
+        if updating and candidate['revision'] == receipt['profile']['revision']:
+            plan = store.preview(candidate, [])
+            if 'already_installed' not in plan:
+                raise Unsupported('an explicit newer revision is required for a package update')
+            self.installed(dict(candidate, enabled=True), store)  # same complete readonly verifier; NO query
+            if self.files.read(store.receipt(value)) != initial_receipt:
+                raise Unsupported('receipt changed during unchanged package verification')
+            plan.update(sources=sources, native_version=candidate['installed_native_tuple']['version_stdout'],
+                        features={}, verify_installed=True, resume=[])
+            return plan
+        env = self._version_environment(candidate, home)
+        before_image = capture(prefix, env=env)
+        version = self.version_runner(dict(candidate, _version_query_argv=prefix + ['--version']), home)
+        images = capture(prefix, env=env, expected=before_image)
+        matching = [layout for layout in layouts if layout['version_stdout'] == version]
+        if len(matching) != 1:
+            raise Unsupported('selected native version has no unique reviewed install layout')
+        candidate['installed_native_tuple'] = {'runtime': parsed['runtime'], 'version_stdout': version,
+            'platform': platform, 'native_mode': parsed['native_mode'], 'activation_source': 'installed',
+            'profile_revision': candidate['revision'], 'asset_revision': candidate['installed_asset_revision'],
+            'executable_identity': images}
+        parsed = parse_registry({'v': 2, 'profiles': [candidate]})['profiles'][candidate['id']]
+        facts = dict(candidate['installed_native_tuple'])
+        projections = {feature: feature_projection(dict(parsed, enabled=True), feature, catalogue, facts) for feature in FEATURES}
+        if any(parsed['features'][feature] and not projections[feature]['admitted'] for feature in ('testing', 'accounts')):
+            raise Unsupported('selected client-only feature is not natively qualified')
+        plan = store.preview(candidate, compiled['writes'], fragments=compiled['fragments'],
+                             owner_command=compiled['owner_command'], update=updating)
+        if plan['receipt_before'] != initial_receipt:
+            raise Unsupported('receipt changed while deriving package Preview')
+        plan.update(sources=sources, native_version=version, features=projections, package_manifest=manifest,
+                    executable_identity={'prefix': prefix, 'expected': images, 'env': env}, verify_installed=True,
+                    qualification={key: matching[0][key] for key in ('native_execution', 'native_mode', 'resume', 'platform')},
+                    resume=prefix + {'pi': ['--session', '<exact native file>'], 'claude-code': ['--resume', '<exact native id>'],
+                                     'codex': ['resume', '<exact native id>']}[parsed['family']])
+        return plan
+
     def build(self, value, store, home):
         value = profile(value)
+        if value['v'] == 2:
+            from vqro_plugin import PluginPolicyError
+            from native_executable_identity import NativeIdentityError
+            try: return self._build_package(value, store, home)
+            except (PluginPolicyError, NativeIdentityError) as error: raise Unsupported(str(error)) from None
         if value['native_mode'] != 'tui':
             raise Unsupported('only explicit hand-typed TUI profiles can be readied here; missing/RPC mode proof cannot qualify them')
         catalogue = self._catalogue()
