@@ -167,10 +167,12 @@ def _copy_regular(source, destination, executable, remaining):
             return {'sha256': digest.hexdigest(), 'size': size, 'executable': executable, '_identity': identity}
 
 
-def stage_bundle(root, nonce, files, executables=(), *, metadata=None):
-    """Stage exact files and optional bounded v2 metadata under the existing private root."""
+def stage_bundle(root, nonce, files, executables=(), *, metadata=None, purpose=None):
+    """Stage exact bytes; v3 fresh launches have a distinct sealed purpose from v2 restore."""
+    if purpose is not None and (purpose != 'installed-launch' or metadata is None):
+        raise ValueError('invalid bundle purpose')
     if metadata is not None:
-        if not isinstance(metadata, dict) or len(metadata) > 16 or set(metadata) & {'v', 'nonce', 'files'}:
+        if not isinstance(metadata, dict) or len(metadata) > 16 or set(metadata) & {'v', 'nonce', 'files', 'purpose'}:
             raise ValueError('invalid reserved bundle metadata')
         encoded_metadata = json.dumps(metadata, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
         if len(encoded_metadata) > MAX_MANIFEST_BYTES:
@@ -223,7 +225,9 @@ def stage_bundle(root, nonce, files, executables=(), *, metadata=None):
                 identities[name] = record.pop('_identity')
                 records.append({'path': name, **record})
                 total += record['size']
-            manifest = {'v': 1 if metadata is None else 2, 'nonce': nonce, 'files': records}
+            manifest = {'v': 3 if purpose == 'installed-launch' else 1 if metadata is None else 2, 'nonce': nonce, 'files': records}
+            if purpose is not None:
+                manifest['purpose'] = purpose
             if metadata is not None:
                 manifest.update(metadata)
             encoded = (json.dumps(manifest, sort_keys=True,
