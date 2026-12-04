@@ -15,7 +15,7 @@ import shutil
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, command_payload
 from vqro_display import label
-from agent_integrations_assets import Assets, Unsupported, collisions, defaults
+from agent_integrations_assets import Assets, LegacyUpdateAvailable, Unsupported, collisions, defaults
 from agent_integrations_store import Store, REGISTRY, MAX_PROFILES, profile, UnsupportedConfigDirectory
 from vqro_plugin import FEATURES, PACKAGES, parse_registry, feature_projection, installed_facts, migrate_registry, binding_for
 
@@ -211,6 +211,9 @@ class Integrations:
                     items.append({'type': 'text', 'text': 'Legacy observer: identity only; no plugin features implied.'})
                     items.append({'text': 'Revoke/remove legacy observer and prepare identity-only upgrade',
                                   'command': 'agent-integrations.upgrade', 'args': {'id': value['id']}})
+                    if value['enabled']:
+                        items.append({'text': 'Preview installed observer / check for upgrade',
+                                      'command': 'agent-integrations.preview', 'args': {'id': value['id']}})
                 if value['v'] == 1 and value['enabled'] and not value['lifecycle_qualified']:
                     items.append({'type': 'text', 'style': 'warn', 'text': 'End/liveness is not qualified; start-only identity is not automatic-restore eligibility.'})
                 if observed:
@@ -360,10 +363,15 @@ class Integrations:
             try:
                 plan = self.assets.build(candidate, self.store, self.home)
             except (Unsupported, NotImplementedError) as error:
-                self.ext.publish('agent-integrations.preview', {'title': 'Not supported yet', 'items': [
-                    {'type': 'text', 'style': 'warn', 'text': label(str(error), 2048)},
-                    {'type': 'text', 'text': 'No files changed. No hook trust or feature policy bypassed.'}]})
-                return {'state': 'unsupported', 'client': {'popup': {'view': 'agent-integrations.preview', 'width': 120}}}
+                updating_legacy = value['v'] == 1 and isinstance(error, LegacyUpdateAvailable)
+                rows = [{'type': 'text', 'style': 'warn', 'text': label(str(error), 2048)},
+                        {'type': 'text', 'text': 'No files changed. No hook trust or feature policy bypassed.'}]
+                if updating_legacy:
+                    rows.append({'text': 'Update available: upgrade to the vqro plugin',
+                                 'command': 'agent-integrations.upgrade', 'args': {'id': value['id']}})
+                self.ext.publish('agent-integrations.preview', {'title': 'Update available' if updating_legacy else 'Not supported yet', 'items': rows})
+                return {'state': 'update-available' if updating_legacy else 'unsupported',
+                        'client': {'popup': {'view': 'agent-integrations.preview', 'width': 120}}}
             token = uuid.uuid4().hex
             plan['registry_version'] = self.ext.version(REGISTRY)
             plan['original_profile'] = value

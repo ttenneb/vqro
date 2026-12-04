@@ -113,6 +113,9 @@ def contents(root, binary, platform):
     """
     files = legacy_contents(root, binary, platform)
     legacy = json.loads(files.pop('agent-integrations-assets.json')[0])
+    for row in legacy['runtimes'].values():
+        used = row['plugin'] if row['family'] == 'pi' else row['reporter']
+        row['asset_revision'] = 'observer-v1-' + used['sha256']
     reporter = 'observer-bin/vqro-session-report'
     old_reporter = reporter + ('.exe' if platform == 'win32' else '')
     files[reporter] = files[old_reporter]

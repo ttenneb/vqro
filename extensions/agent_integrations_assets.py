@@ -32,6 +32,10 @@ class Unsupported(ValueError):
     pass
 
 
+class LegacyUpdateAvailable(Unsupported):
+    """A changed used legacy asset needs the explicit Settings upgrade, not reinstall."""
+
+
 def defaults(home, environment, *, on_unsupported=None):
     home = absolute(home)
     result = []
@@ -383,6 +387,28 @@ class Assets:
         if catalogue.get('v') != 1 or not isinstance(catalogue.get('runtimes'), dict):
             raise Unsupported('observer asset catalogue version unsupported')
         declaration = catalogue['runtimes'].get(value.get('runtime'))
+        retained_revision, retained_receipt = None, None
+        legacy_receipt_snapshot, existing = store._json(store.receipt(value), with_snapshot=True)
+        if existing and existing.get('state') in ('installed-unobserved', 'installed; awaiting native trust') and isinstance(declaration, dict):
+            # Validate the actual old profile, owned bytes and marker before retaining an
+            # opaque historical token (old tokens also hashed unrelated runtime assets).
+            verified = store.preview(value, [])['already_installed']
+            if verified != existing or store.files.read(store.receipt(value)) != legacy_receipt_snapshot:
+                raise Unsupported('legacy receipt changed during retained asset verification')
+            retained_receipt = verified
+            available, _ = self._source(declaration.get('plugin' if value['family'] == 'pi' else 'reporter'),
+                                        reporter=value['family'] != 'pi')
+            target = str(store.root / 'bin/vqro-session-report')
+            if value['family'] == 'pi':
+                if available.count(SENTINEL.encode()) != 1:
+                    raise Unsupported('Pi observer configuration sentinel changed')
+                config = {'profile': value['id'], 'profile_revision': value['revision'], 'activation_path': str(store.marker(value))}
+                available = available.replace(SENTINEL.encode(), json.dumps(config, ensure_ascii=False).encode())
+                target = str(Path(value['config_dir']) / 'extensions/vqro-session.ts')
+            owned = [row for row in verified['files'] if row['role'] == 'asset' and row['path'] == target]
+            if len(owned) != 1 or owned[0]['after_sha256'] != digest(available):
+                raise LegacyUpdateAvailable('update available: upgrade to the vqro plugin')
+            retained_revision = value['installed_asset_revision']
         platform = 'macos' if sys.platform == 'darwin' else sys.platform
         if (not isinstance(declaration, dict) or declaration.get('family') != value['family']
                 or declaration.get('qualified') is not True or not isinstance(declaration.get('versions'), list) or not declaration['versions']
@@ -409,7 +435,7 @@ class Assets:
         revision = declaration.get('asset_revision')
         if not isinstance(revision, str) or not revision or len(revision.encode()) > 256:
             raise Unsupported('observer asset revision missing')
-        value = dict(value, installed_asset_revision=revision,
+        value = dict(value, installed_asset_revision=retained_revision or revision,
                      lifecycle_qualified=declaration.get('lifecycle_qualified') is True and evidence[0]['native_execution'] == 'private-native')
         writes, sources, fragments, owner_command = [], ([self.catalogue_source] if self.catalogue_source else []) + [source], {}, None
         marker = str(store.marker(value))
@@ -419,6 +445,9 @@ class Assets:
         existing = store._json(store.receipt(value))
         if existing and existing.get('state') in ('installed-unobserved', 'installed; awaiting native trust'):
             plan = store.preview(value, [])
+            if retained_receipt is not None and (plan.get('already_installed') != retained_receipt
+                    or store.files.read(store.receipt(value)) != legacy_receipt_snapshot):
+                raise Unsupported('legacy receipt changed during unchanged Preview')
             plan.update(sources=sources, native_version=version, resume=resume,
                         qualification={key: evidence[0][key] for key in ('native_execution', 'native_mode', 'resume', 'platform')})
             return plan

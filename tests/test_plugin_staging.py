@@ -29,6 +29,90 @@ class Staging(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.f = self.fixture
 
+    def old_install(self):
+        # Keep the HISTORICAL producer unchanged: its token hashes ALL three inputs,
+        # not the new per-runtime producer (which would hide the compatibility gap).
+        files = assets.legacy_contents(self.f.source, self.f.binary, 'linux')
+        historical = 'observer-v1-' + assets.digest(self.f.binary.read_bytes()
+            + (self.f.source / 'extensions/vqro-session.ts').read_bytes()
+            + (self.f.source / 'extensions/observer-qualifications.json').read_bytes())
+        old = json.loads(files['agent-integrations-assets.json'][0])
+        self.assertTrue(all(row['asset_revision'] == historical for row in old['runtimes'].values()))
+        for name, (data, mode) in files.items():
+            path = self.f.destination / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data); path.chmod(mode)
+        native = self.f.root / 'old-native'; native.mkdir(mode=0o700)
+        store = Store(self.f.root / 'old-state')
+        value = {'v': 1, 'id': 'old', 'revision': 1, 'family': 'pi', 'runtime': 'pi',
+                 'integration': 'identity-only', 'native_mode': 'tui', 'executable_argv': ['private-pi'],
+                 'config_dir': str(native), 'enabled': False, 'installed_asset_revision': ''}
+        old_assets = Assets(self.f.destination, version_runner=lambda value, home: '0.87.0')
+        record = store.install(old_assets.build(value, store, self.f.root), lambda profile: None)
+        current = dict(record['profile'], enabled=True)
+        self.assertEqual(current['installed_asset_revision'], historical)
+        return current, store, native
+
+    def test_historical_global_token_survives_reporter_only_publication(self):
+        value, store, native = self.old_install()
+        before = (native / 'extensions/vqro-session.ts').read_bytes()
+        receipt = store.receipt(value).read_bytes()
+        self.f.binary.write_bytes(self.f.binary.read_bytes() + b'\nnew reporter build')
+        self.f.install(platform='linux')
+        current = Assets(self.f.destination, version_runner=lambda value, home: '0.87.0')
+        self.assertEqual(current.installed(value, store)['asset']['sha256'], assets.digest(before))
+        plan = current.build(value, store, self.f.root)
+        self.assertIn('already_installed', plan)
+        self.assertEqual(plan['profile']['installed_asset_revision'], value['installed_asset_revision'])
+        self.assertEqual(store.receipt(value).read_bytes(), receipt)
+        self.assertEqual((native / 'extensions/vqro-session.ts').read_bytes(), before)
+
+    def test_historical_retention_does_not_borrow_a_later_receipt_cut(self):
+        value, store, native = self.old_install()
+        before = (native / 'extensions/vqro-session.ts').read_bytes()
+        self.f.install(platform='linux')
+        def drift(profile, home):
+            path = store.receipt(value)
+            receipt = json.loads(path.read_bytes()); receipt['private-fixture-drift'] = True
+            path.write_text(json.dumps(receipt))
+            return '0.87.0'
+        current = Assets(self.f.destination, version_runner=drift)
+        with self.assertRaisesRegex(ValueError, 'legacy receipt changed'):
+            current.build(value, store, self.f.root)
+        self.assertEqual((native / 'extensions/vqro-session.ts').read_bytes(), before)
+
+    def test_new_legacy_revisions_depend_only_on_used_runtime_asset(self):
+        before = json.loads(assets.contents(self.f.source, self.f.binary, 'linux')['agent-integrations-assets.json'][0])['legacy_identity']
+        self.f.binary.write_bytes(self.f.binary.read_bytes() + b'\nnew reporter build')
+        after = json.loads(assets.contents(self.f.source, self.f.binary, 'linux')['agent-integrations-assets.json'][0])['legacy_identity']
+        for runtime in ('pi', 'pi1'):
+            self.assertEqual(before['runtimes'][runtime]['asset_revision'], after['runtimes'][runtime]['asset_revision'])
+        for runtime in ('claude', 'codex'):
+            self.assertNotEqual(before['runtimes'][runtime]['asset_revision'], after['runtimes'][runtime]['asset_revision'])
+
+    def test_changed_used_source_offers_explicit_upgrade_without_removing_old_install(self):
+        value, store, native = self.old_install()
+        before = (native / 'extensions/vqro-session.ts').read_bytes()
+        receipt, marker = store.receipt(value).read_bytes(), store.marker(value).read_bytes()
+        path = self.f.source / 'extensions/vqro-session.ts'
+        path.write_bytes(path.read_bytes() + b'\n// new used observer source\n')
+        self.f.install(platform='linux')
+        core = FakeCore('agent-integrations'); core.info = {'state_dir': str(store.root.parent)}
+        core.entries[REGISTRY] = {'version': 1, 'value': {'v': 1, 'profiles': [value]}}
+        app = Integrations(core, home=self.f.root, environment={'PATH': ''}, store=store)
+        app.assets.root = self.f.destination
+        app.assets.version_runner = lambda *args: self.fail('no version query for changed used source')
+        result = app.preview({'id': 'old'})
+        self.assertEqual(result['state'], 'update-available')
+        rows = core.live['agent-integrations.preview']['items']
+        self.assertTrue(any(row.get('command') == 'agent-integrations.upgrade' and
+                            row.get('text') == 'Update available: upgrade to the vqro plugin' for row in rows))
+        self.assertTrue(app.selected('old')[0]['enabled'])
+        self.assertEqual(app.selected('old')[0]['revision'], value['revision'])
+        self.assertEqual(store.receipt(value).read_bytes(), receipt)
+        self.assertEqual(store.marker(value).read_bytes(), marker)
+        self.assertEqual((native / 'extensions/vqro-session.ts').read_bytes(), before)
+
     def test_finite_measured_closure_and_no_qualification_transfer(self):
         files = assets.contents(self.f.source, self.f.binary, 'linux')
         catalogue = json.loads(files['agent-integrations-assets.json'][0])
