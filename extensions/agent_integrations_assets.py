@@ -76,6 +76,18 @@ class Assets:
         self.catalogue_source = {'path': str(self.root / CATALOGUE), 'snapshot': snapshot}
         return Document(data).value
 
+    def _legacy_catalogue(self):
+        """Select explicit compatibility data without narrowing the outer CAS witness."""
+        catalogue = self._catalogue()
+        if isinstance(catalogue, dict) and catalogue.get('v') == 2:
+            legacy = catalogue.get('legacy_identity')
+            if (type(catalogue.get('v')) is not int or not isinstance(legacy, dict)
+                    or type(legacy.get('v')) is not int or legacy['v'] != 1
+                    or not isinstance(legacy.get('runtimes'), dict)):
+                raise Unsupported('packaged legacy identity projection is unavailable/malformed')
+            return legacy
+        return catalogue
+
     @staticmethod
     def _version_environment(value, home):
         return {'HOME': str(home), 'PATH': os.environ.get('PATH', ''),
@@ -207,7 +219,7 @@ class Assets:
         if (not value['enabled'] or not value['lifecycle_qualified'] or value['native_mode'] != 'tui'
                 or value['runtime'] not in ('pi', 'pi1') or value['family'] != 'pi'):
             raise Unsupported('installed native restore profile is unqualified or disabled')
-        catalogue = self._catalogue()
+        catalogue = self._legacy_catalogue()
         declaration = catalogue.get('runtimes', {}).get(value['runtime']) if catalogue.get('v') == 1 else None
         platform = 'macos' if sys.platform == 'darwin' else sys.platform
         if (not isinstance(declaration, dict) or declaration.get('family') != value['family']
@@ -367,7 +379,7 @@ class Assets:
             except (PluginPolicyError, NativeIdentityError) as error: raise Unsupported(str(error)) from None
         if value['native_mode'] != 'tui':
             raise Unsupported('only explicit hand-typed TUI profiles can be readied here; missing/RPC mode proof cannot qualify them')
-        catalogue = self._catalogue()
+        catalogue = self._legacy_catalogue()
         if catalogue.get('v') != 1 or not isinstance(catalogue.get('runtimes'), dict):
             raise Unsupported('observer asset catalogue version unsupported')
         declaration = catalogue['runtimes'].get(value.get('runtime'))

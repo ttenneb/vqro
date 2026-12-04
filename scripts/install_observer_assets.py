@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Package reviewed observers; never run a runtime or edit a native profile.
+"""Stage measured plugin sources and retained legacy observer evidence.
 
+Never run a runtime or edit a native profile. New-package layout provenance is
+source/fixture-only; every native feature qualification remains empty.
 Like install_extension_tests.py, --check is read-only and publication uses individual
 same-directory replacements. It is not a multi-file atomic installation.
 """
@@ -29,7 +31,7 @@ def plain(path, *, directory=False):
     return path
 
 
-def contents(root, binary, platform):
+def legacy_contents(root, binary, platform):
     binary = plain(binary)
     if not binary.is_file() or not 0 < binary.stat().st_size <= MAX_REPORTER:
         raise ValueError('missing/oversize observer reporter')
@@ -81,6 +83,94 @@ def contents(root, binary, platform):
     return {reporter_path: (reporter, 0o755), 'vqro-session.ts': (plugin, 0o644),
             'observer-evidence/qualification.json': (proof, 0o644),
             'agent-integrations-assets.json': (catalogue, 0o644)}
+
+
+PI_ASSETS = (
+    'integrations/pi/vqro-plugin-entry.ts', 'integrations/pi/vqro-plugin.ts',
+    'integrations/pi/vqro-plugin-metadata.ts', 'extensions/vqro-session.ts',
+    'integrations/pi/vqro-pull.ts', 'integrations/pi/vqro-testing.ts',
+    'extensions/pi_accounts/index.mjs', 'extensions/pi_accounts/provider.mjs',
+)
+PACKAGE_ROWS = {'pi': ('pi', 'vqro.pi', '0.87.0'), 'pi1': ('pi', 'vqro.pi1', '1.5.2'),
+                'claude': ('claude-code', 'vqro.claude-code', '2.1.329'),
+                'codex': ('codex', 'vqro.codex', 'codex-cli 0.170.0')}
+FEATURES = ('identity_restore', 'state', 'inbox', 'testing', 'accounts', 'shared_tasks')
+
+
+def source_bytes(root, name, limit=128 * 1024):
+    with plain(root / name).open('rb') as stream:
+        data = stream.read(limit + 1)
+    if not 0 < len(data) <= limit:
+        raise ValueError(f'package source missing/oversize: {name}')
+    return data
+
+
+def contents(root, binary, platform):
+    """Stage the exact v2 tree, retaining the independently measured v1 projection.
+
+    Layout records describe source/fixture-tested WRITES only. They are deliberately
+    separate from every feature's empty native qualification list.
+    """
+    files = legacy_contents(root, binary, platform)
+    legacy = json.loads(files.pop('agent-integrations-assets.json')[0])
+    reporter = 'observer-bin/vqro-session-report'
+    old_reporter = reporter + ('.exe' if platform == 'win32' else '')
+    files[reporter] = files[old_reporter]
+    for name in PI_ASSETS:
+        files[name] = (source_bytes(root, name), 0o644)
+    entry = files[PI_ASSETS[0]][0]
+    if any(entry.count(marker) != 1 for marker in
+           (b'/* VQRO_PLUGIN_CONFIG */ null', b'/* VQRO_PLUGIN_PACKAGE_ROOT */ null')):
+        raise ValueError('package entry sentinel changed')
+    # Ship inspectable layout provenance, not references into an unstaged source tree.
+    evidence = 'plugin-evidence/install-layouts.json'
+    grammar = {}
+    for name in ('vqro_plugin_plan.py', 'claude_plugin.py', 'codex_plugin.py'):
+        path = 'plugin-evidence/' + name
+        data = source_bytes(root, 'extensions/' + name)
+        files[path] = (data, 0o644)
+        grammar[path] = digest(data)
+    references = {}
+    for kind, name in (('controls', 'tests/test_plugin_staging.py'), ('gate_source', 'scripts/check.sh'),
+                       ('contract', 'docs/spec/vqro-plugin-v0.md')):
+        path = 'plugin-evidence/' + Path(name).name
+        data = source_bytes(root, name)
+        files[path] = (data, 0o644)
+        references[kind] = {'path': path, 'sha256': digest(data)}
+    proof = json.dumps({'v': 1, 'scope': 'source/fixture write layouts ONLY; no native events, feature, lifecycle, resume or loader qualification',
+                        'grammar_sha256': grammar, 'source_references': references,
+                        'results': 'source oracles only; actual scoped review and gate receipts are separate',
+                        'platform_labels': ['linux', 'macos'],
+                        'native_execution': 'fixture-only', 'resume': 'unqualified'}, sort_keys=True).encode() + b'\n'
+    files[evidence] = (proof, 0o644)
+    revision = 'vqro-plugin-v0-' + digest(json.dumps(
+        {name: digest(data) for name, (data, _) in sorted(files.items())}, sort_keys=True).encode())
+    rows = {}
+    for runtime, (family, package_id, version) in PACKAGE_ROWS.items():
+        names = PI_ASSETS if family == 'pi' else (reporter,)
+        assets = [{'path': name, 'sha256': digest(files[name][0]),
+                   'role': 'reporter' if name == reporter else 'entry' if name == PI_ASSETS[0] else 'module',
+                   'mode': 0o700 if name == reporter else 0o600} for name in names]
+        features = {feature: {'default': feature in ('identity_restore', 'state', 'inbox'),
+                              'support': 'locked_off' if feature == 'shared_tasks' else 'unavailable'
+                              if (feature == 'accounts' and runtime != 'pi1' or feature == 'inbox' and runtime == 'codex')
+                              else 'candidate', 'qualification': []} for feature in FEATURES}
+        layouts = []
+        if platform in ('linux', 'macos'):
+            layouts.append({'runtime': runtime, 'version_stdout': version, 'platform': platform,
+                            'native_mode': 'tui', 'asset_revision': revision,
+                            'source': {'path': 'plugin-evidence/vqro_plugin_plan.py',
+                                       'sha256': grammar['plugin-evidence/vqro_plugin_plan.py']},
+                            'events': dict.fromkeys(('start', 'end', 'unknown'), evidence),
+                            'tests': evidence, 'gate': evidence, 'reviews': [evidence],
+                            'native_trust': {'state': 'awaiting-human' if runtime == 'codex' else 'not-applicable', 'evidence': []},
+                            'native_execution': 'fixture-only', 'resume': 'unqualified'})
+        rows[runtime] = {'family': family, 'package': {'id': package_id, 'version': '0.1.0', 'asset_revision': revision},
+                         'version_query_argv': ['{executable}', '--version'], 'qualified_prefixes': [],
+                         'assets': assets, 'install_layouts': layouts, 'features': features}
+    catalogue = {'v': 2, 'runtimes': rows, 'legacy_identity': legacy}
+    files['agent-integrations-assets.json'] = (json.dumps(catalogue, indent=2).encode() + b'\n', 0o644)
+    return files
 
 
 def install(root, binary, destination, *, check=False, platform=None):

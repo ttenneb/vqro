@@ -1,0 +1,195 @@
+"""Private source staging and layout-label fixtures; NEVER native qualification.
+
+The macos label exercises contract/grammar only on this test host, not macOS I/O.
+Only private dummy images and a fake version runner are used. No native command runs.
+"""
+import copy
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest import mock
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'extensions')]
+import test_install_observer_assets as source
+assets = source.assets
+from test_vqro_plugin_plan import fixture
+from agent_fixture import FakeCore
+from agent_integrations import Integrations
+from agent_integrations_assets import Assets
+from agent_integrations_store import REGISTRY, Store
+import vqro_plugin_plan as compiler
+from vqro_plugin import PACKAGES
+
+
+class Staging(unittest.TestCase):
+    def setUp(self):
+        self.fixture = source.Packaging()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.f = self.fixture
+
+    def test_finite_measured_closure_and_no_qualification_transfer(self):
+        files = assets.contents(self.f.source, self.f.binary, 'linux')
+        catalogue = json.loads(files['agent-integrations-assets.json'][0])
+        self.assertEqual(catalogue['v'], 2)
+        self.assertEqual(catalogue['legacy_identity']['v'], 1)
+        self.assertEqual(set(assets.PI_ASSETS), compiler.PI_ASSETS)
+        for runtime, row in catalogue['runtimes'].items():
+            self.assertEqual((row['family'], row['package']['id']), PACKAGES[runtime])
+            self.assertEqual({a['path'] for a in row['assets']}, compiler.ALLOWED_ASSETS[runtime])
+            for asset in row['assets']:
+                self.assertEqual(asset['sha256'], assets.digest(files[asset['path']][0]))
+                self.assertEqual(asset['mode'], 0o700 if asset['role'] == 'reporter' else 0o600)
+            self.assertTrue(all(not feature['qualification'] for feature in row['features'].values()))
+            self.assertTrue(all(layout['native_execution'] == 'fixture-only' and layout['resume'] == 'unqualified'
+                                for layout in row['install_layouts']))
+            self.assertEqual(row['qualified_prefixes'], [])
+
+    def test_every_measured_module_change_changes_revision_without_native_promotion(self):
+        before = json.loads(assets.contents(self.f.source, self.f.binary, 'linux')['agent-integrations-assets.json'][0])
+        for name in assets.PI_ASSETS:
+            path = self.f.source / name
+            data = path.read_bytes()
+            path.write_bytes(data + b'\n// private source drift\n')
+            after = json.loads(assets.contents(self.f.source, self.f.binary, 'linux')['agent-integrations-assets.json'][0])
+            path.write_bytes(data)
+            self.assertNotEqual(before['runtimes']['pi']['package']['asset_revision'],
+                                after['runtimes']['pi']['package']['asset_revision'])
+            self.assertTrue(all(not f['qualification'] for row in after['runtimes'].values() for f in row['features'].values()))
+
+    def test_missing_linked_source_or_duplicate_entry_marker_refuses_before_publish(self):
+        path = self.f.source / assets.PI_ASSETS[0]
+        original = path.read_bytes()
+        path.write_bytes(original + b'/* VQRO_PLUGIN_CONFIG */ null')
+        with self.assertRaises(ValueError): self.f.install(platform='linux')
+        self.assertFalse(self.f.destination.exists())
+        path.unlink()
+        with self.assertRaises(FileNotFoundError): self.f.install(platform='linux')
+        path.symlink_to(self.f.binary)
+        with self.assertRaises(ValueError): self.f.install(platform='linux')
+        self.assertFalse(self.f.destination.exists())
+
+    def test_packaged_layout_provenance_is_inspectable_source_not_native_results(self):
+        files = assets.contents(self.f.source, self.f.binary, 'linux')
+        proof = json.loads(files['plugin-evidence/install-layouts.json'][0])
+        self.assertIn('source oracles only', proof['results'])
+        for path, sha in proof['grammar_sha256'].items():
+            self.assertEqual(assets.digest(files[path][0]), sha)
+        for reference in proof['source_references'].values():
+            self.assertEqual(assets.digest(files[reference['path']][0]), reference['sha256'])
+        self.assertEqual(proof['native_execution'], 'fixture-only')
+
+    def test_existing_legacy_install_remains_verifiable_and_previewable(self):
+        self.f.install(platform='linux')
+        catalogue = json.loads((self.f.destination / 'agent-integrations-assets.json').read_bytes())
+        native = self.f.root / 'legacy-native'; native.mkdir(mode=0o700)
+        store = Store(self.f.root / 'legacy-state')
+        value = {'v': 1, 'id': 'legacy', 'revision': 1, 'family': 'pi', 'runtime': 'pi',
+                 'integration': 'identity-only', 'native_mode': 'tui', 'executable_argv': ['private-pi'],
+                 'config_dir': str(native), 'enabled': False, 'installed_asset_revision': ''}
+        legacy = Assets(self.f.destination, catalogue=catalogue['legacy_identity'], version_runner=lambda value, home: '0.87.0')
+        record = store.install(legacy.build(value, store, self.f.root), lambda profile: None)
+        current = dict(record['profile'], enabled=True)
+        before = (native / 'extensions/vqro-session.ts').read_bytes()
+        mixed = Assets(self.f.destination, version_runner=lambda value, home: '0.87.0')
+        self.assertEqual(mixed.installed(current, store)['asset']['sha256'], assets.digest(before))
+        self.assertIn('already_installed', mixed.build(current, store, self.f.root))
+        self.assertEqual((native / 'extensions/vqro-session.ts').read_bytes(), before)
+
+    def test_legacy_projection_is_explicit_validated_and_never_guessed_from_v2_rows(self):
+        files = assets.contents(self.f.source, self.f.binary, 'linux')
+        catalogue = json.loads(files['agent-integrations-assets.json'][0])
+        good = catalogue['legacy_identity']
+        self.assertIs(Assets(self.f.destination, catalogue=good)._legacy_catalogue(), good)
+        for legacy in (None, {}, [], {'v': 2, 'runtimes': good['runtimes']},
+                       {'v': True, 'runtimes': good['runtimes']}, {'v': 1, 'runtimes': []}):
+            candidate = dict(catalogue, legacy_identity=legacy)
+            with self.subTest(legacy=legacy), self.assertRaisesRegex(ValueError, 'legacy identity projection'):
+                Assets(self.f.destination, catalogue=candidate)._legacy_catalogue()
+        candidate = dict(catalogue); candidate.pop('legacy_identity')
+        with self.assertRaisesRegex(ValueError, 'legacy identity projection'):
+            Assets(self.f.destination, catalogue=candidate)._legacy_catalogue()
+
+    def test_legacy_plan_keeps_outer_catalogue_cas_when_only_v2_rows_drift(self):
+        self.f.install(platform='linux')
+        native = self.f.root / 'legacy-cas-native'; native.mkdir(mode=0o700)
+        value = {'v': 1, 'id': 'legacy', 'revision': 1, 'family': 'pi', 'runtime': 'pi',
+                 'integration': 'identity-only', 'native_mode': 'tui', 'executable_argv': ['private-pi'],
+                 'config_dir': str(native), 'enabled': False, 'installed_asset_revision': ''}
+        store = Store(self.f.root / 'legacy-cas-state')
+        core = FakeCore('agent-integrations'); core.info = {'state_dir': str(store.root.parent)}
+        core.entries[REGISTRY] = {'version': 1, 'value': {'v': 1, 'profiles': [value]}}
+        app = Integrations(core, home=self.f.root, environment={'PATH': ''}, store=store)
+        app.assets.root = self.f.destination
+        app.assets.version_runner = lambda value, home: '0.87.0'
+        app.preview({'id': 'legacy'})
+        token = core.live['agent-integrations.preview']['items'][-1]['args']['preview']
+        path = self.f.destination / 'agent-integrations-assets.json'
+        self.assertTrue(any(source['path'] == str(path) for source in app.plans[token]['sources']))
+        outer = json.loads(path.read_bytes())
+        outer['runtimes']['pi']['package']['version'] = 'private-outer-drift'
+        path.write_text(json.dumps(outer))
+        with self.assertRaises(ValueError): app.install({'preview': token})
+        self.assertFalse(app.selected('legacy')[0]['enabled'])
+        self.assertEqual(list(native.iterdir()), [])
+
+    def test_windows_has_no_admitted_layout_or_inherited_v2_native_evidence(self):
+        files = assets.contents(self.f.source, self.f.binary, 'win32')
+        catalogue = json.loads(files['agent-integrations-assets.json'][0])
+        self.assertIn('observer-bin/vqro-session-report.exe', files)  # legacy ABI retained
+        self.assertIn(compiler.REPORTER, files)  # exact v2 manifest name, never executed
+        self.assertTrue(all(not row['install_layouts'] for row in catalogue['runtimes'].values()))
+        self.assertTrue(all(not f['qualification'] for row in catalogue['runtimes'].values() for f in row['features'].values()))
+
+    def test_bare_codex_version_has_no_raw_layout_match_or_native_writes(self):
+        self.f.install(platform='linux')
+        parsed, _, _ = fixture()
+        native = self.f.root / 'codex-native'; native.mkdir(mode=0o700)
+        value = dict(parsed['descriptor'], runtime='codex', family='codex', package={'id': 'vqro.codex', 'version': ''},
+                     enabled=False, installed_asset_revision='', config_dir=str(native), executable_argv=[str(self.f.binary)])
+        store = Store(self.f.root / 'codex-state')
+        reader = Assets(self.f.destination, version_runner=lambda value, home: '0.170.0')
+        with mock.patch('agent_integrations_assets.sys.platform', 'linux'):
+            with self.assertRaisesRegex(ValueError, 'unique reviewed install layout'):
+                reader.build(value, store, self.f.root)
+        self.assertEqual(list(native.iterdir()), [])
+        self.assertFalse(store.root.exists())
+
+    def test_real_default_controller_from_staged_catalogue_all_layout_labels(self):
+        for platform in ('linux', 'macos'):
+            for runtime, (family, package_id, version) in assets.PACKAGE_ROWS.items():
+                with self.subTest(platform=platform, runtime=runtime):
+                    destination = self.f.root / (platform + '-' + runtime)
+                    assets.install(self.f.source, self.f.binary, destination, platform=platform)
+                    parsed, _, _ = fixture()
+                    native = destination / 'private-native'; native.mkdir(mode=0o700)
+                    image = destination / 'private-image'; image.write_bytes(b'private dummy, never executed'); image.chmod(0o700)
+                    value = dict(copy.deepcopy(parsed['descriptor']), runtime=runtime, family=family,
+                                 package={'id': package_id, 'version': ''}, enabled=False,
+                                 installed_asset_revision='', config_dir=str(native), executable_argv=[str(image)])
+                    store = Store(destination / 'private-state')
+                    core = FakeCore('agent-integrations'); core.info = {'state_dir': str(store.root.parent)}
+                    core.entries[REGISTRY] = {'version': 1, 'value': {'v': 2, 'profiles': [value]}}
+                    app = Integrations(core, home=destination, environment={'PATH': ''}, store=store)
+                    app.assets.root = destination  # default factory; REAL on-disk catalogue, no catalogue override
+                    calls = []
+                    def query(value, home):
+                        calls.append(value['_version_query_argv'])
+                        return version
+                    app.assets.version_runner = query
+                    with mock.patch('agent_integrations_assets.sys.platform', 'darwin' if platform == 'macos' else 'linux'):
+                        app.preview({'id': value['id']})
+                        token = core.live['agent-integrations.preview']['items'][-1]['args']['preview']
+                        self.assertTrue(all(not feature['qualified'] for feature in app.plans[token]['features'].values()))
+                        app.install({'preview': token})
+                        current = app.selected(value['id'])[0]
+                        self.assertTrue(current['enabled'])
+                        self.assertTrue(app.assets.installed(current, store)['bytes_verified'])
+                        self.assertEqual(current['installed_native_tuple']['version_stdout'], version)
+                        app.remove({'id': value['id']})
+                        self.assertFalse(app.selected(value['id'])[0]['enabled'])
+                    self.assertEqual(len(calls), 1)
+
+
+if __name__ == '__main__': unittest.main()

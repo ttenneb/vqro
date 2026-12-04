@@ -19,8 +19,12 @@ class Packaging(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.source = self.root / 'source'
         (self.source / 'extensions').mkdir(parents=True)
-        for name in ('vqro-session.ts', 'observer-qualifications.json'):
-            (self.source / 'extensions' / name).write_bytes((ROOT / 'extensions' / name).read_bytes())
+        for name in ('extensions/observer-qualifications.json', 'tests/test_plugin_staging.py',
+                     'scripts/check.sh', 'docs/spec/vqro-plugin-v0.md', *assets.PI_ASSETS,
+                     *(f'extensions/{name}' for name in ('vqro_plugin_plan.py', 'claude_plugin.py', 'codex_plugin.py'))):
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((ROOT / name).read_bytes())
         self.binary = self.root / 'built-reporter'
         self.binary.write_bytes(b'private-built-fixture-not-executed')
         self.binary.chmod(0o755)
@@ -35,7 +39,7 @@ class Packaging(unittest.TestCase):
 
     def test_measured_hashes_and_only_reviewed_native_tuple(self):
         self.install(platform='linux')
-        catalogue = json.loads((self.destination / 'agent-integrations-assets.json').read_text())
+        catalogue = json.loads((self.destination / 'agent-integrations-assets.json').read_text())['legacy_identity']
         for name, version in (('pi', '0.87.0'), ('pi1', '1.5.2')):
             row = catalogue['runtimes'][name]
             self.assertTrue(row['qualified'])
@@ -62,7 +66,7 @@ class Packaging(unittest.TestCase):
         plugin = self.source / 'extensions/vqro-session.ts'
         plugin.write_bytes(plugin.read_bytes() + b'\n// changed source\n')
         files = assets.contents(self.source, self.binary, 'linux')
-        catalogue = json.loads(files['agent-integrations-assets.json'][0])
+        catalogue = json.loads(files['agent-integrations-assets.json'][0])['legacy_identity']
         self.assertTrue(all(not row['qualified'] for row in catalogue['runtimes'].values()))
 
     def test_resume_is_separate_explicit_source_bound_qualification(self):
@@ -72,17 +76,17 @@ class Packaging(unittest.TestCase):
         for runtime in ('pi', 'pi1'):
             proof['runtimes'][runtime].pop('saved_session_idle_resume_qualified', None)
         path.write_text(json.dumps(proof))
-        catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])
+        catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])['legacy_identity']
         for runtime in ('pi', 'pi1'):
             self.assertEqual(catalogue['runtimes'][runtime]['evidence'][0]['resume'], 'unqualified')
         proof['runtimes']['pi']['saved_session_idle_resume_qualified'] = True
         path.write_text(json.dumps(proof))
-        catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])
+        catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])['legacy_identity']
         self.assertEqual(catalogue['runtimes']['pi']['evidence'][0]['resume'], 'qualified')
         self.assertEqual(catalogue['runtimes']['pi1']['evidence'][0]['resume'], 'unqualified')
         plugin = self.source / 'extensions/vqro-session.ts'
         plugin.write_bytes(plugin.read_bytes() + b'//changed')
-        catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])
+        catalogue = json.loads(assets.contents(self.source, self.binary, 'linux')['agent-integrations-assets.json'][0])['legacy_identity']
         self.assertFalse(catalogue['runtimes']['pi']['qualified'])
         self.assertEqual(catalogue['runtimes']['pi']['evidence'], [])
 
@@ -91,7 +95,7 @@ class Packaging(unittest.TestCase):
             files = assets.contents(self.source, self.binary, platform)
             suffix = '.exe' if platform == 'win32' else ''
             self.assertIn('observer-bin/vqro-session-report' + suffix, files)
-            self.assertTrue(all(not row['qualified'] for row in json.loads(files['agent-integrations-assets.json'][0])['runtimes'].values()))
+            self.assertTrue(all(not row['qualified'] for row in json.loads(files['agent-integrations-assets.json'][0])['legacy_identity']['runtimes'].values()))
 
     def test_catalogue_is_published_last(self):
         replacements = []
