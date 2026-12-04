@@ -588,9 +588,8 @@ class Restore:
                 bound = mapping(targets[rid].get('host_identity'))
                 expected = {key: bound.get(field) for key, field in {'resource': 'id', 'id': 'backend_ref',
                     'provider': 'provider', 'instance': 'instance', 'incarnation': 'incarnation', 'kind': 'kind'}.items()}
-                if ((row.get('available') is True or 'owns_lifecycle' in declaration)
-                        and (declaration.get('owns_lifecycle') is not True
-                             or any(declaration.get(key) != value for key, value in expected.items()))):
+                if (declaration.get('owns_lifecycle') is not True
+                        or any(declaration.get(key) != value for key, value in expected.items())):
                     targets[rid]['owns_lifecycle'] = False  # changed/unknown scope cannot inherit an older host's authority
         self.elsewhere_seen[view] = {'scope': scope, 'targets': copy.deepcopy(targets), 'overflow': overflow}
         updated = dict(marker, targets=targets)

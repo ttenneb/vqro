@@ -159,6 +159,48 @@ class ExplicitRetry(ElsewhereActions):
                 self.assertIn('another', self.attempts.get(self.view)['targets'])
                 self.assertFalse(self.native)
 
+    def test_unavailable_present_endpoint_omission_or_changed_host_scope_is_unknown(self):
+        for key in (None, 'id', 'provider', 'instance', 'incarnation', 'resource', 'kind'):
+            with self.subTest(changed=key):
+                self.setUp(owned_host=True)
+                self.other['available'] = False
+                self.other['data']['agent']['lifecycle'] = 'disconnected'
+                declaration = self.other['data']['agent']['host']
+                declaration.pop('owns_lifecycle')
+                if key is not None: declaration[key] = 'different-' + key
+                self.ext.resources['host-other'].update(state='finished', exit={'reason': 'killed'})
+                with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+                self.assertFalse(self.native); self.assertFalse(self.admitted)
+
+    def test_unavailable_scope_change_remains_downgraded_after_endpoint_disappears(self):
+        self.setUp(owned_host=True)
+        self.other['available'] = False
+        self.other['data']['agent']['host'].pop('owns_lifecycle')
+        self.other['data']['agent']['host']['instance'] = 'different-instance'
+        with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+        self.ext.resources.pop('other')
+        self.ext.resources['host-other'].update(state='finished', exit={'reason': 'killed'})
+        with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+        self.assertFalse(self.native); self.assertFalse(self.admitted)
+
+    def test_unavailable_unchanged_explicit_owned_host_end_remains_positive(self):
+        self.setUp(owned_host=True)
+        self.other['available'] = False
+        self.other['data']['agent']['lifecycle'] = 'disconnected'
+        self.ext.resources['host-other'].update(state='finished', exit={'reason': 'killed'})
+        self.policy.unpause({'view': self.view})
+        self.assertEqual(len(self.native), 1); self.assertEqual(len(self.admitted), 1)
+
+    def test_native_reported_end_still_qualifies_after_scope_downgrade(self):
+        self.setUp(owned_host=True)
+        self.other['available'] = False
+        self.other['data']['agent']['host'].pop('owns_lifecycle')
+        self.other['data']['agent']['host']['instance'] = 'different-instance'
+        with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+        self.ended()
+        self.policy.unpause({'view': self.view})
+        self.assertEqual(len(self.native), 1); self.assertEqual(len(self.admitted), 1)
+
     def test_unknown_native_outcome_is_not_retried_on_new_click_or_new_epoch(self):
         self.ended()
         def unknown(view, rec, version, binding, plan, reserved, selected=False, retry_token=None):
