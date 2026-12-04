@@ -10,6 +10,7 @@ import uuid
 
 from vqro_ext import Extension, VqroError, views_in, spawn_shell
 from vqro_display import label
+from vqro_views import resource_identity, close_targets
 
 PREFIX = 'doc/agent-restore/views/'
 MAX_RECORDS = 1024
@@ -45,6 +46,83 @@ def facts(resource):
 def session(resource):
     value = facts(resource).get('session')
     return value if isinstance(value, dict) else {}
+
+
+def elsewhere_refusal(record, resources, entries=None):
+    """Typed evidence from a restore driver's PRE-dispatch branch, never from an error string.
+
+    A target list is only presentation evidence. Actions must freshly resolve each target;
+    unknown/unavailable writers still block existing drivers but do not gain Stop actions.
+    """
+    def ident(value):
+        return isinstance(value, str) and bool(value) and len(value.encode('utf-8')) <= 128 and value.isprintable()
+    source, runtime, native = record.get('resource'), record.get('runtime'), mapping(record.get('session')).get('id')
+    if not all(ident(value) for value in (source, runtime, native)) or not isinstance(resources, list):
+        return None
+    matches = set()
+    for row in resources:
+        if not isinstance(row, dict) or row.get('available') is not True or row.get('state') != 'live':
+            continue
+        if row.get('kind') == 'terminal':
+            declaration = mapping(mapping(mapping(entries).get('doc/agents/terminals/' + str(row.get('id')))).get('value'))
+            observed = mapping(declaration.get('session'))
+        elif row.get('kind') == 'agent' and facts(row).get('lifecycle', 'live') == 'live':
+            observed = session(row)
+        else:
+            continue
+        if observed.get('id') != native or row.get('id') == source:
+            continue
+        if not ident(row.get('id')):
+            return None
+        matches.add(row['id'])
+        if len(matches) > 32:
+            return None  # do not truncate the set whose eventual end must be proved
+    if not matches:
+        return None
+    return {'v': 1, 'kind': 'running_elsewhere', 'phase': 'pre_dispatch', 'source': source,
+            'runtime': runtime, 'session': native, 'resources': sorted(matches)}
+
+
+def record_fingerprint(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode()).hexdigest()
+
+
+def refusal_matches(refusal, record):
+    if not isinstance(refusal, dict) or set(refusal) != {'v', 'kind', 'phase', 'source', 'runtime', 'session', 'resources'}:
+        return False
+    ids = refusal.get('resources')
+    return (type(refusal.get('v')) is int and refusal['v'] == 1 and refusal.get('kind') == 'running_elsewhere'
+            and refusal.get('phase') == 'pre_dispatch' and refusal.get('source') == record.get('resource')
+            and refusal.get('runtime') == record.get('runtime')
+            and refusal.get('session') == mapping(record.get('session')).get('id')
+            and isinstance(ids, list) and 1 <= len(ids) <= 32
+            and all(isinstance(rid, str) and rid and len(rid.encode()) <= 128 and rid.isprintable()
+                    and rid != record.get('resource') for rid in ids) and ids == sorted(set(ids)))
+
+
+def elsewhere_locations(entries, resource):
+    views = {key[5:] for key, entry in entries.items() if key.startswith('view/')
+             and mapping(entry.get('value')).get('resource') == resource
+             and mapping(entry.get('value')).get('publication_paused') is not True}
+    result = []
+    def walk(node, path, tab, layout, version, depth=0):
+        if depth > 64 or not isinstance(node, dict):
+            return
+        if node.get('view') in views:
+            result.append({'view': node['view'], 'tab': tab, 'pane': node['view'],
+                           'context': {'layout': layout, 'layout_version': version, 'path': path, 'view': node['view']}})
+        if isinstance(node.get('tabs'), list):
+            for i, child in enumerate(node['tabs']):
+                if isinstance(child, dict):
+                    walk(child.get('node'), path + [i], child.get('title') or tab,
+                         layout, version, depth + 1)
+        if isinstance(node.get('children'), list):
+            for i, child in enumerate(node['children']):
+                walk(child, path + [i], tab, layout, version, depth + 1)
+    for key, entry in sorted(entries.items()):
+        if key.startswith('layout/'):
+            walk(entry.get('value'), [], '', key[7:], entry.get('version'))
+    return result
 
 
 def put_record(ext, view, record, *, create=False, expected=None):
@@ -351,12 +429,17 @@ class Attempts:
         return self.get(key)
 
     def put(self, key, value):
-        key = ATTEMPTS + key
+        self.put_many({key: value})
+
+    def put_many(self, values):
+        values = {ATTEMPTS + key: value for key, value in values.items()}
         result = self.ext.vqro.call('operational.apply', {'domain': 'agent-restore',
-            'ops': [{'op': 'set', 'key': key, 'value': value, 'expect': self.rows.get(key, {}).get('version', 0)}],
-            'note': 'agent-restore: no-replay claim'})
+            'ops': [{'op': 'set', 'key': key, 'value': value, 'expect': self.rows.get(key, {}).get('version', 0)}
+                    for key, value in values.items()], 'note': 'agent-restore: no-replay claim'})
         for change in result['changes']:
-            self.rows[key] = {'version': change['version'], 'value': copy.deepcopy(value)}
+            key = change.get('key') or (next(iter(values)) if len(values) == 1 else None)
+            if key in values:
+                self.rows[key] = {'version': change['version'], 'value': copy.deepcopy(values[key])}
 
 
 class Restore:
@@ -375,7 +458,144 @@ class Restore:
         self.cards = set()
         self.pending_results = {}
         self.handbacks = {}  # fail closed locally even when the protected presentation journal fails
+        self.elsewhere_rendered = {}
         self.adoption_failures = set()
+
+    def elsewhere_snapshot(self):
+        cut = self.ext.vqro.call('workspace.snapshot', {})
+        if (not isinstance(cut, dict) or cut.get('epoch') != self.ext.epoch
+                or not isinstance(cut.get('entries'), dict) or not isinstance(cut.get('resources'), list)):
+            raise VqroError('Fresh conflict inventory unavailable; nothing sent', 'unavailable')
+        return cut
+
+    def record_elsewhere(self, view, rec, version, expected_claim, refusal, session_claim=None):
+        if not refusal_matches(refusal, rec):
+            return False
+        cut = self.elsewhere_snapshot()
+        saved = mapping(cut['entries'].get(PREFIX + view))
+        if saved.get('value') != rec or saved.get('version') != version:
+            return False
+        if self.attempts.refresh(view) != expected_claim or self.ext.epoch != cut['epoch']:
+            return False
+        binding = self.binding_snapshot(view, rec)
+        if self.ext.epoch != cut['epoch'] or self.attempts.refresh(view) != expected_claim:
+            return False
+        rows = {row['id']: row for row in cut['resources'] if isinstance(row, dict) and isinstance(row.get('id'), str)}
+        targets = {}
+        for rid in refusal['resources']:
+            row = rows.get(rid, {})
+            targets[rid] = {'identity': resource_identity(row, cut['entries'], cut['epoch']),
+                'host': row.get('host'), 'owns_lifecycle': facts(row).get('host', {}).get('owns_lifecycle', True)
+                if isinstance(facts(row).get('host', {}), dict) else False}
+        marker = dict(expected_claim, state='blocked_elsewhere', refusal=copy.deepcopy(refusal),
+                      record_version=version, record_fingerprint=record_fingerprint(rec), targets=targets,
+                      refusal_token=uuid.uuid4().hex, binding_version=binding['version'])
+        if is_tier1(rec):
+            marker['terminal_view'] = copy.deepcopy(binding['value'])
+        if session_claim:
+            current = mapping(self.attempts.refresh(session_claim))
+            if (current.get('epoch') != cut['epoch'] or current.get('view') != view
+                    or current.get('source') != rec.get('resource') or current.get('state') != 'claimed'):
+                return False
+            marker['session_claim'] = session_claim
+            self.attempts.put_many({view: marker, session_claim: dict(current, state='blocked_elsewhere',
+                                   refusal_token=marker['refusal_token'])})
+        else:
+            self.attempts.put(view, marker)
+        if is_tier1(rec):
+            panel = {'kind': 'panel', 'owner': 'agent-restore', 'resource': None,
+                     'restore_token': marker['refusal_token']}
+            result = self.ext.apply([{'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': panel}],
+                                    'agent-restore: terminal conflict card')
+            for change in result.get('changes', []):
+                if change['key'] == 'view/' + view:
+                    self.ext.entries[change['key']] = {'version': change['version'], 'value': panel}
+        self.cards.add(view)
+        self.render_elsewhere(view, rec)
+        self.menu(view, True)
+        return True
+
+    def render_elsewhere(self, view, rec):
+        content = self.card(view, rec, 'Native session conflict; Stop never resumes automatically.')
+        fingerprint = (self.ext.epoch, record_fingerprint(content))
+        if self.elsewhere_rendered.get(view) != fingerprint:
+            self.ext.publish(view, content)
+            self.elsewhere_rendered[view] = fingerprint
+
+    def elsewhere_items(self, view, rec):
+        marker = mapping(self.attempts.get(view))
+        if marker.get('state') not in ('blocked_elsewhere', 'retry_ready') or not refusal_matches(marker.get('refusal'), rec):
+            return []
+        items = []
+        for rid in marker['refusal']['resources']:
+            row = self.ext.resources.get(rid, {})
+            locations = elsewhere_locations(self.ext.entries, rid)
+            host = self.ext.resources.get(row.get('host'), {})
+            where = [label(str(row.get('name') or rid), 128) + ' (' + label(rid, 128) + ')']
+            if locations:
+                where += ['tab ' + label(str(locations[0]['tab']), 128) + ', pane ' + label(locations[0]['pane'], 128)]
+            else:
+                where += ['not shown in any pane']
+            if row.get('host'):
+                where += ['host ' + label(str(host.get('name') or row['host']), 128)]
+            if row.get('provider'):
+                where += ['provider ' + label(str(row['provider']), 128)]
+            positive = elsewhere_refusal(rec, [row], self.ext.entries)
+            status = 'Running elsewhere: ' if positive else 'Recorded conflict (end not yet verified here): '
+            items.append({'type': 'text', 'style': 'warn', 'text': status + '; '.join(where)})
+            if positive and rid in positive['resources']:
+                if locations or row.get('kind') == 'agent':
+                    items.append({'text': 'Switch to it', 'command': 'agent-restore.elsewhere',
+                                  'args': {'view': view, 'resource': rid, 'action': 'switch'}})
+                if row.get('kind') == 'agent' or locations:
+                    title = 'Stop it (closes that pane) and resume here' if row.get('kind') == 'terminal' else 'Stop it and resume here'
+                    items.append({'text': title, 'style': 'warn', 'command': 'agent-restore.elsewhere',
+                                  'args': {'view': view, 'resource': rid, 'action': 'stop'}})
+        items.append({'type': 'text', 'style': 'dim', 'text': 'Stop asks for confirmation. Only after end is proven may you click Unpause; nothing resumes automatically.'})
+        return items
+
+    def elsewhere_action(self, args):
+        if not self.ext.owner() or mapping(self.ext.caller()).get('principal') != self.ext.owner():
+            raise VqroError('Only the human workspace owner can act on a restore conflict', 'not_authorized')
+        view, rid = args.get('view'), args.get('resource')
+        marker = mapping(self.attempts.refresh(str(view)))
+        cut = self.elsewhere_snapshot()
+        saved = mapping(cut['entries'].get(PREFIX + str(view)))
+        rec = mapping(saved.get('value'))
+        if (marker.get('state') != 'blocked_elsewhere' or not refusal_matches(marker.get('refusal'), rec)
+                or marker.get('record_version') != saved.get('version')
+                or marker.get('record_fingerprint') != record_fingerprint(rec)
+                or rid not in marker['refusal']['resources']):
+            raise VqroError('Restore conflict changed; nothing sent', 'stale')
+        row = next((r for r in cut['resources'] if isinstance(r, dict) and r.get('id') == rid), {})
+        positive = elsewhere_refusal(rec, [row], cut['entries'])
+        if not positive:
+            raise VqroError('Conflicting writer is no longer positively live with that session; nothing sent', 'stale')
+        self.binding_snapshot(view, rec)
+        if self.ext.epoch != cut['epoch'] or self.attempts.refresh(str(view)) != marker:
+            raise VqroError('Conflict proof changed; nothing sent', 'stale')
+        locations = elsewhere_locations(cut['entries'], rid)
+        if args.get('action') == 'switch':
+            if locations:
+                return self.ext.invoke('tabs.show', {'view': locations[0]['view'], 'title': row.get('name') or rid,
+                                                    'context': locations[0]['context']})
+            if row.get('kind') == 'agent':
+                return self.ext.invoke('agents.show', {'resource': rid, 'selected_resource': rid})
+            raise VqroError('This terminal is not shown in any pane', 'unavailable')
+        if args.get('action') != 'stop':
+            raise VqroError('Unknown conflict action; nothing sent', 'invalid')
+        if row.get('kind') == 'agent':
+            return self.ext.invoke('agents.stop', {'resource': rid, 'selected_resource': rid,
+                'expect_identity': resource_identity(row, cut['entries'], cut['epoch'])})
+        if not locations:
+            raise VqroError('This terminal is not shown in any pane; no close action available', 'unavailable')
+        # Existing close confirmation, never panes.kill or a direct resource effect.
+        context = dict(locations[0]['context'], resource=rid, kind='terminal')
+        from types import SimpleNamespace
+        projection = SimpleNamespace(resources={r['id']: r for r in cut['resources']}, entries=cut['entries'],
+            epoch=cut['epoch'], value=lambda key: mapping(cut['entries'].get(key)).get('value'))
+        targets = close_targets(projection, [locations[0]['view']], {'_close_identity': True})
+        return self.ext.invoke('panes.close', {'context': context, '_close_targets': targets, 'ask': True})
 
     def card(self, view, rec, reason):
         native = rec.get('session') or {}
@@ -388,6 +608,7 @@ class Restore:
                              ('Account', account if account is not None else 'shared login'),
                              ('Last session', native.get('id') or 'not observed')]:
             items.append({'type': 'text', 'text': title + ': ' + label(str(value), 4096)})
+        items += self.elsewhere_items(view, rec)
         for title, command in [('Unpause', 'agent-restore.unpause'), ('Start fresh', 'agent-restore.fresh'),
                                ('Close', 'agent-restore.close')]:
             items.append({'text': title, 'command': command, 'args': {'view': view}})
@@ -426,7 +647,12 @@ class Restore:
         value = mapping((row or {}).get('value'))
         if row and self.ext.version('view/' + view) <= row['version']:
             self.ext.entries['view/' + view] = copy.deepcopy(row)
-        presentation_ok = value.get('kind') == 'terminal' if is_tier1(record) else \
+        marker = mapping(self.attempts.get(view))
+        terminal_card = (value.get('kind') == 'panel' and value.get('owner') == 'agent-restore'
+                         and value.get('restore_token') == marker.get('refusal_token')
+                         and marker.get('state') in ('blocked_elsewhere', 'retry_ready', 'retry_dispatched')
+                         and marker.get('record_fingerprint') == record_fingerprint(record))
+        presentation_ok = (value.get('kind') == 'terminal' or terminal_card) if is_tier1(record) else \
                           value.get('kind') == 'panel' and value.get('owner') == 'agents'
         if not row or not presentation_ok \
                 or value.get('resource') not in (None, record.get('resource')) \
@@ -923,12 +1149,23 @@ class Restore:
                     rec = followed
                     self.ext.notify(SUPERSEDED, 'warn')
                     self.menu(view, False)
+                attempt = mapping(self.attempts.get(view))
+                if attempt.get('source') and not attempt.get('resource') and (view in self.cards or
+                        mapping(mapping(view_row).get('value')).get('restore_token')):
+                    try:
+                        attempt = mapping(self.attempts.refresh(view))
+                    except VqroError:
+                        pass
+                blocked_card = (attempt.get('state') in ('blocked_elsewhere', 'retry_ready', 'retry_dispatched')
+                                and attempt.get('record_fingerprint') == record_fingerprint(rec))
+                if attempt.get('state') in ('blocked_elsewhere', 'retry_ready') and blocked_card:
+                    self.render_elsewhere(view, rec)
                 paused_card = self.owns_restart_card(view, view_row) and mapping(mapping(view_row).get('value')).get('publication_paused') is True
                 observation_epoch = ext.epoch
                 deferred, observed_resource = self.hand_back_original(view, rec, view_row)
                 pending_card = (deferred and (self.owns_restart_card(view, view_row)
                                 or mapping(self.attempts.get(HANDBACK_PREFIX + view)).get('state') == 'pending'))
-                freeze_identity = paused_card or pending_card
+                freeze_identity = paused_card or pending_card or blocked_card
                 resource = observed_resource if observed_resource is not None else ext.resources.get(rec.get('resource'), {})
                 if identity_record(rec):
                     try:
@@ -1006,7 +1243,8 @@ class Restore:
 
     def terminal_pending(self, view, epoch):
         prior = self.attempts.get(view) or {}
-        if prior.get('state') in ('claimed', 'shell_claimed', 'shell_observed', 'observed', 'unknown'):
+        if prior.get('state') in ('claimed', 'shell_claimed', 'shell_observed', 'observed', 'unknown',
+                                  'blocked_elsewhere', 'retry_ready', 'retry_dispatched'):
             return False
         return prior.get('epoch') != epoch or prior.get('state') == 'deferred'
 
@@ -1135,7 +1373,12 @@ class Restore:
         updated = dict(rec, resource=result['resource'], host=result['resource'], principal=result.get('principal'))
         if not identity_record(rec):
             updated['pause_reason'] = 'restart'
-        value = dict(binding['value'], resource=result['resource'])
+        template = binding['value']
+        if template.get('kind') == 'panel' and template.get('owner') == 'agent-restore':
+            template = mapping(self.attempts.get(view)).get('terminal_view')
+            if not isinstance(template, dict) or template.get('kind') != 'terminal':
+                raise VqroError('Original terminal presentation is unavailable; native outcome retained', 'stale')
+        value = dict(template, resource=result['resource'])
         receipt = self.ext.apply([
             {'op': 'set', 'key': PREFIX + view, 'expect': version, 'value': updated},
             {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': value}],
@@ -1196,6 +1439,11 @@ class Restore:
     def restore_terminal(self, view, rec, record_version, binding, plan, reserved, inventory):
         epoch = plan['epoch']
         prior = self.attempts.get(view) or {}
+        if prior.get('state') in ('blocked_elsewhere', 'retry_ready', 'retry_dispatched'):
+            reserved.add(restore_key(rec))
+            if prior.get('state') != 'retry_dispatched':
+                self.render_elsewhere(view, rec)
+            return  # never turn a Stop, reconnect, new epoch or readiness event into resume
         if prior.get('epoch') == epoch and prior.get('state') != 'deferred':
             if (not identity_record(rec) and prior.get('state') in ('resumed', 'unpaused') and prior.get('resource') == rec.get('resource')
                     and prior.get('source') and prior['resource'] not in self.restored_claims()
@@ -1244,10 +1492,16 @@ class Restore:
         self.binding_snapshot(view, rec, binding['version'])
         self.attempts.put(claim_key, {'epoch': epoch, 'view': view, 'source': rec['resource'], 'state': 'claimed'})
         self.attempts.put(view, {'epoch': epoch, 'source': rec['resource'], 'state': 'claimed'})
+        expected_attempt = self.attempts.get(view)
         try:
             result = self.ext.invoke('tier1.restore', {'view': view, 'record': rec,
                                     **({'identity': identity} if identity is not None else {})})
         except VqroError as error:
+            if error.kind == 'restore_running_elsewhere':
+                if self.record_elsewhere(view, rec, record_version, expected_attempt,
+                                         mapping(error.data).get('refusal'), session_claim=claim_key):
+                    return
+                raise VqroError('Conflict changed before it could be recorded; no retry allowed', 'indeterminate') from error
             # Only helper-origin pre-dispatch evidence can release these claims.
             if error.kind == 'restore_provider_not_ready':
                 self.defer_terminal(view, rec, epoch, claim_key)
@@ -1300,6 +1554,11 @@ class Restore:
                 return  # fresh-live original overrides a stale/missing event cache, across epochs
             prior = self.attempts.get(view)
             key = restore_key(rec)
+            if prior and prior.get('state') in ('blocked_elsewhere', 'retry_ready', 'retry_dispatched'):
+                reserved.add(restore_key(rec))
+                if prior.get('state') != 'retry_dispatched':
+                    self.render_elsewhere(view, rec)
+                return
             if prior and prior.get('epoch') == plan['epoch'] and not (selected and prior.get('state') == 'settings_unknown'):
                 reserved.add(key)
                 # Completion is durable before the separate identity-map write. Recover only
@@ -1351,6 +1610,7 @@ class Restore:
             # an uncertain native launch after extension/core disconnection.
             self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
                                      'source': rec['resource'], 'reason': 'Restore attempted; no automatic replay.'})
+            expected_attempt = self.attempts.get(view)
             try:
                 self.binding_snapshot(view, rec, claim['version'])
                 if not command:
@@ -1360,6 +1620,9 @@ class Restore:
                     self.pending_results[view] = copy.deepcopy(result)
                 self.binding_snapshot(view, rec, claim['version'])
                 if result.get('outcome') != 'resumed' or not result.get('resource'):
+                    if (not result.get('resource') and not result.get('host') and
+                            self.record_elsewhere(view, rec, record_version, expected_attempt, result.get('refusal'))):
+                        return
                     self.notice(view, rec, result.get('reason') or 'Native resume was not confirmed; use Start fresh.', claim['version'])
                     return
                 # A new endpoint is default-denied already. Record the explicit
@@ -1647,6 +1910,7 @@ def main():
     policy = Restore(ext, Attempts(ext))
     for name, title, handler in [('unpause', 'Unpause agent', policy.unpause),
                                   ('configure', 'Choose adopted agent restart settings', policy.configure),
+                                  ('elsewhere', 'Switch to or ask to stop a conflicting writer', policy.elsewhere_action),
                                   ('fresh', 'Start fresh agent', policy.fresh),
                                   ('close', 'Close paused agent', policy.close)]:
         ext.command('agent-restore.' + name, title)(handler)

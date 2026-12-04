@@ -125,6 +125,13 @@ class ClaudeCode:
             if not isinstance(session, str) or not session or len(session) > 128 or session.startswith('-') or any(ord(c) < 32 for c in session):
                 return failed('invalid exact native session')
             resources = self.ext.vqro.call('resource.list', {}).get('resources', [])
+            from agent_restore import elsewhere_refusal
+            refusal = elsewhere_refusal(record, resources)
+            if refusal:
+                with _RESTORE_LAUNCH_LOCK:
+                    if session in getattr(self, '_restore_attempts', set()):
+                        return failed('resume already attempted; inspect existing host, do not retry')
+                return {**failed('Native session is running elsewhere; restore refused.'), 'refusal': refusal}
             for row in resources:
                 data = row.get('data', {}).get('agent', {})
                 if row.get('id') == record.get('host') and row.get('state') != 'finished':

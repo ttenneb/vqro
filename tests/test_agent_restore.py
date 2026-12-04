@@ -85,6 +85,9 @@ class MemoryAttempts:
     def put(self, key, value):
         self.rows[key] = copy.deepcopy(value)
 
+    def put_many(self, values):
+        self.rows.update(copy.deepcopy(values))
+
 
 class Tests(unittest.TestCase):
     def setUp(self):

@@ -1425,6 +1425,12 @@ class Agents:
         self.ext.fresh()
         r = self.agent(args, inspect=True)
         rid, name = r["id"], label(r.get("name") or "Agent")
+        if 'expect_identity' in args:
+            from vqro_views import resource_identity
+            expected = args['expect_identity']
+            actual = resource_identity(r, self.ext.entries, getattr(self.ext, 'epoch', None))
+            if not isinstance(expected, dict) or expected != actual:
+                raise VqroError('selected agent/session changed since Stop was shown; nothing sent', 'stale')
         if args.get('confirm') is True and args.get('resource') != rid:
             raise VqroError('agent identity changed since Stop was shown; nothing sent', 'stale')
         how = args.get("how")
@@ -1451,14 +1457,14 @@ class Agents:
                         covers=(declared or {}).get("covers") if isinstance((declared or {}).get("covers"), list) else [],
                         host=host["id"] if host else None, serves=self.served(host["id"]) if host else [])
         if args.get("confirm") is not True:
-            return self.stop_popup(r, declared, host)
+            return self.stop_popup(r, declared, host, args.get('expect_identity'))
         if how == "graceful":
             if declared is None:
                 raise VqroError(f"{name} {rid} declares no graceful stop or is unavailable; nothing sent", "unsupported")
             covers = declared.get("covers") if isinstance(declared.get("covers"), list) else []
             if (args.get("caps_rev"), args.get("covers")) != (caps(r).get("rev"), covers):
                 if not auto:
-                    self.stop_popup(r, declared, host)
+                    self.stop_popup(r, declared, host, args.get('expect_identity'))
                 raise VqroError(f"{name} {rid}: what a graceful stop covers changed since you confirmed; confirm again. "
                                 "Nothing sent.", "stale")
             native = {"v": 0, "covers": covers, **({"caps_rev": args["caps_rev"]} if type(args["caps_rev"]) is int else {})}
@@ -1476,7 +1482,7 @@ class Agents:
         hid = host["id"]
         if args.get("host") != hid or args.get("serves") != self.served(hid):
             if not auto:
-                self.stop_popup(r, declared, host)
+                self.stop_popup(r, declared, host, args.get('expect_identity'))
             raise VqroError(f"{name} {rid}: its host terminal or the agents it serves changed since you confirmed; "
                             "confirm again. Nothing sent.", "conflict")
         result = self.stop_effect("resource.kill", {"resource": hid}, auto)
@@ -1489,20 +1495,23 @@ class Agents:
         self.stop_notice(label(f"Stop {name} {rid}: terminal {hid} {what}"), "ok" if outcome in ("accepted", "observed") else "warn")
         return {**result, "client": {"close": True}}
 
-    def stop_popup(self, r, declared, host):
+    def stop_popup(self, r, declared, host, expect_identity=None):
         rid, name = r["id"], label(r.get("name") or "Agent")
+        selection = ({'selected_resource': rid, 'expect_identity': expect_identity}
+                     if expect_identity is not None else {})
         if declared is None and host is None:
             hid = r.get("host")
             why = ("its provider ("+label(str(r.get("provider")))+") runs it outside any vqro terminal" if not hid
                    else "its bridge terminal "+label(str(hid))+" is not known to vqro, has ended or can't be killed")
             raise VqroError(f"{name} {rid} can't be stopped from vqro: {why}. Stop it where it runs; nothing sent.", "unsupported")
-        items = []
+        items = ([{'type': 'text', 'text': 'Session: ' + label(str(expect_identity.get('session') or 'not reported'), 128)}]
+                 if isinstance(expect_identity, dict) else [])
         if declared is not None:
             covers = declared.get("covers") if isinstance(declared.get("covers"), list) else []
             what = ", ".join(str(c) for c in covers) if covers else "nothing declared"
             items += [{"type": "text", "text": label(f"Graceful stop asks the runtime to end; it covers: {what}.", 300)},
                       {"text": "Stop "+rid+" gracefully", "style": "warn", "command": "agents.stop",
-                       "args": {"resource": rid, "how": "graceful", "confirm": True, "caps_rev": caps(r).get("rev"),
+                       "args": {**selection, "resource": rid, "how": "graceful", "confirm": True, "caps_rev": caps(r).get("rev"),
                                 "covers": covers}}]
         if host is not None:
             hid = host["id"]
@@ -1519,7 +1528,7 @@ class Agents:
                           + ": its runtime runs elsewhere and may continue; its end stays unknown until it reports one.")
             items += [{"type": "text", "text": effect},
                       {"text": "Stop agent "+rid+" (kill terminal "+hid+")", "style": "error", "command": "agents.stop",
-                       "args": {"resource": rid, "how": "host_kill", "host": hid, "serves": served, "confirm": True}}]
+                       "args": {**selection, "resource": rid, "how": "host_kill", "host": hid, "serves": served, "confirm": True}}]
         items.append({"type": "text", "style": "warn", "text": "Undo can't bring it back, and nothing is resent. Esc cancels."})
         self.ext.publish("agents-stop-"+rid, selected_panel({"title": "Stop "+name+" "+rid+"?", "items": items}))
         return {"client": {"popup": {"view": "agents-stop-"+rid, "width": 76}}}

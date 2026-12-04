@@ -29,6 +29,14 @@ def restore(pi, args):
                    (session.get('id'), native_file, record.get('principal'), record.get('cwd'), record.get('provider'))):
             raise VqroError('native session file, identity, backend and cwd are required', 'invalid')
         rows = ext.vqro.call('resource.list', {}).get('resources', [])
+        from agent_restore import elsewhere_refusal
+        refusal = elsewhere_refusal(record, rows)
+        if refusal:
+            with _launch_lock:
+                if session['id'] in _attempted:
+                    raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
+            return {'outcome': 'could_not_resume', 'reason': 'Native session is running elsewhere; restore refused.',
+                    'refusal': refusal}
         original_ids = {record.get('resource'), record.get('host')} - {None}
         for row in rows:
             facts = row.get('data', {}).get('agent', {})

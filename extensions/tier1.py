@@ -429,6 +429,11 @@ class Tier1:
         """Shared original-terminal/source guard for full and identity-only restoration."""
         artifact_root = self.require_restore_files(record)
         inventory = self.require_restore_provider(record['provider'])
+        from agent_restore import elsewhere_refusal
+        refusal = elsewhere_refusal(record, inventory.get('resources', []), inventory.get('entries'))
+        if refusal:
+            raise VqroError('Native session is running elsewhere; restore refused.', 'restore_running_elsewhere',
+                            data={'refusal': refusal})
         # Provider readiness and source/session exclusion use the SAME authoritative cut.
         for resource in inventory.get('resources', []):
             if resource.get('state') == 'finished':

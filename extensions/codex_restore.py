@@ -40,7 +40,13 @@ class Restore:
             raise VqroError('exact native session and principal required', 'invalid')
         if session in self.attempted:
             raise VqroError('restore already attempted; do not replay uncertain launch', 'conflict')
-        for row in self.ext.vqro.call('resource.list', {}).get('resources', []):
+        resources = self.ext.vqro.call('resource.list', {}).get('resources', [])
+        from agent_restore import elsewhere_refusal
+        refusal = elsewhere_refusal(record, resources)
+        if refusal:
+            return {'outcome': 'could_not_resume', 'reason': 'Native session is running elsewhere; restore refused.',
+                    'refusal': refusal}
+        for row in resources:
             facts = (row.get('data') or {}).get('agent') or {}
             if row.get('id') == record.get('host') and row.get('state') != 'finished':
                 raise VqroError('original execution host has not observably ended', 'conflict')

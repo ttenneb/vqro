@@ -9,6 +9,20 @@ def ended(resource):
     return resource is None or resource.get("state") in ("finished", "gone", "ended", "closed")
 
 
+def resource_identity(resource, entries, epoch):
+    """Nonsecret observation guard for an explicitly selected resource, not execution authority."""
+    resource = resource if isinstance(resource, dict) else {}
+    data = resource.get('data') if isinstance(resource.get('data'), dict) else {}
+    agent = data.get('agent') if isinstance(data.get('agent'), dict) else {}
+    native = agent.get('session') if isinstance(agent.get('session'), dict) else {}
+    if resource.get('kind') == 'terminal':
+        entry = entries.get('doc/agents/terminals/' + str(resource.get('id'))) or {}
+        value = entry.get('value') if isinstance(entry.get('value'), dict) else {}
+        native = value.get('session') if isinstance(value.get('session'), dict) else {}
+    return {'resource': resource.get('id'), 'kind': resource.get('kind'), 'provider': resource.get('provider'),
+            'host': resource.get('host'), 'core_epoch': epoch, 'epoch': agent.get('epoch'), 'session': native.get('id')}
+
+
 def title(resource, resources):
     rid = resource.get("id")
     agent = next((r for r in resources.values() if r.get("kind") == "agent" and r.get("host") == rid), None)
@@ -134,6 +148,15 @@ def close_targets(ext, views, args, after_stop=False):
     """Pin shown endpoint ids and per-view bindings across a close confirmation."""
     bindings = {view: view_resource(ext, view) for view in sorted(set(views))}
     snapshot = {'bindings': bindings, 'resources': sorted({rid for rid in bindings.values() if rid})}
+    expected = args.get('_close_targets')
+    if args.get('_close_identity') is True or isinstance(expected, dict) and 'identities' in expected:
+        snapshot['epoch'] = getattr(ext, 'epoch', None)
+        snapshot['identities'] = {rid: resource_identity(ext.resources.get(rid), ext.entries, snapshot['epoch'])
+                                  for rid in snapshot['resources']}
+        if after_stop and isinstance(expected, dict):
+            for rid, captured in expected.get('identities', {}).items():
+                if rid in snapshot['identities'] and ended(ext.resources.get(rid)):
+                    snapshot['identities'][rid] = captured  # no further stop; allow closing the just-ended target
     if '_close_targets' in args and args['_close_targets'] != snapshot:
         outcome = ('stop was already requested for the original programs; nothing else stopped or closed'
                    if after_stop else 'nothing stopped or closed')
