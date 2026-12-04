@@ -404,8 +404,13 @@ def add(args):
     raw = (args.get("text") or args.get("path") or "").strip()
     if not raw:
         raise VqroError("give a folder path", "invalid")
+    # A listed folder may have been deleted on disk. Refuse it before any filesystem effect,
+    # including when our cache has not yet seen the previous add's entries event.
+    ext.fresh()
     bare = not raw.startswith("~") and not any(sep in raw for sep in ("/", os.sep, os.altsep) if sep)
     path = norm(os.path.join(project_dir(), raw) if bare else raw)
+    if any(norm(item["path"]) == path for item in entries()):
+        raise VqroError("already added", "conflict")
     created = False
     if not os.path.isdir(path):
         try:

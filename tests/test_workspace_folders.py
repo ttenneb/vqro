@@ -50,6 +50,26 @@ class WorkspaceFolders(unittest.TestCase):
         mkdir.assert_not_called()
         self.assertEqual(self.paths(), [str(path)])
 
+    def test_already_added_missing_folder_is_refused_without_mkdir(self):
+        for core_class in (Core, LaggingCore):
+            with self.subTest(core=core_class.__name__):
+                self.core = core_class()
+                load(self.core, "workspaces")
+                path = self.projects / f"deleted-{core_class.__name__}"
+                path.mkdir()
+                self.add(path)
+                path.rmdir()
+                self.core.notify = mock.Mock()
+                with mock.patch("os.mkdir", wraps=os.mkdir) as mkdir:
+                    with self.assertRaises(VqroError) as error:
+                        self.add(path)
+                self.assertEqual((error.exception.kind, str(error.exception)), ("conflict", "already added"))
+                mkdir.assert_not_called()
+                self.assertFalse(path.exists())
+                self.core.fresh()
+                self.assertEqual(self.paths(), [str(path)])
+                self.core.notify.assert_not_called()
+
     def test_missing_parent_is_refused_without_creating_or_adding(self):
         path = self.projects / "missing" / "child"
         with self.assertRaises(VqroError) as error:
@@ -133,6 +153,7 @@ class WorkspaceFolders(unittest.TestCase):
         self.assertEqual(row["prefill"], path)
         self.assertEqual(row["command"], "workspaces.project_dir")
         self.assertTrue(row["input"])
+        self.assertEqual(self.core.inputs["workspaces.project_dir"], row["input"])
 
     def test_project_folder_setting_retries_against_fresh_preferences(self):
         self.core = LaggingCore()
@@ -151,6 +172,7 @@ class WorkspaceFolders(unittest.TestCase):
         row = self.ws["switcher"]()["items"][-1]
         self.assertEqual(row["command"], "workspaces.add")
         self.assertEqual(row["input"], "Folder path, or a new folder name")
+        self.assertEqual(self.core.inputs["workspaces.add"], row["input"])
 
     def test_creation_happens_once_outside_list_cas_retries(self):
         self.core = LaggingCore()

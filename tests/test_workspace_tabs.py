@@ -143,7 +143,7 @@ class WorkspaceTabs(unittest.TestCase):
         return [p for m, p in self.core.calls if m == "resource.spawn"]
 
     def test_required_text_commands_hint_but_optional_and_picker_commands_do_not(self):
-        self.assertEqual(self.core.inputs["workspaces.add"], "Folder path")
+        self.assertEqual(self.core.inputs["workspaces.add"], "Folder path, or a new folder name")
         self.assertIn("Branch name", self.core.inputs["workspaces.worktree"])
         self.assertEqual(self.core.inputs["tabs.rename"], "Tab name")
         self.assertEqual(self.core.inputs["panes.rename"], "Pane name")
