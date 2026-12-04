@@ -435,18 +435,21 @@ async fn post_cut_retention_gap_is_explicit_and_reattach_resets_to_current_tail(
     for n in 0..32 {
         let mut input = send(&format!("large-{n}"));
         input["content"] = json!([{"type":"text","text":"z".repeat(20000)}]);
-        assert_eq!(
-            core.effect(
+        let result = core
+            .effect(
                 &format!("large-{n}"),
                 "endpoint-1",
                 "agent.send",
                 input,
-                1000
+                1000,
             )
-            .await["outcome"],
-            "accepted"
-        );
-        core.wait(|f| f["endpoint-1"]["data"]["agent"]["state"] == "idle")
+            .await;
+        assert_eq!(result["outcome"], "accepted", "large-{n}: {result}");
+        let run = result["data"]["receipt"]["native"]["run"]
+            .as_str()
+            .expect("fixture ACK identifies its run")
+            .to_owned();
+        core.wait(|f| completed_run(&f["endpoint-1"], &run))
             .await;
     }
     core.credit(2);
