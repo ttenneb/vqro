@@ -171,7 +171,7 @@ def identity_record(value):
 
 
 def is_tier1(record):
-    return record.get('runtime') in ('tier1-claude', 'tier1-pi') or (identity_record(record) and record.get('runtime') == 'tier1-codex')
+    return record.get('runtime') in ('tier1-claude', 'tier1-pi', 'tier1-pi1', 'tier1-codex')
 
 
 def restore_key(record):
@@ -960,7 +960,7 @@ class Restore:
         claim_key = 'session-' + hashlib.sha256(json.dumps(key).encode()).hexdigest()
         claim = self.attempts.get(claim_key) or {}
         known = isinstance(native.get('id'), str) and bool(native['id'])
-        resumable = known and rec.get('argv') and (rec['runtime'] != 'tier1-pi' or native.get('file'))
+        resumable = known and rec.get('argv') and (rec['runtime'] not in ('tier1-pi', 'tier1-pi1') or native.get('file'))
         if not resumable or key in reserved or (claim.get('epoch') == epoch and claim.get('state') != 'deferred') \
                 or claim.get('state') in ('claimed', 'unknown'):
             self.terminal_shell(view, rec, record_version, binding, epoch)

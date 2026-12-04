@@ -17,7 +17,7 @@ class Registry(unittest.TestCase):
                         'config_dir': '/owned/config', 'executable_argv': ['approved', 'native-cli'],
                         'native_mode': 'not-reported', 'credential': 'must-not-leak'}
         self.session = {'id': 'native-id', 'file': '/saved/exact.jsonl', 'cwd': '/workspace'}
-        self.native = {'runtime': 'codex', 'version_stdout': '0.170.0', 'platform': 'linux',
+        self.native = {'runtime': 'codex', 'version_stdout': 'codex-cli 0.170.0', 'platform': 'linux',
                        'native_mode': 'not-reported', 'activation_source': 'installed'}
         self.proof = NativeSavedSessionProof('native-id', self.session['file'], 'common-retained-proof')
         self.context = RestoreContext(self.profile, self.session, self.native, self.proof)

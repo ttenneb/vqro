@@ -24,7 +24,7 @@ class ClaudeSnapshot(unittest.TestCase):
         self.value['config_dir'] = str(self.root / 'native')
         self.value['executable_argv'] = ['claude']
         self.value['package']['id'] = 'vqro.claude-code'
-        self.value['installed_native_tuple'] = {'runtime': 'claude', 'version_stdout': '2.1.329',
+        self.value['installed_native_tuple'] = {'runtime': 'claude', 'version_stdout': '2.1.329 (Claude Code)',
             'platform': 'linux', 'native_mode': 'tui', 'activation_source': 'installed',
             'profile_revision': self.value['revision'], 'asset_revision': self.value['installed_asset_revision'],
             'executable_identity': [{'canonical_path': '/synthetic/claude', 'size': 1, 'mtime_ns': '1', 'sha256': 'a' * 64}]}

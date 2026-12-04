@@ -28,6 +28,19 @@ def runtime_registry():
     return registry
 
 
+def marked_record(value):
+    """Negative authority classification uses marker presence, never admission parsing."""
+    if not isinstance(value, dict):
+        return False
+    markers = ('integration', 'plugin_contract', 'plugin_binding', 'plugin_native_tuple', 'package_binding')
+    if any(key in value for key in markers):
+        return True
+    reference = value.get('profile')
+    return isinstance(reference, dict) and (
+        any(key in reference for key in markers + ('package', 'features', 'installed_native_tuple'))
+        or 'v' in reference and (type(reference['v']) is not int or reference['v'] != 1))
+
+
 def identity_record(value):
     return isinstance(value, dict) and value.get('integration') == 'identity-only'
 

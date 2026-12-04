@@ -202,9 +202,11 @@ class Tier1:
         record, view = args['record'], args['view']
         if not isinstance(record, dict) or not isinstance(view, str) or not view or '/' in view:
             raise VqroError('tier1.restore needs a recorded launch and valid pane', 'invalid')
-        if 'integration' in record:
-            # Durable record semantics choose authority, never caller omission of the identity cut.
-            # Unknown integration values also cannot fall through into the full inbox plugin.
+        from identity_restore import marked_record
+        if marked_record(record):
+            # Marker PRESENCE chooses negative authority, even malformed/null/new-version
+            # references. Neither omission of the identity cut nor a missing integration
+            # field can turn a durable package record into a managed full-plugin launch.
             raise VqroError('identity-only or unknown integration cannot use full-plugin restore', PRE_SPAWN_REFUSED)
         saved = self.ext.vqro.call('workspace.get', {'key': 'doc/agent-restore/views/' + view})
         if not saved or saved.get('value') != record:

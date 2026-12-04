@@ -39,7 +39,7 @@ def pi1_resume(context):
 
 
 def claude_resume(context):
-    session = _admit(context, 'claude', 'claude-code', '2.1.329')
+    session = _admit(context, 'claude', 'claude-code', '2.1.329 (Claude Code)')
     target = session.get('id')
     try:
         valid = isinstance(target, str) and str(UUID(target)) == target

@@ -19,7 +19,7 @@ def context():
                'config_dir': '/selected/codex', 'executable_argv': ('/approved/codex',),
                'native_mode': 'tui'}
     session = {'id': ID, 'file': '/sessions/exact.jsonl', 'cwd': '/work/project'}
-    native = {'runtime': 'codex', 'version_stdout': '0.170.0', 'platform': 'linux',
+    native = {'runtime': 'codex', 'version_stdout': 'codex-cli 0.170.0', 'platform': 'linux',
               'native_mode': 'tui', 'activation_source': 'installed'}
     proof = NativeSavedSessionProof(ID, session['file'], 'admitted-saved-file-cut')
     return RestoreContext(profile, session, native, proof)
@@ -46,6 +46,7 @@ class CodexIdentityRestore(unittest.TestCase):
         before = copy.deepcopy((value.profile, value.session, value.native_tuple))
         plan = self.registry().plan(value)
         self.assertEqual(plan.argv, ('/approved/codex', 'resume', ID))
+        self.assertEqual(plan.native_tuple['version_stdout'], 'codex-cli 0.170.0')
         self.assertEqual(plan.env, (('CODEX_HOME', '/selected/codex'),))
         self.assertEqual(plan.cwd, '/work/project')
         self.assertEqual(dict(plan.expected_session), value.session)
@@ -58,6 +59,12 @@ class CodexIdentityRestore(unittest.TestCase):
             value = context()
             value.native_tuple['platform'] = platform
             self.assertEqual(self.registry().plan(value).native_tuple['platform'], platform)
+
+    def test_bare_source_version_is_not_native_stdout(self):
+        value = context()
+        value.native_tuple['version_stdout'] = '0.170.0'
+        with self.assertRaises(RuntimeRefused):
+            self.registry().plan(value)
 
     def test_future_tuple_injected_or_unknown_mode_refuses(self):
         for key, bad in (('runtime', 'pi'), ('version_stdout', 'future'), ('platform', 'windows'),

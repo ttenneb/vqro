@@ -21,8 +21,8 @@ class BuiltinPlans(unittest.TestCase):
         for runtime, version, option, env in (
                 ('pi', '0.87.0', '--session', 'PI_CODING_AGENT_DIR'),
                 ('pi1', '1.5.2', '--session', 'PI_CODING_AGENT_DIR'),
-                ('claude', '2.1.329', '--resume', 'CLAUDE_CONFIG_DIR'),
-                ('codex', '0.170.0', 'resume', 'CODEX_HOME')):
+                ('claude', '2.1.329 (Claude Code)', '--resume', 'CLAUDE_CONFIG_DIR'),
+                ('codex', 'codex-cli 0.170.0', 'resume', 'CODEX_HOME')):
             context = self.context(runtime, version)
             target = context.session['file'] if runtime in ('pi', 'pi1') else context.session['id']
             result = registry.plan(context)
@@ -30,16 +30,23 @@ class BuiltinPlans(unittest.TestCase):
             self.assertEqual(result.env, ((env, '/approved/config'),))
             self.assertEqual(result.cwd, '/approved/work')
 
+    def test_exact_recorded_claude_raw_stdout_is_supported_without_version_parsing(self):
+        registry = runtime_registry()
+        context = self.context('claude', '2.1.329 (Claude Code)')
+        self.assertEqual(registry.plan(context).argv[-2:], ('--resume', context.session['id']))
+        for version in ('2.1.329', '2.1.329 (Claude Code) extra', '2.1.329\n', 'claude 2.1.329'):
+            with self.assertRaises(RuntimeRefused): registry.plan(replace(context, native_tuple=dict(context.native_tuple, version_stdout=version)))
+
     def test_unqualified_tuple_and_null_file_have_no_fallback(self):
         registry = runtime_registry()
-        for runtime, version in (('pi', '0.87.0'), ('pi1', '1.5.2'), ('claude', '2.1.329')):
+        for runtime, version in (('pi', '0.87.0'), ('pi1', '1.5.2'), ('claude', '2.1.329 (Claude Code)')):
             context = self.context(runtime, version)
             for change in ({'version_stdout': 'unknown'}, {'platform': 'windows'}, {'native_mode': 'not-reported'}, {'activation_source': 'injected'}):
                 with self.assertRaises(RuntimeRefused): registry.plan(replace(context, native_tuple=dict(context.native_tuple, **change)))
             with self.assertRaises(RuntimeRefused): registry.plan(replace(context, session=dict(context.session, file=None)))
 
     def test_claude_latest_names_options_or_noncannonical_uuid_never_replace_exact_id(self):
-        registry = runtime_registry(); context = self.context('claude', '2.1.329')
+        registry = runtime_registry(); context = self.context('claude', '2.1.329 (Claude Code)')
         for target in ('latest', '--continue', 'friendly name', context.session['id'].upper()):
             altered = replace(context, session=dict(context.session, id=target),
                               saved_proof=NativeSavedSessionProof(target, context.session['file'], 'not-authority'))

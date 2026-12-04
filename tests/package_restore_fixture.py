@@ -16,7 +16,7 @@ def installed_cut(root, runtime):
     def put(path, data, mode=0o600):
         path.parent.mkdir(parents=True, exist_ok=True); path.write_bytes(data); path.chmod(mode)
     family, package, version = {'pi': ('pi', 'vqro.pi', '0.87.0'), 'pi1': ('pi', 'vqro.pi1', '1.5.2'),
-        'claude': ('claude-code', 'vqro.claude-code', '2.1.329'), 'codex': ('codex', 'vqro.codex', '0.170.0')}[runtime]
+        'claude': ('claude-code', 'vqro.claude-code', '2.1.329 (Claude Code)'), 'codex': ('codex', 'vqro.codex', 'codex-cli 0.170.0')}[runtime]
     value = profile(); value.update(runtime=runtime, family=family, config_dir=str(root / 'config'),
                                     package={'id': package, 'version': '0.1.0'})
     value['features']['identity_restore'] = True

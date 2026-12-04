@@ -25,7 +25,8 @@ def resume(context):
         raise RuntimeRefused('codex_restore_context_invalid')
     profile, session, native = context.profile, context.session, context.native_tuple
     if (profile.get('runtime') != 'codex' or profile.get('family') != 'codex'
-            or native.get('runtime') != 'codex' or native.get('version_stdout') != '0.170.0'
+            or native.get('runtime') != 'codex'
+            or native.get('version_stdout') != 'codex-cli 0.170.0'
             or native.get('platform') not in ('linux', 'macos')
             or profile.get('native_mode') != 'tui' or native.get('native_mode') != 'tui'
             or native.get('activation_source') != 'installed'):
