@@ -20,9 +20,11 @@ def runtime_registry():
     Registration alone never replaces the existing Pi-only installed/dispatch guards.
     """
     from identity_restore_runtime import RuntimeRegistry
-    from codex_identity_restore import register
+    from codex_identity_restore import register as register_codex
+    from identity_restore_builtin import register as register_builtin
     registry = RuntimeRegistry()
-    register(registry)
+    register_builtin(registry)
+    register_codex(registry)
     return registry
 
 
