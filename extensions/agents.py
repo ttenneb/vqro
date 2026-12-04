@@ -298,6 +298,24 @@ PANE_KEYS = {
 # then scrolls; clients that can't grow draw it at this height.
 COMPOSER_ROWS = 8
 COMPOSER_COMMAND_HELP = "/exact-name invokes a command (idle auto/start only)"
+# Public Pi TUI registry, inspected for these exact versions; UI guidance only.
+# Source/artifact citations: docs/research/pi-terminal-commands.md.
+PI_TERMINAL_COMMAND_VERSIONS = frozenset(("0.87.0", "1.5.2"))
+PI_TERMINAL_COMMANDS = frozenset(("settings", "model", "tree", "thinking", "scoped-models", "export", "import",
+    "share", "bug", "copy", "name", "session", "changelog", "hotkeys", "fork", "clone", "trust", "login",
+    "logout", "new", "compact", "resume", "reload", "quit"))
+
+
+def pi_terminal_message(name):
+    prefix = f"/{name} is a Pi terminal command. "
+    if name == "login":
+        return prefix + "To sign in, use Accounts → Sign in… Nothing was sent."
+    if name == "logout":
+        return prefix + "Use Pi's full-screen terminal to sign out. To sign in to another account, use Accounts → Sign in… Nothing was sent."
+    if name in ("model", "thinking", "scoped-models", "settings"):
+        return prefix + "Use Agent settings for supported choices, or Pi's full-screen terminal. For sign-in, use Accounts → Sign in… Nothing was sent."
+    return prefix + "It is available in Pi's full-screen terminal, not this agent pane. For sign-in, use Accounts → Sign in… Nothing was sent."
+
 VIEW_DEFAULTS = "doc/settings/agents"  # {"view": {...}}: defaults for new agent panes (agent_transcript.view_settings)
 VIEW_PANE = "doc/agents/view/"  # + rid: this agent pane's own view settings (AS10d: per pane, workspace defaults)
 OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-stop-", "view/agents-send-", "view/agents-pane-",
@@ -514,6 +532,7 @@ class Agents:
         # bug still fails them); logged: the last failure logged per (agent, step), to log each distinct one once.
         self.strict, self.logged, self.log_lock = bool(getattr(ext, "strict_render", False)), {}, threading.Lock()
         self.open_requests = set()
+        self.compose_refusals = {}  # rid -> bounded command name + inventory/caps fence, never draft/arguments
         self.open_children = {}  # parent resource -> selected native child scope (read-only popup)
         self.open_settings = set()
         self.settings_inventory = {}
@@ -1624,6 +1643,13 @@ class Agents:
         stamp = hashlib.sha256(json.dumps([epoch, resource_epoch, ready, rev, commands], sort_keys=True).encode()).hexdigest()
         return stamp, commands, startup if isinstance(startup, dict) else {}, epoch, ready
 
+    def refuse_pi_terminal(self, r, name, stamp):
+        """Use the normal error path (keeps the draft), with a derived, inert-until-clicked Accounts action."""
+        with self.lock:
+            self.compose_refusals[r["id"]] = {"command": name, "inventory": stamp, "caps_rev": caps(r).get("rev")}
+            self.publish_panel(r)
+        raise VqroError(pi_terminal_message(name), "unsupported")
+
     def compose(self, args):
         """Explicit message-box intent, distinct from the public literal-data send command."""
         self.ext.fresh()
@@ -1631,6 +1657,9 @@ class Agents:
         stamp, commands, startup, epoch, ready = self.invocation_inventory(r)
         if args.get("caps_rev") != caps(r).get("rev") or args.get("inventory_rev") != stamp or args.get("inventory_epoch") != epoch:
             raise VqroError("agent capabilities or customization inventory changed; review the message box again. Nothing sent.", "stale")
+        with self.lock:
+            if self.compose_refusals.pop(r["id"], None) is not None:
+                self.publish_panel(r)
         text, mode = args.get("text"), args.get("mode")
         if isinstance(text, str) and text.startswith("/"):
             # vqro composer grammar, deliberately not an emulation of any runtime's parser.
@@ -1659,6 +1688,11 @@ class Agents:
                 result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.command", "args": native})
                 self.ext.notify(label("/" + name + ": " + str(result.get("outcome", "unknown"))), "dim")
                 return {**result, "client": {"close": True}}
+            runtime = startup.get("runtime")
+            if (ready and isinstance(runtime, dict) and runtime.get("name") == "Pi"
+                    and isinstance(runtime.get("version"), str) and runtime["version"] in PI_TERMINAL_COMMAND_VERSIONS
+                    and name in PI_TERMINAL_COMMANDS):
+                self.refuse_pi_terminal(r, name, stamp)
         return self.send(args)
 
     def send(self, args):
@@ -2105,6 +2139,12 @@ class Agents:
             content["items"].insert(0, {"type": "text", "style": "warn", "text": "Agent ended; no operation will be sent. Close this tab or use Close ended tabs."})
         elif not r.get("available"):
             content["items"].insert(0, {"type": "text", "style": "warn", "text": self.disconnected(r)})
+        refusal = getattr(self, "compose_refusals", {}).get(r["id"])
+        if refusal and refusal["inventory"] == self.invocation_inventory(r)[0] and refusal["caps_rev"] == caps(r).get("rev"):
+            content["items"].insert(0, {"id": "compose-refusal", "type": "text", "style": "warn", "wrap": True,
+                "focusable": True, "text": pi_terminal_message(refusal["command"]), "command": "accounts.show",
+                "actions": [{"text": "Open Accounts", "command": "accounts.show"}],
+                "menu": [{"label": "Open Accounts…", "command": "accounts.show"}]})
         content["menu_context"] = self.pane_menu_flags(r)
         bound = 32768 if conversation is None else agent_transcript.BUDGET + 32768  # the conversation bounds itself
         size = len(json.dumps(content, ensure_ascii=False).encode())
@@ -2310,6 +2350,7 @@ class Agents:
                     self.published_pane[rid] = gear
 
     def publish_gone(self, rid):
+        self.compose_refusals.pop(rid, None)
         self.published.pop(rid, None)
         with self.log_lock:  # the agent is gone: so are its logged errors
             for key in [k for k in self.logged if k[0] == rid]:
