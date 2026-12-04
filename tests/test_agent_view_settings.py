@@ -178,10 +178,11 @@ class ViewModes(unittest.TestCase):
                     encoded = json.dumps(rows, ensure_ascii=False).encode()
                     self.assertLessEqual(len(encoded), transcript.BUDGET)
                     self.assertIn('LAST-LINE', encoded.decode())
+                    self.assertIn('line0000', encoded.decode(), 'oversized folds keep oldest prefix and newest tail')
                     tail = next(row for row in rows if row.get('id') == 'f:large')
                     self.assertFalse(tail['expanded'])
                     self.assertEqual(tail['children'][-1]['style'], 'dim')
-                    self.assertRegex(tail['children'][-1]['text'], r'\d+ more lines not shown here \(pane limit\)$')
+                    self.assertRegex(tail['children'][-1]['text'], r'\d+ lines omitted \(pane limit\)$')
                     self.assertTrue(all(len(json.dumps(row, ensure_ascii=False).encode()) <= transcript.BUDGET for row in rows))
 
     def test_escaped_markdown_and_system_summary_cannot_make_an_oversized_wrapper(self):
@@ -191,8 +192,29 @@ class ViewModes(unittest.TestCase):
         encoded = json.dumps(rows, ensure_ascii=False).encode()
         self.assertLessEqual(len(encoded), transcript.BUDGET)
         self.assertIn('LAST-LINE', encoded.decode())
-        self.assertIn('not shown here (pane limit)', encoded.decode())
+        self.assertIn('omitted (pane limit)', encoded.decode())
         self.assertTrue(all(len(json.dumps(row, ensure_ascii=False).encode()) <= transcript.BUDGET for row in rows))
+
+    def test_fitting_markdown_is_folded_only_and_keeps_every_source_line(self):
+        for escaped in (False, True):
+            with self.subTest(escaped=escaped):
+                body = '\n'.join(('\\' if escaped else 'x') * 700 for _ in range(70)) + '\nLAST-LINE'
+                rows = self.rows({('message', 'fit'): {'position': 1, 'role': 'assistant',
+                                                     'content': source.text(body, format='markdown')}})
+                row = next(row for row in rows if row.get('format') == 'markdown')
+                self.assertEqual(row['text'], body)
+                self.assertEqual(row['fold'], transcript.FOLD_LINES)
+                self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), transcript.BUDGET)
+                self.assertNotIn('omitted (pane limit)', json.dumps(rows))
+
+    def test_large_unfolded_chunks_retain_latest_through_existing_outer_budget(self):
+        content = [{'type': 'text', 'format': 'markdown',
+                    'text': 'x' * 50000 + ('LATEST-CHUNK' if i == 9 else str(i))} for i in range(10)]
+        rows = self.rows({('message', 'chunks'): {'position': 1, 'role': 'assistant', 'content': content}})
+        encoded = json.dumps(rows, ensure_ascii=False).encode()
+        self.assertLessEqual(len(encoded), transcript.BUDGET)
+        self.assertIn('LATEST-CHUNK', encoded.decode())
+        self.assertFalse(any(row.get('id') == 'f:chunks' for row in rows))
 
     def test_saved_density_is_ignored_on_read_without_mutating_input(self):
         for mode in ('show', 'summary', 'hide'):

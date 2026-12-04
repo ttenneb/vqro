@@ -38,7 +38,7 @@ THOUGHT_BLOCKS = ("thought", "thinking")
 TOOL_CALL_BLOCKS = ("toolCall", "tool_call", "tool_use")
 PACK_WIDTH = 120  # short one-word output lines (a file listing) are packed several to a row up to this width
 BUDGET = 160 * 1024  # encoded bytes of the conversation in one panel; older blocks give way first
-MESSAGE_PART_BYTES = BUDGET // 4  # prefix + hidden tail leave room for headers, wrappers and startup
+MESSAGE_PART_BYTES = BUDGET // 4  # oversized folds keep an oldest prefix and newest tail
 FOLD_LINES = 40  # long messages always fold after this many lines
 
 # View settings (AS10: nothing hidden by default; per pane, with workspace defaults). Each kind is shown, replaced by a
@@ -352,7 +352,7 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
                 kept.reverse()
             if omitted:
                 kept.append({"type": "text", "style": "dim",
-                             "text": f"… {omitted} more {plural(omitted)} not shown here (pane limit)"})
+                             "text": f"… {omitted} {plural(omitted)} omitted (pane limit)"})
             return kept
 
         visible, hidden, used = [], [], 0
@@ -366,11 +366,17 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
                 row = dict(row, id=f"fm:{eid}:{index}", fold=fold - used, expanded=False)
             visible.append(row)
             used += count
-        visible = bounded_part(visible)
         if hidden:
             count = sum(row_lines(row) for row in hidden)
-            visible.append({"id": "f:" + eid, "text": f"{count} more {plural(count)}", "style": "dim",
-                            "children": bounded_part(hidden, newest=True), "expanded": False})
+            folded = {"id": "f:" + eid, "text": f"{count} more {plural(count)}", "style": "dim",
+                      "children": hidden, "expanded": False}
+            if len(json.dumps(rows + visible + [folded], ensure_ascii=False).encode()) > BUDGET:
+                # Only an oversized indivisible fold needs clipping. Fitting markdown
+                # stays intact; an unfurled multi-chunk message uses the outer budget,
+                # which already retains its newest rows. Drop the oversized middle.
+                visible = bounded_part(visible)
+                folded["children"] = bounded_part(hidden, newest=True)
+            visible.append(folded)
         body = visible
     return rows + body
 
