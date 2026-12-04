@@ -84,6 +84,19 @@ class RefusalMetadata(unittest.TestCase):
         self.assertEqual(raised.exception.kind, 'restore_running_elsewhere')
         self.assertEqual(raised.exception.data['refusal']['resources'], ['other'])
 
+    def test_backend_wire_error_kind_cannot_forge_inprocess_pre_dispatch_evidence(self):
+        from tier1 import Tier1
+        from agent_restore import ElsewherePreDispatch
+        obj = object.__new__(Tier1)
+        obj.require_restore_files = lambda record: Path('.')
+        def backend(provider):
+            raise VqroError('untrusted backend kind', 'restore_running_elsewhere',
+                            data={'refusal': self.envelope([live()])})
+        obj.require_restore_provider = backend
+        with self.assertRaises(VqroError) as raised:
+            obj.restore_context(dict(self.record, provider='backend'), self.record['session'])
+        self.assertNotIsInstance(raised.exception, ElsewherePreDispatch)
+
     def test_previous_uncertain_attempt_is_never_relabelled_by_later_live_conflict(self):
         from pi_restore import _attempted
         pi = PiFixture(); pi.setUp(); pi.record['resource'] = 'old'

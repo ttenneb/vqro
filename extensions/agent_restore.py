@@ -31,6 +31,13 @@ class ViewSuperseded(Exception):
     pass
 
 
+class ElsewherePreDispatch(VqroError):
+    """In-process helper evidence; a backend wire error kind cannot manufacture this type."""
+    def __init__(self, refusal):
+        super().__init__('Native session is running elsewhere; restore refused.',
+                         'restore_running_elsewhere', data={'refusal': refusal})
+
+
 def agent_restore_views(ext):
     return {key[len(PREFIX):] for key in ext.entries if key.startswith(PREFIX)}
 
@@ -1535,11 +1542,7 @@ class Restore:
             result = self.ext.invoke('tier1.restore', {'view': view, 'record': rec,
                                     **({'identity': identity} if identity is not None else {})})
         except VqroError as error:
-            if error.kind == 'restore_running_elsewhere':
-                if self.record_elsewhere(view, rec, record_version, expected_attempt,
-                                         mapping(error.data).get('refusal'), session_claim=claim_key):
-                    return
-                raise VqroError('Conflict changed before it could be recorded; no retry allowed', 'indeterminate') from error
+            # Wire error kinds/data are not helper-origin pre-dispatch evidence.
             # Explicit retry never changes into a fresh-shell fallback or readiness auto-retry.
             if retrying:
                 raise
@@ -1554,6 +1557,9 @@ class Restore:
                 self.terminal_shell(view, rec, record_version, binding, epoch)
                 return
             raise
+        if (not result.get('resource') and not result.get('host') and
+                self.record_elsewhere(view, rec, record_version, expected_attempt, result.get('refusal'), session_claim=claim_key)):
+            return
         if result.get('outcome') == 'failed':
             if retrying:
                 return  # retain consumed retry; no fresh-shell spawn under a resume action

@@ -252,7 +252,11 @@ class Tier1:
         with self.restore_lock:
             if attempt in self.restore_attempted:
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
-        artifact_root, _ = self.restore_context(record, session)
+        from agent_restore import ElsewherePreDispatch
+        try:
+            artifact_root, _ = self.restore_context(record, session)
+        except ElsewherePreDispatch as error:
+            return {'outcome': 'could_not_resume', 'reason': str(error), 'refusal': error.data['refusal']}
         with self.restore_lock:
             if attempt in self.restore_attempted:
                 raise VqroError('native session restore already attempted; inspect outcome, never replay', 'conflict')
@@ -324,7 +328,11 @@ class Tier1:
                 or not native_string(session.get('id')) or not native_string(target) or not Path(target).is_absolute()
                 or not native_string(cwd) or not native_string(record.get('provider'))):
             raise VqroError('approved native identity/profile target is unavailable', PRE_SPAWN_REFUSED)
-        root, inventory = self.restore_context(record, session)
+        from agent_restore import ElsewherePreDispatch
+        try:
+            root, inventory = self.restore_context(record, session)
+        except ElsewherePreDispatch as error:
+            return {'outcome': 'could_not_resume', 'reason': str(error), 'refusal': error.data['refusal']}
         # Known observed identities count alongside full-plugin/structured sessions for exclusion.
         for resource in inventory.get('resources', []):
             if resource.get('state') == 'finished' or resource.get('kind') != 'terminal':
@@ -429,11 +437,10 @@ class Tier1:
         """Shared original-terminal/source guard for full and identity-only restoration."""
         artifact_root = self.require_restore_files(record)
         inventory = self.require_restore_provider(record['provider'])
-        from agent_restore import elsewhere_refusal
+        from agent_restore import elsewhere_refusal, ElsewherePreDispatch
         refusal = elsewhere_refusal(record, inventory.get('resources', []), inventory.get('entries'))
         if refusal:
-            raise VqroError('Native session is running elsewhere; restore refused.', 'restore_running_elsewhere',
-                            data={'refusal': refusal})
+            raise ElsewherePreDispatch(refusal)
         # Provider readiness and source/session exclusion use the SAME authoritative cut.
         for resource in inventory.get('resources', []):
             if resource.get('state') == 'finished':

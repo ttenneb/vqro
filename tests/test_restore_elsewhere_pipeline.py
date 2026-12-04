@@ -74,7 +74,7 @@ class Pipeline(ElsewhereActions):
         self.assertEqual(self.native, ['pi.restore'])
         self.assertFalse(any(name.startswith('coord.') for name, _ in self.calls))
 
-    def test_tier1_actual_presenter_restores_terminal_then_unpauses_without_fresh_shell(self):
+    def prepare_terminal(self):
         self.record.update(runtime='tier1-pi', provider='remote', argv=['pi'], cwd='/work',
                            session={'id': 'native', 'file': '/native/session'})
         self.ext.entries[PREFIX+self.view]['value'] = copy.deepcopy(self.record)
@@ -88,11 +88,32 @@ class Pipeline(ElsewhereActions):
             elsewhere_refusal(self.record, [self.other], self.ext.entries), session_claim=key)
         self.other['state'] = 'finished'
         self.policy.terminal_inventory = lambda: {'providers': {'remote': {'connected': True, 'synced': True}}, 'resources': {}}
+        return original
+
+    def test_tier1_actual_presenter_restores_terminal_then_unpauses_without_fresh_shell(self):
+        original = self.prepare_terminal()
         self.policy.unpause({'view': self.view})
         self.assertEqual(self.native, ['tier1.restore'])
         self.assertEqual(len(self.admitted), 1)
         self.assertEqual(self.ext.value('view/here'), dict(original, resource='new'))
         self.assertFalse(any(name == 'resource.spawn' for name, _ in self.ext.effects))
+
+    def test_post_dispatch_wire_error_cannot_relabel_consumed_retry_as_no_effect(self):
+        self.prepare_terminal()
+        refusal = copy.deepcopy(self.attempts.get(self.view)['refusal'])
+        invoke = self.ext.invoke
+        def hostile(name, args):
+            if name == 'tier1.restore':
+                self.native.append(name)
+                raise VqroError('backend chose reserved-looking kind after dispatch', 'restore_running_elsewhere',
+                                data={'refusal': refusal})
+            return invoke(name, args)
+        self.ext.invoke = hostile
+        with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+        self.assertEqual(self.attempts.get(self.view)['state'], 'retry_dispatched')
+        with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+        self.assertEqual(self.native, ['tier1.restore'])
+        self.assertFalse(self.admitted)
 
 
 def load_tests(loader, tests, pattern):
