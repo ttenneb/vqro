@@ -29,6 +29,7 @@ def released(row):
     emit({'type':'agent_start'})
     response(row)
     pending=False
+emit({'type':'fixture_ready'})
 for line in sys.stdin:
     row=json.loads(line)
     with open(os.environ['PI_FIXTURE_LEDGER'],'a') as f: f.write(json.dumps(row)+'\n')
@@ -57,7 +58,16 @@ impl Fixture {
             ("PI_FIXTURE_LEDGER".into(),root.path().join("ledger").to_string_lossy().into_owned()),
         ]);
         let signals=Signals::new();let observed=signals.clone();
-        let native=Native::spawn(&[test_python::python().into(),"-u".into(),"-c".into(),CHILD.into()],root.path(),&env,Arc::new(move|event|observed.observe(&event))).await.unwrap();
+        let (ready,mut readiness)=tokio::sync::watch::channel(false);
+        let native=Native::spawn(&[test_python::python().into(),"-u".into(),"-c".into(),CHILD.into()],root.path(),&env,Arc::new(move|event| {
+            if matches!(&event,native::Event::Record(row) if row["type"]=="fixture_ready") {
+                ready.send_replace(true);
+            } else { observed.observe(&event); }
+        })).await.unwrap();
+        // Process spawn is not interpreter readiness. Keep startup outside the
+        // measured RPC budget, without installing a synthetic idle observation.
+        tokio::time::timeout(Duration::from_secs(30),readiness.wait_for(|ready|*ready))
+            .await.expect("fixture startup hung").expect("fixture readiness channel closed");
         let starts=Starts::new(native.clone(),signals.clone());
         Self {root,native,signals,starts,receipts:Arc::new(Mutex::new(Vec::new()))}
     }
