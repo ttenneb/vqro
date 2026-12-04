@@ -250,6 +250,24 @@ class TranscriptRows(unittest.TestCase):
         live = agent_transcript.message_rows("live", {"role": "assistant", "content": text("new")}, names, {})
         self.assertNotEqual(live[0].get("style"), "dim")
 
+    def test_main_message_text_uses_the_normal_foreground_and_thinking_stays_dim(self):
+        # The human's relay-42: unstyled text rows are drawn `muted`, too grey for the conversation itself.
+        names = agent_transcript.Names({"r2": {"name": "Pi"}}, "r2", owner="owner")
+        for role in ("assistant", "user"):
+            body = agent_transcript.message_rows("m", {"role": role, "content": text("line one\nline two")}, names, {})[1:]
+            self.assertTrue(body and all(row.get("style") == "plain" for row in body), (role, body))
+        md = agent_transcript.message_rows("md", {"role": "assistant", "content": [{"type": "text", "text": "**b**", "format": "markdown"}]}, names, {})[1:]
+        self.assertTrue(md and all(row.get("style") == "plain" for row in md), md)
+        for role in ("thought", "system"):
+            body = agent_transcript.message_rows("t", {"role": role, "content": text("aside")}, names, {})[1:]
+            self.assertTrue(body and all(row.get("style") == "dim" for row in body), (role, body))
+        # Budgeting an oversized body keeps the main text plain; only the omission notice is dim.
+        long = agent_transcript.message_rows("l", {"role": "assistant", "content": text("x" * 9000)}, names, {})[1]
+        cut = agent_transcript.budget_row(long, 2048)
+        kids = cut.get("children", [])
+        self.assertEqual(cut.get("style"), "plain")
+        self.assertTrue(kids and all(k.get("style") == ("dim" if "omitted" in k.get("text", "") else "plain") for k in kids), kids)
+
     def test_receipt_labels_are_plain_and_do_not_claim_uncertain_delivery(self):
         names = agent_transcript.Names({"r2": {"name": "Pi"}}, "r2", owner="owner")
         value = {"role": "user", "origin": {"principal": "owner"}, "delivery": "d", "content": text("hi")}
@@ -677,7 +695,7 @@ class FormattingAndFacts(unittest.TestCase):
         entities = {("message", "m"): (1, {"position": 1, "role": "assistant", "final": True, "content": [
             {"type": "text", "text": "# Plan\n- one\n- two", "format": "markdown"}, {"type": "text", "text": "# not\nmarkdown"}]})}
         rows = agent_transcript.rows(entities, names)
-        self.assertEqual(rows[1], {"type": "text", "wrap": True, "focusable": True, "format": "markdown", "text": "# Plan\n- one\n- two"})
+        self.assertEqual(rows[1], {"type": "text", "wrap": True, "focusable": True, "format": "markdown", "text": "# Plan\n- one\n- two", "style": "plain"})
         self.assertEqual([r["text"] for r in rows[2:]], ["# not", "markdown"], "plain is the default")
         self.assertNotIn("format", rows[2])
         big = agent_transcript.markdown_rows("\n".join("x" * 1000 for _ in range(200)))

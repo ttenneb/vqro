@@ -304,7 +304,9 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     quoted = value.get("quoted")
     if isinstance(quoted, dict) and quoted.get("label"):
         rows.append({"type": "text", "style": "dim", "text": "quoting " + clip(plain(str(quoted["label"])), 256) + " (claimed)"})
-    body_style = "dim" if historical or value.get("role") in ("thought", "system") else None
+    # The main message text is the conversation itself: the palette's normal foreground ("plain"), not the `muted`
+    # that unstyled text rows get (the human's relay-42). Thinking, system and historical text stay dim.
+    body_style = "dim" if historical or value.get("role") in ("thought", "system") else "plain"
     reasoning = thought_text(value) if value.get("role") != "thought" else ""
     if reasoning and thinking == "show":
         body = thought_rows(eid, reasoning)
