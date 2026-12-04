@@ -36,16 +36,18 @@ def collected_or_empty_cgroup(events, deadline=None):
     change notification, not a new sleep/retry budget; an actually populated group never passes.
     """
     try:
-        with events.open() as snapshot:
+        # kernfs removal between raw open and TextIOWrapper construction can cache
+        # seekable=False and turn ENODEV into UnsupportedOperation(errno=None).
+        # Unbuffered binary open + pread preserves the kernel's node-gone errno.
+        with events.open('rb', buffering=0) as snapshot:
             poll = select.poll() if deadline is not None else None
             if poll is not None:
                 poll.register(snapshot, select.POLLPRI | select.POLLERR)
             while True:
-                snapshot.seek(0)
-                lines = snapshot.read().splitlines()
-                if 'populated 0' in lines:
+                lines = os.pread(snapshot.fileno(), 4096, 0).splitlines()
+                if b'populated 0' in lines:
                     return True
-                if 'populated 1' not in lines or deadline is None:
+                if b'populated 1' not in lines or deadline is None:
                     return False
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or not poll.poll(math.ceil(remaining * 1000)):
@@ -61,60 +63,107 @@ class CgroupObservationTests(unittest.TestCase):
         for content, error in (('populated 0\nfrozen 0\n', None), (None, errno.ENOENT), (None, errno.ENODEV)):
             with self.subTest(content=content, error=error):
                 events = Mock()
+                snapshot = Mock()
+                snapshot.fileno.return_value = 42
                 if error: events.open.side_effect = OSError(error, 'fixture collection race')
-                else: events.open.return_value = io.StringIO(content)
-                self.assertTrue(collected_or_empty_cgroup(events))
-                events.open.assert_called_once_with()
+                else: events.open.return_value = nullcontext(snapshot)
+                with patch.object(os, 'pread', return_value=content.encode() if content else b'') as read:
+                    self.assertTrue(collected_or_empty_cgroup(events))
+                events.open.assert_called_once_with('rb', buffering=0)
+                if error: read.assert_not_called()
+                else: read.assert_called_once_with(42, 4096, 0)
 
     def test_populated_or_other_errors_are_not_collected(self):
-        for content in ('populated 1\nfrozen 0\n', 'frozen 0\n', ''):
-            self.assertFalse(collected_or_empty_cgroup(Mock(open=Mock(return_value=io.StringIO(content)))))
+        for content in (b'populated 1\nfrozen 0\n', b'frozen 0\n', b''):
+            snapshot = Mock()
+            snapshot.fileno.return_value = 42
+            with patch.object(os, 'pread', return_value=content):
+                self.assertFalse(collected_or_empty_cgroup(Mock(open=Mock(return_value=nullcontext(snapshot)))))
         for code in (errno.EACCES, errno.EIO, errno.EBADF, errno.ENOTDIR):
             with self.subTest(errno=code):
                 with self.assertRaises(OSError) as caught:
                     collected_or_empty_cgroup(Mock(open=Mock(side_effect=OSError(code, 'fixture error'))))
                 self.assertEqual(caught.exception.errno, code)
 
+    def test_cached_text_seekability_is_bypassed_on_native_node_collection(self):
+        for code in (errno.ENOENT, errno.ENODEV):
+            with self.subTest(errno=code):
+                snapshot = Mock()
+                snapshot.fileno.return_value = 42
+                snapshot.seek.side_effect = io.UnsupportedOperation('underlying stream is not seekable')
+                events = Mock(open=Mock(return_value=nullcontext(snapshot)))
+                with patch.object(os, 'pread', side_effect=OSError(code, 'observed native removal')) as read:
+                    self.assertTrue(collected_or_empty_cgroup(events))
+                snapshot.seek.assert_not_called()
+                read.assert_called_once_with(42, 4096, 0)
+                events.open.assert_called_once_with('rb', buffering=0)
+
+    def test_unseekable_wrapper_does_not_make_a_populated_group_collected(self):
+        snapshot = Mock()
+        snapshot.fileno.return_value = 42
+        snapshot.seek.side_effect = io.UnsupportedOperation('underlying stream is not seekable')
+        events = Mock(open=Mock(return_value=nullcontext(snapshot)))
+        with patch.object(os, 'pread', return_value=b'populated 1\nfrozen 0\n'):
+            self.assertFalse(collected_or_empty_cgroup(events))
+        snapshot.seek.assert_not_called()
+
+    def test_errno_less_or_unrelated_read_error_is_not_node_collection(self):
+        snapshot = Mock()
+        snapshot.fileno.return_value = 42
+        for error in (io.UnsupportedOperation('fixture unrelated operation'), OSError(errno.EPERM, 'denied'),
+                      OSError(errno.EIO, 'I/O failure'), OSError(errno.EBADF, 'bad fd')):
+            with self.subTest(error=error):
+                events = Mock(open=Mock(return_value=nullcontext(snapshot)))
+                with patch.object(os, 'pread', side_effect=error), self.assertRaises(OSError) as caught:
+                    collected_or_empty_cgroup(events)
+                self.assertIs(caught.exception, error)
+
 
 @unittest.skipUnless(sys.platform == 'linux' and hasattr(select, 'poll'), 'Linux cgroup notifications')
 class CgroupNotificationTests(unittest.TestCase):
     def event_fixture(self, contents):
         snapshot = Mock()
-        snapshot.read.side_effect = contents
+        snapshot.fileno.return_value = 42
+        read = Mock(side_effect=[content.encode() if isinstance(content, str) else content for content in contents])
         events = Mock(open=Mock(return_value=nullcontext(snapshot)))
         poll = Mock()
-        return events, snapshot, poll
+        return events, snapshot, poll, read
 
     def test_population_change_is_observed_not_assumed_after_a_notification(self):
-        events, snapshot, poll = self.event_fixture(['populated 1\n', 'populated 0\n'])
+        events, snapshot, poll, read = self.event_fixture(['populated 1\n', 'populated 0\n'])
         poll.poll.return_value = [(42, select.POLLPRI)]
-        with patch.object(select, 'poll', return_value=poll), patch.object(time, 'monotonic', return_value=100):
+        with patch.object(select, 'poll', return_value=poll), patch.object(os, 'pread', read), \
+             patch.object(time, 'monotonic', return_value=100):
             self.assertTrue(collected_or_empty_cgroup(events, 104.25))
         poll.register.assert_called_once_with(snapshot, select.POLLPRI | select.POLLERR)
         poll.poll.assert_called_once_with(4250)
-        self.assertEqual(snapshot.seek.call_args_list, [unittest.mock.call(0), unittest.mock.call(0)])
+        snapshot.seek.assert_not_called()
+        self.assertEqual(read.call_args_list, [unittest.mock.call(42, 4096, 0), unittest.mock.call(42, 4096, 0)])
 
     def test_real_population_or_unrelated_notification_never_passes(self):
-        events, snapshot, poll = self.event_fixture(['populated 1\n', 'populated 1\n'])
+        events, snapshot, poll, read = self.event_fixture(['populated 1\n', 'populated 1\n'])
         poll.poll.side_effect = [[(42, select.POLLPRI)], []]
-        with patch.object(select, 'poll', return_value=poll), patch.object(time, 'monotonic', side_effect=[100, 103]):
+        with patch.object(select, 'poll', return_value=poll), patch.object(os, 'pread', read), \
+             patch.object(time, 'monotonic', side_effect=[100, 103]):
             self.assertFalse(collected_or_empty_cgroup(events, 104))
         self.assertEqual(poll.poll.call_args_list, [unittest.mock.call(4000), unittest.mock.call(1000)])
 
     def test_expired_budget_and_missing_marker_fail_without_a_new_wait(self):
         for content in ('populated 1\n', 'frozen 0\n', ''):
             with self.subTest(content=content):
-                events, snapshot, poll = self.event_fixture([content])
-                with patch.object(select, 'poll', return_value=poll), patch.object(time, 'monotonic', return_value=104):
+                events, snapshot, poll, read = self.event_fixture([content])
+                with patch.object(select, 'poll', return_value=poll), patch.object(os, 'pread', read), \
+                     patch.object(time, 'monotonic', return_value=104):
                     self.assertFalse(collected_or_empty_cgroup(events, 104))
                 poll.poll.assert_not_called()
 
     def test_collection_and_unrelated_io_errors_after_notification_remain_distinct(self):
         for code in (errno.ENOENT, errno.ENODEV, errno.EACCES, errno.EIO, errno.EBADF, errno.ENOTDIR):
             with self.subTest(errno=code):
-                events, snapshot, poll = self.event_fixture(['populated 1\n', OSError(code, 'after event')])
+                events, snapshot, poll, read = self.event_fixture(['populated 1\n', OSError(code, 'after event')])
                 poll.poll.return_value = [(42, select.POLLERR)]
-                with patch.object(select, 'poll', return_value=poll), patch.object(time, 'monotonic', return_value=100):
+                with patch.object(select, 'poll', return_value=poll), patch.object(os, 'pread', read), \
+                     patch.object(time, 'monotonic', return_value=100):
                     if code in (errno.ENOENT, errno.ENODEV):
                         self.assertTrue(collected_or_empty_cgroup(events, 104))
                     else:
