@@ -166,6 +166,34 @@ class ViewModes(unittest.TestCase):
         self.assertFalse(any(row.get('id', '').startswith('g:') for row in rows))
         self.assertIn('pane limit', rows[0]['text'])
 
+    def test_large_folded_messages_keep_newest_data_and_every_row_within_budget(self):
+        body = '\n'.join(f'line{i:04d} ' + ('x' * 1000) for i in range(1000)) + '\nLAST-LINE'
+        for role in ('assistant', 'user', 'system'):
+            for markdown in (False, True):
+                with self.subTest(role=role, markdown=markdown):
+                    values = {('message', 'large'): {'position': 1, 'role': role,
+                              'origin': {'principal': 'human-owner'} if role == 'user' else {},
+                              'content': source.text(body, **({'format': 'markdown'} if markdown else {}))}}
+                    rows = self.rows(values)
+                    encoded = json.dumps(rows, ensure_ascii=False).encode()
+                    self.assertLessEqual(len(encoded), transcript.BUDGET)
+                    self.assertIn('LAST-LINE', encoded.decode())
+                    tail = next(row for row in rows if row.get('id') == 'f:large')
+                    self.assertFalse(tail['expanded'])
+                    self.assertEqual(tail['children'][-1]['style'], 'dim')
+                    self.assertRegex(tail['children'][-1]['text'], r'\d+ more lines not shown here \(pane limit\)$')
+                    self.assertTrue(all(len(json.dumps(row, ensure_ascii=False).encode()) <= transcript.BUDGET for row in rows))
+
+    def test_escaped_markdown_and_system_summary_cannot_make_an_oversized_wrapper(self):
+        body = '\n'.join('\\\\' * 1000 for _ in range(1000)) + '\nLAST-LINE'
+        values = {('message', 'large'): {'position': 1, 'role': 'system', 'content': source.text(body, format='markdown')}}
+        rows = self.rows(values, system='summary')
+        encoded = json.dumps(rows, ensure_ascii=False).encode()
+        self.assertLessEqual(len(encoded), transcript.BUDGET)
+        self.assertIn('LAST-LINE', encoded.decode())
+        self.assertIn('not shown here (pane limit)', encoded.decode())
+        self.assertTrue(all(len(json.dumps(row, ensure_ascii=False).encode()) <= transcript.BUDGET for row in rows))
+
     def test_saved_density_is_ignored_on_read_without_mutating_input(self):
         for mode in ('show', 'summary', 'hide'):
             saved = {'density': 'compact', 'tools': mode, 'thinking': 'summary', 'summary': ['time'], 'hidden_senders': ['user']}

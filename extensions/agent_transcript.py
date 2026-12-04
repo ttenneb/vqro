@@ -38,6 +38,7 @@ THOUGHT_BLOCKS = ("thought", "thinking")
 TOOL_CALL_BLOCKS = ("toolCall", "tool_call", "tool_use")
 PACK_WIDTH = 120  # short one-word output lines (a file listing) are packed several to a row up to this width
 BUDGET = 160 * 1024  # encoded bytes of the conversation in one panel; older blocks give way first
+MESSAGE_PART_BYTES = BUDGET // 4  # prefix + hidden tail leave room for headers, wrappers and startup
 FOLD_LINES = 40  # long messages always fold after this many lines
 
 # View settings (AS10: nothing hidden by default; per pane, with workspace defaults). Each kind is shown, replaced by a
@@ -318,6 +319,42 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     if fold:  # share the message's source-line budget across plain and markdown blocks
         def row_lines(row):
             return row.get("text", "").count("\n") + 1 if row.get("format") == "markdown" else 1
+        def bounded_part(part, newest=False):
+            # A fold/summary is indivisible to the outer panel budget. Bound its children
+            # here; retain newest tail rows, but keep their original display order.
+            kept, size, omitted = [], 0, 0
+            ordered = list(reversed(part)) if newest else part
+            for index, row in enumerate(ordered):
+                cost = len(json.dumps(row, ensure_ascii=False).encode()) + 2
+                if size + cost > MESSAGE_PART_BYTES:
+                    rest = sum(row_lines(item) for item in ordered[index:])
+                    if not kept and isinstance(row.get("text"), str):
+                        # A single markdown chunk may itself exceed the encoded budget
+                        # (e.g. escaped characters). Keep its prefix/suffix, display only.
+                        text, low, high, best = row["text"], 0, len(row["text"]), None
+                        while low <= high:
+                            count = (low + high) // 2
+                            piece = text[-count:] if newest and count else text[:count]
+                            candidate = dict(row, text=piece)
+                            if len(json.dumps(candidate, ensure_ascii=False).encode()) + 2 <= MESSAGE_PART_BYTES:
+                                best = candidate
+                                low = count + 1
+                            else:
+                                high = count - 1
+                        if best is not None:
+                            kept.append(best)
+                            rest = max(1, rest - row_lines(best))
+                    omitted = rest
+                    break
+                kept.append(row)
+                size += cost
+            if newest:
+                kept.reverse()
+            if omitted:
+                kept.append({"type": "text", "style": "dim",
+                             "text": f"… {omitted} more {plural(omitted)} not shown here (pane limit)"})
+            return kept
+
         visible, hidden, used = [], [], 0
         for index, row in enumerate(body):
             if used >= fold:
@@ -329,10 +366,11 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
                 row = dict(row, id=f"fm:{eid}:{index}", fold=fold - used, expanded=False)
             visible.append(row)
             used += count
+        visible = bounded_part(visible)
         if hidden:
             count = sum(row_lines(row) for row in hidden)
             visible.append({"id": "f:" + eid, "text": f"{count} more {plural(count)}", "style": "dim",
-                            "children": hidden, "expanded": False})
+                            "children": bounded_part(hidden, newest=True), "expanded": False})
         body = visible
     return rows + body
 
