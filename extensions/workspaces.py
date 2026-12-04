@@ -5,6 +5,12 @@ Owns the list (`doc/workspaces/list`) and the git facts. It publishes them as li
 `workspaces` (`{"data": [...]}`) for any extension to draw; the sidebar turns them into a tree. Git is
 read on changes and on a slow timer, never continuously.
 
+Add workspace uses one prompt for a folder path or a new folder name. Bare names go under the Project
+folder in Settings → Workspaces (`doc/settings/workspaces.project_dir`), defaulting to ~/Projects when
+that folder exists, otherwise home. Paths expand ~ and are shown resolved in Settings. Existing folders
+are added unchanged; a missing folder is created with one mkdir only when its parent exists. Creation
+errors name the path and reason and leave the workspace list unchanged; no parents are created.
+
 Each workspace (and each worktree) has its own tabs: its own layout, `layout/ws-<id>`, where `<id>` comes
 from the folder's real path, so the same folder always finds the same layout. Opening a workspace shows its
 layout in the window you opened it from (the reply's `{"client": {"layout"}}`; other windows keep theirs)
@@ -282,8 +288,19 @@ def open_when_empty():
     return startup_prefs().get("open_shell_when_empty", True) is not False
 
 
+def project_dir():
+    configured = startup_prefs().get("project_dir")
+    if isinstance(configured, str) and configured.strip():
+        return norm(configured)
+    projects = os.path.expanduser("~/Projects")
+    return norm(projects if os.path.isdir(projects) else "~")
+
+
 def publish_settings():
+    path = project_dir()
     ext.publish("settings.page.workspaces", {"title": "Workspaces", "items": [
+        {"text": "Project folder", "detail": path, "command": "workspaces.project_dir",
+         "input": "Project folder path", "prefill": path},
         {"type": "toggle", "text": "Open a shell in an empty Scratch", "checked": open_when_empty(),
          "detail": startup_notice[0] or "Also applies when the core starts without a UI",
          "command": "workspaces.startup", "args": {"value": not open_when_empty()}}]})
@@ -366,14 +383,36 @@ def set_startup(args):
 
 # -- commands -------------------------------------------------------------------------------------
 
-@ext.command("workspaces.add", "Add a workspace folder (args: text = path)", input="Folder path")
+@ext.command("workspaces.project_dir", "Set the project folder for new workspace names (args: text = path)", input="Project folder path")
+def set_project_dir(args):
+    raw = (args.get("text") or "").strip()
+    if not raw:
+        raise VqroError("give a project folder path", "invalid")
+    path = norm(raw)
+    def attempt():
+        prefs = dict(startup_prefs(), project_dir=path)
+        return ext.apply([{"op": "set", "key": PREFS, "value": prefs, "expect": ext.version(PREFS)}], "workspaces: project folder")
+    result = ext.retrying(attempt, attempts=8)
+    ext.fresh()
+    publish_settings()
+    return result
+
+
+@ext.command("workspaces.add", "Add a workspace folder, creating one level if missing (args: text = folder path or new name)",
+             input="Folder path, or a new folder name")
 def add(args):
     raw = (args.get("text") or args.get("path") or "").strip()
     if not raw:
         raise VqroError("give a folder path", "invalid")
-    path = norm(raw)
+    bare = not raw.startswith("~") and not any(sep in raw for sep in ("/", os.sep, os.altsep) if sep)
+    path = norm(os.path.join(project_dir(), raw) if bare else raw)
+    created = False
     if not os.path.isdir(path):
-        raise VqroError(f"not a folder: {path}", "invalid")
+        try:
+            os.mkdir(path)
+        except OSError as error:
+            raise VqroError(f"cannot create {path}: {error.strerror or error}", "invalid") from error
+        created = True
 
     def attempt():
         # From the cache, which may not have seen a write that just happened (two adds in a row): a conflict
@@ -386,7 +425,7 @@ def add(args):
         return True
     if not ext.retrying(attempt):
         raise VqroError("already added", "conflict")
-    ext.notify(f"added {os.path.basename(path)}", "ok")
+    ext.notify(f"created {path}" if created else f"added {os.path.basename(path)}", "ok")
 
 
 @ext.command("workspaces.remove", "Remove a workspace and its tabs (args: path; files and running programs untouched)")
@@ -467,7 +506,7 @@ def switcher():
         for t in w.get("worktrees", []):
             items.append(row(os.path.basename(t["path"].rstrip("/" + os.sep)), "workspaces.open", t["layout"], {"path": t["path"]}, 1))
     items.append({"type": "separator"})
-    items.append({"text": "Add workspace…", "command": "workspaces.add", "input": "Folder path"})
+    items.append({"text": "Add workspace…", "command": "workspaces.add", "input": "Folder path, or a new folder name"})
     return {"title": "Switch workspace", "items": items}
 
 

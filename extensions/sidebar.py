@@ -569,7 +569,7 @@ def assemble(rows, layouts, stray, have_ws, sh):
         items += skip_hidden(rows, sh)
         if sh["workspaces"]:
             items.append({"id": "add", "text": "add workspace…", "style": "control", "icon": ICON["add"], "icon_style": "control",
-                          "command": "workspaces.add", "input": "Folder path"})
+                          "command": "workspaces.add", "input": "Folder path, or a new folder name"})
         # Scratch (and an unclaimed layout in use) sit with the workspaces: no "Layouts" section (see `scratch`).
         place = len(items) - (1 if sh["workspaces"] else 0)
         items[place:place] = skip_hidden(layouts, sh)
@@ -812,7 +812,7 @@ def view_panel():
         rows += [{"type": "separator"},
                  {"text": "Refresh git state", "icon": ICON["refresh"], "icon_style": "plain", "command": "workspaces.refresh"},
                  {"text": "Add workspace…", "icon": ICON["add"], "icon_style": "plain", "command": "workspaces.add",
-                  "input": "Folder path"}]
+                  "input": "Folder path, or a new folder name"}]
     return {"title": "Sidebar view", "items": rows}
 
 

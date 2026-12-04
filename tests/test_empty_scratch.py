@@ -18,7 +18,8 @@ class EmptyScratch(unittest.TestCase):
         self.assertEqual(len(self.shells(core)), 1)
         self.assertEqual(core.value("workspace/active"), {"layout": "main"})
         self.assertEqual(core.value("doc/layout/main")["title"], "Scratch")
-        row = core.live["settings.page.workspaces"]["items"][0]
+        row = next(row for row in core.live["settings.page.workspaces"]["items"]
+                   if row.get("command") == "workspaces.startup")
         self.assertEqual(row["text"], "Open a shell in an empty Scratch")
         self.assertTrue(row["checked"])
         self.assertIsNone(core.value("doc/workspaces/first-shell"))
