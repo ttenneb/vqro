@@ -201,6 +201,31 @@ class ExplicitRetry(ElsewhereActions):
         self.policy.unpause({'view': self.view})
         self.assertEqual(len(self.native), 1); self.assertEqual(len(self.admitted), 1)
 
+    def test_known_writer_is_revalidated_when_current_session_is_missing_or_different(self):
+        for native in ({}, {'id': 'different-session'}):
+            for owned, changed in ((False, False), (False, True), (True, False)):
+                with self.subTest(session=native, owned=owned, changed=changed):
+                    self.setUp(owned_host=True)
+                    self.other['available'] = False
+                    self.other['data']['agent'].update(session=copy.deepcopy(native), lifecycle='disconnected')
+                    declaration = self.other['data']['agent']['host']
+                    if not owned: declaration.pop('owns_lifecycle')
+                    if changed: declaration['incarnation'] = 'different-incarnation'
+                    self.ext.resources['host-other'].update(state='finished', exit={'reason': 'killed'})
+                    with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+                    self.assertFalse(self.native); self.assertFalse(self.admitted)
+                    self.ext.resources.pop('other')
+                    with self.assertRaises(VqroError): self.policy.unpause({'view': self.view})
+                    self.assertFalse(self.native); self.assertFalse(self.admitted)
+
+    def test_unrelated_unknown_session_never_invents_a_writer(self):
+        self.ended()
+        self.ext.resources['unrelated'] = {'id': 'unrelated', 'kind': 'agent', 'state': 'live', 'available': False,
+            'data': {'agent': {'session': {}, 'host': {}, 'lifecycle': 'disconnected'}}}
+        self.policy.unpause({'view': self.view})
+        self.assertEqual(len(self.native), 1); self.assertEqual(len(self.admitted), 1)
+        self.assertNotIn('unrelated', self.attempts.get(self.view).get('targets', {}))
+
     def test_unknown_native_outcome_is_not_retried_on_new_click_or_new_epoch(self):
         self.ended()
         def unknown(view, rec, version, binding, plan, reserved, selected=False, retry_token=None):

@@ -573,9 +573,18 @@ class Restore:
                     targets[rid]['owns_lifecycle'] = False
             overflow = overflow or local.get('overflow', False)
         for row in cut['resources']:
-            if not isinstance(row, dict) or writer_session(row, cut['entries']).get('id') != scope[2]:
+            if not isinstance(row, dict):
                 continue
             rid = row.get('id')
+            matches = writer_session(row, cut['entries']).get('id') == scope[2]
+            known = isinstance(rid, str) and rid in targets
+            if known:
+                identity = mapping(targets[rid].get('identity'))
+                if (not matches or any(key in identity and row.get(key) != identity[key]
+                        for key in ('kind', 'provider', 'instance', 'incarnation', 'backend_ref'))):
+                    targets[rid]['owns_lifecycle'] = False
+            elif not matches:
+                continue  # unknown-session unrelated resources are not invented writers
             if not isinstance(rid, str) or not rid or len(rid.encode()) > 128:
                 overflow = True
             elif rid not in targets:
