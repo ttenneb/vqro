@@ -9,6 +9,8 @@ from vqro_ext import VqroError
 
 FIELDS = ('v', 'id', 'revision', 'runtime', 'family', 'executable_argv', 'config_dir', 'integration',
           'enabled', 'installed_asset_revision', 'native_mode', 'lifecycle_qualified')
+PACKAGE_FIELDS = tuple(key for key in FIELDS if key != 'lifecycle_qualified') + (
+    'package', 'features', 'installed_native_tuple')
 
 
 def runtime_registry():
@@ -31,11 +33,16 @@ def identity_record(value):
 def launch_record(resource, cut):
     selected, value = cut['selection'], cut['profile']
     runtime = {'claude-code': 'claude'}.get(value['family'], value['family'])
-    return {'resource': resource['id'], 'host': resource['id'], 'runtime': 'tier1-' + runtime,
+    result = {'resource': resource['id'], 'host': resource['id'], 'runtime': 'tier1-' + runtime,
             'integration': 'identity-only', 'profile': copy.deepcopy(value), 'argv': copy.deepcopy(value['executable_argv']),
             'session': copy.deepcopy(selected['session']), 'cwd': selected['session'].get('cwd') or resource.get('cwd'),
             'provider': resource.get('provider'), 'principal': None,
             'title': resource.get('name') or value['runtime']}
+    if cut.get('v') == 2:
+        result.update(runtime='tier1-' + value['runtime'], plugin_contract=1,
+                      plugin_binding=copy.deepcopy(cut['plugin_binding']),
+                      plugin_native_tuple=copy.deepcopy(value['installed_native_tuple']))
+    return result
 
 
 def adopt_views(ext):
@@ -86,7 +93,7 @@ def decision(ext, resource, *, assets=None, store=None, require_resume=False):
             or registry['version'] != observed.get('profile_registry_version')):
         raise VqroError('integration registry changed while selecting the native session', 'restore_pre_spawn_refused')
     contents = registry.get('value')
-    rows = contents.get('profiles') if isinstance(contents, dict) and contents.get('v') == 1 else None
+    rows = contents.get('profiles') if isinstance(contents, dict) and contents.get('v') in (1, 2) else None
     if not isinstance(rows, list):
         raise VqroError('integration registry is malformed', 'restore_pre_spawn_refused')
     selected = [row for row in rows if isinstance(row, dict) and row.get('id') == selection.get('profile')]
@@ -101,6 +108,24 @@ def decision(ext, resource, *, assets=None, store=None, require_resume=False):
             value, store or Store((getattr(ext, 'info', {}) or {}).get('state_dir')), require_resume=require_resume)
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
         raise VqroError(str(error), 'restore_pre_spawn_refused') from None
+    if value.get('v') == 2:
+        from vqro_plugin import parse_registry, binding_for
+        try:
+            parsed = parse_registry(contents)['profiles'][value['id']]
+            identity = verified['features']['identity_restore']
+            if (parsed['legacy'] or not identity.get('admitted') or verified.get('bytes_verified') is not True
+                    or verified.get('native_loaded') is not False
+                    or verified.get('binding') != binding_for(parsed, 'installed')
+                    or require_resume and (not identity.get('qualification', {}).get('lifecycle_qualified')
+                                           or not identity.get('qualification', {}).get('resume_qualified'))):
+                raise ValueError('installed package identity lane is unavailable')
+            return {'v': 2, 'resource': resource, 'registry_version': registry['version'],
+                    'observation_version': observed['record_version'], 'binding': copy.deepcopy(observed['binding']),
+                    'selection': copy.deepcopy(selection), 'profile': {key: copy.deepcopy(value[key]) for key in PACKAGE_FIELDS},
+                    'plugin_contract': 1, 'plugin_binding': copy.deepcopy(verified['binding']),
+                    'installed': copy.deepcopy(verified)}
+        except (ValueError, KeyError, TypeError) as error:
+            raise VqroError(str(error), 'restore_pre_spawn_refused') from None
     return {'v': 1, 'resource': resource, 'registry_version': registry['version'],
             'observation_version': observed['record_version'], 'binding': copy.deepcopy(observed['binding']),
             'selection': copy.deepcopy(selection), 'profile': {key: copy.deepcopy(value[key]) for key in FIELDS},
