@@ -821,15 +821,23 @@ def summary_text(title, values, fields, tools=None):
 STARTUP_BYTES = 24 * 1024  # leave the conversation room, even for a large native inventory
 
 
-def startup_row(value, hint=True):
-    """A retained native startup snapshot, not a turn. Plain disclosure tree; unknown facts stay absent.
-    Native paths are copy-only: links.open is local-host-only and startup declares no safe host route."""
+STARTUP_FIELDS = ("instructions", "skills", "prompts", "commands", "plugins", "mcp", "extensions")
+STARTUP_CATEGORIES = {"skills": "Skills", "commands": "Extension commands", "extensions": "Extensions",
+                      "instructions": "Instruction sources", "prompts": "Prompt templates",
+                      "plugins": "Plugins", "mcp": "MCP servers"}
+DEFAULT_STARTUP_EXPANDED = False
+STARTUP_INLINE_BYTES = 64 * 1024  # all category headings/actions remain, leaving conversation room
+
+
+def startup_shown(item, bound=128):
+    return clip(plain(item), bound) if isinstance(item, str) else ""
+
+
+def startup_facts(value):
+    """One validation/projection for the retained detail view and compact tables; no native scans."""
     if not isinstance(value, dict):
         return None
-
-    def shown(item, bound=128):
-        return clip(plain(item), bound) if isinstance(item, str) else ""
-
+    shown = startup_shown
     sources = value.get("sources") if isinstance(value.get("sources"), dict) else {}
     incomplete = [shown(f, 64) for f in value.get("incomplete", [])[:32] if isinstance(f, str)] \
         if isinstance(value.get("incomplete"), list) else []
@@ -845,8 +853,7 @@ def startup_row(value, hint=True):
         if "cwd" not in incomplete:
             incomplete.append("cwd")
     scope = value.get("skills_scope")
-    skills_title = "Loaded skills" if scope == "loaded" else "Available skills" if scope == "available" else "Skills"
-    fields = ("instructions", "skills", "prompts", "commands", "plugins", "mcp", "extensions")
+    fields = STARTUP_FIELDS
     inventories = {}
     for field in fields:
         entries = value.get(field)
@@ -854,6 +861,8 @@ def startup_row(value, hint=True):
             inventories[field] = []
             for entry in entries[:256]:
                 if not isinstance(entry, dict) or not shown(entry.get("path" if field == "instructions" else "name")):
+                    if field not in incomplete:
+                        incomplete.append(field)
                     continue
                 if field != "instructions" and len(entry["name"].encode()) > 128:
                     if field not in incomplete:
@@ -877,8 +886,24 @@ def startup_row(value, hint=True):
                 inventories[field].append(entry)
             if len(entries) > 256 and field not in incomplete:
                 incomplete.append(field)
-    if not (identity or model or cwd or any(inventories.values()) or incomplete):
+    if not (identity or model or cwd or inventories or incomplete):
         return None
+    return {"runtime": runtime, "identity": identity, "model": model, "cwd": cwd, "scope": scope,
+            "sources": sources, "incomplete": incomplete, "inventories": inventories}
+
+
+def startup_row(value, hint=True):
+    """The full retained detail projection (also used by native customization settings).
+    Native paths are copy-only: startup declares no safe host route."""
+    facts = startup_facts(value)
+    if facts is None:
+        return None
+    shown = startup_shown
+    runtime, identity, model, cwd = (facts[key] for key in ("runtime", "identity", "model", "cwd"))
+    sources, incomplete, inventories = (facts[key] for key in ("sources", "incomplete", "inventories"))
+    fields = STARTUP_FIELDS
+    scope = facts["scope"]
+    skills_title = "Loaded skills" if scope == "loaded" else "Available skills" if scope == "available" else "Skills"
     children, cost, cut, has_path = [], 0, False, False
 
     def add(row):
@@ -974,6 +999,155 @@ def startup_row(value, hint=True):
             "children": children, "expanded": True}
 
 
+STARTUP_COLUMNS = [{"label": "Name", "width": "fill", "sortable": True},
+                   {"label": "From", "width": 28, "min_width": 12, "priority": 1, "sortable": True},
+                   {"label": "Notes", "width": "fill", "min_width": 12, "priority": 2, "sortable": True}]
+
+
+def startup_path_short(path):
+    """Display only. Native paths, including package/builtin identifiers, remain literal copy targets."""
+    portable = path.replace("\\", "/")
+    if "/node_modules/" in portable:
+        package = portable.rsplit("/node_modules/", 1)[1].split("/")
+        return "/".join(package[:2] if package[0].startswith("@") else package[:1])
+    return home_short(path)
+
+
+def startup_category(facts, category):
+    entries = facts["inventories"].get(category)
+    partial = category in facts["incomplete"]
+    count = str(len(entries)) if entries is not None and (entries or not partial) else "unknown"
+    title = STARTUP_CATEGORIES[category]
+    if category == "commands" and entries and not all(entry.get("kind") == "extension" for entry in entries):
+        title = "Commands"  # don't turn a generic native inventory into extension-only evidence
+    return title, count + (" (partial)" if partial else "")
+
+
+def startup_details(value, facts, category, entry=None):
+    """Use the existing full projection, plus exact source-copy values. Never expose native extras."""
+    keys = ("runtime", "model", "cwd", *STARTUP_FIELDS) if category == "identity" else (category,)
+    subset = {key: value[key] for key in keys if key in value}
+    if entry is not None:
+        subset[category] = [entry]
+    subset.update(sources=facts["sources"], skills_scope=facts["scope"],
+                  incomplete=facts["incomplete"] if category == "identity" else
+                  [category] if category in facts["incomplete"] else [])
+    # The plain line's detail is also the full old disclosure projection. A table
+    # can hit its own row budget; this recovery path keeps EVERY formerly visible
+    # fact reachable without restoring the verbose block to the conversation.
+    detail = startup_row(value if category == "identity" else subset, hint=False)
+    items = [dict(row, focusable=True) if row.get("type") == "text" else row
+             for row in detail["children"]] if detail else []
+    if category == "identity":
+        for key, label in (("identity", "Runtime"), ("model", "Model at start"), ("cwd", "Folder")):
+            if not facts[key]:
+                items.append({"type": "text", "style": "dim", "text": label + " not reported", "focusable": True})
+    for key in keys:
+        source = facts["runtime"].get("version_source") if key == "runtime" else None
+        source = source or facts["sources"].get(key)
+        if isinstance(source, str) and source:
+            items.append({"type": "text", "text": "Reported source: " + startup_shown(source),
+                          "style": "dim", "copy": source, "focusable": True,
+                          "actions": [{"text": "copy", "command": "client.copy"}]})
+    return items
+
+
+def startup_table(value, category, title="Start-up"):
+    """The same ordinary columns/detail/menu popup as Activity; all native paths stay copy-only."""
+    if category not in (*STARTUP_CATEGORIES, "identity"):
+        raise ValueError("unknown start-up category")
+    facts = startup_facts(value)
+    if facts is None:
+        return {"title": title, "items": [{"type": "text", "style": "dim", "text": "Start-up details were not reported."}]}
+    if category == "identity":
+        items = startup_details(value, facts, category)
+        bounded = budget_row({"children": items}, BUDGET - 1024)
+        return {"title": title + " · full details and sources", "requires": ["menu"],
+                "items": bounded.get("children", [bounded])}
+    category_title, count = startup_category(facts, category)
+    items = []
+    for index, entry in enumerate(facts["inventories"].get(category, [])):
+        path = entry.get("path") if isinstance(entry.get("path"), str) else ""
+        raw_name = entry.get("name") or path
+        name = startup_path_short(raw_name)
+        if category == "instructions" or (category == "extensions" and raw_name == path):
+            name = path.replace("\\", "/").rsplit("/", 1)[-1]
+        details = startup_details(value, facts, category, entry)
+        notes = " · ".join(row["text"] for row in details if row.get("type") == "text"
+                           and not row["text"].startswith(("Source:", "Reported source:", "Paths are copy-only")))
+        source = startup_shown(facts["sources"].get(category)) or "source not reported"
+        origin = startup_path_short(path) if path else source
+        cells = [clip(plain(name), 128), clip(plain(origin), 256), clip(plain(notes), 160)]
+        # Full facts remain beside the table; older clients can copy the same complete
+        # detail from its menu even without list_detail. Neither copy uses a clipped label.
+        full = "\n".join(row.get("text", "") + ("\n" + row["copy"] if row.get("copy") else "") for row in details)
+        items.append({"id": f"startup:{category}:{index}", "text": " · ".join(part for part in cells if part),
+                      "columns": cells, "column_sort": cells, "column_styles": [None, "dim", "dim"],
+                      "copy": path or raw_name, "sort": {"name": name.lower()},
+                      "detail_panel": {"title": name, "requires": ["wrap"], "items": details},
+                      "menu": [{"label": "Copy full path" if path else "Copy name", "command": "client.copy"},
+                               {"label": "Copy details", "command": "client.copy", "args": {"text": full}}]})
+    if not items:
+        message = ("The runtime reported no entries." if count == "0" else "This inventory was not reported completely; its count is unknown.")
+        items.append({"type": "text", "style": "dim", "text": message})
+    if category in facts["incomplete"]:
+        items.append({"type": "text", "style": "warn", "text": "Incomplete start-up details: " + category + " (partial)"})
+    bounded = budget_row({"children": items}, BUDGET - 2048)
+    return {"title": title + " · " + category_title, "title_right": count, "search": True, "requires": ["menu"],
+            "columns": STARTUP_COLUMNS, "list_detail": {"requires": ["list_detail"]},
+            "sorts": [{"key": "name", "label": "name"}], "items": bounded.get("children", [bounded])}
+
+
+def startup_rows(value, resource=None):
+    """One plain identity line, then independently collapsed native inventory tables (relay-44)."""
+    facts = startup_facts(value)
+    if facts is None:
+        return []
+
+    def action(category):
+        return {"command": "agents.startup", "args": {"category": category,
+                **({"resource": resource, "selected_resource": resource} if resource else {})}}
+
+    identity = " · ".join(part for part in (facts["identity"], facts["model"], startup_path_short(facts["cwd"])) if part) or "Start-up details"
+    result = [{"id": "startup:identity", "type": "text", "text": clip(identity, 512), "style": "plain", "focusable": True,
+               **action("identity"), "menu": [{"label": "Full start-up details and sources…", **action("identity")}]}]
+    for category in STARTUP_CATEGORIES:
+        if category not in ("skills", "commands", "extensions") and category not in facts["inventories"] and category not in facts["incomplete"]:
+            continue
+        title, count = startup_category(facts, category)
+        panel = startup_table(value, category)
+        inline = []
+        for item in panel["items"]:
+            compact = {key: part for key, part in item.items() if key not in ("detail_panel", "menu")}
+            if item.get("columns"):
+                compact["menu"] = [{"label": "Details in table…", **action(category)},
+                                   {"label": "Copy full path or name", "command": "client.copy"}]
+            inline.append(compact)
+        result.append({"id": "startup:" + category, "text": title + " · " + count, "style": "heading",
+                       "children": [{"id": "startup:header:" + category, "text": "Name · From · Notes",
+                                     "columns": ["Name", "From", "Notes"], "table_header": True,
+                                     "style": "heading", "focusable": False}] + inline,
+                       "child_table": {"columns": STARTUP_COLUMNS, "max_width": 112},
+                       "actions": [{"text": "Table", **action(category)}],
+                       "menu": [{"label": title + " as a table…", **action(category)}],
+                       "expanded": DEFAULT_STARTUP_EXPANDED})
+    # Keep every category's heading/action available. Full detail has its own popup
+    # allocation. Reserve equal space for each enhancement and its plain-row fallback.
+    allocation = STARTUP_INLINE_BYTES // len(result)
+    bounded = []
+    for row in result:
+        if "child_table" not in row:
+            bounded.append(budget_row(row, allocation))
+            continue
+        enhanced = budget_row(row, (allocation - 512) // 2)
+        fallback = {key: part for key, part in enhanced.items() if key != "child_table"}
+        fallback["children"] = [{key: part for key, part in child.items()
+                                 if key not in ("columns", "column_styles", "column_sort", "table_header")}
+                                for child in enhanced.get("children", [])]
+        bounded.append(dict(enhanced, requires=["child_table"], fallback=fallback))
+    return bounded
+
+
 def budget_row(row, allocation):
     """One encoded row allocation, recursively: fitting content is untouched; oversized
     parents/text keep oldest and newest content with explicit middle omissions. No action
@@ -1043,9 +1217,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     `entities` maps (kind, id) to (rev, value) as in vqro_items.ItemView; `view` is view_settings(); `cwd` is the
     agent's reported folder (relative file paths in tool calls resolve against it)."""
     view = view or view_settings()
-    startup = startup_row(entities.get(("startup", "current"), (None, None))[1])
-    if startup:
-        startup = budget_row(startup, BUDGET - 2048)
+    startup = startup_rows(entities.get(("startup", "current"), (None, None))[1], names.agent)
     # Reserve room for the existing coverage/earlier-conversation notices and separators.
     budget = BUDGET - 1024 - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()
@@ -1243,4 +1415,4 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     elif coverage == "tail":
         shown.insert(0, {"type": "text", "style": "dim", "text": "Showing the recent history this agent reported." if timeline
                          else "No messages in the recent history this agent reported."})
-    return ([startup] if startup else []) + shown
+    return startup + shown

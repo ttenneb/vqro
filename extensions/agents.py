@@ -518,6 +518,7 @@ class Agents:
         self.settings_inventory = {}
         self.open_pane, self.published_pane = set(), {}
         self.open_tools, self.published_tools = {}, {}  # rid -> the run its open tools table shows; last published  # ⚙ popups shown (republished as the view or agent changes)
+        self.open_startup, self.published_startup = {}, {}  # rid -> open read-only categories; (rid, category) -> content
         self.published = {}  # Only current agents; suppress unchanged derived panel RPCs.
         self.published_aliases = {}
         # Conversations from item streams; a worker attaches, reattaches and republishes (coalesced).
@@ -542,6 +543,7 @@ class Agents:
                                 ("stop", self.stop, "Stop an agent: kill its bridge terminal and the runtime in it (asks first)"),
                                 ("pane", self.pane_menu, "The agent pane's ⚙ popup: view filters, settings, bridge terminal, stop"),
                                 ("tools", self.tools_table, "One turn's tools as a table (args: run = the turn's first tool id)"),
+                                ("startup", self.startup, "Retained start-up details as a read-only table (args: category)"),
                                 ("forget", self.forget, "Forget an unavailable agent's cached facts (its process is not touched)")]:
             ext.command("agents."+name, title)(self.guarded(fn))
         for op, title in EFFECTS.items():
@@ -897,6 +899,39 @@ class Agents:
             content = self.tools_panel(r, run)
             self.ext.publish(target, content)
             self.published_tools[r["id"]] = content
+        return {"client": {"popup": {"view": target, "width": 120}}}
+
+    def startup_panel(self, r, category):
+        """A retained category's ordinary table/detail popup; never invokes the native runtime."""
+        conversation = self.conversations.get(r["id"])
+        value, stale = None, False
+        if conversation is not None:
+            with conversation.lock:
+                value = conversation.view.entities.get(("startup", "current"), (None, None))[1]
+                stale = not self.view_ready(conversation, r)
+                content = agent_transcript.startup_table(value, category, "Start-up · " + label(r.get("name") or r["id"]))
+        else:
+            content = agent_transcript.startup_table(None, category)
+        if category != "identity":
+            content["toolbar"] = [{"text": "Full start-up details and sources…", "command": "agents.startup",
+                                   "args": {"resource": r["id"], "category": "identity"}}]
+        if stale:
+            content["items"].insert(0, {"type": "text", "style": "warn", "text": "Retained start-up details may be stale; waiting for valid reconstruction on this stream."})
+        return selected_panel(content)
+
+    def startup(self, args):
+        """agents.startup {resource, category}: the Activity table mechanism, for native facts."""
+        category = args.get("category")
+        if category not in (*agent_transcript.STARTUP_CATEGORIES, "identity"):
+            raise VqroError("unknown start-up category; nothing opened", "invalid")
+        self.ext.fresh()
+        r = self.agent(args, inspect=True)
+        target = "agents-startup-" + category + "-" + r["id"]
+        with self.lock:
+            self.open_startup.setdefault(r["id"], set()).add(category)
+            content = self.startup_panel(r, category)
+            self.ext.publish(target, content)
+            self.published_startup[(r["id"], category)] = content
         return {"client": {"popup": {"view": target, "width": 120}}}
 
     def frame(self, r):
@@ -2137,7 +2172,9 @@ class Agents:
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
             for popup, title in (("stop", "Stop agent"), ("requests", "Pending requests"), ("settings", "Agent settings"),
-                                 ("send", "Send to agent"), ("pane", "Agent pane"), ("tools", "Tools"), ("children", "Child agent")):
+                                 ("send", "Send to agent"), ("pane", "Agent pane"), ("tools", "Tools"), ("children", "Child agent"),
+                                 *(("startup-" + category, "Start-up · " + title) for category, title in
+                                   {"identity": "Identity", **agent_transcript.STARTUP_CATEGORIES}.items())):
                 entries[f"view/agents-{popup}-{rid}"] = {"kind": "panel", "title": f"{title} {rid}", "items": [
                     {"type": "text", "text": "Loading… (stays if the agents extension is not running)"}]}
             # Static mouse-only entries; clients join the panel's live scalars as menu.<key>.
@@ -2247,6 +2284,17 @@ class Agents:
                 if self.published_tools.get(rid) != table:
                     self.ext.publish("agents-tools-" + rid, table)
                     self.published_tools[rid] = table
+            for category in self.open_startup.get(rid, ()):
+                try:
+                    startup = self.startup_panel(resource, category)
+                except Exception as error:  # noqa: BLE001
+                    if self.strict:
+                        raise
+                    self.log_failure(rid, "start-up table", error)
+                    startup = broken_panel(resource, error)
+                if self.published_startup.get((rid, category)) != startup:
+                    self.ext.publish("agents-startup-" + category + "-" + rid, startup)
+                    self.published_startup[(rid, category)] = startup
             if rid in self.open_pane:
                 try:
                     gear = self.gear_panel(resource)
@@ -2267,6 +2315,10 @@ class Agents:
         self.open_pane.discard(rid)
         self.published_pane.pop(rid, None)
         self.open_tools.pop(rid, None)
+        for category in self.open_startup.pop(rid, ()):
+            self.ext.publish("agents-startup-" + category + "-" + rid, {"items": [{"type": "text", "style": "warn",
+                "text": "Agent gone; start-up details are no longer current."}]})
+            self.published_startup.pop((rid, category), None)
         if rid in self.open_children:
             self.ext.publish("agents-children-" + rid, {"items": [{"type": "text", "style": "warn", "text": "Parent agent gone; child activity is no longer current."}]})
         self.open_children.pop(rid, None)
