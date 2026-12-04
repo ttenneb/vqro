@@ -124,6 +124,12 @@ paths/shell fragments from a manifest. The resulting Preview must expand them to
 owned edits, executable words, hashes, modes and private receipt/backup locations.
 
 Each install-layout record binds runtime/version/platform/mode and reviewed native config grammar.
+`install_layouts` reuses existing Assets._qualified evidence grammar PLUS exact runtime/asset_revision
+and approved prefix declaration. It is write-layout evidence ONLY: truthful fixture-only/source-reviewed
+layout evidence may admit explicit Preview, but NEVER feeds feature_projection, lifecycle/resume or
+native-loaded admission. Keep native_execution truthful and resume unqualified unless independently
+established. Match the ACTUAL queried version/platform/explicit configured mode; missing, ambiguous or
+unknown layouts refuse before Preview capture/probe. No first-row/version guess or digest shortcut.
 Each feature qualification binds the measured package/component bytes, exact native tuple, tested
 events/negative cases, receipts, reviews and gate evidence; lifecycle and exact-session resume stay
 separate subclaims. Evidence records its feature-combination/composition scope; independently qualified
