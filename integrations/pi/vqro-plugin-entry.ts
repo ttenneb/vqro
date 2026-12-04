@@ -14,11 +14,14 @@ export default async function entry(pi: any, load: (specifier: string) => Promis
   // Dormant before ANY module load, filesystem/transport work or native callback registration.
   if (!text(endpoint) || (!observation && !launch) || !CONFIG || CONFIG.v !== 1 || !text(PACKAGE_ROOT) ||
       !["pi", "pi1"].includes(CONFIG.runtime) || !CONFIG.binding || !CONFIG.requested) return;
+  const testingSelection = CONFIG.requested.testing === true ? {
+    extensions: env.VQRO_TESTING_EXTENSIONS_DIR, state: env.VQRO_TESTING_STATE_DIR, socket: env.VQRO_TESTING_SOCKET,
+  } : null;
   const flags = {identity_restore: observation && CONFIG.requested.identity_restore === true,
     state: observation && CONFIG.requested.state === true};
   if (!flags.identity_restore && !flags.state && !CONFIG.requested.inbox && !CONFIG.requested.testing && !CONFIG.requested.accounts) return;
   try {
-    const {pathToFileURL} = await load("node:url"), {join} = await load("node:path");
+    const {pathToFileURL} = await load("node:url"), {join, isAbsolute} = await load("node:path");
     const asset = (...relative: string[]) => pathToFileURL(join(PACKAGE_ROOT!, ...relative)).href;
     const helper = (name: string) => asset("integrations", "pi", name);
     const {installedCandidates} = await load(helper("vqro-plugin.ts"));
@@ -56,7 +59,16 @@ export default async function entry(pi: any, load: (specifier: string) => Promis
         createPlugin({}, {identity_restore: false, state: false})(pi);
       } catch { /* No grant creation or fallback. Pull's server-side take guard stays authoritative/fresh. */ }
     }
-    // Testing composition waits for C's explicit verified backend selectors; not claimed active here.
+    if (CONFIG.requested.testing === true) {
+      // C's installed-launch backend rechecks these exact roots/socket and five existing helpers before exec.
+      // Capture all three BEFORE await; never discover/copy a backend, consult registry FS or use live defaults.
+      const {extensions, state, socket} = testingSelection!;
+      if (text(extensions) && isAbsolute(extensions) && text(state) && isAbsolute(state) &&
+          text(socket) && socket === endpoint) {
+        const context = {extensions_dir: extensions, state_dir: state, socket};
+        try {(await load(helper("vqro-testing.ts"))).default(pi, context);} catch { /* unavailable, no fallback */ }
+      }
+    }
     // Client-only flags apply at next start; a running agent keeps its loaded set, with no stop promise.
   } catch { /* Bad/missing assets stay inactive. Never repair, probe or discover replacements. */ }
 }

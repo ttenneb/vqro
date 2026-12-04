@@ -30,6 +30,9 @@ class PiPluginFoundations(unittest.TestCase):
     def test_package_pull_metadata_writers(self):
         self.run_driver('pi_plugin_pull_writers.mjs', 'PASS Pi package pull metadata-writer isolation')
 
+    def test_explicit_testing_context_registration(self):
+        self.run_driver('pi_plugin_testing_context.mjs', 'PASS explicit Pi testing context registration')
+
     def test_inert_native_entry_template(self):
         self.run_driver('pi_plugin_entry.mjs', 'PASS inert Pi entry template controls')
 

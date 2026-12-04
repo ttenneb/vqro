@@ -2,7 +2,7 @@
 // No provider requests, inbox calls, automatic continuation or command replay.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const KEY = "vqro-testing";
@@ -294,12 +294,24 @@ function execute(script: string, args: string[], timeout: number): Promise<Resul
   });
 }
 
-export default function (pi: any) {
+// Explicit installed-launch selection is a backend-verified input, NOT client qualification or authority.
+export type SelectedTestingContext = Readonly<{extensions_dir: string; state_dir: string; socket: string}>;
+export default function (pi: any, selectedContext?: SelectedTestingContext) {
+  if (selectedContext !== undefined) {
+    const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 &&
+      Buffer.byteLength(value, "utf8") <= 4096 && !/\p{Cc}/u.test(value) && Buffer.from(value, "utf8").toString("utf8") === value;
+    if (!selectedContext || !text(selectedContext.extensions_dir) || !isAbsolute(selectedContext.extensions_dir) ||
+        !text(selectedContext.state_dir) || !isAbsolute(selectedContext.state_dir) || !text(selectedContext.socket)) {
+      throw new Error("explicit selected testing context required; refusing fallback");
+    }
+  }
   const here = dirname(fileURLToPath(import.meta.url));
-  const extensions = resolve(process.env.VQRO_TESTING_EXTENSIONS_DIR || process.env.VQRO_EXTENSIONS_DIR ||
+  // The one-argument legacy factory retains its exact selectors/default behavior. A package passes a snapshot
+  // explicitly so asynchronous module loading or later environment edits cannot select a different backend.
+  const extensions = selectedContext ? selectedContext.extensions_dir : resolve(process.env.VQRO_TESTING_EXTENSIONS_DIR || process.env.VQRO_EXTENSIONS_DIR ||
     (existsSync(join(here, "..", "testing_unit.py")) ? join(here, "..") : join(here, "..", "..", "extensions")));
-  const state = process.env.VQRO_TESTING_STATE_DIR || process.env.VQRO_STATE_DIR;
-  const socket = process.env.VQRO_TESTING_SOCKET || process.env.VQRO_SOCKET;
+  const state = selectedContext ? selectedContext.state_dir : process.env.VQRO_TESTING_STATE_DIR || process.env.VQRO_STATE_DIR;
+  const socket = selectedContext ? selectedContext.socket : process.env.VQRO_TESTING_SOCKET || process.env.VQRO_SOCKET;
   const script = join(extensions, "testing_unit.py");
   const selectors = ["--extensions-dir", extensions, "--socket", socket || "", "--state-dir", state || ""];
   const rpc = process.argv.some((arg, index) => arg === "--mode=rpc" || arg === "--mode" && process.argv[index + 1] === "rpc");
