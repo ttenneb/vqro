@@ -160,3 +160,48 @@ def reporter_argv(profile, bundle):
 def reporter_command(profile, bundle):
     """Linux/macOS shell quoting only; never execute or accept a raw user command."""
     return shlex.join(reporter_argv(profile, bundle))
+
+
+def native_plan(profile, bundle, named_snapshots, update=False):
+    """Compile caller-admitted native snapshots; no reads/probes/grants/qualification.
+
+    Snapshot custody, Pi directory membership and source CAS remain with the caller.
+    Updates ask Store to derive owned spans, never overwrite a whole private file.
+    """
+    from agent_integrations_files import Files
+    from agent_integrations_json import merge_hooks
+    _require(type(update) is bool and isinstance(named_snapshots, dict), 'native_snapshots_invalid')
+    pi = profile['family'] == 'pi'
+    names = {'index.ts'} if pi else {'config.toml', 'hooks.json'} if profile['family'] == 'codex' else {'settings.json'}
+    _require(set(named_snapshots) == names, 'native_snapshots_invalid')
+    data = {}
+    for name, snapshot in named_snapshots.items():
+        _require(isinstance(snapshot, dict) and type(snapshot.get('exists')) is bool, 'native_snapshots_invalid')
+        try: data[name] = Files.bytes(snapshot)
+        except (KeyError, TypeError, ValueError): raise PluginPolicyError('native_snapshots_invalid') from None
+        _require(data[name] is None or isinstance(data[name], bytes), 'native_snapshots_invalid')
+        if snapshot['exists']:
+            _require(type(snapshot.get('mode')) is int and 0 <= snapshot['mode'] <= 0o777, 'native_snapshot_mode_invalid')
+    writes, fragments = list(bundle['writes']), {}
+    if pi:
+        writes.append({'path': str(PurePosixPath(profile['config_dir']) / 'extensions/vqro/index.ts'),
+                       'role': 'asset', 'mode': 0o600, 'data': render_native_entry(profile, bundle)})
+        policy = {'supported': True, 'hooks_enabled': None, 'native_trust': 'not-applicable', 'reasons': []}
+    else:
+        if profile['family'] == 'codex':
+            from codex_plugin import build_hooks, native_policy
+            config = 'hooks.json'
+        else:
+            from claude_plugin import build_hooks, native_policy
+            config = 'settings.json'
+        policy = native_policy(data)
+        _require(policy.get('supported') is True and policy.get('hooks_enabled') is True, 'native_policy_refused')
+        fragments = build_hooks(profile, profile['features'], {'command': reporter_command(profile, bundle)})
+        if fragments or update:
+            snapshot = named_snapshots[config]
+            mode = snapshot['mode'] if snapshot['exists'] else 0o600
+            entry = {'path': str(PurePosixPath(profile['config_dir']) / config), 'role': 'config', 'mode': mode}
+            if update: entry['derive_config'] = True
+            else: entry['data'] = merge_hooks(data[config], fragments)
+            writes.append(entry)
+    return {'writes': writes, 'fragments': fragments, 'owner_command': None, 'native_policy': policy}

@@ -146,6 +146,40 @@ class PackagePlan(unittest.TestCase):
         self.assertNotIn('--version', argv)
         self.assertFalse(plan.entry_config(parsed)['requested']['inbox'])
 
+    def test_native_plan_pi_uses_only_child_entry_and_same_immutable_set(self):
+        parsed, catalogue, data = fixture()
+        bundle = plan.package_bundle(parsed, catalogue, data, '/private/state')
+        result = plan.native_plan(parsed, bundle, {'index.ts': {'exists': False}})
+        self.assertEqual(len(result['writes']), len(plan.PI_ASSETS) + 1)
+        self.assertEqual(result['writes'][-1]['path'], '/native/config/extensions/vqro/index.ts')
+        self.assertEqual(result['writes'][-1]['data'], plan.render_native_entry(parsed, bundle))
+        self.assertEqual(result['fragments'], {})
+        with self.assertRaises(policy.PluginPolicyError): plan.native_plan(parsed, bundle, {})
+
+    def test_native_plan_hooks_share_runtime_builder_and_derive_update_spans(self):
+        import base64
+        from codex_plugin import build_hooks
+        parsed, _, _ = fixture()
+        value = copy.deepcopy(parsed['descriptor'])
+        value.update(runtime='codex', family='codex', package={'id': 'vqro.codex', 'version': value['package']['version']})
+        parsed = policy.parse_registry({'v': 2, 'profiles': [value]})['profiles']['p']
+        data = {plan.REPORTER: b'fixture reporter'}
+        row = {'family': 'codex', 'package': dict(value['package'], asset_revision=value['installed_asset_revision']),
+               'assets': [{'path': plan.REPORTER, 'role': 'reporter', 'sha256': hashlib.sha256(data[plan.REPORTER]).hexdigest()}]}
+        bundle = plan.package_bundle(parsed, {'v': 2, 'runtimes': {'codex': row}}, data, '/private/state')
+        snapshots = {'config.toml': {'exists': False}, 'hooks.json': {'exists': True, 'mode': 0o640,
+                     'data': base64.b64encode(b'{"foreign":"PRIVATE_SENTINEL"}').decode()}}
+        expected = build_hooks(parsed, parsed['features'], {'command': plan.reporter_command(parsed, bundle)})
+        fresh = plan.native_plan(parsed, bundle, snapshots)
+        self.assertEqual(fresh['fragments'], expected)
+        self.assertIn(b'PRIVATE_SENTINEL', fresh['writes'][-1]['data'])
+        updated = plan.native_plan(parsed, bundle, snapshots, update=True)
+        self.assertTrue(updated['writes'][-1]['derive_config'])
+        self.assertNotIn('data', updated['writes'][-1])
+        self.assertEqual(updated['writes'][-1]['mode'], 0o640)
+        snapshots['config.toml'] = {'exists': True, 'mode': 0o600, 'data': base64.b64encode(b'[features]\nhooks=false\n').decode()}
+        with self.assertRaises(policy.PluginPolicyError): plan.native_plan(parsed, bundle, snapshots)
+
     def test_no_io_or_query_and_no_qualification_claim(self):
         parsed, catalogue, data = fixture()
         with mock.patch('builtins.open', side_effect=AssertionError('IO')), mock.patch('subprocess.Popen', side_effect=AssertionError('process')):
