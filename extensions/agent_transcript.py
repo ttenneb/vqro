@@ -38,7 +38,6 @@ THOUGHT_BLOCKS = ("thought", "thinking")
 TOOL_CALL_BLOCKS = ("toolCall", "tool_call", "tool_use")
 PACK_WIDTH = 120  # short one-word output lines (a file listing) are packed several to a row up to this width
 BUDGET = 160 * 1024  # encoded bytes of the conversation in one panel; older blocks give way first
-MESSAGE_PART_BYTES = BUDGET // 4  # oversized folds keep an oldest prefix and newest tail
 FOLD_LINES = 40  # long messages always fold after this many lines
 
 # View settings (AS10: nothing hidden by default; per pane, with workspace defaults). Each kind is shown, replaced by a
@@ -319,42 +318,6 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     if fold:  # share the message's source-line budget across plain and markdown blocks
         def row_lines(row):
             return row.get("text", "").count("\n") + 1 if row.get("format") == "markdown" else 1
-        def bounded_part(part, newest=False):
-            # A fold/summary is indivisible to the outer panel budget. Bound its children
-            # here; retain newest tail rows, but keep their original display order.
-            kept, size, omitted = [], 0, 0
-            ordered = list(reversed(part)) if newest else part
-            for index, row in enumerate(ordered):
-                cost = len(json.dumps(row, ensure_ascii=False).encode()) + 2
-                if size + cost > MESSAGE_PART_BYTES:
-                    rest = sum(row_lines(item) for item in ordered[index:])
-                    if not kept and isinstance(row.get("text"), str):
-                        # A single markdown chunk may itself exceed the encoded budget
-                        # (e.g. escaped characters). Keep its prefix/suffix, display only.
-                        text, low, high, best = row["text"], 0, len(row["text"]), None
-                        while low <= high:
-                            count = (low + high) // 2
-                            piece = text[-count:] if newest and count else text[:count]
-                            candidate = dict(row, text=piece)
-                            if len(json.dumps(candidate, ensure_ascii=False).encode()) + 2 <= MESSAGE_PART_BYTES:
-                                best = candidate
-                                low = count + 1
-                            else:
-                                high = count - 1
-                        if best is not None:
-                            kept.append(best)
-                            rest = max(1, rest - row_lines(best))
-                    omitted = rest
-                    break
-                kept.append(row)
-                size += cost
-            if newest:
-                kept.reverse()
-            if omitted:
-                kept.append({"type": "text", "style": "dim",
-                             "text": f"… {omitted} {plural(omitted)} omitted (pane limit)"})
-            return kept
-
         visible, hidden, used = [], [], 0
         for index, row in enumerate(body):
             if used >= fold:
@@ -370,12 +333,6 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
             count = sum(row_lines(row) for row in hidden)
             folded = {"id": "f:" + eid, "text": f"{count} more {plural(count)}", "style": "dim",
                       "children": hidden, "expanded": False}
-            if len(json.dumps(rows + visible + [folded], ensure_ascii=False).encode()) > BUDGET:
-                # Only an oversized indivisible fold needs clipping. Fitting markdown
-                # stays intact; an unfurled multi-chunk message uses the outer budget,
-                # which already retains its newest rows. Drop the oversized middle.
-                visible = bounded_part(visible)
-                folded["children"] = bounded_part(hidden, newest=True)
             visible.append(folded)
         body = visible
     return rows + body
@@ -1015,13 +972,80 @@ def startup_row(value, hint=True):
             "children": children, "expanded": True}
 
 
+def budget_row(row, allocation):
+    """One encoded row allocation, recursively: fitting content is untouched; oversized
+    parents/text keep oldest and newest content with explicit middle omissions. No action
+    arguments are edited: a row whose metadata alone cannot fit is omitted as a whole."""
+    def cost(value):
+        return len(json.dumps(value, ensure_ascii=False).encode())
+
+    if cost(row) <= allocation:
+        return row
+    children = row.get("children", [])
+    if children:
+        base = dict(row, children=[])
+        notice = {"type": "text", "style": "dim", "text": f"… {len(children)} omitted (pane limit)"}
+        available = allocation - cost(base) - cost(notice) - 4
+        if len(children) == 1 and available >= 128:
+            result = dict(base, children=[budget_row(children[0], available)])
+            if cost(result) <= allocation:
+                return result
+        if available >= 256:
+            def take(indices, quota):
+                kept = []
+                for index in indices:
+                    child = children[index]
+                    needed = cost(child) + 2
+                    if needed > quota:
+                        if not kept and quota >= 130:
+                            child = budget_row(child, quota - 2)
+                            kept.append(child)
+                        break
+                    kept.append(child)
+                    quota -= needed
+                return kept
+
+            left = take(range(len(children)), available // 2)
+            right = take(range(len(children) - 1, len(left) - 1, -1), available - available // 2)
+            omitted = len(children) - len(left) - len(right)
+            notice["text"] = f"… {omitted} omitted (pane limit)"
+            result = dict(base, children=left + ([notice] if omitted else []) + list(reversed(right)))
+            if cost(result) <= allocation:
+                return result
+    # An individually oversized formatted line/chunk also keeps both ends, without
+    # reparsing markup. Measure actual JSON bytes (escaping and Unicode included).
+    base = dict(row)
+    base.pop("children", None)
+    key = "body" if isinstance(base.get("body"), str) else "text"
+    text = base.get(key, "")
+    low, high = 0, len(text)
+    best = {"type": "text", "style": "dim", "text": f"… {len(children) or 1} omitted (pane limit)"}
+    while low <= high:
+        kept = (low + high) // 2
+        first, last = (kept + 1) // 2, kept // 2
+        marker = {"type": "text", "style": "dim", "text": f"… {len(text) - kept} omitted (pane limit)"}
+        suffix = {"type": "text", "text": text[-last:] if last else "",
+                  **{name: base[name] for name in ("format", "style", "wrap", "focusable") if name in base}}
+        candidate = dict(base, **{key: text[:first], "children": [marker, suffix],
+                                  "expanded": base.get("expanded", True)})
+        if cost(candidate) <= allocation:
+            best = candidate
+            low = kept + 1
+        else:
+            high = kept - 1
+    return best
+
+
 def rows(entities, names, coverage=None, view=None, cwd=None):
     """Panel rows for an agent's conversation, oldest first, bounded to BUDGET encoded bytes (newest kept).
     `entities` maps (kind, id) to (rev, value) as in vqro_items.ItemView; `view` is view_settings(); `cwd` is the
     agent's reported folder (relative file paths in tool calls resolve against it)."""
     view = view or view_settings()
     startup = startup_row(entities.get(("startup", "current"), (None, None))[1])
-    budget = BUDGET - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
+    if startup:
+        startup = budget_row(startup, BUDGET - 2048)
+    # Reserve room for the existing coverage/earlier-conversation notices and separators.
+    budget = BUDGET - 1024 - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()
                 if kind == "receipt" and isinstance(v, dict) and isinstance(v.get("stage"), str)}
     timeline = sorted(((v.get("position"), kind, eid, v) for (kind, eid), (_, v) in entities.items()
@@ -1182,6 +1206,10 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     flush_hidden()
     out, size, dropped = [], 0, 0
     for block in reversed(blocks):
+        # A synthetic parent gives a whole block the same oldest/newest recursive
+        # allocation as every visible wrapper; no rendering mode needs its own cap.
+        bounded = budget_row({"children": block}, budget)
+        block = bounded.get("children", [bounded])
         cost = len(json.dumps(block, ensure_ascii=False).encode())
         if out and size + cost > budget:
             # The block that doesn't fit (a whole agent turn can be large) keeps its newest rows that do.

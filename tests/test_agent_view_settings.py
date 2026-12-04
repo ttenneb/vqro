@@ -164,7 +164,8 @@ class ViewModes(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), transcript.BUDGET)
         self.assertTrue(any(row.get('id') == 't:39' for row in rows))
         self.assertFalse(any(row.get('id', '').startswith('g:') for row in rows))
-        self.assertIn('pane limit', rows[0]['text'])
+        self.assertIn('pane limit', json.dumps(rows))
+        self.assertTrue(any(row.get('id') == 't:0' for row in rows), 'generic budget keeps oldest and newest')
 
     def test_large_folded_messages_keep_newest_data_and_every_row_within_budget(self):
         body = '\n'.join(f'line{i:04d} ' + ('x' * 1000) for i in range(1000)) + '\nLAST-LINE'
@@ -181,8 +182,10 @@ class ViewModes(unittest.TestCase):
                     self.assertIn('line0000', encoded.decode(), 'oversized folds keep oldest prefix and newest tail')
                     tail = next(row for row in rows if row.get('id') == 'f:large')
                     self.assertFalse(tail['expanded'])
-                    self.assertEqual(tail['children'][-1]['style'], 'dim')
-                    self.assertRegex(tail['children'][-1]['text'], r'\d+ lines omitted \(pane limit\)$')
+                    notices = [row for row in tail['children'] if 'omitted (pane limit)' in row.get('text', '')]
+                    self.assertTrue(notices)
+                    self.assertTrue(all(row['style'] == 'dim' for row in notices))
+                    self.assertIn('LAST-LINE', json.dumps(tail['children'][-1]))
                     self.assertTrue(all(len(json.dumps(row, ensure_ascii=False).encode()) <= transcript.BUDGET for row in rows))
 
     def test_escaped_markdown_and_system_summary_cannot_make_an_oversized_wrapper(self):
@@ -215,6 +218,41 @@ class ViewModes(unittest.TestCase):
         self.assertLessEqual(len(encoded), transcript.BUDGET)
         self.assertIn('LATEST-CHUNK', encoded.decode())
         self.assertFalse(any(row.get('id') == 'f:chunks' for row in rows))
+
+    def test_wrapped_large_chunks_keep_latest_and_panel_bound(self):
+        content = [{'type': 'text', 'format': 'markdown',
+                    'text': 'x' * 50000 + ('LATEST-CHUNK' if i == 9 else str(i))} for i in range(10)]
+        for settings, role in (({'system': 'summary'}, 'system'), ({'hidden_senders': ['agent']}, 'assistant')):
+            with self.subTest(settings=settings):
+                rows = self.rows({('message', 'wrapped'): {'position': 1, 'role': role, 'content': content}}, **settings)
+                encoded = json.dumps(rows, ensure_ascii=False).encode()
+                self.assertLessEqual(len(encoded), transcript.BUDGET)
+                self.assertIn('LATEST-CHUNK', encoded.decode())
+                self.assertIn('omitted (pane limit)', encoded.decode())
+
+    def test_generic_recursive_budget_preserves_fitting_rows_and_both_ends(self):
+        import copy
+        fitting = {'id': 'kept', 'text': 'literal', 'command': {'id': 'opaque', 'args': {'target': 'exact'}}}
+        self.assertIs(transcript.budget_row(fitting, 1024), fitting)
+        for depth in (1, 3, 8):
+            for allocation in (2048, 8192, transcript.BUDGET):
+                with self.subTest(depth=depth, allocation=allocation):
+                    row = {'id': 'future-parent', 'children': [dict(fitting, text='FIRST'),
+                           *[{'format': 'markdown', 'text': 'é\\\\' * 10000} for _ in range(10)],
+                           dict(fitting, text='LAST')]}
+                    for index in range(depth):
+                        row = {'id': f'future:{index}', 'children': [row]}
+                    original = copy.deepcopy(row)
+                    bounded = transcript.budget_row(row, allocation)
+                    encoded = json.dumps(bounded, ensure_ascii=False).encode()
+                    self.assertLessEqual(len(encoded), allocation)
+                    self.assertIn('FIRST', encoded.decode())
+                    self.assertIn('LAST', encoded.decode())
+                    self.assertIn('omitted (pane limit)', encoded.decode())
+                    self.assertEqual(row, original)
+                    def targets(value):
+                        return ([value['command']] if 'command' in value else []) + [target for child in value.get('children', []) for target in targets(child)]
+                    self.assertEqual(targets(bounded), [fitting['command'], fitting['command']])
 
     def test_saved_density_is_ignored_on_read_without_mutating_input(self):
         for mode in ('show', 'summary', 'hide'):
