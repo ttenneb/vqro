@@ -3206,7 +3206,10 @@ impl App {
         if st.editing.is_some() && rows.get(i).is_some_and(|r| panel::kind(&r.item) == "composer") { self.pstate.insert(key.to_string(), save(container,st)); return true; }
         if let Some(id) = typing.filter(|_| !in_detail) {
             // Activate the clicked row as Enter would, but not through the draft (Enter there sends it).
+            // This target is already visible: bypass the keyboard's reveal-before-Enter guard,
+            // then restore manual scrolling below so expansion does not jump to the composer.
             st.editing = None;
+            st.manual_scroll = false;
             self.pstate.insert(key.to_string(), save(container, st));
             if button == MouseButton::Left { self.panel_key(key, view, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), ctx); }
             else if button == MouseButton::Right {
@@ -4555,23 +4558,26 @@ mod tests {
             {"text":"conversation"},{"type":"composer","id":"c","text":"Message","rows":5,"pin":"bottom","command":"x"}]}}}}));
         app.leaves = vec!["p".into()];
         let draw = |app: &mut App| {
-            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 16)).unwrap();
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 24)).unwrap();
             let mut out = Vec::new();
-            terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, 70, 16), true, &Palette::default(), &Icons::new(None, false));
-                let b = f.buffer_mut(); out = (0..16).map(|y| (0..70).map(|x| b[(x, y)].symbol().to_string()).collect::<String>()).collect(); }).unwrap();
+            terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, 70, 24), true, &Palette::default(), &Icons::new(None, false));
+                let b = f.buffer_mut(); out = (0..24).map(|y| (0..70).map(|x| b[(x, y)].symbol().to_string()).collect::<String>()).collect(); }).unwrap();
             out
         };
-        let composer_rows = |screen: &[String]| screen.iter().filter(|l| l.contains('▌')).count();
+        let composer_rows = |app: &App| app.hit.panels["p"].rows.iter().find(|(_, i)| *i == 1).unwrap().0.height;
         keys::set_shift_enter_reported(false);
         let screen = draw(&mut app);
-        assert_eq!(composer_rows(&screen), 1, "an empty composer is one line: {screen:#?}");
+        assert_eq!(composer_rows(&app), 1, "an empty composer is one line: {screen:#?}");
+        assert!(!screen.iter().any(|l| l.contains("Enter send")), "no key hint while not editing");
+        app.pstate.get_mut("p").unwrap().editing = Some("c".into());
+        let screen = draw(&mut app);
         assert!(screen.iter().any(|l| l.contains("Alt-Enter new line")));
         let st = app.pstate.get_mut("p").unwrap();
         st.composers.entry("c".into()).or_insert_with(|| crate::ui_model::composer::Composer::new(&json!({"type":"composer"}))).editor =
             crate::ui_model::composer::Editor::new("one\ntwo\nthree", None, None);
         keys::set_shift_enter_reported(true);
         let screen = draw(&mut app);
-        assert_eq!(composer_rows(&screen), 3, "it grows with the draft: {screen:#?}");
+        assert_eq!(composer_rows(&app), 3, "it grows with the draft: {screen:#?}");
         assert!(screen.iter().any(|l| l.contains("Shift-Enter new line")), "the terminal reports Shift-Enter");
         st_cap(&mut app);
         keys::set_shift_enter_reported(false);
@@ -4581,11 +4587,13 @@ mod tests {
     fn st_cap(app: &mut App) {
         let st = app.pstate.get_mut("p").unwrap();
         st.composers.get_mut("c").unwrap().editor = crate::ui_model::composer::Editor::new("1\n2\n3\n4\n5\n6\n7", None, None);
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 16)).unwrap();
-        let mut n = 0;
-        terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, 70, 16), true, &Palette::default(), &Icons::new(None, false));
-            let b = f.buffer_mut(); n = (0..16).filter(|y| (0..70).any(|x| b[(x, *y)].symbol() == "▌")).count(); }).unwrap();
-        assert_eq!(n, 5);
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 24)).unwrap();
+        terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, 70, 24), true, &Palette::default(), &Icons::new(None, false)); }).unwrap();
+        let text = app.hit.panels["p"].rows.iter().find(|(_, i)| *i == 1).unwrap().0;
+        assert_eq!(text.height, 5);
+        let b = terminal.backend().buffer();
+        let visible = (text.y..text.bottom()).map(|y| (text.x + 1..text.right()).map(|x| b[(x, y)].symbol()).collect::<String>().trim().to_string()).collect::<Vec<_>>();
+        assert_eq!(visible, ["3", "4", "5", "6", "7"], "the capped editor keeps its cursor/end visible");
     }
 
     #[tokio::test]
@@ -4932,7 +4940,7 @@ mod tests {
         };
         let screen = draw(&mut app);
         let line = screen.iter().find(|l| l.contains("Input: auto ▾")).expect("the control line").clone();
-        assert!(line.contains("Input: auto ▾ [⚙]") && !line.contains("Pane") && !line.contains("unknown"),
+        assert!(line.contains("Input: auto ▾ ⚙") && !line.contains("Pane") && !line.contains("unknown"),
             "the select, then the icon button; a button without a command and unknown controls are skipped: {line}");
         // By key: Right past the select reaches the button; Enter runs its command in the panel's context.
         app.pstate.get_mut("p").unwrap().sel = 2;
@@ -4944,9 +4952,9 @@ mod tests {
         st.sel = 2; st.chip = 0; st.editing = Some("c".into());
         st.composers.get_mut("c").unwrap().editor = crate::ui_model::composer::Editor::new("draft", None, None);
         let screen = draw(&mut app);
-        let y = screen.iter().position(|l| l.contains("[⚙]")).unwrap();
-        let x = screen[y].find("[⚙]").map(|i| screen[y][..i].chars().count() as u16).unwrap();
-        app.panel_click("p", "p", Position { x: x + 1, y: y as u16 }, MouseButton::Left, json!({}));
+        let y = screen.iter().position(|l| l.contains('⚙')).unwrap();
+        let x = screen[y].find('⚙').map(|i| screen[y][..i].chars().count() as u16).unwrap();
+        app.panel_click("p", "p", Position { x, y: y as u16 }, MouseButton::Left, json!({}));
         assert_eq!(app.pstate["p"].sel, 0);
         assert_eq!(app.pstate["p"].editing.as_deref(), Some("c"), "typing goes on");
         assert_eq!(app.pstate["p"].composers["c"].editor.string(), "draft");
@@ -5210,12 +5218,22 @@ mod tests {
         st.editing = Some("c".into());
         st.composers.entry("c".into()).or_insert_with(|| Composer::new(&json!({"type":"composer"}))).editor = crate::ui_model::composer::Editor::new("draft", None, None);
         draw(&mut app);
-        for _ in 0..12 { app.panel_scroll("p", "p", Position { x: 3, y: 4 }, true, json!({})); }
-        let screen = draw(&mut app);
-        let y = screen.iter().position(|l| l.contains("Activity · 7 tools")).expect("the group is in view after scrolling up") as u16;
+        // Scroll to the actual rendered group, not a fixed wheel count tied to
+        // the composer's old height (the box now reserves two rule rows).
+        let screen = (0..40).find_map(|_| {
+            app.panel_scroll("p", "p", Position { x: 3, y: 4 }, true, json!({}));
+            let screen = draw(&mut app);
+            // Leave room for its children: a group on the last visible line
+            // legitimately scrolls when it expands, changing the click's y.
+            screen.iter().position(|l| l.contains("Activity · 7 tools")).is_some_and(|y| y <= 4).then_some(screen)
+        }).expect("the group is in view after scrolling up");
+        let y = screen.iter().position(|l| l.contains("Activity · 7 tools")).unwrap() as u16;
         for x in [1u16, 6] {  // its expander, then the row's text
+            let top = app.pstate["p"].top;
             app.panel_click("p", "p", Position { x, y }, MouseButton::Left, json!({}));
             let after = draw(&mut app);
+            assert_eq!(app.pstate["p"].top, top, "opening the group does not scroll the view");
+            assert!(after[y as usize].contains("Activity · 7 tools"), "group moved from y={y} after click x={x}; before={screen:#?}; after={after:#?}");
             assert!(after.iter().any(|l| l.contains("Activity · 7 tools")), "the view stays where it was: {after:#?}");
             assert_eq!(app.pstate["p"].editing.as_deref(), Some("c"), "typing goes on");
             assert_eq!(app.pstate["p"].composers["c"].editor.string(), "draft", "the draft is not sent");

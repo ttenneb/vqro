@@ -130,7 +130,7 @@ fn chip_layout(item: &Value, width: u16, icons: &Icons) -> Vec<(u16, u16, u16, b
 fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
     if kind(&r.item) == "composer" {
         let draft = st.composers.get(&r.id).map(|c| c.editor.lines().0.len()).unwrap_or(1);
-        return crate::ui_model::panel::composer_height_for(&r.item, draft);
+        return crate::ui_model::panel::composer_height_for(&r.item, draft) + 2; // TUI box rules
     }
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
         return block_lines(&r.item, width, r.depth, unfolded(r, st)).len().clamp(1, u16::MAX as usize) as u16;
@@ -171,7 +171,7 @@ fn block_lines(item: &Value, width: u16, depth: usize, open: bool) -> Vec<(crate
 }
 
 fn lines(item: &Value, width: u16, icons: &Icons) -> u16 {
-    if kind(item)=="composer" {return composer_height(item);}
+    if kind(item)=="composer" {return composer_height(item) + 2;}
     if kind(item)=="text" && item["format"]=="markdown" {return crate::ui_model::markdown::lines(item["text"].as_str().unwrap_or(""),width as usize).len().clamp(1,u16::MAX as usize) as u16;}
     if kind(item)=="text" && item["wrap"]==true {return wrap_text(item["text"].as_str().unwrap_or(""),width).len().min(u16::MAX as usize) as u16;}
     if kind(item) == "chips" {
@@ -282,6 +282,11 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     if area.width<2 || area.height==0{return;}
     let prepared = st.prepare(v);
     let rows = &prepared.rows;
+    // Autofocus can mark a fresh composer as editing before any key has created
+    // its draft. Materialize it here so its rules, cursor and hints agree.
+    for r in rows.iter().filter(|r| kind(&r.item) == "composer") {
+        st.composers.entry(r.id.clone()).or_insert_with(|| crate::ui_model::composer::Composer::new(&r.item));
+    }
     let footer=(indicator && area.height>1).then_some(area.bottom().saturating_sub(1));
     if indicator && area.height>1 {
         let n=rows.iter().filter(|r|selectable(&r.item)).count();
@@ -350,14 +355,21 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     let rows: &[Flat] = match &layout { Some(l) => { laid = rows.iter().map(|r| l.apply(r, icons)).collect(); &laid } None => rows };
     let local = child_tables(rows, area.width.saturating_sub(1), icons, st);
     let rows = local.as_deref().unwrap_or(rows);
-    // `pin: "bottom"` rows (feature pin): below the list, never scrolled, at most half of what is left.
+    // `pin: "bottom"` rows (feature pin): below the list, never scrolled, normally
+    // at most half of what is left. Reserve a composer's minimum box/controls
+    // when there is room, so a short pane does not lose its clickable controls.
     let first_bottom = rows.iter().position(|r| r.bottom).unwrap_or(rows.len());
     let mut bottom_y = area.bottom();
     if first_bottom < rows.len() && area.bottom() > y + 2 {
         let wanted: u16 = rows[first_bottom..].iter().fold(1u16, |h, r| h.saturating_add(row_lines(r, st, area.width, icons)));
         let room = area.bottom() - y;
-        bottom_y = area.bottom() - wanted.min((room / 2).max(2));
-        buf.set_string(area.x, bottom_y, "─".repeat(area.width as usize), pal.border(false));
+        let minimum = if kind(&rows[first_bottom].item) == "composer" { 5 } else { 2 };
+        bottom_y = area.bottom() - wanted.min((room / 2).max(minimum).min(room));
+        // A composer's own top rule separates it from the list; keep the shared
+        // separator's cell as breathing room rather than drawing a second rule.
+        if kind(&rows[first_bottom].item) != "composer" {
+            buf.set_string(area.x, bottom_y, "─".repeat(area.width as usize), pal.border(false));
+        }
         let mut by = bottom_y + 1;
         for (i, r) in rows.iter().enumerate().skip(first_bottom) {
             let h = row_lines(r, st, area.width, icons).min(area.bottom().saturating_sub(by));
@@ -664,20 +676,27 @@ fn composer_of<'a>(st: &'a State, r: &Flat, focused: bool) -> Option<(&'a crate:
     st.composers.get(&r.id).map(|c| (c, focused && st.editing.as_deref() == Some(r.id.as_str())))
 }
 
-/// A composer: the draft (or placeholder) with a `▌` margin and the cursor, then controls, Send and a key hint.
+/// A composer: full-width rules around its growing draft, then a dim controls line.
+/// Rules use accent only while editing; key hints also appear only while editing.
 #[allow(clippy::too_many_arguments)]
 fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip: usize, i: usize, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>) {
     use crate::ui_model::composer;
     let fresh;
     let (c, editing) = match comp { Some(c) => c, None => { fresh = composer::Composer::new(item); (&fresh, false) } };
-    let text_rows = row.height.saturating_sub(1).max(1);
+    if row.width < 2 || row.height == 0 { return; }
+    // In a clipped/tiny area prefer one draft line to controls, but never draw
+    // beyond the supplied rectangle. Normally: top + draft + bottom + controls.
+    let text_rows = row.height.saturating_sub(3).max(1).min(row.height.saturating_sub(1));
+    let text_y = row.y + 1;
+    let rule = Style::new().fg(if editing { pal.accent } else { pal.border });
+    buf.set_string(row.x, row.y, "─".repeat(row.width as usize), rule);
+    let bottom_y = text_y + text_rows;
+    if bottom_y < row.bottom() { buf.set_string(row.x, bottom_y, "─".repeat(row.width as usize), rule); }
     let (lines, (cl, cc)) = c.editor.lines();
-    let first = cl.saturating_sub(text_rows as usize - 1);
-    let margin = if editing { Style::new().fg(pal.prompt) } else { pal.border(selected) };
+    let first = cl.saturating_sub(text_rows.saturating_sub(1) as usize);
     let empty = c.editor.text.is_empty();
     for dy in 0..text_rows {
-        let y = row.y + dy;
-        buf.set_string(row.x, y, "▌", margin);
+        let y = text_y + dy;
         if empty && dy == 0 {
             buf.set_string(row.x + 1, y, truncate(item["placeholder"].as_str().unwrap_or("Message"), row.width.saturating_sub(2) as usize), pal.style(Some("dim")));
         } else if let Some(line) = lines.get(first + dy as usize) {
@@ -690,16 +709,19 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
             let under = if empty { item["placeholder"].as_str().unwrap_or("Message").chars().next().map(String::from) } else { lines.get(cl).and_then(|l| l.chars().nth(cc)).map(String::from) };
             buf.set_string(x, y, under.unwrap_or(" ".into()), Style::new().add_modifier(Modifier::REVERSED));
         }
+        // Box rules and controls are chrome, not part of copied draft text.
+        hits.text.capture(buf, Rect::new(row.x + 1, y, row.width.saturating_sub(2), 1), "\n");
     }
-    hits.rows.push((Rect { height: text_rows, ..row }, i));
+    if text_rows > 0 { hits.rows.push((Rect { y: text_y, height: text_rows, ..row }, i)); }
     // Control line: each control's choices, then Send; the hint fills what is left.
-    let y = row.y + text_rows;
+    let y = bottom_y + 1;
     if y >= row.bottom() { return; }
     let mut x = row.x + 1;
     let controls = composer::controls(item);
     let mut b = 0usize;
-    let mut button = |label: String, style: Style, x: &mut u16, buf: &mut Buffer, hits: &mut Hits| {
+    let mut button = |label: String, x: &mut u16, buf: &mut Buffer, hits: &mut Hits| {
         let on = selected && !editing && chip == b + 1;
+        let style = pal.style(Some("dim"));
         let style = if on { style.add_modifier(Modifier::REVERSED | Modifier::BOLD) } else { style };
         let w = icons::width(&label).min(row.right().saturating_sub(*x));
         if w > 0 { buf.set_string(*x, y, truncate(&label, w as usize), style); hits.chips.push((Rect { x: *x, y, width: w, height: 1 }, i, b + 1)); }
@@ -712,23 +734,26 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
         if ctl["type"] == "button" {
             // A command button (feature `composer_buttons`): its icon (from the icon set) and text.
             let label = icons.label(&ctl["icon"], ctl["text"].as_str().unwrap_or(""));
-            button(format!("[{}]", if label.is_empty() { "?".into() } else { label }), pal.style(Some(ctl["style"].as_str().unwrap_or("accent"))), &mut x, buf, hits);
+            button(if label.is_empty() { "?".into() } else { label }, &mut x, buf, hits);
         } else if ctl["type"] == "chips" {
-            if let Some(label) = ctl["text"].as_str() { let l = format!("{label}:"); buf.set_string(x, y, &l, pal.style(Some("muted"))); x += icons::width(&l) + 1; }
+            if let Some(label) = ctl["text"].as_str().filter(|_| x < row.right()) {
+                let l = format!("{label}:");
+                buf.set_string(x, y, truncate(&l, row.right().saturating_sub(x) as usize), pal.style(Some("dim")));
+                x = x.saturating_add(icons::width(&l) + 1);
+            }
             for chipv in ctl["chips"].as_array().into_iter().flatten() {
                 let on = chipv["value"] == value;
                 let label = format!("[{}{}]", if on { "● " } else { "" }, chipv["text"].as_str().unwrap_or(""));
-                button(label, if on { pal.style(Some("accent")) } else { pal.style(Some("muted")) }, &mut x, buf, hits);
+                button(label, &mut x, buf, hits);
             }
         } else {
             let shown = ctl["options"].as_array().and_then(|o| o.iter().find(|x| x["value"] == value)).and_then(|x| x["label"].as_str()).map(String::from).or_else(|| value.as_str().map(String::from)).unwrap_or_default();
-            button(format!("{}: {shown} ▾", ctl["text"].as_str().unwrap_or(arg)), pal.style(Some("control")), &mut x, buf, hits);
+            button(format!("{}: {shown} ▾", ctl["text"].as_str().unwrap_or(arg)), &mut x, buf, hits);
         }
     }
     if item["send_button"] != false {
-        button("[Send]".into(), pal.style(Some("control")).add_modifier(Modifier::BOLD), &mut x, buf, hits);
+        button("[Send]".into(), &mut x, buf, hits);
     }
-    let n = lines.len();
     // The new-line key that works here: Shift-Enter when the terminal reports it (keyboard enhancement), else Alt-Enter
     // (Ctrl-J works everywhere).
     let shift = super::keys::shift_enter_reported();
@@ -737,9 +762,8 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
         (false, true) => "Enter send · Shift-Enter new line",
         (false, false) => "Enter send · Alt-Enter new line",
     };
-    let hint = format!("{n} line{} · {send}", if n == 1 { "" } else { "s" });
-    let hw = icons::width(&hint);
-    if x + hw < row.right() { buf.set_string(row.right() - hw, y, &hint, pal.style(Some("dim"))); }
+    let hw = icons::width(send);
+    if editing && x.saturating_add(hw) < row.right() { buf.set_string(row.right() - hw, y, send, pal.style(Some("dim"))); }
 }
 
 /// A text row with `fold`, or a `message` block: a heavy frame (accent) with the title, the body (markdown or
@@ -821,15 +845,15 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     draw_row_inner(buf, row, r, selected, chip, i, skip, hits, pal, icons, comp, open);
     let item = &r.item;
     let kind = kind(item);
-    if kind == "message" || fold(item).is_some() || kind == "separator" { return; }
+    if kind == "message" || fold(item).is_some() || kind == "separator" || kind == "composer" { return; }
     let joins = if kind == "text" && item["wrap"] == true && item["format"] != "markdown" {
         super::panel_selection::wrapped_joins(item["text"].as_str().unwrap_or(""), row.width.saturating_sub((r.depth * 2) as u16))
     } else { Vec::new() };
     let drawn = if kind == "text" {
         body_lines(item, row.width.saturating_sub((r.depth * 2) as u16)).len().min(u16::MAX as usize) as u16
-    } else if kind == "composer" { row.height } else { lines(item, row.width, icons) };
+    } else { lines(item, row.width, icons) };
     for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
-        let prefix = if kind == "composer" { 1 } else if matches!(kind, "text" | "header") { (r.depth * 2) as u16 } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
+        let prefix = if matches!(kind, "text" | "header") { (r.depth * 2) as u16 } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
         let x = row.x.saturating_add(prefix).min(row.right());
         let right = hits.actions.iter().filter(|(r, _, _)| r.y == row.y + dy).map(|(r, _, _)| r.x.saturating_sub(1)).min().unwrap_or(row.right());
         let rect = Rect::new(x, row.y + dy, right.saturating_sub(x), 1);
@@ -1036,6 +1060,136 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn composer_fixture() -> Value {
+        json!({"type":"composer","id":"c","text":"Message","rows":8,"placeholder":"Message Pi…",
+            "controls":[
+                {"type":"select","arg":"mode","text":"Input","value":"auto","options":[{"label":"auto","value":"auto"}]},
+                {"type":"button","text":"","icon":{"text":"⚙"},"style":"accent","command":"settings"},
+                {"type":"chips","arg":"tone","text":"Tone","chips":[{"text":"plain","value":"plain","checked":true}]}]})
+    }
+
+    fn buffer_line(buf: &Buffer, row: Rect, dy: u16) -> String {
+        (row.x..row.right()).map(|x| buf[(x, row.y + dy)].symbol()).collect()
+    }
+
+    #[test]
+    fn composer_box_rules_are_full_width_accent_only_while_editing() {
+        let item = composer_fixture();
+        let c = crate::ui_model::composer::Composer::new(&item);
+        let pal = Palette::default();
+        let row = Rect::new(4, 6, 120, 4);
+        for editing in [false, true] {
+            let mut buf = Buffer::empty(row);
+            draw_composer(&mut buf, row, &item, true, 0, 7, &mut Hits::default(), &pal, &Icons::new(None, false), Some((&c, editing)));
+            for dy in [0, 2] {
+                assert_eq!(buffer_line(&buf, row, dy), "─".repeat(120));
+                for x in row.x..row.right() {
+                    assert_eq!(buf[(x, row.y + dy)].fg, if editing { pal.accent } else { pal.border });
+                }
+            }
+            assert_eq!(buf[(row.x + 2, row.y + 1)].fg, pal.dim, "placeholder stays dim");
+        }
+    }
+
+    #[test]
+    fn composer_box_hints_are_visible_only_while_editing() {
+        let item = composer_fixture();
+        let c = crate::ui_model::composer::Composer::new(&item);
+        let row = Rect::new(0, 0, 140, 4);
+        for editing in [false, true] {
+            let mut buf = Buffer::empty(row);
+            draw_composer(&mut buf, row, &item, true, 0, 0, &mut Hits::default(), &Palette::default(), &Icons::new(None, false), Some((&c, editing)));
+            let controls = buffer_line(&buf, row, 3);
+            assert_eq!(controls.contains("Enter send"), editing, "{controls}");
+            assert!(!controls.contains("1 line"), "no line-count competes with the draft: {controls}");
+        }
+    }
+
+    #[test]
+    fn composer_box_all_controls_and_send_share_one_dim_line() {
+        let item = composer_fixture();
+        let c = crate::ui_model::composer::Composer::new(&item);
+        let pal = Palette::default();
+        let row = Rect::new(0, 0, 140, 4);
+        let mut buf = Buffer::empty(row);
+        let mut hits = Hits::default();
+        draw_composer(&mut buf, row, &item, true, 0, 0, &mut hits, &pal, &Icons::new(None, false), Some((&c, false)));
+        let controls = buffer_line(&buf, row, 3);
+        assert!(controls.contains("Input: auto ▾ ⚙ Tone: [● plain] [Send]"), "{controls}");
+        assert_eq!(hits.chips.len(), 4);
+        for x in 0..row.width {
+            if buf[(x, 3)].symbol() != " " { assert_eq!(buf[(x, 3)].fg, pal.dim, "control cell {x}"); }
+        }
+        assert!(hits.chips.iter().all(|(r, _, _)| r.y == 3 && r.height == 1));
+    }
+
+    #[test]
+    fn composer_box_growth_and_hits_keep_rules_outside_the_editable_area() {
+        let item = composer_fixture();
+        let mut c = crate::ui_model::composer::Composer::new(&item);
+        c.editor = crate::ui_model::composer::Editor::new("one\ntwo", None, None);
+        let row = Rect::new(4, 6, 120, 5);
+        let mut buf = Buffer::empty(row);
+        let mut hits = Hits::default();
+        let pal = Palette::default();
+        draw_composer(&mut buf, row, &item, true, 0, 7, &mut hits, &pal, &Icons::new(None, false), Some((&c, true)));
+        assert_eq!(hits.rows, vec![(Rect::new(4, 7, 120, 2), 7)]);
+        assert!(hits.chips.iter().all(|(r, i, _)| r.y == 10 && *i == 7));
+        assert_eq!(buf[(5, 7)].fg, pal.text);
+        assert_eq!(buf[(5, 8)].fg, pal.text);
+        let value = json!({"items":[item]});
+        let mut state = State::default();
+        let rows = super::rows(&value, &state);
+        assert_eq!(row_lines(&rows[0], &state, 120, &Icons::default()), 4);
+        c.editor = crate::ui_model::composer::Editor::new(&"line\n".repeat(12), None, None);
+        state.composers.insert("c".into(), c);
+        assert_eq!(row_lines(&rows[0], &state, 120, &Icons::default()), 11, "eight text lines plus box/controls");
+    }
+
+    #[test]
+    fn composer_box_fresh_editing_state_has_hints_and_no_duplicate_pinned_rule() {
+        let value = Arc::new(json!({"items":[{"type":"text","text":"Conversation"},
+            {"type":"composer","id":"c","text":"Message","pin":"bottom","send_button":false}]}));
+        let mut state = State { editing: Some("c".into()), sel: 1, ..Default::default() };
+        let area = Rect::new(0, 0, 100, 16);
+        let mut buf = Buffer::empty(area);
+        let pal = Palette::default();
+        let hits = render(&mut buf, area, &value, &mut state, true, &pal, &Icons::default(), None);
+        let rules: Vec<_> = (0..16).filter(|y| buffer_line(&buf, area, *y).chars().all(|c| c == '─')).collect();
+        assert_eq!(rules.len(), 2, "no shared separator beside the composer's own rules");
+        assert_eq!(buf[(0, rules[0])].fg, pal.accent, "editing applies before the first key materializes a draft");
+        assert!(buffer_line(&buf, area, 15).contains("Enter send"));
+        assert!(hits.text.lines.iter().all(|l| !l.cells.iter().any(|(_, s)| s == "─")), "copy excludes the new box chrome");
+    }
+
+    #[test]
+    fn composer_box_short_pinned_pane_keeps_controls_clickable() {
+        let value = Arc::new(json!({"items":[{"type":"text","text":"Conversation"},
+            {"type":"composer","id":"c","text":"Message","pin":"bottom"}]}));
+        let area = Rect::new(0, 0, 60, 6);
+        let mut buf = Buffer::empty(area);
+        let hits = render(&mut buf, area, &value, &mut State::default(), true, &Palette::default(), &Icons::default(), None);
+        assert!(buffer_line(&buf, area, 5).contains("[Send]"));
+        assert_eq!(hits.chips.len(), 1);
+        assert_eq!(hits.chips[0].0.y, 5);
+        assert!(buffer_line(&buf, area, 0).contains("Conversation"));
+    }
+
+    #[test]
+    fn composer_box_clipped_areas_keep_drawing_and_hits_in_bounds() {
+        let item = composer_fixture();
+        for width in [2, 8, 20] {
+            for height in 1..=4 {
+                let row = Rect::new(2, 3, width, height);
+                let mut buf = Buffer::empty(row);
+                let mut hits = Hits::default();
+                draw_composer(&mut buf, row, &item, false, 0, 0, &mut hits, &Palette::default(), &Icons::default(), None);
+                assert!(hits.rows.iter().all(|(r, _)| r.y >= row.y && r.bottom() <= row.bottom()));
+                assert!(hits.chips.iter().all(|(r, _, _)| r.x >= row.x && r.right() <= row.right() && r.bottom() <= row.bottom()));
+            }
+        }
+    }
 
     /// Draw a panel and return its lines, skipping the cell a wide glyph covers.
     fn draw(v: &Value, icons: &Icons, width: u16) -> Vec<String> {
