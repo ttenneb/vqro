@@ -120,6 +120,48 @@ class PluginSettings(unittest.TestCase):
         self.assertIn('Runtime version as installed', shown)
         self.assertNotIn('policy eligible yes', shown)
 
+    def test_v2_verification_is_mandatory_without_optional_marker(self):
+        self.app.preview({'id': 'p'}); token = self.token()
+        self.app.plans[token].pop('verify_installed')
+        self.assets.refuse = True
+        with self.assertRaisesRegex(ValueError, 'complete installed'): self.app.install({'preview': token})
+        self.assertFalse(self.app.selected('p')[0]['enabled'])
+        self.assertEqual(len(self.assets.verifications), 1)
+
+    def test_v2_false_marker_and_missing_context_refuse_before_store_writes(self):
+        self.app.preview({'id': 'p'}); token = self.token()
+        self.app.plans[token]['verify_installed'] = False
+        self.app.plans[token].pop('executable_identity')
+        with self.assertRaisesRegex(ValueError, 'verification context missing'): self.app.install({'preview': token})
+        self.assertFalse((self.root / 'native').exists())
+        self.assertFalse(self.app.selected('p')[0]['enabled'])
+
+    def test_nullable_or_malformed_tuple_and_optional_state_fields_degrade(self):
+        for raw in (None, [], 'unknown', {'version_stdout': {'untrusted': 'value'}}):
+            self.value['installed_native_tuple'] = raw
+            self.core.live[STATUS] = {'v': 1, 'profiles': {'p': {'revision': 2, 'observation': 'unobserved',
+                'unique_panes': 0, 'ambiguous_panes': 0, 'events_observed': [], 'state_facts': None, 'state_reasons': None}}}
+            self.app.refresh()
+            shown = json.dumps(self.core.live['settings.page.agent-integrations'])
+            self.assertIn('not verified', shown)
+            self.assertNotIn('untrusted', shown)
+
+    def test_context_and_identity_subclaims_are_not_aggregate_on(self):
+        from test_vqro_plugin import catalogue
+        definitions = catalogue()['runtimes']['pi']['features']
+        for feature in definitions.values():
+            for row in feature['qualification']: row['version_stdout'] = 'fixture-version'
+        self.assets.catalogue['runtimes']['pi']['features'] = definitions
+        self.value['features']['identity_restore'] = True
+        self.app.preview({'id': 'p'}); self.app.install({'preview': self.token()})
+        shown = json.dumps(self.core.live['settings.page.agent-integrations'])
+        self.assertIn('Context prerequisites', shown)
+        self.assertIn('current per-launch context: unknown', shown)
+        self.assertIn('Identity reporting qualified: True', shown)
+        self.assertIn('lifecycle qualified: False', shown)
+        self.assertIn('resume qualified: False', shown)
+        self.assertIn('native loaded: not verified', shown)
+
     def test_missing_package_refuses_upgrade_before_legacy_removal(self):
         import test_agent_integrations as legacy
         f = legacy.SettingsProfiles(); f.setUp(); self.addCleanup(f.doCleanups)

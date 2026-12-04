@@ -20,6 +20,14 @@ from agent_integrations_store import Store, REGISTRY, MAX_PROFILES, profile, Uns
 from vqro_plugin import FEATURES, PACKAGES, parse_registry, feature_projection, installed_facts, migrate_registry, binding_for
 
 DEFAULT_FEATURES = {feature: feature in ('identity_restore', 'state', 'inbox') for feature in FEATURES}
+FEATURE_CONTEXT = {
+    'identity_restore': 'pane-bound observation; restore has separate qualified native context',
+    'state': 'pane-bound observation; identity/lifecycle are not prerequisites',
+    'inbox': 'installed-selected launch, matching launch nonce/principal and current receive grant',
+    'testing': 'installed-selected launch and explicit testing context',
+    'accounts': 'installed-selected launch and account context; Pi1 1.5.2 only',
+    'shared_tasks': 'locked OFF',
+}
 
 
 def plugin_profile(value):
@@ -130,7 +138,9 @@ class Integrations:
         except (ValueError, OSError): catalogue = {}
         try: facts = installed_facts(parsed)
         except ValueError: facts = {'runtime': parsed['runtime'], 'native_mode': parsed['native_mode'], 'activation_source': 'installed'}
-        version = value.get('installed_native_tuple', {}).get('version_stdout', 'not verified')
+        installed = value.get('installed_native_tuple')
+        version = installed.get('version_stdout') if isinstance(installed, dict) else None
+        if not isinstance(version, str): version = 'not verified'
         items = [{'type': 'text', 'text': 'Package version (configured; receipt status above): ' + label(value['package']['version'] or 'not installed')},
                  {'type': 'text', 'text': 'Runtime version as installed: ' + label(version) + '; not current-process attestation.'}]
         for feature in FEATURES:
@@ -139,6 +149,14 @@ class Integrations:
             items.append({'type': 'text', 'text': feature + ' · requested ' + ('ON' if parsed['features'][feature] else 'OFF')
                           + ' · qualified ' + ('yes' if projection['qualified'] else 'not verified')
                           + ' · policy eligible ' + ('yes' if projection['admitted'] else 'no') + ' · ' + reason})
+            items.append({'type': 'text', 'style': 'dim', 'text': 'Context prerequisites: ' + FEATURE_CONTEXT[feature]
+                          + ' · current per-launch context: unknown/not assessed here; checked at launch/effect, never inferred from policy eligibility.'})
+            if feature == 'identity_restore':
+                claims = projection['qualification']
+                items.append({'type': 'text', 'text': 'Identity reporting qualified: ' + str(projection['qualified'])
+                              + ' · lifecycle qualified: ' + str(claims['lifecycle_qualified'])
+                              + ' · exact-session resume qualified: ' + str(claims['resume_qualified'])
+                              + ' · native loaded: not verified by these labels.'})
             locked = feature == 'shared_tasks' or feature == 'accounts' and parsed['runtime'] != 'pi1' or feature == 'inbox' and parsed['family'] == 'codex'
             if locked:
                 items.append({'type': 'text', 'style': 'dim', 'text': feature + ': unavailable/locked OFF for this runtime.'})
@@ -146,12 +164,14 @@ class Integrations:
                 items.append({'text': 'Preview ' + feature + (' OFF' if parsed['features'][feature] else ' ON'),
                               'command': 'agent-integrations.features', 'args': {'id': value['id'], 'feature': feature, 'enabled': not parsed['features'][feature]}})
         if observed:
-            for fact in observed.get('state_facts', [])[:128]:
+            facts = observed.get('state_facts')
+            for fact in (facts if isinstance(facts, list) else [])[:128]:
                 if isinstance(fact, dict):
                     items.append({'type': 'text', 'text': 'Partial last-received state (not foreground): '
                                   + label(str(fact.get('resource', 'unknown'))) + ' · ' + label(str(fact.get('state', 'unknown')))
                                   + ' · ' + label(str(fact.get('event', 'unreported')))})
-            reasons = observed.get('state_reasons', [])
+            reasons = observed.get('state_reasons')
+            if not isinstance(reasons, list): reasons = []
             if reasons: items.append({'type': 'text', 'style': 'warn', 'text': 'State not verified: ' + label(', '.join(str(reason) for reason in reasons[:32]))})
         items.append({'type': 'text', 'style': 'dim', 'text': 'Accounts: Pi1 1.5.2 only; no Pi 0.87 shim. Testing does not configure require_unit or veto prose. '
                       'Testing/accounts changes apply when the agent restarts; a running agent keeps its loaded set. No stop promise.'})
@@ -173,7 +193,7 @@ class Integrations:
                 if value['enabled'] and status != 'partial/conflict' and observed:
                     if observed['observation'] == 'ambiguous':
                         status += ' · ambiguous panes'
-                    elif observed['observation'] == 'observed' and value['lifecycle_qualified'] and (value['family'] != 'codex' or set(observed['events_observed']) == {'start', 'end'}):
+                    elif value['v'] == 1 and observed['observation'] == 'observed' and value['lifecycle_qualified'] and (value['family'] != 'codex' or set(observed['events_observed']) == {'start', 'end'}):
                         status = 'observed'
                     elif observed['observation'] in ('ended', 'revoked-loaded'):
                         status += ' · ' + observed['observation']
@@ -396,17 +416,21 @@ class Integrations:
             current, _ = self.selected(plan['original_profile']['id'])
             if current != plan['original_profile'] or self.ext.version(REGISTRY) != plan['registry_version']:
                 raise ValueError('integration descriptor changed after preview; no files written')
+            planned = profile(plan['profile'])
+            if planned['v'] != current['v']:
+                raise ValueError('Preview schema changed; no legacy downgrade or implicit upgrade')
+            verify_package = planned['v'] == 2  # mandatory from schema, NEVER an optional plan marker
             for source in plan.get('sources', []):
                 if self.store.files.read(source['path'], content=source.get('content', True)) != source['snapshot']:
                     raise ValueError('packaged asset changed after preview; fresh consent required')
             identity = plan.get('executable_identity')
-            if plan.get('verify_installed') and 'already_installed' not in plan:
+            if verify_package:
                 if not isinstance(identity, dict): raise ValueError('Preview image verification context missing')
                 from native_executable_identity import verify
                 verify(identity['prefix'], identity['expected'], env=identity['env'])  # no process/version query
             publish = self.publish_profile(plan['original_profile'], plan['registry_version'])
             def verified_publish(value):
-                if value['enabled'] and plan.get('verify_installed'):
+                if value['enabled'] and verify_package:
                     self.authorize()
                     from native_executable_identity import verify
                     verify(identity['prefix'], identity['expected'], env=identity['env'])
