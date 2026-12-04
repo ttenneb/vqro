@@ -147,7 +147,7 @@ def _verify_bundle(manifest, expected, nonce, *, native_command, native_env, ide
                     'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py',
                     'agent_integrations_files.py', 'identity_saved_file.py', 'identity_restore_runtime.py'}
         if value['v'] == 3:
-            required = (required - {'identity_saved_file.py', 'identity_restore_runtime.py'}) | {'plugin_testing_context.py'}
+            required = (required - {'identity_saved_file.py', 'identity_restore_runtime.py'}) | {'plugin_testing_context.py', 'plugin_launch_selection.py'}
         if not required <= seen:
             raise ValueError('package guard closure is incomplete')
         verify_native_guard(value, native_command, native_env, identity_lane, launch=value['v'] == 3)
@@ -168,8 +168,14 @@ def _verify_bundle(manifest, expected, nonce, *, native_command, native_env, ide
                 raise ValueError('installed client feature cut missing')
             if not features['testing'] and value['testing_context'] is not None:
                 raise ValueError('inactive testing cannot carry a backend context')
-            if package.get('runtime') not in ('pi', 'pi1', 'claude'):
-                raise ValueError('fresh installed tier1 runtime unsupported')
+            from plugin_launch_selection import fresh_argv
+            sealed_argv = value.get('native_argv')
+            if not fresh_argv(package.get('runtime'), sealed_argv):
+                raise ValueError('fresh installed native argv is unavailable or overrides session/loading/mode')
+            if sealed_argv[:len(value['native_guard']['prefix'])] != value['native_guard']['prefix']:
+                raise ValueError('sealed native argv differs from approved prefix')
+            if native_command is not None and native_command != sealed_argv:
+                raise ValueError('native argv differs from sealed fresh launch')
             if native_command is not None:
                 config_env = {'pi': 'PI_CODING_AGENT_DIR', 'pi1': 'PI_CODING_AGENT_DIR', 'claude': 'CLAUDE_CONFIG_DIR'}[package['runtime']]
                 if not isinstance(native_env, dict) or native_env.get(config_env) != package.get('config_dir'):

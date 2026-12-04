@@ -554,7 +554,7 @@ class Tier1:
         value = selected.get('profile')
         notice = selected.get('notice')
         snapshot = None
-        if value:
+        if value and selected['kind'] == 'package':
             try:
                 snapshot = Assets(HERE).installed(value, Store(self.ext.info['state_dir']))
                 if account and not snapshot['features']['accounts']['admitted']:
@@ -596,8 +596,10 @@ class Tier1:
             declaration = pi_declaration(Path(snapshot['bundle']['root']) / 'integrations/pi/vqro-pull.ts')
         if account:
             argv = [*argv, '--vqro-account', json.dumps({key: account[key] for key in ('id', 'label', 'provider', 'native_provider')}, separators=(',', ':'))]
+        metadata['native_argv'] = list(argv)  # full argv, not just the approved executable prefix
         names = ('tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py', 'native_executable_identity.py',
-                 'tier1_assets.py', 'plugin_installed_backend.py', 'agent_integrations_files.py', 'plugin_testing_context.py')
+                 'tier1_assets.py', 'plugin_installed_backend.py', 'agent_integrations_files.py', 'plugin_testing_context.py',
+                 'plugin_launch_selection.py')
         bundle = stage_bundle(Store(self.ext.info['state_dir']).root.parent, nonce, {name: HERE / name for name in names},
                               metadata=metadata, purpose='installed-launch')
         env.update(VQRO_PLUGIN_LAUNCH_MANIFEST=str(bundle['manifest']), VQRO_PLUGIN_LAUNCH_SHA256=bundle['manifest_sha256'])

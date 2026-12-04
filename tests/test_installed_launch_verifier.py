@@ -11,7 +11,7 @@ import tier1_run as runner
 
 HERE = Path(__file__).resolve().parents[1] / 'extensions'
 FILES = {name: HERE / name for name in ('tier1_run.py', 'vqro_transport.py', 'vqro_plugin.py', 'vqro_plugin_plan.py',
-    'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py', 'agent_integrations_files.py', 'plugin_testing_context.py')}
+    'native_executable_identity.py', 'tier1_assets.py', 'plugin_installed_backend.py', 'agent_integrations_files.py', 'plugin_testing_context.py', 'plugin_launch_selection.py')}
 
 
 class LaunchVerifier(unittest.TestCase):
@@ -19,8 +19,9 @@ class LaunchVerifier(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.cut, self.state = installed_cut(Path(temp.name).resolve(), 'pi')
         self.metadata = launch_metadata(self.cut['installed'])
-        self.bundle = stage_bundle(self.state, 'fresh', FILES, metadata=self.metadata, purpose='installed-launch')
         self.command = self.cut['profile']['executable_argv'] + ['--model', 'private-placeholder']
+        self.metadata['native_argv'] = list(self.command)
+        self.bundle = stage_bundle(self.state, 'fresh', FILES, metadata=self.metadata, purpose='installed-launch')
         self.env = {'PI_CODING_AGENT_DIR': self.cut['profile']['config_dir'], 'VQRO_SOCKET': '/private/core.sock'}
 
     def verify(self, bundle=None, **kwargs):
@@ -44,6 +45,16 @@ class LaunchVerifier(unittest.TestCase):
     def test_purpose_is_hashed_not_an_optional_caller_flag(self):
         path = self.bundle['manifest']; path.write_bytes(path.read_bytes().replace(b'installed-launch', b'identity-restore'))
         with self.assertRaises(ValueError): self.verify()
+
+    def test_full_argv_suffix_cannot_change_after_sealing(self):
+        for suffix in (['--resume', 'private-id'], ['-e', '/private/shadow.ts'], ['--model', 'other-model'], ['another prompt']):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                self.verify(native_command=self.cut['profile']['executable_argv'] + suffix, native_env=self.env)
+
+    def test_even_resealed_override_is_not_a_fresh_launch(self):
+        self.metadata['native_argv'] = self.cut['profile']['executable_argv'] + ['--session=/private/session']
+        bad = stage_bundle(self.state, 'override', FILES, metadata=self.metadata, purpose='installed-launch')
+        with self.assertRaises(ValueError): self.verify(bad)
 
     def test_testing_on_cannot_omit_actual_backend_context(self):
         self.metadata['client_features']['testing'] = True

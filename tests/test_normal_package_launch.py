@@ -62,6 +62,21 @@ class NormalLaunch(unittest.TestCase):
         self.assertNotIn('pull', declaration)
         self.assertEqual(self.grants, [])
 
+    def test_native_overrides_choose_actual_plain_caller_without_asset_reads_or_authority(self):
+        for suffix in (['--session', '/private/file'], ['--mode', 'rpc'], ['--no-extensions'],
+                       ['--extension', '/private/shadow.ts'], ['-r'], ['-c'], ['-ne'], ['--session-id=private']):
+            with self.subTest(suffix=suffix):
+                self.calls.clear(); self.ops.clear(); self.notices.clear()
+                with mock.patch('agent_integrations_assets.Assets', side_effect=AssertionError('plain must not snapshot/load package')):
+                    self.launcher.spawn('pi', self.cut['profile']['executable_argv'] + suffix, {}, self.cut['selection']['session']['cwd'], None)
+                params = [args for method, args in self.calls if method == 'resource.spawn'][0]
+                self.assertEqual(params['env']['VQRO_PLUGIN_PLAIN'], '1')
+                self.assertNotIn('VQRO_PLUGIN_LAUNCH_MANIFEST', params['env'])
+                self.assertNotIn('VQRO_PRINCIPAL', params['env']); self.assertEqual(self.grants, [])
+                self.assertEqual(params['argv'][-len(suffix):], suffix)
+                self.assertIn('not a fresh', self.notices[0][0])
+                self.assertIn('plugin_binding', self.ops[0][0][0]['value'])
+
     def test_registry_change_after_preparation_prevents_any_dispatch(self):
         original = self.launcher.ext.vqro.call
         reads = 0
