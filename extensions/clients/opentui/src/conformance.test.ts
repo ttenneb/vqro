@@ -220,6 +220,15 @@ test("markdown", async () => {
   }
 });
 
+test("markdown paragraph layout uses the painter's presentation width without losing text", () => {
+  const pair = "#\ufe0f", source = pair.repeat(3);
+  const lines = m.markdownLines(source, 3).map((line) => line.map(([t]) => t).join(""));
+  expect(lines).toEqual([pair, pair, pair]);
+  const styled = m.markdownLines(`**#**\ufe0f${pair.repeat(2)}`, 3);
+  expect(styled.map((line) => line.map(([t]) => t).join(""))).toEqual([pair, pair, pair]);
+  expect(styled[0]).toEqual([[pair, "b"]]);
+});
+
 test("table grapheme cuts and padding stay within the client's width function", () => {
   for (const cell of ["#\ufe0f".repeat(3), "👩\u200d💻".repeat(3), "漢字漢字", "e\u0301".repeat(4)]) {
     for (let w = 7; w < 15; w++) {
@@ -328,4 +337,23 @@ test("markdown spans keep roles and attributes in text, framed messages and card
   drawRow({ pal } as any, buf as any, { x: 0, y: 0, w: 7, h: 3 }, row, false, 0, () => {});
   expect(writes.filter((w) => w.y === 2 && w.text === "│").map((w) => w.x)).toEqual([0, 6]);
   for (const write of writes) expect(write.x + m.markdownWidth(write.text)).toBeLessThanOrEqual(7);
+});
+
+for (const markdown of [true, false]) test(`${markdown ? "markdown paragraph" : "plain message"} draws every presentation-sequence character across wrapped lines`, async () => {
+  mockRenderer();
+  const { drawRow } = await import("./app");
+  const { Palette } = await import("./theme");
+  const source = "#\ufe0f".repeat(3), pal = new Palette({}, false);
+  const writes: { text: string; x: number; y: number }[] = [];
+  const buf = { drawText: (text: string, x: number, y: number) => writes.push({ text, x, y }), fillRect: () => {} };
+  const item = markdown ? { type: "text", format: "markdown", text: source } : { type: "message", title: "Pi", body: source };
+  const row = m.rows({ items: [item] })[0];
+  const height = drawRow({ pal } as any, buf as any, { x: 0, y: 0, w: markdown ? 3 : 5, h: 20 }, row, false, 0, () => {});
+  const body = writes.filter((w) => markdown || w.x >= 2 && w.y > 0 && w.y < height - 1);
+  expect(body.map((w) => w.text).join("")).toBe(source);
+  expect(body.map((w) => w.y)).toEqual(markdown ? [0, 1, 2] : [1, 2, 3]);
+  for (const write of body) {
+    expect(write.text.endsWith("…")).toBe(false);
+    expect(m.markdownWidth(write.text)).toBeLessThanOrEqual(3);
+  }
 });

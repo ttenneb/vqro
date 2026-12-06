@@ -1006,13 +1006,13 @@ function mdWrap(spans: Span[], width: number): Span[][] {
   const out: Span[][] = [];
   let line: Span[] = [], used = 0;
   for (const unit of units) {
-    const uw = unit.reduce((n, [t]) => n + cw(t), 0);
+    const uw = mdSpansWidth(unit);
     if (used > 0 && used + 1 + uw > w) { out.push(line); line = []; used = 0; }
     if (used > 0) { const prev = line.length ? line[line.length - 1][1] : ""; line.push([" ", prev === unit[0][1] ? prev : ""]); used += 1; }
-    for (const [text, style] of unit) for (const c of text) {
-      const k = cw(c);
+    for (const [grapheme, style] of markdownGraphemes(unit)) {
+      const k = markdownWidth(grapheme);
       if (used + k > w && used > 0) { out.push(line); line = []; used = 0; }
-      line.push([c, style]);
+      line.push([grapheme, style]);
       used += k;
     }
   }
@@ -1020,14 +1020,8 @@ function mdWrap(spans: Span[], width: number): Span[][] {
   return out.map(mdMerge);
 }
 
-function mdCut(s: string, w: number): string {
-  let out = "", used = 0;
-  for (const c of s) { if (used + cw(c) > Math.max(0, w - 1)) break; out += c; used += cw(c); }
-  return out + "…";
-}
-
 const mdSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-/** Table layout/cutting/drawing share this width. Bun undercounts some emoji-presentation forms (# + FE0F). */
+/** Layout/cutting/drawing share this width. Bun undercounts some emoji-presentation forms (# + FE0F). */
 export function markdownWidth(text: string): number {
   let width = 0;
   for (const { segment } of mdSegmenter.segment(text)) {
@@ -1037,6 +1031,25 @@ export function markdownWidth(text: string): number {
   return width;
 }
 const mdSpansWidth = (spans: Span[]): number => markdownWidth(spans.map(([t]) => t).join(""));
+
+/** A grapheme cannot carry separate terminal styles: retain its base's style even across inline-run boundaries. */
+export function markdownGraphemes(spans: Span[]): Span[] {
+  const text = spans.map(([t]) => t).join(""), out: Span[] = [];
+  let run = 0, end = spans[0]?.[0].length ?? 0;
+  for (const { segment, index } of mdSegmenter.segment(text)) {
+    while (index >= end && run + 1 < spans.length) end += spans[++run][0].length;
+    out.push([segment, spans[run]?.[1] ?? ""]);
+  }
+  return out;
+}
+
+/** Styled runs whose boundaries cannot split a presentation sequence during painting. */
+export const markdownRuns = (spans: Span[]): Span[] => mdMerge(markdownGraphemes(spans));
+
+/** Plain wrapping for message bodies and text rows, using the same layout width as markdown painting. */
+export function wrapPlainText(text: string, width: number): string[] {
+  return text.split("\n").flatMap((p) => mdWrap([[p, ""]], width).map((line) => line.map(([t]) => t).join("")));
+}
 
 function mdCutCell(spans: Span[], w: number): Span[] {
   const text = spans.map(([t]) => t).join("");
@@ -1104,7 +1117,7 @@ export function markdownLines(text: string, width: number): Span[][] {
     else if (b.kind === "para") out.push(...mdWrap(mdInline(b.text, ""), w));
     else if (b.kind === "item") {
       const prefix = "  ".repeat(b.level) + b.marker + " ";
-      const pw = cw(prefix);
+      const pw = markdownWidth(prefix);
       mdWrap(mdInline(b.text, ""), Math.max(1, w - pw)).forEach((l, n) => out.push(mdMerge([[n === 0 ? prefix : " ".repeat(pw), ""], ...l])));
     } else if (b.kind === "quote") for (const l of b.lines) {
       if (w <= 2) out.push([["│", "dim"]]);
@@ -1112,7 +1125,7 @@ export function markdownLines(text: string, width: number): Span[][] {
     }
     else if (b.kind === "rule") out.push([["─".repeat(w), "border"]]);
     else if (b.kind === "table") out.push(...mdTableLines(b.table, w));
-    else if (b.kind === "code") for (const l of b.lines) { const shown = "  " + l; out.push([[cw(shown) > w ? mdCut(shown, w) : shown, "pre"]]); }
+    else if (b.kind === "code") for (const l of b.lines) out.push([[markdownFit("  " + l, w), "pre"]]);
   }
   return out;
 }

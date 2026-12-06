@@ -1369,7 +1369,7 @@ function markdownStyle(p: Palette, tag: string, base: [RGBA, number]): [RGBA, nu
 
 function drawMarkdownLine(buf: OptimizedBuffer, x: number, y: number, w: number, spans: m.Span[], p: Palette, base: [RGBA, number], bg?: RGBA, inverse = false, selectedFg?: RGBA) {
   const end = x + w;
-  for (const [t, tag] of spans) {
+  for (const [t, tag] of m.markdownRuns(spans)) {
     if (x >= end) break;
     const [fg, attr] = markdownStyle(p, tag, base);
     text(buf, x, y, m.markdownFit(t, end - x), selectedFg ?? fg, bg, attr | (inverse ? TextAttributes.INVERSE : 0));
@@ -1388,17 +1388,7 @@ const clean2 = (s: any) => String(s ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, 
 
 /** Word-wrap a paragraph (feature `wrap`); newlines start new lines, long words break. */
 export function wrapText(text: string, w: number): string[] {
-  const out: string[] = [];
-  for (const para of text.split("\n")) {
-    let line = "";
-    for (const word of para.split(/\s+/).filter(Boolean)) {
-      let piece = word;
-      while (width(piece) > w) { if (line) { out.push(line); line = ""; } out.push(fit(piece, w + 1).replace(/…$/, "").slice(0, w)); piece = piece.slice(w); }
-      if (!line) line = piece; else if (width(line) + 1 + width(piece) <= w) line += " " + piece; else { out.push(line); line = piece; }
-    }
-    out.push(line);
-  }
-  return out.length ? out : [""];
+  return m.wrapPlainText(text, Math.max(1, w));
 }
 
 /** A composer's control-line buttons: each control's choices (a select is one button), then Send. */
