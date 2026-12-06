@@ -157,8 +157,11 @@ and ruled out observer filesystem work entirely; no sidecar, timer supervision o
 The new no-filesystem source under the same interposer measured 104.8–110.1 ms total child at startup and
 101.8–107.5 ms at shutdown (three each); callbacks were 1.15–1.22 / 0.046–0.060 ms. Start/end packets still arrived.
 `test_no_filesystem_lifetime` compiles the Linux-only owned-path interposer privately, proves its 600 ms delay
-actually works, then requires both callback and whole child exit under 200 ms. Public-API spies also forbid all
-sync/async fs functions throughout start and shutdown. These are local bound regressions, not macOS, core
+actually works and emits an owned-path-open event, then requires no such events during startup/shutdown
+and keeps the callback budget under 200 ms. Whole-process wall time is not an assertion: Node startup and
+scheduler contention are outside that product budget (the 3 s subprocess timeout remains a hang guard).
+Public-API spies also forbid all sync/async fs functions throughout start and shutdown. These are local
+regressions, not macOS, core
 composition, installation or timing/scale certification.
 
 ## Reproduction

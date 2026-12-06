@@ -8,7 +8,11 @@
 #include <unistd.h>
 static void delay(const char *path) {
     const char *on = getenv("OBSERVER_SLOW_OPEN"), *target = getenv("OBSERVER_MARKER");
-    if (on && on[0] == '1' && target && strcmp(path, target) == 0) usleep(600000);
+    if (on && on[0] == '1' && target && strcmp(path, target) == 0) {
+        static const char event[] = "OBSERVER_OWNED_PATH_OPEN\n";
+        (void)write(STDERR_FILENO, event, sizeof(event) - 1);
+        usleep(600000);
+    }
 }
 int open64(const char *path, int flags, ...) {
     mode_t mode = 0;

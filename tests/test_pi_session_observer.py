@@ -45,15 +45,16 @@ class PiSessionObserver(unittest.TestCase):
                                      env=env, capture_output=True, text=True, timeout=3)
             self.assertEqual(control.returncode, 0, control.stderr)
             self.assertGreaterEqual(time.monotonic() - began, 0.5, 'prove the private 600 ms interposer is active')
+            self.assertEqual(control.stderr, 'OBSERVER_OWNED_PATH_OPEN\n')
             for kind in ('startup', 'shutdown'):
-                began = time.monotonic()
                 result = subprocess.run([shutil.which('node'), '--experimental-strip-types',
                                          str(Path(__file__).with_name('pi_session_lifetime.mjs')), kind],
                                         env=env, capture_output=True, text=True, timeout=3)
-                lifetime = time.monotonic() - began
                 self.assertEqual(result.returncode, 0, result.stderr)
+                # Node startup/exit scheduling is not the observer's product budget.
+                # The interposer reports any owned-path open while the callback is armed.
+                self.assertEqual(result.stderr, '', (kind, result.stderr))
                 receipt = json.loads(result.stdout)
-                self.assertLess(lifetime, 0.2, (kind, lifetime, receipt))
                 self.assertLess(receipt['callback_ms'], 200)
                 self.assertEqual(receipt['events'], ['start'] if kind == 'startup' else ['start', 'end'])
                 self.assertEqual(receipt['native_execution'], 'fixture-only')
