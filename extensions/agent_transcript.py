@@ -123,17 +123,49 @@ def lines(text, style=None, limit=None):
 
 
 def markdown_rows(text, style=None):
-    """A block the agent marks `format: "markdown"`: whole rows (feature `markdown`; clients without it show the
-    raw text, wrapped). Split at line breaks only when longer than one row may be."""
-    rows, chunk = [], []
-    for line in plain(text).split("\n"):
-        if chunk and len("\n".join(chunk + [line]).encode()) > MARKDOWN_ROW_BYTES:
-            rows.append(chunk)
-            chunk = []
-        chunk.append(clip(line, MARKDOWN_ROW_BYTES))
-    rows.append(chunk)
-    return [{"type": "text", "wrap": True, "focusable": True, "format": "markdown", "text": "\n".join(c),
-             **({"style": style} if style else {})} for c in rows]
+    """Independent markdown rows: split only between paragraphs, never inside fenced code or tables.
+
+    An oversized paragraph stays one bounded row with an omission marker; source-copy is on the message header.
+    """
+    text = plain(text)
+    if len(text.encode()) <= MARKDOWN_ROW_BYTES:
+        return [{"type": "text", "wrap": True, "focusable": True, "format": "markdown", "text": text,
+                 **({"style": style} if style else {})}]
+    paragraphs, paragraph, fence = [], [], None
+    for line in text.split("\n"):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if marker:
+            run, tail = marker.groups()
+            if fence is None:
+                fence = run
+            elif run[0] == fence[0] and len(run) >= len(fence) and not tail.strip():
+                fence = None
+        if not line.strip() and fence is None:
+            if paragraph:
+                paragraphs.append("\n".join(paragraph))
+                paragraph = []
+        else:
+            paragraph.append(line)
+    if paragraph:
+        paragraphs.append("\n".join(paragraph))
+    chunks, chunk = [], ""
+    for paragraph in paragraphs:
+        candidate = chunk + "\n\n" + paragraph if chunk else paragraph
+        if chunk and len(candidate.encode()) > MARKDOWN_ROW_BYTES:
+            chunks.append(chunk)
+            chunk = paragraph
+        else:
+            chunk = candidate
+    if chunk or not chunks:
+        chunks.append(chunk)
+    rows = []
+    for chunk in chunks:
+        if len(chunk.encode()) > MARKDOWN_ROW_BYTES:
+            marker = "\n… omitted (row limit)"
+            chunk = clip(chunk, MARKDOWN_ROW_BYTES - len(marker.encode())) + marker
+        rows.append({"type": "text", "wrap": True, "focusable": True, "format": "markdown", "text": chunk,
+                     **({"style": style} if style else {})})
+    return rows
 
 
 def content_rows(content, style=None, limit=None):
@@ -318,7 +350,19 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
                  "text": summary_text("Thinking", [value], fields)}]
     else:
         body = []  # hidden, or no reasoning
-    body += content_rows(value.get("content"), body_style)
+    content = value.get("content")
+    resource = names.resources.get(names.agent, {})
+    status = resource.get("status") if isinstance(resource, dict) else None
+    app = status.get("app") if isinstance(status, dict) else None
+    data = resource.get("data") if isinstance(resource, dict) else None
+    agent = data.get("agent") if isinstance(data, dict) else None
+    # Headless Claude declares its native runtime facts rather than status.app (state.rs facts).
+    claude = isinstance(agent, dict) and isinstance(agent.get("_claude"), dict)
+    if value.get("role") == "assistant" and (app in ("pi", "claude", "claude-code", "codex") or claude) and isinstance(content, list):
+        # Presentation convention only: native bridge blocks and source-copy stay unchanged.
+        content = [{**block, "format": "markdown"} if isinstance(block, dict) and block.get("type") == "text"
+                   else block for block in content]
+    body += content_rows(content, body_style)
     if fold:  # share the message's source-line budget across plain and markdown blocks
         def row_lines(row):
             return row.get("text", "").count("\n") + 1 if row.get("format") == "markdown" else 1

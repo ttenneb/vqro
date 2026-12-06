@@ -168,7 +168,7 @@ class ViewModes(unittest.TestCase):
         self.assertTrue(any(row.get('id') == 't:0' for row in rows), 'generic budget keeps oldest and newest')
 
     def test_large_folded_messages_keep_newest_data_and_every_row_within_budget(self):
-        body = '\n'.join(f'line{i:04d} ' + ('x' * 1000) for i in range(1000)) + '\nLAST-LINE'
+        body = '\n\n'.join(f'line{i:04d} ' + ('x' * 1000) for i in range(1000)) + '\n\nLAST-LINE'
         for role in ('assistant', 'user', 'system'):
             for markdown in (False, True):
                 with self.subTest(role=role, markdown=markdown):
@@ -189,7 +189,7 @@ class ViewModes(unittest.TestCase):
                     self.assertTrue(all(len(json.dumps(row, ensure_ascii=False).encode()) <= transcript.BUDGET for row in rows))
 
     def test_escaped_markdown_and_system_summary_cannot_make_an_oversized_wrapper(self):
-        body = '\n'.join('\\\\' * 1000 for _ in range(1000)) + '\nLAST-LINE'
+        body = '\n\n'.join('\\\\' * 1000 for _ in range(1000)) + '\n\nLAST-LINE'
         values = {('message', 'large'): {'position': 1, 'role': 'system', 'content': source.text(body, format='markdown')}}
         rows = self.rows(values, system='summary')
         encoded = json.dumps(rows, ensure_ascii=False).encode()

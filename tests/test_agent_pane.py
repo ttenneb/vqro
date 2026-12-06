@@ -702,7 +702,7 @@ class FormattingAndFacts(unittest.TestCase):
         self.assertEqual(rows[1], {"type": "text", "wrap": True, "focusable": True, "format": "markdown", "text": "# Plan\n- one\n- two", "style": "plain"})
         self.assertEqual([r["text"] for r in rows[2:]], ["# not", "markdown"], "plain is the default")
         self.assertNotIn("format", rows[2])
-        big = agent_transcript.markdown_rows("\n".join("x" * 1000 for _ in range(200)))
+        big = agent_transcript.markdown_rows("\n\n".join("x" * 1000 for _ in range(200)))
         self.assertTrue(len(big) > 1 and all(len(r["text"].encode()) <= agent_transcript.MARKDOWN_ROW_BYTES for r in big))
 
     def test_the_footer_shows_only_reported_facts(self):
