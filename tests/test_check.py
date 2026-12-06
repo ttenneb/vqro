@@ -51,6 +51,24 @@ def shell_function(name):
     return SOURCE[start:SOURCE.index("\n}", start) + 2]
 
 
+def clock_fixture(value=None):
+    """Explicit synthetic evidence; never read the host for shell fixture receipts."""
+    value = dict(value or {'status': 'available', 'boottime_seconds': 100., 'monotonic_seconds': 90.})
+    value.setdefault('system', 'Linux')
+    value['source'] = 'synthetic-fixture'
+    row = {'status': 'available', 'boot_id_before': '12345678-1234-1234-1234-123456789abc',
+           'boot_id_after': '12345678-1234-1234-1234-123456789abc',
+           'monotonic_before_ns': 0, 'monotonic_after_ns': 0,
+           'values': {'success': value.pop('success', 0), 'fail': value.pop('fail', 0)}}
+    value.setdefault('counter_samples', [row, row])
+    if 'boottime_seconds' in value:
+        mono = round(value['monotonic_seconds'] * 1e9)
+        radius = round(value.get('uncertainty_seconds', 0.) * 1e9)
+        value.update(boottime_ns=round(value['boottime_seconds'] * 1e9),
+                     monotonic_before_ns=mono-radius, monotonic_after_ns=mono+radius)
+    return value
+
+
 class CheckTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="check-evidence-")
@@ -83,16 +101,17 @@ class CheckTests(unittest.TestCase):
         Only the supplied private commands run; never source the real gate's backend/cgroup setup.
         """
         clock_setup = clock_finish = ''
+        if clocks is None:
+            clocks = {}
         if clocks is not None:
             injected = self.root/'clock-input.json'
-            clocks = {key: dict(value, uncertainty_seconds=value.get('uncertainty_seconds', 0.))
-                      if value.get('status') == 'available' else value for key, value in clocks.items()}
+            clocks = {key: clock_fixture(value) for key, value in clocks.items()}
             injected.write_text(json.dumps(clocks))
             reader = self.root/'clock-input.py'
             reader.write_text('import json,sys\nfrom pathlib import Path\n'
                               'samples=json.loads(Path(sys.argv[1]).read_text())\n'
                               'print(json.dumps(samples.get(sys.argv[2]+":"+sys.argv[3], '
-                              '{"status":"available","boottime_seconds":100.,"monotonic_seconds":90.,"uncertainty_seconds":0.})))\n')
+                              + repr(clock_fixture()) + ')))\n')
             clock_setup = ('suspend_sample() { python3 ' + shlex.quote(str(reader)) + ' ' +
                            shlex.quote(str(injected)) + ' "$1" "$2"; }\n'
                            'suspend_sample gate start > "$LOGS/gate-clock-start.json"')
@@ -116,12 +135,12 @@ class CheckTests(unittest.TestCase):
         result, receipt, logs = self.gate('step build-zero-warnings true\nstep probe true', mode='quick', clocks={})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(receipt['result'], 'pass')
-        self.assertFalse(receipt['suspend']['suspended'])
+        self.assertFalse(receipt['suspend']['event_recorded'])
         self.assertEqual(receipt['steps'][1]['command_exit_code'], 0)
         self.assertEqual(receipt['steps'][1]['suspend']['gap_seconds'], 0)
 
     def test_suspend_inside_only_one_step_invalidates_gate_without_product_failure(self):
-        end = {'status': 'available', 'boottime_seconds': 112., 'monotonic_seconds': 90.}
+        end = {'status': 'available', 'boottime_seconds': 112., 'monotonic_seconds': 90., 'success': 1}
         for mode in ('quick', 'full', 'timing'):
             with self.subTest(mode=mode):
                 result, receipt, logs = self.gate('step build-zero-warnings true\nstep probe bash -c "exit 7"\nstep after true',
@@ -135,13 +154,13 @@ class CheckTests(unittest.TestCase):
                 self.assertEqual(probe['command_exit_code'], 7)
                 self.assertEqual(probe['graded_exit_code'], 7)
                 self.assertEqual(probe['suspend']['gap_seconds'], 12.)
-                self.assertIn('host suspended', result.stdout)
+                self.assertIn('kernel suspend request recorded (success)', result.stdout)
                 self.assertIn('12.000000', result.stdout)
                 self.assertIn('probe\tINVALID\t', (logs/'steps.tsv').read_text())
 
     def test_suspend_between_steps_invalidates_gate_but_not_steps(self):
         result, receipt, _ = self.gate('step build-zero-warnings true\nstep probe true', mode='quick', clocks={
-            'gate:end': {'status': 'available', 'boottime_seconds': 106., 'monotonic_seconds': 90.}})
+            'gate:end': {'status': 'available', 'boottime_seconds': 106., 'monotonic_seconds': 90., 'success': 1}})
         self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
         self.assertEqual(receipt['result'], 'invalid')
         self.assertEqual(receipt['invalid'], [])
@@ -149,7 +168,7 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(all(row['result'] == 'PASS' for row in receipt['steps']))
 
     def test_suspend_during_leftover_census_invalidates_its_row(self):
-        end = {'status': 'available', 'boottime_seconds': 112., 'monotonic_seconds': 90.}
+        end = {'status': 'available', 'boottime_seconds': 112., 'monotonic_seconds': 90., 'success': 1}
         classification = SOURCE[SOURCE.index('LEFT=${LEFT% }'):SOURCE.index('\nrm -rf "$RUN"')]
         cleanup = ('suspend_sample no-leftover-processes start > "$LOGS/no-leftover-processes-clock-start.json"\n'
                    'LEFT=\nCGROUP=fixture\n' + classification)
@@ -163,7 +182,7 @@ class CheckTests(unittest.TestCase):
         self.assertIn('no-leftover-processes\tINVALID\t', (logs/'steps.tsv').read_text())
 
     def test_suspend_during_build_does_not_invent_downstream_product_failures(self):
-        end = {'status': 'available', 'boottime_seconds': 112., 'monotonic_seconds': 90.}
+        end = {'status': 'available', 'boottime_seconds': 112., 'monotonic_seconds': 90., 'success': 1}
         for code, after in ((0, 'PASS'), (7, 'skip')):
             result, receipt, _ = self.gate(f'step build-zero-warnings bash -c "exit {code}"\nstep after true',
                 mode='quick', clocks={'build-zero-warnings:end': end, 'gate:end': end})
@@ -179,14 +198,15 @@ class CheckTests(unittest.TestCase):
         helper = checkout/'scripts/suspend_clock.py'
         helper.write_text('import runpy\nclock=runpy.run_path(' + repr(str(ROOT/'scripts/suspend_clock.py')) + ')\n'
                           'compare=clock["compare"]\n'
-                          'def sample(system): return {"status":"available","boottime_seconds":107.,"monotonic_seconds":90.,"uncertainty_seconds":0.}\n')
+                          'def sample(system): return ' + repr(clock_fixture({'status': 'available', 'boottime_seconds': 107., 'monotonic_seconds': 90., 'success': 1})) + '\n')
         (self.root/'gate-clock-start.json').write_text(json.dumps(
-            {'status': 'available', 'boottime_seconds': 100., 'monotonic_seconds': 90., 'uncertainty_seconds': 0.}))
+            clock_fixture()))
         result = self.receipt(['PASS'], provenance=(checkout, self.root/'target', 'fixture', 'suspend-required', 'Linux'))
         self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
         receipt = json.loads(self.latest.read_text())
         self.assertEqual(receipt['result'], 'invalid')
         self.assertEqual(receipt['suspend']['gap_seconds'], 7.)
+        self.assertEqual(receipt['suspend']['sources'], ['synthetic-fixture', 'synthetic-fixture'])
         self.assertTrue((self.root/'gate-clock-end.json').exists())
 
     def test_suspend_clock_failure_is_invalid_not_a_product_failure(self):
@@ -208,14 +228,15 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(receipt['invalid_reason'], 'suspend check uncertain')
         self.assertEqual(receipt['failed'], [])
         self.assertEqual(receipt['steps'][1]['reason'], 'suspend check uncertain')
-        self.assertFalse(receipt['steps'][1]['suspend']['suspended'])
-        self.assertEqual(receipt['steps'][1]['suspend']['uncertainty_seconds'], 2.)
-        self.assertIn('suspend check uncertain; uncertainty=2.000000 s', result.stdout)
+        self.assertFalse(receipt['steps'][1]['suspend']['event_recorded'])
+        self.assertAlmostEqual(receipt['steps'][1]['suspend']['uncertainty_seconds'], 2.)
+        self.assertIn('suspend check uncertain', result.stdout)
+        self.assertIn('uncertainty=2.000000 s', result.stdout)
         self.assertNotIn('host suspended', result.stdout)
-        self.assertIn('uncertain:2.000000', (logs/'steps.tsv').read_text())
+        self.assertIn('probe\tINVALID\t', (logs/'steps.tsv').read_text())
 
     def test_suspend_non_linux_is_explicitly_unavailable(self):
-        unavailable = {'status': 'unavailable', 'reason': 'CLOCK_BOOTTIME requires Linux stdlib support'}
+        unavailable = {'system': 'Darwin', 'status': 'unavailable', 'reason': 'Linux suspend observation unavailable'}
         clocks = {name + ':' + phase: unavailable for name in ('gate', 'build-zero-warnings', 'probe')
                   for phase in ('start', 'end')}
         result, receipt, _ = self.gate('step build-zero-warnings true\nstep probe true', mode='quick',
@@ -225,6 +246,76 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(receipt['suspend']['status'], 'unavailable')
         self.assertIsNone(receipt['suspend']['gap_seconds'])
         self.assertEqual(receipt['steps'][1]['suspend']['status'], 'unavailable')
+
+    def test_counter_only_success_and_failure_labels_survive_missing_clocks(self):
+        for field, label in (('success', 'success'), ('fail', 'failure')):
+            with self.subTest(field=field):
+                end = {'status': 'unavailable', field: 1, 'reason': 'synthetic missing clock'}
+                result, receipt, logs = self.gate('step build-zero-warnings true\nstep probe bash -c "exit 7"',
+                    mode='quick', clocks={'probe:end': end, 'gate:end': end})
+                self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
+                reason = 'kernel suspend request recorded (' + label + ')'
+                self.assertEqual(receipt['invalid_reason'], reason)
+                self.assertEqual(receipt['steps'][1]['reason'], reason)
+                self.assertEqual(receipt['steps'][1]['command_exit_code'], 7)
+                self.assertEqual(receipt['steps'][1]['graded_exit_code'], 7)
+                self.assertIsNone(receipt['steps'][1]['suspend_gap_seconds'])
+                self.assertIn(reason, result.stdout)
+                self.assertIn(reason, (logs/'probe.log').read_text())
+                self.assertNotIn('host suspended', result.stdout)
+                self.assertNotIn('hardware sleep', result.stdout)
+
+    def test_delayed_failed_phase_publication_keeps_boundary_reason(self):
+        start = clock_fixture()
+        end = clock_fixture()
+        for row in start['counter_samples']:
+            row['values']['failed_freeze'] = 0
+        for row in end['counter_samples']:
+            row['values']['failed_freeze'] = 1
+        result, receipt, logs = self.gate('step build-zero-warnings true\nstep probe true', mode='quick',
+            clocks={'probe:start': start, 'probe:end': end, 'gate:start': start, 'gate:end': end})
+        self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
+        self.assertIn('failed phase; completion boundary ambiguous', receipt['invalid_reason'])
+        self.assertIn('failed phase; completion boundary ambiguous', (logs/'probe.log').read_text())
+        self.assertEqual(receipt['suspend']['counters']['deltas'], {'success': 0, 'fail': 0})
+
+    def test_counter_zero_gap_between_steps_and_build_artifact_reuse(self):
+        end = {'status': 'available', 'boottime_seconds': 100., 'monotonic_seconds': 90., 'success': 1}
+        result, receipt, _ = self.gate('step build-zero-warnings true\nstep after true', mode='quick',
+                                      clocks={'gate:end': end})
+        self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
+        self.assertEqual(receipt['invalid'], [])
+        self.assertTrue(all(row['result'] == 'PASS' for row in receipt['steps']))
+        for code, after in ((0, 'PASS'), (7, 'skip')):
+            result, receipt, _ = self.gate(f'step build-zero-warnings bash -c "exit {code}"\nstep after true',
+                mode='quick', clocks={'build-zero-warnings:end': end, 'gate:end': end})
+            self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
+            self.assertEqual(receipt['steps'][0]['result'], 'INVALID')
+            self.assertEqual(receipt['steps'][0]['command_exit_code'], code)
+            self.assertEqual(receipt['steps'][1]['result'], after)
+
+    def test_failed_counter_during_leftover_census_has_failure_label(self):
+        classification = SOURCE[SOURCE.index('LEFT=${LEFT% }'):SOURCE.index('\nrm -rf "$RUN"')]
+        cleanup = ('suspend_sample no-leftover-processes start > "$LOGS/no-leftover-processes-clock-start.json"\n'
+                   'LEFT=\nCGROUP=fixture\n' + classification)
+        end = {'status': 'unavailable', 'fail': 1}
+        result, receipt, _ = self.gate('step build-zero-warnings true', mode='quick', cleanup=cleanup,
+                                      clocks={'no-leftover-processes:end': end, 'gate:end': end})
+        self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
+        self.assertIn('no-leftover-processes', receipt['invalid'])
+        self.assertIn('kernel suspend request recorded (failure)', result.stdout)
+        self.assertNotIn('host suspended', result.stdout)
+        self.assertIsNone(receipt['steps'][-1]['command_exit_code'])
+
+    def test_precise_subsecond_gap_without_counter_is_not_labeled_suspend(self):
+        end = {'status': 'available', 'boottime_seconds': 100.918, 'monotonic_seconds': 90.}
+        result, receipt, logs = self.gate('step build-zero-warnings true\nstep probe true', mode='quick',
+                                          clocks={'probe:end': end, 'gate:end': end})
+        self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
+        self.assertEqual(receipt['invalid_reason'], 'suspend check uncertain')
+        self.assertFalse(receipt['suspend']['event_recorded'])
+        self.assertIn('suspend check uncertain', (logs/'probe.log').read_text())
+        self.assertNotIn('host suspended', result.stdout)
 
     def scale_fixture(self, case, supplied='current', extra=0, mode='timing', cargo_success=False):
         root = self.root/case
@@ -643,7 +734,7 @@ sys.exit(78 if time.monotonic()-start > .001 else 0)
             # A host suspend must supersede the ordinary unverified/77 timing
             # grade without losing either the suite's 78 or the grader's 77.
             self.env['VQRO_GATE_EXCLUSIVE'] = '0'
-            end = {'status': 'available', 'boottime_seconds': 112., 'monotonic_seconds': 90.}
+            end = {'status': 'available', 'boottime_seconds': 112., 'monotonic_seconds': 90., 'success': 1}
             result, receipt, _ = self.gate(f'REPO={shlex.quote(str(repo))}\nstep build-zero-warnings true\nstep scale-harness ' + stub,
                 clocks={'scale-harness:end': end, 'gate:end': end})
             self.assertEqual(result.returncode, 79, result.stdout + result.stderr)
@@ -651,7 +742,7 @@ sys.exit(78 if time.monotonic()-start > .001 else 0)
             self.assertEqual(step['result'], 'INVALID')
             self.assertEqual(step['command_exit_code'], 78)
             self.assertEqual(step['graded_exit_code'], 77)
-            self.assertEqual(step['reason'], 'host suspended')
+            self.assertEqual(step['reason'], 'kernel suspend request recorded (success)')
             self.assertEqual(receipt['skipped'], [])
             self.assertEqual(receipt['failed'], [])
 

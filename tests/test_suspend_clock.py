@@ -1,116 +1,241 @@
-"""Stdlib suspend-clock controls: no real suspend, backend or timer sleeps."""
+"""Synthetic observations only: no real kernel files, suspends, or timer sleeps."""
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from unittest.mock import patch
 
 CLOCK = runpy.run_path(str(Path(__file__).resolve().parents[1]/'scripts/suspend_clock.py'))
+BOOT = '12345678-1234-1234-1234-123456789abc'
 
 
-def pair(boot, mono):
-    return {'status': 'available', 'boottime_seconds': boot, 'monotonic_seconds': mono, 'uncertainty_seconds': 0.}
+def counters(success=0, fail=0, boot=BOOT, **phases):
+    return {'status': 'available', 'boot_id_before': boot, 'boot_id_after': boot,
+            'monotonic_before_ns': 0, 'monotonic_after_ns': 0,
+            'values': dict(success=success, fail=fail, **phases)}
+
+
+def pair(boot=100_000_000_000, mono=90_000_000_000, success=0, fail=0, width=0, **phases):
+    return {'system': 'Linux', 'source': 'synthetic-fixture', 'status': 'available', 'boottime_ns': boot,
+            'boottime_seconds': boot/1e9, 'monotonic_seconds': (2*mono+width)/2e9,
+            'uncertainty_seconds': width/2e9,
+            'monotonic_before_ns': mono, 'monotonic_after_ns': mono + width,
+            'counter_samples': [counters(success, fail, **phases), counters(success, fail, **phases)]}
 
 
 class SuspendClock(unittest.TestCase):
-    def test_elapsed_time_is_not_suspend_and_tolerance_is_strict(self):
-        compare = CLOCK['compare']
-        start = pair(100., 90.)
-        self.assertFalse(compare(start, pair(10100., 10090.))['suspended'])
-        self.assertFalse(compare(start, pair(101., 90.))['suspended'])
-        self.assertTrue(compare(start, pair(101.01, 90.))['suspended'])
-        self.assertFalse(compare(start, pair(99.999, 90.))['suspended'])
+    def compare(self, start, end):
+        return CLOCK['compare'](start, end, 7, 7)
 
-    def test_non_linux_does_not_attempt_a_clock_read(self):
-        with patch.object(CLOCK['time'], 'clock_gettime', side_effect=AssertionError('must not probe'), create=True):
-            sample = CLOCK['sample']('Darwin')
-        self.assertEqual(sample['status'], 'unavailable')
-        result = CLOCK['compare'](sample, sample, 77, 77)
-        self.assertEqual(result['status'], 'unavailable')
-        self.assertIsNone(result['gap_seconds'])
-        self.assertFalse(result['suspended'])
-        self.assertEqual(result['command_exit_code'], 77)
+    def test_recorded_success_zero_tiny_and_historical_gaps(self):
+        for gap in (0, 1, 917_536_129, 995_104_126):
+            with self.subTest(gap=gap):
+                result = self.compare(pair(), pair(boot=100_000_000_000+gap, success=1))
+                self.assertTrue(result.get('invalid', False), result)
+                self.assertTrue(result['event_recorded'])
+                self.assertEqual(result['reason'], 'kernel suspend request recorded (success)')
+                self.assertNotIn('hardware sleep', result['reason'])
+                self.assertEqual(result['counters']['deltas']['success'], 1)
+                self.assertEqual(result['command_exit_code'], 7)
 
-    @unittest.skipUnless(hasattr(CLOCK['time'], 'CLOCK_BOOTTIME'), 'Linux BOOTTIME not available')
-    def test_linux_uses_the_two_required_clock_ids(self):
-        time = CLOCK['time']
-        with patch.object(time, 'clock_gettime', side_effect=[100., 123., 100.]) as read:
-            result = CLOCK['sample']('Linux')
-        self.assertEqual(result['boottime_seconds'], 123.)
-        self.assertEqual(result['monotonic_seconds'], 100.)
-        self.assertEqual(result['uncertainty_seconds'], 0.)
-        self.assertEqual(result['attempts'], 1)
-        self.assertEqual([call.args[0] for call in read.call_args_list],
-                         [time.CLOCK_MONOTONIC, time.CLOCK_BOOTTIME, time.CLOCK_MONOTONIC])
+    def test_failed_request_is_not_a_success_or_hardware_sleep(self):
+        result = self.compare(pair(), pair(fail=1))
+        self.assertTrue(result['invalid'])
+        self.assertEqual(result['reason'], 'kernel suspend request recorded (failure)')
+        self.assertEqual(result['counters']['deltas'], {'success': 0, 'fail': 1})
 
-    @unittest.skipUnless(hasattr(CLOCK['time'], 'CLOCK_BOOTTIME'), 'Linux BOOTTIME not available')
-    def test_delay_at_start_does_not_invent_suspend(self):
-        time = CLOCK['time']
-        now, delay = [100.], [2.]
-        def read(clock):
-            value = now[0]
-            if clock == time.CLOCK_BOOTTIME:
-                now[0] += delay[0]
-                delay[0] = 0.
-            return value
-        with patch.object(time, 'clock_gettime', side_effect=read):
-            start = CLOCK['sample']('Linux')
-            now[0] = 200.
+    def test_phase_delta_without_completion_is_retained(self):
+        result = self.compare(pair(failed_freeze=0), pair(failed_freeze=1))
+        self.assertTrue(result['event_recorded'])
+        self.assertTrue(result['counters']['boundary_ambiguous'])
+        self.assertIn('failed phase', result['reason'])
+        self.assertEqual(result['counters']['deltas']['fail'], 0)
+        self.assertEqual(result['counters']['phase_deltas'], {'failed_freeze': 1})
+
+    def test_stable_counters_zero_inside_measured_interval_passes(self):
+        for gap in (0, 2, -2):
+            result = self.compare(pair(width=100), pair(boot=100_000_001_000+gap, mono=90_000_001_000, width=100))
+            self.assertFalse(result['invalid'], result)
+            self.assertFalse(result['event_recorded'])
+            self.assertEqual(result['status'], 'available')
+        result = self.compare(pair(), pair(boot=10_100_000_000_000, mono=10_090_000_000_000))
+        self.assertFalse(result['invalid'], result)
+
+    def test_precise_positive_and_negative_gap_is_uncertain_not_success(self):
+        for gap in (917_536_129, 995_104_126, -100_000):
+            result = self.compare(pair(), pair(boot=100_000_000_000+gap))
+            self.assertTrue(result['invalid'])
+            self.assertEqual(result['clock']['status'], 'uncertain')
+            self.assertFalse(result['event_recorded'])
+            self.assertEqual(result['reason'], 'suspend check uncertain')
+
+    def test_exact_nanoseconds_at_large_uptime_and_quantization_boundary(self):
+        base = 2**60
+        for gap, invalid in ((4, False), (5, True), (-4, False), (-5, True)):
+            result = self.compare(pair(boot=base, mono=base), pair(boot=base+gap, mono=base))
+            self.assertEqual(result['invalid'], invalid, result)
+            self.assertEqual(result['clock']['gap_twice_ns'], 2*gap)
+
+    def test_counter_missing_reset_partial_and_boot_identity_fail_closed(self):
+        mutations = []
+        absent = pair(); absent.pop('counter_samples'); mutations.append(absent)
+        reset = pair(); reset['counter_samples'][-1]['values']['success'] = -1; mutations.append(reset)
+        partial = pair(); partial['counter_samples'][-1]['values'].pop('fail'); mutations.append(partial)
+        unreadable = pair(); unreadable['counter_samples'][-1] = {'status': 'unavailable', 'reason': 'denied'}; mutations.append(unreadable)
+        for boot in ('', 'bad', None, '87654321-1234-1234-1234-123456789abc'):
+            changed = pair(); changed['counter_samples'][-1]['boot_id_after'] = boot; mutations.append(changed)
+        for end in mutations:
+            with self.subTest(end=end):
+                result = self.compare(pair(), end)
+                self.assertTrue(result['invalid'], result)
+                self.assertEqual(result['reason'], 'suspend check uncertain')
+        result = self.compare(pair(success=2), pair(success=1))
+        self.assertTrue(result['invalid'])
+        for missing in ('', None, 'malformed'):
+            start, end = pair(), pair()
+            for row in start['counter_samples']+end['counter_samples']:
+                row['boot_id_before'] = row['boot_id_after'] = missing
+            self.assertTrue(self.compare(start, end)['invalid'])
+
+    def test_malformed_sequences_counter_order_and_phase_values_fail_closed(self):
+        for rows in (None, [], [counters()], [None, counters()], [counters()]*12):
+            end = pair(); end['counter_samples'] = rows
+            self.assertTrue(self.compare(pair(), end)['invalid'])
+        for field, value in (('monotonic_before_ns', -1), ('monotonic_after_ns', float('nan'))):
+            end = pair(); end['counter_samples'][0][field] = value
+            self.assertTrue(self.compare(pair(), end)['invalid'])
+        for field in ('success', 'fail', 'failed_freeze'):
+            for value in (True, 2**32, -1, 1.5):
+                start = pair(); start['counter_samples'][0]['values'][field] = value
+                self.assertTrue(self.compare(start, pair())['invalid'])
+        end = pair(); end['system'] = 'Darwin'
+        self.assertTrue(self.compare(pair(), end)['invalid'])
+
+    def test_optional_diagnostics_absent_do_not_disable_core_evidence(self):
+        result = self.compare(pair(), pair(success=1))
+        self.assertTrue(result['event_recorded'])
+        self.assertFalse(self.compare(pair(), pair())['invalid'])
+
+    def test_clock_capability_and_errors_do_not_hide_counter_event(self):
+        for status in ('unavailable', 'error', 'uncertain'):
+            end = pair(success=1)
+            end.update(status=status, reason='synthetic missing clock')
+            end.pop('boottime_ns')
+            result = self.compare(pair(), end)
+            self.assertTrue(result['event_recorded'])
+            self.assertTrue(result['invalid'])
+            self.assertEqual(result['reason'], 'kernel suspend request recorded (success)')
+            self.assertIsNone(result['gap_seconds'])
+        end = pair(); end.update(status='unavailable')
+        self.assertTrue(self.compare(pair(), end)['invalid'])
+
+    def test_invalid_integer_order_and_wide_clock_bracket(self):
+        for field, value in (('boottime_ns', float('nan')), ('boottime_ns', True),
+                             ('monotonic_after_ns', 1), ('monotonic_before_ns', -1)):
+            end = pair(); end[field] = value
+            self.assertTrue(self.compare(pair(), end)['invalid'])
+        end = pair(width=40_000_000)
+        result = self.compare(pair(), end)
+        self.assertTrue(result['invalid'])
+        self.assertEqual(result['clock']['status'], 'uncertain')
+        end = pair(mono=1)
+        self.assertTrue(self.compare(pair(), end)['invalid'])
+
+    def test_non_linux_poisoned_files_and_clocks_never_called(self):
+        with patch.object(Path, 'open', side_effect=AssertionError('Linux read')), \
+             patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=AssertionError('Linux clock'), create=True), \
+             patch.object(CLOCK['time'], 'monotonic_ns', side_effect=AssertionError('clock')):
+            for system in ('Darwin', 'Windows'):
+                sample = CLOCK['sample'](system)
+                result = self.compare(sample, sample)
+                self.assertEqual(result['status'], 'unavailable')
+                self.assertFalse(result['invalid'])
+                self.assertEqual(result['coverage'], 'unavailable')
+
+    def test_missing_boottime_does_not_skip_linux_counter_reads(self):
+        globals_ = CLOCK['sample'].__globals__
+        with patch.dict(globals_, {'read_counters': lambda: counters(success=1)}), \
+             patch.object(CLOCK['time'], 'CLOCK_BOOTTIME', None, create=True):
             end = CLOCK['sample']('Linux')
-        result = CLOCK['compare'](start, end)
-        self.assertFalse(result['suspended'], result)
-        self.assertEqual(result['status'], 'available')
+        result = self.compare(pair(), end)
+        self.assertTrue(result['event_recorded'])
+        self.assertEqual(result['clock']['status'], 'unavailable')
 
-    @unittest.skipUnless(hasattr(CLOCK['time'], 'CLOCK_BOOTTIME'), 'Linux BOOTTIME not available')
-    def test_delay_at_end_does_not_hide_a_real_gap(self):
-        time = CLOCK['time']
-        now, offset, delay = [100.], [0.], [0.]
-        def read(clock):
-            value = now[0] + (offset[0] if clock == time.CLOCK_BOOTTIME else 0.)
-            if clock == time.CLOCK_BOOTTIME:
-                now[0] += delay[0]
-                delay[0] = 0.
-            return value
-        with patch.object(time, 'clock_gettime', side_effect=read):
-            start = CLOCK['sample']('Linux')
-            now[0], offset[0], delay[0] = 200., 5., 6.
+    def test_every_retry_boundary_retains_events_and_boot_anomalies(self):
+        globals_ = CLOCK['sample'].__globals__
+        # First four brackets too wide; fifth narrow. Every outer boundary matters.
+        times = [n for i in range(4) for n in (100_000_000_000, 110_000_000_000, 100_040_000_000)]
+        times += [101_000_000_000, 111_000_000_000, 101_000_000_000]
+        for boundary in range(10):
+            for anomaly in ('success', 'boot', 'reset', 'phase'):
+                rows = [counters(failed_freeze=0) for _ in range(10)]
+                if anomaly == 'success':
+                    for row in rows[boundary:]: row['values']['success'] = 1
+                elif anomaly == 'phase':
+                    for row in rows[boundary:]: row['values']['failed_freeze'] = 1
+                elif anomaly == 'boot': rows[boundary]['boot_id_after'] = 'bad'
+                else: rows[boundary]['values']['fail'] = -1
+                with self.subTest(boundary=boundary, anomaly=anomaly), \
+                     patch.dict(globals_, {'read_counters': unittest.mock.Mock(side_effect=rows)}), \
+                     patch.object(CLOCK['time'], 'CLOCK_BOOTTIME', 7, create=True), \
+                     patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=times):
+                    end = CLOCK['sample']('Linux')
+                self.assertEqual(len(end['counter_samples']), 10)
+                self.assertEqual(end['attempts'], 5)
+                self.assertTrue(self.compare(pair(failed_freeze=0), end)['invalid'])
+
+    def test_clock_retry_without_event_preserves_good_observation(self):
+        globals_ = CLOCK['sample'].__globals__
+        with patch.dict(globals_, {'read_counters': lambda: counters()}), \
+             patch.object(CLOCK['time'], 'CLOCK_BOOTTIME', 7, create=True), \
+             patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=[100, 110, 40_000_100, 50_000_100, 50_000_110, 50_000_100]):
             end = CLOCK['sample']('Linux')
-        result = CLOCK['compare'](start, end)
-        self.assertTrue(result['suspended'] or result['status'] == 'uncertain', result)
+        self.assertEqual(end['attempts'], 2)
+        self.assertEqual(len(end['counter_samples']), 4)
+        self.assertFalse(self.compare(pair(boot=110, mono=100), end)['invalid'])
 
-    @unittest.skipUnless(hasattr(CLOCK['time'], 'CLOCK_BOOTTIME'), 'Linux BOOTTIME not available')
-    def test_repeated_unbounded_read_delays_are_explicitly_uncertain(self):
-        time = CLOCK['time']
-        now = [100.]
-        def read(clock):
-            value = now[0]
-            if clock == time.CLOCK_BOOTTIME: now[0] += 4.
-            return value
-        with patch.object(time, 'clock_gettime', side_effect=read) as reads:
-            sample = CLOCK['sample']('Linux')
-        self.assertEqual(sample['status'], 'uncertain', sample)
-        self.assertEqual(sample['attempts'], 5)
-        self.assertEqual(reads.call_count, 15)
-        self.assertEqual(sample['uncertainty_seconds'], 2.)
-        result = CLOCK['compare'](pair(100., 100.), sample)
-        self.assertTrue(result['invalid'])
-        self.assertFalse(result['suspended'])
-        self.assertEqual(result['reason'], 'suspend check uncertain')
+    def test_all_wide_attempts_and_clock_exception_retain_counter_event(self):
+        globals_ = CLOCK['sample'].__globals__
+        for reads in ([100, 110, 40_000_100]*5, OSError('synthetic clock failure')):
+            with patch.dict(globals_, {'read_counters': lambda: counters(success=1)}), \
+                 patch.object(CLOCK['time'], 'CLOCK_BOOTTIME', 7, create=True), \
+                 patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=reads):
+                end = CLOCK['sample']('Linux')
+            self.assertTrue(self.compare(pair(), end)['event_recorded'])
 
-    def test_threshold_straddling_uncertainty_is_not_a_silent_pass(self):
-        start, end = pair(100., 100.), pair(201.005, 200.)
-        start['uncertainty_seconds'] = end['uncertainty_seconds'] = .009
-        result = CLOCK['compare'](start, end)
-        self.assertEqual(result['status'], 'uncertain')
-        self.assertTrue(result['invalid'])
-        self.assertFalse(result['suspended'])
-        self.assertLess(result['gap_lower_bound_seconds'], 1.)
-        self.assertGreater(result['gap_upper_bound_seconds'], 1.)
+    def test_reader_boot_swap_and_unreadable_core_preserve_evidence(self):
+        globals_ = CLOCK['read_counters'].__globals__
+        def read(path):
+            if path.name == 'boot_id':
+                return next(boots)
+            if path.name == 'success': return '1'
+            if path.name == 'fail': raise PermissionError('synthetic denied')
+            raise FileNotFoundError('optional phase absent')
+        boots = iter([BOOT, '87654321-1234-1234-1234-123456789abc'])
+        with patch.dict(globals_, {'read_text': read}):
+            row = CLOCK['read_counters']()
+        self.assertEqual(row['status'], 'uncertain')
+        self.assertEqual(row['values']['success'], 1)
+        self.assertNotEqual(row['boot_id_before'], row['boot_id_after'])
+        self.assertTrue(row['errors'])
+        self.assertTrue(row['diagnostic_errors'])
 
-    def test_observation_error_is_not_reported_as_no_suspend(self):
-        result = CLOCK['compare'](pair(100., 90.), {'status': 'error', 'reason': 'read failed'})
-        self.assertEqual(result['status'], 'error')
-        self.assertTrue(result['invalid'])
-        self.assertFalse(result['suspended'], 'do not invent a host suspend when evidence failed')
+    def test_bounded_kernel_file_parsing_and_boot_validation(self):
+        with tempfile.TemporaryDirectory(prefix='suspend-counters-') as d:
+            root = Path(d)
+            for name, value in {'boot_id': BOOT, 'success': '2', 'fail': '0'}.items():
+                (root/name).write_text(value+'\n')
+            read = CLOCK['read_counters']
+            result = read(root, root/'boot_id')
+            self.assertEqual(result['status'], 'available')
+            self.assertEqual(result['values'], {'success': 2, 'fail': 0})
+            for name, value in [('success', '1'*1000), ('success', '-1'), ('success', 'true'),
+                                ('boot_id', ''), ('boot_id', 'not-a-uuid')]:
+                (root/name).write_text(value)
+                self.assertNotEqual(read(root, root/'boot_id')['status'], 'available')
+                (root/name).write_text('2' if name == 'success' else BOOT)
+            (root/'fail').unlink()
+            self.assertNotEqual(read(root, root/'boot_id')['status'], 'available')
 
 
 if __name__ == '__main__':
