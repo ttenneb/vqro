@@ -108,7 +108,7 @@ def counter_evidence(start, end):
             if any(isinstance(a, dict) and isinstance(b, dict) and a.get('values') != b.get('values')
                    for a, b in zip(rows[::2], rows[1::2])):
                 evidence['boundary_ambiguous'] = True
-    previous, identity = None, None
+    previous, identity, last_values = None, None, {}
     for row in snapshots:
         if not isinstance(row, dict):
             evidence['problems'].append('invalid counter snapshot')
@@ -138,16 +138,21 @@ def counter_evidence(start, end):
         if previous is not None and previous['boot_id_before'] == boot:
             if integer(before) and integer(previous.get('monotonic_after_ns')) and before < previous['monotonic_after_ns']:
                 evidence['problems'].append('counter acquisition time decreased')
-            for name in ('success', 'fail', *PHASES):
-                old, new = previous['values'].get(name), values.get(name)
-                if not integer(old) or not integer(new) or old > 0xffffffff or new > 0xffffffff:
-                    continue
+        else:
+            last_values = {}
+        # A partial read must not erase an earlier valid observation of a field.
+        for name in ('success', 'fail', *PHASES):
+            old, new = last_values.get(name), values.get(name)
+            if not integer(new) or new > 0xffffffff:
+                continue
+            if old is not None:
                 if new < old:
                     evidence['problems'].append('counter reset/decrease: '+name)
                 elif new > old:
                     dest = evidence['deltas'] if name in ('success', 'fail') else evidence['phase_deltas']
                     dest[name] = dest.get(name, 0) + new-old
-        previous = dict(row, values=values)
+            last_values[name] = new
+        previous = row
     evidence['event_recorded'] = bool(any(evidence['deltas'].values()) or evidence['phase_deltas'])
     evidence['boundary_ambiguous'] = bool(evidence['boundary_ambiguous'] or evidence['phase_deltas'] or evidence['problems'])
     if evidence['problems']:

@@ -24,6 +24,13 @@ def pair(boot=100_000_000_000, mono=90_000_000_000, success=0, fail=0, width=0, 
 
 
 class SuspendClock(unittest.TestCase):
+    def setUp(self):
+        # Synthetic Linux clock controls also run on Python builds without these APIs.
+        clock_id = patch.object(CLOCK['time'], 'CLOCK_MONOTONIC',
+                                getattr(CLOCK['time'], 'CLOCK_MONOTONIC', 1), create=True)
+        clock_id.start()
+        self.addCleanup(clock_id.stop)
+
     def compare(self, start, end):
         return CLOCK['compare'](start, end, 7, 7)
 
@@ -111,6 +118,22 @@ class SuspendClock(unittest.TestCase):
         end = pair(); end['system'] = 'Darwin'
         self.assertTrue(self.compare(pair(), end)['invalid'])
 
+    def test_partial_intermediate_read_does_not_erase_prior_field_observation(self):
+        for field in ('success', 'fail', 'failed_freeze'):
+            start, end = pair(failed_freeze=0), pair(failed_freeze=1)
+            if field != 'failed_freeze':
+                end['counter_samples'][-1]['values'][field] = 1
+            start['counter_samples'][-1]['values'].pop(field)
+            end['counter_samples'][0]['values'].pop(field)
+            result = self.compare(start, end)
+            self.assertTrue(result['event_recorded'], (field, result))
+            self.assertTrue(result['invalid'])
+            if field == 'failed_freeze':
+                self.assertIn('failed phase', result['reason'])
+            else:
+                self.assertEqual(result['counters']['status'], 'uncertain')
+                self.assertEqual(result['counters']['deltas'][field], 1)
+
     def test_optional_diagnostics_absent_do_not_disable_core_evidence(self):
         result = self.compare(pair(), pair(success=1))
         self.assertTrue(result['event_recorded'])
@@ -152,6 +175,25 @@ class SuspendClock(unittest.TestCase):
                 self.assertFalse(result['invalid'])
                 self.assertEqual(result['coverage'], 'unavailable')
 
+    def test_linux_sample_uses_exact_clock_ids_and_outer_counter_reads(self):
+        globals_ = CLOCK['sample'].__globals__
+        order = []
+        def counter():
+            order.append('counter')
+            return counters()
+        def clock(clock_id):
+            order.append(clock_id)
+            return 100 if clock_id == 1 else 110
+        with patch.dict(globals_, {'read_counters': counter}), \
+             patch.object(CLOCK['time'], 'CLOCK_MONOTONIC', 1, create=True), \
+             patch.object(CLOCK['time'], 'CLOCK_BOOTTIME', 7, create=True), \
+             patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=clock, create=True):
+            observed = CLOCK['sample']('Linux')
+        self.assertEqual(order, ['counter', 1, 7, 1, 'counter'])
+        self.assertEqual(observed['status'], 'available')
+        self.assertEqual(observed['source'], 'linux-kernel-read-only')
+        self.assertEqual(observed['boottime_ns'], 110)
+
     def test_missing_boottime_does_not_skip_linux_counter_reads(self):
         globals_ = CLOCK['sample'].__globals__
         with patch.dict(globals_, {'read_counters': lambda: counters(success=1)}), \
@@ -178,7 +220,7 @@ class SuspendClock(unittest.TestCase):
                 with self.subTest(boundary=boundary, anomaly=anomaly), \
                      patch.dict(globals_, {'read_counters': unittest.mock.Mock(side_effect=rows)}), \
                      patch.object(CLOCK['time'], 'CLOCK_BOOTTIME', 7, create=True), \
-                     patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=times):
+                     patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=times, create=True):
                     end = CLOCK['sample']('Linux')
                 self.assertEqual(len(end['counter_samples']), 10)
                 self.assertEqual(end['attempts'], 5)
@@ -188,7 +230,7 @@ class SuspendClock(unittest.TestCase):
         globals_ = CLOCK['sample'].__globals__
         with patch.dict(globals_, {'read_counters': lambda: counters()}), \
              patch.object(CLOCK['time'], 'CLOCK_BOOTTIME', 7, create=True), \
-             patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=[100, 110, 40_000_100, 50_000_100, 50_000_110, 50_000_100]):
+             patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=[100, 110, 40_000_100, 50_000_100, 50_000_110, 50_000_100], create=True):
             end = CLOCK['sample']('Linux')
         self.assertEqual(end['attempts'], 2)
         self.assertEqual(len(end['counter_samples']), 4)
@@ -199,7 +241,7 @@ class SuspendClock(unittest.TestCase):
         for reads in ([100, 110, 40_000_100]*5, OSError('synthetic clock failure')):
             with patch.dict(globals_, {'read_counters': lambda: counters(success=1)}), \
                  patch.object(CLOCK['time'], 'CLOCK_BOOTTIME', 7, create=True), \
-                 patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=reads):
+                 patch.object(CLOCK['time'], 'clock_gettime_ns', side_effect=reads, create=True):
                 end = CLOCK['sample']('Linux')
             self.assertTrue(self.compare(pair(), end)['event_recorded'])
 
