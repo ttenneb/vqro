@@ -766,6 +766,21 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
     if editing && x.saturating_add(hw) < row.right() { buf.set_string(row.right() - hw, y, send, pal.style(Some("dim"))); }
 }
 
+/// Shared markdown tags contain only semantic roles and attributes. Keep text/message/fold rendering identical.
+fn markdown_style(base: Style, tag: &str, pal: &Palette) -> Style {
+    let style = match tag {
+        "h" | "hi" => base.patch(pal.style(Some("heading"))).add_modifier(Modifier::BOLD),
+        "b" | "bi" => base.add_modifier(Modifier::BOLD),
+        "dim" | "di" | "db" | "dbi" => base.patch(pal.style(Some("dim"))),
+        "c" | "ci" | "cb" | "cbi" | "pre" => base.patch(pal.style(Some("muted"))),
+        "link" | "linki" | "linkb" | "linkbi" => base.patch(pal.style(Some("link"))),
+        "border" => base.patch(pal.border(false)),
+        _ => base,
+    };
+    let style = if matches!(tag, "i" | "hi" | "bi" | "di" | "dbi" | "ci" | "cbi" | "linki" | "linkbi") { style.add_modifier(Modifier::ITALIC) } else { style };
+    if matches!(tag, "db" | "dbi" | "cb" | "cbi" | "linkb" | "linkbi") { style.add_modifier(Modifier::BOLD) } else { style }
+}
+
 /// A text row with `fold`, or a `message` block: a heavy frame (accent) with the title, the body (markdown or
 /// wrapped), and the fold line, which toggles on a click.
 #[allow(clippy::too_many_arguments)]
@@ -828,7 +843,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
         }
         let text_x = x;
         for (t, st) in line {
-            let style = match st { "h" => base.patch(pal.style(Some("heading"))).add_modifier(Modifier::BOLD), "b" => base.add_modifier(Modifier::BOLD), "c" | "pre" => base.patch(pal.style(Some("muted"))), _ => base };
+            let style = markdown_style(base, st, pal);
             let style = if selected && !message { style.patch(pal.selected()) } else { style };
             let room = right.saturating_sub(x) as usize;
             if room == 0 { break; }
@@ -933,7 +948,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             for (dy,line) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){
                 let mut x=row.x+indent;
                 for (t,st) in line {
-                    let style=match *st {"h"=>base.patch(pal.style(Some("heading"))).add_modifier(Modifier::BOLD),"b"=>base.add_modifier(Modifier::BOLD),"c"|"pre"=>base.patch(pal.style(Some("muted"))),_=>base};
+                    let style=markdown_style(base, st, pal);
                     let style=if selected {style.patch(pal.selected())}else{style};
                     let room=(row.right().saturating_sub(x)) as usize;
                     if room==0 {break;}
@@ -1506,6 +1521,40 @@ mod tests {
         assert_eq!(line(9).trim(),"Messages: 2 waiting","pinned at the bottom, never scrolled away");
         assert!(line(8).starts_with("──"));
         assert!((0..8).all(|y|!line(y).contains("Messages")));
+    }
+
+    #[test]
+    fn extended_markdown_uses_palette_and_attributes_in_text_messages_and_folds() {
+        let source = "#### _Heading_\n*Italic* [Docs](https://example.org) `Code`\n> Quote\n---\n| Header | `Code` |\n| --- | --- |\n| cell | [Docs](https://example.org) |";
+        for item in [
+            json!({"type":"text","format":"markdown","text":source}),
+            json!({"type":"text","format":"markdown","text":source,"fold":99,"expanded":true}),
+            json!({"type":"message","format":"markdown","title":"Pi","body":source}),
+            json!({"type":"message","look":"card","format":"markdown","title":"Pi","body":source}),
+        ] {
+            let area = Rect::new(0, 0, 60, 30);
+            let mut buf = Buffer::empty(area);
+            let pal = Palette::default();
+            render(&mut buf, area, &Arc::new(json!({"items":[item]})), &mut State::default(), false, &pal, &Icons::new(None, false), None);
+            let find = |s: &str| -> (u16, u16) {
+                (0..30).flat_map(|y| (0..60u16.saturating_sub(s.len() as u16)).map(move |x| (x, y)))
+                    .find(|&(x, y)| (0..s.len() as u16).map(|i| buf[(x + i, y)].symbol()).collect::<String>() == s).unwrap()
+            };
+            let heading = find("Heading");
+            assert_eq!(buf[heading].fg, pal.heading);
+            assert!(buf[heading].modifier.contains(Modifier::BOLD | Modifier::ITALIC));
+            assert!(buf[find("Italic")].modifier.contains(Modifier::ITALIC));
+            let link = find("Docs");
+            assert_eq!(buf[link].fg, pal.link);
+            assert!(buf[link].modifier.contains(Modifier::UNDERLINED));
+            assert_eq!(buf[find("Quote")].fg, pal.dim);
+            assert_eq!(buf[find("Code")].fg, pal.muted);
+            let header = find("Header");
+            assert!(buf[header].modifier.contains(Modifier::BOLD));
+            assert_eq!(buf[(header.0 - 2, header.1)].fg, pal.border);
+            assert!(buf[(header.0 + 9, header.1)].modifier.contains(Modifier::BOLD), "header inline code is bold too");
+            assert_eq!(buf[(header.0 - 2, header.1 + 1)].fg, pal.border);
+        }
     }
 
     #[test]

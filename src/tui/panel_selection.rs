@@ -168,6 +168,13 @@ mod tests {
     }
 
     #[test]
+    fn markdown_table_selection_copies_aligned_rendered_cells_not_source_override() {
+        let source = "| Left | Right |\n| --- | ---: |\n| **a** | [b](https://example.org) |";
+        let text = rendered(json!({"items":[{"type":"text","format":"markdown","text":source,"copy":"source override"}]}), 30);
+        assert_eq!(all(&text), "│ Left │ Right │\n├──────┼───────┤\n│ a    │     b │");
+    }
+
+    #[test]
     fn wide_and_combining_cells_reverse_drags_words_and_lines() {
         let text = rendered(json!({"items":[{"type":"text","text":"界 e\u{301} /tmp/a.txt"},{"type":"text","text":"next"}]}), 30);
         let mut range = Selection { anchor: Pos { row: 1, col: 3 }, head: Pos { row: 0, col: 1 }, dragged: true, ..Default::default() };

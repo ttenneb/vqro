@@ -1,10 +1,9 @@
 //! Formatted text rows (`format: "markdown"`, feature `markdown`, D29; `research/rich-text-and-composer.md`): a small
 //! fixed markdown subset laid out into styled lines, the same in every client (`tests/fixtures/client/markdown.json`).
 //!
-//! Subset: `#` to `###` headings; paragraphs; `-`/`*` and `1.` list items (nested by indenting two spaces per
-//! level, continued by indented lines); `**bold**`; `` `inline code` ``; fenced code blocks. Everything else is
-//! literal text. Styles are names the renderer maps to semantic palette styles: `""` plain, `h` heading, `b` bold,
-//! `c` inline code, `pre` code block.
+//! Subset: headings, paragraphs, lists, bold/italic, code, links, quotes, rules and pipe tables. Unsupported
+//! syntax stays literal. Tags are palette roles/attributes, not colours; see the shared fixture for exact layout.
+//! Link tags are presentation only: the model does not retain destinations or cause effects.
 
 use unicode_width::UnicodeWidthStr;
 
@@ -12,7 +11,19 @@ use unicode_width::UnicodeWidthStr;
 pub type Span = (String, &'static str);
 pub type Line = Vec<Span>;
 
-enum Block { Heading(String), Para(String), Item { level: usize, marker: String, text: String }, Code(Vec<String>), Blank }
+enum Block {
+    Heading(String), Para(String), Item { level: usize, marker: String, text: String },
+    Code(Vec<String>), Quote(Vec<String>), Rule, Table(Table), Blank,
+}
+
+#[derive(Clone, Copy)]
+enum Align { Left, Center, Right }
+
+struct Table {
+    rows: Vec<Vec<String>>,
+    align: Vec<Align>,
+    source: Vec<String>,
+}
 
 fn width(s: &str) -> usize { s.width() }
 
@@ -21,7 +32,7 @@ fn parse(text: &str) -> Vec<Block> {
     let mut para: Option<String> = None;
     let mut in_item = false;
     let source = text.replace('\r', "").replace('\t', "    ");
-    let mut lines = source.split('\n');
+    let mut lines = source.split('\n').peekable();
     let flush = |para: &mut Option<String>, blocks: &mut Vec<Block>| if let Some(p) = para.take() { blocks.push(Block::Para(p)); };
     while let Some(line) = lines.next() {
         let trimmed = line.trim_start();
@@ -39,8 +50,39 @@ fn parse(text: &str) -> Vec<Block> {
             in_item = false;
             continue;
         }
+        if line.trim() == "---" {
+            flush(&mut para, &mut blocks);
+            blocks.push(Block::Rule);
+            in_item = false;
+            continue;
+        }
+        if let Some(quote) = quote_line(line) {
+            flush(&mut para, &mut blocks);
+            let mut quoted = vec![quote.to_string()];
+            while let Some(next) = lines.peek().and_then(|l| quote_line(l)) {
+                quoted.push(next.to_string());
+                lines.next();
+            }
+            blocks.push(Block::Quote(quoted));
+            in_item = false;
+            continue;
+        }
+        if let Some(header) = table_cells(line) {
+            if let Some(align) = lines.peek().and_then(|l| table_alignment(l)).filter(|a| a.len() == header.len()) {
+                flush(&mut para, &mut blocks);
+                let mut source = vec![line.to_string(), lines.next().unwrap().to_string()];
+                let mut rows = vec![header];
+                while let Some(cells) = lines.peek().and_then(|l| table_cells(l)) {
+                    source.push(lines.next().unwrap().to_string());
+                    rows.push(cells);
+                }
+                blocks.push(Block::Table(Table { rows, align, source }));
+                in_item = false;
+                continue;
+            }
+        }
         let hashes = line.chars().take_while(|c| *c == '#').count();
-        if (1..=3).contains(&hashes) && line[hashes..].starts_with(' ') {
+        if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
             flush(&mut para, &mut blocks);
             blocks.push(Block::Heading(line[hashes..].trim().to_string()));
             in_item = false;
@@ -68,8 +110,170 @@ fn parse(text: &str) -> Vec<Block> {
     blocks
 }
 
-/// Inline runs: `` `code` `` and `**bold**` when closed; anything else literal.
-fn inline(s: &str, plain: &'static str) -> Vec<Span> {
+fn quote_line(line: &str) -> Option<&str> {
+    line.trim_start().strip_prefix('>').map(|s| s.strip_prefix(' ').unwrap_or(s))
+}
+
+/// Pipe cells with optional outer pipes. Escaped pipes and pipes in inline code stay within a cell.
+fn table_cells(line: &str) -> Option<Vec<String>> {
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut chars = line.trim().chars().peekable();
+    let mut code = false;
+    let mut pipes = 0;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => { cell.push(chars.next().unwrap()); }
+            '`' => { code = !code; cell.push(c); }
+            '|' if !code => { cells.push(cell.trim().to_string()); cell.clear(); pipes += 1; }
+            _ => cell.push(c),
+        }
+    }
+    cells.push(cell.trim().to_string());
+    if pipes == 0 { return None; }
+    if line.trim().starts_with('|') { cells.remove(0); }
+    if line.trim().ends_with('|') && cells.last().is_some_and(String::is_empty) { cells.pop(); }
+    (!cells.is_empty()).then_some(cells)
+}
+
+fn table_alignment(line: &str) -> Option<Vec<Align>> {
+    table_cells(line)?.into_iter().map(|s| {
+        let dashes = s.strip_prefix(':').unwrap_or(&s);
+        let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
+        if dashes.len() < 3 || !dashes.bytes().all(|c| c == b'-') { return None; }
+        Some(if s.ends_with(':') { if s.starts_with(':') { Align::Center } else { Align::Right } } else { Align::Left })
+    }).collect()
+}
+
+fn bold(style: &'static str) -> &'static str {
+    match style {
+        "h" | "hi" => style,
+        "i" | "bi" => "bi",
+        "dim" | "db" => "db",
+        "di" | "dbi" => "dbi",
+        _ => "b",
+    }
+}
+
+fn italic(style: &'static str) -> &'static str {
+    match style { "h" | "hi" => "hi", "b" | "bi" => "bi", "dim" | "di" => "di", "db" | "dbi" => "dbi", _ => "i" }
+}
+
+fn is_bold(style: &str) -> bool { matches!(style, "h" | "hi" | "b" | "bi" | "db" | "dbi") }
+fn is_italic(style: &str) -> bool { matches!(style, "i" | "hi" | "bi" | "di" | "dbi") }
+
+fn inline_role(role: &'static str, current: &str) -> &'static str {
+    match (role, is_bold(current), is_italic(current)) {
+        ("c", true, true) => "cbi", ("c", true, false) => "cb", ("c", false, true) => "ci",
+        ("link", true, true) => "linkbi", ("link", true, false) => "linkb", ("link", false, true) => "linki",
+        _ => role,
+    }
+}
+
+fn spans_width(spans: &[Span]) -> usize { spans.iter().map(|s| width(&s.0)).sum() }
+
+/// Cut a cell without wrapping or dropping its inline styles; the ellipsis uses the cut run's style.
+fn cut_cell(spans: Line, w: usize) -> Line {
+    if spans_width(&spans) <= w { return spans; }
+    let mut out = Vec::new();
+    let mut used = 0;
+    for (text, style) in spans {
+        for c in text.chars() {
+            let cw = width(c.encode_utf8(&mut [0; 4]));
+            if used + cw > w.saturating_sub(1) {
+                out.push(("…".into(), style));
+                return merge(out);
+            }
+            out.push((c.to_string(), style));
+            used += cw;
+        }
+    }
+    merge(out)
+}
+
+fn table_lines(table: Table, w: usize) -> Vec<Line> {
+    let n = table.align.len();
+    // Each column needs three content cells, two padding cells and a separator; plus the left border.
+    if w < 6 * n + 1 {
+        return table.source.into_iter().map(|s| vec![(s, "")]).collect();
+    }
+    let rows: Vec<Vec<Line>> = table.rows.iter().enumerate().map(|(r, cells)| {
+        (0..n).map(|c| inline(cells.get(c).map(String::as_str).unwrap_or(""), if r == 0 { "b" } else { "" })).collect()
+    }).collect();
+    let mut widths: Vec<usize> = (0..n).map(|c| rows.iter().map(|r| spans_width(&r[c])).max().unwrap_or(0).max(3)).collect();
+    let budget = w - 3 * n - 1;
+    // Stable ties: the leftmost widest column shrinks first. At most the pane width remains.
+    let mut total: usize = widths.iter().sum();
+    while total > budget {
+        let col = (0..n).max_by_key(|&c| (widths[c], std::cmp::Reverse(c))).unwrap();
+        widths[col] -= 1;
+        total -= 1;
+    }
+    let mut out = Vec::new();
+    for (r, cells) in rows.into_iter().enumerate() {
+        let mut line = vec![("│".into(), "border")];
+        for (c, spans) in cells.into_iter().enumerate() {
+            let shown = cut_cell(spans, widths[c]);
+            let spare = widths[c] - spans_width(&shown);
+            let left = match table.align[c] { Align::Left => 0, Align::Center => spare / 2, Align::Right => spare };
+            line.push((" ".repeat(left + 1), ""));
+            line.extend(shown);
+            line.push((" ".repeat(spare - left + 1), ""));
+            line.push(("│".into(), "border"));
+        }
+        out.push(merge(line));
+        if r == 0 {
+            let rule = format!("├{}┤", widths.iter().map(|w| "─".repeat(w + 2)).collect::<Vec<_>>().join("┼"));
+            out.push(vec![(rule, "border")]);
+        }
+    }
+    out
+}
+
+/// Basic inline links (no titles/images); balanced parentheses within a destination are allowed.
+fn inline_link(s: &str) -> Option<(&str, usize)> {
+    if !s.starts_with('[') { return None; }
+    let label_end = s.find("](").filter(|n| *n > 1)?;
+    let dest_start = label_end + 2;
+    let mut depth = 1;
+    for (i, c) in s[dest_start..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 { return (i > 0).then_some((&s[1..label_end], dest_start + i + 1)); }
+            }
+            c if c.is_whitespace() => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Find an italic closer without mistaking an inner bold delimiter for it.
+fn italic_end(s: &str, marker: char) -> Option<usize> {
+    let mut pos = 1;
+    let mut bold = false;
+    while pos < s.len() {
+        let offset = s[pos..].find(marker)?;
+        let i = pos + offset;
+        if marker == '*' && s[i..].starts_with("**") {
+            if bold && s[i..].starts_with("***") { return Some(i + 2); }
+            bold = !bold;
+            pos = i + 2;
+        } else {
+            return (i > 1).then_some(i);
+        }
+    }
+    None
+}
+
+/// Inline runs when closed; unmatched/unsupported syntax stays literal. Code remains opaque.
+fn inline(s: &str, plain: &'static str) -> Vec<Span> { inline_depth(s, plain, 0) }
+
+fn inline_depth(s: &str, plain: &'static str, depth: usize) -> Vec<Span> {
+    // A row is untrusted live content. Deeply nested delimiters degrade literally rather than growing the stack.
+    if depth >= 16 { return vec![(s.to_string(), plain)]; }
     let mut out: Vec<Span> = Vec::new();
     let mut buf = String::new();
     let mut rest = s;
@@ -77,16 +281,58 @@ fn inline(s: &str, plain: &'static str) -> Vec<Span> {
         if rest.starts_with('`') {
             if let Some(j) = rest[1..].find('`') {
                 if !buf.is_empty() { out.push((std::mem::take(&mut buf), plain)); }
-                out.push((rest[1..1 + j].to_string(), "c"));
+                out.push((rest[1..1 + j].to_string(), inline_role("c", plain)));
                 rest = &rest[2 + j..];
+                continue;
+            }
+        }
+        if rest.starts_with("***") {
+            if let Some(j) = rest[3..].find("***").filter(|j| *j > 0) {
+                if !buf.is_empty() { out.push((std::mem::take(&mut buf), plain)); }
+                out.extend(inline_depth(&rest[3..3 + j], italic(bold(plain)), depth + 1));
+                rest = &rest[6 + j..];
                 continue;
             }
         }
         if rest.starts_with("**") {
             if let Some(j) = rest[2..].find("**").filter(|j| *j > 0) {
+                // In **bold *italic*** the first star of the closing run belongs to the inner italic.
+                let j = if rest[2 + j..].starts_with("***") && rest[2..2 + j].matches('*').count() % 2 == 1 { j + 1 } else { j };
                 if !buf.is_empty() { out.push((std::mem::take(&mut buf), plain)); }
-                out.push((rest[2..2 + j].to_string(), if plain == "h" { "h" } else { "b" }));
+                out.extend(inline_depth(&rest[2..2 + j], bold(plain), depth + 1));
                 rest = &rest[4 + j..];
+                continue;
+            }
+        }
+        if matches!(c, '*' | '_') && !rest.starts_with("**") {
+            // Do not turn the underscores within an identifier into emphasis.
+            let boundary = c != '_' || buf.chars().last().is_none_or(|p| !p.is_alphanumeric());
+            if let Some(end) = italic_end(rest, c).filter(|_| boundary) {
+                if !buf.is_empty() { out.push((std::mem::take(&mut buf), plain)); }
+                out.extend(inline_depth(&rest[1..end], italic(plain), depth + 1));
+                rest = &rest[end + 1..];
+                continue;
+            }
+        }
+        // Images are outside this subset; do not accidentally render their alt text as a link.
+        if let Some((_, consumed)) = rest.strip_prefix('!').and_then(inline_link) {
+            buf.push_str(&rest[..consumed + 1]);
+            rest = &rest[consumed + 1..];
+            continue;
+        }
+        if let Some((label, consumed)) = inline_link(rest) {
+            if !buf.is_empty() { out.push((std::mem::take(&mut buf), plain)); }
+            out.push((label.to_string(), inline_role("link", plain)));
+            rest = &rest[consumed..];
+            continue;
+        }
+        if rest.starts_with("https://") || rest.starts_with("http://") {
+            let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '`' | '<' | '>' | '|' | '\'' | '"')).unwrap_or(rest.len());
+            if let Some(link) = super::links::find_all(&rest[..end]).first().filter(|l| l.start == 0) {
+                if !buf.is_empty() { out.push((std::mem::take(&mut buf), plain)); }
+                let len = link.text.len();
+                out.push((link.text.clone(), inline_role("link", plain)));
+                rest = &rest[len..];
                 continue;
             }
         }
@@ -173,6 +419,16 @@ pub fn lines(text: &str, width_cells: usize) -> Vec<Line> {
                     out.push(merge(l));
                 }
             }
+            Block::Quote(quoted) => for text in quoted {
+                // A tiny pane can show the bar but not the quote's body.
+                if w <= 2 { out.push(vec![("│".into(), "dim")]); continue; }
+                for mut line in wrap(&inline(&text, "dim"), w - 2) {
+                    line.insert(0, ("│ ".into(), "dim"));
+                    out.push(merge(line));
+                }
+            },
+            Block::Rule => out.push(vec![("─".repeat(w), "border")]),
+            Block::Table(table) => out.extend(table_lines(table, w)),
             Block::Code(code) => for l in code {
                 let shown = format!("  {l}");
                 out.push(vec![(if width(&shown) > w { cut(&shown, w) } else { shown }, "pre")]);

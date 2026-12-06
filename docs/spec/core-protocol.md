@@ -1442,13 +1442,31 @@ New row types, components and view kinds are progressive enhancements: every cli
 
 ### Formatted text and bottom-pinned rows (D29)
 
-- **`format: "markdown"`** on a `text` row (feature `markdown`): a fixed subset, `#` to `###` headings, paragraphs,
-  `-`/`*` and `1.` list items (nested by two-space indents, continued by indented lines), `**bold**`,
-  `` `inline code` `` and fenced code blocks; everything else is shown literally. Clients lay it out the same way
-  (`tests/fixtures/client/markdown.json`: word wrap by display width, list markers `•`/`N.`, code lines indented two
-  and cut with `…`, one empty line between blocks except items of one list) and style it through the palette
-  (headings `heading` bold, bold, code `muted`). A client without the feature ignores `format` and shows the raw text;
-  add `wrap: true` so that fallback wraps. At most 64 KiB per row; split long transcripts into rows.
+- **`format: "markdown"`** on a `text` row (feature `markdown`), or a message's body: a fixed subset:
+  - `#` to `######` headings (`heading`, bold); paragraphs; `-`/`*` and `1.` list items (nested by two-space
+    indents, continued by indented lines); `**bold**`; `*italic*` / `_italic_` (italic attribute, retaining the
+    surrounding heading/bold style); `` `inline code` `` and fenced code blocks (`muted`). Code stays literal.
+  - `[text](url)` shows the label, and bare `http://` / `https://` URLs show themselves, in the underlined `link`
+    role. Bare URLs omit trailing sentence punctuation/unmatched closing brackets as terminal link detection does.
+    The TUI currently styles these only: markdown links do not gain a click effect or bypass `links.open`.
+  - `> quote` lines have a dim `│ ` bar and dim text, wrapping inside that bar; consecutive quoted source lines
+    remain separate lines. A line containing `---` is a full-width `border` rule.
+  - GFM pipe tables: a header followed by a pipe separator row (at least three dashes per cell, optional `:` at
+    either end) and pipe-delimited body rows. Outer pipes are optional; escaped pipes and pipes inside inline code
+    stay within their cells. `:---`, `:---:`, `---:` align left, centre, right (default left), including headers.
+    Missing cells are empty; excess cells are ignored. Headers are bold, vertical separators and the rule below
+    the header use `border`. Columns take their natural display widths, at least three cells each; each has a
+    space on either side and a separator, plus the left border. When too wide, shrink the widest column first
+    (leftmost on a tie), down to three cells, cutting cell text with `…` without wrapping or horizontal scrolling.
+    If even that cannot fit (`6 * columns + 1` cells), show the table's literal source lines instead, clipped at
+    the pane edge. Table selection copies the drawn aligned cells/separators, not the source pipes/markup.
+  Everything else is shown literally. Shared layout (`tests/fixtures/client/markdown.json`): word wrap by display
+  width, list markers `•`/`N.`, code lines indented two and cut with `…`, one empty line between blocks except items
+  of one list. The TUI implements the extended subset above; older clients keep quotes, `_em_`, links and `####`
+  literal. Fixture cases tagged `since: "markdown-v2"` are temporarily skipped by the Python/OpenTUI runners until
+  their parity pin; Rust checks every case. A client without `markdown` ignores `format` and shows the raw text;
+  add `wrap: true` so that fallback wraps. `y`/copy actions still use the row's source `copy`; drag selection uses
+  rendered text (Copy and search). At most 64 KiB per row; split long transcripts into rows.
 - **`pin: "bottom"`** on a top-level row (feature `pin`): that row and its children are drawn below the scrolling
   list, in order, never scrolled away (at most half the panel) and never hidden by the filter; they stay selectable.
   Clients without the feature show them where they are, so producers put them at the end of `items`.
