@@ -5,6 +5,7 @@
 //! syntax stays literal. Tags are palette roles/attributes, not colours; see the shared fixture for exact layout.
 //! Link tags are presentation only: the model does not retain destinations or cause effects.
 
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// One styled piece of a line.
@@ -123,6 +124,7 @@ fn table_cells(line: &str) -> Option<Vec<String>> {
     let mut pipes = 0;
     while let Some(c) = chars.next() {
         match c {
+            c if c.is_control() => {},
             '\\' if chars.peek() == Some(&'|') => { cell.push(chars.next().unwrap()); }
             '`' => { code = !code; cell.push(c); }
             '|' if !code => { cells.push(cell.trim().to_string()); cell.clear(); pipes += 1; }
@@ -170,24 +172,31 @@ fn inline_role(role: &'static str, current: &str) -> &'static str {
     }
 }
 
-fn spans_width(spans: &[Span]) -> usize { spans.iter().map(|s| width(&s.0)).sum() }
+fn spans_text(spans: &[Span]) -> String { spans.iter().map(|s| s.0.as_str()).collect() }
+fn spans_width(spans: &[Span]) -> usize { width(&spans_text(spans)) }
 
-/// Cut a cell without wrapping or dropping its inline styles; the ellipsis uses the cut run's style.
+/// Keep whole graphemes and measure each candidate with the same string-width semantics as table padding.
+/// Scalar widths do not add up for emoji presentation/ZWJ sequences. The ellipsis uses the cut run's style.
 fn cut_cell(spans: Line, w: usize) -> Line {
-    if spans_width(&spans) <= w { return spans; }
-    let mut out = Vec::new();
-    let mut used = 0;
-    for (text, style) in spans {
-        for c in text.chars() {
-            let cw = width(c.encode_utf8(&mut [0; 4]));
-            if used + cw > w.saturating_sub(1) {
-                out.push(("…".into(), style));
-                return merge(out);
-            }
-            out.push((c.to_string(), style));
-            used += cw;
-        }
+    let text = spans_text(&spans);
+    if width(&text) <= w { return spans; }
+    let mut end = 0;
+    for (i, grapheme) in text.grapheme_indices(true) {
+        let next = i + grapheme.len();
+        if width(&format!("{}…", &text[..next])) > w { break; }
+        end = next;
     }
+    let mut out = Vec::new();
+    let mut consumed = 0;
+    let mut ellipsis_style = "";
+    for (text, style) in spans {
+        ellipsis_style = style;
+        let keep = end.saturating_sub(consumed).min(text.len());
+        if keep > 0 { out.push((text[..keep].to_string(), style)); }
+        if keep < text.len() { break; }
+        consumed += text.len();
+    }
+    out.push(("…".into(), ellipsis_style));
     merge(out)
 }
 
@@ -214,7 +223,7 @@ fn table_lines(table: Table, w: usize) -> Vec<Line> {
         let mut line = vec![("│".into(), "border")];
         for (c, spans) in cells.into_iter().enumerate() {
             let shown = cut_cell(spans, widths[c]);
-            let spare = widths[c] - spans_width(&shown);
+            let spare = widths[c].saturating_sub(spans_width(&shown));
             let left = match table.align[c] { Align::Left => 0, Align::Center => spare / 2, Align::Right => spare };
             line.push((" ".repeat(left + 1), ""));
             line.extend(shown);

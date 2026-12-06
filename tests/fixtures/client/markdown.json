@@ -1260,6 +1260,256 @@
       "since": "markdown-v2",
       "text": "![image](https://example.org/image.png)",
       "width": 80
+    },
+    {
+      "expect": [
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " ",
+            ""
+          ],
+          [
+            "h",
+            "b"
+          ],
+          [
+            "   ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ],
+        [
+          [
+            "├─────┤",
+            "border"
+          ]
+        ],
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " #️… ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ]
+      ],
+      "name": "table clipping: variation-selector emoji presentation",
+      "since": "markdown-v2",
+      "text": "| h |\n| --- |\n| #️#️#️ |",
+      "width": 7
+    },
+    {
+      "expect": [
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " ",
+            ""
+          ],
+          [
+            "h",
+            "b"
+          ],
+          [
+            "   ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ],
+        [
+          [
+            "├─────┤",
+            "border"
+          ]
+        ],
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " 👩‍💻… ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ]
+      ],
+      "name": "table clipping: ZWJ emoji",
+      "since": "markdown-v2",
+      "text": "| h |\n| --- |\n| 👩‍💻👩‍💻👩‍💻 |",
+      "width": 7
+    },
+    {
+      "expect": [
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " ",
+            ""
+          ],
+          [
+            "h",
+            "b"
+          ],
+          [
+            "   ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ],
+        [
+          [
+            "├─────┤",
+            "border"
+          ]
+        ],
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " 漢… ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ]
+      ],
+      "name": "table clipping: CJK",
+      "since": "markdown-v2",
+      "text": "| h |\n| --- |\n| 漢字漢字 |",
+      "width": 7
+    },
+    {
+      "expect": [
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " ",
+            ""
+          ],
+          [
+            "h",
+            "b"
+          ],
+          [
+            "   ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ],
+        [
+          [
+            "├─────┤",
+            "border"
+          ]
+        ],
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " éé… ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ]
+      ],
+      "name": "table clipping: combining accents",
+      "since": "markdown-v2",
+      "text": "| h |\n| --- |\n| éééé |",
+      "width": 7
+    },
+    {
+      "expect": [
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " ",
+            ""
+          ],
+          [
+            "h",
+            "b"
+          ],
+          [
+            "   ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ],
+        [
+          [
+            "├─────┤",
+            "border"
+          ]
+        ],
+        [
+          [
+            "│",
+            "border"
+          ],
+          [
+            " abc ",
+            ""
+          ],
+          [
+            "│",
+            "border"
+          ]
+        ]
+      ],
+      "name": "table clipping: cell controls stripped",
+      "since": "markdown-v2",
+      "text": "| h |\n| --- |\n| a\u001bb\u0007c |",
+      "width": 7
     }
   ]
 }

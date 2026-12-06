@@ -1457,7 +1457,9 @@ New row types, components and view kinds are progressive enhancements: every cli
     Missing cells are empty; excess cells are ignored. Headers are bold, vertical separators and the rule below
     the header use `border`. Columns take their natural display widths, at least three cells each; each has a
     space on either side and a separator, plus the left border. When too wide, shrink the widest column first
-    (leftmost on a tie), down to three cells, cutting cell text with `…` without wrapping or horizontal scrolling.
+    (leftmost on a tie), down to three cells, cutting cell text at grapheme boundaries with `…`, measured as a
+    whole string (including emoji presentation/ZWJ sequences), without wrapping or horizontal scrolling. Controls
+    inside table cells are removed.
     If even that cannot fit (`6 * columns + 1` cells), show the table's literal source lines instead, clipped at
     the pane edge. Table selection copies the drawn aligned cells/separators, not the source pipes/markup.
   Everything else is shown literally. Shared layout (`tests/fixtures/client/markdown.json`): word wrap by display

@@ -1767,6 +1767,7 @@ dependencies = [
  "socket2",
  "tempfile",
  "tokio",
+ "unicode-segmentation",
  "unicode-width",
  "vt100",
  "windows-sys",

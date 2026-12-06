@@ -48,6 +48,20 @@ fn table_shrinks_widest_first_and_falls_back_when_unfittable() {
 }
 
 #[test]
+fn table_clipping_keeps_graphemes_bounded_and_every_line_aligned() {
+    // Secondary's exact FE0F counterexample: scalar widths sum to three, whole-string width is six.
+    for (cell, prefix) in [("#\u{fe0f}#\u{fe0f}#\u{fe0f}", "#\u{fe0f}"), ("👩\u{200d}💻👩\u{200d}💻👩\u{200d}💻", "👩\u{200d}💻"), ("漢字漢字", "漢"), ("e\u{301}e\u{301}e\u{301}e\u{301}", "e\u{301}e\u{301}")] {
+        let source = format!("| h |\n| --- |\n| {cell} |");
+        let out = shown(&lines(&source, 7));
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|l| unicode_width::UnicodeWidthStr::width(l.as_str()) == 7), "{cell:?}: {out:?}");
+        assert_eq!(out[2], format!("│ {prefix}… │"));
+    }
+    let out = shown(&lines("| h |\n| --- |\n| a\u{1b}b\u{7}c |", 7));
+    assert_eq!(out[2], "│ abc │");
+}
+
+#[test]
 fn tables_wide_cells_and_invalid_separator() {
     let out = lines("漢字 | x\n--- | ---\n漢字漢字 | `y`", 13);
     assert_eq!(shown(&out), ["│ 漢… │ x   │", "├─────┼─────┤", "│ 漢… │ y   │"]);
