@@ -791,7 +791,8 @@ class Agents:
 
     def set_view(self, args):
         """agents.view {resource, set, value}: one view setting of this agent pane (a workspace setting, so it is
-        undoable). `set` is thinking|tools|system (show|summary|hide), density, sender (toggles that sender),
+        undoable). `set` is thinking|tools|system (show|summary|hide), history_label (shown|hidden),
+        density, sender (toggles that sender),
         summary (toggles a summary field), or defaults (this pane's settings become the default for new panes)."""
         r = self.agent(args, inspect=True)
         rid, what, value = r["id"], args.get("set"), args.get("value")
@@ -803,6 +804,8 @@ class Agents:
             modes = agent_transcript.MODES
             change = {what: modes[(modes.index(current[what]) + 1) % len(modes)]}
         elif what in agent_transcript.KINDS and value in agent_transcript.MODES:
+            change = {what: value}
+        elif what == "history_label" and value in ("shown", "hidden"):
             change = {what: value}
         elif what == "density" and value in ("detailed", "compact"):
             change = {"density": value}  # old cached controls may write it; rendering ignores it
@@ -836,6 +839,8 @@ class Agents:
         hidden = view["hidden_senders"]
         return [
             *[row(f"{kind.capitalize()}: {view[kind]}", kind, modes) for kind in agent_transcript.KINDS],
+            row(f"History label: {view['history_label']}", "history_label",
+                [{"label": v, "value": v} for v in ("shown", "hidden")]),
             row("Senders: all" if not set(hidden) & set(seen) else f"Senders: {len(set(hidden) & set(seen))} hidden", "sender",
                 [{"label": ("hidden: " if key in hidden else "shown: ") + name, "value": key} for key, name in seen.items()]
                 or [{"label": "no senders yet", "value": ""}]),

@@ -254,6 +254,34 @@ class ViewModes(unittest.TestCase):
                         return ([value['command']] if 'command' in value else []) + [target for child in value.get('children', []) for target in targets(child)]
                     self.assertEqual(targets(bounded), [fitting['command'], fitting['command']])
 
+    def test_history_label_defaults_and_hidden_only_changes_header(self):
+        value = {('message', 'old'): {'position': 1, 'role': 'user', 'historical': True,
+                                    'content': [{'type': 'text', 'text': '**past**', 'format': 'markdown'}]}}
+        shown = self.rows(value)
+        hidden = self.rows(value, history_label='hidden')
+        self.assertIn('history', shown[0]['text'])
+        expected = copy.deepcopy(shown)
+        expected[0]['text'] = expected[0]['text'].replace(' · history', '')
+        self.assertEqual(hidden, expected)
+        self.assertIn('User', hidden[0]['text'])
+        self.assertEqual(transcript.view_settings({'tools': 'hide'})['history_label'], 'shown')
+
+    def test_history_label_per_pane_and_make_default(self):
+        fixture = source.AgentPane(); fixture.setUp(); self.addCleanup(fixture.doCleanups)
+        core, app = fixture.core, fixture.agents
+        app.set_view({'resource': 'r2', 'set': 'history_label', 'value': 'hidden'})
+        self.assertEqual(app.view_of('r2')['history_label'], 'hidden')
+        self.assertEqual(app.view_of('other')['history_label'], 'shown')
+        app.set_view({'resource': 'r2', 'set': 'defaults'})
+        self.assertEqual(app.view_of('other')['history_label'], 'hidden')
+        app.set_view({'resource': 'r2', 'set': 'history_label', 'value': 'shown'})
+        self.assertEqual(app.view_of('r2')['history_label'], 'shown')
+        self.assertEqual(app.view_of('other')['history_label'], 'hidden')
+        row = next(row for row in app.view_rows('r2', app.view_of('r2'), {})
+                   if row.get('args', {}).get('set') == 'history_label')
+        self.assertEqual(row['text'], 'History label: shown')
+        self.assertEqual(row['options'], [{'label': v, 'value': v} for v in ('shown', 'hidden')])
+
     def test_saved_density_is_ignored_on_read_without_mutating_input(self):
         for mode in ('show', 'summary', 'hide'):
             saved = {'density': 'compact', 'tools': mode, 'thinking': 'summary', 'summary': ['time'], 'hidden_senders': ['user']}
@@ -272,7 +300,7 @@ class ViewModes(unittest.TestCase):
         rows = app.view_rows('r2', app.view_of('r2'), {})
         self.assertFalse(any(row.get('args', {}).get('set') == 'density' for row in rows))
         self.assertEqual({row.get('args', {}).get('set') for row in rows},
-                         {'thinking', 'tools', 'system', 'sender', 'summary', 'defaults'})
+                         {'thinking', 'tools', 'system', 'history_label', 'sender', 'summary', 'defaults'})
         self.assertEqual(core.value(agents.VIEW_PANE + 'r2'), saved)
         self.assertEqual(len(core.transactions), count)
         app.set_view({'resource': 'r2', 'set': 'thinking', 'value': 'show'})

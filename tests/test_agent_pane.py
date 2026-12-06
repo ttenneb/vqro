@@ -240,13 +240,17 @@ class TranscriptRows(unittest.TestCase):
                         "an empty message with a delivery receipt keeps its line, without a redundant suffix")
         self.assertIn("Pi · writing…", texts, "a message still arriving keeps its line")
 
-    def test_historical_extra_is_labelled_and_visually_distinct(self):
+    def test_historical_extra_is_labelled_without_dimming_normal_messages(self):
         names = agent_transcript.Names({}, "r2")
         value = {"role": "assistant", "content": text("past answer"), "historical": True,
                  "history_label": "Claude transcript history (extra)"}
         rows = agent_transcript.message_rows("old", value, names, {})
         self.assertIn("Claude transcript history (extra)", rows[0]["text"])
-        self.assertTrue(all(row.get("style") == "dim" for row in rows))
+        self.assertEqual(rows[0]['style'], 'agent')
+        self.assertTrue(all(row.get('style') == 'plain' for row in rows[1:]))
+        for role in ('thought', 'system'):
+            dim = agent_transcript.message_rows('aside', {**value, 'role': role}, names, {})
+            self.assertTrue(all(row.get('style') == 'dim' for row in dim))
         live = agent_transcript.message_rows("live", {"role": "assistant", "content": text("new")}, names, {})
         self.assertNotEqual(live[0].get("style"), "dim")
 
@@ -1304,7 +1308,7 @@ class AgentPane(unittest.TestCase):
                          "no message box here: the ⚙ is a bottom row for every client")
         self.assertFalse(any(r.get("text") in ("Bridge terminal", "Agent settings…") for r in items), "no old panel rows")
         gear = self.gear()
-        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: show", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "Senders: all",
+        self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: show", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "History label: shown", "Senders: all",
                                                          "Summary: time, tokens, tools",
                                                          "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
                                                          "Bridge terminal (pi-bridge-1)", "Stop agent…"])

@@ -46,7 +46,7 @@ KINDS = ("thinking", "tools", "system")
 MODES = ("show", "summary", "hide")
 SUMMARY_FIELDS = ("time", "tokens", "tools", "lines", "words", "files")
 DEFAULT_VIEW = {"thinking": "show", "tools": "summary", "system": "show", "summary": ["time", "tokens", "tools"],
-                "hidden_senders": []}
+                "hidden_senders": [], "history_label": "shown"}
 
 
 def view_settings(*layers):
@@ -58,6 +58,8 @@ def view_settings(*layers):
         for kind in KINDS:
             if layer.get(kind) in MODES:
                 out[kind] = layer[kind]
+        if layer.get("history_label") in ("shown", "hidden"):
+            out["history_label"] = layer["history_label"]
         if isinstance(layer.get("summary"), list):
             out["summary"] = [f for f in SUMMARY_FIELDS if f in layer["summary"]]
         if isinstance(layer.get("hidden_senders"), list):
@@ -276,11 +278,11 @@ def transform_names(names):
     return "extensions (unknown which)"
 
 
-def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinking="show", fields=("time",)):
+def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinking="show", fields=("time",), history_label="shown"):
     sender, style, _ = names.sender(value)
     historical = value.get("historical") is True
     head = [sender]
-    if historical:
+    if historical and history_label != "hidden":
         head.append(clip(plain(str(value.get("history_label") or "history")), 128))
     if show_time and when(value.get("at_ms")):
         head.append(when(value["at_ms"]))
@@ -299,14 +301,14 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
         head.append("writing…")
     # The sender line is selectable and copies the whole message (client.copy, bound to y in the pane).
     whole = copyable(text_of(value))
-    rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": " · ".join(head), "style": "dim" if historical else style or "bold",
+    rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": " · ".join(head), "style": style or "bold",
              **({"copy": whole} if whole else {})}]
     quoted = value.get("quoted")
     if isinstance(quoted, dict) and quoted.get("label"):
         rows.append({"type": "text", "style": "dim", "text": "quoting " + clip(plain(str(quoted["label"])), 256) + " (claimed)"})
     # The main message text is the conversation itself: the palette's normal foreground ("plain"), not the `muted`
-    # that unstyled text rows get (the human's relay-42). Thinking, system and historical text stay dim.
-    body_style = "dim" if historical or value.get("role") in ("thought", "system") else "plain"
+    # that unstyled text rows get (the human's relay-42). Thinking and system text stay dim.
+    body_style = "dim" if value.get("role") in ("thought", "system") else "plain"
     reasoning = thought_text(value) if value.get("role") != "thought" else ""
     if reasoning and thinking == "show":
         body = thought_rows(eid, reasoning)
@@ -1402,7 +1404,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
             role = value.get("role")
             other = role not in ("thought", "system") and key not in ("agent", "you", "user", "human:undeclared")
             fold = OTHER_FOLD if other else FOLD_LINES
-            body = message_rows(eid, value, names, receipts, True, fold, view["thinking"], view["summary"])
+            body = message_rows(eid, value, names, receipts, True, fold, view["thinking"], view["summary"], view["history_label"])
             if role == "thought":  # a separate thinking entity: the block alone, under the agent's last label
                 add("thinking", thought_rows(eid, thought_text(value)), "Thinking", [value], eid)
             elif role == "system":
