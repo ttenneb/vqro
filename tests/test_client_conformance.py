@@ -126,12 +126,20 @@ class Conformance(unittest.TestCase):
 
     def test_markdown(self):
         for case in fixture("markdown.json")["cases"]:
-            # Temporary: the markdown parity pin removes this skip after updating this model.
-            if case.get("since") == "markdown-v2":
-                continue
             with self.subTest(case["name"]):
                 got = [[list(span) for span in line] for line in model.markdown_lines(case["text"], case["width"])]
                 self.assertEqual(got, case["expect"])
+
+    def test_markdown_table_unicode_bounds(self):
+        for cell in ("#\ufe0f" * 3, "👩\u200d💻" * 3, "漢字漢字", "e\u0301" * 4):
+            for width in range(7, 15):
+                with self.subTest(cell=cell, width=width):
+                    lines = model.markdown_lines("| h |\n| --- |\n| " + cell + " |", width)
+                    widths = [model._md_width("".join(t for t, _ in line)) for line in lines]
+                    self.assertEqual(widths, [widths[0]] * 3)
+                    self.assertLessEqual(widths[0], width)
+                    cut = model._md_cut_cell([(cell, "")], 3)
+                    self.assertLessEqual(model._md_spans_width(cut), 3)
 
     def test_composer(self):
         for case in fixture("composer.json")["cases"]:

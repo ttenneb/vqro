@@ -938,21 +938,74 @@ def _width(s):
     return sum(_cw(c) for c in s)
 
 
+def _md_quote(line):
+    s = line.lstrip()
+    return s[2:] if s.startswith("> ") else s[1:] if s.startswith(">") else None
+
+
+def _md_cells(line):
+    cells, cell, code, pipes, i = [], "", False, 0, 0
+    s = line.strip()
+    while i < len(s):
+        c = s[i]
+        if _ud.category(c) == "Cc":
+            i += 1
+            continue
+        if c == "\\" and s[i + 1:i + 2] == "|":
+            cell += "|"
+            i += 2
+            continue
+        if c == "`":
+            code = not code
+        if c == "|" and not code:
+            cells.append(cell.strip())
+            cell = ""
+            pipes += 1
+        else:
+            cell += c
+        i += 1
+    cells.append(cell.strip())
+    if not pipes:
+        return None
+    if s.startswith("|"):
+        cells.pop(0)
+    if s.endswith("|") and cells and not cells[-1]:
+        cells.pop()
+    return cells or None
+
+
+def _md_alignment(line):
+    cells = _md_cells(line)
+    if cells is None:
+        return None
+    out = []
+    for s in cells:
+        dashes = s.removeprefix(":").removesuffix(":")
+        if len(dashes) < 3 or any(c != "-" for c in dashes):
+            return None
+        out.append("center" if s.startswith(":") and s.endswith(":") else "right" if s.endswith(":") else "left")
+    return out
+
+
 def _md_parse(text):
-    blocks, para, in_item = [], None, False
-    lines = iter(text.replace("\r", "").replace("\t", "    ").split("\n"))
+    blocks, para, in_item, i = [], None, False, 0
+    lines = text.replace("\r", "").replace("\t", "    ").split("\n")
 
     def flush():
         nonlocal para
         if para is not None:
             blocks.append(("para", para))
             para = None
-    for line in lines:
-        trimmed = line.lstrip(" ")
-        if line.lstrip().startswith("```"):
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        trimmed = line.lstrip()
+        if trimmed.startswith("```"):
             flush()
             code = []
-            for l in lines:
+            while i < len(lines):
+                l = lines[i]
+                i += 1
                 if l.lstrip().startswith("```"):
                     break
                 code.append(l)
@@ -965,8 +1018,39 @@ def _md_parse(text):
                 blocks.append(("blank", None))
             in_item = False
             continue
+        if line.strip() == "---":
+            flush()
+            blocks.append(("rule", None))
+            in_item = False
+            continue
+        quote = _md_quote(line)
+        if quote is not None:
+            flush()
+            quoted = [quote]
+            while i < len(lines) and _md_quote(lines[i]) is not None:
+                quoted.append(_md_quote(lines[i]))
+                i += 1
+            blocks.append(("quote", quoted))
+            in_item = False
+            continue
+        header = _md_cells(line)
+        align = _md_alignment(lines[i]) if header is not None and i < len(lines) else None
+        if align is not None and len(align) == len(header):
+            flush()
+            source, rows = [line, lines[i]], [header]
+            i += 1
+            while i < len(lines):
+                cells = _md_cells(lines[i])
+                if cells is None:
+                    break
+                source.append(lines[i])
+                rows.append(cells)
+                i += 1
+            blocks.append(("table", (rows, align, source)))
+            in_item = False
+            continue
         hashes = len(line) - len(line.lstrip("#"))
-        if 1 <= hashes <= 3 and line[hashes:].startswith(" "):
+        if 1 <= hashes <= 6 and line[hashes:].startswith(" "):
             flush()
             blocks.append(("heading", line[hashes:].strip()))
             in_item = False
@@ -993,29 +1077,138 @@ def _md_parse(text):
     return blocks
 
 
-def _md_inline(s, plain):
-    out, buf, i = [], "", 0
-    while i < len(s):
-        if s[i] == "`":
-            j = s.find("`", i + 1)
-            if j != -1:
+def _md_bold(style):
+    return {"h": "h", "hi": "hi", "i": "bi", "bi": "bi", "dim": "db", "db": "db", "di": "dbi", "dbi": "dbi"}.get(style, "b")
+
+
+def _md_italic(style):
+    return {"h": "hi", "hi": "hi", "b": "bi", "bi": "bi", "dim": "di", "di": "di", "db": "dbi", "dbi": "dbi"}.get(style, "i")
+
+
+def _md_role(role, current):
+    bold = current in ("h", "hi", "b", "bi", "db", "dbi")
+    italic = current in ("i", "hi", "bi", "di", "dbi")
+    return role + ("b" if bold else "") + ("i" if italic else "")
+
+
+def _md_link(s):
+    if not s.startswith("["):
+        return None
+    label_end = s.find("](")
+    if label_end <= 1:
+        return None
+    start, depth = label_end + 2, 1
+    for i in range(start, len(s)):
+        c = s[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return (s[1:label_end], i + 1) if i > start else None
+        elif c.isspace():
+            return None
+    return None
+
+
+def _md_url(s):
+    """The HTTP(S) part of the Rust terminal-link detector: same breaks/trailing punctuation."""
+    if not s.startswith(("http://", "https://")):
+        return None
+    token = _re.split(r'''[\s`<>'"|]''', s, maxsplit=1)[0]
+    while token:
+        c = token[-1]
+        unmatched = any(c == close and token.count(op) < token.count(close) for op, close in (("(", ")"), ("[", "]"), ("{", "}")))
+        if c in ".,;:!?" or unmatched:
+            token = token[:-1]
+        else:
+            break
+    return token if len(token) > (8 if token.startswith("https://") else 7) else None
+
+
+def _md_italic_end(s, marker):
+    pos, bold = 1, False
+    while pos < len(s):
+        i = s.find(marker, pos)
+        if i == -1:
+            return None
+        if marker == "*" and s.startswith("**", i):
+            if bold and s.startswith("***", i):
+                return i + 2
+            bold = not bold
+            pos = i + 2
+        else:
+            return i if i > 1 else None
+    return None
+
+
+def _md_inline(s, plain, depth=0):
+    if depth >= 16:
+        return [(s, plain)]
+    out, buf = [], ""
+    while s:
+        if s.startswith("`"):
+            end = s.find("`", 1)
+            if end != -1:
                 if buf:
                     out.append((buf, plain))
                     buf = ""
-                out.append((s[i + 1:j], "c"))
-                i = j + 1
+                out.append((s[1:end], _md_role("c", plain)))
+                s = s[end + 1:]
                 continue
-        if s.startswith("**", i):
-            j = s.find("**", i + 2)
-            if j > i + 2:
+        matched = False
+        for marker, style in (("***", _md_italic(_md_bold(plain))), ("**", _md_bold(plain))):
+            if not s.startswith(marker):
+                continue
+            end = s.find(marker, len(marker))
+            if end <= len(marker):
+                continue
+            if marker == "**" and s.startswith("***", end) and s[2:end].count("*") % 2 == 1:
+                end += 1
+            if buf:
+                out.append((buf, plain))
+                buf = ""
+            out.extend(_md_inline(s[len(marker):end], style, depth + 1))
+            s = s[end + len(marker):]
+            matched = True
+            break
+        if matched:
+            continue
+        c = s[0]
+        if c in "*_" and not s.startswith("**"):
+            boundary = c != "_" or not buf or not buf[-1].isalnum()
+            end = _md_italic_end(s, c)
+            if end is not None and boundary:
                 if buf:
                     out.append((buf, plain))
                     buf = ""
-                out.append((s[i + 2:j], "h" if plain == "h" else "b"))
-                i = j + 2
+                out.extend(_md_inline(s[1:end], _md_italic(plain), depth + 1))
+                s = s[end + 1:]
                 continue
-        buf += s[i]
-        i += 1
+        image = _md_link(s[1:]) if s.startswith("!") else None
+        if image is not None:
+            consumed = image[1] + 1
+            buf += s[:consumed]
+            s = s[consumed:]
+            continue
+        link = _md_link(s)
+        if link is not None:
+            if buf:
+                out.append((buf, plain))
+                buf = ""
+            out.append((link[0], _md_role("link", plain)))
+            s = s[link[1]:]
+            continue
+        url = _md_url(s)
+        if url:
+            if buf:
+                out.append((buf, plain))
+                buf = ""
+            out.append((url, _md_role("link", plain)))
+            s = s[len(url):]
+            continue
+        buf += c
+        s = s[1:]
     if buf:
         out.append((buf, plain))
     return out
@@ -1086,6 +1279,89 @@ def _md_cut(s, w):
     return out + "…"
 
 
+def _md_graphemes(text):
+    """Conservative stdlib clusters for fixture-qualified combining/variation/emoji forms, not full UAX-29."""
+    cluster, regional = "", 0
+    for c in text:
+        cp = ord(c)
+        flag = 0x1F1E6 <= cp <= 0x1F1FF
+        extend = (_ud.category(c).startswith("M") or 0x1F3FB <= cp <= 0x1F3FF or 0xE0020 <= cp <= 0xE007F
+                  or c == "\u200d" or cluster.endswith("\u200d") or flag and regional % 2 == 1)
+        if cluster and not extend:
+            yield cluster
+            cluster = ""
+        cluster += c
+        regional = regional + 1 if flag else 0
+    if cluster:
+        yield cluster
+
+
+def _md_width(text):
+    """Whole-prefix width for table layout/cuts; rare scripts may differ from Rust (see the spec)."""
+    width = 0
+    for cluster in _md_graphemes(text):
+        visible = [c for c in cluster if _ud.category(c) not in ("Mn", "Me", "Cf")]
+        emoji = any(0x1F000 <= ord(c) <= 0x1FAFF for c in visible)
+        presentation = "\ufe0f" in cluster and any(c in "#*0123456789" or _ud.category(c) == "So" for c in visible)
+        if presentation or emoji and ("\u200d" in cluster or any(0x1F3FB <= ord(c) <= 0x1F3FF for c in cluster)):
+            width += 2
+        else:
+            width += sum(_cw(c) for c in visible)
+    return width
+
+
+def _md_spans_width(spans):
+    return _md_width("".join(t for t, _ in spans))
+
+
+def _md_cut_cell(spans, w):
+    text = "".join(t for t, _ in spans)
+    if _md_width(text) <= w:
+        return spans
+    prefix = ""
+    for cluster in _md_graphemes(text):
+        candidate = prefix + cluster
+        if _md_width(candidate + "…") > w:
+            break
+        prefix = candidate
+    out, consumed, style = [], 0, ""
+    for text, style in spans:
+        keep = min(max(0, len(prefix) - consumed), len(text))
+        if keep:
+            out.append((text[:keep], style))
+        if keep < len(text):
+            break
+        consumed += len(text)
+    return _md_merge(out + [("…", style)])
+
+
+def _md_table(table, w):
+    source_rows, align, source = table
+    n = len(align)
+    if w < 6 * n + 1:
+        return [[(s, "")] for s in source]
+    rows = [[_md_inline(cells[c] if c < len(cells) else "", "b" if r == 0 else "") for c in range(n)] for r, cells in enumerate(source_rows)]
+    widths = [max(3, max(_md_spans_width(row[c]) for row in rows)) for c in range(n)]
+    budget = w - 3 * n - 1
+    total = sum(widths)
+    while total > budget:
+        col = max(range(n), key=lambda c: (widths[c], -c))
+        widths[col] -= 1
+        total -= 1
+    out = []
+    for r, cells in enumerate(rows):
+        line = [("│", "border")]
+        for c, spans in enumerate(cells):
+            shown = _md_cut_cell(spans, widths[c])
+            spare = max(0, widths[c] - _md_spans_width(shown))
+            left = spare // 2 if align[c] == "center" else spare if align[c] == "right" else 0
+            line += [(" " * (left + 1), "")] + shown + [(" " * (spare - left + 1), ""), ("│", "border")]
+        out.append(_md_merge(line))
+        if r == 0:
+            out.append([("├" + "┼".join("─" * (cw + 2) for cw in widths) + "┤", "border")])
+    return out
+
+
 def markdown_lines(text, width):
     """Formatted text laid out at `width` cells: a list of lines, each a list of (text, style) spans."""
     w = max(1, width)
@@ -1108,7 +1384,17 @@ def markdown_lines(text, width):
             pw = _width(prefix)
             for n, l in enumerate(_md_wrap(_md_inline(text_, ""), max(1, w - pw))):
                 out.append(_md_merge([(prefix if n == 0 else " " * pw, "")] + l))
-        else:
+        elif kind_ == "quote":
+            for text_ in value:
+                if w <= 2:
+                    out.append([("│", "dim")])
+                else:
+                    out += [_md_merge([("│ ", "dim")] + l) for l in _md_wrap(_md_inline(text_, "dim"), w - 2)]
+        elif kind_ == "rule":
+            out.append([("─" * w, "border")])
+        elif kind_ == "table":
+            out += _md_table(value, w)
+        elif kind_ == "code":
             for l in value:
                 shown = "  " + l
                 out.append([(_md_cut(shown, w) if _width(shown) > w else shown, "pre")])

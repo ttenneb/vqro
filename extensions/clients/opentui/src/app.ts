@@ -1335,23 +1335,47 @@ function columnText(cells: Json[], widths: number[], aligns: boolean[]): string 
   }).join(" ").trimEnd();
 }
 
-/** A message block's body lines (markdown flattened, else wrapped), inside its "┃ " margin. This client shows
- *  them whole: it doesn't claim feature `fold`. */
-const messageBody = (it: Json, w: number): string[] => {
+/** Keep styled body spans through layout and drawing; this client shows messages whole (no `fold`). */
+const messageBody = (it: Json, w: number): m.Span[][] => {
   const body = clean2(it.body ?? it.text);
-  return it.format === "markdown" ? m.markdownLines(body, Math.max(1, w)).map((l) => l.map(([t]) => t).join("")) : wrapText(body, Math.max(1, w));
+  return it.format === "markdown" ? m.markdownLines(body, Math.max(1, w)) : wrapText(body, Math.max(1, w)).map((s) => [[s, ""]]);
 };
 
-/** A message block's lines at width `w` (after indent): a card's padding lines (feature card), then the frame's top
- *  rule with the title (or, on an unframed card, the plain title), the body (inside "┃ " when framed), the closing rule. */
-const messageLines = (it: Json, w: number): string[] => {
+type MessageLine = { spans: m.Span[]; part: "pad" | "top" | "title" | "body" | "bottom" };
+/** One layout for height and drawing: card padding, title/frame, styled body, closing frame. */
+const messageLines = (it: Json, w: number): MessageLine[] => {
   const [card, framed] = m.messageLook(it, FEATURES);
   const inner = w - (card ? 2 : 0);
   const title = clean(it.title ?? it.text ?? "");
   const body = messageBody(it, inner - (framed ? 2 : 0));
-  const lines = framed ? [`┏━ ${title} `, ...body.map((l) => `┃ ${l}`), "┗"] : [title, ...body];
-  return card ? ["", ...lines, ""] : lines;
+  const lines: MessageLine[] = [{ spans: [[title, ""]], part: framed ? "top" : "title" }, ...body.map((spans): MessageLine => ({ spans, part: "body" }))];
+  if (framed) lines.push({ spans: [], part: "bottom" });
+  return card ? [{ spans: [], part: "pad" }, ...lines, { spans: [], part: "pad" }] : lines;
 };
+
+/** The same semantic roles and attributes as the TUI; no colours or link-opening effects in markdown. */
+function markdownStyle(p: Palette, tag: string, base: [RGBA, number]): [RGBA, number] {
+  const role = ["h", "hi"].includes(tag) ? "heading"
+    : ["dim", "di", "db", "dbi"].includes(tag) ? "dim"
+    : ["c", "ci", "cb", "cbi", "pre"].includes(tag) ? "muted"
+    : ["link", "linki", "linkb", "linkbi"].includes(tag) ? "link"
+    : tag === "border" ? "border" : null;
+  let attr = base[1];
+  if (["h", "hi", "b", "bi", "db", "dbi", "cb", "cbi", "linkb", "linkbi"].includes(tag)) attr |= TextAttributes.BOLD;
+  if (["i", "hi", "bi", "di", "dbi", "ci", "cbi", "linki", "linkbi"].includes(tag)) attr |= TextAttributes.ITALIC;
+  if (role === "link") attr |= TextAttributes.UNDERLINE;
+  return [role ? p.color(role) : base[0], attr];
+}
+
+function drawMarkdownLine(buf: OptimizedBuffer, x: number, y: number, w: number, spans: m.Span[], p: Palette, base: [RGBA, number], bg?: RGBA, inverse = false, selectedFg?: RGBA) {
+  const end = x + w;
+  for (const [t, tag] of spans) {
+    if (x >= end) break;
+    const [fg, attr] = markdownStyle(p, tag, base);
+    text(buf, x, y, m.markdownFit(t, end - x), selectedFg ?? fg, bg, attr | (inverse ? TextAttributes.INVERSE : 0));
+    x += m.markdownWidth(t);
+  }
+}
 
 const rowHeight = (r: m.Row, w: number) =>
   m.kind(r.item) === "composer" ? composerHeight(r.item)
@@ -1456,19 +1480,23 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     const [card, framed] = m.messageLook(it, FEATURES);
     const frame = p.color(it.style ?? "heading");
     const lines = messageLines(it, r.w - indent);
-    const [first, last] = card ? [1, lines.length - 2] : [0, lines.length - 1];
     const bg = card ? p.background("card") : undefined;
-    const w = r.w - indent - (card ? 2 : 0);
+    const w = Math.max(0, r.w - indent - (card ? 2 : 0));
     const x0 = x + (card ? 1 : 0);
-    lines.slice(0, r.h).forEach((l, j) => {
+    lines.slice(0, r.h).forEach(({ spans, part }, j) => {
       if (bg) buf.fillRect(r.x, r.y + j, r.w, 1, bg);
-      if (j < first || j > last) return;  // a card's padding line
-      const rule = framed && (j === first || j === last);
-      const fill = rule ? "━".repeat(Math.max(0, w - width(l))) : "";
-      const attr = j === first ? TextAttributes.BOLD | (selected ? TextAttributes.INVERSE : 0) : 0;
-      const fg = rule ? frame : j === first ? (it.style ? p.color(it.style) : p.color("text")) : p.color("text");
-      text(buf, x0, r.y + j, fit(l + fill, w), fg, bg, attr);
-      if (framed && j > first && j < last) text(buf, x0, r.y + j, "┃", frame, bg);
+      const y = r.y + j;
+      if (part === "pad") return;
+      if (part === "top" || part === "bottom") {
+        const label = part === "top" ? `┏━ ${spans[0][0]} ` : "┗";
+        text(buf, x0, y, fit(label + "━".repeat(Math.max(0, w - width(label))), w), frame, bg,
+          part === "top" ? TextAttributes.BOLD | (selected ? TextAttributes.INVERSE : 0) : 0);
+      } else if (part === "title") {
+        text(buf, x0, y, fit(spans[0][0], w), it.style ? p.color(it.style) : p.color("text"), bg, TextAttributes.BOLD | (selected ? TextAttributes.INVERSE : 0));
+      } else {
+        if (framed) text(buf, x0, y, fit("┃ ", w), frame, bg);
+        drawMarkdownLine(buf, x0 + (framed ? 2 : 0), y, Math.max(0, w - (framed ? 2 : 0)), spans, p, [p.color("text"), TextAttributes.NONE], bg);
+      }
     });
     hit(r.x, r.w);
     return Math.min(lines.length, Math.max(1, r.h));
@@ -1476,18 +1504,12 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   if (k === "text" && it.format === "markdown") {
     // Formatted text (feature markdown): the shared layout, styled through the palette.
     const lines = m.markdownLines(clean2(it.text), Math.max(1, r.w - indent));
-    const [base] = p.style(it.style ?? null);
+    const base = p.style(it.style ?? null);
     const inverse = selected && !p.maybe("selection");
     lines.slice(0, r.h).forEach((l, j) => {
       if (selected) buf.fillRect(r.x, r.y + j, r.w, 1, p.maybe("selection") ?? p.bg);
-      let xx = x;
-      for (const [t, st] of l) {
-        const fg = st === "h" ? p.color("heading") : st === "c" || st === "pre" ? p.color("muted") : selected && !inverse ? p.maybe("selection_text") ?? base : base;
-        const attr = (st === "h" || st === "b" ? TextAttributes.BOLD : 0) | (inverse ? TextAttributes.INVERSE : 0);
-        if (xx >= r.x + r.w) break;
-        text(buf, xx, r.y + j, fit(t, r.x + r.w - xx), fg, undefined, attr);
-        xx += width(t);
-      }
+      drawMarkdownLine(buf, x, r.y + j, Math.max(0, end - x), l, p, base, undefined, inverse,
+        selected && !inverse ? p.maybe("selection_text") ?? undefined : undefined);
     });
     hit(r.x, r.w);
     return Math.min(lines.length, Math.max(1, r.h));

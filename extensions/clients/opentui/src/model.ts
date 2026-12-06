@@ -800,7 +800,45 @@ export function markCurrent(value: Json, layout: string | null): Json {
 export type Span = [string, string];
 const cw = (c: string) => Bun.stringWidth(c);
 
-type MdBlock = { kind: "heading" | "para"; text: string } | { kind: "item"; level: number; marker: string; text: string } | { kind: "code"; lines: string[] } | { kind: "blank" };
+type MdAlign = "left" | "center" | "right";
+type MdTable = { rows: string[][]; align: MdAlign[]; source: string[] };
+type MdBlock = { kind: "heading" | "para"; text: string } | { kind: "item"; level: number; marker: string; text: string }
+  | { kind: "code" | "quote"; lines: string[] } | { kind: "table"; table: MdTable } | { kind: "blank" | "rule" };
+
+const mdQuote = (line: string): string | null => {
+  const s = line.trimStart();
+  return s.startsWith(">") ? s.slice(s.startsWith("> ") ? 2 : 1) : null;
+};
+
+function mdCells(line: string): string[] | null {
+  const s = line.trim(), chars = [...s], cells: string[] = [];
+  let cell = "", code = false, pipes = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i];
+    if (/\p{Cc}/u.test(c)) continue;
+    if (c === "\\" && chars[i + 1] === "|") { cell += chars[++i]; continue; }
+    if (c === "`") code = !code;
+    if (c === "|" && !code) { cells.push(cell.trim()); cell = ""; pipes++; }
+    else cell += c;
+  }
+  cells.push(cell.trim());
+  if (!pipes) return null;
+  if (s.startsWith("|")) cells.shift();
+  if (s.endsWith("|") && cells.at(-1) === "") cells.pop();
+  return cells.length ? cells : null;
+}
+
+function mdAlignment(line: string): MdAlign[] | null {
+  const cells = mdCells(line);
+  if (!cells) return null;
+  const out: MdAlign[] = [];
+  for (const s of cells) {
+    const dashes = s.replace(/^:/, "").replace(/:$/, "");
+    if (!/^-{3,}$/.test(dashes)) return null;
+    out.push(s.endsWith(":") ? s.startsWith(":") ? "center" : "right" : "left");
+  }
+  return out;
+}
 
 function mdParse(text: string): MdBlock[] {
   const blocks: MdBlock[] = [];
@@ -819,8 +857,27 @@ function mdParse(text: string): MdBlock[] {
       continue;
     }
     if (!line.trim()) { flush(); if (blocks.length && blocks[blocks.length - 1].kind !== "blank") blocks.push({ kind: "blank" }); inItem = false; continue; }
+    if (line.trim() === "---") { flush(); blocks.push({ kind: "rule" }); inItem = false; continue; }
+    const quote = mdQuote(line);
+    if (quote !== null) {
+      flush();
+      const quoted = [quote];
+      while (i + 1 < lines.length && mdQuote(lines[i + 1]) !== null) quoted.push(mdQuote(lines[++i])!);
+      blocks.push({ kind: "quote", lines: quoted }); inItem = false; continue;
+    }
+    const header = mdCells(line), align = header && i + 1 < lines.length ? mdAlignment(lines[i + 1]) : null;
+    if (header && align && align.length === header.length) {
+      flush();
+      const source = [line, lines[++i]], rows = [header];
+      while (i + 1 < lines.length) {
+        const cells = mdCells(lines[i + 1]);
+        if (!cells) break;
+        source.push(lines[++i]); rows.push(cells);
+      }
+      blocks.push({ kind: "table", table: { rows, align, source } }); inItem = false; continue;
+    }
     const hashes = line.length - line.replace(/^#+/, "").length;
-    if (hashes >= 1 && hashes <= 3 && line[hashes] === " ") { flush(); blocks.push({ kind: "heading", text: line.slice(hashes).trim() }); inItem = false; continue; }
+    if (hashes >= 1 && hashes <= 6 && line[hashes] === " ") { flush(); blocks.push({ kind: "heading", text: line.slice(hashes).trim() }); inItem = false; continue; }
     const indent = line.length - trimmed.length;
     let marker: [string, number] | null = null;
     if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) marker = ["•", 2];
@@ -835,21 +892,94 @@ function mdParse(text: string): MdBlock[] {
   return blocks;
 }
 
-function mdInline(s: string, plain: string): Span[] {
+const mdBold = (style: string): string => ({ h: "h", hi: "hi", i: "bi", bi: "bi", dim: "db", db: "db", di: "dbi", dbi: "dbi" } as Record<string, string>)[style] ?? "b";
+const mdItalic = (style: string): string => ({ h: "hi", hi: "hi", b: "bi", bi: "bi", dim: "di", di: "di", db: "dbi", dbi: "dbi" } as Record<string, string>)[style] ?? "i";
+const mdRole = (role: string, current: string): string => role
+  + (["h", "hi", "b", "bi", "db", "dbi"].includes(current) ? "b" : "")
+  + (["i", "hi", "bi", "di", "dbi"].includes(current) ? "i" : "");
+
+function mdLink(s: string): [string, number] | null {
+  if (!s.startsWith("[")) return null;
+  const end = s.indexOf("](");
+  if (end <= 1) return null;
+  const start = end + 2;
+  let depth = 1;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (c === "(") depth++;
+    else if (c === ")") { if (--depth === 0) return i > start ? [s.slice(1, end), i + 1] : null; }
+    else if (/\s/u.test(c)) return null;
+  }
+  return null;
+}
+
+function mdUrl(s: string): string | null {
+  if (!s.startsWith("http://") && !s.startsWith("https://")) return null;
+  let token = s.split(/[\s`<>'"|]/u, 1)[0];
+  const count = (c: string) => token.split(c).length - 1;
+  while (token) {
+    const c = token.at(-1)!;
+    const unmatched = [["(", ")"], ["[", "]"], ["{", "}"]].some(([a, b]) => c === b && count(a) < count(b));
+    if (".,;:!?".includes(c) || unmatched) token = token.slice(0, -1); else break;
+  }
+  return token.length > (token.startsWith("https://") ? 8 : 7) ? token : null;
+}
+
+function mdItalicEnd(s: string, marker: string): number | null {
+  let pos = 1, bold = false;
+  while (pos < s.length) {
+    const i = s.indexOf(marker, pos);
+    if (i === -1) return null;
+    if (marker === "*" && s.startsWith("**", i)) {
+      if (bold && s.startsWith("***", i)) return i + 2;
+      bold = !bold; pos = i + 2;
+    } else return i > 1 ? i : null;
+  }
+  return null;
+}
+
+function mdInline(s: string, plain: string, depth = 0): Span[] {
+  if (depth >= 16) return [[s, plain]];
   const out: Span[] = [];
-  let buf = "", i = 0;
-  while (i < s.length) {
-    if (s[i] === "`") {
-      const j = s.indexOf("`", i + 1);
-      if (j !== -1) { if (buf) { out.push([buf, plain]); buf = ""; } out.push([s.slice(i + 1, j), "c"]); i = j + 1; continue; }
+  let buf = "";
+  while (s) {
+    if (s.startsWith("`")) {
+      const end = s.indexOf("`", 1);
+      if (end !== -1) { if (buf) { out.push([buf, plain]); buf = ""; } out.push([s.slice(1, end), mdRole("c", plain)]); s = s.slice(end + 1); continue; }
     }
-    if (s.startsWith("**", i)) {
-      const j = s.indexOf("**", i + 2);
-      if (j > i + 2) { if (buf) { out.push([buf, plain]); buf = ""; } out.push([s.slice(i + 2, j), plain === "h" ? "h" : "b"]); i = j + 2; continue; }
+    let matched = false;
+    for (const [marker, style] of [["***", mdItalic(mdBold(plain))], ["**", mdBold(plain)]]) {
+      if (!s.startsWith(marker)) continue;
+      let end = s.indexOf(marker, marker.length);
+      if (end <= marker.length) continue;
+      if (marker === "**" && s.startsWith("***", end) && (s.slice(2, end).match(/\*/g)?.length ?? 0) % 2 === 1) end++;
+      if (buf) { out.push([buf, plain]); buf = ""; }
+      out.push(...mdInline(s.slice(marker.length, end), style, depth + 1));
+      s = s.slice(end + marker.length); matched = true; break;
     }
-    const c = String.fromCodePoint(s.codePointAt(i)!);
-    buf += c;
-    i += c.length;
+    if (matched) continue;
+    const c = String.fromCodePoint(s.codePointAt(0)!);
+    if ((c === "*" || c === "_") && !s.startsWith("**")) {
+      const boundary = c !== "_" || !buf || !/[\p{L}\p{N}]/u.test([...buf].at(-1)!);
+      const end = mdItalicEnd(s, c);
+      if (end !== null && boundary) {
+        if (buf) { out.push([buf, plain]); buf = ""; }
+        out.push(...mdInline(s.slice(1, end), mdItalic(plain), depth + 1)); s = s.slice(end + 1); continue;
+      }
+    }
+    const image = s.startsWith("!") ? mdLink(s.slice(1)) : null;
+    if (image) { buf += s.slice(0, image[1] + 1); s = s.slice(image[1] + 1); continue; }
+    const link = mdLink(s);
+    if (link) {
+      if (buf) { out.push([buf, plain]); buf = ""; }
+      out.push([link[0], mdRole("link", plain)]); s = s.slice(link[1]); continue;
+    }
+    const url = mdUrl(s);
+    if (url) {
+      if (buf) { out.push([buf, plain]); buf = ""; }
+      out.push([url, mdRole("link", plain)]); s = s.slice(url.length); continue;
+    }
+    buf += c; s = s.slice(c.length);
   }
   if (buf) out.push([buf, plain]);
   return out;
@@ -896,7 +1026,71 @@ function mdCut(s: string, w: number): string {
   return out + "…";
 }
 
-/** Formatted text laid out at `width` cells: lines of [text, style] spans (styles: "" h b c pre). */
+const mdSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/** Table layout/cutting/drawing share this width. Bun undercounts some emoji-presentation forms (# + FE0F). */
+export function markdownWidth(text: string): number {
+  let width = 0;
+  for (const { segment } of mdSegmenter.segment(text)) {
+    const native = cw(segment);
+    width += segment.includes("\ufe0f") && /\p{Emoji}/u.test(segment) ? Math.max(2, native) : native;
+  }
+  return width;
+}
+const mdSpansWidth = (spans: Span[]): number => markdownWidth(spans.map(([t]) => t).join(""));
+
+function mdCutCell(spans: Span[], w: number): Span[] {
+  const text = spans.map(([t]) => t).join("");
+  if (markdownWidth(text) <= w) return spans;
+  let end = 0;
+  for (const { segment, index } of mdSegmenter.segment(text)) {
+    const next = index + segment.length;
+    if (markdownWidth(text.slice(0, next) + "…") > w) break;
+    end = next;
+  }
+  const out: Span[] = [];
+  let consumed = 0, ellipsisStyle = "";
+  for (const [text, style] of spans) {
+    ellipsisStyle = style;
+    const keep = Math.min(Math.max(0, end - consumed), text.length);
+    if (keep) out.push([text.slice(0, keep), style]);
+    if (keep < text.length) break;
+    consumed += text.length;
+  }
+  return mdMerge([...out, ["…", ellipsisStyle]]);
+}
+
+/** Final visible markdown clipping uses the same grapheme/string measurement as the shared table model. */
+export function markdownFit(text: string, w: number): string {
+  return w <= 0 ? "" : mdCutCell([[text, ""]], w).map(([t]) => t).join("");
+}
+
+function mdTableLines(table: MdTable, w: number): Span[][] {
+  const n = table.align.length;
+  if (w < 6 * n + 1) return table.source.map((s) => [[s, ""]]);
+  const rows = table.rows.map((cells, r) => table.align.map((_, c) => mdInline(cells[c] ?? "", r === 0 ? "b" : "")));
+  const widths = table.align.map((_, c) => Math.max(3, ...rows.map((r) => mdSpansWidth(r[c]))));
+  const budget = w - 3 * n - 1;
+  let total = widths.reduce((a, b) => a + b, 0);
+  while (total > budget) {
+    let col = 0;
+    for (let c = 1; c < n; c++) if (widths[c] > widths[col]) col = c;
+    widths[col]--; total--;
+  }
+  const out: Span[][] = [];
+  rows.forEach((cells, r) => {
+    const line: Span[] = [["│", "border"]];
+    cells.forEach((spans, c) => {
+      const shown = mdCutCell(spans, widths[c]), spare = Math.max(0, widths[c] - mdSpansWidth(shown));
+      const left = table.align[c] === "center" ? Math.floor(spare / 2) : table.align[c] === "right" ? spare : 0;
+      line.push([" ".repeat(left + 1), ""], ...shown, [" ".repeat(spare - left + 1), ""], ["│", "border"]);
+    });
+    out.push(mdMerge(line));
+    if (r === 0) out.push([["├" + widths.map((w) => "─".repeat(w + 2)).join("┼") + "┤", "border"]]);
+  });
+  return out;
+}
+
+/** Formatted text: the same extended subset and semantic style tags as the Rust/Python models and fixture. */
 export function markdownLines(text: string, width: number): Span[][] {
   const w = Math.max(1, width);
   const out: Span[][] = [];
@@ -912,7 +1106,13 @@ export function markdownLines(text: string, width: number): Span[][] {
       const prefix = "  ".repeat(b.level) + b.marker + " ";
       const pw = cw(prefix);
       mdWrap(mdInline(b.text, ""), Math.max(1, w - pw)).forEach((l, n) => out.push(mdMerge([[n === 0 ? prefix : " ".repeat(pw), ""], ...l])));
-    } else if (b.kind === "code") for (const l of b.lines) { const shown = "  " + l; out.push([[cw(shown) > w ? mdCut(shown, w) : shown, "pre"]]); }
+    } else if (b.kind === "quote") for (const l of b.lines) {
+      if (w <= 2) out.push([["│", "dim"]]);
+      else out.push(...mdWrap(mdInline(l, "dim"), w - 2).map((line) => mdMerge([["│ ", "dim"], ...line])));
+    }
+    else if (b.kind === "rule") out.push([["─".repeat(w), "border"]]);
+    else if (b.kind === "table") out.push(...mdTableLines(b.table, w));
+    else if (b.kind === "code") for (const l of b.lines) { const shown = "  " + l; out.push([[cw(shown) > w ? mdCut(shown, w) : shown, "pre"]]); }
   }
   return out;
 }

@@ -216,9 +216,19 @@ test("tab titles", async () => {
 
 test("markdown", async () => {
   for (const c of (await fixture("markdown.json")).cases) {
-    // Temporary: the markdown parity pin removes this skip after updating this model.
-    if (c.since === "markdown-v2") continue;
     expect(m.markdownLines(c.text, c.width), c.name).toEqual(c.expect);
+  }
+});
+
+test("table grapheme cuts and padding stay within the client's width function", () => {
+  for (const cell of ["#\ufe0f".repeat(3), "👩\u200d💻".repeat(3), "漢字漢字", "e\u0301".repeat(4)]) {
+    for (let w = 7; w < 15; w++) {
+      const lines = m.markdownLines(`| h |\n| --- |\n| ${cell} |`, w);
+      const widths = lines.map((line) => m.markdownWidth(line.map(([t]) => t).join("")));
+      expect(widths).toEqual([widths[0], widths[0], widths[0]]);
+      expect(widths[0]).toBeLessThanOrEqual(w);
+      expect(m.markdownWidth(m.markdownFit(cell, 3))).toBeLessThanOrEqual(3);
+    }
   }
 });
 
@@ -238,10 +248,10 @@ test("composer", async () => {
   }
 });
 
-test("current labels retain bold in wrapped and ordinary renderer paths, including selection", async () => {
-  // Exercise the real drawRow and Palette without installing/starting the optional native renderer.
-  // Opaque stand-in colours/bits only check that symbolic palette values and attributes are forwarded.
-  const attributes = { NONE: 0, BOLD: 1, INVERSE: 2, UNDERLINE: 4 };
+// Exercise real drawRow and Palette without installing/starting the optional native renderer.
+// Opaque stand-in colours/bits check symbolic palette roles and attribute forwarding only.
+const attributes = { NONE: 0, BOLD: 1, INVERSE: 2, UNDERLINE: 4, ITALIC: 8 };
+function mockRenderer() {
   mock.module("@opentui/core", () => ({
     Renderable: class {}, EmbeddedTerminalRenderable: class {}, TextAttributes: attributes,
     RGBA: {
@@ -249,6 +259,10 @@ test("current labels retain bold in wrapped and ordinary renderer paths, includi
       defaultForeground: () => "foreground", defaultBackground: () => "background",
     },
   }));
+}
+
+test("current labels retain bold in wrapped and ordinary renderer paths, including selection", async () => {
+  mockRenderer();
   const { drawRow } = await import("./app");
   const { Palette } = await import("./theme");
   for (const style of [undefined, "bold"]) for (const wrapped of [true, false]) {
@@ -267,4 +281,51 @@ test("current labels retain bold in wrapped and ordinary renderer paths, includi
       }
     }
   }
+});
+
+// The model fixture alone cannot catch a renderer flattening away the styles.
+test("markdown spans keep roles and attributes in text, framed messages and cards", async () => {
+  mockRenderer();
+  const { drawRow } = await import("./app");
+  const { Palette } = await import("./theme");
+  const source = "#### _Heading_\n*Italic* [Docs](https://example.org) `Code`\n> Quote\n---\n| Header | `Code` |\n| --- | --- |\n| cell | [Docs](https://example.org) |";
+  for (const item of [
+    { type: "text", format: "markdown", text: source },
+    { type: "message", format: "markdown", title: "Pi", body: source },
+    { type: "message", look: "card", format: "markdown", title: "Pi", body: source },
+    { type: "message", look: "card", frame: true, format: "markdown", title: "Pi", body: source },
+  ]) {
+    const pal = new Palette({}, false);
+    const writes: { text: string; x: number; y: number; fg: unknown; bg: unknown; attr: number }[] = [];
+    const buf = { drawText: (text: string, x: number, y: number, fg: unknown, bg: unknown, attr: number) => writes.push({ text, x, y, fg, bg, attr }), fillRect: () => {} };
+    const row = m.rows({ items: [item] })[0];
+    drawRow({ pal } as any, buf as any, { x: 0, y: 0, w: 60, h: 30 }, row, false, 0, () => {});
+    const find = (label: string) => {
+      const found = writes.find((w) => w.text.includes(label));
+      expect(found, label).toBeDefined();
+      return found!;
+    };
+    expect(find("Heading").fg).toBe(pal.color("heading"));
+    expect(find("Heading").attr).toBe(attributes.BOLD | attributes.ITALIC);
+    expect(find("Italic").attr).toBe(attributes.ITALIC);
+    expect(find("Docs").fg).toBe(pal.color("link"));
+    expect(find("Docs").attr).toBe(attributes.UNDERLINE);
+    expect(find("Quote").fg).toBe(pal.color("dim"));
+    expect(find("Code").fg).toBe(pal.color("muted"));
+    const header = find("Header"), separator = find("├────────┼──────┤");
+    expect(header.attr).toBe(attributes.BOLD);
+    expect(separator.fg).toBe(pal.color("border"));
+    expect(separator.y).toBe(header.y + 1);
+    expect(find("cell").y).toBe(header.y + 2);
+    const headerCode = writes.find((w) => w.y === header.y && w.text === "Code");
+    expect(headerCode?.fg).toBe(pal.color("muted"));
+    expect(headerCode?.attr).toBe(attributes.BOLD);
+  }
+  // Drawing positions and final clipping must use the model's emoji-presentation width correction too.
+  const pal = new Palette({}, false), writes: { text: string; x: number; y: number }[] = [];
+  const buf = { drawText: (text: string, x: number, y: number) => writes.push({ text, x, y }), fillRect: () => {} };
+  const row = m.rows({ items: [{ type: "text", format: "markdown", text: "| h |\n| --- |\n| #\ufe0f#\ufe0f#\ufe0f |" }] })[0];
+  drawRow({ pal } as any, buf as any, { x: 0, y: 0, w: 7, h: 3 }, row, false, 0, () => {});
+  expect(writes.filter((w) => w.y === 2 && w.text === "│").map((w) => w.x)).toEqual([0, 6]);
+  for (const write of writes) expect(write.x + m.markdownWidth(write.text)).toBeLessThanOrEqual(7);
 });

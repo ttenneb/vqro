@@ -1448,7 +1448,7 @@ New row types, components and view kinds are progressive enhancements: every cli
     surrounding heading/bold style); `` `inline code` `` and fenced code blocks (`muted`). Code stays literal.
   - `[text](url)` shows the label, and bare `http://` / `https://` URLs show themselves, in the underlined `link`
     role. Bare URLs omit trailing sentence punctuation/unmatched closing brackets as terminal link detection does.
-    The TUI currently styles these only: markdown links do not gain a click effect or bypass `links.open`.
+    The TUI and OpenTUI currently style these only: markdown links do not gain a click effect or bypass `links.open`.
   - `> quote` lines have a dim `│ ` bar and dim text, wrapping inside that bar; consecutive quoted source lines
     remain separate lines. A line containing `---` is a full-width `border` rule.
   - GFM pipe tables: a header followed by a pipe separator row (at least three dashes per cell, optional `:` at
@@ -1459,14 +1459,17 @@ New row types, components and view kinds are progressive enhancements: every cli
     space on either side and a separator, plus the left border. When too wide, shrink the widest column first
     (leftmost on a tie), down to three cells, cutting cell text at grapheme boundaries with `…`, measured as a
     whole string (including emoji presentation/ZWJ sequences), without wrapping or horizontal scrolling. Controls
-    inside table cells are removed.
+    inside table cells are removed. Clients may disagree on cell widths for rare scripts/sequences outside the
+    shared fixture, but cuts never exceed their column under the client's own width function and padding never
+    underflows.
     If even that cannot fit (`6 * columns + 1` cells), show the table's literal source lines instead, clipped at
     the pane edge. Table selection copies the drawn aligned cells/separators, not the source pipes/markup.
   Everything else is shown literally. Shared layout (`tests/fixtures/client/markdown.json`): word wrap by display
   width, list markers `•`/`N.`, code lines indented two and cut with `…`, one empty line between blocks except items
-  of one list. The TUI implements the extended subset above; older clients keep quotes, `_em_`, links and `####`
-  literal. Fixture cases tagged `since: "markdown-v2"` are temporarily skipped by the Python/OpenTUI runners until
-  their parity pin; Rust checks every case. A client without `markdown` ignores `format` and shows the raw text;
+  of one list. Rust, Python and TypeScript models check every fixture case; the TUI and OpenTUI draw these semantic
+  styles. The text client keeps displaying the source text. Older clients keep quotes, `_em_`, links and `####`
+  literal. The fixture's `since: "markdown-v2"` tags identify the extended cases, not skipped coverage.
+  A client without `markdown` ignores `format` and shows the raw text;
   add `wrap: true` so that fallback wraps. `y`/copy actions still use the row's source `copy`; drag selection uses
   rendered text (Copy and search). At most 64 KiB per row; split long transcripts into rows.
 - **`pin: "bottom"`** on a top-level row (feature `pin`): that row and its children are drawn below the scrolling
