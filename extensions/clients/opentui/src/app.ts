@@ -6,7 +6,7 @@ import { Peer, RpcError, type Json } from "./rpc";
 import { Palette } from "./theme";
 import { Terminals } from "./terminal";
 
-export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "message", "card"];
+export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card"];
 export const PROFILES = ["base", "keys", "terminal"];
 const KINDS = ["panel", "terminal"];
 
@@ -16,7 +16,7 @@ interface PState { sel: number; top: number; page: number; filter: string; open:
 type Overlay =
   | { kind: "prefix"; sel: number }
   | { kind: "palette"; query: string; sel: number }
-  | { kind: "menu"; title: string; items: Json[]; ctx: Json; sel: number }
+  | { kind: "menu"; title: string; items: Json[]; ctx: Json; sel: number; at?: { x: number; y: number } }
   | { kind: "input"; prompt: string; text: string; item: Json; ctx: Json; multi?: m.Editor }
   | { kind: "pick"; item: Json; ctx: Json; sel: number }
   | { kind: "popup"; view: string; width: number; ctx: Json }
@@ -92,7 +92,7 @@ export class App {
   }
   focusLast: string | null = null;
   hits: Hit[] = [];
-  listed = new Map<string, { rows: m.Row[]; hits: { y: number; x: number; w: number; i: number; chip?: number }[]; area?: Rect }>();
+  listed = new Map<string, { rows: m.Row[]; hits: { y: number; x: number; w: number; i: number; chip?: number; column?: number }[]; area?: Rect }>();
   terminals: Terminals;
   quit = false;
   private resyncing = false;
@@ -136,24 +136,25 @@ export class App {
 
   /** A popup a command reply asked for. The reply and the view's entries event travel separately, so an unknown view
    *  waits for the next events (up to POPUP_WAIT_MS, or until the user does something) instead of being refused. */
-  pendingPopup: { view: string; width: number; ctx: Json; until: number } | null = null;
-  openPopup(view: string, width: number, ctx: Json) {
+  pendingPopup: { view: string; width: number; ctx: Json; until: number; reveal?: string } | null = null;
+  openPopup(view: string, width: number, ctx: Json, reveal?: string) {
     const kind = this.viewKind(view);
     if (kind === "terminal") this.message = "popup refused: terminals never pop up";
-    else if (!kind) { this.message = `opening ${view}…`; this.pendingPopup = { view, width, ctx, until: Date.now() + POPUP_WAIT_MS }; }
+    else if (!kind) { this.message = `opening ${view}…`; this.pendingPopup = { view, width, ctx, until: Date.now() + POPUP_WAIT_MS, reveal }; }
     else {
       this.pendingPopup = null;
       // Asked again for the popup already shown (a late reply): keep the user's filter and place in it.
       if (!(this.overlay?.kind === "popup" && this.overlay.view === view)) { this.pstate.delete("@popup"); this.under = null; }
       this.overlay = { kind: "popup", view, width, ctx };
       if (this.message.startsWith("opening ")) this.message = "";
+      if (typeof reveal === "string") this.clientCommand("client.panel", { action: "reveal", row: reveal }, { panel: "@popup", panel_view: view });
     }
   }
   settlePendingPopup() {
     const p = this.pendingPopup;
     if (!p) return;
     this.pendingPopup = null;
-    if (this.viewKind(p.view)) this.openPopup(p.view, p.width, p.ctx);
+    if (this.viewKind(p.view)) this.openPopup(p.view, p.width, p.ctx, p.reveal);
     else if (Date.now() >= p.until) this.message = `popup: no view ${p.view}`;
     else this.pendingPopup = p;
   }
@@ -287,7 +288,7 @@ export class App {
       if (layout) this.win.show(this.ws, layout);
       if (isObj(hints)) {
         if (hints.close === true && this.overlay?.kind === "popup") this.overlay = null;
-        if (isObj(hints.popup) && typeof hints.popup.view === "string") this.openPopup(hints.popup.view, hints.popup.width ?? 60, ctx);
+        if (isObj(hints.popup) && typeof hints.popup.view === "string") this.openPopup(hints.popup.view, hints.popup.width ?? 60, ctx, typeof hints.popup.reveal === "string" ? hints.popup.reveal : undefined);
         if (isObj(hints.focus) && typeof hints.focus.view === "string") {
           this.zoomed = null;
           setTimeout(() => { const i = this.leaves.findIndex((l) => l.view === hints.focus.view); if (i >= 0) this.focus = i; this.redraw(); }, 50);
@@ -345,15 +346,30 @@ export class App {
       })(); break;
       case "client.safe_mode.leave": void this.run("vqro.safe_mode", { on: false }, ctx); break;
       case "client.panel": {
-        const outerKey = ctx.panel;
+        let outerKey = ctx.panel, view = ctx.panel_view ?? outerKey;
+        if (args.action === "reveal" && typeof args.panel === "string") {
+          view = args.panel;
+          if (this.overlay?.kind === "popup" && this.overlay.view === view) outerKey = "@popup";
+          else if (this.leaves.some(l => l.view === view) && this.viewKind(view) === "panel") outerKey = view;
+          else { this.message = `client.panel: panel ${view} is not shown`; break; }
+        }
         if (!outerKey) break;
+        const previous = this.pstate.get(outerKey), previousDetail = this.pstate.get(`${outerKey}#detail`);
+        const previousOwner = previous?.detailFor;
         const outer = this.state(outerKey);
         // `pane`: "list" or "detail"; by default the focused one.
-        let value = this.panelValue(ctx.panel_view ?? outerKey), key = outerKey, st = outer;
+        let value = this.panelValue(view), key = outerKey, st = outer;
         const wantDetail = args.pane === "detail" || (args.pane !== "list" && outer.detailFocus);
         const det = wantDetail && listDetailOn(value, outer.page) ? this.selectedDetail(outerKey, value) : null;
         if (det) { key = `${outerKey}#detail`; st = this.state(key); value = det.value; }
-        if (args.action === "filter") this.overlay = { kind: "filter", key };
+        if (args.action === "reveal") {
+          if (!this.revealRow(value, st, typeof args.row === "string" ? args.row : "")) {
+            // selectedDetail may have reset its owner; an unknown id changes only the message.
+            if (previous) previous.detailFor = previousOwner!; else this.pstate.delete(outerKey);
+            if (previousDetail) this.pstate.set(`${outerKey}#detail`, previousDetail); else this.pstate.delete(`${outerKey}#detail`);
+          }
+        }
+        else if (args.action === "filter") this.overlay = { kind: "filter", key };
         else if (args.action === "search") { st.search = ""; st.searchHit = 0; this.overlay = { kind: "filter", key, search: ctx.panel_view ?? key }; }
         else if (args.action === "search_next" || args.action === "search_prev") this.searchStep(key, ctx.panel_view ?? key, args.action === "search_next" ? 1 : -1);
         else if (args.action === "clear_filter") st.filter = "";
@@ -556,6 +572,36 @@ export class App {
     const q = query.toLowerCase();
     return [...this.ws.commands.values()].filter((c) => c.available === true && (c.name.toLowerCase().includes(q) || String(c.title ?? "").toLowerCase().includes(q)))
       .map((c) => c.name).sort();
+  }
+
+  /** Reveal uses ordinary nested rows even when this client ignores child_table alignment. */
+  revealRow(value: Json, st: PState, target: string) {
+    const found = m.reveal(value, target, st.page, FEATURES);
+    if (!found) { this.message = `client.panel: no row ${target}`; return false; }
+    const next = { ...st, page: found.page, open: { ...st.open }, facets: { ...st.facets } };
+    for (const id of found.open) next.open[id] = true;
+    const changes: string[] = [];
+    if (next.page !== st.page) changes.push("page changed");
+    if (next.filter && !rowsOf(value, { ...next, facets: {} }).some(r => r.id === target)) {
+      next.filter = ""; changes.push("filter cleared");
+    }
+    for (const key of Object.keys(st.facets)) {
+      if (!rowsOf(value, { ...next, filter: "", facets: { [key]: st.facets[key] } }).some(r => r.id === target)) {
+        delete next.facets[key]; changes.push(`facet ${key} cleared`);
+      }
+    }
+    const rows = rowsOf(value, next), at = rows.findIndex(r => r.id === target);
+    if (at < 0) { this.message = `client.panel: no row ${target}`; return false; }
+    Object.assign(st, next, { sel: at, manual: false, editing: null, followEnd: rows.findLastIndex(r => m.selectable(r.item) && !r.pinned && !r.bottom) });
+    if (changes.length) this.message = changes.map(c => `${c} to show ${rows[at].item.text ?? target}`).join("; ");
+    return true;
+  }
+
+  columnAction(action: Json, ctx: Json, e: MouseEvent) {
+    if (Array.isArray(action)) {
+      const items = action.filter(it => isObj(it) && typeof it.command === "string").map(it => ({ ...it, label: it.text }));
+      if (items.length) this.openOver({ kind: "menu", title: "", items, ctx, sel: 0, at: { x: e.x, y: e.y } });
+    } else this.activate(action, ctx);
   }
 
   state(key: string): PState {
@@ -891,6 +937,7 @@ export class Screen extends Renderable {
 
   private click(key: string, _view: string, e: MouseEvent, ctx: Json) {
     const a = this.app;
+    ctx = { ...ctx, panel: key, panel_view: _view };
     const detail = a.listed.get(`${key}#detail`);
     const outer = a.state(key);
     if (detail && detail.area && inside(detail.area, e.x, e.y)) {
@@ -900,6 +947,7 @@ export class Screen extends Renderable {
       if (!hit || !dv) return;
       const st = a.state(`${key}#detail`);
       st.sel = hit.i;
+      if (hit.column !== undefined && e.button === 0) { st.manual = false; a.columnAction(detail.rows[hit.i].item.column_actions[hit.column], ctx, e); return; }
       if (hit.chip !== undefined) st.chip = hit.chip;
       if (e.button === 0) a.valueKey(`${key}#detail`, dv.value, "Enter", ctx);
       return;
@@ -911,6 +959,7 @@ export class Screen extends Renderable {
     const st = a.state(key);
     st.sel = hit.i;
     const row = listed!.rows[hit.i];
+    if (hit.column !== undefined && e.button === 0) { st.manual = false; a.columnAction(row.item.column_actions[hit.column], ctx, e); return; }
     if (hit.chip !== undefined) st.chip = hit.chip;
     else if (m.kind(row.item) === "composer") st.chip = 0;  // the text area: click to type
     const toggle = m.kind(row.item) === "toggle" && e.x <= hit.x + 4;
@@ -1032,7 +1081,9 @@ export class Screen extends Renderable {
       } else continue;
       const w = Math.min(W - 4, Math.max(width(title) + 2, ...items.map((s) => width(s) + 2), 24));
       const h = Math.min(H - 3, items.length + 2);
-      const r = { x: Math.floor((W - w) / 2), y: Math.max(1, Math.floor((H - 1 - h) / 2)), w, h };
+      const at = o.kind === "menu" ? o.at : undefined;
+      const r = { x: at ? Math.max(0, Math.min(at.x, W - w)) : Math.floor((W - w) / 2),
+        y: at ? Math.max(0, Math.min(at.y, H - h)) : Math.max(1, Math.floor((H - 1 - h) / 2)), w, h };
       box(buf, r, a.pal.color("border_focus"), a.pal.bg);
       text(buf, r.x + 1, r.y, fit(title, w - 2), a.pal.color("prompt"));
       const top = Math.max(0, sel - (h - 3));
@@ -1162,7 +1213,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     text(buf, area.x, bottom, fit(`${n} of ${total} · PgUp/PgDn${extra} · Tab: details`, area.w), p.color("dim"));
   }
   const rows = rowsOf(value, st);
-  const listed = { rows, hits: [] as { y: number; x: number; w: number; i: number; chip?: number }[], area };
+  const listed = { rows, hits: [] as { y: number; x: number; w: number; i: number; chip?: number; column?: number }[], area };
   a.listed.set(key, listed);
   if (!rows.length) {
     // The facet line stays, so a choice that leaves nothing (a facet with 0 items) can be undone with the mouse.
@@ -1193,7 +1244,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   const line = (i: number, yy: number, limit: number) => {
     const r = rows[i];
     const comp: [m.Composer, boolean] | null = m.kind(r.item) === "composer" ? [a.composerOf(st, r), focused && st.editing === r.id] : null;
-    return drawRow(a, buf, { x: area.x, y: yy, w: area.w, h: limit - yy }, r, focused && i === st.sel, st.chip, (x, w, chip, hy) => listed.hits.push({ y: hy ?? yy, x, w, i, chip }), comp);
+    return drawRow(a, buf, { x: area.x, y: yy, w: area.w, h: limit - yy }, r, focused && i === st.sel, st.chip, (x, w, chip, hy, column) => listed.hits.push({ y: hy ?? yy, x, w, i, chip, column }), comp);
   };
   for (let i = 0; i < pinned && y < bottom; i++) y += line(i, y, bottom);
   const lineH = y < bottom ? facetLine(a, buf, area, y, value, st) : 0;
@@ -1209,7 +1260,19 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     const start = Math.max(1, ...data.map(prefix)), reserve = Math.max(1, ...data.map(suffix));
     const widths = m.columnWidths(spec, data, Math.max(1, area.w - 1 - start - reserve));
     const aligns = spec.map((c: Json) => c?.align === "right");
-    for (const r of data) r.item = { ...r.item, text: " ".repeat(Math.max(0, start - prefix(r))) + columnText(r.item.columns, widths, aligns) };
+    for (const r of data) {
+      const lead = Math.max(0, start - prefix(r));
+      let offset = lead;
+      const actions: [number, number, number][] = [];
+      widths.forEach((w, i) => {
+        if (!w) return;
+        const action = r.item.column_actions?.[i];
+        if (isObj(action) || Array.isArray(action) && action.length) actions.push([offset, w, i]);
+        offset += w + 1;
+      });
+      r.item = { ...r.item, text: " ".repeat(lead) + columnText(r.item.columns, widths, aligns), _cell_actions: actions,
+        _column_extent: lead + widths.reduce((n, w) => n + w, 0) + Math.max(0, widths.filter(w => w > 0).length - 1) };
+    }
     if (spec.some((c: Json) => typeof c?.label === "string") && y < bottom) {
       const by = m.activeColumnSort(spec, st.columnSort);
       const labels = spec.map((c: Json, i: number) => by?.[0] === i
@@ -1454,7 +1517,7 @@ function labelStyle(p: Palette, item: Json, fallback: string | null): [RGBA, num
 }
 
 /** `hit(x, w, chip?, y?)` records a click target; `y` defaults to the row's first line (multi-line rows pass it). */
-export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number) => void, comp: [m.Composer, boolean] | null = null): number {
+export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number) => void, comp: [m.Composer, boolean] | null = null): number {
   const p = a.pal;
   const it = row.item;
   const k = m.kind(it);
@@ -1540,6 +1603,7 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   if (k === "toggle") label += it.checked ? "[x] " : "[ ] ";
   const icon = iconText(a, it.icon);
   if (icon) label += icon + " ";
+  const textOffset = width(label);
   label += clean(it.text);
   if (k === "select") label += `: ${clean(it.options?.find((o: Json) => o.value === it.value)?.label ?? it.value)} ▾`;
   else if (Array.isArray(it.options)) label += " ▾";
@@ -1548,8 +1612,13 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   const badgeWidth = badges.reduce((n, b) => n + width(clean(b.text)) + 3, 0);
   const room = Math.max(4, end - x - badgeWidth - (detail ? width(detail) + 2 : 0));
   text(buf, x, r.y, fit(label, room), fg, bg, attr);
+  for (const [off, cells, column] of it._cell_actions ?? []) {
+    const w = Math.min(cells, Math.max(0, Math.min(room, end - x) - textOffset - off));
+    if (w > 0) hit(x + textOffset + off, w, undefined, r.y, column);
+  }
   hit(r.x, r.w);
-  let bx = Math.min(end, x + width(fit(label, room)) + 2);
+  const extent = typeof it._column_extent === "number" ? Math.min(room, textOffset + it._column_extent) : 0;
+  let bx = Math.min(end, x + Math.max(width(fit(label, room)), extent) + 2);
   if (detail && bx + width(detail) <= end) { text(buf, bx, r.y, detail, p.style(it.detail_style ?? "dim")[0], bg); bx += width(detail) + 2; }
   for (const b of badges) {
     const t = ` ${clean(b.text)} `;

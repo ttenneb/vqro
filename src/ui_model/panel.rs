@@ -118,7 +118,7 @@ pub struct Flat {
 
 
 /// Panel features this client renders. A panel may list what it needs in `requires`.
-pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "terminal_notice"];
+pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "column_actions", "terminal_notice"];
 
 /// Features a panel needs that this client lacks.
 pub fn missing(v: &Value) -> Vec<String> { missing_for(v, SUPPORTED) }
@@ -630,6 +630,54 @@ pub fn search(v: &Value, st: &State, query: &str, features: &[&str]) -> Vec<(Str
     let list: Vec<_> = shown(page_items(v, st), "", features).into_iter().filter(|(item, _)| !(pin && item["pin"] == "bottom")).collect();
     walk(list, &[], &q, &f, &chosen, &by, features, v, st, None, &mut out);
     out
+}
+
+/// Reveal an id anywhere in this panel, opening ancestors and selecting its visible row. Unknown ids leave
+/// state untouched. Return notices for any page/filter/facet changes needed to make the target visible.
+pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> {
+    fn find(items: &[Value], prefix: &str, target: &str, path: &[String]) -> Option<Vec<String>> {
+        for (item, id) in shown(items, prefix, SUPPORTED) {
+            if id == target { return Some(path.to_vec()); }
+            if let Some(children) = item["children"].as_array() {
+                let mut path = path.to_vec(); path.push(id.clone());
+                if let Some(found) = find(children, &format!("{id}/"), target, &path) { return Some(found); }
+            }
+        }
+        None
+    }
+    let mut next = st.clone();
+    let pages = v["pages"].as_array().map_or(1, |p| p.len());
+    let mut found = None;
+    // Prefer the current page when ids are repeated across pages.
+    for page in std::iter::once(st.page.min(pages.saturating_sub(1))).chain((0..pages).filter(|p| *p != st.page)) {
+        next.page = page;
+        if let Some(path) = find(page_items(v, &next), "", target, &[]) { found = Some((page, path)); break; }
+    }
+    let (page, path) = found?;
+    next.page = page;
+    for id in path { next.open.insert(id, true); }
+    let mut changes = Vec::new();
+    if page != st.page { changes.push("page changed".to_string()); }
+    // Check each narrowing choice independently so unrelated filters and sorts survive.
+    let mut probe = next.clone(); probe.facets.clear();
+    if !next.filter.is_empty() && !rows(v, &probe).iter().any(|r| r.id == target) {
+        next.filter.clear(); changes.push("filter cleared".into());
+    }
+    for key in st.facets.keys() {
+        let mut probe = next.clone(); probe.filter.clear(); probe.facets.retain(|k, _| k == key);
+        if !rows(v, &probe).iter().any(|r| r.id == target) {
+            next.facets.remove(key); changes.push(format!("facet {key} cleared"));
+        }
+    }
+    let rows = rows(v, &next);
+    next.sel = rows.iter().position(|r| r.id == target)?;
+    let text = rows[next.sel].item["text"].as_str().unwrap_or(target);
+    let notices = changes.into_iter().map(|c| format!("{c} to show {text}")).collect();
+    next.manual_scroll = false;
+    next.editing = None;
+    next.follow_end = rows.iter().rposition(|r| selectable(&r.item) && !r.pinned && !r.bottom);
+    *st = next;
+    Some(notices)
 }
 
 /// Ids of every row with children on the current page (for expand/collapse all).

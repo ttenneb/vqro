@@ -3,6 +3,15 @@
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 
+## Panel row reveal and column actions (2026-12-07, candidate)
+
+Rust TUI and OpenTUI accept `client.panel reveal` for rows in shown panels and `popup.reveal` reply
+hints for newly opened popups, including late view publication. Reveal opens ancestors, selects and scrolls,
+reporting any page/filter/facet changes. Optional `column_actions` cells run ordinary commands or mouse menus;
+Rust covers group-local tables too, while OpenTUI retains their readable tree fallback. Unit tests cover
+collapsed/folded ancestors, colon ids, popup wire replies, unknown/hidden targets, detail panes and cell bounds.
+The protocol addition is documented in `spec/core-protocol.md`; real live cross-table content is qualified separately.
+
 ## Codex saved-login registration picker (candidate)
 
 Accounts can explicitly list saved logins on a human-selected managed Codex host/setup, show only native

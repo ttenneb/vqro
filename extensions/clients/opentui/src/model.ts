@@ -341,6 +341,25 @@ export function rows(value: Json, page = 0, filter = "", open: Record<string, bo
   return out;
 }
 
+/** Find an id across the panel's pages, including collapsed ancestors. child_table is layout metadata here:
+ *  its ordinary tree children are still reachable. Unknown ids return null without changing client state. */
+export function reveal(value: Json, target: string, page = 0, features = BASE_FEATURES): { page: number; open: string[] } | null {
+  const walk = (items: [Json, string][], path: string[]): string[] | null => {
+    for (const [item, id] of items) {
+      if (id === target) return path;
+      const found = walk(shownRows(Array.isArray(item.children) ? item.children : [], id + "/", features), [...path, id]);
+      if (found) return found;
+    }
+    return null;
+  };
+  const count = Array.isArray(value.pages) ? value.pages.length : 1;
+  for (const p of [Math.min(page, Math.max(0, count - 1)), ...Array.from({ length: count }, (_, i) => i).filter(i => i !== page)]) {
+    const open = walk(shownRows(pageItems(value, p), "", features), []);
+    if (open) return { page: p, open };
+  }
+  return null;
+}
+
 /** Search (feature search): matching selectable rows on the page, collapsed ones included, in display order, as
  *  [id, ids to open]. Toolbar and bottom-pinned rows are not searched; the filter still applies. */
 export function search(value: Json, query: string, page = 0, filter = "", features = BASE_FEATURES,

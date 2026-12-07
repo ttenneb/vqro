@@ -59,6 +59,8 @@ pub struct Hits {
     pub latest: Option<Rect>,
     /// Inline row buttons (`actions`): rect, row index, action index.
     pub actions: Vec<(Rect, usize, usize)>,
+    /// Column action cells: rect, row index, column index (visible cells only).
+    pub column_actions: Vec<(Rect, usize, usize)>,
     /// Copyable text from the same rendered cells, excluding panel chrome.
     pub text: super::panel_selection::Text,
 }
@@ -666,6 +668,18 @@ impl ColumnLayout {
             .filter_map(|(s, span)| Some(serde_json::json!([lead + span.as_ref()?.0, span.as_ref()?.1, s.as_str()?])))
             .collect();
         if !styled.is_empty() { out.item["_cell_styles"] = Value::Array(styled); }
+        // Actions cover the cell (including padding), never its gap or a dropped column.
+        let mut offset = lead;
+        let mut actions = Vec::new();
+        for (i, width) in self.widths.iter().copied().enumerate() {
+            if width == 0 { continue; }
+            let action = &r.item["column_actions"][i];
+            if action.is_object() || action.as_array().is_some_and(|a| !a.is_empty()) {
+                actions.push(serde_json::json!([offset, width, i]));
+            }
+            offset += width + 1;
+        }
+        if !actions.is_empty() { out.item["_cell_actions"] = Value::Array(actions); }
         out
     }
 }
@@ -1057,6 +1071,11 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 if cw == 0 { continue; }
                 buf.set_style(Rect { x: x + off as u16, y, width: cw as u16, height: 1 }, ink(pal.style(Some(name))));
             }
+            for c in item["_cell_actions"].as_array().into_iter().flatten() {
+                let (Some(off), Some(cw), Some(column)) = (c[0].as_u64(), c[1].as_u64(), c[2].as_u64()) else { continue };
+                let cw = cw.min((room_for_text(bx) as u64).saturating_sub(off));
+                if cw > 0 { hits.column_actions.push((Rect::new(x + off as u16, y, cw as u16, 1), i, column as usize)); }
+            }
             for (bx, t, s) in placed {
                 buf.set_string(bx, y, t, s);
             }
@@ -1303,6 +1322,28 @@ mod tests {
         let hits = render(&mut buf, area, &Arc::new(v), &mut state, true, &Palette::default(), &icons, None);
         assert_eq!(hits.actions.len(), 2);
         assert!(hits.actions.iter().all(|(rect, _, _)| rect.right() <= 60));
+    }
+
+    #[test]
+    fn column_action_hits_exclude_gaps_suffixes_and_dropped_cells() {
+        let value = Arc::new(serde_json::json!({"columns":[{"width":8},{"width":"fill"},{"width":8,"min_width":8,"priority":1}],
+            "items":[{"id":"r","text":"fallback","columns":["wide 界","body","link"],"detail":"detail",
+                "column_actions":[{"text":"One","command":"one"},null,{"text":"Three","command":"three"}]}]}));
+        for width in [60, 18] {
+            let area = Rect::new(3, 2, width, 6);
+            let mut buf = Buffer::empty(Rect::new(0, 0, 70, 10));
+            let mut st = State::default();
+            let hits = render(&mut buf, area, &value, &mut st, true, &Palette::default(), &Icons::default(), None);
+            assert_eq!(hits.column_actions.len(), if width == 60 { 2 } else { 1 });
+            for (rect, row, _) in &hits.column_actions {
+                assert_eq!(*row, 0); assert_eq!(rect.height, 1);
+                assert!(rect.x >= area.x && rect.right() <= area.right());
+                let detail = (area.x..area.right().saturating_sub(5)).find(|x|
+                    (0..6).map(|i| buf[(*x + i, rect.y)].symbol().to_string()).collect::<String>() == "detail");
+                if let Some(x) = detail { assert!(rect.right() <= x || rect.x >= x + 6); }
+            }
+            assert_eq!(hits.column_actions[0].0.width, 8);
+        }
     }
 
     #[test]

@@ -1305,13 +1305,16 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   separate. `readonly:false` does not enable interactions. References do not create effects, persistence, backend
   lifetime or resource-retention promises. Older clients reject the declared capability gracefully rather than
   silently showing an incomplete composition; the badge/prefix recovery path remains independent.
-- A command's reply may ask the invoking client for UI: `{"client": {"popup": {"view", "width"?}}}`,
+- A command's reply may ask the invoking client for UI: `{"client": {"popup": {"view", "width"?, "reveal"?: "row-id"}}}`,
   `{"client": {"close": true}}`, `{"client": {"layout": "name"}}` (show that layout in this window; applied
   before `focus`), or `{"client": {"focus": {"view": "view-id"}}}`. These fields may be combined.
   Per client and temporary; clients refuse terminal views as popups. A popup view the client doesn't know yet
   (the command wrote it, and the entries event travels apart from the reply) waits for the following events, up to
   2 s or the user's next key, then opens; otherwise the client says `popup: no view <id>`. Asking for the popup already shown keeps the user's
-  filter, page and selection in it. `focus` leaves zoom and focuses an already
+  filter, page and selection in it, unless `reveal` requests a row: after opening (including the late-view
+  path), reveal that row in the popup with the same expansion/selection semantics as `client.panel reveal`
+  below. An unknown row reports a message without changing its place. Rust TUI and OpenTUI support this;
+  older clients ignore `reveal`. `focus` leaves zoom and focuses an already
   visible view after the command's layout changes; it never opens a view or changes another client's focus.
   Missing/hidden targets are ignored. Older clients ignore unknown reply fields. Extensions choose what to show;
   the focus mechanism is independent of resource/view kind. A drop-down, prompt or picker opened from a popup is
@@ -1331,7 +1334,18 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   list. Clients handle `client.panel {action: expand_all|collapse_all|filter|clear_filter}` for the panel it came
   from, and, for pane-scoped keys, `down|up|first|last|end` (`end` also resumes `follow`), `toggle` (open/close the
   selected row), `activate` (as Enter) and `next|prev` with `match: {field: value}` (the next/previous selectable
-  row whose item has those fields, e.g. `{"role": "user"}` for "next message from a person"; no wrap). Panels list needed features in `requires`. Unknown types render as plain items, or as their `fallback` (Fallbacks). Selection, expansion, page, filter and scroll are client
+  row whose item has those fields, e.g. `{"role": "user"}` for "next message from a person"; no wrap).
+  `client.panel {action: "reveal", row: "row-id", panel?: "view-key", pane?: "list"|"detail"}` finds a row
+  anywhere in that panel's published tree, including collapsed/folded ancestors and `child_table` groups;
+  expands every ancestor, selects its visible row and clears manual scrolling to bring it into view. The default
+  panel is `context.panel` (using `context.panel_view` for its content); explicit `panel` targets a view already
+  shown in this window, either a pane leaf or the current popup (whose state is `@popup`). It does not open hidden
+  panels. An unknown id or a panel not shown produces only a message, leaving selection, expansion and scroll
+  unchanged. It switches pages if necessary, and clears only filters or facet choices that hide the target
+  (a facet returns to All); each such change is reported, never silent. Search highlighting and column sorting
+  remain unchanged. List/detail pane choice follows the other actions. Rust TUI and OpenTUI support reveal;
+  OpenTUI ignores `child_table` alignment but can still reveal its ordinary nested rows. The text client ignores
+  it. Panels list needed features in `requires`. Unknown types render as plain items, or as their `fallback` (Fallbacks). Selection, expansion, page, filter and scroll are client
   state. Styles are semantic names resolved through the theme (below): `bold`, `dim`, `muted`, `warn`, `error`, `ok`,
   `accent`, `plain`, and the meaning roles `heading`, `control`, `link` (underlined), `info`, `you`, `agent`,
   `other_agent`, `changed` (Themes, Meaning roles); unknown names render plain, so a client without a role shows
@@ -1609,6 +1623,16 @@ given rows in clients without the feature. Fixtures: `tests/fixtures/client/pane
   `column_styles: [style|null…]`, parallel to `columns`: a semantic style per cell (e.g. `["ok", null, "link"]` for
   ✓, a plain name and a path), drawn over that cell's text only; missing or `null` entries keep the row's style. It
   needs no feature: clients without it (today OpenTUI and the text client) draw every cell in the row's style.
+  **Cell actions** (optional feature `column_actions`): a row may carry
+  `column_actions: [action | [action…] | null…]`, parallel to its `columns`. An action is an ordinary
+  `{text, command, args?, input?, prefill?, pick?, options?}` action. Left-clicking that cell runs it through the
+  ordinary row-action path, with that row selected and in its panel's context. An array opens a small
+  mouse-positioned menu, labelled by each action's `text`, without a filter line. Hit rectangles cover the
+  visible cell (including its padding), never column gaps, dropped columns or adjacent detail/badges/actions;
+  the rest of the row retains its usual click behaviour. Missing/null entries are plain cells. Rust TUI supports
+  panel and `child_table` columns; OpenTUI supports panel columns only (its ordinary tree fallback for
+  `child_table` has no cells to click). Clients without `column_actions`, including the text client, ignore it
+  and show plain cells; it is optional enhancement data, not a required feature unless the panel needs it.
   **Column sorting** (optional feature `column_sort`): a column spec may add `sortable: true`. Clicking its label
   in the client-drawn panel header cycles ascending → descending → given order; the sorted label shows `▲`/`▼`.
   A `child_table` instead marks its ordinary header child with `table_header: true`; only that row's sortable

@@ -270,6 +270,99 @@ function mockRenderer() {
   }));
 }
 
+test("reveal opens nested rows, switches pages and reports hidden or unknown targets", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  a.ws.entries.set("view/p", { kind: "panel", pages: [{ title: "First", items: [{ id: "other", text: "Other" }] },
+    { title: "Second", items: [{ id: "group", text: "Group", child_table: { columns: [{ width: 12 }] }, children: [
+      { id: "nested", text: "Nested", children: [{ id: "target", text: "Target" }] }] }] }] });
+  a.leaves = [{ view: "p" } as any];
+  const st = a.state("p"); st.manual = true; st.top = 10; st.filter = "no match";
+  await a.run("client.panel", { action: "reveal", row: "target" }, { panel: "p" });
+  expect(st.page).toBe(1);
+  expect(st.open).toEqual({ group: true, nested: true });
+  expect(m.rows(a.panelValue("p"), st.page, st.filter, st.open)[st.sel]?.id).toBe("target");
+  expect(st.manual).toBe(false); expect(st.filter).toBe("");
+  expect(a.message).toContain("filter");
+  const before = JSON.stringify(st);
+  await a.run("client.panel", { action: "reveal", row: "unknown" }, { panel: "p" });
+  expect(JSON.stringify(st)).toBe(before); expect(a.message).toContain("unknown");
+  await a.run("client.panel", { action: "reveal", row: "target", panel: "hidden" }, { panel: "p" });
+  expect(JSON.stringify(st)).toBe(before); expect(a.message).toContain("not shown");
+});
+
+test("popup replies reveal colon ids immediately or after a late view event", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  for (const late of [false, true]) {
+    const a = new App({ requestRender() {} } as any, {} as any, "unused");
+    a.ws.load({ epoch: "e", seq: 0, entries: {} });
+    const view = "agents-tools-rid", value = { kind: "panel", items: [{ id: "g", text: "Group", children: [{ id: "t:step:1", text: "Target" }] }] };
+    a.peer = { call: async () => ({ client: { popup: { view, reveal: "t:step:1" } } }) } as any;
+    if (!late) a.ws.entries.set(`view/${view}`, value);
+    await a.run("agents.tools", {}, {});
+    if (late) {
+      expect(a.pendingPopup?.reveal).toBe("t:step:1");
+      a.onNotify("event", { epoch: "e", seq: 1, type: "entries", data: { changes: [{ key: `view/${view}`, value, version: 1 }] } });
+    }
+    expect(a.overlay?.kind).toBe("popup"); expect(a.pendingPopup).toBeNull();
+    const st = a.state("@popup");
+    expect(st.open.g).toBe(true);
+    expect(m.rows(a.panelValue(view), 0, "", st.open)[st.sel]?.id).toBe("t:step:1");
+    await a.run("client.panel", { action: "reveal", panel: view, row: "g" }, {});
+    expect(st.sel).toBe(0);
+    a.openPopup(view, 60, {}, "unknown"); expect(a.message).toContain("unknown");
+  }
+});
+
+test("unknown reveal leaves detail ownership and missing state untouched", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  a.ws.entries.set("view/p", { kind: "panel", list_detail: true, items: [{ id: "owner", text: "Owner", detail_panel: { items: [{ id: "target", text: "Target" }] } }] });
+  const st = a.state("p"); st.detailFor = "previous"; st.detailFocus = true;
+  const old = a.state("p#detail"); old.top = 10;
+  await a.run("client.panel", { action: "reveal", row: "unknown" }, { panel: "p" });
+  expect(st.detailFor).toBe("previous"); expect(a.state("p#detail")).toBe(old);
+  await a.run("client.panel", { action: "reveal", row: "unknown" }, { panel: "unseen" });
+  expect(a.pstate.has("unseen")).toBe(false);
+  await a.run("client.panel", { action: "reveal", row: "target" }, { panel: "p" });
+  expect(st.detailFor).toBe("owner"); expect(a.state("p#detail").sel).toBe(0);
+});
+
+test("column action cells run commands, array menus and preserve plain row clicks", async () => {
+  mockRenderer();
+  const { App, Screen, FEATURES } = await import("./app");
+  expect(FEATURES).toContain("column_actions");
+  const screen = new Screen({} as any, {});
+  const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;
+  a.ws.entries.set("view/p", { kind: "panel", columns: [{ width: 12 }, { width: 10 }, { width: 12 }], items: [
+    { id: "source", text: "Fallback", columns: ["Plain", "Jump", "Choices"], command: "client.zoom", column_actions: [null,
+      { text: "Jump", command: "client.panel", args: { action: "reveal", row: "target" } },
+      [{ text: "First", command: "client.panel", args: { action: "first" } }, { text: "Last", command: "client.panel", args: { action: "last" } }]] },
+    { id: "target", text: "Target", columns: ["Target"] }] });
+  const leaf = { view: "p", rect: { x: 0, y: 0, w: 70, h: 14 }, inner: { x: 1, y: 1, w: 68, h: 12 }, path: [] };
+  a.leaves = [leaf];
+  const writes: { s: string; x: number; y: number }[] = [];
+  const buf = { drawText: (s: string, x: number, y: number) => writes.push({ s, x, y }), fillRect() {} };
+  const click = (label: string) => {
+    writes.length = 0; a.hits = [];
+    (screen as any).pane(buf, leaf, 0);
+    const write = writes.find(w => w.s.includes(label)); expect(write).toBeDefined();
+    const x = write!.x + Bun.stringWidth(write!.s.slice(0, write!.s.indexOf(label))), y = write!.y;
+    const hit = [...a.hits].reverse().find(h => x >= h.rect.x && x < h.rect.x + h.rect.w && y >= h.rect.y && y < h.rect.y + h.rect.h);
+    expect(hit).toBeDefined(); hit!.act({ button: 0, x, y } as any);
+  };
+  click("Jump"); expect(a.zoomed).toBeNull();
+  expect(m.rows(a.panelValue("p"), 0, "", a.state("p").open)[a.state("p").sel]?.id).toBe("target");
+  click("Choices"); expect(a.overlay?.kind).toBe("menu");
+  expect((a.overlay as any).items.map((i: any) => i.text)).toEqual(["First", "Last"]);
+  expect((a.overlay as any).ctx.panel).toBe("p");
+  a.overlay = null;
+  click("Plain"); expect(a.zoomed).toBe("p");
+});
+
 test("current labels retain bold in wrapped and ordinary renderer paths, including selection", async () => {
   mockRenderer();
   const { drawRow } = await import("./app");
