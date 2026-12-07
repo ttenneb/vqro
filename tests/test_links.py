@@ -1,5 +1,6 @@
 """links.open: URLs to the opener, files to an editor split, relative to the terminal's folder. No sockets."""
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -140,6 +141,51 @@ class Links(unittest.TestCase):
             self.core.handlers["links.open"]({"link": {"kind": "path", "text": path}})
         self.assertEqual(error.exception.kind, "invalid")
         self.assertFalse(any(method == "resource.spawn" for method, _ in self.core.calls))
+
+    def test_windows_default_opener_uses_startfile_for_literal_urls_folders_and_files(self):
+        self.core.apply([{"op": "set", "key": "doc/settings/links", "value": {}}], "default opener")
+        names = (r"C:\lab\a&calc.exe&.txt", r"C:\lab\%PATH%.txt", "C:\\lab\\a spaced café.txt")
+        for kind in ("url", "folder", "file"):
+            for name in names:
+                target = "https://example.org/" + name.rsplit("\\", 1)[-1] if kind == "url" else name
+                with self.subTest(kind=kind, target=target), \
+                        mock.patch.object(sys, "platform", "win32"), \
+                        mock.patch.object(os, "startfile", create=True) as startfile, \
+                        mock.patch("subprocess.Popen") as popen, \
+                        mock.patch("threading.Thread") as thread, \
+                        mock.patch.object(os.path, "isabs", return_value=True), \
+                        mock.patch.object(os.path, "isdir", return_value=kind == "folder"), \
+                        mock.patch.object(os.path, "isfile", return_value=kind == "file"):
+                    out = self.core.handlers["links.open"]({
+                        "link": {"kind": "url" if kind == "url" else "path", "text": target}, "with": "system"})
+                    startfile.assert_called_once_with(target)
+                    popen.assert_not_called()
+                    thread.assert_not_called()
+                    self.assertEqual(out, {"opened": target, "with": "startfile"})
+        self.assertFalse(any(method == "resource.spawn" for method, _ in self.core.calls))
+
+    def test_windows_startfile_error_reports_unavailable_and_setting(self):
+        self.core.apply([{"op": "set", "key": "doc/settings/links", "value": {}}], "default opener")
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(os, "startfile", create=True, side_effect=OSError(2, "not associated")), \
+                mock.patch("subprocess.Popen") as popen, mock.patch("threading.Thread"):
+            with self.assertRaises(VqroError) as error:
+                self.core.handlers["links.open"]({"link": {"kind": "url", "text": "https://example.org"}})
+            self.assertEqual(error.exception.kind, "unavailable")
+            self.assertIn("doc/settings/links.opener", str(error.exception))
+            popen.assert_not_called()
+
+    def test_windows_configured_opener_stays_literal_argv(self):
+        target = "https://example.org/a&calc.exe&%PATH%.txt"
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(os, "startfile", create=True) as startfile, \
+                mock.patch("subprocess.Popen") as popen, mock.patch("threading.Thread"):
+            out = self.core.handlers["links.open"]({"link": {"kind": "url", "text": target}})
+            popen.assert_called_once_with(self.core.value("doc/settings/links")["opener"] + [target],
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.PIPE, start_new_session=True)
+            startfile.assert_not_called()
+            self.assertEqual(out, {"opened": target, "with": sys.executable})
 
     def test_a_missing_file_says_so_and_changes_nothing(self):
         before = self.core.value("layout/main")

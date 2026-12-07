@@ -1764,14 +1764,18 @@ conformance `tests/fixtures/client/links.json`), reading a row joined with the r
   system (a client may run elsewhere).
 - Ctrl-click runs the `mouse.link` pane gesture; a right-click menu gets the link in its context. Opening is an
   extension's choice: the bundled `links` extension sends URLs (and folders) to the platform opener (`xdg-open`,
-  `open`, `start`), and opens files in `$VISUAL`/`$EDITOR` (else `vi`) at `+line` in a split beside the pane
+  macOS `open`, Windows shell-free `os.startfile`/ShellExecute), and opens files in `$VISUAL`/`$EDITOR` (else `vi`)
+  at `+line` in a split beside the pane
   (`panes.split {argv, cwd}`). `links.open {link?, with?: "system"}` accepts a link argument or the context's link;
   `with: "system"` sends an existing file or folder to the platform opener instead of an editor split. Absolute
   paths need no pane context for system opening. Relative paths keep the same resolution: the terminal's
   `resource.cwd`, else the layout's folder, else the extension host's home. Paths are checked on the extension host;
   missing paths return `not_found`. Omit `with` for the default behaviour; unknown values return `invalid`, never
-  fall back. `doc/settings/links` `{opener?, editor?}` (argv lists) overrides the programs. Nothing opens without
-  the user's click or menu choice (including a row action); agent tool output never opens anything by itself.
+  fall back. `doc/settings/links` `{opener?, editor?}` (argv lists) overrides the programs; a configured opener
+  receives the target as one appended argument, never through a shell. Windows' default passes the literal target
+  to `os.startfile` (no shell command), returns `{opened: target, with: "startfile"}`, and has no child exit to reap;
+  synchronous `OSError` reports `unavailable` and names `doc/settings/links.opener`. Nothing opens without the user's
+  click or menu choice (including a row action); agent tool output never opens anything by itself.
 
 The bundled `themes` extension publishes its themes as live data `themes` and applies one with
 `themes.apply {name}`; settings shows them on its Theme page.

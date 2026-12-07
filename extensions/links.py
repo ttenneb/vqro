@@ -4,7 +4,7 @@
 Clients detect plain URLs and file paths in terminal text (core-protocol.md "Links") and pass the link as
 invocation context `link` `{kind: "url"|"path", text, line?, column?}`. What opening means is this extension's
 choice (D17):
-- a URL goes to the platform's opener (`xdg-open`, macOS `open`, Windows `start`; D12);
+- a URL goes to the platform's opener (`xdg-open`, macOS `open`, Windows shell-free `os.startfile`; D12);
 - a file opens in `$VISUAL`/`$EDITOR` (else `vi`) in a split beside the pane (`panes.split` with argv), at its
   line when one was given (`+LINE`, which vi, vim, nvim, nano, emacs and helix accept);
 - a directory goes to the opener too;
@@ -13,7 +13,9 @@ choice (D17):
 Relative paths resolve against the terminal's current folder (`resource.cwd`, the foreground process's when the
 backend reports it), else the layout's folder. Files are looked for on this extension's host (the core's).
 
-`doc/settings/links` `{opener?: argv, editor?: argv}` overrides both programs (argv lists; the link is appended).
+`doc/settings/links` `{opener?: argv, editor?: argv}` overrides both programs (argv lists; the link is appended,
+never passed through a shell). Windows' default uses ShellExecute via `os.startfile`, returns `with: "startfile"`,
+and has no child process to reap; a synchronous start failure reports `unavailable`.
 Commands: `links.open {link?, with?: "system"}` (else the context's link). Omit `with` for the defaults above;
 unknown `with` values are `invalid`, and missing paths are `not_found`. Only a user's click or menu choice opens
 anything: agents' tool calls never open files by themselves (the human's AS10e answer).
@@ -36,14 +38,16 @@ def setting(field):
     return value if isinstance(value, list) and value and all(isinstance(a, str) and a for a in value) else None
 
 
-def opener():
-    if setting("opener"):
-        return setting("opener")
-    if sys.platform == "darwin":
-        return ["open"]
-    if sys.platform.startswith("win"):
-        return ["cmd", "/c", "start", ""]
-    return ["xdg-open"]
+def opener(what):
+    argv = setting("opener")
+    if argv is None and sys.platform.startswith("win"):
+        try:
+            os.startfile(what)
+        except OSError as error:
+            raise VqroError(f"could not start startfile ({error.strerror}); set {SETTING}.opener", "unavailable") from None
+        return {"opened": what, "with": "startfile"}
+    argv = argv or (["open"] if sys.platform == "darwin" else ["xdg-open"])
+    return launch(argv + [what], what)
 
 
 def editor():
@@ -91,14 +95,14 @@ def open_link(args):
     if not isinstance(link, dict) or link.get("kind") not in ("url", "path") or not isinstance(link.get("text"), str) or not link["text"]:
         raise VqroError("no link here (Ctrl-click a URL or file path in a terminal)", "invalid")
     if link["kind"] == "url":
-        return launch(opener() + [link["text"]], link["text"])
+        return opener(link["text"])
     path = resolve(link["text"], ctx, args)
     if os.path.isdir(path):
-        return launch(opener() + [path], path)
+        return opener(path)
     if not os.path.isfile(path):
         raise VqroError(f"no such file: {path}", "not_found")
     if args.get("with") == "system":
-        return launch(opener() + [path], path)
+        return opener(path)
     line = link.get("line")
     argv = editor() + ([f"+{line}"] if isinstance(line, int) and line > 0 else []) + [path]
     if "path" not in ctx:
