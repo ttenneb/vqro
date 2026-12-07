@@ -426,10 +426,24 @@ impl Agent {
         self.message_at(&json!({"message":message,"assistantMessageEvent":if usage_changed{Value::Null}else{record["assistantMessageEvent"].clone()}}),false,Some(&id));
     }
 
+    fn tool_result_clock(&mut self,message:&Value) {
+        let (Some(native),Some(name),Some(stamp))=(message["toolCallId"].as_str(),message["toolName"].as_str(),count(&message["timestamp"])) else{return;};
+        // tool_execution_end has already released the active-call slot. Resolve only one retained live entity by
+        // exact native id AND name; absent/ambiguous/pruned calls never borrow the nearest tool's clock.
+        let matches:Vec<_>=self.history.iter().filter(|(kind,_)|kind=="tool").filter_map(|(_,id)|
+            self.journal.entity("tool",id).filter(|(_,v)|v["historical"]!=true && v["native"]["toolCallId"]==native && v["title"]==name)
+                .map(|(_,v)|(id.clone(),v.clone()))).take(2).collect();
+        if matches.len()!=1 {return;}
+        let (id,mut value)=matches.into_iter().next().unwrap();
+        if value.get("at_ms").is_some() {return;} // message_start/end duplicate the same completion witness
+        value["at_ms"]=json!(stamp);
+        value["native"]["timestamp"]=json!(stamp);
+        if vqro::limits::encoded_bytes(&value)<=ENTITY_BYTES {self.store("tool",&id,value,true);}
+    }
     fn message(&mut self,record:&Value,final_value:bool) {self.message_at(record,final_value,None);}
     fn message_at(&mut self,record:&Value,final_value:bool,started:Option<&str>) {
         let message=&record["message"];
-        if message["role"]=="toolResult" {return;}
+        if message["role"]=="toolResult" {self.tool_result_clock(message);return;}
         // Pi keeps a message's role and creation timestamp from start to end: an update/end continues the open entity
         // with that identity (the latest one, if timestamps are missing and only the role can tell). A start, or a
         // record matching no open message, gets a new entity; nothing is ever written into another message's entity.
@@ -506,7 +520,7 @@ impl Agent {
             self.position+=1;let id=self.next("t");self.tools.insert(native.into(),id.clone());id
         };
         let mut value=self.journal.entity("tool",&id).map(|(_,value)|value.clone()).unwrap_or_else(||{
-            let mut value=json!({"position":self.position,"title":record["toolName"],"input":record["args"]});
+            let mut value=json!({"position":self.position,"title":record["toolName"],"input":record["args"],"native":{"toolCallId":native}});
             if record["type"]=="tool_execution_start" {
                 if let Some(seen)=vqro::native_process::observed_ms(){value["seen_ms"]=json!(seen);}
             }
@@ -517,15 +531,20 @@ impl Agent {
         if let Some(duration)=count(&record["durationMs"]) {value["duration_ms"]=json!(duration);}
         if let Some(result)=record.get("result").or_else(||record.get("partialResult")){
             value["content"]=project_content(&result["content"]);
-            let mut extras=result.as_object().cloned().unwrap_or_default();extras.remove("content");value["native"]=json!(extras);
+            let mut extras=result.as_object().cloned().unwrap_or_default();extras.remove("content");
+            extras.insert("toolCallId".into(),json!(native));
+            if let Some(stamp)=value.get("at_ms").cloned(){extras.insert("timestamp".into(),stamp);}
+            value["native"]=json!(extras);
         }
         if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES {
             self.incomplete.insert("items".into());
+            let at=value.get("at_ms").cloned(); // native toolResult completion, not execution start/end
             let seen=value.get("seen_ms").cloned(); // observation provenance survives omission, never native time
             let duration=value.get("duration_ms").cloned(); // small native metadata survives the omission, like status
             let input=value.get("input").filter(|args|!args.is_null() && vqro::limits::encoded_bytes(args)<=TOOL_INPUT_BYTES).cloned();
             let incomplete=if input.is_some(){json!(["content"])}else{json!(["input","content"])};
-            value=json!({"position":value["position"],"title":record["toolName"],"status":status,"incomplete":incomplete});
+            value=json!({"position":value["position"],"title":record["toolName"],"status":status,"incomplete":incomplete,"native":{"toolCallId":native}});
+            if let Some(at)=at {value["at_ms"]=at.clone();value["native"]["timestamp"]=at;}
             if let Some(input)=input {value["input"]=input;}
             if let Some(seen)=seen {value["seen_ms"]=seen;}
             if let Some(duration)=duration {value["duration_ms"]=duration;}

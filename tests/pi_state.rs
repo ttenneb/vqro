@@ -466,6 +466,59 @@ fn pi_retry_publishes_blocked_until_its_native_end() {
 }
 
 #[test]
+fn relay53_live_tool_result_clock_joins_only_one_exact_native_id_and_name() {
+    let mut a=make();
+    for id in ["one","two"] {
+        event(&mut a,json!({"type":"tool_execution_start","toolCallId":id,"toolName":"read","args":{"path":id}}));
+        event(&mut a,json!({"type":"tool_execution_end","toolCallId":id,"toolName":"read","result":{"content":[]},"durationMs":12}));
+    }
+    for stamp in [Value::Null,json!(-1),json!("1000")] {
+        event(&mut a,json!({"type":"message_end","message":{"role":"toolResult","toolCallId":"one","toolName":"read","timestamp":stamp,"content":[]}}));
+    }
+    event(&mut a,json!({"type":"message_end","message":{"role":"toolResult","toolCallId":"missing","toolName":"read","timestamp":1000,"content":[]}}));
+    event(&mut a,json!({"type":"message_end","message":{"role":"toolResult","toolCallId":"two","toolName":"bash","timestamp":1000,"content":[]}}));
+    assert!(entities(&a,"tool").iter().all(|r|r["value"].get("at_ms").is_none()));
+    for kind in ["message_start","message_end"] {
+        event(&mut a,json!({"type":kind,"message":{"role":"toolResult","toolCallId":"one","toolName":"read","timestamp":1000,"content":[]}}));
+    }
+    let rows=entities(&a,"tool");
+    let one=&rows.iter().find(|r|r["value"]["input"]["path"]=="one").unwrap()["value"];
+    assert_eq!(one["at_ms"],1000);
+    assert_eq!(one["native"]["timestamp"],1000);
+    assert_eq!(one["native"]["toolCallId"],"one");
+    assert_eq!(one["duration_ms"],12);
+    assert!(one["seen_ms"].is_u64());
+    assert!(one.get("started_ms").is_none() && one.get("ended_ms").is_none());
+    assert!(rows.iter().find(|r|r["value"]["input"]["path"]=="two").unwrap()["value"].get("at_ms").is_none());
+    assert!(entities(&a,"message").is_empty(),"no extra toolResult message or user label");
+}
+
+#[test]
+fn relay53_result_clock_survives_later_tool_output_omission() {
+    let mut a=make();
+    event(&mut a,json!({"type":"tool_execution_start","toolCallId":"early","toolName":"read","args":{"path":"a"}}));
+    event(&mut a,json!({"type":"message_start","message":{"role":"toolResult","toolCallId":"early","toolName":"read","timestamp":1234,"content":[]}}));
+    event(&mut a,json!({"type":"tool_execution_end","toolCallId":"early","toolName":"read","durationMs":10,
+        "result":{"content":[{"type":"text","text":"x".repeat(state::ENTITY_BYTES+1024)}]}}));
+    let value=entities(&a,"tool")[0]["value"].clone();
+    assert_eq!(value["at_ms"],1234);
+    assert_eq!(value["native"]["timestamp"],1234);
+    assert_eq!(value["native"]["toolCallId"],"early");
+    assert_eq!(value["duration_ms"],10);
+}
+
+#[test]
+fn relay53_ambiguous_native_tool_id_does_not_pick_a_result_target() {
+    let mut a=make();
+    for _ in 0..2 {
+        event(&mut a,json!({"type":"tool_execution_start","toolCallId":"dup","toolName":"read","args":{}}));
+        event(&mut a,json!({"type":"tool_execution_end","toolCallId":"dup","toolName":"read","result":{"content":[]}}));
+    }
+    event(&mut a,json!({"type":"message_end","message":{"role":"toolResult","toolCallId":"dup","toolName":"read","timestamp":1000,"content":[]}}));
+    assert!(entities(&a,"tool").iter().all(|r|r["value"].get("at_ms").is_none()));
+}
+
+#[test]
 fn relay52_seen_clock_is_live_start_only_and_survives_completion_omission() {
     let mut a=make();
     event(&mut a,json!({"type":"tool_execution_start","toolCallId":"s","toolName":"read","args":{"path":"/private/a"}}));

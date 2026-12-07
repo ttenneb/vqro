@@ -111,16 +111,15 @@ def tool_clock(value):
     start = value.get("started_ms")
     if when(start):
         return when(start), start
-    if value.get("historical") is True:
-        end = value.get("ended_ms")
-        if when(end):
-            return when(end) + " finished", end
-        native = value.get("native")
-        at = value.get("at_ms")
-        if isinstance(native, dict) and isinstance(native.get("toolCallId"), str) and type(native.get("timestamp")) is int \
-                and native["timestamp"] == at and when(at):
-            return when(at) + " finished", at
-    elif when(value.get("seen_ms")):
+    end = value.get("ended_ms")
+    if when(end):
+        return when(end) + " finished", end
+    native = value.get("native")
+    at = value.get("at_ms")
+    if isinstance(native, dict) and isinstance(native.get("toolCallId"), str) and type(native.get("timestamp")) is int \
+            and native["timestamp"] == at and when(at):
+        return when(at) + " finished", at
+    if value.get("historical") is not True and when(value.get("seen_ms")):
         seen = value["seen_ms"]
         return when(seen) + " seen", seen
     return "", None

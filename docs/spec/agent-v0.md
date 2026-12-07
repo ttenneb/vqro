@@ -742,8 +742,11 @@ reasoning the runtime exposes for display):
   snapshots, omitted on restored history and completion-only observations, and never recomputed/replayed after
   reconnect. It is not a runtime fact, start/end clock or duration; never copy it into `started_ms`, `ended_ms` or
   message `at_ms`. Missing/invalid local clocks stay unknown. A viewer labels this clock `seen` and draws it dim;
-  a native start clock, when available, takes precedence. A restored native toolResult completion timestamp may
-  be displayed as `finished`, never relabelled as a start or bridge observation.
+  a native start clock, when available, takes precedence. Pi tool items may carry `at_ms` from a native toolResult
+  message's timestamp, with its exact `native.toolCallId` and `native.timestamp` witness retained. The bridge joins
+  only one exact retained native call ID/name, live or restored; missing/ambiguous IDs stay unknown. This is the
+  result message's runtime completion clock, not execution start/end or a measured duration. A viewer labels it
+  `finished`; display precedence is native start (unmarked), native completion (`finished`), then observation (`seen`).
 - `run`: id is the run referenced by `state.run`; `started_ms?`, `ended_ms?`, optional runtime-reported `usage`
   (same shape as `data.agent.usage`; absent means unknown). Native run/tool times and message `at_ms`
   are optional, evidenced timestamps; absence is unknown, never inferred from arrival time or completion order.
