@@ -132,7 +132,7 @@ class Conformance(unittest.TestCase):
 
     def test_markdown_table_unicode_bounds(self):
         for cell in ("#\ufe0f" * 3, "👩\u200d💻" * 3, "漢字漢字", "e\u0301" * 4):
-            for width in range(7, 15):
+            for width in range(5, 15):
                 with self.subTest(cell=cell, width=width):
                     lines = model.markdown_lines("| h |\n| --- |\n| " + cell + " |", width)
                     widths = [model._md_width("".join(t for t, _ in line)) for line in lines]

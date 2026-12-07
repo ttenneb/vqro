@@ -202,15 +202,15 @@ fn cut_cell(spans: Line, w: usize) -> Line {
 
 fn table_lines(table: Table, w: usize) -> Vec<Line> {
     let n = table.align.len();
-    // Each column needs three content cells, two padding cells and a separator; plus the left border.
-    if w < 6 * n + 1 {
+    // Three content cells and two padding cells per column; separators only between columns.
+    if w < 6 * n - 1 {
         return table.source.into_iter().map(|s| vec![(s, "")]).collect();
     }
     let rows: Vec<Vec<Line>> = table.rows.iter().enumerate().map(|(r, cells)| {
         (0..n).map(|c| inline(cells.get(c).map(String::as_str).unwrap_or(""), if r == 0 { "b" } else { "" })).collect()
     }).collect();
     let mut widths: Vec<usize> = (0..n).map(|c| rows.iter().map(|r| spans_width(&r[c])).max().unwrap_or(0).max(3)).collect();
-    let budget = w - 3 * n - 1;
+    let budget = w + 1 - 3 * n;
     // Stable ties: the leftmost widest column shrinks first. At most the pane width remains.
     let mut total: usize = widths.iter().sum();
     while total > budget {
@@ -220,19 +220,19 @@ fn table_lines(table: Table, w: usize) -> Vec<Line> {
     }
     let mut out = Vec::new();
     for (r, cells) in rows.into_iter().enumerate() {
-        let mut line = vec![("│".into(), "border")];
+        let mut line = Vec::new();
         for (c, spans) in cells.into_iter().enumerate() {
+            if c > 0 { line.push(("│".into(), "border")); }
             let shown = cut_cell(spans, widths[c]);
             let spare = widths[c].saturating_sub(spans_width(&shown));
             let left = match table.align[c] { Align::Left => 0, Align::Center => spare / 2, Align::Right => spare };
             line.push((" ".repeat(left + 1), ""));
             line.extend(shown);
             line.push((" ".repeat(spare - left + 1), ""));
-            line.push(("│".into(), "border"));
         }
         out.push(merge(line));
         if r == 0 {
-            let rule = format!("├{}┤", widths.iter().map(|w| "─".repeat(w + 2)).collect::<Vec<_>>().join("┼"));
+            let rule = widths.iter().map(|w| "─".repeat(w + 2)).collect::<Vec<_>>().join("┼");
             out.push(vec![(rule, "border")]);
         }
     }

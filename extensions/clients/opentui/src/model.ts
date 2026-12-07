@@ -1079,10 +1079,10 @@ export function markdownFit(text: string, w: number): string {
 
 function mdTableLines(table: MdTable, w: number): Span[][] {
   const n = table.align.length;
-  if (w < 6 * n + 1) return table.source.map((s) => [[s, ""]]);
+  if (w < 6 * n - 1) return table.source.map((s) => [[s, ""]]);
   const rows = table.rows.map((cells, r) => table.align.map((_, c) => mdInline(cells[c] ?? "", r === 0 ? "b" : "")));
   const widths = table.align.map((_, c) => Math.max(3, ...rows.map((r) => mdSpansWidth(r[c]))));
-  const budget = w - 3 * n - 1;
+  const budget = w + 1 - 3 * n;
   let total = widths.reduce((a, b) => a + b, 0);
   while (total > budget) {
     let col = 0;
@@ -1091,14 +1091,15 @@ function mdTableLines(table: MdTable, w: number): Span[][] {
   }
   const out: Span[][] = [];
   rows.forEach((cells, r) => {
-    const line: Span[] = [["│", "border"]];
+    const line: Span[] = [];
     cells.forEach((spans, c) => {
+      if (c > 0) line.push(["│", "border"]);
       const shown = mdCutCell(spans, widths[c]), spare = Math.max(0, widths[c] - mdSpansWidth(shown));
       const left = table.align[c] === "center" ? Math.floor(spare / 2) : table.align[c] === "right" ? spare : 0;
-      line.push([" ".repeat(left + 1), ""], ...shown, [" ".repeat(spare - left + 1), ""], ["│", "border"]);
+      line.push([" ".repeat(left + 1), ""], ...shown, [" ".repeat(spare - left + 1), ""]);
     });
     out.push(mdMerge(line));
-    if (r === 0) out.push([["├" + widths.map((w) => "─".repeat(w + 2)).join("┼") + "┤", "border"]]);
+    if (r === 0) out.push([[widths.map((w) => "─".repeat(w + 2)).join("┼"), "border"]]);
   });
   return out;
 }

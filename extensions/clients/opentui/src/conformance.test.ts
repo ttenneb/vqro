@@ -231,7 +231,7 @@ test("markdown paragraph layout uses the painter's presentation width without lo
 
 test("table grapheme cuts and padding stay within the client's width function", () => {
   for (const cell of ["#\ufe0f".repeat(3), "👩\u200d💻".repeat(3), "漢字漢字", "e\u0301".repeat(4)]) {
-    for (let w = 7; w < 15; w++) {
+    for (let w = 5; w < 15; w++) {
       const lines = m.markdownLines(`| h |\n| --- |\n| ${cell} |`, w);
       const widths = lines.map((line) => m.markdownWidth(line.map(([t]) => t).join("")));
       expect(widths).toEqual([widths[0], widths[0], widths[0]]);
@@ -321,7 +321,7 @@ test("markdown spans keep roles and attributes in text, framed messages and card
     expect(find("Docs").attr).toBe(attributes.UNDERLINE);
     expect(find("Quote").fg).toBe(pal.color("dim"));
     expect(find("Code").fg).toBe(pal.color("muted"));
-    const header = find("Header"), separator = find("├────────┼──────┤");
+    const header = find("Header"), separator = find("────────┼──────");
     expect(header.attr).toBe(attributes.BOLD);
     expect(separator.fg).toBe(pal.color("border"));
     expect(separator.y).toBe(header.y + 1);
@@ -334,9 +334,10 @@ test("markdown spans keep roles and attributes in text, framed messages and card
   const pal = new Palette({}, false), writes: { text: string; x: number; y: number }[] = [];
   const buf = { drawText: (text: string, x: number, y: number) => writes.push({ text, x, y }), fillRect: () => {} };
   const row = m.rows({ items: [{ type: "text", format: "markdown", text: "| h |\n| --- |\n| #\ufe0f#\ufe0f#\ufe0f |" }] })[0];
-  drawRow({ pal } as any, buf as any, { x: 0, y: 0, w: 7, h: 3 }, row, false, 0, () => {});
-  expect(writes.filter((w) => w.y === 2 && w.text === "│").map((w) => w.x)).toEqual([0, 6]);
-  for (const write of writes) expect(write.x + m.markdownWidth(write.text)).toBeLessThanOrEqual(7);
+  drawRow({ pal } as any, buf as any, { x: 0, y: 0, w: 5, h: 3 }, row, false, 0, () => {});
+  expect(writes.filter((w) => w.y === 2).map((w) => w.text).join("")).toBe(" #\ufe0f… ");
+  expect(writes.some((w) => /[│├┤]/u.test(w.text))).toBe(false);
+  for (const write of writes) expect(write.x + m.markdownWidth(write.text)).toBeLessThanOrEqual(5);
 });
 
 for (const markdown of [true, false]) test(`${markdown ? "markdown paragraph" : "plain message"} draws every presentation-sequence character across wrapped lines`, async () => {

@@ -1338,11 +1338,11 @@ def _md_cut_cell(spans, w):
 def _md_table(table, w):
     source_rows, align, source = table
     n = len(align)
-    if w < 6 * n + 1:
+    if w < 6 * n - 1:
         return [[(s, "")] for s in source]
     rows = [[_md_inline(cells[c] if c < len(cells) else "", "b" if r == 0 else "") for c in range(n)] for r, cells in enumerate(source_rows)]
     widths = [max(3, max(_md_spans_width(row[c]) for row in rows)) for c in range(n)]
-    budget = w - 3 * n - 1
+    budget = w + 1 - 3 * n
     total = sum(widths)
     while total > budget:
         col = max(range(n), key=lambda c: (widths[c], -c))
@@ -1350,15 +1350,17 @@ def _md_table(table, w):
         total -= 1
     out = []
     for r, cells in enumerate(rows):
-        line = [("│", "border")]
+        line = []
         for c, spans in enumerate(cells):
+            if c > 0:
+                line.append(("│", "border"))
             shown = _md_cut_cell(spans, widths[c])
             spare = max(0, widths[c] - _md_spans_width(shown))
             left = spare // 2 if align[c] == "center" else spare if align[c] == "right" else 0
-            line += [(" " * (left + 1), "")] + shown + [(" " * (spare - left + 1), ""), ("│", "border")]
+            line += [(" " * (left + 1), "")] + shown + [(" " * (spare - left + 1), "")]
         out.append(_md_merge(line))
         if r == 0:
-            out.append([("├" + "┼".join("─" * (cw + 2) for cw in widths) + "┤", "border")])
+            out.append([("┼".join("─" * (cw + 2) for cw in widths), "border")])
     return out
 
 

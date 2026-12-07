@@ -1551,9 +1551,12 @@ mod tests {
             assert_eq!(buf[find("Code")].fg, pal.muted);
             let header = find("Header");
             assert!(buf[header].modifier.contains(Modifier::BOLD));
-            assert_eq!(buf[(header.0 - 2, header.1)].fg, pal.border);
+            assert_eq!(buf[(header.0 - 1, header.1)].symbol(), " ", "outer padding, not a border");
+            assert_eq!(buf[(header.0 + 7, header.1)].symbol(), "│");
+            assert_eq!(buf[(header.0 + 7, header.1)].fg, pal.border);
             assert!(buf[(header.0 + 9, header.1)].modifier.contains(Modifier::BOLD), "header inline code is bold too");
-            assert_eq!(buf[(header.0 - 2, header.1 + 1)].fg, pal.border);
+            assert_eq!(buf[(header.0 - 1, header.1 + 1)].symbol(), "─");
+            assert_eq!(buf[(header.0 - 1, header.1 + 1)].fg, pal.border);
         }
     }
 

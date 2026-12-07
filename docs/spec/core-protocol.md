@@ -1456,13 +1456,14 @@ New row types, components and view kinds are progressive enhancements: every cli
     stay within their cells. `:---`, `:---:`, `---:` align left, centre, right (default left), including headers.
     Missing cells are empty; excess cells are ignored. Headers are bold, vertical separators and the rule below
     the header use `border`. Columns take their natural display widths, at least three cells each; each has a
-    space on either side and a separator, plus the left border. When too wide, shrink the widest column first
+    space on either side (including the outer margins). Only inner column separators (`│`) are drawn, with no
+    outer vertical bars or `├`/`┤` ends on the header rule (`─┼─`). When too wide, shrink the widest column first
     (leftmost on a tie), down to three cells, cutting cell text at grapheme boundaries with `…`, measured as a
     whole string (including emoji presentation/ZWJ sequences), without wrapping or horizontal scrolling. Controls
     inside table cells are removed. Clients may disagree on cell widths for rare scripts/sequences outside the
     shared fixture, but cuts never exceed their column under the client's own width function and padding never
     underflows.
-    If even that cannot fit (`6 * columns + 1` cells), show the table's literal source lines instead, clipped at
+    If even that cannot fit (`6 * columns - 1` cells), show the table's literal source lines instead, clipped at
     the pane edge. Table selection copies the drawn aligned cells/separators, not the source pipes/markup.
   Everything else is shown literally. Shared layout (`tests/fixtures/client/markdown.json`): word wrap by display
   width, list markers `•`/`N.`, code lines indented two and cut with `…`, one empty line between blocks except items

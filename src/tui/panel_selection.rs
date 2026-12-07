@@ -171,7 +171,7 @@ mod tests {
     fn markdown_table_selection_copies_aligned_rendered_cells_not_source_override() {
         let source = "| Left | Right |\n| --- | ---: |\n| **a** | [b](https://example.org) |";
         let text = rendered(json!({"items":[{"type":"text","format":"markdown","text":source,"copy":"source override"}]}), 30);
-        assert_eq!(all(&text), "│ Left │ Right │\n├──────┼───────┤\n│ a    │     b │");
+        assert_eq!(all(&text), " Left │ Right\n──────┼───────\n a    │     b");
     }
 
     #[test]
