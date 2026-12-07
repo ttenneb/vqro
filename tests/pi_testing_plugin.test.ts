@@ -235,11 +235,11 @@ else:
   });
 
   test("coverage gaps are shown but never independently block finishing", async () => {
-    const f = fixture(status("a", 0, { coverage_gaps: ["no tests installed for sample"] }));
+    const f = fixture(status("a", 0, { coverage_gaps: ["the sample extension (backend: Terminals in sample-core) has no tests installed"] }));
     await f.emit("session_start");
     const result = await f.finish();
     expect(result.details.finish_ok).toBe(true);
-    expect(result.details.summary).toContain("Coverage gaps: no tests installed for sample");
+    expect(result.details.summary).toContain("Coverage gaps: the sample extension (backend: Terminals in sample-core) has no tests installed");
   });
 
   test("RPC required-followup scope notice is not hidden by an accepted finish", async () => {

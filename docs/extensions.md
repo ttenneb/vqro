@@ -83,7 +83,13 @@ Tests use a private temporary HOME and a scrubbed environment with only PATH, HO
 per extension; the in-app command shares a 20-second tests budget and reports remaining tests as unverified.
 Run the CLI for full tests if that budget is exhausted. This is cooperative isolation, **not a security sandbox**: only run installed tests you trust.
 
-No installed tests means **no coverage**, not a test pass. `scripts/dev-install.sh` ships the mocked unit suites
+No installed tests means **no coverage**, not a test pass. Gap messages identify **the named extension**, not
+an application with the same name, and include its declared kind and short purpose when available; `provider`
+is labelled `backend`. For example: “the herdr extension (backend: Terminals in herdr-core (vqro-herdr): the default
+backend) has no tests installed”. The Unit receipt, agent setup report and Settings > Testing share this wording,
+including when reading older recorded receipts.
+
+`scripts/dev-install.sh` ships the offline unit suites
 listed in `extensions/tests.json` (`suites` maps bundled declaration names to repository test/helper files;
 `not_shipped` records exclusions). Before copying installed files, the installer validates the mapping, sources
 and every test output destination (`scripts/install_extension_tests.py --check DIR` writes nothing);

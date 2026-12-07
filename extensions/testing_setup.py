@@ -9,7 +9,7 @@ import threading
 import uuid
 
 from vqro_testing import (canonical, digest, fingerprint, process_identity, relevant_entries,
-                          is_settings_key, text, utc_now, write_receipt, RPC_RULE_NOTICE)
+                          is_settings_key, text, utc_now, write_receipt, RPC_RULE_NOTICE, extension_label)
 
 POLICY_KEY = "doc/settings/testing.require_unit"
 
@@ -216,7 +216,7 @@ class SetupStore:
             write_receipt(state, self.path)
             return True
 
-    def receipt(self, suite, state):
+    def receipt(self, suite, state, snapshot=None):
         directory = self.directory if suite == "unit" else self.state_dir / ("test-perf" if suite == "perf" else "test-integration")
         paths = sorted(directory.glob("receipt-*.json"), key=lambda path: path.name, reverse=True)[:40]
         pending = state.get("pending", {}).get(suite)
@@ -317,7 +317,14 @@ class SetupStore:
                             unfinished.append(name)
                         elif test.get("status") != "pass":
                             why = str(test.get("evidence") or "no tests installed")
-                            gaps.append(f"no tests installed for {name}" if why.startswith("no tests installed") else f"{name}: {why}")
+                            declaration = (snapshot or {}).get("entries", {}).get("extension/" + name, {}).get("value", {})
+                            label = extension_label(name, declaration)
+                            if why.startswith("no tests installed"):
+                                gaps.append(label + " has no tests installed")  # Legacy recorded receipt.
+                            elif " has no tests installed" in why:
+                                gaps.append(why.removesuffix("; no coverage"))
+                            else:
+                                gaps.append(f"{label}: {why}")
                     assessed["coverage_gaps"] = gaps
                     if unfinished:
                         assessed.update(state="unverified", why="installed tests did not complete: " + ", ".join(unfinished))
@@ -331,7 +338,7 @@ class SetupStore:
     def status(self, value, snapshot, *, rpc_principal=None, persist_observation=True):
         required = snapshot.get("entries", {}).get(POLICY_KEY, {}).get("value", False) is True
         state = self.observe(value, snapshot) if required and persist_observation else self.preview(value, snapshot)
-        unit, integration, performance = (self.receipt(suite, state) for suite in ("unit", "integration", "perf"))
+        unit, integration, performance = (self.receipt(suite, state, snapshot) for suite in ("unit", "integration", "perf"))
         reasons = list(value.get("unknown", [])) + list(value.get("not_covered", []))
         scope_notice = rpc_rule_notice(snapshot, rpc_principal)
         if scope_notice:

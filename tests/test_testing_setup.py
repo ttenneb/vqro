@@ -698,13 +698,24 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(status["performance"]["state"], "missing")
         self.assertIn("NOT VERIFIED", unit.notice(status)["label"])
 
+    def test_legacy_gap_receipt_uses_current_declared_extension_metadata_on_all_surfaces(self):
+        self.snapshot['entries']['extension/sample']['value'].update(
+            kind='provider', description='Terminals in sample-core. Longer instructions.')
+        self.record(coverage=False)
+        self.store.skip(self.value(), self.snapshot, 'integration', 'fixture explanation')
+        status = self.status()
+        expected = 'the sample extension (backend: Terminals in sample-core) has no tests installed'
+        self.assertEqual(status['coverage_gaps'], [expected])
+        self.assertIn(expected, json.dumps(unit.setup_page(status)))
+        self.assertTrue(status['finish_ok'])
+
     def test_coverage_gaps_warn_but_do_not_turn_a_unit_pass_into_a_finish_block(self):
         self.record(coverage=False)
         status = self.store.skip(self.value(), self.snapshot, "integration", "explicit unit-only change")
         self.assertEqual(status["unit"]["verdict"], "pass")
         self.assertEqual(status["unit"]["state"], "pass")
         self.assertTrue(status["finish_ok"])
-        self.assertEqual(status["coverage_gaps"], ["no tests installed for sample"])
+        self.assertEqual(status["coverage_gaps"], ["the sample extension has no tests installed"])
         self.assertTrue(any("Coverage gap:" in item.get("text", "") for item in unit.setup_page(status)["items"]))
 
     def test_only_current_owner_can_accept_and_exception_expires_after_change(self):

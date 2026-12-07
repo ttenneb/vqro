@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_process import background_kwargs
 from vqro_testing import (EXIT_CODES, cli_parser, dependency_row, endpoints, fingerprint, is_settings_key, is_setup_key, print_result, receipt,
-                          resolve_program, row, save_receipt, script_path, text, utc_now, write_receipt)
+                          resolve_program, row, save_receipt, script_path, text, utc_now, write_receipt, extension_label)
 from testing_setup import SetupStore, POLICY_KEY, RPC_RULE_NOTICE, rpc_rule_notice, read_snapshot, scan as setup_scan, stamp_receipt
 
 LOG_BYTES = 64 * 1024
@@ -114,12 +114,12 @@ def log_row(name, state_dir):
     return row("log", name, "warn" if matches else "pass", matches[-1] if matches else "no traceback or panic in last 64 KiB")
 
 
-def tests_row(name, extensions_dir, *, enabled=True, timeout=TEST_TIMEOUT):
+def tests_row(name, extensions_dir, *, enabled=True, timeout=TEST_TIMEOUT, declaration=None):
     directory = Path(extensions_dir) / "tests" / name
     if not enabled:
         return row("tests", name, "skip", "tests disabled by caller")
     if not directory.is_dir() or not any(directory.glob("test_*.py")):
-        return row("tests", name, "skip", "no tests installed: no coverage")
+        return row("tests", name, "skip", extension_label(name, declaration) + " has no tests installed; no coverage")
     if timeout <= 0:
         return row("tests", name, "unverified", "not run: command time budget; run the CLI for full tests")
     # The environment is cooperative isolation, not a security sandbox for arbitrary test code.
@@ -212,7 +212,8 @@ def collect(state_dir, extensions_dir, *, client=None, hello=None, offline=False
             inputs.append(str(Path(state_dir) / f"ext-{name}.log"))
             test_started = time.monotonic()
             test_timeout = timeout if tests_budget is None else min(timeout, max(0, tests_budget))
-            test = tests_row(name, extensions_dir, enabled=tests, timeout=test_timeout)
+            metadata = {**(observed.get("manifest") or {}), **declaration}
+            test = tests_row(name, extensions_dir, enabled=tests, timeout=test_timeout, declaration=metadata)
             if test_timeout < timeout and test["status"] == "fail" and test["evidence"].startswith("timeout"):
                 # Cut short by the shared command budget, not by its own limit: no verdict either way.
                 test = row("tests", name, "unverified", "not finished: command time budget; run the CLI for full tests")
@@ -221,7 +222,8 @@ def collect(state_dir, extensions_dir, *, client=None, hello=None, offline=False
             rows.append(test)
             inputs.append(str(Path(extensions_dir) / "tests" / name))
             if test["status"] in ("skip", "unverified"):
-                not_covered.append(f"{name}: {test['evidence']}")
+                not_covered.append(test['evidence'] if " has no tests installed" in test['evidence']
+                                   else f"{extension_label(name, declaration)}: {test['evidence']}")
     except Exception as error:
         rows.append(row("error", "harness", "fail", f"{type(error).__name__}: {error}"))
         harness_error = True

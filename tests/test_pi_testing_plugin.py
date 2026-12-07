@@ -130,7 +130,7 @@ class PiTestingPluginTests(unittest.TestCase):
                 self.assertFalse(changed["finish_ok"], changed)
                 self.assertEqual(changed["status"]["unit"]["state"], "pass", changed)
                 self.assertEqual(changed["status"]["integration"]["state"], "stale")
-                self.assertIn("no tests installed for without-tests", changed["status"]["coverage_gaps"])
+                self.assertIn("the without-tests extension has no tests installed", changed["status"]["coverage_gaps"])
                 self.assertIn("Coverage gaps:", changed["summary"])
                 receipts = list((state / "test-unit").glob("receipt-*.json"))
                 self.assertEqual(len(receipts), 1)

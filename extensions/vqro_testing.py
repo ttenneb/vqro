@@ -38,6 +38,18 @@ def text(value):
     return value[:EVIDENCE_CHARS]
 
 
+def extension_label(name, declaration=None):
+    """A bounded human label, not the similarly named application or runtime."""
+    declaration = declaration if isinstance(declaration, dict) else {}
+    kind = declaration.get('kind')
+    kind = 'backend' if kind == 'provider' else kind
+    kind = ' '.join(kind.split())[:40] if isinstance(kind, str) else ''
+    description = declaration.get('description') or declaration.get('summary')
+    purpose = ' '.join(description.split()).split('. ', 1)[0].rstrip('.')[:120] if isinstance(description, str) else ''
+    detail = ': '.join(value for value in (kind, purpose) if value)
+    return 'the ' + str(name)[:80] + ' extension' + (' (' + detail + ')' if detail else '')
+
+
 def row(check, subject, status, evidence, advice=None):
     if status not in STATUSES + ("weak",):
         raise ValueError(f"unknown check status: {status}")

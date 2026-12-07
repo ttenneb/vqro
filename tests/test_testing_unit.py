@@ -57,8 +57,20 @@ class HealthChecks(unittest.TestCase):
         self.assertEqual({key: result["fingerprint"]["vqro"][key] for key in ("server", "version")},
                          {"server": "vqro", "version": "fixture-v1"})
         self.assertIn("core", result["fingerprint"]["vqro"])
-        self.assertEqual(result["not_covered"][1], "sample: no tests installed: no coverage")
+        self.assertEqual(result["not_covered"][1], "the sample extension has no tests installed; no coverage")
         self.assertEqual(self.rows(result)["tests/sample"]["status"], "skip")
+
+    def test_missing_tests_name_the_extension_kind_and_short_declared_purpose(self):
+        self.declarations['extension/sample'].update(kind='provider', description='Terminals in a private backend. More details.')
+        result = self.report()
+        expected = 'the sample extension (backend: Terminals in a private backend) has no tests installed; no coverage'
+        self.assertEqual(self.rows(result)['tests/sample']['evidence'], expected)
+        self.assertIn(expected, result['not_covered'])
+        self.assertIn(expected, json.dumps(unit.panel(result)))
+        self.assertEqual(shared.extension_label('third-party', {'kind': 'management', 'description': 'Manage examples. Later.'}),
+                         'the third-party extension (management: Manage examples)')
+        self.assertEqual(shared.extension_label('unknown', {}), 'the unknown extension')
+        self.assertLessEqual(len(shared.extension_label('sample', {'kind': 'provider', 'description': 'x'*1000})), 180)
 
     def test_every_status_mapping(self):
         for status, expected in [("running", "pass"), ("failed", "fail"), ("starting", "unverified"),
@@ -302,7 +314,7 @@ class HealthChecks(unittest.TestCase):
             skipped = self.rows(result)["tests/third"]
             self.assertEqual(skipped["status"], "unverified")
             self.assertEqual(skipped["evidence"], "not run: command time budget; run the CLI for full tests")
-            self.assertIn("third: " + skipped["evidence"], result["not_covered"])
+            self.assertIn("the third extension: " + skipped["evidence"], result["not_covered"])
             timeouts.clear()
             self.report()
             self.assertEqual(timeouts, [120, 120, 120])
@@ -349,7 +361,7 @@ class HealthChecks(unittest.TestCase):
 
     def test_no_tests_and_disabled_tests_are_not_pass(self):
         item = unit.tests_row("sample", self.extensions)
-        self.assertEqual((item["status"], item["evidence"]), ("skip", "no tests installed: no coverage"))
+        self.assertEqual((item["status"], item["evidence"]), ("skip", "the sample extension has no tests installed; no coverage"))
         self.install_test("raise RuntimeError('must not execute')\n")
         self.assertEqual(unit.tests_row("sample", self.extensions, enabled=False)["status"], "skip")
         self.assertEqual(self.rows(self.report(tests=False))["tests/sample"]["evidence"], "tests disabled by caller")
@@ -558,7 +570,7 @@ class HealthChecks(unittest.TestCase):
             self.assertTrue(Path(first["receipt"]).is_file())
             saved = json.loads(Path(first["receipt"]).read_text())
             self.assertFalse(saved["tests_enabled"])
-            self.assertIn("sample: tests disabled by caller", saved["not_covered"])
+            self.assertIn("the sample extension: tests disabled by caller", saved["not_covered"])
             calls = self.client.call.call_count
             handlers["test.unit.show"]({})
             self.assertEqual(self.client.call.call_count, calls + 2)  # workspace + runtime facts, not another Unit run.
