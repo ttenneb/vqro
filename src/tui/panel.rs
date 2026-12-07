@@ -127,14 +127,24 @@ fn chip_layout(item: &Value, width: u16, icons: &Icons) -> Vec<(u16, u16, u16, b
     out
 }
 
-/// Passive multi-line text gets a stable one-cell gutter, not a message-sized selection fill.
-/// Reserve it even when unfocused so clicking never reflows text or changes its selection hit map.
-fn quiet_text(r: &Flat, width: u16) -> bool {
+struct TextLayout {
+    indent: u16,
+    gutter: u16,
+    width: u16,
+}
+
+/// One body width for text height, paint and copy cells, including depth and the quiet marker's gutter.
+/// Reserve the gutter even when unfocused so clicking never reflows text or changes its hit map.
+fn text_layout(r: &Flat, width: u16) -> TextLayout {
     let item = &r.item;
-    kind(item) == "text" && selectable(item) && width > 1 && !r.has_children && fold(item).is_none()
+    let indent = ((r.depth * 2).min(u16::MAX as usize) as u16).min(width);
+    let width = width.saturating_sub(indent);
+    let quiet = kind(item) == "text" && selectable(item) && width > 1 && !r.has_children && fold(item).is_none()
         && !item["command"].is_string() && !item["detail_panel"].is_object()
         && ["actions", "column_actions", "menu"].iter().all(|key| !item[*key].as_array().is_some_and(|a| !a.is_empty()))
-        && body_lines(item, width.saturating_sub((r.depth * 2) as u16)).len() > 1
+        && body_lines(item, width).len() > 1;
+    let gutter = u16::from(quiet);
+    TextLayout { indent, gutter, width: width.saturating_sub(gutter) }
 }
 
 /// A row's height; a composer's follows its draft (it grows as you type, up to its `rows`); a folding row's its
@@ -147,7 +157,8 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
         return block_lines(&r.item, width, r.depth, unfolded(r, st)).len().clamp(1, u16::MAX as usize) as u16;
     }
-    lines(&r.item, width.saturating_sub(u16::from(quiet_text(r, width))), icons)
+    let width = if kind(&r.item) == "text" { text_layout(r, width).width } else { width };
+    lines(&r.item, width, icons)
 }
 
 /// A text row's or message block's text as lines of (text, style tag), before folding: markdown through the shared
@@ -399,7 +410,12 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     let list = &rows[pinned..first_bottom];
 
     // Scroll so the selection is visible, in lines.
-    let heights: Vec<u32> = list.iter().map(|r| row_lines(r, st, area.width.saturating_sub(1), icons) as u32).collect();
+    // Measure at the width we will actually paint. Only a real overflow reserves a scrollbar cell.
+    let measure = |width| list.iter().map(|r| row_lines(r, st, width, icons) as u32).collect::<Vec<_>>();
+    let mut heights = measure(area.width);
+    if heights.iter().sum::<u32>() > u32::from(area.height) {
+        heights = measure(area.width.saturating_sub(1));
+    }
     let total: u32 = heights.iter().sum();
     let mut top = st.top.min(u32::MAX as usize) as u32;
     if v["follow"] == true && !st.manual_scroll && !(st.sel >= pinned && st.sel < first_bottom) {
@@ -881,30 +897,20 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
 
 #[allow(clippy::too_many_arguments)]
 fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
-    let quiet = quiet_text(r, row.width);
-    let gutter = row.x;
-    let row = if quiet { Rect { x: row.x + 1, width: row.width - 1, ..row } } else { row };
-    draw_row_inner(buf, row, r, selected && !quiet, chip, i, skip, hits, pal, icons, comp, open);
+    let text = text_layout(r, row.width);
+    draw_row_inner(buf, row, r, selected && text.gutter == 0, chip, i, skip, hits, pal, icons, comp, open);
     let item = &r.item;
-    if quiet {
-        if selectable(item) { hits.rows.push((Rect { x: gutter, width: 1, ..row }, i)); }
-        if selected {
-            let drawn = body_lines(item, row.width.saturating_sub((r.depth * 2) as u16)).len().min(u16::MAX as usize) as u16;
-            for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
-                buf.set_string(gutter, row.y + dy, "▎", pal.style(Some("accent")));
-            }
-        }
-    }
     let kind = kind(item);
     if kind == "message" || fold(item).is_some() || kind == "separator" || kind == "composer" { return; }
     let joins = if kind == "text" && item["wrap"] == true && item["format"] != "markdown" {
-        super::panel_selection::wrapped_joins(item["text"].as_str().unwrap_or(""), row.width.saturating_sub((r.depth * 2) as u16))
+        super::panel_selection::wrapped_joins(item["text"].as_str().unwrap_or(""), text.width)
     } else { Vec::new() };
     let drawn = if kind == "text" {
-        body_lines(item, row.width.saturating_sub((r.depth * 2) as u16)).len().min(u16::MAX as usize) as u16
+        body_lines(item, text.width).len().min(u16::MAX as usize) as u16
     } else { lines(item, row.width, icons) };
     for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
-        let prefix = if matches!(kind, "text" | "header") { (r.depth * 2) as u16 } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
+        if selected && text.gutter > 0 { buf.set_string(row.x, row.y + dy, "▎", pal.style(Some("accent"))); }
+        let prefix = if kind == "text" { text.indent + text.gutter } else if kind == "header" { text.indent } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
         let x = row.x.saturating_add(prefix).min(row.right());
         let right = hits.actions.iter().filter(|(r, _, _)| r.y == row.y + dy).map(|(r, _, _)| r.x.saturating_sub(1)).min().unwrap_or(row.right());
         let rect = Rect::new(x, row.y + dy, right.saturating_sub(x), 1);
@@ -980,9 +986,10 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             // Formatted text (feature markdown): the shared layout, styled through the palette.
             let base=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{Style::new().fg(pal.text)};
             if selectable(item){hits.rows.push((row,i));}
-            let lines=crate::ui_model::markdown::lines(text,row.width.saturating_sub(indent) as usize);
+            let layout = text_layout(r, row.width);
+            let lines=crate::ui_model::markdown::lines(text,layout.width as usize);
             for (dy,line) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){
-                let mut x=row.x+indent;
+                let mut x=row.x+layout.indent+layout.gutter;
                 for (t,st) in line {
                     let style=markdown_style(base, st, pal);
                     let style=if selected {style.patch(pal.selected())}else{style};
@@ -996,8 +1003,9 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
         "text" => {
             let style=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{pal.style(Some("muted"))};
             if selectable(item){hits.rows.push((row,i));}
-            let lines=if item["wrap"]==true {wrap_text(text,row.width.saturating_sub(indent))}else{vec![text.into()]};
-            for (dy,text) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){buf.set_string(row.x+indent,y+dy as u16,truncate(text,w.saturating_sub(indent as usize)),style);}
+            let layout = text_layout(r, row.width);
+            let lines=if item["wrap"]==true {wrap_text(text,layout.width)}else{vec![text.into()]};
+            for (dy,text) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){buf.set_string(row.x+layout.indent+layout.gutter,y+dy as u16,truncate(text,layout.width as usize),style);}
         },
         k => {
             let base = if selected { pal.selected() } else { Style::new() };
@@ -1601,6 +1609,37 @@ mod tests {
             });
             assert!(!all.contains('▎'), "the marker is chrome, not copied text");
             assert_eq!(all, expected, "the gutter must not replace or truncate body text");
+        }
+    }
+
+    #[test]
+    fn nested_passive_text_height_and_paint_include_indent_and_gutter() {
+        let source = "aaaaaa bbbbb cccccc ddddd";
+        for format in ["plain", "markdown"] {
+            let child = json!({"type":"text","focusable":true,"wrap":true,"format":format,"text":source});
+            let value = Arc::new(json!({"items":[{"text":"parent","expanded":true,"children":[child]}]}));
+            let icons = Icons::new(None, false);
+            let wanted = height(&value, &State::default(), 14, &icons);
+            assert_eq!(wanted, 5, "parent plus four body lines at 14 - 2 indent - 1 gutter");
+            let area = Rect::new(0, 0, 14, wanted);
+            let mut buf = Buffer::empty(area);
+            let hits = render(&mut buf, area, &value, &mut State::default(), false, &Palette::default(), &icons, None);
+            assert_eq!(hits.text.lines.len(), 5, "height and painter must agree, without a phantom scrollbar");
+            let copied = hits.text.selected(&super::super::scrollback::Selection {
+                anchor: super::super::scrollback::Pos { row: 1, col: 0 },
+                head: super::super::scrollback::Pos { row: hits.text.lines.len() - 1, col: u16::MAX },
+                dragged: true, ..Default::default()
+            });
+            assert_eq!(copied.split_whitespace().collect::<Vec<_>>().join(" "), source, "full copied body, {format}");
+            if format == "plain" { assert_eq!(copied, source, "wrapped plain text keeps its copy joins"); }
+            let drawn = (0..wanted).map(|y| (0..14).map(|x| buf[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>().join("\n");
+            for word in source.split_whitespace() { assert!(drawn.contains(word), "missing {word} from {format}: {drawn}"); }
+
+            let mut scrolled = Buffer::empty(Rect::new(0, 0, 14, 3));
+            let mut state = State { manual_scroll: true, top: usize::MAX, ..Default::default() };
+            render(&mut scrolled, Rect::new(0, 0, 14, 3), &value, &mut state, false, &Palette::default(), &icons, None);
+            let tail = (0..3).flat_map(|y| (0..13).map(move |x| (x, y))).map(|p| scrolled[p].symbol()).collect::<String>();
+            assert!(tail.contains("ddddd"), "the tail remains reachable with a real scrollbar");
         }
     }
 
