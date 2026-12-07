@@ -831,7 +831,8 @@ class AgentPane(unittest.TestCase):
         self.feed(snapshot({
             ('child', 'review'): {'parent': None, 'items': 'scoped'},
             ('tool', 'root-tool'): {'position': 1, 'title': 'read', 'status': 'completed', 'input': {'path': 'ROOT FILE'}},
-            ('tool', 'child-tool'): {'position': 2, 'child': 'review', 'title': 'read', 'status': 'completed', 'input': {'path': 'CHILD FILE'}},
+            ('message', 'child-thought'): {'position': 2, 'child': 'review', 'role': 'thought', 'content': text('CHILD THINKING')},
+            ('tool', 'child-tool'): {'position': 3, 'child': 'review', 'title': 'read', 'status': 'completed', 'input': {'path': 'CHILD FILE'}},
         }))
         parent_table = json.dumps(self.agents.tools_panel(self.core.resources['r2'], 'root-tool'))
         self.assertIn('ROOT FILE', parent_table)
@@ -841,6 +842,8 @@ class AgentPane(unittest.TestCase):
         self.assertIn('CHILD FILE', child)
         self.assertNotIn('ROOT FILE', child)
         self.assertNotIn('agents.tools', child)
+        self.assertNotIn('agents.thinking', child)
+        self.assertIn('CHILD THINKING', child)
         self.core.resources['r2']['available'] = False
         self.agents.publish_panel(self.core.resources['r2'])
         self.assertIn('may be stale', json.dumps(self.core.live['agents-children-r2']))

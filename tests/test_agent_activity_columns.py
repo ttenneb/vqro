@@ -1,4 +1,5 @@
 """Relay-52: exact short durations, labelled timing provenance and cross-table link data."""
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -46,6 +47,55 @@ class ActivityColumns(unittest.TestCase):
             self.assertFalse(any(a.get('args', {}).get('with') == 'system' for a in t.tool_row('r', value).get('actions', [])))
         relative = t.tool_row('r', {'title': 'read', 'input': {'path': 'relative'}})
         self.assertFalse(any(a['text'] == 'open' for a in relative.get('actions', [])))
+
+    def test_link_cell_actions_open_the_other_popup_and_preserve_keyboard_actions(self):
+        entities = {key: (1, value) for key, value in thinking.fixture().items()}
+        turns, _ = t.thinking_turns(entities)
+        thought = t.thinking_table(turns['a'], 'Thinking', resource='r2')
+        activity = t.tools_table(t.tool_runs(entities)['t1'], 'Activity', resource='r2')
+        for panel, expected_command, target_row, run in ((thought, 'agents.tools', 't:t1', 't1'),
+                                                        (activity, 'agents.thinking', 'th:a', 'a')):
+            row = panel['items'][0]
+            index = next(i for i, c in enumerate(panel['columns']) if c['label'] == 'Link')
+            action = row['column_actions'][index]
+            self.assertEqual(len(row['column_actions']), len(row['columns']))
+            self.assertEqual(action['command'], expected_command)
+            self.assertEqual(action['args'], {'resource': 'r2', 'selected_resource': 'r2', 'run': run, 'row': target_row})
+            self.assertIn(action, row['actions'])
+            self.assertEqual(row['column_styles'][index], 'link')
+            self.assertNotIn('column_actions', panel.get('requires', []))
+        names = t.Names({'r2': {'kind': 'agent'}}, 'r2')
+        rows = t.rows(entities, names)
+        group = next(r for r in rows if r.get('id') == 'g:t1')
+        self.assertEqual(group['children'][1]['column_actions'][-1]['command'], 'agents.thinking')
+        dropdown = next(r for r in rows if r.get('id') == 'thinking:a')
+        self.assertEqual(dropdown['children'][1]['column_actions'][-1]['command'], 'agents.tools')
+
+    def test_multi_target_link_cells_offer_small_menus(self):
+        values = thinking.fixture()
+        values['tool', 'extra'] = {'position': 2, 'title': 'read'}
+        entities = {key: (1, value) for key, value in values.items()}
+        turns, _ = t.thinking_turns(entities)
+        row = t.thinking_table(turns['a'], 'Thinking', resource='r2')['items'][0]
+        self.assertIsInstance(row['column_actions'][-1], list)
+        self.assertEqual([a['args']['row'] for a in row['column_actions'][-1]], ['t:extra', 't:t1'])
+        self.assertTrue(all(a in row['actions'] for a in row['column_actions'][-1]))
+
+    def test_same_panel_reveal_uses_the_local_client_primitive(self):
+        row = {'columns': ['1', '2'], 'column_styles': ['dim', 'dim']}
+        t.link_actions(row, {'__links__': [{'kind': 'tools', 'id': 't:other', 'number': 2, 'run': 'unused'}]}, 'r2', 'tools')
+        self.assertEqual(row['column_actions'][-1], {'text': 'Turn 2', 'command': 'client.panel',
+                                                   'args': {'action': 'reveal', 'row': 't:other'}})
+
+    def test_large_link_sets_stay_within_existing_panel_and_popup_budgets(self):
+        values = {('message', 'a'): {'position': 0, 'role': 'thought', 'content': [{'type': 'text', 'text': 'THINK'}]}}
+        values.update({('tool', str(i) + 'x' * 100): {'position': i + 1, 'title': 'read'} for i in range(200)})
+        entities = {key: (1, value) for key, value in values.items()}
+        rows = t.rows(entities, t.Names({'r2': {'kind': 'agent'}}, 'r2'))
+        self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), t.BUDGET)
+        turns, _ = t.thinking_turns(entities)
+        popup = t.thinking_table(turns['a'], 'Thinking', resource='r2')
+        self.assertLess(len(json.dumps(popup, ensure_ascii=False).encode()), t.TABLE_BYTES + 2048)
 
     def test_turn_id_and_link_numbers_are_bidirectional_until_next_thinking(self):
         values = thinking.fixture()

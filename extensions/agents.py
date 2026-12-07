@@ -517,7 +517,7 @@ def selected_panel(content):
             if (str(node.get('command') or '').startswith('agents.') and isinstance(args, dict)
                     and isinstance(args.get('resource'), str) and args['resource']):
                 node['args'] = dict(args, selected_resource=args['resource'])
-            for key in ('items', 'children', 'menu', 'actions', 'toolbar', 'options', 'fallback',
+            for key in ('items', 'children', 'menu', 'actions', 'column_actions', 'toolbar', 'options', 'fallback',
                         'rows', 'pages', 'buttons', 'chips', 'title_actions', 'composer_buttons'):
                 if key in node:
                     mark(node[key])
@@ -912,7 +912,8 @@ class Agents:
             return {"title": title, "items": [{"type": "text", "style": "dim", "text": "This agent doesn't stream its conversation."}]}
         with c.lock:
             run = agent_transcript.tool_runs(agent_work.transcript_entities(c.view.entities)).get(run_id, [])
-        return selected_panel(agent_transcript.tools_table(run, title, session.get("cwd") if isinstance(session.get("cwd"), str) else None))
+        return selected_panel(agent_transcript.tools_table(run, title, session.get("cwd") if isinstance(session.get("cwd"), str) else None,
+                                                          resource=r["id"]))
 
     def tools_table(self, args):
         """agents.tools {resource, run}: open the turn's tools table (republished while open, like the ⚙ popup)."""
@@ -921,13 +922,16 @@ class Agents:
         run = args.get("run")
         if not isinstance(run, str) or not run or len(run) > 256:
             raise VqroError("which turn? (run: its first tool id)", "invalid")
+        row = args.get("row")
+        if row is not None and (not isinstance(row, str) or not row or len(row) > 512):
+            raise VqroError("row must be a nonempty row id (at most 512 characters)", "invalid")
         target = "agents-tools-" + r["id"]
         with self.lock:
             self.open_tools[r["id"]] = run
             content = self.tools_panel(r, run)
             self.ext.publish(target, content)
             self.published_tools[r["id"]] = content
-        return {"client": {"popup": {"view": target, "width": 120}}}
+        return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row is not None else {})}}}
 
     def thinking_panel(self, r, run_id):
         """The Thinking popup uses the same retained conversation and table component as Activity."""
@@ -937,7 +941,8 @@ class Agents:
             with conversation.lock:
                 turns, _ = agent_transcript.thinking_turns(agent_work.transcript_entities(conversation.view.entities))
                 steps = turns.get(run_id, [])
-        return selected_panel(agent_transcript.thinking_table(steps, "Thinking · " + label(r.get("name") or "Agent") + " " + r["id"]))
+        return selected_panel(agent_transcript.thinking_table(steps, "Thinking · " + label(r.get("name") or "Agent") + " " + r["id"],
+                                                             resource=r["id"]))
 
     def thinking_table(self, args):
         """agents.thinking {resource, run}: one turn's live, read-only Thinking table."""
@@ -946,13 +951,16 @@ class Agents:
         run = args.get("run")
         if not isinstance(run, str) or not run or len(run) > 256:
             raise VqroError("which turn? (run: its first thinking message id)", "invalid")
+        row = args.get("row")
+        if row is not None and (not isinstance(row, str) or not row or len(row) > 512):
+            raise VqroError("row must be a nonempty row id (at most 512 characters)", "invalid")
         target = "agents-thinking-" + r["id"]
         with self.lock:
             self.open_thinking[r["id"]] = run
             content = self.thinking_panel(r, run)
             self.ext.publish(target, content)
             self.published_thinking[r["id"]] = content
-        return {"client": {"popup": {"view": target, "width": 120}}}
+        return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row is not None else {})}}}
 
     def startup_panel(self, r, category):
         """A retained category's ordinary table/detail popup; never invokes the native runtime."""
@@ -1360,6 +1368,13 @@ class Agents:
                 for key in ("actions", "menu"):
                     if isinstance(item.get(key), list):
                         item[key] = [entry for entry in item[key] if entry.get("command") not in ("agents.tools", "agents.thinking")]
+                if isinstance(item.get("column_actions"), list):
+                    for index, cell in enumerate(item["column_actions"]):
+                        choices = cell if isinstance(cell, list) else [cell] if isinstance(cell, dict) else []
+                        kept = [action for action in choices if action.get("command") not in ("agents.tools", "agents.thinking")]
+                        item["column_actions"][index] = (kept if isinstance(cell, list) else kept[0]) if kept else None
+                        if not kept and index < len(item.get("column_styles", [])):
+                            item["column_styles"][index] = "dim"
                 if isinstance(item.get("children"), list):
                     inline_only(item["children"])
                 fallback = item.get("fallback")

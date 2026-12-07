@@ -129,6 +129,23 @@ def link_text(value):
     return ", ".join(str(link["number"]) for link in value.get("__links__", []))
 
 
+def link_actions(row, value, resource, kind):
+    """Optional cell affordance plus the same keyboard actions; plain cells remain a complete fallback."""
+    if not resource or not value.get("__links__"):
+        return
+    actions = []
+    for link in value["__links__"]:
+        if link["kind"] == kind:
+            command, args = "client.panel", {"action": "reveal", "row": link["id"]}
+        else:
+            command = "agents." + link["kind"]
+            args = {"resource": resource, "selected_resource": resource, "run": link["run"], "row": link["id"]}
+        actions.append({"text": "Turn " + str(link["number"]), "command": command, "args": args})
+    row["column_actions"] = [None] * (len(row["columns"]) - 1) + [actions[0] if len(actions) == 1 else actions]
+    row["column_styles"][-1] = "link"
+    row["actions"] = row.get("actions", []) + actions
+
+
 def plural(n):
     return "line" if n == 1 else "lines"
 
@@ -672,6 +689,7 @@ def group_row(steps, cwd=None, resource=None):
         row["columns"].append(link_text(value))
         row["column_styles"].append("dim")
         row["column_sort"].append(link_text(value))
+        link_actions(row, value, resource, "tools")
         row.pop("badges", None)  # status/time/size are cells, not distant right-aligned chips
         children.append(row)
     # One Activity is one row, which the panel budget can't split: keep its newest steps within ACTIVITY_BYTES and say
@@ -772,7 +790,7 @@ THINKING_COLUMNS = [{"width": 7, "align": "right", "sortable": True},
                     {"width": 7, "sortable": True}, {"width": "fill", "sortable": True}, {"width": 10, "sortable": True}]
 
 
-def thinking_step(eid, value):
+def thinking_step(eid, value, resource=None):
     row = thought_step(eid, value["__thought__"])
     first = clip(plain(next((line.strip() for line in value["__thought__"].split("\n") if line.strip()), "")), STEP_BYTES)
     number, at = value["__step__"], value.get("at_ms")
@@ -782,14 +800,15 @@ def thinking_step(eid, value):
     if row.get("copy"):
         row["actions"] = [{"text": "copy", "command": "client.copy"}]
         row["menu"] = [{"label": "Copy thinking", "command": "client.copy"}]
+    link_actions(row, value, resource, "thinking")
     return row
 
 
-def thinking_table(steps, title):
+def thinking_table(steps, title, resource=None):
     """The existing table popup, with one literal expandable/copyable row per thinking step."""
     items, size = [], 0
     for index, (eid, value) in enumerate(steps):
-        row = thinking_step(eid, value)
+        row = thinking_step(eid, value, resource)
         size += len(json.dumps(row, ensure_ascii=False).encode())
         if size > TABLE_BYTES:
             items.append({"type": "text", "style": "dim",
@@ -808,7 +827,7 @@ def thinking_group(steps, resource, view):
     action = {"text": "Table", "command": "agents.thinking",
               "args": {"run": first, "resource": resource, "selected_resource": resource}}
     children = [{"text": "Turn ID · Time · Step · Link", "columns": ["Turn ID", "Time", "Step", "Link"], "style": "heading",
-                 "focusable": False, "table_header": True}] + [thinking_step(eid, value) for eid, value in steps]
+                 "focusable": False, "table_header": True}] + [thinking_step(eid, value, resource) for eid, value in steps]
     return {"id": "thinking:" + first, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
             "style": "dim", "actions": [action],
             "menu": [{"label": "Thinking of this turn as a table…", "command": action["command"], "args": action["args"]}],
@@ -841,7 +860,7 @@ def tool_runs(entities):
     return runs
 
 
-def tools_table(run, title, cwd=None):
+def tools_table(run, title, cwd=None, resource=None):
     """A turn's tools as a table popup (mockup Screen C): labelled columns, Show/Tool facets, sorts, search; each row is
     the tool line (opens in place, [open]/[copy]). Bounded to TABLE_BYTES, in order, then a count of the rest."""
     items, size = [], 0
@@ -873,6 +892,7 @@ def tools_table(run, title, cwd=None):
         row["column_styles"].append("dim")
         if stamp is not None:
             row["sort"]["started"] = stamp
+        link_actions(row, value, resource, "tools")
         size += len(json.dumps(row, ensure_ascii=False).encode())
         if size > TABLE_BYTES:
             items.append({"type": "text", "style": "dim", "text": f"… {len(run) - i} more tools not shown here (pane limit)"})

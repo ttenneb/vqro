@@ -135,8 +135,14 @@ class ThinkingTurns(unittest.TestCase):
         fixture = source.AgentPane(); fixture.setUp(); self.addCleanup(fixture.doCleanups)
         fixture.feed(source.snapshot(self.values))
         core, app = fixture.core, fixture.agents
-        reply = core.handlers['agents.thinking']({'resource': 'r2', 'run': 'a'})
+        reply = core.handlers['agents.thinking']({'resource': 'r2', 'run': 'a', 'row': 'th:b'})
         self.assertEqual(reply['client']['popup']['view'], 'agents-thinking-r2')
+        self.assertEqual(reply['client']['popup']['reveal'], 'th:b')
+        tools = core.handlers['agents.tools']({'resource': 'r2', 'run': 't1', 'row': 't:t2'})
+        self.assertEqual(tools['client']['popup']['reveal'], 't:t2')
+        for command, run in (('agents.tools', 't1'), ('agents.thinking', 'a')):
+            with self.assertRaises(Exception):
+                core.handlers[command]({'resource': 'r2', 'run': run, 'row': []})
         self.assertIn('view/agents-thinking-r2', core.entries)
         panel = app.thinking_panel(core.resources['r2'], 'a')
         self.assertEqual([r['columns'][0] for r in panel['items']], ['1', '3', '5', '6'])
