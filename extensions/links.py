@@ -7,13 +7,16 @@ choice (D17):
 - a URL goes to the platform's opener (`xdg-open`, macOS `open`, Windows `start`; D12);
 - a file opens in `$VISUAL`/`$EDITOR` (else `vi`) in a split beside the pane (`panes.split` with argv), at its
   line when one was given (`+LINE`, which vi, vim, nvim, nano, emacs and helix accept);
-- a directory goes to the opener too.
+- a directory goes to the opener too;
+- with `with: "system"`, an existing file or directory goes to the opener instead of an editor split, without
+  requiring a pane context (absolute paths need no context; relative paths resolve as below).
 Relative paths resolve against the terminal's current folder (`resource.cwd`, the foreground process's when the
 backend reports it), else the layout's folder. Files are looked for on this extension's host (the core's).
 
 `doc/settings/links` `{opener?: argv, editor?: argv}` overrides both programs (argv lists; the link is appended).
-Commands: `links.open {link?}` (else the context's link). Only a user's click or menu choice opens anything: agents'
-tool calls never open files by themselves (the human's AS10e answer).
+Commands: `links.open {link?, with?: "system"}` (else the context's link). Omit `with` for the defaults above;
+unknown `with` values are `invalid`, and missing paths are `not_found`. Only a user's click or menu choice opens
+anything: agents' tool calls never open files by themselves (the human's AS10e answer).
 """
 import os
 import shlex
@@ -79,8 +82,10 @@ def resolve(path, ctx, args):
     return os.path.normpath(os.path.join(base, path))
 
 
-@ext.command("links.open", "Open a link from a terminal pane: a URL in the browser, a file in an editor split (args: link)")
+@ext.command("links.open", 'Open a link: a URL/folder in the system app, a file in an editor split (args: link, with?: "system")')
 def open_link(args):
+    if "with" in args and args["with"] != "system":
+        raise VqroError('unknown link opener (with must be "system" or omitted)', "invalid")
     ctx = args.get("context") or {}
     link = args.get("link") or ctx.get("link")
     if not isinstance(link, dict) or link.get("kind") not in ("url", "path") or not isinstance(link.get("text"), str) or not link["text"]:
@@ -92,6 +97,8 @@ def open_link(args):
         return launch(opener() + [path], path)
     if not os.path.isfile(path):
         raise VqroError(f"no such file: {path}", "not_found")
+    if args.get("with") == "system":
+        return launch(opener() + [path], path)
     line = link.get("line")
     argv = editor() + ([f"+{line}"] if isinstance(line, int) and line > 0 else []) + [path]
     if "path" not in ctx:

@@ -4,6 +4,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from test_workspace_tabs import Core, load
 from vqro_ext import VqroError
@@ -72,6 +73,73 @@ class Links(unittest.TestCase):
         self.assertEqual(tab["split"], "h")
         self.assertEqual(tab["children"][0], {"view": "term-r0"})
         self.assertEqual(out, {"client": {"focus": {"view": tab["children"][1]["view"]}}})
+
+    def test_system_opens_absolute_files_and_folders_without_a_pane(self):
+        for name in ("src/main.rs", "src"):
+            for context in ({}, self.ctx({"kind": "path", "text": name})):
+                with self.subTest(name=name, context=context):
+                    path = os.path.join(self.dir.name, *name.split("/"))
+                    before = self.core.value("layout/main")
+                    calls = list(self.core.calls)
+                    receipt = {"opened": path, "with": sys.executable}
+                    with mock.patch.dict(self.core.handlers["links.open"].__globals__,
+                                         launch=mock.Mock(return_value=receipt)):
+                        out = self.core.handlers["links.open"]({
+                            "link": {"kind": "path", "text": path, "line": 12},
+                            "with": "system", "context": context})
+                        self.core.handlers["links.open"].__globals__["launch"].assert_called_once_with(
+                            self.core.value("doc/settings/links")["opener"] + [path], path)
+                    self.assertEqual(out, receipt)
+                    self.assertEqual(self.core.value("layout/main"), before)
+                    self.assertEqual(self.core.calls, calls)
+
+    def test_system_relative_paths_keep_resource_and_layout_resolution(self):
+        self.core.apply([{"op": "set", "key": "doc/layout/main", "value": {"cwd": self.dir.name}}], "folder")
+        for context in ({"resource": "r0"}, {"layout": "main"}):
+            with self.subTest(context=context):
+                path = os.path.join(self.dir.name, "src", "main.rs")
+                with mock.patch.dict(self.core.handlers["links.open"].__globals__, launch=mock.Mock()) as namespace:
+                    self.core.handlers["links.open"]({"link": {"kind": "path", "text": "src/main.rs"},
+                                                       "with": "system", "context": context})
+                    namespace["launch"].assert_called_once_with(
+                        self.core.value("doc/settings/links")["opener"] + [path], path)
+                self.assertFalse(any(method == "resource.spawn" for method, _ in self.core.calls))
+
+    def test_system_missing_file_is_not_found_without_launching(self):
+        before = self.core.value("layout/main")
+        for text in (os.path.join(self.dir.name, "missing"), "missing"):
+            with self.subTest(text=text), mock.patch.dict(
+                    self.core.handlers["links.open"].__globals__, launch=mock.Mock()) as namespace:
+                with self.assertRaises(VqroError) as error:
+                    self.core.handlers["links.open"]({"link": {"kind": "path", "text": text},
+                                                       "with": "system", "context": {"resource": "r0"}})
+                self.assertEqual(error.exception.kind, "not_found")
+                namespace["launch"].assert_not_called()
+        self.assertEqual(self.core.value("layout/main"), before)
+
+    def test_unknown_with_is_invalid_and_never_falls_back(self):
+        links = ({"kind": "url", "text": "https://example.org"},
+                 {"kind": "path", "text": "src/main.rs"},
+                 {"kind": "path", "text": "src"},
+                 {"kind": "path", "text": "missing"})
+        before = self.core.value("layout/main")
+        for link in links:
+            for value in ("editor", "unknown", "", None, False, [], {}):
+                with self.subTest(link=link, value=value), mock.patch.dict(
+                        self.core.handlers["links.open"].__globals__, launch=mock.Mock()) as namespace:
+                    with self.assertRaises(VqroError) as error:
+                        self.core.handlers["links.open"]({"link": link, "with": value, "context": self.ctx(link)})
+                    self.assertEqual(error.exception.kind, "invalid")
+                    namespace["launch"].assert_not_called()
+        self.assertEqual(self.core.value("layout/main"), before)
+        self.assertFalse(any(method == "resource.spawn" for method, _ in self.core.calls))
+
+    def test_default_file_open_still_requires_a_pane(self):
+        path = os.path.join(self.dir.name, "src", "main.rs")
+        with self.assertRaises(VqroError) as error:
+            self.core.handlers["links.open"]({"link": {"kind": "path", "text": path}})
+        self.assertEqual(error.exception.kind, "invalid")
+        self.assertFalse(any(method == "resource.spawn" for method, _ in self.core.calls))
 
     def test_a_missing_file_says_so_and_changes_nothing(self):
         before = self.core.value("layout/main")
