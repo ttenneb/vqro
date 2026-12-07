@@ -1,5 +1,5 @@
 // No provider/runtime is started: drive the real plugin against the private Python checker CLI.
-import plugin from "../../integrations/pi/vqro-testing";
+const { default: plugin } = await import(process.argv[3] || "../../integrations/pi/vqro-testing");
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 

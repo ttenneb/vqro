@@ -718,13 +718,8 @@ class Tier1:
                                      str(skill): 'tier1/skills/vqro-setup-testing/SKILL.md'})
                 for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'tests.json'):
                     files[name] = HERE / name
-                for source in (HERE / 'manifests').glob('*.json'):
-                    files['manifests/' + source.name] = source
-                tests = HERE / 'tests'
-                if tests.is_dir():
-                    for source in tests.rglob('*'):
-                        if source.is_file():
-                            files[str(source.relative_to(HERE)).replace(os.sep, '/')] = source
+                # These are checker runtime bytes, not a snapshot of the setup under test.
+                # Installed manifests/suites stay installed, independent of their cardinality.
         bundle = stage_bundle(root, nonce, files, executables=executable)
         params['argv'] = [str(bundle['paths'][replacements[arg]])
                           if (index == 1 or index >= controlled_from) and arg in replacements else arg
@@ -733,8 +728,6 @@ class Tier1:
                              VQRO_TIER1_MANIFEST_SHA256=bundle['manifest_sha256'])
         if runtime == 'claude':
             params['env']['VQRO_CLAUDE_STATE'] = str(bundle['root'] / 'hook-state')
-        if 'VQRO_TESTING_EXTENSIONS_DIR' in params['env']:
-            params['env']['VQRO_TESTING_EXTENSIONS_DIR'] = str(bundle['root'])
         return params
 
     def spawn(self, runtime, argv, settings, cwd, account, *, launcher_argv=None, descriptor=None, restoring=False, provider=None, artifact_root=None):

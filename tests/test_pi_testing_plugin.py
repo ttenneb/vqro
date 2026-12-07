@@ -63,6 +63,12 @@ class PiTestingPluginTests(unittest.TestCase):
                 path.mkdir()
             for name in ("testing_unit.py", "testing_setup.py", "vqro_testing.py", "vqro_process.py", "vqro_transport.py"):
                 shutil.copyfile(ROOT / "extensions" / name, extensions / name)
+            sealed = root / 'sealed-runtime'
+            (sealed / 'tier1').mkdir(parents=True)
+            for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'vqro_transport.py'):
+                shutil.copyfile(ROOT / 'extensions' / name, sealed / name)
+            staged_plugin = sealed / 'tier1/vqro-testing.ts'
+            shutil.copyfile(ROOT / 'integrations/pi/vqro-testing.ts', staged_plugin)
             (extensions / "manifests").mkdir()
             image = root / "fixture-image"
             image.write_text("#!/bin/sh\nexit 0\n")
@@ -105,7 +111,7 @@ class PiTestingPluginTests(unittest.TestCase):
                    "VQRO_TESTING_EXTENSIONS_DIR": str(extensions), "VQRO_TESTING_SOCKET": str(endpoint), "VQRO_TESTING_STATE_DIR": str(state)}
 
             def drive(action):
-                result = subprocess.run([shutil.which("bun"), "run", "tests/fixtures/pi_testing_contract_driver.ts", action],
+                result = subprocess.run([shutil.which("bun"), "run", "tests/fixtures/pi_testing_contract_driver.ts", action, staged_plugin.as_uri()],
                                         env=env, cwd=ROOT, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return json.loads(result.stdout)
@@ -140,6 +146,11 @@ class PiTestingPluginTests(unittest.TestCase):
                 self.assertEqual(receipt["setup_id"], changed["status"]["setup_id"])
                 self.assertEqual(receipt["generation"], changed["status"]["generation"])
                 self.assertEqual(receipt["instance"], changed["status"]["instance"])
+                self.assertEqual(receipt['instance']['extensions_dir'], str(extensions))
+                self.assertIn(str(extensions), receipt['inputs'])
+                self.assertFalse((sealed/'sample.py').exists())
+                self.assertFalse((sealed/'tests').exists())
+                self.assertFalse((sealed/'manifests').exists())
                 # Record an explicit Integration explanation through the real policy helper.
                 observed = store.read()
                 store.skip(observed["fingerprint"], snapshot, "integration", "private model-free fixture")

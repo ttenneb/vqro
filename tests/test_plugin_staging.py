@@ -133,7 +133,7 @@ class Staging(unittest.TestCase):
         expected = {row['path']: row for row in receipt['assets']}
         self.assertEqual(set(expected), compiler.PI_ASSETS)
         self.assertEqual(expected[compiler.PI_ENTRY]['sha256'], '0b6c2d40eae5e63575223b2e46667cb443b250f3567f74434d8ba337fabf5752')
-        self.assertEqual(expected['integrations/pi/vqro-testing.ts']['sha256'], '51ac1cf7b5d0205e9fc5764e88f3b2bca2965095fee3e6a18b5a6461a80c1c67')
+        self.assertEqual(expected['integrations/pi/vqro-testing.ts']['sha256'], 'cb22ed0f6475a95ee5430e9540741ac9e136535ec6bfd0ec41e0807784511d8f')
         self.f.install(platform='linux')
         catalogue = json.loads((self.f.destination / 'agent-integrations-assets.json').read_bytes())
         for runtime in ('pi', 'pi1'):

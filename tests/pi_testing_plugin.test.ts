@@ -3,6 +3,7 @@ import plugin, { installTesting } from "../integrations/pi/vqro-testing";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 function status(id = "a", generation = 0, patch: any = {}): any {
   return { setup_id: id.repeat(64), generation, require_unit: true, finish_ok: true,
@@ -102,6 +103,34 @@ else:
       expect(calls.filter(args => args.includes("--record"))).toHaveLength(1);
       expect(calls.every(args => !args.includes("--out"))).toBe(true);
       expect(calls.filter(args => args.includes("--setup-status"))).toHaveLength(4);
+    } finally {
+      for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  test("sealed runtime checks the selected installed setup instead of bundled assets", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-testing-sealed-"));
+    const names = ["VQRO_TESTING_EXTENSIONS_DIR", "VQRO_TESTING_STATE_DIR", "VQRO_TESTING_SOCKET"];
+    const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+    try {
+      const installed = join(root, "installed"), sealed = join(root, "sealed"), state = join(root, "state");
+      mkdirSync(installed); mkdirSync(sealed); mkdirSync(state); mkdirSync(join(sealed, "tier1"));
+      const staged = join(sealed, "tier1", "vqro-testing.ts");
+      writeFileSync(staged, readFileSync(new URL("../integrations/pi/vqro-testing.ts", import.meta.url)));
+      writeFileSync(join(installed, "testing_unit.py"), "raise RuntimeError('must use the sealed runtime, not installed executable code')\n");
+      const value = status("a", 0, { instance: {socket:"private:fixture", state_dir:state, extensions_dir:installed, epoch:"e"} });
+      writeFileSync(join(sealed, "testing_unit.py"), `import json, pathlib, sys\n(root:=pathlib.Path(__file__).parent).joinpath('calls').write_text(json.dumps({'script':__file__,'args':sys.argv[1:]}))\nprint(${JSON.stringify(JSON.stringify(value))})\n`);
+      const module = await import(pathToFileURL(staged).href);
+        process.env.VQRO_TESTING_EXTENSIONS_DIR = installed;
+        process.env.VQRO_TESTING_STATE_DIR = state;
+        process.env.VQRO_TESTING_SOCKET = "private:fixture";
+        const handlers = new Map<string, Function>();
+        module.default({ on: (name: string, fn: Function) => handlers.set(name, fn), registerTool() {}, registerCommand() {} });
+        await handlers.get("session_start")!({}, { hasUI: true, ui: { setStatus() {} } });
+        const call = JSON.parse(readFileSync(join(sealed, "calls"), "utf8"));
+        expect(call.script).toBe(join(sealed, "testing_unit.py"));
+        expect(call.args[call.args.indexOf("--extensions-dir")+1]).toBe(installed);
+        expect(call.args[call.args.indexOf("--state-dir")+1]).toBe(state);
     } finally {
       for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
       rmSync(root, { recursive: true, force: true });

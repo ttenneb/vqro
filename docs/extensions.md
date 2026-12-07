@@ -154,6 +154,11 @@ receipts are stale or NOT VERIFIED. OFF or genuinely unknown/unavailable policy 
 rule. Run-start policy labels are samples; public per-request context conveys observed policy changes without
 requesting another provider turn. Malformed policy is explicitly unknown, never inferred OFF.
 
+A restored tier-1 Pi launch seals only its checker runtime/plugin/skill, not the installed setup's manifests
+or Unit suites. The checker still receives the explicitly selected installed extensions directory, so new suites
+and later setup edits are assessed there rather than in a stale launch copy. Bundle cardinality is independent
+of the number of installed suites; the existing protected-bundle file/byte/path limits are unchanged.
+
 `test.setup.status {}` returns the current `setup_id`, observed `generation`, `require_unit`, explicit
 `policy_state` (`on`, `off`, `unknown`), Unit/Integration/Performance evidence and `finish_ok`. Unit is required only when armed: a current recorded Unit pass or an
 explicit current owner exception is then necessary, plus an Integration receipt or a nonempty skip explanation.

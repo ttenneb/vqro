@@ -78,7 +78,8 @@ class StagedRestore(unittest.TestCase):
                     if tier1.testing_args(tier1.HERE):
                         self.assertTrue({'tier1/vqro-testing.ts', 'tier1/skills/vqro-setup-testing/SKILL.md',
                                          'testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py'} <= names)
-                        self.assertEqual(spawn['env']['VQRO_TESTING_EXTENSIONS_DIR'], str(bundle))
+                        self.assertEqual(spawn['env']['VQRO_TESTING_EXTENSIONS_DIR'], str(tier1.HERE.resolve()))
+                        self.assertFalse(any(name.startswith(('tests/', 'manifests/')) for name in names))
 
     def test_local_missing_or_changed_bundle_refuses_before_dispatch(self):
         original = self.f.ext.prepare_spawn

@@ -312,7 +312,13 @@ export default function (pi: any, selectedContext?: SelectedTestingContext) {
     (existsSync(join(here, "..", "testing_unit.py")) ? join(here, "..") : join(here, "..", "..", "extensions")));
   const state = selectedContext ? selectedContext.state_dir : process.env.VQRO_TESTING_STATE_DIR || process.env.VQRO_STATE_DIR;
   const socket = selectedContext ? selectedContext.socket : process.env.VQRO_TESTING_SOCKET || process.env.VQRO_SOCKET;
-  const script = join(extensions, "testing_unit.py");
+  // A staged tier-1 launch seals the checker runtime beside this plugin, not the
+  // installed manifests/tests under assessment. Keep the selected setup path in
+  // --extensions-dir; never substitute the bundle as the setup being certified.
+  // Explicit installed-package contexts retain their exact no-discovery runtime selection.
+  const adjacent = join(here, "..", "testing_unit.py");
+  const script = selectedContext ? join(extensions, "testing_unit.py") :
+    existsSync(adjacent) ? adjacent : join(extensions, "testing_unit.py");
   const selectors = ["--extensions-dir", extensions, "--socket", socket || "", "--state-dir", state || ""];
   const rpc = process.argv.some((arg, index) => arg === "--mode=rpc" || arg === "--mode" && process.argv[index + 1] === "rpc");
   const scope = rpc ? ["--rpc-principal", process.env.VQRO_PRINCIPAL || ""] : [];

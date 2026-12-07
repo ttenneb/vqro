@@ -3,6 +3,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import sys
 import tempfile
@@ -112,6 +113,37 @@ class Tier1Tests(unittest.TestCase):
         self.assertEqual(env["VQRO_TESTING_EXTENSIONS_DIR"], str(tier1.HERE.resolve()))
         self.assertNotIn("VQRO_EXTENSION_TOKEN", env)
         self.assertFalse((self.home / ".pi").exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'sealed restore staging requires protected POSIX directories')
+    def test_testing_restore_stages_fixed_runtime_not_forty_installed_suites(self):
+        import tier1_assets
+        installed = self.home/'installed-extensions'
+        installed.mkdir()
+        for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'vqro_transport.py', 'tests.json'):
+            shutil.copyfile(EXT/name, installed/name)
+        (installed/'manifests').mkdir()
+        for i in range(45):
+            (installed/'manifests'/f'fixture-{i}.json').write_text('{}')
+            suite = installed/'tests'/f'fixture-{i}'
+            suite.mkdir(parents=True)
+            (suite/'test_installed.py').write_text('# installed setup, not a launch artifact\n')
+        selected = tier1.testing_args(EXT)
+        params = {'argv': ['python3', str(tier1.RUN), '--', 'pi', '-e', str(tier1.PI_PLUGIN), *selected],
+                  'env': {'VQRO_TESTING_EXTENSIONS_DIR': str(installed)}}
+        with patch.object(tier1, 'HERE', installed):
+            result = self.ext.stage_restore_params(params, 'pi', 'testing-many-suites', self.state,
+                                                   None, None, None, 3, selected)
+        manifest = json.loads(Path(result['env']['VQRO_TIER1_MANIFEST']).read_text())
+        paths = {item['path'] for item in manifest['files']}
+        self.assertEqual(tier1_assets.MAX_FILES, 64)
+        self.assertLess(len(paths), 64)
+        self.assertTrue({'tier1/vqro-testing.ts', 'testing_unit.py', 'testing_setup.py', 'vqro_testing.py',
+                         'vqro_process.py', 'vqro_transport.py'} <= paths)
+        self.assertFalse(any(path.startswith(('tests/', 'manifests/')) for path in paths))
+        self.assertEqual(result['env']['VQRO_TESTING_EXTENSIONS_DIR'], str(installed))
+        self.assertEqual(len(list((installed/'tests').iterdir())), 45)
+        (installed/'tests/fixture-0/test_installed.py').write_text('# changed after launch\n')
+        self.assertNotIn('tests/fixture-0/test_installed.py', paths)
 
     def test_pi_missing_testing_asset_does_not_stop_launch_and_warns_once(self):
         with tempfile.TemporaryDirectory(prefix="missing-tier1-testing-") as directory, patch("tier1.HERE", Path(directory)):
