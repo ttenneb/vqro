@@ -669,6 +669,11 @@ def thought_step(eid, text):
     return row
 
 
+def inline_table(command, args):
+    """One optional Table action shape for summary rows; clients without placement support keep their fallback."""
+    return {"suffix_position": "after_text", "actions": [{"text": "Table", "command": command, "args": args}]}
+
+
 def group_row(steps, cwd=None, resource=None, available=None):
     """A run of tool calls only, collapsed: count, time, failures and shared turn step numbers."""
     tools = steps
@@ -727,11 +732,10 @@ def group_row(steps, cwd=None, resource=None, available=None):
     badges = [{"text": f"{icon} {name}" + (f" ×{n}" if n > 1 else ""), "style": "error" if icon == "✗" else "ok" if icon == "✓" else "info" if icon == "…" else "dim"}
               for (icon, name), n in list(tally.items())[:6]]
     run = tools[0][0]
-    table = [{"text": "Table", "command": "agents.tools", "args": {"run": run,
-              **({"resource": resource, "selected_resource": resource} if resource else {})}}]  # this turn's tools as a table
-    return {"id": "g:" + run, "text": "Activity · " + " · ".join(summary), "badges": badges,
-            "suffix_position": "after_text",
-            "actions": table, "menu": [{"label": "Tools of this turn as a table…", **{k: table[0][k] for k in ("command", "args")}}],
+    table = inline_table("agents.tools", {"run": run,
+                         **({"resource": resource, "selected_resource": resource} if resource else {})})
+    return {"id": "g:" + run, "text": "Activity · " + " · ".join(summary), "badges": badges, **table,
+            "menu": [{"label": "Tools of this turn as a table…", **{k: table["actions"][0][k] for k in ("command", "args")}}],
             "child_table": {"columns": ACTIVITY_COLUMNS, "max_width": 128},
             "children": children, "expanded": False}
 
@@ -831,12 +835,12 @@ def thinking_table(steps, title, resource=None, available=None):
 
 def thinking_group(steps, resource, view, available=None):
     first = steps[0][0]
-    action = {"text": "Table", "command": "agents.thinking",
-              "args": {"run": first, "resource": resource, "selected_resource": resource}}
+    table = inline_table("agents.thinking", {"run": first, "resource": resource, "selected_resource": resource})
+    action = table["actions"][0]
     children = [{"text": "Turn ID · Time · Step · Link", "columns": ["Turn ID", "Time", "Step", "Link"], "style": "heading",
                  "focusable": False, "table_header": True}] + [thinking_step(eid, value, resource, available) for eid, value in steps]
     return {"id": "thinking:" + first, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
-            "style": "dim", "actions": [action],
+            "style": "dim", **table,
             "menu": [{"label": "Thinking of this turn as a table…", "command": action["command"], "args": action["args"]}],
             "child_table": {"columns": THINKING_COLUMNS}, "children": children,
             "expanded": view["thinking"] == "show"}
@@ -1397,7 +1401,7 @@ def startup_rows(value, resource=None):
                                      "columns": ["Name", "From", "Notes"], "table_header": True,
                                      "style": "heading", "focusable": False}] + inline,
                        "child_table": {"columns": STARTUP_COLUMNS, "max_width": 112},
-                       "actions": [{"text": "Table", **action(category)}],
+                       **inline_table(**action(category)),
                        "menu": [{"label": title + " as a table…", **action(category)}],
                        "expanded": DEFAULT_STARTUP_EXPANDED})
     # Keep every category's heading/action available. Full detail has its own popup
