@@ -103,7 +103,8 @@ class ViewModes(unittest.TestCase):
     def test_summary_keeps_existing_activity_children_chips_and_table(self):
         rows = self.rows(tools='summary', thinking='show')
         group = next(row for row in rows if row.get('id') == 'g:first')
-        old = transcript.group_row(transcript.tool_runs({key: (1, value) for key, value in self.values.items()})['first'], '/work', 'r2')
+        _, runs, available = transcript.table_context({key: (1, value) for key, value in self.values.items()}, 'r2', '/work')
+        old = transcript.group_row(runs['first'], '/work', 'r2', available)
         self.assertEqual({k: v for k, v in group.items() if k not in ('text', 'style')},
                          {k: v for k, v in old.items() if k not in ('text', 'style')})
         self.assertEqual(group['text'], transcript.summary_text('Activity',

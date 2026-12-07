@@ -129,18 +129,25 @@ def link_text(value):
     return ", ".join(str(link["number"]) for link in value.get("__links__", []))
 
 
-def link_actions(row, value, resource, kind):
+_ALL_LINK_TARGETS = object()  # private worst-case sizing pass, never a published action set
+
+
+def link_actions(row, value, resource, kind, available=None):
     """Optional cell affordance plus the same keyboard actions; plain cells remain a complete fallback."""
     if not resource or not value.get("__links__"):
         return
     actions = []
     for link in value["__links__"]:
+        if available is not _ALL_LINK_TARGETS and link["id"] not in (available or {}).get((link["kind"], link["run"]), set()):
+            continue
         if link["kind"] == kind:
             command, args = "client.panel", {"action": "reveal", "row": link["id"]}
         else:
             command = "agents." + link["kind"]
             args = {"resource": resource, "selected_resource": resource, "run": link["run"], "row": link["id"]}
         actions.append({"text": "Turn " + str(link["number"]), "command": command, "args": args})
+    if not actions:
+        return
     row["column_actions"] = [None] * (len(row["columns"]) - 1) + [actions[0] if len(actions) == 1 else actions]
     row["column_styles"][-1] = "link"
     row["actions"] = row.get("actions", []) + actions
@@ -662,7 +669,7 @@ def thought_step(eid, text):
     return row
 
 
-def group_row(steps, cwd=None, resource=None):
+def group_row(steps, cwd=None, resource=None, available=None):
     """A run of tool calls only, collapsed: count, time, failures and shared turn step numbers."""
     tools = steps
     children = []
@@ -689,7 +696,7 @@ def group_row(steps, cwd=None, resource=None):
         row["columns"].append(link_text(value))
         row["column_styles"].append("dim")
         row["column_sort"].append(link_text(value))
-        link_actions(row, value, resource, "tools")
+        link_actions(row, value, resource, "tools", available)
         row.pop("badges", None)  # status/time/size are cells, not distant right-aligned chips
         children.append(row)
     # One Activity is one row, which the panel budget can't split: keep its newest steps within ACTIVITY_BYTES and say
@@ -790,7 +797,7 @@ THINKING_COLUMNS = [{"width": 7, "align": "right", "sortable": True},
                     {"width": 7, "sortable": True}, {"width": "fill", "sortable": True}, {"width": 10, "sortable": True}]
 
 
-def thinking_step(eid, value, resource=None):
+def thinking_step(eid, value, resource=None, available=None):
     row = thought_step(eid, value["__thought__"])
     first = clip(plain(next((line.strip() for line in value["__thought__"].split("\n") if line.strip()), "")), STEP_BYTES)
     number, at = value["__step__"], value.get("at_ms")
@@ -800,15 +807,15 @@ def thinking_step(eid, value, resource=None):
     if row.get("copy"):
         row["actions"] = [{"text": "copy", "command": "client.copy"}]
         row["menu"] = [{"label": "Copy thinking", "command": "client.copy"}]
-    link_actions(row, value, resource, "thinking")
+    link_actions(row, value, resource, "thinking", available)
     return row
 
 
-def thinking_table(steps, title, resource=None):
+def thinking_table(steps, title, resource=None, available=None):
     """The existing table popup, with one literal expandable/copyable row per thinking step."""
     items, size = [], 0
     for index, (eid, value) in enumerate(steps):
-        row = thinking_step(eid, value, resource)
+        row = thinking_step(eid, value, resource, available)
         size += len(json.dumps(row, ensure_ascii=False).encode())
         if size > TABLE_BYTES:
             items.append({"type": "text", "style": "dim",
@@ -822,12 +829,12 @@ def thinking_table(steps, title, resource=None):
             "items": items or [{"type": "text", "style": "dim", "text": "This turn's thinking is no longer in the conversation."}]}
 
 
-def thinking_group(steps, resource, view):
+def thinking_group(steps, resource, view, available=None):
     first = steps[0][0]
     action = {"text": "Table", "command": "agents.thinking",
               "args": {"run": first, "resource": resource, "selected_resource": resource}}
     children = [{"text": "Turn ID · Time · Step · Link", "columns": ["Turn ID", "Time", "Step", "Link"], "style": "heading",
-                 "focusable": False, "table_header": True}] + [thinking_step(eid, value, resource) for eid, value in steps]
+                 "focusable": False, "table_header": True}] + [thinking_step(eid, value, resource, available) for eid, value in steps]
     return {"id": "thinking:" + first, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
             "style": "dim", "actions": [action],
             "menu": [{"label": "Thinking of this turn as a table…", "command": action["command"], "args": action["args"]}],
@@ -860,7 +867,7 @@ def tool_runs(entities):
     return runs
 
 
-def tools_table(run, title, cwd=None, resource=None):
+def tools_table(run, title, cwd=None, resource=None, available=None):
     """A turn's tools as a table popup (mockup Screen C): labelled columns, Show/Tool facets, sorts, search; each row is
     the tool line (opens in place, [open]/[copy]). Bounded to TABLE_BYTES, in order, then a count of the rest."""
     items, size = [], 0
@@ -892,7 +899,7 @@ def tools_table(run, title, cwd=None, resource=None):
         row["column_styles"].append("dim")
         if stamp is not None:
             row["sort"]["started"] = stamp
-        link_actions(row, value, resource, "tools")
+        link_actions(row, value, resource, "tools", available)
         size += len(json.dumps(row, ensure_ascii=False).encode())
         if size > TABLE_BYTES:
             items.append({"type": "text", "style": "dim", "text": f"… {len(run) - i} more tools not shown here (pane limit)"})
@@ -920,6 +927,25 @@ def tools_table(run, title, cwd=None, resource=None):
                       {"key": "time", "label": "duration", "desc": True}, {"key": "output", "label": "output", "desc": True},
                       {"key": "name", "label": "name"}],
             "items": items or [{"type": "text", "style": "dim", "text": "This turn's tools are no longer in the conversation."}]}
+
+
+def table_context(entities, resource, cwd=None):
+    """Destination presence under the real popup budget, sized with the maximum possible action payload.
+
+    Filtering actions can only shrink rows, so every allowed target still fits in the published popup. Newly
+    fitting rows may remain plain links; never grow budgets or iterate mutually dependent action sets that can
+    oscillate at a boundary. Without this evidence, standalone renderers emit relationship text only.
+    """
+    thinking, _ = thinking_turns(entities)
+    runs = tool_runs(entities)
+    available = {}
+    for run, steps in runs.items():
+        panel = tools_table(steps, "", cwd, resource, _ALL_LINK_TARGETS)
+        available["tools", run] = {row["id"] for row in panel["items"] if "id" in row}
+    for run, steps in thinking.items():
+        panel = thinking_table(steps, "", resource, _ALL_LINK_TARGETS)
+        available["thinking", run] = {row["id"] for row in panel["items"] if "id" in row}
+    return thinking, runs, available
 
 
 def amount(n):
@@ -1472,8 +1498,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     # Entities of other kinds without a position (a notice, say) are state, not timeline: shown after it, in id order.
     unplaced = sorted((kind, eid, v) for (kind, eid), (_, v) in entities.items()
                       if isinstance(v, dict) and type(v.get("position")) is not int and generic_kind(kind))
-    thinking, _ = thinking_turns(entities)
-    runs = tool_runs(entities)
+    thinking, runs, available = table_context(entities, names.agent, cwd)
     blocks, hidden, retries = [], {}, []
     tail = {"agent": None, "work": None}  # the last block, if it is the agent's message / its unlabelled work
 
@@ -1517,7 +1542,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     def activity(tools):
         """Anchor a complete tool run at its first tool, independently of Thinking's anchor."""
         flush_hidden()
-        group = group_row(tools, cwd, names.agent)
+        group = group_row(tools, cwd, names.agent, available)
         if view["tools"] == "summary":
             values = [value for _, value in tools]
             group["text"], group["style"] = summary_text("Activity", values, view["summary"], len(values)), "dim"
@@ -1550,7 +1575,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
                 hidden["thinking"] = hidden.get("thinking", 0) + len(steps)
             else:
                 flush_hidden()
-                work([thinking_group(steps, names.agent, view)], value)
+                work([thinking_group(steps, names.agent, view, available)], value)
         if kind == "tool":
             if view["tools"] == "show":
                 flush_hidden()

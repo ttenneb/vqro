@@ -151,6 +151,13 @@ class ThinkingTurns(unittest.TestCase):
         updated['message', 'later'] = {'position': 7, 'role': 'thought', 'content': source.text('LIVE UPDATE')}
         fixture.feed(source.snapshot(updated))
         self.assertIn('LIVE UPDATE', json.dumps(core.live['agents-thinking-r2']))
+        updated.pop(('message', 'b'))
+        updated.pop(('tool', 't2'))
+        fixture.feed(source.snapshot(updated))
+        stale = core.handlers['agents.thinking']({'resource': 'r2', 'run': 'a', 'row': 'th:b'})
+        self.assertNotIn('reveal', stale['client']['popup'])
+        stale = core.handlers['agents.tools']({'resource': 'r2', 'run': 't1', 'row': 't:t2'})
+        self.assertNotIn('reveal', stale['client']['popup'])
         with self.assertRaises(Exception):
             core.handlers['agents.thinking']({'resource': 'r2'})
         app.publish_gone('r2')

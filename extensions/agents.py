@@ -910,10 +910,11 @@ class Agents:
         title = "Tools · " + label(r.get("name") or "Agent") + " " + r["id"] + " · this turn"
         if c is None:
             return {"title": title, "items": [{"type": "text", "style": "dim", "text": "This agent doesn't stream its conversation."}]}
+        cwd = session.get("cwd") if isinstance(session.get("cwd"), str) else None
         with c.lock:
-            run = agent_transcript.tool_runs(agent_work.transcript_entities(c.view.entities)).get(run_id, [])
-        return selected_panel(agent_transcript.tools_table(run, title, session.get("cwd") if isinstance(session.get("cwd"), str) else None,
-                                                          resource=r["id"]))
+            _, runs, available = agent_transcript.table_context(agent_work.transcript_entities(c.view.entities), r["id"], cwd)
+            run = runs.get(run_id, [])
+        return selected_panel(agent_transcript.tools_table(run, title, cwd, resource=r["id"], available=available))
 
     def tools_table(self, args):
         """agents.tools {resource, run}: open the turn's tools table (republished while open, like the ⚙ popup)."""
@@ -931,18 +932,22 @@ class Agents:
             content = self.tools_panel(r, run)
             self.ext.publish(target, content)
             self.published_tools[r["id"]] = content
-        return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row is not None else {})}}}
+        present = {item.get("id") for item in content.get("items", [])}
+        return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row in present and row is not None else {})}}}
 
     def thinking_panel(self, r, run_id):
         """The Thinking popup uses the same retained conversation and table component as Activity."""
         conversation = self.conversations.get(r["id"])
-        steps = []
+        steps, available = [], {}
+        facts = agent_facts(r)
+        session = facts.get("session") if isinstance(facts.get("session"), dict) else {}
+        cwd = session.get("cwd") if isinstance(session.get("cwd"), str) else None
         if conversation is not None:
             with conversation.lock:
-                turns, _ = agent_transcript.thinking_turns(agent_work.transcript_entities(conversation.view.entities))
+                turns, _, available = agent_transcript.table_context(agent_work.transcript_entities(conversation.view.entities), r["id"], cwd)
                 steps = turns.get(run_id, [])
         return selected_panel(agent_transcript.thinking_table(steps, "Thinking · " + label(r.get("name") or "Agent") + " " + r["id"],
-                                                             resource=r["id"]))
+                                                             resource=r["id"], available=available))
 
     def thinking_table(self, args):
         """agents.thinking {resource, run}: one turn's live, read-only Thinking table."""
@@ -960,7 +965,8 @@ class Agents:
             content = self.thinking_panel(r, run)
             self.ext.publish(target, content)
             self.published_thinking[r["id"]] = content
-        return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row is not None else {})}}}
+        present = {item.get("id") for item in content.get("items", [])}
+        return {"client": {"popup": {"view": target, "width": 120, **({"reveal": row} if row in present and row is not None else {})}}}
 
     def startup_panel(self, r, category):
         """A retained category's ordinary table/detail popup; never invokes the native runtime."""

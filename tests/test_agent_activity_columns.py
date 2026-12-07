@@ -50,9 +50,9 @@ class ActivityColumns(unittest.TestCase):
 
     def test_link_cell_actions_open_the_other_popup_and_preserve_keyboard_actions(self):
         entities = {key: (1, value) for key, value in thinking.fixture().items()}
-        turns, _ = t.thinking_turns(entities)
-        thought = t.thinking_table(turns['a'], 'Thinking', resource='r2')
-        activity = t.tools_table(t.tool_runs(entities)['t1'], 'Activity', resource='r2')
+        turns, runs, available = t.table_context(entities, 'r2')
+        thought = t.thinking_table(turns['a'], 'Thinking', resource='r2', available=available)
+        activity = t.tools_table(runs['t1'], 'Activity', resource='r2', available=available)
         for panel, expected_command, target_row, run in ((thought, 'agents.tools', 't:t1', 't1'),
                                                         (activity, 'agents.thinking', 'th:a', 'a')):
             row = panel['items'][0]
@@ -75,15 +75,68 @@ class ActivityColumns(unittest.TestCase):
         values = thinking.fixture()
         values['tool', 'extra'] = {'position': 2, 'title': 'read'}
         entities = {key: (1, value) for key, value in values.items()}
-        turns, _ = t.thinking_turns(entities)
-        row = t.thinking_table(turns['a'], 'Thinking', resource='r2')['items'][0]
+        turns, _, available = t.table_context(entities, 'r2')
+        row = t.thinking_table(turns['a'], 'Thinking', resource='r2', available=available)['items'][0]
         self.assertIsInstance(row['column_actions'][-1], list)
         self.assertEqual([a['args']['row'] for a in row['column_actions'][-1]], ['t:extra', 't:t1'])
         self.assertTrue(all(a in row['actions'] for a in row['column_actions'][-1]))
 
+    def test_budgeted_destinations_never_offer_absent_target_rows(self):
+        values = {('message', 'a'): {'position': 0, 'role': 'thought', 'content': [{'type': 'text', 'text': 'THINK'}]}}
+        values.update({('tool', f't{i:03}'): {'position': i + 1, 'title': 'read', 'status': 'completed',
+                      'input': {'path': f'/private/{i}'}, 'content': [{'type': 'text', 'text': 'x' * 3000}]} for i in range(200)})
+        entities = {key: (1, value) for key, value in values.items()}
+        raw_turns, _ = t.thinking_turns(entities)
+        raw_runs = t.tool_runs(entities)
+        raw_activity = t.tools_table(raw_runs['t000'], 'Activity', resource='r2')
+        raw_thought = t.thinking_table(raw_turns['a'], 'Thinking', resource='r2')
+        raw_present = {row.get('id') for row in raw_activity['items']}
+        self.assertTrue(all(a['args']['row'] in raw_present for row in raw_thought['items']
+                            for a in row.get('actions', []) if a['command'] == 'agents.tools'),
+                        'no unchecked action may target a destination-omitted row')
+        turns, runs, available = t.table_context(entities, 'r2')
+        activity = t.tools_table(runs['t000'], 'Activity', resource='r2', available=available)
+        thought = t.thinking_table(turns['a'], 'Thinking', resource='r2', available=available)
+        present_tools = {row.get('id') for row in activity['items']}
+        present_thoughts = {row.get('id') for row in thought['items']}
+        actions = [a for row in thought['items'] for a in row.get('actions', []) if a['command'] == 'agents.tools']
+        self.assertTrue(actions)
+        self.assertLess(len(present_tools), 200, 'production budget actually omits targets')
+        self.assertTrue(all(a['args']['row'] in present_tools for a in actions))
+        self.assertTrue(all(a['args']['row'] in present_thoughts for row in activity['items']
+                            for a in row.get('actions', []) if a['command'] == 'agents.thinking'))
+        self.assertIn('200', thought['items'][0]['columns'][-1], 'omitted relationships stay plain text')
+        # Retention removes the former first tool: all remaining actions name the new run, not its stale id.
+        values.pop(('tool', 't000'))
+        entities = {key: (1, value) for key, value in values.items()}
+        turns, runs, available = t.table_context(entities, 'r2')
+        thought = t.thinking_table(turns['a'], 'Thinking', resource='r2', available=available)
+        actions = [a for row in thought['items'] for a in row.get('actions', []) if a['command'] == 'agents.tools']
+        self.assertTrue(all(a['args']['run'] == 't001' and a['args']['row'] != 't:t000' for a in actions))
+
+    def test_omitted_thinking_rows_have_no_reciprocal_tool_actions(self):
+        values = {}
+        for i in range(60):
+            values['message', f'a{i}'] = {'position': i * 2, 'role': 'thought',
+                                         'content': [{'type': 'text', 'text': str(i) + 'x' * 8000}]}
+            values['tool', f't{i}'] = {'position': i * 2 + 1, 'title': 'read'}
+        entities = {key: (1, value) for key, value in values.items()}
+        turns, runs, available = t.table_context(entities, 'r2')
+        thought = t.thinking_table(turns['a0'], 'Thinking', resource='r2', available=available)
+        activity = t.tools_table(runs['t0'], 'Activity', resource='r2', available=available)
+        present = {row.get('id') for row in thought['items']}
+        self.assertLess(len(present), 60)
+        actions = [a for row in activity['items'] for a in row.get('actions', []) if a['command'] == 'agents.thinking']
+        self.assertTrue(actions)
+        self.assertTrue(all(a['args']['row'] in present for a in actions))
+        last = next(row for row in activity['items'] if row.get('id') == 't:t59')
+        self.assertNotIn('column_actions', last)
+        self.assertTrue(last['columns'][-1], 'relationship number remains plain')
+
     def test_same_panel_reveal_uses_the_local_client_primitive(self):
         row = {'columns': ['1', '2'], 'column_styles': ['dim', 'dim']}
-        t.link_actions(row, {'__links__': [{'kind': 'tools', 'id': 't:other', 'number': 2, 'run': 'unused'}]}, 'r2', 'tools')
+        t.link_actions(row, {'__links__': [{'kind': 'tools', 'id': 't:other', 'number': 2, 'run': 'unused'}]}, 'r2', 'tools',
+                       {('tools', 'unused'): {'t:other'}})
         self.assertEqual(row['column_actions'][-1], {'text': 'Turn 2', 'command': 'client.panel',
                                                    'args': {'action': 'reveal', 'row': 't:other'}})
 
