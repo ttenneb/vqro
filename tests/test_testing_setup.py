@@ -698,6 +698,31 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(status["performance"]["state"], "missing")
         self.assertIn("NOT VERIFIED", unit.notice(status)["label"])
 
+    def test_missing_or_unreadable_installed_root_invalidates_old_pass_not_just_coverage(self):
+        self.record()
+        self.store.skip(self.value(), self.snapshot, 'integration', 'fixture explanation')
+        self.assertTrue(self.status()['finish_ok'])
+        _, value = setup.scan(self.client, self.hello, self.state, self.root/'missing-installed-root')
+        status = self.store.status(value, self.snapshot)
+        self.assertIsNone(status['setup_id'])
+        self.assertFalse(status['finish_ok'])
+        self.assertEqual(status['unit']['state'], 'unverified')
+        self.assertTrue(any('installed extensions directory is unavailable' in reason
+                            for reason in status['not_verified_reasons']), status)
+        original = Path.iterdir
+        def unreadable(path):
+            if path == self.ext:
+                raise PermissionError('fixture installed directory denied')
+            return original(path)
+        with patch.object(Path, 'iterdir', unreadable):
+            value = self.value()
+        status = self.store.status(value, self.snapshot)
+        self.assertIsNone(status['setup_id'])
+        self.assertFalse(status['finish_ok'])
+        self.assertEqual(status['unit']['state'], 'unverified')
+        self.assertTrue(any('fixture installed directory denied' in reason
+                            for reason in status['not_verified_reasons']), status)
+
     def test_legacy_gap_receipt_uses_current_declared_extension_metadata_on_all_surfaces(self):
         self.snapshot['entries']['extension/sample']['value'].update(
             kind='provider', description='Terminals in sample-core. Longer instructions.')

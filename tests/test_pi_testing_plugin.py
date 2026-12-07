@@ -159,6 +159,18 @@ class PiTestingPluginTests(unittest.TestCase):
                 self.assertIn("Coverage gaps:", finished["summary"])
                 self.assertEqual(len(list((state / "test-unit").glob("receipt-*.json"))), 1)
                 self.assertTrue(set(methods) <= {"hello", "workspace.snapshot", "extension.list", "resource.list"})
+                # A sealed checker must not certify a missing installed setup as merely no tests.
+                retained = root/'retained-installed-assets'
+                extensions.rename(retained)
+                try:
+                    missing = drive('finish')
+                    self.assertFalse(missing['finish_ok'], missing)
+                    self.assertIsNone(missing['status'])
+                    self.assertIn('setup identity is unknown: NOT VERIFIED', missing['error'])
+                    self.assertIn('Unit NOT VERIFIED', missing['summary'])
+                    self.assertNotIn('no tests installed', missing['summary'])
+                finally:
+                    retained.rename(extensions)
                 env["VQRO_TESTING_SOCKET"] = str(root / "missing.sock")
                 unavailable = drive("finish")
                 self.assertFalse(unavailable["finish_ok"])
