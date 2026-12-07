@@ -18,6 +18,10 @@
     "tabs": ["tests/test_workspace_tabs.py"],
     "workspaces": ["tests/test_workspace_tabs.py"],
     "panes": ["tests/test_pane_basics.py", "tests/test_workspace_tabs.py"],
-    "tier1": ["tests/test_tier1.py", "tests/agent_fixture.py"]
+    "tier1": ["tests/test_tier1.py", "tests/agent_fixture.py"],
+    "test-unit": ["tests/test_testing_unit.py", "tests/test_testing_receipt_fallbacks.py"],
+    "test-integration": ["tests/test_testing_integration.py"],
+    "test-perf": ["tests/test_testing_perf.py"],
+    "herdr": ["tests/test_herdr_installed.py"]
   }
 }

@@ -80,6 +80,7 @@ class StagedRestore(unittest.TestCase):
                                          'testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py'} <= names)
                         self.assertEqual(spawn['env']['VQRO_TESTING_EXTENSIONS_DIR'], str(tier1.HERE.resolve()))
                         self.assertFalse(any(name.startswith(('tests/', 'manifests/')) for name in names))
+                        self.assertNotIn('tests.json', names)
 
     def test_local_missing_or_changed_bundle_refuses_before_dispatch(self):
         original = self.f.ext.prepare_spawn

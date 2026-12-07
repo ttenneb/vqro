@@ -47,6 +47,30 @@ class InstallExtensionTests(unittest.TestCase):
             for file in files:
                 self.assertTrue((ROOT / file).is_file(), file)
 
+    def test_herdr_extension_has_an_installed_native_suite(self):
+        self.assertIn('herdr', installer.test_files(ROOT))
+
+    def test_testing_extensions_have_installed_offline_suites(self):
+        mapping = installer.test_files(ROOT)
+        for name in ('test-unit', 'test-integration', 'test-perf'):
+            self.assertIn(name, mapping, name + ' extension has no installed suite')
+        with tempfile.TemporaryDirectory(prefix='vqro-testing-suites-') as temporary:
+            home = Path(temporary)
+            destination = home/'extensions'
+            destination.mkdir()
+            for path in (ROOT/'extensions').glob('*.py'):
+                shutil.copyfile(path, destination/path.name)
+            shutil.copytree(ROOT/'extensions/manifests', destination/'manifests')
+            shutil.copyfile(ROOT/'extensions/defaults.json', destination/'defaults.json')
+            installer.install_tests(ROOT, destination)
+            for name in ('test-unit', 'test-integration', 'test-perf'):
+                result = subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover',
+                    '-s', str(destination/'tests'/name), '-p', 'test_*.py'], cwd=home,
+                    env={'HOME': str(home), 'PATH': os.environ.get('PATH', os.defpath),
+                         'VQRO_TEST_EXTENSIONS_DIR': str(destination)}, capture_output=True, text=True, timeout=45)
+                self.assertEqual(result.returncode, 0, (name, result.stdout, result.stderr))
+                self.assertNotIn('Ran 0 tests', result.stderr)
+
     def test_reinstall_drops_removed_tests_but_preserves_unmapped_suites(self):
         with tempfile.TemporaryDirectory(prefix="vqro-test-copy-") as temporary:
             destination = Path(temporary) / "extensions"
@@ -240,12 +264,14 @@ class InstallExtensionTests(unittest.TestCase):
                                     env=env, cwd=home, capture_output=True, text=True, encoding="utf-8", timeout=10)
             self.assertEqual(copied.returncode, 0, copied.stderr)
             mapping = installer.test_files(ROOT)
-            # Only declare mapped extensions, all enabled; no binaries or live core are needed offline.
+            # Python mappings only: native suites require the declared binary in a separate
+            # installed-native control, never a guessed binary or a connection to a live core.
             declarations = json.loads((destination / "defaults.json").read_text())["extensions"]
             state = home / "state"
             state.mkdir()
             snapshot = {"entries": {"extension/" + entry["name"]: {"version": 1, "value": dict(entry, enabled=True)}
-                                    for entry in declarations if entry["name"] in mapping}}
+                                    for entry in declarations if entry["name"] in mapping
+                                    and (entry.get("argv") or [""])[0] == "python3"}}
             (state / "workspace.json").write_text(json.dumps(snapshot))
             command = [sys.executable, "-B", str(destination / "testing_unit.py"), "--offline", "--json",
                        "--extensions-dir", str(destination), "--state-dir", str(state)]
@@ -256,7 +282,7 @@ class InstallExtensionTests(unittest.TestCase):
                 return completed, result, {row["subject"]: row for row in result["rows"] if row["id"].startswith("tests/")}
 
             completed, result, rows = run_cli()
-            self.assertEqual(set(rows), set(mapping))
+            self.assertEqual(set(rows), {key.removeprefix('extension/') for key in snapshot['entries']})
             for name, row in rows.items():
                 self.assertEqual(row["status"], "pass", f"{name}: {row['evidence']}")
             self.assertNotIn(completed.returncode, (1, 2), result)

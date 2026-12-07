@@ -79,7 +79,9 @@ receipt unless requested). Offline mode reads `workspace.json` without changing 
 1 fail, 77 unverified (no extension observed running), and 2 harness error, including zero declarations.
 Disabled extensions have their metadata and launch paths checked, but do not run tests or fail for broken paths.
 Tests use a private temporary HOME and a scrubbed environment with only PATH, HOME, and
-`VQRO_TEST_EXTENSIONS_DIR` (the absolute installed extensions directory, not an endpoint). The CLI allows 120 seconds
+`VQRO_TEST_EXTENSIONS_DIR` (the absolute installed extensions directory, not an endpoint). When the declaration's
+executable resolves, `VQRO_TEST_PROGRAM` names that exact executable for native suites; an ambient value is never
+forwarded. Tests must use private endpoints and must not start the user's backend. The CLI allows 120 seconds
 per extension; the in-app command shares a 20-second tests budget and reports remaining tests as unverified.
 Run the CLI for full tests if that budget is exhausted. This is cooperative isolation, **not a security sandbox**: only run installed tests you trust.
 
@@ -99,6 +101,14 @@ renames with rollback on failure; unrelated extension suites are left alone. Ext
 stdlib unittest suites using the same convention. Bundled tests resolve code through `VQRO_TEST_EXTENSIONS_DIR`
 when set, otherwise the repository-relative extensions directory. Shared pure helpers are copied beside each suite.
 The workspace/pane suites exercise several cooperating bundled extensions against an in-memory fake core.
+The `test-unit`, `test-integration` and `test-perf` extensions map existing mocked health/receipt, sandbox-policy,
+and measurement-policy suites against installed code; development-only e2e oracle tests remain in the private gate.
+The `herdr` extension's installed native suite currently covers **CLI/command-selection guards only**: help,
+invalid/missing options, orphan `--hc-arg`, and malformed/empty backend commands. It uses the resolved declared
+`vqro-herdr` with a private HOME, private nonexistent endpoints and explicit backend selection. This is not Herdr
+application, backend inventory, terminal or stream qualification; broader protocol tests remain separate.
+After installation/restart, a fresh `testing_unit.py --record` run discovers all these suites from the installed
+`tests/<extension>/` directories; old receipts must not be restamped.
 A healthy status does not prove behaviour, rendering or performance; use the separate disposable integration
 checks for behaviour. Use the separate performance report for repeated timing and size measurements. `--no-tests` skips even installed tests and records that coverage gap.
 

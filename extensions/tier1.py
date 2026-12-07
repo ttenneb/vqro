@@ -716,7 +716,7 @@ class Tier1:
                 files['tier1/skills/vqro-setup-testing/SKILL.md'] = skill
                 replacements.update({str(plugin): 'tier1/vqro-testing.ts',
                                      str(skill): 'tier1/skills/vqro-setup-testing/SKILL.md'})
-                for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'tests.json'):
+                for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py'):
                     files[name] = HERE / name
                 # These are checker runtime bytes, not a snapshot of the setup under test.
                 # Installed manifests/suites stay installed, independent of their cardinality.

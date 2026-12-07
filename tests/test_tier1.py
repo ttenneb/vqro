@@ -119,7 +119,7 @@ class Tier1Tests(unittest.TestCase):
         import tier1_assets
         installed = self.home/'installed-extensions'
         installed.mkdir()
-        for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'vqro_transport.py', 'tests.json'):
+        for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'vqro_transport.py'):
             shutil.copyfile(EXT/name, installed/name)
         (installed/'manifests').mkdir()
         for i in range(45):
@@ -140,6 +140,9 @@ class Tier1Tests(unittest.TestCase):
         self.assertTrue({'tier1/vqro-testing.ts', 'testing_unit.py', 'testing_setup.py', 'vqro_testing.py',
                          'vqro_process.py', 'vqro_transport.py'} <= paths)
         self.assertFalse(any(path.startswith(('tests/', 'manifests/')) for path in paths))
+        self.assertNotIn('tests.json', paths)
+        self.assertEqual(len(paths), 9)
+        self.assertFalse((installed/'tests.json').exists())
         self.assertEqual(result['env']['VQRO_TESTING_EXTENSIONS_DIR'], str(installed))
         self.assertEqual(len(list((installed/'tests').iterdir())), 45)
         (installed/'tests/fixture-0/test_installed.py').write_text('# changed after launch\n')

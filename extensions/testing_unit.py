@@ -122,13 +122,20 @@ def tests_row(name, extensions_dir, *, enabled=True, timeout=TEST_TIMEOUT, decla
         return row("tests", name, "skip", extension_label(name, declaration) + " has no tests installed; no coverage")
     if timeout <= 0:
         return row("tests", name, "unverified", "not run: command time budget; run the CLI for full tests")
+    # Resolve the declared executable just as argv_row does, never an ambient test override.
+    declaration = declaration or {}
+    argv = declaration.get("argv") or []
+    program = resolve_program(argv[0], Path(declaration.get("cwd") or extensions_dir)) if argv else None
+    environment = {"PATH": os.environ.get("PATH", os.defpath),
+                   "PYTHONIOENCODING": "utf-8", "VQRO_TEST_EXTENSIONS_DIR": str(Path(extensions_dir).resolve())}
+    if program is not None:
+        environment["VQRO_TEST_PROGRAM"] = str(program.resolve())
     # The environment is cooperative isolation, not a security sandbox for arbitrary test code.
     with tempfile.TemporaryDirectory(prefix="vqro-unit-") as home, tempfile.TemporaryFile() as output:
         try:
             completed = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", str(directory.resolve()),
                                         "-p", "test_*.py"], cwd=directory,
-                                       env={"PATH": os.environ.get("PATH", os.defpath), "HOME": home,
-                                            "PYTHONIOENCODING": "utf-8", "VQRO_TEST_EXTENSIONS_DIR": str(Path(extensions_dir).resolve())},
+                                       env=dict(environment, HOME=home),
                                        stdout=output, stderr=subprocess.STDOUT, timeout=timeout, check=False, **background_kwargs())
             status = "pass" if completed.returncode == 0 else "fail"
             evidence = f"exit {completed.returncode}"

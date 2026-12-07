@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "extensions"))
+sys.path.insert(0, str(Path(os.environ.get("VQRO_TEST_EXTENSIONS_DIR", Path(__file__).resolve().parents[1] / "extensions"))))
 import testing_unit as unit
 import vqro_testing as shared
 
@@ -358,6 +358,14 @@ class HealthChecks(unittest.TestCase):
         with patch.dict(os.environ, {"VQRO_SOCKET": "canary", "VQRO_PRINCIPAL": "secret", "HC_SOCKET": "canary",
                                      "HERDR_ENV": "1", "HERDR_SOCKET": "canary", "PRIVATE_SECRET": "canary"}):
             self.assertEqual(unit.tests_row("sample", self.extensions)["status"], "pass")
+
+    def test_native_suite_gets_resolved_declared_program_not_ambient_override(self):
+        self.install_test('import os, pathlib, unittest\nclass Tests(unittest.TestCase):\n'
+                          ' def test_program(self):\n'
+                          f'  self.assertEqual(os.environ["VQRO_TEST_PROGRAM"], {str(Path(sys.executable).resolve())!r})\n')
+        with patch.dict(os.environ, {'VQRO_TEST_PROGRAM': 'must-not-forward'}):
+            result = unit.tests_row('sample', self.extensions, declaration={'argv': [sys.executable]})
+        self.assertEqual(result['status'], 'pass', result)
 
     def test_no_tests_and_disabled_tests_are_not_pass(self):
         item = unit.tests_row("sample", self.extensions)
