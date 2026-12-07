@@ -505,7 +505,13 @@ impl Agent {
             if self.tools.len()>=32 {self.incomplete.insert("items".into());return;}
             self.position+=1;let id=self.next("t");self.tools.insert(native.into(),id.clone());id
         };
-        let mut value=self.journal.entity("tool",&id).map(|(_,value)|value.clone()).unwrap_or_else(||json!({"position":self.position,"title":record["toolName"],"input":record["args"]}));
+        let mut value=self.journal.entity("tool",&id).map(|(_,value)|value.clone()).unwrap_or_else(||{
+            let mut value=json!({"position":self.position,"title":record["toolName"],"input":record["args"]});
+            if record["type"]=="tool_execution_start" {
+                if let Some(seen)=vqro::native_process::observed_ms(){value["seen_ms"]=json!(seen);}
+            }
+            value
+        });
         value["status"]=json!(status);
         // Pi's own elapsed time (tool_execution_end.durationMs, monotonic; pi-agent-core types.d.ts). Nothing else is timed.
         if let Some(duration)=count(&record["durationMs"]) {value["duration_ms"]=json!(duration);}
@@ -515,11 +521,13 @@ impl Agent {
         }
         if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES {
             self.incomplete.insert("items".into());
+            let seen=value.get("seen_ms").cloned(); // observation provenance survives omission, never native time
             let duration=value.get("duration_ms").cloned(); // small native metadata survives the omission, like status
             let input=value.get("input").filter(|args|!args.is_null() && vqro::limits::encoded_bytes(args)<=TOOL_INPUT_BYTES).cloned();
             let incomplete=if input.is_some(){json!(["content"])}else{json!(["input","content"])};
             value=json!({"position":value["position"],"title":record["toolName"],"status":status,"incomplete":incomplete});
             if let Some(input)=input {value["input"]=input;}
+            if let Some(seen)=seen {value["seen_ms"]=seen;}
             if let Some(duration)=duration {value["duration_ms"]=duration;}
         }
         self.store("tool",&id,value,true);

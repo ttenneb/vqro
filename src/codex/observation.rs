@@ -189,6 +189,23 @@ impl Projection {
             }
             self.incomplete();
         }
+        if kind == "tool" {
+            // Stamped once on a live start, never on restore or completion-only observations. Re-publications,
+            // native updates and snapshots retain this observation provenance without inventing runtime clocks.
+            let seen = if value["historical"] == true {
+                None
+            } else if let Some(old) = &old {
+                old["seen_ms"].as_u64()
+            } else if create && matches!(value["status"].as_str(), Some("pending" | "running")) {
+                crate::native_process::observed_ms()
+            } else {
+                None
+            };
+            value.as_object_mut().unwrap().remove("seen_ms");
+            if let Some(seen) = seen {
+                value["seen_ms"] = json!(seen);
+            }
+        }
         if timeline(kind) {
             if let Some(position) = old.as_ref().and_then(|v| v.get("position")) {
                 value["position"] = position.clone();

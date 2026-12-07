@@ -793,7 +793,14 @@ impl State {
                             format!("tool-{id}")
                         };
                         self.position += 1;
+                        let seen = match self.journal.entity("tool", &entity) {
+                            Some((_, value)) => value["seen_ms"].as_u64(),
+                            None => crate::native_process::observed_ms(),
+                        };
                         let mut value = json!({"position":self.position,"title":name,"status":"pending","native":{"tool_use_id":id}});
+                        if let Some(seen) = seen {
+                            value["seen_ms"] = json!(seen);
+                        }
                         if crate::limits::encoded_bytes(&block["input"]) < 32 * 1024 {
                             value["input"] = block["input"].clone();
                         } else {

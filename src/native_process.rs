@@ -51,6 +51,13 @@ pub struct Exit {
 }
 #[derive(Debug, Clone)]
 pub enum Event { Record(Value), ProtocolError(String), Exited(Exit) }
+
+/// Adapter observation clock, never a native runtime timestamp or an elapsed-time measurement.
+/// A clock before the Unix epoch or outside JSON's safe integer range remains unavailable.
+pub fn observed_ms() -> Option<u64> {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+    (ms <= 9_007_199_254_740_991).then_some(ms as u64)
+}
 pub type Observe = Arc<dyn Fn(Event) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

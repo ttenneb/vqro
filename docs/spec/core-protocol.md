@@ -952,6 +952,11 @@ or `reset` (an in-stream snapshot, then records after its cut). Credit, window, 
 terminal stream's. A gap reason `retention` means the viewer fell out of the adapter's journal: reattach with
 `after`. Item streams have their own per-provider budget (`limits.max_item_streams`, at least agents × viewers),
 separate from terminal streams, and stream opens do not count against the provider's effect in-flight limit.
+Agent tool items may carry optional `seen_ms` (agent-v0 §4): the bridge's first live tool-call observation clock,
+not a native runtime timestamp or execution evidence. Clients must keep that provenance distinct (`seen`, dim),
+never substitute it for native start/end timestamps or derive elapsed time from it. Restored items do not acquire
+an observation clock on attach/replay. The core transports this field opaquely, without interpreting tool timing.
+
 Viewers: the Rust SDK's `provider_client::items::ItemView` and the Python SDK's `vqro_items.ItemView` with
 `Extension.attach_items` (stream notes reach a sink on the reader thread, outside the event queue, and data that
 outruns its attach reply is held briefly); the gate holds both to the runtime's digests.

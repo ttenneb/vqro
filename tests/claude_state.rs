@@ -15,6 +15,19 @@ fn state() -> State {
     s
 }
 #[test]
+fn relay52_tool_seen_clock_is_observation_not_native_time_and_is_immutable() {
+    let mut s=state();
+    let call=json!({"type":"assistant","uuid":"seen","session_id":"s1","message":{"content":[{"type":"tool_use","id":"seen-tool","name":"Read","input":{"file_path":"/private/a"}}]}});
+    observe(&mut s,call.clone());
+    let seen=s.journal.entity("tool","tool-seen-tool").unwrap().1["seen_ms"].as_u64().expect("observation clock");
+    observe(&mut s,call);
+    observe(&mut s,json!({"type":"user","uuid":"result","session_id":"s1","message":{"content":[{"type":"tool_result","tool_use_id":"seen-tool","content":"ok"}]}}));
+    let value=s.journal.entity("tool","tool-seen-tool").unwrap().1;
+    assert_eq!(value["seen_ms"],seen);
+    assert!(value.get("started_ms").is_none() && value.get("ended_ms").is_none() && value.get("at_ms").is_none());
+}
+
+#[test]
 fn restore_history_notice_does_not_invent_native_session_or_messages() {
     let mut s = State::new("boot".into());
     s.restored_history_notice();

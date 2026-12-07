@@ -466,6 +466,26 @@ fn pi_retry_publishes_blocked_until_its_native_end() {
 }
 
 #[test]
+fn relay52_seen_clock_is_live_start_only_and_survives_completion_omission() {
+    let mut a=make();
+    event(&mut a,json!({"type":"tool_execution_start","toolCallId":"s","toolName":"read","args":{"path":"/private/a"}}));
+    let before=entities(&a,"tool")[0]["value"]["seen_ms"].as_u64().expect("bridge observation clock");
+    for kind in ["tool_execution_update","tool_execution_end"] {
+        event(&mut a,json!({"type":kind,"toolCallId":"s","toolName":"read","result":{"content":[{"type":"text","text":"x".repeat(state::ENTITY_BYTES+1024)}]}}));
+        let value=entities(&a,"tool")[0]["value"].clone();
+        assert_eq!(value["seen_ms"],before);
+        assert!(value.get("started_ms").is_none() && value.get("at_ms").is_none());
+    }
+    event(&mut a,json!({"type":"tool_execution_end","toolCallId":"orphan","toolName":"read","result":{"content":[]}}));
+    assert!(entities(&a,"tool")[1]["value"].get("seen_ms").is_none());
+    a.historical_messages(&json!({"messages":[{"role":"toolResult","toolCallId":"h","toolName":"read","timestamp":1000,"content":[]}]}));
+    let rows=entities(&a,"tool");
+    let history=&rows.iter().find(|row|row["value"]["historical"]==true).unwrap()["value"];
+    assert!(history.get("seen_ms").is_none());
+    assert_eq!(history["at_ms"],1000);
+}
+
+#[test]
 fn relay52_small_tool_input_survives_oversize_output_without_invented_times() {
     for input in [json!({"path":"/private/receipt.json","offset":2}), json!({"command":"grep duration receipt.json"})] {
         let mut a=make();

@@ -737,8 +737,15 @@ reasoning the runtime exposes for display):
 - `tool`: `position`, `title`, `status: pending|running|completed|failed|cancelled`, `input?`, `content?`,
   `locations?`, `diff?`, `terminal?` (a display-terminal id, §6.6), `started_ms?`, `ended_ms?`, `duration_ms?` (the
   runtime's own elapsed time for the tool, a non-negative integer; only when reported, never computed by vqro).
+  Optional `seen_ms` is a **bridge observation clock**, Unix epoch milliseconds when that bridge first observed
+  the live tool-call start (an announced call, not proof execution began). It is set once, preserved on updates and
+  snapshots, omitted on restored history and completion-only observations, and never recomputed/replayed after
+  reconnect. It is not a runtime fact, start/end clock or duration; never copy it into `started_ms`, `ended_ms` or
+  message `at_ms`. Missing/invalid local clocks stay unknown. A viewer labels this clock `seen` and draws it dim;
+  a native start clock, when available, takes precedence. A restored native toolResult completion timestamp may
+  be displayed as `finished`, never relabelled as a start or bridge observation.
 - `run`: id is the run referenced by `state.run`; `started_ms?`, `ended_ms?`, optional runtime-reported `usage`
-  (same shape as `data.agent.usage`; absent means unknown). Run/tool times and message `at_ms`
+  (same shape as `data.agent.usage`; absent means unknown). Native run/tool times and message `at_ms`
   are optional, evidenced timestamps; absence is unknown, never inferred from arrival time or completion order.
 - `terminal` (display terminal): `output` (a bytes field: base64 in a `put`, decoded-byte `append` with `bytes`),
   `exit? {code?, reason?}`,

@@ -21,6 +21,21 @@ fn drain(cursor: &mut ItemCursor, projection: &mut Projection, view: &mut ItemVi
 }
 
 #[test]
+fn relay52_tool_seen_is_live_start_only_never_native_or_restore_time() {
+    let mut p=Projection::new("seen".into());
+    p.apply(vec![Change::new("tool","live",json!({"status":"running"}))]);
+    let seen=p.journal.entity("tool","live").unwrap().1["seen_ms"].as_u64().expect("observation clock");
+    p.apply(vec![Change::new("tool","live",json!({"status":"completed"}))]);
+    let value=p.journal.entity("tool","live").unwrap().1;
+    assert_eq!(value["seen_ms"],seen);
+    assert!(value.get("started_ms").is_none() && value.get("at_ms").is_none());
+    p.apply(vec![Change::new("tool","history",json!({"status":"completed","historical":true}))]);
+    assert!(p.journal.entity("tool","history").unwrap().1.get("seen_ms").is_none());
+    p.apply(vec![Change::new("tool","orphan",json!({"status":"completed"}))]);
+    assert!(p.journal.entity("tool","orphan").unwrap().1.get("seen_ms").is_none());
+}
+
+#[test]
 fn resume_history_is_bounded_historical_and_uses_live_item_identity() {
     let mut endpoint = Endpoint::new("s".into(), "i".into(), "h".into(), "e".into());
     endpoint.set_session(&json!({"id":"native","status":{"type":"idle"}}), "e2".into()).unwrap();
