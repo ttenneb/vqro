@@ -2806,7 +2806,8 @@ impl App {
             match m.kind {
                 MouseEventKind::Drag(MouseButton::Left) => {
                     if let Some(selected) = self.panel_selections.get_mut(&key) {
-                        if pos != press || selected.range.dragged {
+                        // A one-column wobble is still a click (not a text selection).
+                        if pos.y != press.y || pos.x.abs_diff(press.x) >= 2 || selected.range.dragged {
                             if let Some(head) = selected.text.position(pos, true) {
                                 selected.range.head = head;
                                 selected.range.dragged = true;
@@ -2967,6 +2968,8 @@ impl App {
                     return true;
                 }
                 let Some(idx) = self.hit.leaves.iter().position(|(_, outer, _)| outer.contains(pos)) else { return false };
+                let changed_focus = self.focus != idx;
+                if changed_focus { self.last_panel_press = None; }
                 self.focus = idx;
                 if button == MouseButton::Left {
                     if let Some((_, view, action)) = self.hit.title_actions.iter().find(|(r, _, _)| r.contains(pos)).cloned() {
@@ -3010,6 +3013,8 @@ impl App {
                     "panel" => {
                         let ctx = self.ctx_leaf(idx);
                         self.panel_mouse_press(&view.clone(), &view, pos, button, ctx);
+                        // A focus click may still drag, but never starts a double-click sequence.
+                        if changed_focus { self.last_panel_press = None; }
                     }
                     _ => {}
                 }
@@ -4368,6 +4373,87 @@ mod tests {
         panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), button.x, button.y);
         panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), button.x, button.y);
         assert!(app.message.starts_with("copy: sent 6 characters"), "{}", app.message);
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_one_cell_jitter_is_a_click_not_a_selection() {
+        for dx in [-1i16, 1] {
+            let (mut app, _) = app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[
+                {"type":"text","focusable":true,"format":"markdown","text":"alpha beta\n\nsecond line"}
+            ]}}}}));
+            app.leaves = vec!["p".into()];
+            draw_test_panel(&mut app);
+            let end = (4 + dx) as u16;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 4, 1);
+            panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), end, 1);
+            assert!(!app.panel_selections["p"].range.dragged, "one column is pointer jitter");
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), end, 1);
+            assert!(app.copied.is_empty(), "jitter must not send OSC 52");
+            assert!(!app.panel_selections.contains_key("p"));
+            assert_eq!(app.pstate["p"].sel, 0, "the click may select its row");
+        }
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_two_columns_or_another_row_is_a_real_drag() {
+        for (x, y, expected) in [(6, 1, "ha "), (2, 1, "lph"), (4, 2, "ha beta\nbeta")] {
+            let (mut app, _) = app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[
+                {"type":"text","text":"alpha beta"}, {"type":"text","text":"beta"}
+            ]}}}}));
+            app.leaves = vec!["p".into()];
+            draw_test_panel(&mut app);
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 4, 1);
+            panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+            assert!(app.panel_selections["p"].range.dragged);
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+            let selected = &app.panel_selections["p"];
+            assert_eq!(selected.text.selected(&selected.range), expected);
+            assert!(!app.copied.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_focus_click_does_not_start_a_double_click() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[
+            {"type":"text","text":"alpha vqro_setup-testing"}
+        ]}}}}));
+        app.leaves = vec!["q".into(), "p".into()];
+        draw_test_panel(&mut app);
+        app.hit.leaves.insert(0, ("q".into(), Rect::new(60, 0, 10, 12), Rect::new(61, 1, 8, 10)));
+        assert_eq!(app.focus, 0);
+        for count in 1..=3 {
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 10, 1);
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 10, 1);
+            assert_eq!(app.focus, 1);
+            if count < 3 {
+                assert!(app.copied.is_empty(), "focus click + click is not a double-click");
+            } else {
+                let selected = &app.panel_selections["p"];
+                assert_eq!(selected.range.unit, scrollback::Unit::Word);
+                assert_eq!(selected.text.selected(&selected.range), "vqro_setup-testing");
+                assert!(app.message.starts_with("copy: sent 18 characters"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_multiclick_requires_the_same_panel_and_row() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{
+            "view/p":{"value":{"kind":"panel","items":[{"type":"text","text":"alpha"},{"type":"text","text":"beta"}]}}
+        }}));
+        app.leaves = vec!["p".into()];
+        draw_test_panel(&mut app);
+        for (key, y) in [("p", 1), ("p", 2), ("@popup", 2)] {
+            if key == "@popup" { app.hit.panels.insert(key.into(), panel::Hits { text: app.hit.panels["p"].text.clone(), ..Default::default() }); }
+            app.panel_mouse_press(key, "p", Position { x: 2, y }, MouseButton::Left, json!({}));
+            assert_eq!(app.panel_selections[key].range.unit, scrollback::Unit::Cell);
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 2, y);
+            assert!(app.copied.is_empty());
+        }
     }
 
     #[tokio::test]
