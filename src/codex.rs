@@ -1205,11 +1205,26 @@ impl Endpoint {
                 let content = vec![
                     json!({"type":"text","text":item["aggregatedOutput"].as_str().unwrap_or("")}),
                 ];
-                (
-                    "tool",
-                    json!({"title":item.get("command").or_else(||item.get("tool")).unwrap_or(&item["type"]),"status":status,
-                    "input":item["arguments"],"content":content}),
-                )
+                let mut tool = json!({"title":item.get("tool").unwrap_or(&item["type"]),"status":status,
+                    "input":item["arguments"],"content":content});
+                if item["type"] == "commandExecution" {
+                    tool["title"] = json!("shell");
+                    if let Some(command) = item["command"].as_str() {
+                        tool["input"] = json!({"command":command});
+                    }
+                }
+                if item["type"] == "fileChange" {
+                    let locations: Vec<_> = item["changes"].as_array().into_iter().flatten()
+                        .filter_map(|change| reported_string(&change["path"], 4096))
+                        .map(|path| json!({"path":path})).collect();
+                    if !locations.is_empty() {
+                        tool["locations"] = json!(locations);
+                    }
+                }
+                if let Some(duration) = item["durationMs"].as_u64().filter(|n| *n <= 9_007_199_254_740_991) {
+                    tool["duration_ms"] = json!(duration);
+                }
+                ("tool", tool)
             }
             Some("contextCompaction") => ("compaction", json!({"native":item})),
             _ => ("_codex_item", json!({"native":item})),
@@ -1235,6 +1250,11 @@ impl Endpoint {
                 short["title"] = json!("Codex tool (details truncated)");
                 short["status"] = value["status"].clone();
                 short["content"] = json!([]);
+                for field in ["input", "locations", "duration_ms"] {
+                    if let Some(metadata) = value.get(field).filter(|v| !v.is_null() && crate::limits::encoded_bytes(v) <= 8 * 1024) {
+                        short[field] = metadata.clone();
+                    }
+                }
             }
             value = short;
         }

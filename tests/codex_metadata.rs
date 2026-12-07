@@ -1,5 +1,5 @@
 //! Optional view metadata comes only from explicit native reports, never clocks or bridge defaults.
-use serde_json::json;
+use serde_json::{Value, json};
 use vqro::codex::Endpoint;
 
 fn endpoint() -> Endpoint {
@@ -78,6 +78,29 @@ fn native_context_window_is_not_occupancy_or_a_price_estimate() {
     e.set_session(&json!({"id":"t2","status":{"type":"idle"}}), "e2".into())
         .unwrap();
     assert!(e.facts()["data"]["agent"]["usage"].is_null());
+}
+
+#[test]
+fn relay52_tool_duration_and_targets_use_native_item_fields_only() {
+    let mut e=endpoint();
+    e.set_session(&json!({"id":"t1","status":{"type":"idle"}}),"e1".into()).unwrap();
+    for duration in [json!(12),json!(0),json!(-1),json!(1.5),json!("12"),Value::Null,json!(u64::MAX)] {
+        let changes=e.notification("item/completed",&json!({"threadId":"t1","item":{"id":"cmd","type":"commandExecution",
+            "command":"cat /private/a","status":"completed","durationMs":duration,"aggregatedOutput":"ok"}}));
+        let tool=&changes.iter().find(|c|c.kind=="tool").unwrap().value;
+        assert_eq!(tool["input"]["command"],"cat /private/a");
+        assert_eq!(tool["title"],"shell");
+        if duration==json!(12) || duration==json!(0) {assert_eq!(tool["duration_ms"],duration);}
+        else {assert!(tool.get("duration_ms").is_none());}
+        assert!(tool.get("started_ms").is_none() && tool.get("ended_ms").is_none() && tool.get("seen_ms").is_none());
+    }
+    let changes=e.notification("item/completed",&json!({"threadId":"t1","item":{"id":"files","type":"fileChange","status":"completed",
+        "changes":[{"path":"/private/a","kind":{"type":"update"}},{"path":"/private/b","kind":{"type":"add"}}]}}));
+    let tool=&changes.iter().find(|c|c.kind=="tool").unwrap().value;
+    assert_eq!(tool["locations"],json!([{"path":"/private/a"},{"path":"/private/b"}]));
+    let changes=e.notification("item/completed",&json!({"threadId":"t1","item":{"id":"dynamic","type":"dynamicToolCall","tool":"read",
+        "arguments":{"path":"/private/c"},"status":"completed"}}));
+    assert_eq!(changes.iter().find(|c|c.kind=="tool").unwrap().value["input"]["path"],"/private/c");
 }
 
 #[test]
