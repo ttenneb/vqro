@@ -74,8 +74,10 @@ class ViewModes(unittest.TestCase):
         self.assertLess(texts.index('BEFORE'), next(i for i, row in enumerate(rows) if row.get('id') == 't:first'))
         first = next(i for i, row in enumerate(rows) if row.get('id') == 't:first')
         second = next(i for i, row in enumerate(rows) if row.get('id') == 't:second')
-        self.assertLess(first, texts.index('┊ BETWEEN'))
-        self.assertLess(texts.index('┊ BETWEEN'), second)
+        thought = next(row for row in rows if row.get('id') == 'thinking:step')
+        self.assertIn('BETWEEN', json.dumps(thought['children']))
+        self.assertLess(first, rows.index(thought))
+        self.assertLess(rows.index(thought), second)
         self.assertLess(second, texts.index('AFTER'))
         self.assertEqual(rows[first], transcript.tool_row('first', self.values['tool', 'first'], '/work'))
         self.assertEqual(rows[second], transcript.tool_row('second', self.values['tool', 'second'], '/work'))
@@ -101,8 +103,7 @@ class ViewModes(unittest.TestCase):
     def test_summary_keeps_existing_activity_children_chips_and_table(self):
         rows = self.rows(tools='summary', thinking='show')
         group = next(row for row in rows if row.get('id') == 'g:first')
-        old = transcript.group_row([('first', self.values['tool', 'first']), ('~step', {'__thought__': 'BETWEEN'}),
-                                    ('second', self.values['tool', 'second'])], '/work', 'r2')
+        old = transcript.group_row(transcript.tool_runs({key: (1, value) for key, value in self.values.items()})['first'], '/work', 'r2')
         self.assertEqual({k: v for k, v in group.items() if k not in ('text', 'style')},
                          {k: v for k, v in old.items() if k not in ('text', 'style')})
         self.assertEqual(group['text'], transcript.summary_text('Activity',

@@ -168,7 +168,7 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual(headers[0].split(" · ")[0], "Human (undeclared)", "as recorded, never inferred to be the viewer")
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
         self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead (agent r7)", "Pi · writing…"], "thinking has no label of its own")
-        self.assertIn("┊ Config change, not code.", [r.get("text") for r in self.rows()])
+        self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
         texts = [r.get("text") for r in self.rows()]
         self.assertIn("quoting alice (claimed)", texts)
         self.assertLess(texts.index("Let me look."), texts.index("First the CI log."), "one row per line")
@@ -323,8 +323,8 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual((group["text"], group["expanded"]), ("Activity · 4.8s · 2 tools · 1 failed", False))
         self.assertEqual([b["text"] for b in group["badges"]], ["✓ read", "✗ bash"])
         header, read, test = group["children"]
-        self.assertEqual(header["columns"], ["Tool", "Target", "Status", "Time", "Output"])
-        self.assertEqual((read["text"], read["columns"][3], read["expanded"]), ("✓ read   ci.yml", "0.2s", False))
+        self.assertEqual(header["columns"], ["#", "Tool", "Target", "Status", "Time", "Duration", "Output"])
+        self.assertEqual((read["text"], read["columns"][5], read["expanded"]), ("✓ read   ci.yml", "0.2s", False))
         self.assertNotIn("badges", read)
         self.assertIn("/w/ci.yml:4", [c["text"] for c in read["children"]])
         self.assertEqual((test["text"], test["style"], test["description"]), ("✗ bash   npm test", "plain", "line 0 of the test log"), "a failure says why")
@@ -504,7 +504,7 @@ class TranscriptRows(unittest.TestCase):
             flat = json.dumps(rows, ensure_ascii=False)
             self.assertEqual("KEEP_THIS" in flat, shown, (thinking, tools))
             if tools == "hide":
-                self.assertIn("· hidden: 1 tools", [r.get("text") for r in rows], "the hidden tool is still disclosed")
+                self.assertTrue(any('1 tools' in r.get('text', '') for r in rows), "the hidden tool is still disclosed")
 
     def test_a_long_thinking_step_inside_activity_stays_readable(self):
         """Review P2-2: a thought longer than its one line is all one expand away."""
@@ -527,12 +527,12 @@ class TranscriptRows(unittest.TestCase):
         # A runtime-reported duration_ms (Pi's own durationMs) is the Time; without it, start/end as before, else "—".
         timed = {k: v for k, v in CONVERSATION[("tool", "t1")].items() if k not in ("started_ms", "ended_ms")}
         timed["duration_ms"] = 2500
-        self.assertEqual(agent_transcript.group_row([("t1", timed)])["children"][1]["columns"][3], "2.5s")
-        self.assertEqual(agent_transcript.tools_table([("t1", timed)], "Tools")["items"][0]["columns"][4], "2.5s")
+        self.assertEqual(agent_transcript.group_row([("t1", timed)])["children"][1]["columns"][5], "2.5s")
+        self.assertEqual(agent_transcript.tools_table([("t1", timed)], "Tools")["items"][0]["columns"][6], "2.5s")
         bare = {k: v for k, v in timed.items() if k != "duration_ms"}
-        self.assertEqual(agent_transcript.group_row([("t1", bare)])["children"][1]["columns"][3], "—")
+        self.assertEqual(agent_transcript.group_row([("t1", bare)])["children"][1]["columns"][5], "—")
         for bad in (-1, 1.5, "2500", True):
-            self.assertEqual(agent_transcript.group_row([("t1", dict(bare, duration_ms=bad))])["children"][1]["columns"][3], "—")
+            self.assertEqual(agent_transcript.group_row([("t1", dict(bare, duration_ms=bad))])["children"][1]["columns"][5], "—")
 
     def test_activity_headers_offer_native_numeric_column_sort_without_reordering(self):
         tools = [('t1', {'title': 'bash', 'status': 'completed', 'input': {'command': 'second'},
@@ -545,31 +545,31 @@ class TranscriptRows(unittest.TestCase):
         self.assertTrue(all(c.get('sortable') is True for c in group['child_table']['columns']))
         rows = group['children'][1:]
         self.assertEqual([r['id'] for r in rows], ['t:t1', 't:t2', 't:t3'], 'producer preserves given order')
-        self.assertEqual(rows[0]['column_sort'], ['bash', rows[0]['columns'][1], 'completed', 9, 2])
-        self.assertEqual(rows[1]['column_sort'][3:], [2000, 3])
-        self.assertEqual(rows[2]['column_sort'][3:], [None, None], 'unknown values are not zero')
+        self.assertEqual(rows[0]['column_sort'], [1, 'bash', rows[0]['columns'][2], 'completed', None, 9, 2])
+        self.assertEqual(rows[1]['column_sort'][5:], [2000, 3])
+        self.assertEqual(rows[2]['column_sort'][5:], [None, None], 'unknown values are not zero')
         self.assertNotIn('column_sort', group['children'][0], 'header never participates as a data row')
         for bad in (True, -1, 1.5, '9'):
             tool = dict(tools[0][1], duration_ms=bad)
             row = agent_transcript.group_row([('t1', tool)])['children'][1]
-            self.assertIsNone(row['column_sort'][3])
+            self.assertIsNone(row['column_sort'][5])
         timed = dict(tools[0][1], duration_ms=None, started_ms=100, ended_ms=125)
-        self.assertEqual(agent_transcript.group_row([('t1', timed)])['children'][1]['column_sort'][3], 25)
+        self.assertEqual(agent_transcript.group_row([('t1', timed)])['children'][1]['column_sort'][5], 25)
 
     def test_tool_lines_carry_aligned_cells_and_the_activity_opens_a_turn_table(self):
         """Cards/table slice (the human's relay-12 answers): tool lines line up; Activity → [Table] of this turn only."""
         group = next(r for r in self.rows() if r.get("text", "").startswith("Activity"))
         header, read, test = group["children"]
-        self.assertEqual((read["columns"][:2], test["columns"][:2]), (["read", "ci.yml"], ["bash", "npm test"]))
-        self.assertEqual(read["columns"][2:4], ["✓ completed", "0.2s"])
-        self.assertEqual(read["column_styles"], [None, "link", "ok", "dim", "dim"])
-        self.assertEqual(test["column_styles"], [None, None, "error", "dim", "dim"])
-        self.assertTrue(test["columns"][4].endswith(" B"))
-        self.assertEqual(group["child_table"], {"columns": agent_transcript.ACTIVITY_COLUMNS, "max_width": 112})
+        self.assertEqual((read["columns"][1:3], test["columns"][1:3]), (["read", "ci.yml"], ["bash", "npm test"]))
+        self.assertEqual([read["columns"][3], read["columns"][5]], ["✓ completed", "0.2s"])
+        self.assertEqual(read["column_styles"], ["dim", None, "link", "ok", "dim", "dim", "dim"])
+        self.assertEqual(test["column_styles"], ["dim", None, None, "error", "dim", "dim", "dim"])
+        self.assertTrue(test["columns"][6].endswith(" B"))
+        self.assertEqual(group["child_table"], {"columns": agent_transcript.ACTIVITY_COLUMNS, "max_width": 128})
         unicode_group = agent_transcript.group_row([("unicode", {"title": "read", "content": text("界🙂")})])
-        self.assertEqual(unicode_group["children"][1]["columns"][4], "7 B", "size is UTF-8 bytes, not characters")
+        self.assertEqual(unicode_group["children"][1]["columns"][6], "7 B", "size is UTF-8 bytes, not characters")
         self.assertEqual(header["detail"].rstrip(), "Actions")
-        self.assertTrue(all(c.get("align") == "right" for c in group["child_table"]["columns"][3:]))
+        self.assertTrue(all(c.get("align") == "right" for c in group["child_table"]["columns"][5:]))
         self.assertEqual(group["id"], "g:t1", "the run is named by its first tool")
         self.assertEqual(group["suffix_position"], "after_text", "summary chips stay beside their Activity label")
         self.assertEqual(group["actions"], [{"text": "Table", "command": "agents.tools", "args": {"run": "t1", "resource": "r2", "selected_resource": "r2"}}])
@@ -584,9 +584,10 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual([g["id"] for g in groups], ["g:a"], "an entity with nothing to show doesn't split the Activity")
         self.assertEqual(list(agent_transcript.tool_runs({k: (1, v) for k, v in split.items()})), ["a"], "nor the table's run")
         table = agent_transcript.tools_table(runs["t1"], "Tools · Pi r2 · this turn")
-        self.assertEqual([c["label"] for c in table["columns"]], ["", "Tool", "What", "Output", "Time"])
+        self.assertEqual([c["label"] for c in table["columns"]], ["#", "", "Tool", "What", "Output", "Time", "Duration"])
         self.assertEqual([r["columns"] for r in table["items"]],
-                         [["✓", "read", "ci.yml", "—", "0.2s"], ["✗", "bash", "npm test", "30 lines", "4.6s"]])
+                         [["1", "✓", "read", "ci.yml", "—", agent_transcript.when(CONVERSATION['tool', 't1']['started_ms']), "0.2s"],
+                          ["2", "✗", "bash", "npm test", "30 lines", agent_transcript.when(CONVERSATION['tool', 't2']['started_ms']), "4.6s"]])
         self.assertEqual([(r["facets"], r["sort"]["output"]) for r in table["items"]],
                          [({"status": "completed", "tool": "read"}, 0), ({"status": "failed", "tool": "bash"}, 30)])
         self.assertEqual((table["title_right"], table["search"]), ("2 tools · 1 failed · 4.8s", True))
@@ -602,7 +603,10 @@ class TranscriptRows(unittest.TestCase):
             {"type": "text", "text": "done"}]}}
         texts = [r.get("text") for r in self.rows(pi)]
         self.assertFalse(any("content]" in (t or "") for t in texts), "no [thought content] / [toolCall content]")
-        self.assertEqual(texts[1:4], ["┊ first", "┊ second", "more"], "thinking: the first 2 lines, then more")
+        thinking = next(r for r in self.rows(pi) if r.get('id') == 'thinking:m')
+        self.assertTrue(thinking['expanded'])
+        self.assertEqual(thinking['children'][1]['text'], '┊ first')
+        self.assertEqual([c['text'] for c in thinking['children'][1]['children']], ['┊ first', '┊ second', '┊ third'])
         self.assertEqual(texts[-1], "done")
 
     def test_tail_coverage_says_so_and_the_budget_keeps_the_newest(self):
@@ -653,7 +657,7 @@ class ViewSettings(unittest.TestCase):
 
     def test_defaults_show_everything(self):
         self.assertEqual(agent_transcript.view_settings(), agent_transcript.DEFAULT_VIEW)
-        self.assertIn("┊ Config change, not code.", [r.get("text") for r in self.rows()], "thinking shown by default")
+        self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False), "thinking shown by default")
 
     def test_summary_replaces_a_kind_with_a_configurable_expandable_line(self):
         rows = self.rows(thinking="summary", tools="summary")
@@ -1452,7 +1456,7 @@ class AgentPane(unittest.TestCase):
         more = {k: (dict(v, position=v["position"] + 1) if k in (("message", "m3"), ("message", "m4"), ("message", "m5")) else v)
                 for k, v in more.items()}
         self.feed(snapshot(more))
-        self.assertEqual([r["columns"][0] for r in self.core.live["agents-tools-r2"]["items"]], ["✓", "✗", "…"],
+        self.assertEqual([r["columns"][1] for r in self.core.live["agents-tools-r2"]["items"]], ["✓", "✗", "…"],
                          "an open table follows its turn")
         with self.assertRaises(Exception):
             self.core.handlers["agents.tools"]({"resource": "r2"})

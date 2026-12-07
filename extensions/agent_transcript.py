@@ -605,25 +605,21 @@ def tool_row(eid, value, cwd=None):
 
 
 def thought_step(eid, text):
-    """The agent's thinking between two tool calls, inside an Activity: one dim line (its start); when there is more
-    than that line shows, all of it is one expand away."""
-    out = [line.replace("**", "") for line in text.split("\n") if line.strip()]
-    first = clip(plain(out[0].strip()), STEP_BYTES) if out else ""
-    row = {"id": "th:" + eid, "style": "dim", "text": "┊ " + first}
-    if len(out) > 1 or first != plain(out[0].strip()):
+    """One literal thinking step: its first line, with bounded details one expand away."""
+    out = text.split("\n")
+    first = clip(plain(next((line.strip() for line in out if line.strip()), "")), STEP_BYTES)
+    row = {"id": "th:" + eid, "style": "dim", "text": "┊ " + first,
+           **({"copy": copyable(text)} if copyable(text) else {})}
+    if len(out) > 1 or first != plain(out[0]):
         row.update(expanded=False, children=hidden_rows(["┊ " + line for line in out], "dim"))
     return row
 
 
 def group_row(steps, cwd=None, resource=None):
-    """A run of tool calls as one Activity line (Pi style, collapsed): count, total time, failures; each tool with its
-    status on the right. The agent's thinking between its calls (steps with no text of their own) sits inside, in order."""
-    tools = [(eid, value) for eid, value in steps if "__thought__" not in value]
+    """A run of tool calls only, collapsed: count, time, failures and shared turn step numbers."""
+    tools = steps
     children = []
-    for eid, value in steps:
-        if "__thought__" in value:
-            children.append(thought_step(eid, value["__thought__"]))
-            continue
+    for index, (eid, value) in enumerate(tools, 1):
         row = tool_row(eid, value, cwd)
         output = text_of(value)
         state_style, target_style = row["column_styles"]
@@ -635,6 +631,14 @@ def group_row(steps, cwd=None, resource=None):
         row["column_sort"] = [row["columns"][0], row["columns"][1],
                               value.get("status") if isinstance(value.get("status"), str) else None,
                               tool_elapsed_ms(value), len(output.encode('utf-8')) if output else None]
+        number = value.get("__step__", index)
+        row["columns"].insert(0, str(number))
+        row["column_styles"].insert(0, "dim")
+        row["column_sort"].insert(0, number)
+        start = value.get("started_ms")
+        row["columns"].insert(4, when(start) or "")
+        row["column_styles"].insert(4, "dim")
+        row["column_sort"].insert(4, start if type(start) is int else None)
         row.pop("badges", None)  # status/time/size are cells, not distant right-aligned chips
         children.append(row)
     # One Activity is one row, which the panel budget can't split: keep its newest steps within ACTIVITY_BYTES and say
@@ -649,8 +653,8 @@ def group_row(steps, cwd=None, resource=None):
         left = len(children) - len(kept)
         kept.insert(0, {"type": "text", "style": "dim",
                         "text": f"… {left} earlier {'step' if left == 1 else 'steps'} not shown here (pane limit)"})
-    children = [{"id": "gh:" + tools[0][0], "text": "Tool · Target · Status · Time · Output · Actions",
-                 "columns": ["Tool", "Target", "Status", "Time", "Output"],
+    children = [{"id": "gh:" + tools[0][0], "text": "# · Tool · Target · Status · Time · Duration · Output · Actions",
+                 "columns": ["#", "Tool", "Target", "Status", "Time", "Duration", "Output"],
                  "detail": "Actions" + " " * len("[copy]"),  # align with the start of [open] [copy], not its end
                  "style": "heading", "focusable": False, "table_header": True}] + kept
     starts = [v.get("started_ms") for _, v in tools if type(v.get("started_ms")) is int]
@@ -670,12 +674,13 @@ def group_row(steps, cwd=None, resource=None):
     return {"id": "g:" + run, "text": "Activity · " + " · ".join(summary), "badges": badges,
             "suffix_position": "after_text",
             "actions": table, "menu": [{"label": "Tools of this turn as a table…", **{k: table[0][k] for k in ("command", "args")}}],
-            "child_table": {"columns": ACTIVITY_COLUMNS, "max_width": 112},
+            "child_table": {"columns": ACTIVITY_COLUMNS, "max_width": 128},
             "children": children, "expanded": False}
 
 
-ACTIVITY_COLUMNS = [{"width": 12, "sortable": True}, {"width": "fill", "min_width": 16, "sortable": True},
-                    {"width": 12, "priority": 3, "sortable": True}, {"width": 7, "align": "right", "priority": 1, "sortable": True},
+ACTIVITY_COLUMNS = [{"width": 4, "align": "right", "sortable": True}, {"width": 12, "sortable": True},
+                    {"width": "fill", "min_width": 16, "sortable": True}, {"width": 12, "priority": 3, "sortable": True},
+                    {"width": 7, "sortable": True}, {"width": 8, "align": "right", "priority": 1, "sortable": True},
                     {"width": 9, "align": "right", "priority": 2, "sortable": True}]
 
 # The conversation panel's column layout: only rows carrying `columns` (tool lines) use it; no header (no labels).
@@ -693,7 +698,81 @@ def run_goes_on(kind, eid, value):
     """Does a run of tool calls go on past this (non-tool) timeline entity? Yes for a step of the work and for an
     entity of another kind with nothing to show. One rule for rows() and tool_runs(), so a [Table] always lists exactly
     its Activity's tools (review P2: an empty notice split the Activity but not the table's run)."""
-    return is_step(kind, value) or (kind not in ("message", "plan", "compaction") and not entity_rows(kind, eid, value))
+    return is_step(kind, value) or (kind == "message" and value.get("role") == "thought") or (kind not in ("message", "plan", "compaction") and not entity_rows(kind, eid, value))
+
+
+def thinking_turns(entities):
+    """Thinking steps and shared tool/thinking numbers, reset by each observed user message.
+
+    Streams have no universal native turn id. Retained history before the first user is one partial turn;
+    assistant commentary, finalized messages and system notices do not invent a new turn boundary.
+    Values are presentation copies, never edits to native entities.
+    """
+    timeline = sorted(((v.get("position"), kind, eid, v) for (kind, eid), (_, v) in entities.items()
+                       if isinstance(v, dict) and type(v.get("position")) is int), key=lambda item: item[:3])
+    turns, numbers, thoughts, number = {}, {}, [], 0
+    for _, kind, eid, value in timeline:
+        if kind == "message" and value.get("role") == "user":
+            if thoughts:
+                turns[thoughts[0][0]] = thoughts
+            thoughts, number = [], 0
+        text = thought_text(value) if kind == "message" and value.get("role") in ("assistant", "thought") else ""
+        if kind == "tool" or text:
+            number += 1
+            numbers[kind, eid] = number
+        if text:
+            thoughts.append((eid, {**value, "__thought__": text, "__step__": number}))
+    if thoughts:
+        turns[thoughts[0][0]] = thoughts
+    return turns, numbers
+
+
+THINKING_COLUMNS = [{"width": 4, "align": "right", "sortable": True},
+                    {"width": 7, "sortable": True}, {"width": "fill", "sortable": True}]
+
+
+def thinking_step(eid, value):
+    row = thought_step(eid, value["__thought__"])
+    first = clip(plain(next((line.strip() for line in value["__thought__"].split("\n") if line.strip()), "")), STEP_BYTES)
+    number, at = value["__step__"], value.get("at_ms")
+    row.update(columns=[str(number), when(at) or "", first], column_styles=["dim", "dim", "dim"],
+               column_sort=[number, at if type(at) is int else None, first],
+               sort={"step": number, **({"time": at} if type(at) is int else {})})
+    if row.get("copy"):
+        row["actions"] = [{"text": "copy", "command": "client.copy"}]
+        row["menu"] = [{"label": "Copy thinking", "command": "client.copy"}]
+    return row
+
+
+def thinking_table(steps, title):
+    """The existing table popup, with one literal expandable/copyable row per thinking step."""
+    items, size = [], 0
+    for index, (eid, value) in enumerate(steps):
+        row = thinking_step(eid, value)
+        size += len(json.dumps(row, ensure_ascii=False).encode())
+        if size > TABLE_BYTES:
+            items.append({"type": "text", "style": "dim",
+                          "text": f"… {len(steps) - index} more thinking steps not shown here (pane limit)"})
+            break
+        items.append(row)
+    return {"title": title, "search": True, "requires": ["menu"],
+            "columns": [{"label": "#", "width": 4, "align": "right"}, {"label": "Time", "width": 7},
+                        {"label": "Step", "width": "fill"}],
+            "sorts": [{"key": "step", "label": "step"}, {"key": "time", "label": "time"}],
+            "items": items or [{"type": "text", "style": "dim", "text": "This turn's thinking is no longer in the conversation."}]}
+
+
+def thinking_group(steps, resource, view):
+    first = steps[0][0]
+    action = {"text": "Table", "command": "agents.thinking",
+              "args": {"run": first, "resource": resource, "selected_resource": resource}}
+    children = [{"text": "# · Time · Step", "columns": ["#", "Time", "Step"], "style": "heading",
+                 "focusable": False, "table_header": True}] + [thinking_step(eid, value) for eid, value in steps]
+    return {"id": "thinking:" + first, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
+            "style": "dim", "actions": [action],
+            "menu": [{"label": "Thinking of this turn as a table…", "command": action["command"], "args": action["args"]}],
+            "child_table": {"columns": THINKING_COLUMNS}, "children": children,
+            "expanded": view["thinking"] == "show"}
 
 
 def tool_runs(entities):
@@ -703,10 +782,11 @@ def tool_runs(entities):
                        if isinstance(v, dict) and type(v.get("position")) is int
                        and (kind in ("message", "tool", "plan", "compaction") or generic_kind(kind))),
                       key=lambda t: (t[0], t[1], t[2]))
+    _, numbers = thinking_turns(entities)
     runs, run = {}, []
     for _, kind, eid, value in timeline:
         if kind == "tool":
-            run.append((eid, value))
+            run.append((eid, {**value, "__step__": numbers[(kind, eid)]}))
             continue
         if run_goes_on(kind, eid, value):
             continue
@@ -735,12 +815,19 @@ def tools_table(run, title, cwd=None):
             row.pop(key, None)
         state_style, target_style = row["column_styles"]
         row["column_styles"] = [state_style, None, target_style, "dim", "dim"]
-        row.update(columns=[TOOL_ICON.get(status, "?"), name, row["columns"][1], f"{lines_} {plural(lines_)}" if lines_ else "—", took],
+        row.update(columns=[str(value.get("__step__", i + 1)), TOOL_ICON.get(status, "?"), name, row["columns"][1], f"{lines_} {plural(lines_)}" if lines_ else "—", took],
                    facets={"status": status, "tool": name},
                    sort={"name": name.lower(), "output": lines_,
                          **({"time": value["duration_ms"]} if type(value.get("duration_ms")) is int and value["duration_ms"] >= 0
                             else {"time": value["ended_ms"] - value["started_ms"]} if type(value.get("started_ms")) is int
                             and type(value.get("ended_ms")) is int else {})})
+        row["column_styles"].insert(0, "dim")
+        row["sort"]["step"] = value.get("__step__", i + 1)
+        start = value.get("started_ms")
+        row["columns"].insert(5, when(start) or "")
+        row["column_styles"].insert(5, "dim")
+        if type(start) is int:
+            row["sort"]["started"] = start
         size += len(json.dumps(row, ensure_ascii=False).encode())
         if size > TABLE_BYTES:
             items.append({"type": "text", "style": "dim", "text": f"… {len(run) - i} more tools not shown here (pane limit)"})
@@ -752,9 +839,10 @@ def tools_table(run, title, cwd=None):
     took = duration(min(starts), max(ends)) if starts and ends else None
     right = " · ".join([f"{len(run)} tool" + ("s" if len(run) != 1 else "")] + ([f"{failed} failed"] if failed else []) + ([took] if took else []))
     return {"title": title, "title_right": right, "search": True, "requires": ["menu"],
-            "columns": [{"label": "", "width": 1}, {"label": "Tool", "width": 10}, {"label": "What", "width": "fill"},
+            "columns": [{"label": "#", "width": 4, "align": "right"}, {"label": "", "width": 1}, {"label": "Tool", "width": 10}, {"label": "What", "width": "fill"},
                         {"label": "Output", "width": 10, "align": "right", "priority": 2, "min_width": 6},
-                        {"label": "Time", "width": 7, "align": "right", "priority": 1, "min_width": 4}],
+                        {"label": "Time", "width": 7},
+                        {"label": "Duration", "width": 8, "align": "right", "priority": 1, "min_width": 4}],
             # Every status agent-v0 defines, so none counts only under All (review P3); labels as the tool lines show them.
             "facets": [{"key": "status", "label": "Show", "values": [{"value": "completed", "label": "✓ done"},
                                                                      {"value": "failed", "label": "✗ failed"},
@@ -762,7 +850,8 @@ def tools_table(run, title, cwd=None):
                                                                      {"value": "pending", "label": "pending"},
                                                                      {"value": "cancelled", "label": "cancelled"}]},
                        {"key": "tool", "label": "Tool"}],
-            "sorts": [{"key": "time", "label": "time", "desc": True}, {"key": "output", "label": "output", "desc": True},
+            "sorts": [{"key": "step", "label": "step"}, {"key": "started", "label": "time"},
+                      {"key": "time", "label": "duration", "desc": True}, {"key": "output", "label": "output", "desc": True},
                       {"key": "name", "label": "name"}],
             "items": items or [{"type": "text", "style": "dim", "text": "This turn's tools are no longer in the conversation."}]}
 
@@ -1317,7 +1406,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     # Entities of other kinds without a position (a notice, say) are state, not timeline: shown after it, in id order.
     unplaced = sorted((kind, eid, v) for (kind, eid), (_, v) in entities.items()
                       if isinstance(v, dict) and type(v.get("position")) is not int and generic_kind(kind))
-    blocks, tools, hidden, retries = [], [], {}, []
+    thinking, _ = thinking_turns(entities)
+    runs = tool_runs(entities)
+    blocks, hidden, retries = [], {}, []
     tail = {"agent": None, "work": None}  # the last block, if it is the agent's message / its unlabelled work
 
     def work(rows_, value=None):
@@ -1354,54 +1445,20 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
         """A kind this pane has no view of its own for (a notice, a later kind): what it says (entity_rows)."""
         rows_ = entity_rows(kind, eid, value, names.agent_name(names.agent))
         if rows_:
-            end_tools()
             flush_hidden()
             blocks.append(rows_)
 
-    def end_tools():
-        """Show each work step inline, preserve the summary Activity, or hide tool calls."""
-        if not tools:
-            return
-        if view["tools"] == "show":
-            flush_hidden()
-            for eid, value in tools:
-                if "__thought__" in value:
-                    if view["thinking"] == "hide":
-                        continue
-                    source = value.get("__source__", {})
-                    shown = thought_rows(eid, value["__thought__"])
-                    if view["thinking"] == "summary":
-                        shown = [{"id": "s:" + eid, "text": summary_text("Thinking", [source], view["summary"]),
-                                  "style": "dim", "children": shown, "expanded": False}]
-                    work(shown, source)
-                else:
-                    work([tool_row(eid, value, cwd)], value)
-            tools.clear()
-            return
-        if all("__thought__" in v for _, v in tools):  # thinking steps with no tool call: just the thinking
-            if view["thinking"] != "hide":
-                flush_hidden()
-                work([row for eid, v in tools for row in thought_rows(eid, v["__thought__"])])
-            tools.clear()
-            return
-        mode = view["tools"]
-        if mode == "hide":
-            hidden["tools"] = hidden.get("tools", 0) + sum(1 for _, v in tools if "__thought__" not in v)
-            thoughts = [(eid, v["__thought__"]) for eid, v in tools if "__thought__" in v]
-            if thoughts:  # hiding tools never hides thinking the Thinking setting shows (the steps were kept for it)
-                flush_hidden()
-                work([thought_step(eid, text) for eid, text in thoughts])
-        else:
-            flush_hidden()
-            group = group_row(tools, cwd, names.agent)  # collapsed by default (the human's choice, reply-13)
-            if mode == "summary":
-                real = [v for _, v in tools if "__thought__" not in v]
-                group["text"], group["style"] = summary_text("Activity", real, view["summary"], len(real)), "dim"
-                failed = sum(value.get("status") == "failed" for value in real)
-                if failed:
-                    group["text"] += f" · {failed} failed"
-            work([group], next(value for _, value in tools if "__thought__" not in value))
-        tools.clear()
+    def activity(tools):
+        """Anchor a complete tool run at its first tool, independently of Thinking's anchor."""
+        flush_hidden()
+        group = group_row(tools, cwd, names.agent)
+        if view["tools"] == "summary":
+            values = [value for _, value in tools]
+            group["text"], group["style"] = summary_text("Activity", values, view["summary"], len(values)), "dim"
+            failed = sum(value.get("status") == "failed" for value in values)
+            if failed:
+                group["text"] += f" · {failed} failed"
+        work([group], tools[0][1])
 
     def end_retries():
         if retries:
@@ -1416,24 +1473,32 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
 
     for _, kind, eid, value in timeline:
         if kind == "message" and native_retry(value):
-            end_tools()
             retries.append((eid, value))
             continue
         # Any intervening item ends consecutive notes, even if view settings or
         # an empty body later hide it. Never join across another turn/system note.
         end_retries()
+        if kind == "message" and eid in thinking:
+            steps = thinking[eid]
+            if view["thinking"] == "hide":
+                hidden["thinking"] = hidden.get("thinking", 0) + len(steps)
+            else:
+                flush_hidden()
+                work([thinking_group(steps, names.agent, view)], value)
         if kind == "tool":
-            tools.append((eid, value))
+            if view["tools"] == "show":
+                flush_hidden()
+                work([tool_row(eid, value, cwd)], value)
+            elif eid in runs:
+                if view["tools"] == "hide":
+                    hidden["tools"] = hidden.get("tools", 0) + len(runs[eid])
+                else:
+                    activity(runs[eid])
             continue
-        if is_step(kind, value):
-            # A step of the agent's work with no text of its own (thinking and tool calls): it continues the current
-            # Activity instead of starting a labelled block.
-            if thought_text(value) and view["thinking"] != "hide":
-                tools.append(("~" + eid, {"__thought__": thought_text(value), "__source__": value}))
+        if is_step(kind, value) or (kind == "message" and value.get("role") == "thought"):
             continue
         if run_goes_on(kind, eid, value):
             continue  # nothing to show: it doesn't end the Activity either (the same rule as tool_runs)
-        end_tools()
         # An unfinished native user echo without recorded origin is not a typing indicator.
         # It still ends the tool run, as in tool_runs(), so each Table action matches its Activity.
         # Keep the entity, so its finalized message remains visible; never suppress an attributed sender.
@@ -1448,10 +1513,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
             role = value.get("role")
             other = role not in ("thought", "system") and key not in ("agent", "you", "user", "human:undeclared")
             fold = OTHER_FOLD if other else FOLD_LINES
-            body = message_rows(eid, value, names, receipts, True, fold, view["thinking"], view["summary"], view["history_label"])
-            if role == "thought":  # a separate thinking entity: the block alone, under the agent's last label
-                add("thinking", thought_rows(eid, thought_text(value)), "Thinking", [value], eid)
-            elif role == "system":
+            body = message_rows(eid, value, names, receipts, True, fold, "hide", view["summary"], view["history_label"])
+            if role == "system":
                 add("system", body, "System", [value], eid)
             elif key in view["hidden_senders"]:
                 flush_hidden()
@@ -1481,7 +1544,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
         else:
             other_kind(kind, eid, value)
     end_retries()
-    end_tools()
     for kind, eid, value in unplaced:
         other_kind(kind, eid, value)
     flush_hidden()

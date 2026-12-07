@@ -319,7 +319,7 @@ def pi_terminal_message(name):
 VIEW_DEFAULTS = "doc/settings/agents"  # {"view": {...}}: defaults for new agent panes (agent_transcript.view_settings)
 VIEW_PANE = "doc/agents/view/"  # + rid: this agent pane's own view settings (AS10d: per pane, workspace defaults)
 OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-stop-", "view/agents-send-", "view/agents-pane-",
-                  "view/agents-tools-", "view/agents-children-", "view/agents-")
+                  "view/agents-tools-", "view/agents-thinking-", "view/agents-children-", "view/agents-")
 
 
 def host_of(resources, r):
@@ -537,6 +537,7 @@ class Agents:
         self.open_settings = set()
         self.settings_inventory = {}
         self.open_pane, self.published_pane = set(), {}
+        self.open_thinking, self.published_thinking = {}, {}
         self.open_tools, self.published_tools = {}, {}  # rid -> the run its open tools table shows; last published  # ⚙ popups shown (republished as the view or agent changes)
         self.open_startup, self.published_startup = {}, {}  # rid -> open read-only categories; (rid, category) -> content
         self.published = {}  # Only current agents; suppress unchanged derived panel RPCs.
@@ -563,6 +564,7 @@ class Agents:
                                 ("stop", self.stop, "Stop an agent: kill its bridge terminal and the runtime in it (asks first)"),
                                 ("pane", self.pane_menu, "The agent pane's ⚙ popup: view filters, settings, bridge terminal, stop"),
                                 ("tools", self.tools_table, "One turn's tools as a table (args: run = the turn's first tool id)"),
+                                ("thinking", self.thinking_table, "One turn's thinking as a table (args: run = its first thinking message id)"),
                                 ("startup", self.startup, "Retained start-up details as a read-only table (args: category)"),
                                 ("forget", self.forget, "Forget an unavailable agent's cached facts (its process is not touched)")]:
             ext.command("agents."+name, title)(self.guarded(fn))
@@ -925,6 +927,31 @@ class Agents:
             content = self.tools_panel(r, run)
             self.ext.publish(target, content)
             self.published_tools[r["id"]] = content
+        return {"client": {"popup": {"view": target, "width": 120}}}
+
+    def thinking_panel(self, r, run_id):
+        """The Thinking popup uses the same retained conversation and table component as Activity."""
+        conversation = self.conversations.get(r["id"])
+        steps = []
+        if conversation is not None:
+            with conversation.lock:
+                turns, _ = agent_transcript.thinking_turns(agent_work.transcript_entities(conversation.view.entities))
+                steps = turns.get(run_id, [])
+        return selected_panel(agent_transcript.thinking_table(steps, "Thinking · " + label(r.get("name") or "Agent") + " " + r["id"]))
+
+    def thinking_table(self, args):
+        """agents.thinking {resource, run}: one turn's live, read-only Thinking table."""
+        self.ext.fresh()
+        r = self.agent(args, inspect=True)
+        run = args.get("run")
+        if not isinstance(run, str) or not run or len(run) > 256:
+            raise VqroError("which turn? (run: its first thinking message id)", "invalid")
+        target = "agents-thinking-" + r["id"]
+        with self.lock:
+            self.open_thinking[r["id"]] = run
+            content = self.thinking_panel(r, run)
+            self.ext.publish(target, content)
+            self.published_thinking[r["id"]] = content
         return {"client": {"popup": {"view": target, "width": 120}}}
 
     def startup_panel(self, r, category):
@@ -1332,7 +1359,7 @@ class Agents:
             for item in items:
                 for key in ("actions", "menu"):
                     if isinstance(item.get(key), list):
-                        item[key] = [entry for entry in item[key] if entry.get("command") != "agents.tools"]
+                        item[key] = [entry for entry in item[key] if entry.get("command") not in ("agents.tools", "agents.thinking")]
                 if isinstance(item.get("children"), list):
                     inline_only(item["children"])
                 fallback = item.get("fallback")
@@ -2228,7 +2255,7 @@ class Agents:
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
             for popup, title in (("stop", "Stop agent"), ("requests", "Pending requests"), ("settings", "Agent settings"),
-                                 ("send", "Send to agent"), ("pane", "Agent pane"), ("tools", "Tools"), ("children", "Child agent"),
+                                 ("send", "Send to agent"), ("pane", "Agent pane"), ("tools", "Tools"), ("thinking", "Thinking"), ("children", "Child agent"),
                                  *(("startup-" + category, "Start-up · " + title) for category, title in
                                    {"identity": "Identity", **agent_transcript.STARTUP_CATEGORIES}.items())):
                 entries[f"view/agents-{popup}-{rid}"] = {"kind": "panel", "title": f"{title} {rid}", "items": [
@@ -2340,6 +2367,17 @@ class Agents:
                 if self.published_tools.get(rid) != table:
                     self.ext.publish("agents-tools-" + rid, table)
                     self.published_tools[rid] = table
+            if rid in self.open_thinking:
+                try:
+                    table = self.thinking_panel(resource, self.open_thinking[rid])
+                except Exception as error:  # noqa: BLE001
+                    if self.strict:
+                        raise
+                    self.log_failure(rid, "thinking table", error)
+                    table = broken_panel(resource, error)
+                if self.published_thinking.get(rid) != table:
+                    self.ext.publish("agents-thinking-" + rid, table)
+                    self.published_thinking[rid] = table
             for category in self.open_startup.get(rid, ()):
                 try:
                     startup = self.startup_panel(resource, category)
@@ -2372,6 +2410,10 @@ class Agents:
         self.open_pane.discard(rid)
         self.published_pane.pop(rid, None)
         self.open_tools.pop(rid, None)
+        if rid in self.open_thinking:
+            self.ext.publish("agents-thinking-" + rid, {"items": [{"type": "text", "style": "dim", "text": "Agent gone."}]})
+        self.open_thinking.pop(rid, None)
+        self.published_thinking.pop(rid, None)
         for category in self.open_startup.pop(rid, ()):
             self.ext.publish("agents-startup-" + category + "-" + rid, {"items": [{"type": "text", "style": "warn",
                 "text": "Agent gone; start-up details are no longer current."}]})
