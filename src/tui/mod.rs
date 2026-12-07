@@ -3157,7 +3157,7 @@ impl App {
         }
         let cell = hits.column_actions.iter().find(|(r, _, _)| r.contains(pos)).copied();
         let inline = hits.actions.iter().find(|(r, _, _)| r.contains(pos)).copied();
-        if let Some((_, row, ai)) = cell.or(inline).filter(|_| button == MouseButton::Left) {
+        if let Some((_, row, ai)) = cell.filter(|_| button == MouseButton::Left).or(inline) {
             // Cell and inline actions share row selection, context and the normal command/prompt path.
             let value = self.panel_value(view);
             let root = self.pstate.entry(key.to_string()).or_default();
@@ -3165,6 +3165,8 @@ impl App {
             let value = if in_detail { panel::selected_detail(&value, root).map(|(_, v)| Arc::new(v)).unwrap_or(value) } else { value };
             let st = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
             st.sel = row;
+            // Inline buttons select their row and pane for every button, but only a left click invokes them.
+            if button != MouseButton::Left { return true; }
             let st = st.clone();
             let field = if cell.is_some() { "column_actions" } else { "actions" };
             if let Some(a) = panel::rows(&value, &st).get(row).and_then(|r| r.item[field].get(ai).cloned()) {
@@ -3175,7 +3177,6 @@ impl App {
             }
             return true;
         }
-        if inline.is_some() { return true; } // Non-left inline-button clicks retain their old inert behaviour.
         if hits.latest.is_some_and(|r| r.contains(pos)) && !in_detail {
             // "↓ Latest · End": back to the newest row, following again.
             self.run_command("client.panel", json!({"action": "end"}), json!({"panel": key, "panel_view": view}), None);
@@ -4833,6 +4834,31 @@ mod tests {
             app.panel_click("p", "p", at, MouseButton::Left, json!({}));
             assert!(app.quit, "plain cell keeps ordinary row activation");
         }
+    }
+
+    #[tokio::test]
+    async fn non_left_inline_button_clicks_select_the_row_without_running_it() {
+        for detail in [false, true] { for button in [MouseButton::Right, MouseButton::Middle] {
+            let (mut app, _) = app();
+            let items = json!([{"id":"first","text":"First"}, {"id":"second","text":"Second",
+                "actions":[{"text":"Run","command":"client.quit"}]}]);
+            app.ws.entries.insert("view/p".into(), if detail {
+                json!({"kind":"panel","list_detail":true,"items":[{"id":"owner","text":"Owner","detail_panel":{"items":items}}]})
+            } else { json!({"kind":"panel","items":items}) });
+            app.leaves = vec!["p".into()];
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 16)).unwrap();
+            terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, 100, 16), true, &Palette::default(), &Icons::default()); }).unwrap();
+            let hits = &app.hit.panels["p"];
+            let hits = if detail { hits.detail.as_deref().unwrap() } else { hits };
+            let (rect, row, _) = hits.actions[0];
+            assert_eq!(row, 1);
+            assert!(app.panel_click("p", "p", Position::new(rect.x, rect.y), button, json!({})));
+            let root = &app.pstate["p"];
+            assert_eq!(root.detail_focus, detail);
+            let st = if detail { root.detail.as_deref().unwrap() } else { root };
+            assert_eq!(st.sel, 1, "a non-left inline click still selects its row");
+            assert!(!app.quit); assert!(app.overlay.is_none());
+        } }
     }
 
     #[tokio::test]
