@@ -127,6 +127,16 @@ fn chip_layout(item: &Value, width: u16, icons: &Icons) -> Vec<(u16, u16, u16, b
     out
 }
 
+/// Passive multi-line text gets a stable one-cell gutter, not a message-sized selection fill.
+/// Reserve it even when unfocused so clicking never reflows text or changes its selection hit map.
+fn quiet_text(r: &Flat, width: u16) -> bool {
+    let item = &r.item;
+    kind(item) == "text" && selectable(item) && width > 1 && !r.has_children && fold(item).is_none()
+        && !item["command"].is_string() && !item["detail_panel"].is_object()
+        && ["actions", "column_actions", "menu"].iter().all(|key| !item[*key].as_array().is_some_and(|a| !a.is_empty()))
+        && body_lines(item, width.saturating_sub((r.depth * 2) as u16)).len() > 1
+}
+
 /// A row's height; a composer's follows its draft (it grows as you type, up to its `rows`); a folding row's its
 /// shown lines.
 fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
@@ -137,7 +147,7 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
         return block_lines(&r.item, width, r.depth, unfolded(r, st)).len().clamp(1, u16::MAX as usize) as u16;
     }
-    lines(&r.item, width, icons)
+    lines(&r.item, width.saturating_sub(u16::from(quiet_text(r, width))), icons)
 }
 
 /// A text row's or message block's text as lines of (text, style tag), before folding: markdown through the shared
@@ -871,8 +881,20 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
 
 #[allow(clippy::too_many_arguments)]
 fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
-    draw_row_inner(buf, row, r, selected, chip, i, skip, hits, pal, icons, comp, open);
+    let quiet = quiet_text(r, row.width);
+    let gutter = row.x;
+    let row = if quiet { Rect { x: row.x + 1, width: row.width - 1, ..row } } else { row };
+    draw_row_inner(buf, row, r, selected && !quiet, chip, i, skip, hits, pal, icons, comp, open);
     let item = &r.item;
+    if quiet {
+        if selectable(item) { hits.rows.push((Rect { x: gutter, width: 1, ..row }, i)); }
+        if selected {
+            let drawn = body_lines(item, row.width.saturating_sub((r.depth * 2) as u16)).len().min(u16::MAX as usize) as u16;
+            for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
+                buf.set_string(gutter, row.y + dy, "▎", pal.style(Some("accent")));
+            }
+        }
+    }
     let kind = kind(item);
     if kind == "message" || fold(item).is_some() || kind == "separator" || kind == "composer" { return; }
     let joins = if kind == "text" && item["wrap"] == true && item["format"] != "markdown" {
@@ -1545,6 +1567,64 @@ mod tests {
         assert_eq!(buffer[(0,0)].symbol(),"B");assert_eq!(buffer[(0,0)].fg,palette.accent);assert!(buffer[(0,0)].modifier.contains(Modifier::BOLD));
         let unsupported=json!({"list_detail":{"requires":["future-widget"]},"items":[{"text":"fallback"}]});
         assert!(!list_detail(&unsupported,&State::default()));assert!(missing(&unsupported).is_empty());
+    }
+
+    #[test]
+    fn multiline_plain_text_selection_is_a_marker_not_a_fill() {
+        let pal = Palette::default();
+        let icons = Icons::new(None, false);
+        for item in [
+            serde_json::json!({"type":"text","focusable":true,"wrap":true,"text":"alpha beta gamma delta"}),
+            serde_json::json!({"type":"text","focusable":true,"format":"markdown","text":"**alpha** beta\n\n- gamma"}),
+        ] {
+            let expected = if item["format"] == "markdown" { "alpha beta\n\n• gamma" } else { "alpha beta gamma delta" };
+            let value = Arc::new(serde_json::json!({"items":[item]}));
+            let area = Rect::new(0, 0, 14, 8);
+            let mut idle = Buffer::empty(area);
+            let idle_hits = render(&mut idle, area, &value, &mut State::default(), false, &pal, &icons, None);
+            let mut selected = Buffer::empty(area);
+            let hits = render(&mut selected, area, &value, &mut State::default(), true, &pal, &icons, None);
+            assert!(hits.text.lines.len() > 1);
+            assert_eq!(hits.text, idle_hits.text, "focus must not reflow the reply");
+            for line in &hits.text.lines {
+                let y = line.rect.y;
+                assert_eq!(selected[(0, y)].symbol(), "▎", "each visible line gets a quiet marker");
+                assert_eq!(selected[(0, y)].fg, pal.accent);
+                assert_eq!(selected[(0, y)].bg, idle[(0, y)].bg);
+                for x in 1..area.width {
+                    assert_eq!(selected[(x, y)], idle[(x, y)], "text keeps its original style, not selection fill");
+                }
+            }
+            let all = hits.text.selected(&super::super::scrollback::Selection {
+                head: super::super::scrollback::Pos { row: hits.text.lines.len() - 1, col: u16::MAX },
+                dragged: true, ..Default::default()
+            });
+            assert!(!all.contains('▎'), "the marker is chrome, not copied text");
+            assert_eq!(all, expected, "the gutter must not replace or truncate body text");
+        }
+    }
+
+    #[test]
+    fn single_line_and_actionable_text_keep_their_selection_highlight() {
+        let pal = Palette::default();
+        let icons = Icons::new(None, false);
+        for extra in [
+            serde_json::json!({"text":"short"}),
+            serde_json::json!({"command":"fixture.run"}),
+            serde_json::json!({"actions":[{"text":"Run","command":"fixture.run"}]}),
+            serde_json::json!({"menu":[{"text":"Run","command":"fixture.run"}]}),
+        ] {
+            let mut item = serde_json::json!({"type":"text","focusable":true,"wrap":true,"text":"alpha beta gamma delta"});
+            item.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let value = Arc::new(serde_json::json!({"items":[item]}));
+            let area = Rect::new(0, 0, 14, 8);
+            let mut idle = Buffer::empty(area);
+            render(&mut idle, area, &value, &mut State::default(), false, &pal, &icons, None);
+            let mut selected = Buffer::empty(area);
+            render(&mut selected, area, &value, &mut State::default(), true, &pal, &icons, None);
+            assert_ne!(selected[(0, 0)], idle[(0, 0)], "ordinary/actionable rows retain today's highlight");
+            assert_ne!(selected[(0, 0)].symbol(), "▎");
+        }
     }
 
     #[test]
