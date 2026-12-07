@@ -101,9 +101,33 @@ def tool_elapsed_ms(value):
 
 
 def tool_time(value):
-    """A tool's Time: native duration_ms, else native start/end, else None."""
+    """A tool's Duration: exact native milliseconds below one second; missing remains unknown."""
     elapsed = tool_elapsed_ms(value)
-    return duration(0, elapsed) if elapsed is not None else None
+    return f"{elapsed} ms" if elapsed is not None and elapsed < 1000 else duration(0, elapsed) if elapsed is not None else None
+
+
+def tool_clock(value):
+    """A labelled clock, never an inferred execution time. Return (display, numeric sort key)."""
+    start = value.get("started_ms")
+    if when(start):
+        return when(start), start
+    if value.get("historical") is True:
+        end = value.get("ended_ms")
+        if when(end):
+            return when(end) + " finished", end
+        native = value.get("native")
+        at = value.get("at_ms")
+        if isinstance(native, dict) and isinstance(native.get("toolCallId"), str) and type(native.get("timestamp")) is int \
+                and native["timestamp"] == at and when(at):
+            return when(at) + " finished", at
+    elif when(value.get("seen_ms")):
+        seen = value["seen_ms"]
+        return when(seen) + " seen", seen
+    return "", None
+
+
+def link_text(value):
+    return ", ".join(str(link["number"]) for link in value.get("__links__", []))
 
 
 def plural(n):
@@ -591,6 +615,13 @@ def tool_row(eid, value, cwd=None):
               ([{"text": "copy", "command": "client.copy"}] if copy else [])
     if copy:
         menu.append({"label": "Copy " + ("output" if output else "input"), "command": "client.copy"})
+    if name.lower() == "read":
+        actions = [action for action in actions if action["text"] != "open"]
+        paths = files_of(name, args, None, cwd)  # only native input, never paths guessed from result text
+        if paths:
+            system = {"link": {"kind": "path", "text": paths[0][0]}, "with": "system"}
+            actions.insert(0, {"text": "open", "command": "links.open", "args": system})
+            menu.insert(0, {"label": "Open in default app", "command": "links.open", "args": system})
     return {"id": "t:" + eid, **({"menu": menu} if menu else {}), **({"actions": actions} if actions else {}), "text": f"{TOOL_ICON.get(status, '?')} {clip(name, 40)}" + (f"   {main}" if main else ""),
             # Aligned cells (feature columns, the panel's TOOL_COLUMNS); `text` is what other clients show.
             "columns": [f"{TOOL_ICON.get(status, '?')} {clip(name, 40)}", main],
@@ -635,10 +666,13 @@ def group_row(steps, cwd=None, resource=None):
         row["columns"].insert(0, str(number))
         row["column_styles"].insert(0, "dim")
         row["column_sort"].insert(0, number)
-        start = value.get("started_ms")
-        row["columns"].insert(4, when(start) or "")
+        clock, stamp = tool_clock(value)
+        row["columns"].insert(4, clock)
         row["column_styles"].insert(4, "dim")
-        row["column_sort"].insert(4, start if type(start) is int else None)
+        row["column_sort"].insert(4, stamp)
+        row["columns"].append(link_text(value))
+        row["column_styles"].append("dim")
+        row["column_sort"].append(link_text(value))
         row.pop("badges", None)  # status/time/size are cells, not distant right-aligned chips
         children.append(row)
     # One Activity is one row, which the panel budget can't split: keep its newest steps within ACTIVITY_BYTES and say
@@ -653,8 +687,8 @@ def group_row(steps, cwd=None, resource=None):
         left = len(children) - len(kept)
         kept.insert(0, {"type": "text", "style": "dim",
                         "text": f"… {left} earlier {'step' if left == 1 else 'steps'} not shown here (pane limit)"})
-    children = [{"id": "gh:" + tools[0][0], "text": "# · Tool · Target · Status · Time · Duration · Output · Actions",
-                 "columns": ["#", "Tool", "Target", "Status", "Time", "Duration", "Output"],
+    children = [{"id": "gh:" + tools[0][0], "text": "Turn ID · Tool · Target · Status · Time · Duration · Output · Link · Actions",
+                 "columns": ["Turn ID", "Tool", "Target", "Status", "Time", "Duration", "Output", "Link"],
                  "detail": "Actions" + " " * len("[copy]"),  # align with the start of [open] [copy], not its end
                  "style": "heading", "focusable": False, "table_header": True}] + kept
     starts = [v.get("started_ms") for _, v in tools if type(v.get("started_ms")) is int]
@@ -678,10 +712,10 @@ def group_row(steps, cwd=None, resource=None):
             "children": children, "expanded": False}
 
 
-ACTIVITY_COLUMNS = [{"width": 4, "align": "right", "sortable": True}, {"width": 12, "sortable": True},
+ACTIVITY_COLUMNS = [{"width": 7, "align": "right", "sortable": True}, {"width": 12, "sortable": True},
                     {"width": "fill", "min_width": 16, "sortable": True}, {"width": 12, "priority": 3, "sortable": True},
-                    {"width": 7, "sortable": True}, {"width": 8, "align": "right", "priority": 1, "sortable": True},
-                    {"width": 9, "align": "right", "priority": 2, "sortable": True}]
+                    {"width": 15, "sortable": True}, {"width": 8, "align": "right", "priority": 1, "sortable": True},
+                    {"width": 9, "align": "right", "priority": 2, "sortable": True}, {"width": 10, "sortable": True}]
 
 # The conversation panel's column layout: only rows carrying `columns` (tool lines) use it; no header (no labels).
 TOOL_COLUMNS = [{"width": 12}, {"width": "fill"}]
@@ -711,32 +745,40 @@ def thinking_turns(entities):
     timeline = sorted(((v.get("position"), kind, eid, v) for (kind, eid), (_, v) in entities.items()
                        if isinstance(v, dict) and type(v.get("position")) is int), key=lambda item: item[:3])
     turns, numbers, thoughts, number = {}, {}, [], 0
+    leader, run = None, None
     for _, kind, eid, value in timeline:
         if kind == "message" and value.get("role") == "user":
             if thoughts:
                 turns[thoughts[0][0]] = thoughts
-            thoughts, number = [], 0
+            thoughts, number, leader = [], 0, None
+        if kind != "tool" and not run_goes_on(kind, eid, value):
+            run = None
         text = thought_text(value) if kind == "message" and value.get("role") in ("assistant", "thought") else ""
         if kind == "tool" or text:
             number += 1
             numbers[kind, eid] = number
         if text:
-            thoughts.append((eid, {**value, "__thought__": text, "__step__": number}))
+            leader = {**value, "__thought__": text, "__step__": number, "__links__": []}
+            thoughts.append((eid, leader))
+        if kind == "tool":
+            run = run or eid
+            if leader is not None:
+                leader["__links__"].append({"id": "t:" + eid, "number": number, "run": run, "kind": "tools"})
     if thoughts:
         turns[thoughts[0][0]] = thoughts
     return turns, numbers
 
 
-THINKING_COLUMNS = [{"width": 4, "align": "right", "sortable": True},
-                    {"width": 7, "sortable": True}, {"width": "fill", "sortable": True}]
+THINKING_COLUMNS = [{"width": 7, "align": "right", "sortable": True},
+                    {"width": 7, "sortable": True}, {"width": "fill", "sortable": True}, {"width": 10, "sortable": True}]
 
 
 def thinking_step(eid, value):
     row = thought_step(eid, value["__thought__"])
     first = clip(plain(next((line.strip() for line in value["__thought__"].split("\n") if line.strip()), "")), STEP_BYTES)
     number, at = value["__step__"], value.get("at_ms")
-    row.update(columns=[str(number), when(at) or "", first], column_styles=["dim", "dim", "dim"],
-               column_sort=[number, at if type(at) is int else None, first],
+    row.update(columns=[str(number), when(at) or "", first, link_text(value)], column_styles=["dim", "dim", "dim", "dim"],
+               column_sort=[number, at if type(at) is int else None, first, link_text(value)],
                sort={"step": number, **({"time": at} if type(at) is int else {})})
     if row.get("copy"):
         row["actions"] = [{"text": "copy", "command": "client.copy"}]
@@ -756,8 +798,8 @@ def thinking_table(steps, title):
             break
         items.append(row)
     return {"title": title, "search": True, "requires": ["menu"],
-            "columns": [{"label": "#", "width": 4, "align": "right"}, {"label": "Time", "width": 7},
-                        {"label": "Step", "width": "fill"}],
+            "columns": [{"label": "Turn ID", "width": 7, "align": "right"}, {"label": "Time", "width": 7},
+                        {"label": "Step", "width": "fill"}, {"label": "Link", "width": 10}],
             "sorts": [{"key": "step", "label": "step"}, {"key": "time", "label": "time"}],
             "items": items or [{"type": "text", "style": "dim", "text": "This turn's thinking is no longer in the conversation."}]}
 
@@ -766,7 +808,7 @@ def thinking_group(steps, resource, view):
     first = steps[0][0]
     action = {"text": "Table", "command": "agents.thinking",
               "args": {"run": first, "resource": resource, "selected_resource": resource}}
-    children = [{"text": "# · Time · Step", "columns": ["#", "Time", "Step"], "style": "heading",
+    children = [{"text": "Turn ID · Time · Step · Link", "columns": ["Turn ID", "Time", "Step", "Link"], "style": "heading",
                  "focusable": False, "table_header": True}] + [thinking_step(eid, value) for eid, value in steps]
     return {"id": "thinking:" + first, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
             "style": "dim", "actions": [action],
@@ -782,11 +824,13 @@ def tool_runs(entities):
                        if isinstance(v, dict) and type(v.get("position")) is int
                        and (kind in ("message", "tool", "plan", "compaction") or generic_kind(kind))),
                       key=lambda t: (t[0], t[1], t[2]))
-    _, numbers = thinking_turns(entities)
+    thoughts, numbers = thinking_turns(entities)
+    links = {link["id"][2:]: [{"id": "th:" + eid, "number": value["__step__"], "run": first, "kind": "thinking"}]
+             for first, steps in thoughts.items() for eid, value in steps for link in value["__links__"]}
     runs, run = {}, []
     for _, kind, eid, value in timeline:
         if kind == "tool":
-            run.append((eid, {**value, "__step__": numbers[(kind, eid)]}))
+            run.append((eid, {**value, "__step__": numbers[(kind, eid)], "__links__": links.get(eid, [])}))
             continue
         if run_goes_on(kind, eid, value):
             continue
@@ -823,11 +867,13 @@ def tools_table(run, title, cwd=None):
                             and type(value.get("ended_ms")) is int else {})})
         row["column_styles"].insert(0, "dim")
         row["sort"]["step"] = value.get("__step__", i + 1)
-        start = value.get("started_ms")
-        row["columns"].insert(5, when(start) or "")
+        clock, stamp = tool_clock(value)
+        row["columns"].insert(5, clock)
         row["column_styles"].insert(5, "dim")
-        if type(start) is int:
-            row["sort"]["started"] = start
+        row["columns"].append(link_text(value))
+        row["column_styles"].append("dim")
+        if stamp is not None:
+            row["sort"]["started"] = stamp
         size += len(json.dumps(row, ensure_ascii=False).encode())
         if size > TABLE_BYTES:
             items.append({"type": "text", "style": "dim", "text": f"… {len(run) - i} more tools not shown here (pane limit)"})
@@ -839,10 +885,11 @@ def tools_table(run, title, cwd=None):
     took = duration(min(starts), max(ends)) if starts and ends else None
     right = " · ".join([f"{len(run)} tool" + ("s" if len(run) != 1 else "")] + ([f"{failed} failed"] if failed else []) + ([took] if took else []))
     return {"title": title, "title_right": right, "search": True, "requires": ["menu"],
-            "columns": [{"label": "#", "width": 4, "align": "right"}, {"label": "", "width": 1}, {"label": "Tool", "width": 10}, {"label": "What", "width": "fill"},
+            "columns": [{"label": "Turn ID", "width": 7, "align": "right"}, {"label": "", "width": 1}, {"label": "Tool", "width": 10}, {"label": "What", "width": "fill"},
                         {"label": "Output", "width": 10, "align": "right", "priority": 2, "min_width": 6},
-                        {"label": "Time", "width": 7},
-                        {"label": "Duration", "width": 8, "align": "right", "priority": 1, "min_width": 4}],
+                        {"label": "Time", "width": 15},
+                        {"label": "Duration", "width": 8, "align": "right", "priority": 1, "min_width": 4},
+                        {"label": "Link", "width": 10}],
             # Every status agent-v0 defines, so none counts only under All (review P3); labels as the tool lines show them.
             "facets": [{"key": "status", "label": "Show", "values": [{"value": "completed", "label": "✓ done"},
                                                                      {"value": "failed", "label": "✗ failed"},
