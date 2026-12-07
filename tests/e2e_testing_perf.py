@@ -299,16 +299,42 @@ def idle(driver, source, checks):
     validate_samples(checks, "idle", receipt, 5, ("baseline", "candidate"))
 
 
+def assert_slow_warning(checks, process, receipt):
+    """Grade the injected subject, without treating honest unrelated noise as failure."""
+    ident = "compare/interaction/ctl-inspect/timing/1/reply"
+    top = receipt.get("rows", [])
+    checks.row("slow", top, ident, "warn")
+    rows = list(all_rows(receipt))
+    for item in rows:
+        status, name = item.get("status"), item.get("id")
+        allowed = status in ("pass", "warn") or (status == "unverified" and name != ident
+                  and isinstance(name, str) and bool(name)
+                  and isinstance(item.get("evidence"), str) and "can't tell (noise)" in item["evidence"])
+        checks.check("slow: allowed status/noise for " + str(name), allowed, item)
+    noisy = [item for item in rows if item.get("status") == "unverified"]
+    checks.check("slow: warning never fails verdict", process.returncode in (0, 77)
+                 and receipt.get("verdict") in ("pass", "unverified"),
+                 {"exit": process.returncode, "verdict": receipt.get("verdict"), "rows": top})
+    # A quiet warning-only run still MUST pass; an honest noisy run remains unverified.
+    expected = (77, "unverified") if noisy else (0, "pass")
+    checks.check("slow: verdict matches named noise or quiet warning-only pass",
+                 (process.returncode, receipt.get("verdict")) == expected,
+                 {"expected": expected, "exit": process.returncode, "verdict": receipt.get("verdict"),
+                  "unverified": noisy})
+    checks.check("slow: warning count visible", receipt.get("counts", {}).get("warn", 0) > 0, receipt.get("counts"))
+    selected = [item for item in top if item.get("id") == ident]
+    checks.check("slow: relative slowdown reported", any(item.get("status") == "warn" and
+                 any(word in item.get("evidence", "").lower() for word in ("slower", "slowdown", "relative"))
+                 for item in selected), selected)
+
+
 def slow(driver, source, checks):
     configure(source, BASE, [timing()], {"noise_ms": 150, "rss_relative": 1000, "noise_rss_mb": 1000000})
     overlay = driver.root / "slow-candidate"
     overlay.mkdir()
     (overlay / "ctl-inspect.py").write_text(SLOW)
     process, receipt, rows = driver.run_perf("slow-command", candidate=overlay)
-    assert_warning_pass(checks, "slow", process, receipt, rows, "interaction/")
-    checks.check("slow: relative slowdown reported", any(row.get("status") == "warn" and
-                 any(word in row.get("evidence", "").lower() for word in ("slower", "slowdown", "relative"))
-                 for row in scope_rows(receipt.get("rows", []), "interaction/")), receipt.get("rows"))
+    assert_slow_warning(checks, process, receipt)
     validate_samples(checks, "slow", receipt, 5, ("baseline", "candidate"))
 
 
