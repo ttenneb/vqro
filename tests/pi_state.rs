@@ -14,6 +14,7 @@
 use admission::Signals;
 use native::{Event,Exit};
 use serde_json::{json,Value};
+#[path="support/python.rs"] mod test_python;
 use state::Agent;
 use vqro::provider_client::items::{ItemView,Next};
 fn event(agent:&mut Agent,value:Value) {let event=Event::Record(value);agent.signals.observe(&event);agent.observe(&event);}
@@ -463,6 +464,41 @@ fn pi_retry_publishes_blocked_until_its_native_end() {
     let mut b=make();
     event(&mut b,json!({"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"rate limit exceeded"}}));
     assert_eq!(facts(&b),Value::Null,"no inference from error text");
+}
+
+#[test]
+fn relay55_oversized_restored_tool_result_keeps_target_and_finished_in_the_pane() {
+    let mut a=make();
+    a.historical_messages(&json!({"messages":[
+        {"role":"assistant","content":[{"type":"toolCall","id":"read-history","name":"read","arguments":{"path":"/private/oversized.txt"}}]},
+        {"role":"toolResult","toolCallId":"read-history","toolName":"read","timestamp":1763600000000_u64,
+            "details":{"must_not_survive":"private metadata"},"content":[{"type":"text","text":"x".repeat(state::ENTITY_BYTES+1024)}]}
+    ]}));
+    use std::io::Write;
+    use std::process::{Command,Stdio};
+    let repo=std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let home=tempfile::tempdir().unwrap();
+    let mut child=Command::new(test_python::python()).env_clear().env("HOME",home.path()).env("PATH","/usr/bin:/bin")
+        .arg(repo.join("tests/pi_history_tool_clock.py")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&a.journal.snapshot()).unwrap();
+    let output=child.wait_with_output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn relay55_omitted_tool_result_native_identity_and_clock_are_bounded() {
+    for (id,stamp,expected) in [
+        (json!("x".repeat(129)),json!(1000),json!({"timestamp":1000})),
+        (json!("valid"),json!(-1),json!({"toolCallId":"valid"})),
+        (Value::Null,json!(true),Value::Null)
+    ] {
+        let mut a=make();
+        a.historical_messages(&json!({"messages":[{"role":"toolResult","toolName":"read","toolCallId":id,"timestamp":stamp,
+            "details":{"omitted":"x".repeat(state::ENTITY_BYTES+1024)},"content":[]}]}));
+        let value=entities(&a,"tool")[0]["value"].clone();
+        assert_eq!(value["native"],expected);
+        assert!(vqro::limits::encoded_bytes(&value)<=state::ENTITY_BYTES);
+    }
 }
 
 #[test]

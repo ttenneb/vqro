@@ -315,6 +315,14 @@ impl Agent {
             self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);
             value=json!({"position":position,"role":message["role"],"content":[{"type":"text","text":"[Native message exceeds the declared entity bound; content omitted]"}],"final":final_value,"incomplete":["content"]});
             if let Some(at_ms)=at_ms{value["at_ms"]=json!(at_ms);}
+            if message["role"]=="toolResult" {
+                // Keep only the bounded native completion witness, as on the live oversized-tool fallback.
+                // The restored call join adds input later; no output/details or unrelated native metadata survives.
+                let mut witness=Map::new();
+                if let Some(id)=message["toolCallId"].as_str().filter(|id|!id.is_empty() && id.len()<=128){witness.insert("toolCallId".into(),json!(id));}
+                if let Some(stamp)=at_ms{witness.insert("timestamp".into(),json!(stamp));}
+                if !witness.is_empty(){value["native"]=Value::Object(witness);}
+            }
             merge(&mut value);
         }
         value
