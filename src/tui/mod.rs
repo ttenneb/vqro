@@ -297,7 +297,7 @@ struct App {
     /// Panel text gestures defer activation until release, so a drag never runs a row command.
     panel_selections: HashMap<String, panel_selection::Selected>,
     panel_press: Option<(String, String, Position, Value)>,
-    last_panel_press: Option<(std::time::Instant, String, scrollback::Pos, u8)>,
+    last_panel_press: Option<(std::time::Instant, String, String, bool, scrollback::Pos, u8)>,
     /// The last left press in a terminal: when, where and how many in a row (double and triple clicks).
     last_press: Option<(std::time::Instant, String, scrollback::Pos, u8)>,
     scroll_mode: Option<ScrollMode>,
@@ -3076,10 +3076,11 @@ impl App {
                     if let Some(anchor) = text.position(pos, false) {
                         let now = std::time::Instant::now();
                         let count = match &self.last_panel_press {
-                            Some((at, panel, p, n)) if panel == key && p.row == anchor.row && p.col.abs_diff(anchor.col) <= 1 && now.duration_since(*at) < std::time::Duration::from_millis(400) => n % 3 + 1,
+                            Some((at, panel, clicked_view, was_detail, p, n)) if panel == key && clicked_view == view && *was_detail == detail
+                                && p.row == anchor.row && p.col.abs_diff(anchor.col) <= 1 && now.duration_since(*at) < std::time::Duration::from_millis(400) => n % 3 + 1,
                             _ => 1,
                         };
-                        self.last_panel_press = Some((now, key.into(), anchor, count));
+                        self.last_panel_press = Some((now, key.into(), view.into(), detail, anchor, count));
                         let unit = [scrollback::Unit::Cell, scrollback::Unit::Word, scrollback::Unit::Line][count as usize - 1];
                         let mut range = scrollback::Selection { anchor, head: anchor, unit, ..Default::default() };
                         text.widen(&mut range);
@@ -4566,6 +4567,52 @@ mod tests {
         app.on_event_record(&json!({"epoch":"e","seq":2,"type":"entries","data":{"changes":[{"key":"view/p","value":{"kind":"panel","items":[{"text":"new","command":"client.copy","args":{"text":"must not activate"}}]},"version":2}]}}));
         panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 4, 1);
         assert!(app.copied.is_empty(), "content changing mid-drag cancels both copying and activation");
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_popup_replacement_starts_a_fresh_click_sequence() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{
+            "view/a":{"value":{"kind":"panel","items":[{"type":"text","text":"alpha token"}]}},
+            "view/b":{"value":{"kind":"panel","items":[{"type":"text","text":"bravo token"}]}}
+        }}));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        for view in ["a", "b"] {
+            app.open_popup(view.into(), 50, json!({}), None);
+            terminal.draw(|f| app.draw_popup(f, Rect::new(0, 0, 80, 24), &Palette::default(), &Icons::new(None, false), view, 50)).unwrap();
+            let line = app.hit.panels["@popup"].text.lines[0].rect;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x + 1, line.y);
+            assert_eq!(app.panel_selections["@popup"].range.unit, scrollback::Unit::Cell, "a different popup view owns a new gesture");
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 1, line.y);
+            assert!(app.copied.is_empty(), "first click in popup {view} must not copy");
+        }
+        let line = app.hit.panels["@popup"].text.lines[0].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x + 1, line.y);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 1, line.y);
+        assert_eq!(app.copied, b"\x1b]52;c;YnJhdm8=\x07", "same-popup double click still copies bravo");
+    }
+
+    #[tokio::test]
+    async fn panel_mouse_list_and_detail_own_separate_click_sequences() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","list_detail":{"requires":["list_detail"]},"items":[
+            {"text":"list alpha","detail_panel":{"items":[{"type":"text","text":"detail beta"}]}}
+        ]}}}}));
+        app.leaves = vec!["p".into()];
+        draw_test_panel(&mut app);
+        let list = app.hit.panels["p"].text.lines[0].rect;
+        let detail = app.hit.panels["p"].detail.as_ref().unwrap().text.lines[0].rect;
+        let x = list.x + 1; // Both text maps' first row, at exactly the same screen column.
+        assert!(detail.contains(Position { x, y: detail.y }));
+        for line in [list, detail] {
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, line.y);
+            assert_eq!(app.panel_selections["p"].range.unit, scrollback::Unit::Cell, "list/detail switch starts a fresh click sequence");
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, line.y);
+            assert!(app.copied.is_empty());
+        }
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, detail.y);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, detail.y);
+        assert_eq!(app.copied, b"\x1b]52;c;ZGV0YWls\x07", "same-detail double click still copies detail");
     }
 
     #[tokio::test]
