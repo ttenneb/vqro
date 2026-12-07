@@ -37,6 +37,19 @@ class StartupCard(unittest.TestCase):
         for absent in (None, {}, {"native": {"secret": "must never be rendered"}}, "bad"):
             self.assertFalse(any(r.get("id") == "startup:identity" for r in self.rows(absent)))
 
+    def test_unnamed_extensions_show_package_or_folder_not_generic_entry_filename(self):
+        paths = ['/private/node_modules/@scope/tool/index.ts', '/private/extensions/plain/main.js',
+                 r'C:\extensions\windows\index.ts', '/private/extensions/custom.ts']
+        startup = {'extensions': [{'name': path, 'path': path} for path in paths] + [{'name': 'Declared name', 'path': '/private/explicit/index.ts'}]}
+        rows = transcript.startup_table(startup, 'extensions')['items']
+        self.assertEqual([row['columns'][0] for row in rows], ['@scope/tool', 'plain', 'windows', 'custom.ts', 'Declared name'])
+        for row, path in zip(rows, paths + ['/private/explicit/index.ts']):
+            self.assertEqual(row['copy'], path)
+            self.assertEqual(row['columns'][1], transcript.clip(transcript.plain(transcript.startup_path_short(path)), 256))
+        relative = transcript.startup_table({'extensions': [{'name': 'node_modules/plain/index.ts', 'path': 'node_modules/plain/index.ts'}]}, 'extensions')['items'][0]
+        self.assertEqual(relative['columns'][0], 'plain')
+        self.assertEqual(relative['copy'], 'node_modules/plain/index.ts')
+
     def test_user_expansion_survives_updates_and_is_local_to_the_pane(self):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "extensions" / "clients"))
         import vqro_client_model as client

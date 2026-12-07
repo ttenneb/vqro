@@ -1343,8 +1343,17 @@ def startup_table(value, category, title="Start-up"):
         path = entry.get("path") if isinstance(entry.get("path"), str) else ""
         raw_name = entry.get("name") or path
         name = startup_path_short(raw_name)
-        if category == "instructions" or (category == "extensions" and raw_name == path):
+        if category == "instructions":
             name = path.replace("\\", "/").rsplit("/", 1)[-1]
+        elif category == "extensions" and raw_name == path:
+            portable = path.replace("\\", "/")
+            if "/node_modules/" in portable or portable.startswith("node_modules/"):
+                name = startup_path_short("/" + portable if portable.startswith("node_modules/") else path)
+            else:
+                parts = portable.split("/")
+                name = parts[-1]
+                if len(parts) > 1 and re.fullmatch(r"(?:index|main)\.[^/]+", name) and parts[-2] not in ("", ".", ".."):
+                    name = parts[-2]
         details = startup_details(value, facts, category, entry)
         notes = " · ".join(row["text"] for row in details if row.get("type") == "text"
                            and not row["text"].startswith(("Source:", "Reported source:", "Paths are copy-only")))
