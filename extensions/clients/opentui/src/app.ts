@@ -576,17 +576,22 @@ export class App {
 
   /** Reveal uses ordinary nested rows even when this client ignores child_table alignment. */
   revealRow(value: Json, st: PState, target: string) {
-    const found = m.reveal(value, target, st.page, FEATURES);
+    const found = m.reveal(value, target, st.page, FEATURES, st.filter, st.facets);
     if (!found) { this.message = `client.panel: no row ${target}`; return false; }
     const next = { ...st, page: found.page, open: { ...st.open }, facets: { ...st.facets } };
     for (const id of found.open) next.open[id] = true;
     const changes: string[] = [];
     if (next.page !== st.page) changes.push("page changed");
-    if (next.filter && !rowsOf(value, { ...next, facets: {} }).some(r => r.id === target)) {
-      next.filter = ""; changes.push("filter cleared");
-    }
-    for (const key of Object.keys(st.facets)) {
-      if (!rowsOf(value, { ...next, filter: "", facets: { [key]: st.facets[key] } }).some(r => r.id === target)) {
+    const visible = () => rowsOf(value, next).some(r => r.id === target);
+    if (!visible()) {
+      // Independent probes can keep a group through different descendants even though their conjunction hides it.
+      // The target itself passing each predicate also keeps every required ancestor through this same row.
+      if (found.clearFilter) { next.filter = ""; changes.push("filter cleared"); }
+      for (const key of found.clearFacets) { delete next.facets[key]; changes.push(`facet ${key} cleared`); }
+      // Re-check the remaining predicates together; remove further obstructions deterministically if needed.
+      if (!visible() && next.filter) { next.filter = ""; changes.push("filter cleared"); }
+      for (const [key] of m.chosenFacets(value, next.page, next.facets, FEATURES)) {
+        if (visible()) break;
         delete next.facets[key]; changes.push(`facet ${key} cleared`);
       }
     }

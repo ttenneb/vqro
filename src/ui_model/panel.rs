@@ -635,9 +635,9 @@ pub fn search(v: &Value, st: &State, query: &str, features: &[&str]) -> Vec<(Str
 /// Reveal an id anywhere in this panel, opening ancestors and selecting its visible row. Unknown ids leave
 /// state untouched. Return notices for any page/filter/facet changes needed to make the target visible.
 pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> {
-    fn find(items: &[Value], prefix: &str, target: &str, path: &[String]) -> Option<Vec<String>> {
+    fn find(items: &[Value], prefix: &str, target: &str, path: &[String]) -> Option<(Vec<String>, Value)> {
         for (item, id) in shown(items, prefix, SUPPORTED) {
-            if id == target { return Some(path.to_vec()); }
+            if id == target { return Some((path.to_vec(), item)); }
             if let Some(children) = item["children"].as_array() {
                 let mut path = path.to_vec(); path.push(id.clone());
                 if let Some(found) = find(children, &format!("{id}/"), target, &path) { return Some(found); }
@@ -653,20 +653,30 @@ pub fn reveal(v: &Value, st: &mut State, target: &str) -> Option<Vec<String>> {
         next.page = page;
         if let Some(path) = find(page_items(v, &next), "", target, &[]) { found = Some((page, path)); break; }
     }
-    let (page, path) = found?;
+    let (page, (path, item)) = found?;
     next.page = page;
     for id in path { next.open.insert(id, true); }
     let mut changes = Vec::new();
     if page != st.page { changes.push("page changed".to_string()); }
-    // Check each narrowing choice independently so unrelated filters and sorts survive.
-    let mut probe = next.clone(); probe.facets.clear();
-    if !next.filter.is_empty() && !rows(v, &probe).iter().any(|r| r.id == target) {
-        next.filter.clear(); changes.push("filter cleared".into());
-    }
-    for key in st.facets.keys() {
-        let mut probe = next.clone(); probe.filter.clear(); probe.facets.retain(|k, _| k == key);
-        if !rows(v, &probe).iter().any(|r| r.id == target) {
-            next.facets.remove(key); changes.push(format!("facet {key} cleared"));
+    let visible = |state: &State| rows(v, state).iter().any(|r| r.id == target);
+    if !visible(&next) {
+        // A group's independent probes can match different descendants while their conjunction hides it.
+        // Use the target's own predicates: if it passes, its ancestor chain passes through this same row.
+        if !next.filter.is_empty() && !matches(&item, &next.filter.to_lowercase()) {
+            next.filter.clear(); changes.push("filter cleared".into());
+        }
+        for (key, want) in chosen_facets(v, &next, SUPPORTED) {
+            if !has_facet(&item, &key, &want) {
+                next.facets.remove(&key); changes.push(format!("facet {key} cleared"));
+            }
+        }
+        // Re-check all remaining predicates together, with a deterministic fallback for ancestor constraints.
+        if !visible(&next) && !next.filter.is_empty() {
+            next.filter.clear(); changes.push("filter cleared".into());
+        }
+        for (key, _) in chosen_facets(v, &next, SUPPORTED) {
+            if visible(&next) { break; }
+            next.facets.remove(&key); changes.push(format!("facet {key} cleared"));
         }
     }
     let rows = rows(v, &next);
@@ -819,6 +829,36 @@ pub fn right(rows: &[Flat], st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_combined_narrowing_uses_the_target_not_different_descendants() {
+        for (text, kind, keep, expected_filter, expected_kind) in [
+            ("Group", None, false, "", None), // Exact HOLD: alpha and kind=yes match different children.
+            ("alpha", Some("yes"), true, "alpha", Some("yes")), // Already visible: preserve every choice.
+            ("alpha", Some("no"), true, "alpha", None), // Target passes filter and keep, but not kind.
+            ("Group", Some("no"), true, "", None), // Multiple obstructions; retain only the passing facet.
+        ] {
+            let mut group = serde_json::json!({"id":"group","text":text,"facets":{"keep":"ok"},"children":[
+                {"id":"a","text":"alpha","facets":{"kind":"no","keep":"ok"}},
+                {"id":"b","text":"beta","facets":{"kind":"yes","keep":"no"}}]});
+            if let Some(kind) = kind { group["facets"]["kind"] = Value::from(kind); }
+            let value = serde_json::json!({"facets":[{"key":"kind"},{"key":"keep"}],"items":[group]});
+            let mut st = State { filter:"alpha".into(), column_sort:Some((0, true)), manual_scroll:true, ..Default::default() };
+            st.facets.insert("kind".into(), "yes".into());
+            if keep { st.facets.insert("keep".into(), "ok".into()); }
+            st.open.insert("unrelated".into(), false);
+            let notices = reveal(&value, &mut st, "group").expect("published parent can always be revealed");
+            assert_eq!(rows(&value, &st)[st.sel].id, "group");
+            assert_eq!(st.filter, expected_filter);
+            assert_eq!(st.facets.get("kind").map(String::as_str), expected_kind);
+            assert_eq!(st.facets.get("keep").map(String::as_str), keep.then_some("ok"));
+            assert_eq!(st.open.get("unrelated"), Some(&false));
+            assert_eq!(st.column_sort, Some((0, true))); assert!(!st.manual_scroll);
+            assert_eq!(notices.iter().any(|n| n.starts_with("filter cleared")), expected_filter.is_empty());
+            assert_eq!(notices.iter().any(|n| n.starts_with("facet kind cleared")), expected_kind.is_none());
+            assert!(!notices.iter().any(|n| n.starts_with("facet keep cleared")));
+        }
+    }
 
     #[test]
     fn lazy_resync_reaches_hidden_children_and_detail_without_resetting_ordinary_rows() {

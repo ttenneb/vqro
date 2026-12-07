@@ -292,6 +292,35 @@ test("reveal opens nested rows, switches pages and reports hidden or unknown tar
   expect(JSON.stringify(st)).toBe(before); expect(a.message).toContain("not shown");
 });
 
+test("reveal combined narrowing uses the target rather than different descendants", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  for (const [text, kind, keep, filterAfter, kindAfter] of [
+    ["Group", null, false, "", undefined],
+    ["alpha", "yes", true, "alpha", "yes"],
+    ["alpha", "no", true, "alpha", undefined],
+    ["Group", "no", true, "", undefined],
+  ] as const) {
+    const a = new App({ requestRender() {} } as any, {} as any, "unused");
+    const facets: Record<string, string> = { keep: "ok" }; if (kind) facets.kind = kind;
+    a.ws.entries.set("view/p", { kind: "panel", facets: [{ key: "kind" }, { key: "keep" }], items: [
+      { id: "group", text, facets, children: [
+        { id: "a", text: "alpha", facets: { kind: "no", keep: "ok" } },
+        { id: "b", text: "beta", facets: { kind: "yes", keep: "no" } }] }] });
+    const st = a.state("p"); st.filter = "alpha"; st.facets.kind = "yes";
+    if (keep) st.facets.keep = "ok";
+    st.open.unrelated = false; st.columnSort = [0, true]; st.manual = true;
+    await a.run("client.panel", { action: "reveal", row: "group" }, { panel: "p" });
+    expect(m.rows(a.panelValue("p"), st.page, st.filter, st.open, ["facets"], st.facets)[st.sel]?.id).toBe("group");
+    expect(st.filter).toBe(filterAfter); expect(st.facets.kind as string | undefined).toBe(kindAfter);
+    expect(st.facets.keep as string | undefined).toBe(keep ? "ok" : undefined);
+    expect(st.open.unrelated).toBe(false); expect(st.columnSort).toEqual([0, true]); expect(st.manual).toBe(false);
+    expect(a.message.includes("filter cleared")).toBe(filterAfter === "");
+    expect(a.message.includes("facet kind cleared")).toBe(kindAfter === undefined);
+    expect(a.message.includes("facet keep cleared")).toBe(false);
+  }
+});
+
 test("popup replies reveal colon ids immediately or after a late view event", async () => {
   mockRenderer();
   const { App } = await import("./app");

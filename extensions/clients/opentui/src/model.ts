@@ -343,10 +343,11 @@ export function rows(value: Json, page = 0, filter = "", open: Record<string, bo
 
 /** Find an id across the panel's pages, including collapsed ancestors. child_table is layout metadata here:
  *  its ordinary tree children are still reachable. Unknown ids return null without changing client state. */
-export function reveal(value: Json, target: string, page = 0, features = BASE_FEATURES): { page: number; open: string[] } | null {
-  const walk = (items: [Json, string][], path: string[]): string[] | null => {
+export function reveal(value: Json, target: string, page = 0, features = BASE_FEATURES,
+  filter = "", facets: Record<string, string> = {}): { page: number; open: string[]; clearFilter: boolean; clearFacets: string[] } | null {
+  const walk = (items: [Json, string][], path: string[]): { open: string[]; item: Json } | null => {
     for (const [item, id] of items) {
-      if (id === target) return path;
+      if (id === target) return { open: path, item };
       const found = walk(shownRows(Array.isArray(item.children) ? item.children : [], id + "/", features), [...path, id]);
       if (found) return found;
     }
@@ -354,8 +355,10 @@ export function reveal(value: Json, target: string, page = 0, features = BASE_FE
   };
   const count = Array.isArray(value.pages) ? value.pages.length : 1;
   for (const p of [Math.min(page, Math.max(0, count - 1)), ...Array.from({ length: count }, (_, i) => i).filter(i => i !== page)]) {
-    const open = walk(shownRows(pageItems(value, p), "", features), []);
-    if (open) return { page: p, open };
+    const found = walk(shownRows(pageItems(value, p), "", features), []);
+    if (found) return { page: p, open: found.open,
+      clearFilter: !!filter && !matches(found.item, filter.toLowerCase()),
+      clearFacets: chosenFacets(value, p, facets, features).filter(([key, want]) => !hasFacet(found.item, key, want)).map(([key]) => key) };
   }
   return null;
 }

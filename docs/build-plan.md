@@ -9,7 +9,9 @@ Rust TUI and OpenTUI accept `client.panel reveal` for rows in shown panels and `
 hints for newly opened popups, including late view publication. Reveal opens ancestors, selects and scrolls,
 reporting any page/filter/facet changes. Optional `column_actions` cells run ordinary commands or mouse menus;
 Rust covers group-local tables too, while OpenTUI retains their readable tree fallback. Unit tests cover
-collapsed/folded ancestors, colon ids, popup wire replies, unknown/hidden targets, detail panes and cell bounds.
+collapsed/folded ancestors, colon ids, popup wire replies, unknown/hidden targets, detail panes, combined
+filter/facet obstructions on parent targets and cell bounds. Narrowing is rechecked as a conjunction against the
+target itself, so different matching descendants cannot make a known group look unknown.
 The protocol addition is documented in `spec/core-protocol.md`; real live cross-table content is qualified separately.
 
 ## Codex saved-login registration picker (candidate)
