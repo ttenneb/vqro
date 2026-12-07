@@ -4,7 +4,8 @@
 Clients detect plain URLs and file paths in terminal text (core-protocol.md "Links") and pass the link as
 invocation context `link` `{kind: "url"|"path", text, line?, column?}`. What opening means is this extension's
 choice (D17):
-- a URL goes to the platform's opener (`xdg-open`, macOS `open`, Windows shell-free `os.startfile`; D12);
+- a URL goes to the platform's opener (`xdg-open`, macOS `open`, Windows `os.startfile`; D12), with no shell
+  added by this extension;
 - a file opens in `$VISUAL`/`$EDITOR` (else `vi`) in a split beside the pane (`panes.split` with argv), at its
   line when one was given (`+LINE`, which vi, vim, nvim, nano, emacs and helix accept);
 - a directory goes to the opener too;
@@ -14,8 +15,9 @@ Relative paths resolve against the terminal's current folder (`resource.cwd`, th
 backend reports it), else the layout's folder. Files are looked for on this extension's host (the core's).
 
 `doc/settings/links` `{opener?: argv, editor?: argv}` overrides both programs (argv lists; the link is appended,
-never passed through a shell). Windows' default uses ShellExecute via `os.startfile`, returns `with: "startfile"`,
-and has no child process to reap; a synchronous start failure reports `unavailable`.
+with no shell added by this extension). A configured opener or OS file association may itself use a shell.
+Windows' default uses ShellExecute via `os.startfile`, returns `with: "startfile"`, and has no child process to reap;
+a synchronous start failure reports `unavailable`.
 Commands: `links.open {link?, with?: "system"}` (else the context's link). Omit `with` for the defaults above;
 unknown `with` values are `invalid`, and missing paths are `not_found`. Only a user's click or menu choice opens
 anything: agents' tool calls never open files by themselves (the human's AS10e answer).
