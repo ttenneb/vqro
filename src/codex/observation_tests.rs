@@ -21,6 +21,59 @@ fn drain(cursor: &mut ItemCursor, projection: &mut Projection, view: &mut ItemVi
 }
 
 #[test]
+fn relay52_oversized_endpoint_completion_updates_bounded_metadata_through_projection() {
+    let mut endpoint=Endpoint::new("s".into(),"i".into(),"h".into(),"e".into());
+    endpoint.set_session(&json!({"id":"native","status":{"type":"idle"}}),"e2".into()).unwrap();
+    let mut projection=Projection::new("e2".into());
+    let start=endpoint.notification("item/started",&json!({"threadId":"native","item":{"id":"cmd","type":"commandExecution",
+        "command":"cat /private/old","status":"inProgress","aggregatedOutput":"retained prefix"}}));
+    let id=start.iter().find(|c|c.kind=="tool").unwrap().id.clone();
+    projection.apply(start);
+    let before=projection.journal.entity("tool",&id).unwrap().1.clone();
+    let end=endpoint.notification("item/completed",&json!({"threadId":"native","item":{"id":"cmd","type":"commandExecution",
+        "command":"cat /private/new","status":"completed","durationMs":12,"aggregatedOutput":"x".repeat(ENTITY_BYTES*2)}}));
+    assert_eq!(end.iter().find(|c|c.kind=="tool").unwrap().value["duration_ms"],12);
+    projection.apply(end);
+    let after=projection.journal.entity("tool",&id).unwrap().1;
+    assert_eq!(after["status"],"completed");
+    assert_eq!(after["duration_ms"],12);
+    assert_eq!(after["input"]["command"],"cat /private/new");
+    assert_eq!(after["content"],before["content"],"oversized output does not replace fitting old content");
+    assert_eq!(after["seen_ms"],before["seen_ms"]);
+    assert!(after.get("started_ms").is_none() && after.get("ended_ms").is_none());
+    assert_eq!(after["incomplete"],true);
+
+    let start=endpoint.notification("item/started",&json!({"threadId":"native","item":{"id":"files","type":"fileChange",
+        "status":"inProgress","changes":[{"path":"/private/old"}]}}));
+    let id=start.iter().find(|c|c.kind=="tool").unwrap().id.clone();
+    projection.apply(start);
+    projection.apply(endpoint.notification("item/completed",&json!({"threadId":"native","item":{"id":"files","type":"fileChange",
+        "status":"failed","durationMs":0,"changes":[{"path":"/private/new","diff":"x".repeat(ENTITY_BYTES*2)}]}})));
+    let after=projection.journal.entity("tool",&id).unwrap().1;
+    assert_eq!(after["status"],"failed");
+    assert_eq!(after["duration_ms"],0);
+    assert_eq!(after["locations"],json!([{"path":"/private/new"}]));
+}
+
+#[test]
+fn relay52_incomplete_metadata_merge_is_bounded_and_never_promotes_clocks() {
+    let mut p=Projection::new("bounded".into());
+    p.apply(vec![Change::new("tool","t",json!({"status":"running","input":{"path":"old"},
+        "content":[{"type":"text","text":"kept"}]}))]);
+    let before=p.journal.entity("tool","t").unwrap().1.clone();
+    p.apply(vec![Change::new("tool","t",json!({"incomplete":true,"status":"completed","duration_ms":-1,
+        "input":{"path":"x".repeat(9000)},"locations":[{"path":"x".repeat(9000)}],
+        "seen_ms":1,"started_ms":1,"ended_ms":2,"at_ms":3}))]);
+    let after=p.journal.entity("tool","t").unwrap().1;
+    assert_eq!(after["status"],"completed");
+    assert_eq!(after["input"],before["input"]);
+    assert_eq!(after["content"],before["content"]);
+    assert_eq!(after["seen_ms"],before["seen_ms"]);
+    assert!(after.get("duration_ms").is_none() && after.get("locations").is_none());
+    assert!(after.get("started_ms").is_none() && after.get("ended_ms").is_none() && after.get("at_ms").is_none());
+}
+
+#[test]
 fn relay52_tool_seen_is_live_start_only_never_native_or_restore_time() {
     let mut p=Projection::new("seen".into());
     p.apply(vec![Change::new("tool","live",json!({"status":"running"}))]);

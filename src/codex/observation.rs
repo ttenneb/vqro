@@ -185,6 +185,27 @@ impl Projection {
                 if value["final"].is_boolean() {
                     retained["final"] = value["final"].clone();
                 }
+                if kind == "tool" {
+                    // Endpoint's oversized-output fallback still carries authoritative bounded metadata. Keep the
+                    // old content, but do not keep an obsolete running status or discard a reported native duration.
+                    // Optional input/locations are adopted only when they fit alongside that retained content.
+                    for field in ["status", "duration_ms", "input", "locations"] {
+                        let Some(metadata) = value.get(field).filter(|v| !v.is_null() && bytes(v) <= 8 * 1024) else {continue;};
+                        let valid = match field {
+                            "status" => matches!(metadata.as_str(), Some("pending" | "running" | "completed" | "failed" | "cancelled" | "unknown")),
+                            "duration_ms" => metadata.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991),
+                            "locations" => metadata.is_array(),
+                            _ => true,
+                        };
+                        if valid {
+                            let mut candidate = retained.clone();
+                            candidate[field] = metadata.clone();
+                            if bytes(&candidate) <= ENTITY_BYTES - 1024 {
+                                retained = candidate;
+                            }
+                        }
+                    }
+                }
                 value = retained;
             }
             self.incomplete();
