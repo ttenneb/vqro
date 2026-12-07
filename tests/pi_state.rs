@@ -465,6 +465,53 @@ fn pi_retry_publishes_blocked_until_its_native_end() {
     assert_eq!(facts(&b),Value::Null,"no inference from error text");
 }
 
+#[test]
+fn relay52_small_tool_input_survives_oversize_output_without_invented_times() {
+    for input in [json!({"path":"/private/receipt.json","offset":2}), json!({"command":"grep duration receipt.json"})] {
+        let mut a=make();
+        event(&mut a,json!({"type":"tool_execution_start","toolCallId":"read","toolName":"read","args":input}));
+        event(&mut a,json!({"type":"tool_execution_end","toolCallId":"read","toolName":"read","isError":false,
+            "durationMs":12,"result":{"content":[{"type":"text","text":"x".repeat(state::ENTITY_BYTES+1024)}]}}));
+        let value=entities(&a,"tool")[0]["value"].clone();
+        assert_eq!(value["input"],input);
+        assert_eq!(value["incomplete"],json!(["content"]));
+        assert_eq!(value["duration_ms"],12);
+        assert!(value.get("started_ms").is_none() && value.get("ended_ms").is_none());
+        assert!(vqro::limits::encoded_bytes(&value)<=state::ENTITY_BYTES);
+    }
+    let mut a=make();
+    event(&mut a,json!({"type":"tool_execution_start","toolCallId":"large","toolName":"read","args":{"path":"p".repeat(state::ENTITY_BYTES+1024)}}));
+    let value=entities(&a,"tool")[0]["value"].clone();
+    assert!(value.get("input").is_none());
+    assert!(vqro::limits::encoded_bytes(&value)<=state::ENTITY_BYTES);
+}
+
+#[test]
+fn relay52_history_tool_inputs_require_exact_unambiguous_native_call_ids() {
+    let mut a=make();
+    a.historical_messages(&json!({"messages":[
+        {"role":"assistant","content":[
+            {"type":"toolCall","id":"r","name":"read","arguments":{"path":"/private/read","offset":4}},
+            {"type":"toolCall","id":"b","name":"bash","arguments":{"command":"grep foo"}},
+            {"type":"toolCall","id":"dup","name":"read","arguments":{"path":"wrong1"}},
+            {"type":"toolCall","id":"dup","name":"read","arguments":{"path":"wrong2"}},
+            {"type":"toolCall","id":"mismatch","name":"bash","arguments":{"command":"wrong"}},
+            {"type":"toolCall","id":"big","name":"read","arguments":{"path":"x".repeat(state::ENTITY_BYTES+1024)}}]},
+        {"role":"toolResult","toolCallId":"r","toolName":"read","timestamp":1000,"content":[]},
+        {"role":"toolResult","toolCallId":"b","toolName":"bash","content":[]},
+        {"role":"toolResult","toolCallId":"missing","toolName":"read","content":[]},
+        {"role":"toolResult","toolCallId":"dup","toolName":"read","content":[]},
+        {"role":"toolResult","toolCallId":"mismatch","toolName":"read","content":[]},
+        {"role":"toolResult","toolCallId":"big","toolName":"read","content":[]}
+    ]}));
+    let rows=entities(&a,"tool");
+    assert_eq!(rows[0]["value"]["input"],json!({"path":"/private/read","offset":4}));
+    assert_eq!(rows[1]["value"]["input"],json!({"command":"grep foo"}));
+    for row in rows.iter().skip(2) {assert!(row["value"].get("input").is_none(),"{row}");}
+    assert_eq!(rows[0]["value"]["at_ms"],1000);
+    assert!(rows.iter().all(|r|r["value"].get("started_ms").is_none() && r["value"].get("duration_ms").is_none()));
+}
+
 /// lead-secondary's control on ec04745f: Pi's small native duration survives a tool entity whose content is omitted.
 #[test]
 fn native_duration_survives_omitted_oversize_tool_content() {

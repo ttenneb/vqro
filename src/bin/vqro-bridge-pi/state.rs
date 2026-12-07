@@ -8,6 +8,7 @@ use super::native::{Event,Exit};
 
 pub const ENTITY_BYTES:usize=60*1024; // Room for the whole snapshot/put envelope within64KiB.
 pub const ENTITY_COUNT:usize=512;
+const TOOL_INPUT_BYTES:usize=8*1024; // Preserve small native arguments even when a large result is omitted.
 const OPEN_MESSAGES:usize=8; // concurrently open native messages tracked; Pi streams one at a time
 pub const ENTITY_TOTAL:usize=512*1024;
 fn project_content(content:&Value)->Value{
@@ -326,7 +327,22 @@ impl Agent {
     /// Project only the bounded tail selected by the read-only session-file loader.
     pub fn historical_messages(&mut self,data:&Value) {
         let Some(messages)=data["messages"].as_array() else {self.incomplete.insert("history".into());return;};
-        for message in messages.iter().skip(messages.len().saturating_sub(ENTITY_COUNT / 2)) {
+        let messages=&messages[messages.len().saturating_sub(ENTITY_COUNT / 2)..];
+        // Correlate only exact, unambiguous ids inside this retained tail. Borrow the native input until a result
+        // needs it; never infer arguments from output/details, nor retain an unbounded second history document.
+        let mut calls:BTreeMap<&str,Option<(usize,&str,&Value)>>=BTreeMap::new();
+        for (index,message) in messages.iter().enumerate().filter(|(_,m)|m["role"]=="assistant") {
+            for block in message["content"].as_array().into_iter().flatten().filter(|b|b["type"]=="toolCall") {
+                let Some(id)=block["id"].as_str().filter(|id|!id.is_empty() && id.len()<=128) else{continue;};
+                if calls.contains_key(id) {calls.insert(id,None);continue;}
+                if calls.len()>=ENTITY_COUNT {continue;}
+                let call=block["name"].as_str().filter(|name|name.len()<=256).and_then(|name|
+                    block.get("arguments").filter(|args|!args.is_null() && vqro::limits::encoded_bytes(args)<=TOOL_INPUT_BYTES)
+                        .map(|args|(index,name,args)));
+                calls.insert(id,call);
+            }
+        }
+        for (index,message) in messages.iter().enumerate() {
             if !matches!(message["role"].as_str(),Some("user"|"assistant"|"system"|"toolResult")){continue;}
             self.position+=1;
             let id=self.next("history");
@@ -336,6 +352,14 @@ impl Agent {
                 value.as_object_mut().unwrap().remove("final");
                 value["title"]=message["toolName"].as_str().unwrap_or("Native tool result").into();
                 value["status"]=json!(if message["isError"]==true{"failed"}else{"completed"});
+                if let Some(Some((call_index,name,args)))=message["toolCallId"].as_str().and_then(|id|calls.get(id)) {
+                    if *call_index<index && message["toolName"]==*name {
+                        value["input"]=(*args).clone();
+                        if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES {
+                            value.as_object_mut().unwrap().remove("input");
+                        }
+                    }
+                }
                 self.store("tool",&id,value,true);
             } else {
                 self.store("message",&id,value,true);
@@ -492,7 +516,10 @@ impl Agent {
         if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES {
             self.incomplete.insert("items".into());
             let duration=value.get("duration_ms").cloned(); // small native metadata survives the omission, like status
-            value=json!({"position":value["position"],"title":record["toolName"],"status":status,"incomplete":["input","content"]});
+            let input=value.get("input").filter(|args|!args.is_null() && vqro::limits::encoded_bytes(args)<=TOOL_INPUT_BYTES).cloned();
+            let incomplete=if input.is_some(){json!(["content"])}else{json!(["input","content"])};
+            value=json!({"position":value["position"],"title":record["toolName"],"status":status,"incomplete":incomplete});
+            if let Some(input)=input {value["input"]=input;}
             if let Some(duration)=duration {value["duration_ms"]=duration;}
         }
         self.store("tool",&id,value,true);
