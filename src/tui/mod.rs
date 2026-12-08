@@ -896,10 +896,10 @@ impl App {
             match change {
                 Change::Resync => return self.resync(),
                 Change::View(view) => {
-                    self.invalidate_panel(&view);
+                    let affected = self.invalidate_panel(&view);
                     for state in self.pstate.values_mut() { state.prepared = None; }
                     if self.pending_popup.as_ref().is_some_and(|p| p.0 == view) { self.settle_pending_popup(); }
-                    if self.pending_popup_reveal.as_ref().is_some_and(|p| p.0 == view) { self.settle_popup_reveal(); }
+                    if self.pending_popup_reveal.as_ref().is_some_and(|p| affected.contains(&p.0)) { self.settle_popup_reveal(); }
                 }
                 // The committed layout replaces any local drag preview.
                 Change::Layout => self.overrides.clear(),
@@ -1389,7 +1389,7 @@ impl App {
         v
     }
 
-    fn invalidate_panel(&mut self, source: &str) {
+    fn invalidate_panel(&mut self, source: &str) -> HashSet<String> {
         let affected = {
             let mut deps = self.panel_dependencies.lock().unwrap();
             let mut values = self.panel_values.lock().unwrap();
@@ -1404,6 +1404,7 @@ impl App {
         };
         self.panel_selections.retain(|_, selected| !affected.contains(&selected.view));
         self.resync_lazy_panels(Some(&affected));
+        affected
     }
 
     fn resync_lazy_panels(&mut self, affected: Option<&HashSet<String>>) {
@@ -5008,6 +5009,29 @@ mod tests {
                 assert_eq!(app.pstate["@popup"].sel, before);
                 assert!(!app.message.contains("finding"));
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn popup_reveal_retries_when_fallback_or_composed_source_changes() {
+        for composed in [false, true] {
+            let (mut app, _) = app();
+            app.load(&json!({"epoch":"e","seq":0,"entries":{}}));
+            let popup = if composed { json!({"kind":"panel","requires":["embedded_views"],"items":[{"type":"view","view":"q","readonly":true}]}) }
+                else { json!({"kind":"unsupported","fallback":"q"}) };
+            app.ws.entries.insert("view/p".into(), popup);
+            app.ws.entries.insert("view/q".into(), json!({"kind":"panel","items":[{"id":"old","text":"Old"}]}));
+            app.open_popup("p".into(), 60, json!({}), Some("target".into()));
+            assert_eq!(app.message, "finding target…");
+            assert!(app.panel_dependencies.lock().unwrap()["p"].contains("q"));
+            app.message = "unrelated update must not retry".into();
+            app.on_event_record(&json!({"epoch":"e","seq":1,"type":"view.content","data":{"view":"unrelated","content":{"items":[{"id":"target","text":"Not this target"}]}}}));
+            assert!(app.pending_popup_reveal.is_some());
+            assert_eq!(app.message, "unrelated update must not retry");
+            app.on_event_record(&json!({"epoch":"e","seq":2,"type":"view.content","data":{"view":"q","content":{"items":[{"id":"old","text":"Old"},{"id":"target","text":"Target"}]}}}));
+            assert!(app.pending_popup_reveal.is_none(), "a rendered dependency update must settle the reveal");
+            let st = &app.pstate["@popup"];
+            assert_eq!(panel::rows(&app.panel_value("p"), st)[st.sel].id, "target");
         }
     }
 

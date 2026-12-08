@@ -193,7 +193,11 @@ export class App {
         }
         case "view":
           if (this.pendingPopup?.view === c.view) this.settlePendingPopup();
-          if (this.pendingPopupReveal?.view === c.view) this.settlePopupReveal();
+          if (this.pendingPopupReveal) {
+            const dependencies = new Set<string>();
+            this.panelValue(this.pendingPopupReveal.view, dependencies);
+            if (dependencies.has(c.view)) this.settlePopupReveal();
+          }
           break;
         case "resource": this.terminals.onResource(c.id, c.available, c.live, c.restored); break;
         case "failed": this.message = `extension ${c.name} failed: ${c.reason}`; break;
@@ -216,9 +220,11 @@ export class App {
 
   layoutRoot(): Json | null { const l = this.win.shown(this.ws); return l ? this.ws.entries.get(`layout/${l}`) ?? null : null; }
 
-  shownView(view: string): string | null {
+  shownView(view: string, dependencies?: Set<string>): string | null {
     if (view === m.SAFE_MODE_VIEW) return view;
-    return m.shownView(view, (id) => m.merged(id, this.ws.entries, this.ws.live), (v) => m.renders(v, KINDS, FEATURES))[0];
+    const [shown, chain] = m.shownView(view, (id) => m.merged(id, this.ws.entries, this.ws.live), (v) => m.renders(v, KINDS, FEATURES));
+    for (const id of chain) dependencies?.add(id);
+    return shown;
   }
 
   viewKind(view: string): string {
@@ -227,11 +233,13 @@ export class App {
     return this.ws.entries.get(`view/${shown}`)?.kind ?? "";
   }
 
-  panelValue(view: string): Json {
+  panelValue(view: string, dependencies?: Set<string>): Json {
     if (view === m.SAFE_MODE_VIEW) return m.safeChooser(this.ws, this.safeSelected);
-    const shown = this.shownView(view) ?? view;
+    const shown = this.shownView(view, dependencies) ?? view;
     if (!this.ws.entries.has(`view/${shown}`)) return {};
-    return m.markCurrent(m.compose(shown, this.ws.entries, this.ws.live, FEATURES)[0], this.win.shown(this.ws));
+    const [value, sources] = m.compose(shown, this.ws.entries, this.ws.live, FEATURES);
+    for (const id of sources) dependencies?.add(id);
+    return m.markCurrent(value, this.win.shown(this.ws));
   }
 
   viewTitle(view: string): string {

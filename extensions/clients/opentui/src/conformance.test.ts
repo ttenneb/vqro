@@ -373,6 +373,30 @@ test("popup reveal waits for content until input or replacement", async () => {
   }
 });
 
+test("popup reveal retries when fallback or composed source changes", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  for (const composed of [false, true]) {
+    const a = new App({ requestRender() {} } as any, {} as any, "unused");
+    a.ws.load({ epoch: "e", seq: 0, entries: {} });
+    a.ws.entries.set("view/p", composed
+      ? { kind: "panel", requires: ["embedded_views"], items: [{ type: "view", view: "q", readonly: true }] }
+      : { kind: "unsupported", fallback: "q" });
+    a.ws.entries.set("view/q", { kind: "panel", items: [{ id: "old", text: "Old" }] });
+    a.openPopup("p", 60, {}, "target");
+    expect(a.message).toBe("finding target…");
+    const pending = a.pendingPopupReveal;
+    a.message = "unrelated update must not retry";
+    a.onNotify("event", { epoch: "e", seq: 1, type: "view.content", data: { view: "unrelated", content: { items: [{ id: "target", text: "Not this target" }] } } });
+    expect(a.pendingPopupReveal).toBe(pending);
+    expect(a.message).toBe("unrelated update must not retry");
+    a.onNotify("event", { epoch: "e", seq: 2, type: "view.content", data: { view: "q", content: { items: [{ id: "old", text: "Old" }, { id: "target", text: "Target" }] } } });
+    expect(a.pendingPopupReveal).toBeNull();
+    const st = a.state("@popup");
+    expect(m.rows(a.panelValue("p"), st.page, st.filter, st.open)[st.sel]?.id).toBe("target");
+  }
+});
+
 test("unknown reveal leaves detail ownership and missing state untouched", async () => {
   mockRenderer();
   const { App } = await import("./app");
