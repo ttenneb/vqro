@@ -65,7 +65,7 @@ class ActivityColumns(unittest.TestCase):
             self.assertEqual(row['column_styles'][index], 'link')
             self.assertNotIn('column_actions', panel.get('requires', []))
         names = t.Names({'r2': {'kind': 'agent'}}, 'r2')
-        rows = t.rows(entities, names)
+        rows = t.rows(entities, names, view=t.view_settings({'thinking': 'summary'}))
         group = next(r for r in rows if r.get('id') == 'g:t1')
         self.assertEqual(group['children'][1]['column_actions'][-1]['command'], 'agents.thinking')
         dropdown = next(r for r in rows if r.get('id') == 'thinking:a')
@@ -137,7 +137,7 @@ class ActivityColumns(unittest.TestCase):
         row = {'columns': ['1', '2'], 'column_styles': ['dim', 'dim']}
         t.link_actions(row, {'__links__': [{'kind': 'tools', 'id': 't:other', 'number': 2, 'run': 'unused'}]}, 'r2', 'tools',
                        {('tools', 'unused'): {'t:other'}})
-        self.assertEqual(row['column_actions'][-1], {'text': 'Turn 2', 'command': 'client.panel',
+        self.assertEqual(row['column_actions'][-1], {'text': 'Step 2', 'command': 'client.panel',
                                                    'args': {'action': 'reveal', 'row': 't:other'}})
 
     def test_large_link_sets_stay_within_existing_panel_and_popup_budgets(self):
@@ -160,12 +160,12 @@ class ActivityColumns(unittest.TestCase):
         turns, numbers = t.thinking_turns(entities)
         thought = t.thinking_table(turns['a'], 'Thinking')
         tools = t.tools_table(t.tool_runs(entities)['t1'], 'Activity')
-        self.assertEqual(thought['columns'][0]['label'], 'Turn ID')
-        self.assertEqual(tools['columns'][0]['label'], 'Turn ID')
+        self.assertEqual(thought['columns'][0]['label'], 'Step')
+        self.assertEqual(tools['columns'][0]['label'], 'Step')
         ti = next(i for i, c in enumerate(thought['columns']) if c['label'] == 'Link')
         ai = next(i for i, c in enumerate(tools['columns']) if c['label'] == 'Link')
-        self.assertEqual([row['columns'][ti] for row in thought['items']], ['2, 3', '5', '', ''])
-        self.assertEqual([row['columns'][ai] for row in tools['items']], ['1', '1', '4'])
+        self.assertEqual([row['columns'][ti] for row in thought['items']], ['Step 2, Step 3', 'Step 5', '', ''])
+        self.assertEqual([row['columns'][ai] for row in tools['items']], ['Step 1', 'Step 1', 'Step 4'])
         self.assertEqual([row['id'] for row in tools['items']], ['t:t1', 't:t1b', 't:t2'])
         self.assertEqual([row['id'] for row in thought['items']], ['th:a', 'th:b', 'th:c', 'th:reply'])
         values['message', 'new'] = {'position': 70, 'role': 'user', 'content': []}

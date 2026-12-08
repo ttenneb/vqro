@@ -132,6 +132,13 @@ class CloseOutsideTheLock(unittest.TestCase):
         self.assertEqual(wire.get("method"), "stream.close")
 
 
+def all_rows(rows):
+    """All published children, including reply disclosure bodies."""
+    for row in rows:
+        yield row
+        yield from all_rows(row.get('children', []))
+
+
 class TranscriptRows(unittest.TestCase):
     def test_empty_signed_thinking_has_honest_final_indicator(self):
         block = {"type": "thought", "text": "", "thinkingSignature": "opaque-never-render"}
@@ -164,14 +171,15 @@ class TranscriptRows(unittest.TestCase):
                                           agent_transcript.view_settings({"tools": "summary"})))
 
     def test_senders_come_from_the_recorded_origin_in_order(self):
-        headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith("m:")]
+        headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith('turn:') or r.get('id') in ('m:m1', 'm:m3')]
         self.assertEqual(headers[0].split(" · ")[0], "Human (undeclared)", "as recorded, never inferred to be the viewer")
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
         self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead (agent r7)", "Pi · writing…"], "thinking has no label of its own")
         self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
         texts = [r.get("text") for r in self.rows()]
         self.assertIn("quoting alice (claimed)", texts)
-        self.assertLess(texts.index("Let me look."), texts.index("First the CI log."), "one row per line")
+        published = [r.get('text') for r in all_rows(self.rows())]
+        self.assertLess(published.index("Let me look."), published.index("First the CI log."), "body remains below its first-line label")
 
     def test_you_only_for_the_owner_principal_and_the_actor_is_shown(self):
         names = agent_transcript.Names({}, "r2", owner="p:owner")
@@ -323,7 +331,7 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual((group["text"], group["expanded"]), ("Activity · 4.8s · 2 tools · 1 failed", False))
         self.assertEqual([b["text"] for b in group["badges"]], ["✓ read", "✗ bash"])
         header, read, test = group["children"]
-        self.assertEqual(header["columns"], ["Turn ID", "Tool", "Target", "Status", "Time", "Duration", "Output", "Link"])
+        self.assertEqual(header["columns"], ["Step", "Tool", "Target", "Status", "Time", "Duration", "Output", "Link"])
         self.assertEqual((read["text"], read["columns"][5], read["expanded"]), ("✓ read   ci.yml", "200 ms", False))
         self.assertNotIn("badges", read)
         self.assertIn("/w/ci.yml:4", [c["text"] for c in read["children"]])
@@ -396,7 +404,8 @@ class TranscriptRows(unittest.TestCase):
         """Mockup Screens A and C: an Activity continues the agent's block, or the reply's label moves above it."""
         texts = [r.get("text") for r in self.rows()]
         i = texts.index("Let me look.")
-        self.assertEqual(texts[i:i + 3], ["Let me look.", "First the CI log.", "Activity · 4.8s · 2 tools · 1 failed"], "no break")
+        self.assertLess(texts.index('Activity · 4.8s · 2 tools · 1 failed'), i, 'one summary is at the top')
+        self.assertIn('First the CI log.', json.dumps(self.rows()))
         work_first = {("tool", "t1"): dict(CONVERSATION[("tool", "t1")], position=1),
                       ("message", "a"): {"position": 2, "role": "assistant", "final": True, "content": text("Done.")}}
         streaming = self.rows({("tool", "t1"): work_first[("tool", "t1")]})
@@ -408,12 +417,12 @@ class TranscriptRows(unittest.TestCase):
             shown = self.rows(snapshot)
             self.assertTrue(shown[0]["text"].startswith("Pi"))
             self.assertEqual(shown[1]["id"], streaming[1]["id"], "Activity never crosses the label")
-        self.assertEqual([r.get("text") for r in self.rows(work_first)], ["Pi", "Activity · 0.2s · 1 tool", "Done."])
+        self.assertEqual([r.get("text") for r in self.rows(work_first)], ["Pi", "Activity · 0.2s · 1 tool", "", "Done."])
         again = {**work_first, ("tool", "t2"): dict(CONVERSATION[("tool", "t1")], position=3),
                  ("message", "b"): {"position": 4, "role": "assistant", "final": True, "content": text("Next.")}}
         self.assertEqual([r.get("text") for r in self.rows(again)],
-                         ["Pi", "Activity · 0.2s · 1 tool", "Done.", "Activity · 0.2s · 1 tool", "", "Pi", "Next."],
-                         "each reply keeps one label; later work continues the earlier reply's block")
+                         ["Pi", "Activity · 0.2s · 2 tools", "", "Done.", "", "Next."],
+                         "one turn header and summary, distinct first-line reply disclosures")
 
     def test_your_messages_and_other_senders_are_cards_replies_stay_plain(self):
         """Cards (the human's relay-12; spike-adjacent's `card`): yours a card without a frame, only where cards exist;
@@ -585,7 +594,7 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual([g["id"] for g in groups], ["g:a"], "an entity with nothing to show doesn't split the Activity")
         self.assertEqual(list(agent_transcript.tool_runs({k: (1, v) for k, v in split.items()})), ["a"], "nor the table's run")
         table = agent_transcript.tools_table(runs["t1"], "Tools · Pi r2 · this turn")
-        self.assertEqual([c["label"] for c in table["columns"]], ["Turn ID", "", "Tool", "What", "Output", "Time", "Duration", "Link"])
+        self.assertEqual([c["label"] for c in table["columns"]], ["Step", "", "Tool", "What", "Output", "Time", "Duration", "Link"])
         self.assertEqual([r["columns"] for r in table["items"]],
                          [["1", "✓", "read", "ci.yml", "—", agent_transcript.when(CONVERSATION['tool', 't1']['started_ms']), "200 ms", ""],
                           ["2", "✗", "bash", "npm test", "30 lines", agent_transcript.when(CONVERSATION['tool', 't2']['started_ms']), "4.6s", ""]])
@@ -604,11 +613,10 @@ class TranscriptRows(unittest.TestCase):
             {"type": "text", "text": "done"}]}}
         texts = [r.get("text") for r in self.rows(pi)]
         self.assertFalse(any("content]" in (t or "") for t in texts), "no [thought content] / [toolCall content]")
-        thinking = next(r for r in self.rows(pi) if r.get('id') == 'thinking:m')
-        self.assertTrue(thinking['expanded'])
-        self.assertEqual(thinking['children'][1]['text'], '┊ first')
-        self.assertEqual([c['text'] for c in thinking['children'][1]['children']], ['┊ first', '┊ second', '┊ third'])
-        self.assertEqual(texts[-1], "done")
+        thinking = next(r for r in self.rows(pi) if r.get('id') == 'th:m')
+        self.assertEqual(thinking['text'], 'Step 1 · ┊ first')
+        self.assertEqual([c['text'] for c in thinking['children']], ['┊ first', '┊ second', '┊ third'])
+        self.assertIn('done', [r.get('text') for r in all_rows(self.rows(pi))])
 
     def test_tail_coverage_says_so_and_the_budget_keeps_the_newest(self):
         note = {"type": "text", "style": "dim", "text": "Showing the recent history this agent reported."}
@@ -621,7 +629,7 @@ class TranscriptRows(unittest.TestCase):
                 for i in range(200)}
         rows = self.rows(many)
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), agent_transcript.BUDGET + 200)
-        self.assertIn("earlier conversation not shown", rows[0]["text"])
+        self.assertIn("omitted (pane limit)", json.dumps(rows), 'single-turn omission stays explicit')
         self.assertTrue(rows[-1]["text"].startswith("199 "), "the newest message is kept")
         turn = {("message", "go"): {"position": 0, "role": "user", "final": True, "content": text("go")}}
         for r in range(10):  # one agent turn: ten replies, each followed by five tools with 3 KB of output
@@ -632,14 +640,14 @@ class TranscriptRows(unittest.TestCase):
         texts = [r.get("text") for r in self.rows(turn)]
         self.assertLessEqual(len(json.dumps(self.rows(turn), ensure_ascii=False).encode()), agent_transcript.BUDGET + 200)
         self.assertIn("round 9", texts, "the turn that is larger than the room left keeps its newest rows, not nothing")
-        self.assertNotIn("go", texts)
+        self.assertLess(texts.index('go'), texts.index('round 9'), 'one bounded whole-turn Activity leaves room for the prompt')
 
     def test_text_is_control_safe_and_content_blocks_are_typed(self):
         odd = {("message", "m"): {"position": 1, "role": "assistant", "final": True,
                                   "content": [{"type": "text", "text": "a\x1b[31mb"}, {"type": "image", "mime": "image/png"}]}}
         texts = [r["text"] for r in self.rows(odd)]
         self.assertIn("a\\x1b[31mb", texts)
-        self.assertIn("[image: image/png]", texts)
+        self.assertIn("[image: image/png]", [r.get('text') for r in all_rows(self.rows(odd))])
 
 
 class ViewSettings(unittest.TestCase):
@@ -704,9 +712,12 @@ class FormattingAndFacts(unittest.TestCase):
         entities = {("message", "m"): (1, {"position": 1, "role": "assistant", "final": True, "content": [
             {"type": "text", "text": "# Plan\n- one\n- two", "format": "markdown"}, {"type": "text", "text": "# not\nmarkdown"}]})}
         rows = agent_transcript.rows(entities, names)
-        self.assertEqual(rows[1], {"type": "text", "wrap": True, "focusable": True, "format": "markdown", "text": "# Plan\n- one\n- two", "style": "plain"})
-        self.assertEqual([r["text"] for r in rows[2:]], ["# not", "markdown"], "plain is the default")
-        self.assertNotIn("format", rows[2])
+        reply = next(row for row in rows if row.get('id') == 'm:m')
+        self.assertEqual(reply['text'], '# Plan')
+        self.assertNotIn('format', reply, 'generic preview is separate from the unchanged rich body')
+        self.assertEqual(reply['children'][0]['text'], '# Plan\n- one\n- two')
+        self.assertEqual([r['text'] for r in reply['children'][1:]], ['# not', 'markdown'], 'unknown runtime text remains literal')
+        self.assertNotIn('format', reply['children'][1])
         big = agent_transcript.markdown_rows("\n\n".join("x" * 1000 for _ in range(200)))
         self.assertTrue(len(big) > 1 and all(len(r["text"].encode()) <= agent_transcript.MARKDOWN_ROW_BYTES for r in big))
 

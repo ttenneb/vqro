@@ -126,13 +126,13 @@ def tool_clock(value):
 
 
 def link_text(value):
-    return ", ".join(str(link["number"]) for link in value.get("__links__", []))
+    return ", ".join("Step " + str(link["number"]) for link in value.get("__links__", []))
 
 
 _ALL_LINK_TARGETS = object()  # private worst-case sizing pass, never a published action set
 
 
-def link_actions(row, value, resource, kind, available=None):
+def link_actions(row, value, resource, kind, available=None, cells=True):
     """Optional cell affordance plus the same keyboard actions; plain cells remain a complete fallback."""
     if not resource or not value.get("__links__"):
         return
@@ -145,11 +145,12 @@ def link_actions(row, value, resource, kind, available=None):
         else:
             command = "agents." + link["kind"]
             args = {"resource": resource, "selected_resource": resource, "run": link["run"], "row": link["id"]}
-        actions.append({"text": "Turn " + str(link["number"]), "command": command, "args": args})
+        actions.append({"text": "Step " + str(link["number"]), "command": command, "args": args})
     if not actions:
         return
-    row["column_actions"] = [None] * (len(row["columns"]) - 1) + [actions[0] if len(actions) == 1 else actions]
-    row["column_styles"][-1] = "link"
+    if cells:
+        row["column_actions"] = [None] * (len(row["columns"]) - 1) + [actions[0] if len(actions) == 1 else actions]
+        row["column_styles"][-1] = "link"
     row["actions"] = row.get("actions", []) + actions
 
 
@@ -431,6 +432,24 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
             visible.append(folded)
         body = visible
     return rows + body
+
+
+def reply_block(eid, value, names, receipts, view):
+    """Compatibility disclosure: first-line preview, full unchanged body and full source-copy payload.
+
+    Generic items paint the disclosure in existing clients. Keeping the full body avoids losing a clipped first
+    line or breaking Markdown context; the preview repeats until the client's optional inline-fold shape lands.
+    """
+    rendered = message_rows(eid, value, names, receipts, True, None, "hide", view["summary"], view["history_label"])
+    head, body = rendered[0], rendered[1:]
+    content = value.get("content") if isinstance(value.get("content"), list) else []
+    source = next((block["text"] for block in content if isinstance(block, dict)
+                   and block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip()), "")
+    first = next((line for line in source.split("\n") if line.strip()), "writing…" if value.get("final") is False else "Assistant message")
+    label = clip(plain(first), 512)
+    return {"id": "m:" + eid, "type": "item", "focusable": True, "text": label, "style": "plain",
+            "children": body or [{"type": "text", "text": ""}], "expanded": True,
+            **({"copy": head["copy"], "menu": [{"label": "Copy source", "command": "client.copy"}]} if "copy" in head else {})}
 
 
 def native_retry(value):
@@ -716,8 +735,8 @@ def group_row(steps, cwd=None, resource=None, available=None):
         left = len(children) - len(kept)
         kept.insert(0, {"type": "text", "style": "dim",
                         "text": f"… {left} earlier {'step' if left == 1 else 'steps'} not shown here (pane limit)"})
-    children = [{"id": "gh:" + tools[0][0], "text": "Turn ID · Tool · Target · Status · Time · Duration · Output · Link · Actions",
-                 "columns": ["Turn ID", "Tool", "Target", "Status", "Time", "Duration", "Output", "Link"],
+    children = [{"id": "gh:" + tools[0][0], "text": "Step · Tool · Target · Status · Time · Duration · Output · Link · Actions",
+                 "columns": ["Step", "Tool", "Target", "Status", "Time", "Duration", "Output", "Link"],
                  "detail": "Actions" + " " * len("[copy]"),  # align with the start of [open] [copy], not its end
                  "style": "heading", "focusable": False, "table_header": True}] + kept
     starts = [v.get("started_ms") for _, v in tools if type(v.get("started_ms")) is int]
@@ -756,13 +775,6 @@ def is_step(kind, value):
         and not content_rows(value.get("content"))
 
 
-def run_goes_on(kind, eid, value):
-    """Does a run of tool calls go on past this (non-tool) timeline entity? Yes for a step of the work and for an
-    entity of another kind with nothing to show. One rule for rows() and tool_runs(), so a [Table] always lists exactly
-    its Activity's tools (review P2: an empty notice split the Activity but not the table's run)."""
-    return is_step(kind, value) or (kind == "message" and value.get("role") == "thought") or (kind not in ("message", "plan", "compaction") and not entity_rows(kind, eid, value))
-
-
 def thinking_turns(entities):
     """Thinking steps and shared tool/thinking numbers, reset by each observed user message.
 
@@ -778,9 +790,7 @@ def thinking_turns(entities):
         if kind == "message" and value.get("role") == "user":
             if thoughts:
                 turns[thoughts[0][0]] = thoughts
-            thoughts, number, leader = [], 0, None
-        if kind != "tool" and not run_goes_on(kind, eid, value):
-            run = None
+            thoughts, number, leader, run = [], 0, None, None
         text = thought_text(value) if kind == "message" and value.get("role") in ("assistant", "thought") else ""
         if kind == "tool" or text:
             number += 1
@@ -827,8 +837,8 @@ def thinking_table(steps, title, resource=None, available=None):
             break
         items.append(row)
     return {"title": title, "search": True, "requires": ["menu"],
-            "columns": [{"label": "Turn ID", "width": 7, "align": "right"}, {"label": "Time", "width": 7},
-                        {"label": "Step", "width": "fill"}, {"label": "Link", "width": 10}],
+            "columns": [{"label": "Step", "width": 7, "align": "right"}, {"label": "Time", "width": 7},
+                        {"label": "Thinking", "width": "fill"}, {"label": "Link", "width": 10}],
             "sorts": [{"key": "step", "label": "step"}, {"key": "time", "label": "time"}],
             "items": items or [{"type": "text", "style": "dim", "text": "This turn's thinking is no longer in the conversation."}]}
 
@@ -837,7 +847,7 @@ def thinking_group(steps, resource, view, available=None):
     first = steps[0][0]
     table = inline_table("agents.thinking", {"run": first, "resource": resource, "selected_resource": resource})
     action = table["actions"][0]
-    children = [{"text": "Turn ID · Time · Step · Link", "columns": ["Turn ID", "Time", "Step", "Link"], "style": "heading",
+    children = [{"text": "Step · Time · Thinking · Link", "columns": ["Step", "Time", "Thinking", "Link"], "style": "heading",
                  "focusable": False, "table_header": True}] + [thinking_step(eid, value, resource, available) for eid, value in steps]
     return {"id": "thinking:" + first, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
             "style": "dim", **table,
@@ -847,8 +857,8 @@ def thinking_group(steps, resource, view, available=None):
 
 
 def tool_runs(entities):
-    """The runs of tool calls rows() draws as one Activity each, keyed by the run's first tool id: the same grouping
-    (a step with no text continues a run; any other message, plan, compaction or shown entity ends it)."""
+    """One user-to-user turn's tools per Activity/table, keyed by its first retained tool id.
+    Assistant text, thinking and system notes never split a turn; an initial history tail is one partial turn."""
     timeline = sorted(((v.get("position"), kind, eid, v) for (kind, eid), (_, v) in entities.items()
                        if isinstance(v, dict) and type(v.get("position")) is int
                        and (kind in ("message", "tool", "plan", "compaction") or generic_kind(kind))),
@@ -861,11 +871,10 @@ def tool_runs(entities):
         if kind == "tool":
             run.append((eid, {**value, "__step__": numbers[(kind, eid)], "__links__": links.get(eid, [])}))
             continue
-        if run_goes_on(kind, eid, value):
-            continue
-        if run:
-            runs[run[0][0]] = run
-        run = []
+        if kind == "message" and value.get("role") == "user":
+            if run:
+                runs[run[0][0]] = run
+            run = []
     if run:
         runs[run[0][0]] = run
     return runs
@@ -915,7 +924,7 @@ def tools_table(run, title, cwd=None, resource=None, available=None):
     took = duration(min(starts), max(ends)) if starts and ends else None
     right = " · ".join([f"{len(run)} tool" + ("s" if len(run) != 1 else "")] + ([f"{failed} failed"] if failed else []) + ([took] if took else []))
     return {"title": title, "title_right": right, "search": True, "requires": ["menu"],
-            "columns": [{"label": "Turn ID", "width": 7, "align": "right"}, {"label": "", "width": 1}, {"label": "Tool", "width": 10}, {"label": "What", "width": "fill"},
+            "columns": [{"label": "Step", "width": 7, "align": "right"}, {"label": "", "width": 1}, {"label": "Tool", "width": 10}, {"label": "What", "width": "fill"},
                         {"label": "Output", "width": 10, "align": "right", "priority": 2, "min_width": 6},
                         {"label": "Time", "width": 15},
                         {"label": "Duration", "width": 8, "align": "right", "priority": 1, "min_width": 4},
@@ -1512,145 +1521,174 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     unplaced = sorted((kind, eid, v) for (kind, eid), (_, v) in entities.items()
                       if isinstance(v, dict) and type(v.get("position")) is not int and generic_kind(kind))
     thinking, runs, available = table_context(entities, names.agent, cwd)
-    blocks, hidden, retries = [], {}, []
-    tail = {"agent": None, "work": None}  # the last block, if it is the agent's message / its unlabelled work
+    blocks = []
 
-    def work(rows_, value=None):
-        """Work starts a labelled agent block immediately, even before a reply exists.
-        The eventual reply replaces that provisional label, never moves the Activity."""
-        if blocks and (tail["agent"] == len(blocks) - 1 or tail["work"] == len(blocks) - 1):
-            blocks[-1].extend(rows_)
-        else:
-            value = value or {}
-            header = message_rows("work:" + rows_[0].get("id", "activity"),
-                                  {"role": "assistant", "at_ms": value.get("at_ms", value.get("started_ms"))},
-                                  names, {}, thinking="hide")[0]
-            blocks.append([header] + rows_)
-            tail["work"] = len(blocks) - 1
+    def ordinary_message(eid, value):
+        if value.get("role") == "user" and value.get("final") is False and names.sender(value)[2] == "user":
+            return []  # still a turn boundary, never an invented typing indicator
+        if value.get("final") is not False and not content_rows(value.get("content")) and not thought_text(value) \
+                and not (isinstance(value.get("delivery"), str) and value["delivery"] in receipts):
+            return []
+        label_, _, key = names.sender(value)
+        other = value.get("role") not in ("thought", "system") and key not in ("agent", "you", "user", "human:undeclared")
+        body = message_rows(eid, value, names, receipts, True, OTHER_FOLD if other else FOLD_LINES,
+                            "hide", view["summary"], view["history_label"])
+        if key in view["hidden_senders"]:
+            return [{"id": "h:" + eid, "text": label_ + " (sender hidden)", "style": "dim", "children": body, "expanded": False}]
+        if value.get("role") == "user":
+            return framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
+        return framed(eid, value, body) if other else body
 
-    def flush_hidden():
-        if hidden:
-            blocks.append([{"type": "text", "style": "dim", "text": "· hidden: " + ", ".join(f"{n} {k}" for k, n in hidden.items())}])
-            hidden.clear()
-
-    def add(kind, rows_, title, values, eid, tool_count=None):
-        """A block of a kind the view may show, summarise or hide."""
-        mode = view.get(kind, "show")
-        if mode == "hide":
-            hidden[kind] = hidden.get(kind, 0) + (tool_count or 1)
+    def turn(items, boundary):
+        if not items:
             return
-        flush_hidden()
-        if mode == "summary":
-            rows_ = [{"id": "s:" + eid, "text": summary_text(title, values, view["summary"], tool_count),
-                      "style": "dim", "children": rows_, "expanded": False}]
-        blocks.append(rows_)
+        result, hidden, retries = [], {}, []
+        thoughts = next((thinking[eid] for _, kind, eid, _ in items if kind == "message" and eid in thinking), [])
+        tools = next((runs[eid] for _, kind, eid, _ in items if kind == "tool" and eid in runs), [])
+        thought_by_id, tool_by_id = dict(thoughts), dict(tools)
+        replies = [value for _, kind, _, value in items if kind == "message" and value.get("role") == "assistant"
+                   and content_rows(value.get("content"))]
+        first_reply = replies[0] if replies else {}
+        carrier = first_reply or next((value for _, kind, _, value in items if kind == "tool" or
+                                      kind == "message" and value.get("role") in ("assistant", "thought")), {})
+        started = False
 
-    def other_kind(kind, eid, value):
-        """A kind this pane has no view of its own for (a notice, a later kind): what it says (entity_rows)."""
+        def flush_hidden():
+            if hidden:
+                result.append({"type": "text", "style": "dim", "text": "· hidden: " + ", ".join(f"{n} {k}" for k, n in hidden.items())})
+                hidden.clear()
+
+        def begin():
+            nonlocal started
+            if started:
+                return
+            started = True
+            header_value = {"role": "assistant", "at_ms": first_reply.get("at_ms"),
+                            "historical": carrier.get("historical"), "history_label": carrier.get("history_label")}
+            if any(kind == "message" and value.get("role") == "assistant" and value.get("final") is False
+                   for _, kind, _, value in items):
+                header_value["final"] = False
+            header = message_rows("turn:" + boundary, header_value, names, {}, thinking="hide", history_label=view["history_label"])[0]
+            header["id"] = "turn:" + boundary
+            if result:
+                result.append({"type": "text", "text": ""})
+            result.append(header)
+            if thoughts and view["thinking"] == "summary":
+                result.append(thinking_group(thoughts, names.agent, view, available))
+            if tools and view["tools"] == "summary":
+                group = group_row(tools, cwd, names.agent, available)
+                values = [value for _, value in tools]
+                group["text"], group["style"] = summary_text("Activity", values, view["summary"], len(values)), "dim"
+                failed = sum(value.get("status") == "failed" for value in values)
+                if failed:
+                    group["text"] += f" · {failed} failed"
+                result.append(group)
+            if thoughts and view["thinking"] == "hide":
+                hidden["thinking"] = len(thoughts)
+            if tools and view["tools"] == "hide":
+                hidden["tools"] = len(tools)
+            flush_hidden()
+
+        def add_system(rows_, values, eid):
+            if view["system"] == "hide":
+                hidden["system"] = hidden.get("system", 0) + len(values)
+                return
+            flush_hidden()
+            if view["system"] == "summary":
+                rows_ = [{"id": "s:" + eid, "text": summary_text("System", values, view["summary"]),
+                          "style": "dim", "children": rows_, "expanded": False}]
+            if result and result[-1].get("text"):
+                result.append({"type": "text", "text": ""})
+            result.extend(rows_)
+
+        def end_retries():
+            if retries:
+                if view["system"] == "hide":
+                    hidden["system"] = hidden.get("system", 0) + len(retries)
+                else:
+                    flush_hidden()
+                    if result and result[-1].get("text"):
+                        result.append({"type": "text", "text": ""})
+                    result.append(retry_row(retries, names, receipts))
+                retries.clear()
+
+        for _, kind, eid, value in items:
+            if kind == "message" and native_retry(value):
+                retries.append((eid, value))
+                continue
+            end_retries()
+            if kind == "tool":
+                begin()
+                if view["tools"] == "show":
+                    shown = tool_by_id[eid]
+                    row = tool_row(eid, value, cwd)
+                    row["text"] = f"Step {shown['__step__']} · " + row["text"]
+                    link_actions(row, shown, names.agent, "tools", available, cells=False)
+                    result.append(row)
+                continue
+            if kind == "message" and value.get("role") in ("assistant", "thought"):
+                if eid in thought_by_id:
+                    begin()
+                    if view["thinking"] == "show":
+                        row = thinking_step(eid, thought_by_id[eid], names.agent, available)
+                        row["text"] = f"Step {thought_by_id[eid]['__step__']} · " + row["text"]
+                        result.append(row)
+                if value.get("role") == "thought" or is_step(kind, value):
+                    continue
+                if not content_rows(value.get("content")) and value.get("final") is not False:
+                    continue
+                begin()
+                block = reply_block(eid, value, names, receipts, view)
+                if "agent" in view["hidden_senders"]:
+                    block = {"id": "h:" + eid, "text": names.agent_name(names.agent) + " (sender hidden)",
+                             "style": "dim", "children": [block], "expanded": False}
+                if result and not result[-1].get("id", "").startswith("turn:"):
+                    result.append({"type": "text", "text": ""})
+                result.append(block)
+            elif kind == "message":
+                rows_ = ordinary_message(eid, value)
+                if value.get("role") == "system":
+                    add_system(rows_, [value], eid)
+                else:
+                    flush_hidden()
+                    if rows_ and result and result[-1].get("text"):
+                        result.append({"type": "text", "text": ""})
+                    result.extend(rows_)
+            elif kind == "compaction":
+                add_system([{"type": "text", "style": "dim", "text": "· System · context compacted"}], [value], eid)
+            elif kind == "plan":
+                flush_hidden()
+                if result and result[-1].get("text"):
+                    result.append({"type": "text", "text": ""})
+                result.extend([{"type": "header", "text": "Plan", "style": "heading"}] + lines(json.dumps(value.get("entries", value), ensure_ascii=False, indent=1), "muted", 40))
+            else:
+                rows_ = entity_rows(kind, eid, value, names.agent_name(names.agent))
+                if rows_:
+                    flush_hidden()
+                    if result and result[-1].get("text"):
+                        result.append({"type": "text", "text": ""})
+                    result.extend(rows_)
+        end_retries()
+        flush_hidden()
+        if result:
+            blocks.append(result)
+
+    pending, boundary = [], "partial"
+    for item in timeline:
+        _, kind, eid, value = item
+        if kind == "message" and value.get("role") == "user":
+            turn(pending, boundary)
+            pending, boundary = [], eid
+            user_rows = ordinary_message(eid, value)
+            if user_rows:
+                blocks.append(user_rows)
+        else:
+            pending.append(item)
+    turn(pending, boundary)
+    for kind, eid, value in unplaced:
         rows_ = entity_rows(kind, eid, value, names.agent_name(names.agent))
         if rows_:
-            flush_hidden()
             blocks.append(rows_)
-
-    def activity(tools):
-        """Anchor a complete tool run at its first tool, independently of Thinking's anchor."""
-        flush_hidden()
-        group = group_row(tools, cwd, names.agent, available)
-        if view["tools"] == "summary":
-            values = [value for _, value in tools]
-            group["text"], group["style"] = summary_text("Activity", values, view["summary"], len(values)), "dim"
-            failed = sum(value.get("status") == "failed" for value in values)
-            if failed:
-                group["text"] += f" · {failed} failed"
-        work([group], tools[0][1])
-
-    def end_retries():
-        if retries:
-            if view["system"] == "hide":
-                hidden["system"] = hidden.get("system", 0) + len(retries)
-            else:
-                flush_hidden()
-                # Already a dim, expandable summary in either shown mode; never
-                # label native retries as tools or add another summary wrapper.
-                blocks.append([retry_row(retries, names, receipts)])
-            retries.clear()
-
-    for _, kind, eid, value in timeline:
-        if kind == "message" and native_retry(value):
-            retries.append((eid, value))
-            continue
-        # Any intervening item ends consecutive notes, even if view settings or
-        # an empty body later hide it. Never join across another turn/system note.
-        end_retries()
-        if kind == "message" and eid in thinking:
-            steps = thinking[eid]
-            if view["thinking"] == "hide":
-                hidden["thinking"] = hidden.get("thinking", 0) + len(steps)
-            else:
-                flush_hidden()
-                work([thinking_group(steps, names.agent, view, available)], value)
-        if kind == "tool":
-            if view["tools"] == "show":
-                flush_hidden()
-                work([tool_row(eid, value, cwd)], value)
-            elif eid in runs:
-                if view["tools"] == "hide":
-                    hidden["tools"] = hidden.get("tools", 0) + len(runs[eid])
-                else:
-                    activity(runs[eid])
-            continue
-        if is_step(kind, value) or (kind == "message" and value.get("role") == "thought"):
-            continue
-        if run_goes_on(kind, eid, value):
-            continue  # nothing to show: it doesn't end the Activity either (the same rule as tool_runs)
-        # An unfinished native user echo without recorded origin is not a typing indicator.
-        # It still ends the tool run, as in tool_runs(), so each Table action matches its Activity.
-        # Keep the entity, so its finalized message remains visible; never suppress an attributed sender.
-        if kind == "message" and value.get("role") == "user" and value.get("final") is False \
-                and names.sender(value)[2] == "user":
-            continue
-        if kind == "message":
-            if value.get("final") is not False and not content_rows(value.get("content")) and not thought_text(value) \
-                    and not (isinstance(value.get("delivery"), str) and value["delivery"] in receipts):
-                continue  # a finished message with nothing to show and no delivery to report: no bare label
-            label_, _, key = names.sender(value)
-            role = value.get("role")
-            other = role not in ("thought", "system") and key not in ("agent", "you", "user", "human:undeclared")
-            fold = OTHER_FOLD if other else FOLD_LINES
-            body = message_rows(eid, value, names, receipts, True, fold, "hide", view["summary"], view["history_label"])
-            if role == "system":
-                add("system", body, "System", [value], eid)
-            elif key in view["hidden_senders"]:
-                flush_hidden()
-                blocks.append([{"id": "h:" + eid, "text": label_ + " (sender hidden)", "style": "dim",
-                                "children": body, "expanded": False}])
-            else:
-                flush_hidden()
-                # Another sender's message: a framed block that folds after 4 lines (the human's Q3, reply-13); the
-                # plain rows (folded the same way) for clients without the frame.
-                if key == "agent" and role == "assistant" and blocks and tail["work"] == len(blocks) - 1:
-                    blocks[-1] = body[:1] + blocks[-1][1:] + body[1:]  # replace the provisional label in place
-                    tail["agent"], tail["work"] = len(blocks) - 1, None
-                elif key == "agent" and role == "assistant":
-                    blocks.append(body)
-                    tail["agent"] = len(blocks) - 1
-                elif other:
-                    blocks.append(framed(eid, value, body))
-                elif role == "user":  # your own message: a card, no frame (relay-12)
-                    blocks.append(framed(eid, value, body, own=True, fold=FOLD_LINES))
-                else:
-                    blocks.append(body)
-        elif kind == "compaction":
-            add("system", [{"type": "text", "style": "dim", "text": "· System · context compacted"}], "System · context compacted", [value], eid)
-        elif kind == "plan":  # shown whole, generically
-            flush_hidden()
-            blocks.append([{"type": "header", "text": "Plan", "style": "heading"}] + lines(json.dumps(value.get("entries", value), ensure_ascii=False, indent=1), "muted", 40))
-        else:
-            other_kind(kind, eid, value)
-    end_retries()
-    for kind, eid, value in unplaced:
-        other_kind(kind, eid, value)
-    flush_hidden()
     out, size, dropped = [], 0, 0
     for block in reversed(blocks):
         # A synthetic parent gives a whole block the same oldest/newest recursive

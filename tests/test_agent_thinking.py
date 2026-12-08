@@ -34,11 +34,11 @@ class ThinkingTurns(unittest.TestCase):
         return t.rows(self.entities(), self.names, view=t.view_settings(settings))
 
     def test_thinking_is_one_block_not_activity_and_reply_has_no_duplicate(self):
-        rows = self.rows()
+        rows = self.rows(thinking='summary')
         thinking = [row for row in rows if row.get('id', '').startswith('thinking:')]
         self.assertEqual(len(thinking), 1)
         block = thinking[0]
-        self.assertTrue(block['expanded'])
+        self.assertFalse(block['expanded'])
         self.assertEqual(block['actions'][0]['command'], 'agents.thinking')
         activity = next(row for row in rows if row.get('id') == 'g:t1')
         for word in ('FIRST', 'BETWEEN', 'SEPARATE', 'REPLY THOUGHT'):
@@ -54,10 +54,10 @@ class ThinkingTurns(unittest.TestCase):
         self.assertEqual([numbers[k] for k in [('message', 'a'), ('tool', 't1'), ('message', 'b'),
                                               ('tool', 't2'), ('message', 'c'), ('message', 'reply')]], list(range(1, 7)))
         thought = t.thinking_table(turns['a'], 'Thinking')
-        self.assertEqual([c['label'] for c in thought['columns']], ['Turn ID', 'Time', 'Step', 'Link'])
+        self.assertEqual([c['label'] for c in thought['columns']], ['Step', 'Time', 'Thinking', 'Link'])
         self.assertEqual([row['columns'][0] for row in thought['items']], ['1', '3', '5', '6'])
         tools = t.tools_table(t.tool_runs(self.entities())['t1'], 'Activity')
-        self.assertEqual(tools['columns'][0]['label'], 'Turn ID')
+        self.assertEqual(tools['columns'][0]['label'], 'Step')
         self.assertEqual([row['columns'][0] for row in tools['items']], ['2', '4'])
         self.assertTrue(all('Time' in [c['label'] for c in panel['columns']] for panel in (tools, thought)))
         self.assertNotIn('BETWEEN', json.dumps(tools))
@@ -82,9 +82,11 @@ class ThinkingTurns(unittest.TestCase):
                 with self.subTest(tools=tools, thinking=thinking):
                     rows = self.rows(tools=tools, thinking=thinking)
                     blocks = [r for r in rows if r.get('id') == 'thinking:a']
-                    self.assertEqual(len(blocks), int(thinking != 'hide'))
+                    self.assertEqual(len(blocks), int(thinking == 'summary'))
                     if blocks:
-                        self.assertEqual(blocks[0]['expanded'], thinking == 'show')
+                        self.assertFalse(blocks[0]['expanded'])
+                    elif thinking == 'show':
+                        self.assertEqual(sum(r.get('id', '').startswith('th:') for r in rows), 4)
                     else:
                         self.assertFalse(any('REPLY THOUGHT' in row.get('text', '') for row in rows))
                         self.assertIn('4 thinking', json.dumps(rows))
@@ -126,9 +128,9 @@ class ThinkingTurns(unittest.TestCase):
 
     def test_first_thinking_after_a_tool_anchors_outside_activity(self):
         self.values.pop(('message', 'a'))
-        rows = self.rows()
-        self.assertLess(next(i for i, row in enumerate(rows) if row.get('id') == 'g:t1'),
-                        next(i for i, row in enumerate(rows) if row.get('id') == 'thinking:b'))
+        rows = self.rows(thinking='summary')
+        self.assertLess(next(i for i, row in enumerate(rows) if row.get('id') == 'thinking:b'),
+                        next(i for i, row in enumerate(rows) if row.get('id') == 'g:t1'))
         self.assertEqual([eid for eid, _ in t.tool_runs(self.entities())['t1']], ['t1', 't2'])
 
     def test_popup_command_live_refresh_and_empty_retained_turn(self):

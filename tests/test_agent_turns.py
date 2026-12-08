@@ -1,0 +1,138 @@
+"""Human-approved relay-59: one header, top summaries, inline shown steps, first-line replies."""
+import copy
+import json
+import sys
+import unittest
+from pathlib import Path
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'extensions')]
+import agent_transcript as t
+
+
+def text(value, markdown=False):
+    return [{'type': 'text', 'text': value, **({'format': 'markdown'} if markdown else {})}]
+
+def fixture():
+    at = 1763600000000
+    return {
+        ('message', 'u'): {'position': 0, 'role': 'user', 'content': text('go')},
+        ('message', 'thought'): {'position': 1, 'role': 'assistant', 'at_ms': at, 'content': [{'type': 'thought', 'text': 'FIRST THINKING'}]},
+        ('tool', 'a'): {'position': 2, 'title': 'read', 'status': 'completed'},
+        ('message', 'one'): {'position': 3, 'role': 'assistant', 'at_ms': at + 60000, 'final': True,
+                           'content': [{'type': 'thought', 'text': 'SECOND THINKING'}, *text('First reply\nrest of first')]},
+        ('tool', 'b'): {'position': 4, 'title': 'bash', 'status': 'completed'},
+        ('message', 'two'): {'position': 5, 'role': 'assistant', 'at_ms': at + 120000, 'content': text('Second reply\nrest of second')},
+        ('tool', 'c'): {'position': 6, 'title': 'read', 'status': 'completed'},
+        ('message', 'three'): {'position': 7, 'role': 'assistant', 'at_ms': at + 180000, 'content': text('Final reply\nfinal body')},
+    }
+
+class TurnProjection(unittest.TestCase):
+    def setUp(self):
+        self.values = fixture()
+        self.names = t.Names({'r': {'kind': 'agent', 'name': 'Pi'}}, 'r')
+
+    def entities(self): return {key: (1, value) for key, value in self.values.items()}
+    def rows(self, **view): return t.rows(self.entities(), self.names, view=t.view_settings(view))
+
+    def test_one_header_and_one_top_summary_per_user_turn(self):
+        rows = self.rows(thinking='summary', tools='summary')
+        headers = [row for row in rows if row.get('id', '').startswith('turn:')]
+        self.assertEqual(len(headers), 1)
+        self.assertEqual(headers[0]['text'], 'Pi · ' + t.when(self.values['message', 'one']['at_ms']))
+        thought = next(row for row in rows if row.get('id') == 'thinking:thought')
+        groups = [row for row in rows if row.get('id', '').startswith('g:')]
+        self.assertEqual(len(groups), 1)
+        self.assertEqual([r['id'] for r in groups[0]['children'] if r.get('id', '').startswith('t:')], ['t:a', 't:b', 't:c'])
+        first = next(row for row in rows if row.get('id') == 'm:one')
+        self.assertLess(rows.index(thought), rows.index(first))
+        self.assertLess(rows.index(groups[0]), rows.index(first))
+        self.assertFalse(thought['expanded'])
+        self.assertFalse(groups[0]['expanded'])
+        self.values['message', 'u2'] = {'position': 8, 'role': 'user', 'content': text('again')}
+        self.values['message', 'next'] = {'position': 9, 'role': 'assistant', 'content': text('Next reply')}
+        self.assertEqual(sum(row.get('id', '').startswith('turn:') for row in self.rows()), 2)
+
+    def test_generic_first_line_disclosures_keep_the_whole_source_body(self):
+        row = next(row for row in self.rows() if row.get('id') == 'm:one')
+        self.assertEqual(row['text'], 'First reply')
+        self.assertTrue(row['expanded'])
+        self.assertEqual(row['copy'], t.text_of(self.values['message', 'one']))
+        self.assertEqual(row['type'], 'item', 'generic compatibility row paints the disclosure')
+        self.assertIn('First reply', [child.get('text') for child in row['children']])
+        self.assertIn('rest of first', [child.get('text') for child in row['children']])
+        self.values['message', 'two']['content'] = text('Single line')
+        row = next(row for row in self.rows() if row.get('id') == 'm:two')
+        self.assertEqual(row['text'], 'Single line')
+        self.assertTrue(row['children'], 'even a one-line message keeps a disclosure affordance')
+
+    def test_mixed_show_steps_stay_inline_and_summary_kind_stays_at_top(self):
+        rows = self.rows(thinking='show', tools='show')
+        ids = [row.get('id') for row in rows]
+        expected = ['th:thought', 't:a', 'th:one', 'm:one', 't:b', 'm:two', 't:c', 'm:three']
+        positions = [ids.index(eid) for eid in expected]
+        self.assertEqual(positions, sorted(positions))
+        self.assertFalse(any(str(eid).startswith(('g:', 'thinking:')) for eid in ids))
+        rows = self.rows(thinking='summary', tools='show')
+        ids = [row.get('id') for row in rows]
+        self.assertLess(ids.index('thinking:thought'), ids.index('t:a'))
+        self.assertLess(ids.index('t:a'), ids.index('m:one'))
+        rows = self.rows(thinking='show', tools='summary')
+        ids = [row.get('id') for row in rows]
+        self.assertLess(ids.index('g:a'), ids.index('th:thought'))
+        self.assertLess(ids.index('th:one'), ids.index('m:one'))
+
+    def test_header_time_never_borrows_thinking_tool_or_later_reply_clock(self):
+        self.values['message', 'one'].pop('at_ms')
+        self.values['tool', 'a']['seen_ms'] = 1763601000000
+        header = next(row for row in self.rows() if row.get('id', '').startswith('turn:'))
+        self.assertEqual(header['text'], 'Pi')
+
+    def test_streaming_grows_in_place_and_history_rules_stay_intact(self):
+        initial = {key: value for key, value in self.values.items() if value['position'] <= 3}
+        original = self.values
+        self.values = copy.deepcopy(initial)
+        self.values['message', 'one']['final'] = False
+        before = self.rows(thinking='summary')
+        self.values = original
+        after = self.rows(thinking='summary')
+        self.assertEqual([r['id'] for r in before if r.get('id', '').startswith('turn:')],
+                         [r['id'] for r in after if r.get('id', '').startswith('turn:')])
+        self.assertEqual(sum(r.get('id') == 'g:a' for r in after), 1)
+        self.values['message', 'one'].update(historical=True, history_label='restored')
+        header = next(r for r in self.rows() if r.get('id', '').startswith('turn:'))
+        self.assertIn('restored', header['text'])
+        self.assertNotIn('restored', next(r for r in self.rows(history_label='hidden') if r.get('id', '').startswith('turn:'))['text'])
+        self.assertEqual(next(r for r in self.rows() if r.get('id') == 'm:one')['style'], 'plain')
+
+    def test_step_names_whole_turn_tables_and_links(self):
+        turns, runs, available = t.table_context(self.entities(), 'r')
+        self.assertEqual(list(runs), ['a'])
+        activity = t.tools_table(runs['a'], 'Activity', resource='r', available=available)
+        thinking = t.thinking_table(turns['thought'], 'Thinking', resource='r', available=available)
+        self.assertEqual(activity['columns'][0]['label'], 'Step')
+        self.assertEqual(thinking['columns'][0]['label'], 'Step')
+        self.assertIn('Step 2', thinking['items'][0]['columns'][-1])
+        self.assertTrue(all(action['text'].startswith('Step ') for row in activity['items'] for action in row.get('actions', [])))
+        tool_ids = {row.get('id') for row in activity['items']}
+        self.assertTrue(all(action['args']['row'] in tool_ids for row in thinking['items']
+                            for action in row.get('actions', []) if action['command'] == 'agents.tools'))
+
+    def test_context_sensitive_markdown_and_truncated_previews_keep_full_body(self):
+        for body in ('**Opening\nstill bold**', '| a | b |\n|---|---|\n| x | y |', 'x' * 900 + '\nrest'):
+            with self.subTest(body=body[:20]):
+                self.values['message', 'one']['content'] = text(body, markdown=True)
+                row = next(r for r in self.rows() if r.get('id') == 'm:one')
+                self.assertEqual(row['copy'], body)
+                self.assertTrue(any(child.get('format') == 'markdown' and child.get('text') == body for child in row['children']))
+
+    def test_recursive_budget_and_markdown_structures_remain_whole(self):
+        code = '```python\nprint(1)\n```'
+        self.values['message', 'one']['content'] = [{'type': 'thought', 'text': 'SECOND THINKING'}, *text(code, markdown=True)]
+        row = next(r for r in self.rows() if r.get('id') == 'm:one')
+        self.assertTrue(any(child.get('format') == 'markdown' and code in child.get('text', '') for child in row['children']))
+        self.values.update({('message', f'large{i}'): {'position': i + 10, 'role': 'assistant', 'content': text('first\n' + 'x' * 20000)} for i in range(40)})
+        self.assertLessEqual(len(json.dumps(self.rows(), ensure_ascii=False).encode()), t.BUDGET)
+        hidden = json.dumps(self.rows(thinking='hide', tools='hide'))
+        self.assertIn('2 thinking', hidden)
+        self.assertIn('3 tools', hidden)
+
+if __name__ == '__main__': unittest.main()

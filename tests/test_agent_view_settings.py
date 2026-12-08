@@ -74,13 +74,16 @@ class ViewModes(unittest.TestCase):
         self.assertLess(texts.index('BEFORE'), next(i for i, row in enumerate(rows) if row.get('id') == 't:first'))
         first = next(i for i, row in enumerate(rows) if row.get('id') == 't:first')
         second = next(i for i, row in enumerate(rows) if row.get('id') == 't:second')
-        thought = next(row for row in rows if row.get('id') == 'thinking:step')
-        self.assertIn('BETWEEN', json.dumps(thought['children']))
+        thought = next(row for row in rows if row.get('id') == 'th:step')
+        self.assertIn('BETWEEN', thought['text'])
         self.assertLess(first, rows.index(thought))
         self.assertLess(rows.index(thought), second)
         self.assertLess(second, texts.index('AFTER'))
-        self.assertEqual(rows[first], transcript.tool_row('first', self.values['tool', 'first'], '/work'))
-        self.assertEqual(rows[second], transcript.tool_row('second', self.values['tool', 'second'], '/work'))
+        for index, eid in ((first, 'first'), (second, 'second')):
+            expected = transcript.tool_row(eid, self.values['tool', eid], '/work')
+            for key in ('id', 'columns', 'children', 'copy', 'style'):
+                self.assertEqual(rows[index].get(key), expected.get(key))
+            self.assertTrue(rows[index]['text'].startswith('Step '))
 
     def test_inline_order_uses_positions_not_dictionary_insertion_order(self):
         rows = self.rows(dict(reversed(list(self.values.items()))), tools='show')
@@ -92,7 +95,7 @@ class ViewModes(unittest.TestCase):
         self.assertEqual(thought['text'], 'Thinking · ' + transcript.when(1_763_600_000_000))
         self.assertFalse(thought['expanded'])
         self.assertIn('BETWEEN', json.dumps(thought['children']))
-        self.assertLess(next(i for i, row in enumerate(rows) if row.get('id') == 't:first'), rows.index(thought))
+        self.assertLess(rows.index(thought), next(i for i, row in enumerate(rows) if row.get('id') == 't:first'))
         self.assertLess(rows.index(thought), next(i for i, row in enumerate(rows) if row.get('id') == 't:second'))
 
     def test_thinking_hide_does_not_hide_inline_tools(self):
@@ -123,40 +126,46 @@ class ViewModes(unittest.TestCase):
         values = {('message', str(i)): {'position': i, 'role': 'assistant', 'content': source.text('short'), 'at_ms': at}
                   for i in range(2)}
         for density in ('compact', 'detailed'):
-            headers = [row for row in self.rows(values, density=density) if row.get('id', '').startswith('m:')]
-            self.assertEqual(len(headers), 2)
+            headers = [row for row in self.rows(values, density=density) if row.get('id', '').startswith('turn:')]
+            self.assertEqual(len(headers), 1)
             self.assertTrue(all(transcript.when(at) in row['text'] for row in headers))
 
-    def test_long_plain_messages_always_fold_with_no_density_choice(self):
+    def test_long_plain_messages_use_reply_disclosure_or_existing_fold(self):
         body = '\n'.join('line ' + str(i) for i in range(transcript.FOLD_LINES + 3))
         for role in ('assistant', 'user', 'system'):
             value = {'position': 1, 'role': role, 'content': source.text(body), 'origin': {'principal': 'human-owner'}}
             for density in (None, 'detailed', 'compact'):
                 rows = self.rows({('message', 'long'): value}, **({'density': density} if density else {}))
-                fold = next(row for row in rows if row.get('id') == 'f:long')
-                self.assertEqual(len(fold['children']), 3)
-                self.assertFalse(fold['expanded'])
+                if role == 'assistant':
+                    reply = next(row for row in rows if row.get('id') == 'm:long')
+                    self.assertTrue(reply['expanded'])
+                    self.assertEqual(len(reply['children']), transcript.FOLD_LINES + 3)
+                else:
+                    fold = next(row for row in source.all_rows(rows) if row.get('id') == 'f:long')
+                    self.assertEqual(len(fold['children']), 3)
+                    self.assertFalse(fold['expanded'])
 
-    def test_long_markdown_uses_existing_text_fold_capability(self):
+    def test_long_markdown_reply_disclosure_retains_whole_rich_body(self):
         body = '\n'.join('paragraph ' + str(i) for i in range(transcript.FOLD_LINES + 3))
         rows = self.rows({('message', 'markdown'): {'position': 1, 'role': 'assistant',
                                                   'content': source.text(body, format='markdown')}})
-        row = next(row for row in rows if row.get('format') == 'markdown')
-        self.assertEqual(row.get('fold'), transcript.FOLD_LINES)
-        self.assertTrue(row.get('id'))
+        reply = next(row for row in rows if row.get('id') == 'm:markdown')
+        self.assertTrue(reply['expanded'])
+        self.assertEqual(reply['children'][0]['text'], body)
+        self.assertEqual(reply['children'][0]['format'], 'markdown')
 
-    def test_markdown_blocks_share_one_message_fold_budget_without_splitting_markup(self):
+    def test_markdown_blocks_retain_source_within_one_reply_disclosure(self):
         first = '\n'.join('first ' + str(i) for i in range(20))
         second = '\n'.join('second ' + str(i) for i in range(30))
         tail = '\n'.join('TAIL' + str(i) for i in range(3))
         rows = self.rows({('message', 'mixed'): {'position': 1, 'role': 'assistant', 'content': [
             *source.text(first, format='markdown'), *source.text(second, format='markdown'), *source.text(tail)]}})
-        markdown = [row for row in rows if row.get('format') == 'markdown']
-        self.assertEqual([row['text'] for row in markdown], [first, second], 'never split/reparse markup')
+        reply = next(row for row in rows if row.get('id') == 'm:mixed')
+        markdown = [row for row in reply['children'] if row.get('format') == 'markdown']
+        self.assertEqual([markdown[0]['text'], markdown[1]['text']], [first, second], 'context-sensitive Markdown keeps its whole source below the preview')
         self.assertNotIn('fold', markdown[0])
-        self.assertEqual(markdown[1].get('fold'), 20)
-        folded_tail = next(row for row in rows if row.get('id') == 'f:mixed')
-        self.assertEqual([row['text'] for row in folded_tail['children']], ['TAIL0', 'TAIL1', 'TAIL2'])
+        self.assertNotIn('fold', markdown[1], 'the reply disclosure owns expansion of the complete body')
+        self.assertEqual([row['text'] for row in reply['children'][-3:]], ['TAIL0', 'TAIL1', 'TAIL2'])
 
     def test_inline_output_stays_bounded_and_keeps_newest_tools(self):
         values = {('tool', str(i)): {'position': i, 'title': 'read', 'status': 'completed',
@@ -182,8 +191,8 @@ class ViewModes(unittest.TestCase):
                     self.assertLessEqual(len(encoded), transcript.BUDGET)
                     self.assertIn('LAST-LINE', encoded.decode())
                     self.assertIn('line0000', encoded.decode(), 'oversized folds keep oldest prefix and newest tail')
-                    tail = next(row for row in rows if row.get('id') == 'f:large')
-                    self.assertFalse(tail['expanded'])
+                    tail = next(row for row in source.all_rows(rows) if row.get('id') == ('m:large' if role == 'assistant' else 'f:large'))
+                    self.assertEqual(tail['expanded'], role == 'assistant')
                     notices = [row for row in tail['children'] if 'omitted (pane limit)' in row.get('text', '')]
                     self.assertTrue(notices)
                     self.assertTrue(all(row['style'] == 'dim' for row in notices))
@@ -200,15 +209,15 @@ class ViewModes(unittest.TestCase):
         self.assertIn('omitted (pane limit)', encoded.decode())
         self.assertTrue(all(len(json.dumps(row, ensure_ascii=False).encode()) <= transcript.BUDGET for row in rows))
 
-    def test_fitting_markdown_is_folded_only_and_keeps_every_source_line(self):
+    def test_fitting_markdown_keeps_every_source_line_without_inner_fold(self):
         for escaped in (False, True):
             with self.subTest(escaped=escaped):
                 body = '\n'.join(('\\' if escaped else 'x') * 700 for _ in range(70)) + '\nLAST-LINE'
                 rows = self.rows({('message', 'fit'): {'position': 1, 'role': 'assistant',
                                                      'content': source.text(body, format='markdown')}})
-                row = next(row for row in rows if row.get('format') == 'markdown')
+                row = next(row for row in source.all_rows(rows) if row.get('format') == 'markdown')
                 self.assertEqual(row['text'], body)
-                self.assertEqual(row['fold'], transcript.FOLD_LINES)
+                self.assertNotIn('fold', row)
                 self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), transcript.BUDGET)
                 self.assertNotIn('omitted (pane limit)', json.dumps(rows))
 
