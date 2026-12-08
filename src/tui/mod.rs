@@ -3307,10 +3307,11 @@ impl App {
         let (value,mut st)=if in_detail {let Some((id,v))=panel::selected_detail(&value,&container)else{return false};panel::sync_detail(&mut container,&id);(Arc::new(v),*container.detail.take().unwrap_or_default())}else{(value,container.clone())};
         let rows=panel::rows(&value,&st);
         let save=|mut root:panel::State,state:panel::State|{if in_detail{root.detail=Some(Box::new(state));root}else{state}};
-        // Foldable bodies are text-selection surfaces, not row activation targets. Explicit controls above
-        // and expander hits keep their own behaviour; right-click and keyboard selection are unchanged.
+        // Commandless foldable bodies are text-selection surfaces, not row activation targets. A row's own
+        // command still activates on click, even with children; inline controls and expanders keep their paths.
         if button == MouseButton::Left && expander.is_none()
-            && rows.get(i).is_some_and(|r| r.has_children || panel::fold(&r.item).is_some()) {
+            && rows.get(i).is_some_and(|r| !r.item["command"].is_string()
+                && (r.has_children || panel::fold(&r.item).is_some())) {
             return true;
         }
         // While typing in the composer (agent panes autofocus it), a click on another row acts on that row without
@@ -4471,7 +4472,6 @@ mod tests {
     fn foldable_click_app(mut item: Value) -> App {
         let (mut app, _) = app();
         item["id"] = json!("foldable");
-        item["command"] = json!("client.quit");
         item["menu"] = json!([{"label":"Copy","command":"client.copy"}]);
         app.ws.entries.insert("view/p".into(), json!({"kind":"panel","items":[{"text":"First"},item]}));
         app.leaves = vec!["p".into()];
@@ -4618,8 +4618,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn foldable_row_with_own_command_selects_and_runs_like_sidebar_agent() {
+        let mut app = foldable_click_app(json!({"text":"Agent","command":"client.copy","args":{"text":"focused"},
+            "children":[{"text":"Bridge terminal","command":"client.quit"}]}));
+        let rect = app.hit.panels["p"].text.lines[1].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), rect.x + 1, rect.y);
+        assert_eq!(app.pstate["p"].sel, 1, "the agent row is selected despite having a bridge child");
+        assert_eq!(app.copied, b"\x1b]52;c;Zm9jdXNlZA==\x07", "the row command runs");
+        assert!(app.pstate["p"].open.is_empty(), "running the command does not fold");
+        assert!(!app.quit, "the bridge child command does not run");
+    }
+
+    #[tokio::test]
     async fn non_foldable_row_single_click_still_selects_and_runs() {
-        let mut app = foldable_click_app(json!({"text":"alpha beta"}));
+        let mut app = foldable_click_app(json!({"text":"alpha beta","command":"client.quit"}));
         let line = app.hit.panels["p"].text.lines[1].rect;
         panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x + 1, line.y);
         panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 1, line.y);
@@ -5818,8 +5831,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn place_row_body_clicks_are_inert_but_enter_still_runs_its_command() {
-        // Foldable place rows follow the same caret-only click rule as every other panel parent.
+    async fn place_row_body_clicks_and_enter_run_its_own_command() {
+        // Command-bearing place rows activate on click even when they have children.
         let (mut app, _) = app();
         let ws = json!({"id":"ws:vqro","text":"vqro","command":"workspaces.open","args":{"path":"/p"},"expanded":false,
             "on_toggle":{"command":"sidebar.place","args":{"id":"ws:vqro"}},"children":[{"text":"tab"}]});
@@ -5832,7 +5845,8 @@ mod tests {
         let x = line.find("vqro").map(|i| line[..i].chars().count() as u16).unwrap();
         for _ in 0..2 {
             app.panel_click("p", "p", Position { x: x + 1, y: 1 }, MouseButton::Left, json!({}));
-            assert!(app.message.is_empty(), "a foldable body click must not run its command");
+            assert_eq!(app.message, "running workspaces.open…", "the row has its own command");
+            app.message.clear();
         }
         let rows = panel::rows(&app.panel_value("p"), &app.pstate["p"]);
         assert!(!rows[0].expanded, "only the expander opens");

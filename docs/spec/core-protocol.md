@@ -1421,7 +1421,8 @@ New row types, components and view kinds are progressive enhancements: every cli
   all body lines are indented by those two cells, and only the first N lines are shown. When more text remains,
   the last shown line is clipped as needed to end with `…`. Unfolding shows `▾ ` and the whole text at the same
   indent. Neither state adds a separate "more lines" / "less" row. Clicking the marker, or pressing Enter,
-  toggles the same per-row fold state; a body click does nothing in the Rust TUI (see Copy and search).
+  toggles the same per-row fold state; a body click does nothing in the Rust TUI unless the row has its own
+  `command` (see Copy and search).
   Rust TUI supports this optional presentation; unknown `fold_style` values
   and older fold-capable clients keep the ordinary fold-line presentation. OpenTUI still has no `fold` support.
 - Search and filter also match a message's `title` and `body`. `tests/fixtures/client/panels.json` checks
@@ -1549,11 +1550,14 @@ The Rust TUI supports mouse text selection in every panel, including sidebar pan
 popups (client behaviour, not a new extension feature). Press-drag-release selects the visible rendered text,
 with a reverse highlight; release copies it through the same OSC 52 path and status notice as terminal selection
 when `doc/settings/tui.copy_on_select` is on (default). A double click selects a word, a triple click a line
-(joined across plain-text wraps). In the Rust TUI, a single left click on the text, label or padding of **any
-foldable row** (a row with children, including lazy parents, or a text/message row with `fold: N`) does nothing:
-no row selection, activation, folding or copy. Only its existing expander hit area toggles it: the ▸/▾ caret,
+(joined across plain-text wraps). In the Rust TUI, a single left click on the text, label or padding of a
+**foldable row without its own `command`** (a row with children, including lazy parents, or a text/message row
+with `fold: N`) does nothing: no row selection, activation, folding or copy. A row with its own `command` keeps
+click = select + run even when it has children (for example sidebar workspaces, tabs, panes and agents).
+Inline `actions` and `menu` entries do not count as the row's own command. Only its existing expander hit area
+toggles it: the ▸/▾ caret,
 inline-fold marker, or non-inline "▸ M more lines" / "▾ less" line. Inline buttons, chips and cell actions keep
-their ordinary click behaviour. Double-clicking its text selects/copies only the word without selecting or
+their ordinary click behaviour. Double-clicking a commandless foldable row's text selects/copies only the word without selecting or
 highlighting the row; triple-click line selection and drag-select/copy are unchanged. Right-click still selects
 the row for its menu, and keyboard behaviour is unchanged. Non-foldable rows keep their ordinary select/activate
 clicks. This foldable-row click rule is TUI-only; OpenTUI parity is separate. A drag never activates the row it
