@@ -51,17 +51,17 @@ class GroupCleanup(unittest.TestCase):
                 reaper.start()
                 yield leader, child
             finally:
-                try:
-                    os.killpg(leader.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                # These known fixture programs exit on their private stdin EOF.
+                # Release those retained pipes BEFORE waiting, with no numeric
+                # group signal: the helper may already have reaped the whole group.
+                if leader.stdin is not None:
+                    leader.stdin.close()
+                if child is not None:
+                    child.stdin.close()
                 leader.wait(timeout=20)
                 if child is not None:
                     child.wait(timeout=20)
-                    child.stdin.close()
                     child.stdout.close()
-                if leader.stdin is not None:
-                    leader.stdin.close()
                 if reaper is not None:
                     reaper.join(timeout=20)
                     self.assertFalse(reaper.is_alive(), 'private fixture reaper did not finish')
@@ -79,6 +79,31 @@ class GroupCleanup(unittest.TestCase):
         with self.owned_group(leader_exits=True) as (leader, child):
             stop_owned_group(leader, grace=0.05, forced=10)
             self.assert_empty(leader, child)
+
+    def test_fixture_finally_sends_no_group_signal_after_reap(self):
+        fixture = self.owned_group(leader_exits=True)
+        leader, child = fixture.__enter__()
+        try:
+            stop_owned_group(leader, grace=0.05, forced=10)
+            self.assert_empty(leader, child)
+        finally:
+            # The group is already gone on success. Record, but NEVER forward,
+            # any stale numeric signal attempted by the fixture's own finally.
+            with patch('test_herdr_cleanup.os.killpg') as signals:
+                fixture.__exit__(*sys.exc_info())
+            signals.assert_not_called()
+
+    def test_fixture_finally_uses_owned_pipe_eof_when_the_workload_fails(self):
+        with patch('test_herdr_cleanup.os.killpg') as signals:
+            with self.assertRaisesRegex(RuntimeError, 'private workload failure'):
+                with self.owned_group(leader_exits=True) as (leader, child):
+                    # Deliberately do not call the helper under test: fixture
+                    # emergency cleanup must be independent and signal-free too.
+                    raise RuntimeError('private workload failure')
+            signals.assert_not_called()
+        self.assertEqual(child.returncode, 0, 'owned stdin EOF must end the fixture child')
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(leader.pid, 0)
 
     def test_timeout_failure_cleanup_also_escalates_past_prompt_leader_exit(self):
         with self.owned_group(leader_exits=False) as (leader, child):
