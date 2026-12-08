@@ -1561,8 +1561,11 @@ inline-fold marker, or non-inline "▸ M more lines" / "▾ less" line. Inline b
 their ordinary click behaviour. Double-clicking a commandless foldable or passive text row selects/copies only
 the word without selecting or highlighting the row; triple-click line selection and drag-select/copy are
 unchanged. Right-click still selects the row for its menu (including non-focusable passive text), and keyboard
-behaviour is unchanged. Non-foldable text rows with actions and all other non-foldable rows keep their ordinary
-click behaviour. These click rules are TUI-only; OpenTUI parity is separate. A drag never activates the row it
+behaviour is unchanged. Right-click row menus capture the target row id as context `row` and its list/detail
+scope as `panel_pane`; row-targeting client commands use that identity rather than a selection normalized by a
+later redraw. A missing captured row never falls back to another selected row. Non-foldable text rows with
+actions and all other non-foldable rows keep their ordinary click behaviour. These click rules are TUI-only;
+OpenTUI parity is separate. A drag never activates the row it
 started on. Copy uses the rendered text, not source markdown or a row's `copy` override, omitting
 panel borders, scrollbars, message frames and ordinary row icons/buttons. Plain-text wraps join with spaces
 (or no space within a split word), paragraphs and rendered markdown lines with newlines. Selection is limited

@@ -2636,12 +2636,25 @@ impl App {
                 let value = self.panel_value(&view);
                 let root = self.pstate.entry(key.clone()).or_default();
                 // `pane`: "list" or "detail"; by default the focused one.
-                let detail = match args["pane"].as_str() { Some("detail") => true, Some("list") => false, _ => root.detail_focus };
+                let detail = match args["pane"].as_str().or_else(|| ctx["panel_pane"].as_str()) { Some("detail") => true, Some("list") => false, _ => root.detail_focus };
+                if ctx["row"].is_string() { root.detail_focus = detail; }
                 let selected = if detail { panel::selected_detail(&value, root) } else { None };
+                if ctx["row"].is_string() && detail && selected.is_none() {
+                    self.message = format!("client.panel: no row {}", ctx["row"].as_str().unwrap_or(""));
+                    return;
+                }
                 let (value, st) = match &selected {
                     Some((id, v)) => { panel::sync_detail(root, id); (Arc::new(v.clone()), root.detail.get_or_insert_with(Box::default).as_mut()) }
                     None => (value, root),
                 };
+                // A row menu owns its target even if drawing normalized keyboard selection meanwhile.
+                if let Some(row) = ctx["row"].as_str() {
+                    let Some(i) = panel::rows(&value, st).iter().position(|r| r.id == row) else {
+                        self.message = format!("client.panel: no row {row}");
+                        return;
+                    };
+                    st.sel = i;
+                }
                 match args["action"].as_str().unwrap_or("") {
                     "expand_all" | "collapse_all" => {
                         let open = args["action"] == "expand_all";
@@ -2687,15 +2700,23 @@ impl App {
                 // terminal reports nothing back, so the notice says what was sent, not that it arrived.
                 let text = args["text"].as_str().map(String::from).or_else(|| {
                     let key = ctx["panel"].as_str().map(String::from).or_else(|| self.hit.leaves.get(self.focus).map(|l| l.0.clone()))?;
-                    if self.view_kind(&key) != "panel" { return None; }
                     let view = ctx["panel_view"].as_str().map(String::from).unwrap_or_else(|| key.clone());
+                    if self.view_kind(&view) != "panel" { return None; }
                     let value = self.panel_value(&view);
-                    let st = self.pstate.get(&key).cloned().unwrap_or_default();
-                    let item = panel::rows(&value, &st).get(st.sel)?.item.clone();
+                    let mut root = self.pstate.get(&key).cloned().unwrap_or_default();
+                    let (value, st) = if ctx["panel_pane"] == "detail" {
+                        let (id, value) = panel::selected_detail(&value, &root)?;
+                        panel::sync_detail(&mut root, &id);
+                        (Arc::new(value), *root.detail.take().unwrap_or_default())
+                    } else { (value, root) };
+                    let rows = panel::rows(&value, &st);
+                    let row = match ctx["row"].as_str() { Some(id) => rows.iter().find(|r| r.id == id), None => rows.get(st.sel) }?;
+                    let item = &row.item;
                     item["copy"].as_str().or(item["text"].as_str()).map(String::from)
                 });
-                // A focused terminal: its selection.
+                // A focused terminal: its selection, but never as a substitute for a missing menu target.
                 let text = text.or_else(|| {
+                    if ctx["row"].is_string() { return None; }
                     let view = self.leaves.get(self.focus)?.clone();
                     self.selection_text(&view)
                 });
@@ -3319,6 +3340,12 @@ impl App {
         // scrolled) and typing goes on; a key typed into the draft follows the end again.
         let typing = st.editing.clone().filter(|_| rows.get(i).is_some_and(|r| panel::kind(&r.item) != "composer"));
         st.sel = i;st.manual_scroll = typing.is_some();
+        if button == MouseButton::Right {
+            if let Some(r) = rows.get(i) {
+                ctx["row"] = json!(r.id);
+                ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
+            }
+        }
         if expander.is_some() {
             if let Some(r) = rows.get(i) {
                 // A tree row opens or closes; a folding row (its "▸ N more lines" / "▾ less" line) unfolds or folds.
@@ -4651,6 +4678,74 @@ mod tests {
             assert_eq!(app.pstate["p"].sel, 1, "right click selects even non-focusable passive text");
             assert!(matches!(app.overlay, Some(Overlay::Menu { .. })));
         } }
+    }
+
+    #[tokio::test]
+    async fn passive_text_row_menu_copy_keeps_its_target_after_redraw() {
+        let mut app = foldable_click_app(json!({"type":"text","text":"alpha beta"}));
+        let rect = app.hit.panels["p"].text.lines[1].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), rect.x + 1, rect.y);
+        assert_eq!(app.pstate["p"].sel, 1);
+        draw_test_panel(&mut app);
+        assert_eq!(app.pstate["p"].sel, 0, "redraw still normalizes keyboard selection");
+        app.activate_overlay();
+        assert_eq!(app.copied, b"\x1b]52;c;YWxwaGEgYmV0YQ==\x07", "the row menu copies its original target, not First");
+        app.panel_key("p", "p", KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), json!({}));
+        assert_eq!(app.pstate["p"].sel, 0, "keyboard navigation still skips passive non-focusable text");
+        app.copied.clear();
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), rect.x + 1, rect.y);
+        app.ws.entries.get_mut("view/p").unwrap()["items"].as_array_mut().unwrap().pop();
+        app.invalidate_panel("p");
+        draw_test_panel(&mut app);
+        app.activate_overlay();
+        assert!(app.copied.is_empty(), "a removed menu target must not fall back to First");
+        assert_eq!(app.message, "copy: nothing selected");
+    }
+
+    #[tokio::test]
+    async fn passive_text_row_menu_copy_uses_popup_and_detail_scope() {
+        for detail in [false, true] {
+            let mut app = foldable_click_app(json!({"type":"text","text":"alpha beta"}));
+            let items = app.ws.entries["view/p"]["items"].clone();
+            if detail {
+                app.ws.entries.insert("view/p".into(), json!({"kind":"panel","list_detail":{"requires":["list_detail"]},
+                    "items":[{"id":"owner","text":"Owner","detail_panel":{"items":items}}]}));
+                app.pstate.remove("p");
+                app.invalidate_panel("p");
+            } else { app.open_popup("p".into(), 50, json!({}), None); }
+            let draw = |app: &mut App| {
+                if detail { draw_test_panel(app); }
+                else {
+                    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+                    terminal.draw(|f| app.draw_popup(f, Rect::new(0, 0, 80, 24), &Palette::default(), &Icons::new(None, false), "p", 50)).unwrap();
+                }
+            };
+            draw(&mut app);
+            let key = if detail { "p" } else { "@popup" };
+            let hits = &app.hit.panels[key];
+            let hits = if detail { hits.detail.as_deref().unwrap() } else { hits };
+            let rect = hits.text.lines[1].rect;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), rect.x + 1, rect.y);
+            draw(&mut app);
+            app.activate_overlay();
+            assert_eq!(app.copied, b"\x1b]52;c;YWxwaGEgYmV0YQ==\x07", "copy uses the menu row in its original pane scope");
+        }
+    }
+
+    #[tokio::test]
+    async fn passive_text_row_menu_toggle_keeps_its_target_after_redraw() {
+        let mut app = foldable_click_app(json!({"type":"text","text":"alpha beta","children":[{"text":"Child"}]}));
+        app.ws.entries.get_mut("view/p").unwrap()["items"][1]["menu"] = json!([
+            {"label":"Toggle","command":"client.panel","args":{"action":"toggle"}}
+        ]);
+        app.invalidate_panel("p");
+        draw_test_panel(&mut app);
+        let rect = app.hit.panels["p"].text.lines[1].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), rect.x + 1, rect.y);
+        draw_test_panel(&mut app);
+        assert_eq!(app.pstate["p"].sel, 0);
+        app.activate_overlay();
+        assert_eq!(app.pstate["p"].open.get("foldable"), Some(&true), "toggle targets the menu row, not First");
     }
 
     #[tokio::test]
