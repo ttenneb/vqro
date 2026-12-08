@@ -1417,6 +1417,12 @@ New row types, components and view kinds are progressive enhancements: every cli
   lines and then "▸ M more lines". Enter, Space, → or a click on that line unfolds; "▾ less", ← or Enter folds
   again. Unfolded is client state per row id, initially the row's `expanded`. A folding text row is selectable.
   Clients without the feature show the whole text.
+  Text rows may optionally set **`fold_style: "inline"`**: a two-cell `▸ ` marker precedes the first folded line,
+  all body lines are indented by those two cells, and only the first N lines are shown. When more text remains,
+  the last shown line is clipped as needed to end with `…`. Unfolding shows `▾ ` and the whole text at the same
+  indent. Neither state adds a separate "more lines" / "less" row. Clicking the marker or body, or pressing Enter,
+  toggles the same per-row fold state. Rust TUI supports this optional presentation; unknown `fold_style` values
+  and older fold-capable clients keep the ordinary fold-line presentation. OpenTUI still has no `fold` support.
 - Search and filter also match a message's `title` and `body`. `tests/fixtures/client/panels.json` checks
   selectability and matching. The Rust TUI implements both features; the text client too (`expand <row>`); the
   OpenTUI client draws messages whole (no `fold`).

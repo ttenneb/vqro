@@ -127,6 +127,10 @@ fn chip_layout(item: &Value, width: u16, icons: &Icons) -> Vec<(u16, u16, u16, b
     out
 }
 
+fn inline_fold(item: &Value) -> bool {
+    kind(item) == "text" && fold(item).is_some() && item["fold_style"] == "inline"
+}
+
 struct TextLayout {
     indent: u16,
     gutter: u16,
@@ -145,7 +149,7 @@ fn text_layout(r: &Flat, width: u16) -> TextLayout {
         && ["actions", "column_actions", "menu"].iter().all(|key| !item[*key].as_array().is_some_and(|a| !a.is_empty()))
         && body_lines(item, width).len() > 1;
     let gutter = u16::from(quiet);
-    let marker = if kind(item) == "text" && r.has_children { 2.min(width) } else { 0 };
+    let marker = if kind(item) == "text" && (r.has_children || inline_fold(item)) { 2.min(width) } else { 0 };
     TextLayout { indent, gutter, marker, width: width.saturating_sub(gutter + marker) }
 }
 
@@ -185,12 +189,19 @@ fn block_lines(r: &Flat, width: u16, open: bool) -> Vec<(crate::ui_model::markdo
         else { text_layout(r, width).width }.max(1);
     let body = body_lines(item, inner);
     let total = body.len();
-    let label = fold_label(item, total, open);
+    let inline = inline_fold(item);
+    let label = if inline { None } else { fold_label(item, total, open) };
     let shown = match (fold(item), open) { (Some(n), false) => n.min(total), _ => total };
     let mut out: Vec<(crate::ui_model::markdown::Line, &'static str)> = Vec::new();
     if card { out.push((Vec::new(), "pad")); }
     if message { out.push((vec![(item["title"].as_str().or(item["text"].as_str()).unwrap_or("").to_string(), "")], if framed { "top" } else { "title" })); }
-    out.extend(body.into_iter().take(shown).map(|l| (l, if framed { "side" } else { "" })));
+    out.extend(body.into_iter().take(shown).enumerate().map(|(i, mut line)| {
+        if inline && !open && shown < total && i + 1 == shown {
+            line.push(("…".into(), ""));
+            line = crate::ui_model::markdown::cut_cell(line, inner as usize);
+        }
+        (line, if framed { "side" } else { "" })
+    }));
     if let Some(l) = label { out.push((vec![(l, "")], "fold")); }
     if framed { out.push((Vec::new(), "bottom")); }
     if card { out.push((Vec::new(), "pad")); }
@@ -910,7 +921,9 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
         let x = row.x + text.indent;
         let style = pal.style(Some("control"));
         let style = if selected { style.patch(pal.selected()) } else { style };
-        buf.set_string(x, row.y, truncate(if r.expanded { "▾ " } else { "▸ " }, text.marker as usize), style);
+        let expanded = if inline_fold(item) { open } else { r.expanded };
+        buf.set_string(x, row.y, if expanded { "▾" } else { "▸" }, style);
+        if text.marker > 1 { buf.set_string(x + 1, row.y, " ", style); }
         hits.expanders.push((Rect::new(x, row.y, text.marker, 1), i));
     }
     if kind == "message" || fold(item).is_some() || kind == "separator" || kind == "composer" { return; }
@@ -1303,6 +1316,29 @@ mod tests {
             assert_eq!(hits.expanders[0], (Rect::new(0, 0, 2, 1), 0));
             assert!(hits.text.lines.iter().take(2).all(|line| line.cells.iter().all(|(x, _)| *x >= 2)), "copy excludes marker");
             assert_eq!(super::rows(&value, &st).len(), if expanded {2} else {1});
+        }}
+    }
+
+    #[test]
+    fn inline_folds_use_marker_width_clip_last_line_and_have_no_extra_row() {
+        for markdown in [false, true] { for open in [false, true] {
+            let item = json!({"type":"text","id":"fold","text":if markdown {"**abcdefghijkl** **MNOPQRSTUVWX** last"} else {"abcdefghijkl MNOPQRSTUVWX last"},
+                "format":if markdown {"markdown"} else {"plain"},"wrap":true,"fold":2,"fold_style":"inline","expanded":open});
+            let value = Arc::new(json!({"items":[item]}));
+            let area = Rect::new(0, 0, 14, 8);
+            let mut buf = Buffer::empty(area);
+            let mut st = State::default();
+            let hits = render(&mut buf, area, &value, &mut st, false, &Palette::default(), &Icons::default(), None);
+            assert_eq!(buffer_line(&buf, area, 0).trim_end(), format!("{} abcdefghijkl", if open {"▾"} else {"▸"}));
+            assert_eq!(buffer_line(&buf, area, 1).trim_end(), if open {"  MNOPQRSTUVWX"} else {"  MNOPQRSTUVW…"});
+            assert_eq!(hits.rows[0].0.height, if open {3} else {2});
+            assert_eq!(hits.expanders, vec![(Rect::new(0, 0, 2, 1), 0)]);
+            assert!((0..area.height).all(|y| { let line = buffer_line(&buf, area, y); !line.contains("more lines") && !line.contains("less") }));
+            if markdown { assert!(buf[(2, 1)].modifier.contains(Modifier::BOLD)); }
+            let mut unknown = value.as_ref().clone();
+            unknown["items"][0]["fold_style"] = json!("unknown");
+            let mut default = unknown.clone(); default["items"][0].as_object_mut().unwrap().remove("fold_style");
+            assert_eq!(draw(&unknown, &Icons::default(), 14), draw(&default, &Icons::default(), 14), "unknown style keeps legacy folding");
         }}
     }
 

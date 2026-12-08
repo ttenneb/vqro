@@ -5223,6 +5223,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inline_fold_body_click_marker_click_and_enter_share_fold_state() {
+        for markdown in [false, true] {
+            let (mut app, _) = app();
+            app.ws.entries.insert("view/p".into(), json!({"kind":"panel","items":[{"id":"fold","type":"text","text":if markdown {"one\n\ntwo\n\nthree"} else {"one\ntwo\nthree"},
+                "format":if markdown {"markdown"} else {"plain"},"wrap":true,"fold":1,"fold_style":"inline"}]}));
+            for expanded in [false, true, false, true, false] {
+                let buf = draw_test_panel(&mut app);
+                let row = app.hit.panels["p"].rows[0].0;
+                assert_eq!(row.height, if expanded {if markdown {5} else {3}} else {1});
+                assert_eq!(buf[(row.x, row.y)].symbol(), if expanded {"▾"} else {"▸"});
+                assert_eq!(panel::unfolded(&panel::rows(&app.panel_value("p"), &app.pstate["p"])[0], &app.pstate["p"]), expanded);
+                if expanded { app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({})); }
+                else { app.panel_click("p", "p", Position::new(row.x + if app.pstate["p"].open.contains_key("fold") {0} else {2}, row.y), MouseButton::Left, json!({})); }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn message_blocks_are_framed_and_long_text_folds() {
         let (mut app, _) = app();
         app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[

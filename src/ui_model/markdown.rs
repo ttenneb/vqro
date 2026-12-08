@@ -177,7 +177,8 @@ fn spans_width(spans: &[Span]) -> usize { width(&spans_text(spans)) }
 
 /// Keep whole graphemes and measure each candidate with the same string-width semantics as table padding.
 /// Scalar widths do not add up for emoji presentation/ZWJ sequences. The ellipsis uses the cut run's style.
-fn cut_cell(spans: Line, w: usize) -> Line {
+/// Also used by the TUI's inline folds to clip styled text without splitting presentation sequences.
+pub(crate) fn cut_cell(spans: Line, w: usize) -> Line {
     let text = spans_text(&spans);
     if width(&text) <= w { return spans; }
     let mut end = 0;
