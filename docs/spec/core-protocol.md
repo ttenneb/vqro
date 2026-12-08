@@ -1321,7 +1321,8 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   below. If the row is not yet present, show `finding <id>…` and retry on content updates until found or the user
   acts in the popup (key or click), which cancels the wait and reports `no row <id>`. Closing or replacing the popup,
   or another reveal, drops the pending reveal. There is no timeout for the row. Published view/live events and command
-  replies have no ordering guarantee: clients must not assume content published before a reply arrives before it.
+  replies have no core ordering guarantee: clients must not assume content published before a reply arrives before it.
+  The Rust TUI applies already-queued incoming notifications before handling a reply; it does not wait for future events.
   Rust TUI and OpenTUI support this;
   older clients ignore `reveal`. `focus` leaves zoom and focuses an already
   visible view after the command's layout changes; it never opens a view or changes another client's focus.

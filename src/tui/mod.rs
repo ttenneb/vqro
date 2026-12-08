@@ -549,7 +549,7 @@ pub async fn run(socket: &Path) -> Result<()> {
                     }
                     true
                 },
-                UiInput::Message(m) => { probe.message(&m, app.connection, app.connected); app.on_msg(m); true }
+                UiInput::Message(m) => { app.on_queued_message(m, &mut incoming, &mut probe); true }
                 UiInput::Key(ev) => app.on_event(ev),
                 UiInput::Tick => { app.retry_snapshot_if_due(); true },
                 UiInput::Frame => false,
@@ -929,6 +929,19 @@ impl App {
                 Change::BackendDisconnected { name, error } => self.message = format!("backend {} disconnected: {error}", json!(name)),
             }
         }
+    }
+
+    fn on_queued_message(&mut self, m: Msg, incoming: &mut crate::rpc::IncomingReceiver, probe: &mut probe::Probe) {
+        // Peer routes notifications and replies separately. Apply already-arrived facts before the reply hint.
+        // Snapshot the count once: a producer refilling the queue cannot extend this drain or starve input.
+        let queued = incoming.len();
+        for _ in 0..queued {
+            let Ok(event) = incoming.try_recv() else { break };
+            probe.incoming(&event, self.connection);
+            self.on_incoming(event);
+        }
+        probe.message(&m, self.connection, self.connected);
+        self.on_msg(m);
     }
 
     fn on_msg(&mut self, m: Msg) {
@@ -6429,6 +6442,26 @@ mod tests {
         key_tx.send(Event::Key(KeyEvent::new(KeyCode::Char('x'),KeyModifiers::NONE))).unwrap();
         let mut reconnecting=None;
         assert!(matches!(next_input(&app,&mut incoming,&mut messages,&mut keys,&mut reconnecting,Some(std::time::Instant::now())).await.unwrap(),UiInput::Key(_)));
+    }
+
+    #[tokio::test]
+    async fn queued_content_is_applied_before_a_ready_popup_reply() {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+        let (client, mut incoming) = Peer::spawn(ar, aw); let (server, _) = Peer::spawn(br, bw);
+        let (tx, _) = mpsc::unbounded_channel();
+        let mut app = App::new(client, tx);
+        app.load(&json!({"epoch":"e","seq":0,"entries":{"view/p":{"value":{"kind":"panel","items":[]},"version":1}}}));
+        server.notify("event", json!({"epoch":"e","seq":1,"type":"view.content","data":{"view":"p","content":{"items":[{"id":"target","text":"Target"}]}}}));
+        // Wait only for test setup to put the earlier notification in the actual ingress queue.
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while incoming.is_empty() { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        app.on_queued_message(Msg::Popup { view:"p".into(), width:60, ctx:json!({}), reveal:Some("target".into()) }, &mut incoming, &mut probe::Probe::from_env());
+        assert!(app.pending_popup_reveal.is_none(), "already-arrived content is applied before the reply, not after opening");
+        assert!(incoming.is_empty());
+        let st = &app.pstate["@popup"];
+        assert_eq!(panel::rows(&app.panel_value("p"), st)[st.sel].id, "target");
     }
 
     #[tokio::test]
