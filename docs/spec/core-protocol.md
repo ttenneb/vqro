@@ -1552,15 +1552,17 @@ with a reverse highlight; release copies it through the same OSC 52 path and sta
 when `doc/settings/tui.copy_on_select` is on (default). A double click selects a word, a triple click a line
 (joined across plain-text wraps). In the Rust TUI, a single left click on the text, label or padding of a
 **foldable row without its own `command`** (a row with children, including lazy parents, or a text/message row
-with `fold: N`) does nothing: no row selection, activation, folding or copy. A row with its own `command` keeps
-click = select + run even when it has children (for example sidebar workspaces, tabs, panes and agents).
-Inline `actions` and `menu` entries do not count as the row's own command. Only its existing expander hit area
-toggles it: the ▸/▾ caret,
+with `fold: N`) does nothing: no row selection, activation, folding or copy. The same applies to **passive text
+rows** (`type: "text"` with no own `command` and no nonempty `actions`), including read-only log text. A row with
+its own `command` keeps click = select + run even when it has children (for example sidebar workspaces, tabs,
+panes and agents). Inline `actions` and `menu` entries do not count as the row's own command. Only a foldable
+row's existing expander hit area toggles it: the ▸/▾ caret,
 inline-fold marker, or non-inline "▸ M more lines" / "▾ less" line. Inline buttons, chips and cell actions keep
-their ordinary click behaviour. Double-clicking a commandless foldable row's text selects/copies only the word without selecting or
-highlighting the row; triple-click line selection and drag-select/copy are unchanged. Right-click still selects
-the row for its menu, and keyboard behaviour is unchanged. Non-foldable rows keep their ordinary select/activate
-clicks. This foldable-row click rule is TUI-only; OpenTUI parity is separate. A drag never activates the row it
+their ordinary click behaviour. Double-clicking a commandless foldable or passive text row selects/copies only
+the word without selecting or highlighting the row; triple-click line selection and drag-select/copy are
+unchanged. Right-click still selects the row for its menu (including non-focusable passive text), and keyboard
+behaviour is unchanged. Non-foldable text rows with actions and all other non-foldable rows keep their ordinary
+click behaviour. These click rules are TUI-only; OpenTUI parity is separate. A drag never activates the row it
 started on. Copy uses the rendered text, not source markdown or a row's `copy` override, omitting
 panel borders, scrollbars, message frames and ordinary row icons/buttons. Plain-text wraps join with spaces
 (or no space within a split word), paragraphs and rendered markdown lines with newlines. Selection is limited

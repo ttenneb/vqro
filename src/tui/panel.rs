@@ -65,6 +65,13 @@ pub struct Hits {
     pub text: super::panel_selection::Text,
 }
 
+/// Read-only text keeps mouse text selection and row menus, not single-click row activation.
+/// This is TUI hit behaviour, not keyboard selectability in the shared panel model.
+pub(super) fn passive_text(item: &Value) -> bool {
+    kind(item) == "text" && !item["command"].is_string()
+        && !item["actions"].as_array().is_some_and(|actions| !actions.is_empty())
+}
+
 pub(super) fn wrap_text(text:&str,width:u16)->Vec<String> {
     let width=width.max(1);let mut out=Vec::new();
     for paragraph in text.split('\n') {
@@ -1010,7 +1017,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
         "text" if item["format"]=="markdown" => {
             // Formatted text (feature markdown): the shared layout, styled through the palette.
             let base=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{Style::new().fg(pal.text)};
-            if selectable(item){hits.rows.push((row,i));}
+            if selectable(item) || passive_text(item) { hits.rows.push((row, i)); }
             let layout = text_layout(r, row.width);
             let lines=crate::ui_model::markdown::lines(text,layout.width as usize);
             for (dy,line) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){
@@ -1027,7 +1034,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
         },
         "text" => {
             let style=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{pal.style(Some("muted"))};
-            if selectable(item){hits.rows.push((row,i));}
+            if selectable(item) || passive_text(item) { hits.rows.push((row, i)); }
             let layout = text_layout(r, row.width);
             let lines=if item["wrap"]==true {wrap_text(text,layout.width)}else{vec![text.into()]};
             for (dy,text) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){buf.set_string(row.x+layout.indent+layout.gutter+layout.marker,y+dy as u16,truncate(text,layout.width as usize),style);}

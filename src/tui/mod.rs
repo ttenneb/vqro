@@ -3307,11 +3307,11 @@ impl App {
         let (value,mut st)=if in_detail {let Some((id,v))=panel::selected_detail(&value,&container)else{return false};panel::sync_detail(&mut container,&id);(Arc::new(v),*container.detail.take().unwrap_or_default())}else{(value,container.clone())};
         let rows=panel::rows(&value,&st);
         let save=|mut root:panel::State,state:panel::State|{if in_detail{root.detail=Some(Box::new(state));root}else{state}};
-        // Commandless foldable bodies are text-selection surfaces, not row activation targets. A row's own
-        // command still activates on click, even with children; inline controls and expanders keep their paths.
+        // Commandless foldable bodies and passive text are selection surfaces, not row activation targets.
+        // A row's own command still activates on click, even with children; controls and expanders keep their paths.
         if button == MouseButton::Left && expander.is_none()
             && rows.get(i).is_some_and(|r| !r.item["command"].is_string()
-                && (r.has_children || panel::fold(&r.item).is_some())) {
+                && (r.has_children || panel::fold(&r.item).is_some() || panel::passive_text(&r.item))) {
             return true;
         }
         // While typing in the composer (agent panes autofocus it), a click on another row acts on that row without
@@ -4631,14 +4631,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn passive_text_row_clicks_select_text_not_the_row_but_right_click_selects() {
+        for focusable in [true, false] { for format in ["plain", "markdown"] {
+            let mut app = foldable_click_app(json!({"type":"text","text":"alpha beta","focusable":focusable,"format":format}));
+            let rect = app.hit.panels["p"].text.lines[1].rect;
+            for count in 1..=3 {
+                panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y);
+                panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), rect.x + 1, rect.y);
+                assert_eq!(app.pstate["p"].sel, 0, "passive text never takes row selection");
+                assert!(!app.quit);
+                if count == 1 { assert!(app.copied.is_empty()); }
+                else {
+                    let selected = &app.panel_selections["p"];
+                    assert_eq!(selected.text.selected(&selected.range), if count == 2 { "alpha" } else { "alpha beta" });
+                    assert!(!app.copied.is_empty());
+                }
+            }
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), rect.x + 1, rect.y);
+            assert_eq!(app.pstate["p"].sel, 1, "right click selects even non-focusable passive text");
+            assert!(matches!(app.overlay, Some(Overlay::Menu { .. })));
+        } }
+    }
+
+    #[tokio::test]
+    async fn text_rows_with_actions_or_own_command_keep_body_click_behavior() {
+        for command in [false, true] {
+            let mut app = foldable_click_app(if command {
+                json!({"type":"text","text":"alpha beta","focusable":true,"command":"client.quit"})
+            } else {
+                json!({"type":"text","text":"alpha beta","focusable":true,
+                    "actions":[{"text":"Copy","command":"client.copy","args":{"text":"button"}}]})
+            });
+            let rect = app.hit.panels["p"].text.lines[1].rect;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y);
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), rect.x + 1, rect.y);
+            assert_eq!(app.pstate["p"].sel, 1, "interactive text keeps row selection");
+            assert_eq!(app.quit, command, "only the own command runs");
+            assert!(app.copied.is_empty(), "body clicks do not run inline actions");
+        }
+    }
+
+    #[tokio::test]
     async fn non_foldable_row_single_click_still_selects_and_runs() {
-        let mut app = foldable_click_app(json!({"text":"alpha beta","command":"client.quit"}));
-        let line = app.hit.panels["p"].text.lines[1].rect;
-        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x + 1, line.y);
-        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 1, line.y);
-        assert_eq!(app.pstate["p"].sel, 1);
-        assert!(app.quit);
-        assert!(app.copied.is_empty());
+        for command in [false, true] {
+            let mut item = json!({"text":"alpha beta"});
+            if command { item["command"] = json!("client.quit"); }
+            let mut app = foldable_click_app(item);
+            let line = app.hit.panels["p"].text.lines[1].rect;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x + 1, line.y);
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 1, line.y);
+            assert_eq!(app.pstate["p"].sel, 1, "ordinary list rows still select, with or without a command");
+            assert_eq!(app.quit, command);
+            assert!(app.copied.is_empty());
+        }
     }
 
     #[tokio::test]
