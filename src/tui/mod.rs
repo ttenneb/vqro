@@ -3307,6 +3307,12 @@ impl App {
         let (value,mut st)=if in_detail {let Some((id,v))=panel::selected_detail(&value,&container)else{return false};panel::sync_detail(&mut container,&id);(Arc::new(v),*container.detail.take().unwrap_or_default())}else{(value,container.clone())};
         let rows=panel::rows(&value,&st);
         let save=|mut root:panel::State,state:panel::State|{if in_detail{root.detail=Some(Box::new(state));root}else{state}};
+        // Foldable bodies are text-selection surfaces, not row activation targets. Explicit controls above
+        // and expander hits keep their own behaviour; right-click and keyboard selection are unchanged.
+        if button == MouseButton::Left && expander.is_none()
+            && rows.get(i).is_some_and(|r| r.has_children || panel::fold(&r.item).is_some()) {
+            return true;
+        }
         // While typing in the composer (agent panes autofocus it), a click on another row acts on that row without
         // the view jumping back to the end or the keys leaving the draft: the view stays where it is (as if
         // scrolled) and typing goes on; a key typed into the draft follows the end again.
@@ -4449,6 +4455,179 @@ mod tests {
         assert!(app.message.starts_with("copy: sent 6 characters"), "{}", app.message);
     }
 
+    fn foldable_click_items() -> Vec<Value> {
+        vec![
+            json!({"text":"alpha beta","children":[{"text":"Child"}]}),
+            json!({"type":"text","text":"alpha beta","focusable":true,"children":[{"text":"Child"}]}),
+            json!({"text":"alpha beta","has_children":true}),
+            json!({"type":"text","text":"alpha beta\nsecond\nthird","wrap":true,"fold":1}),
+            json!({"type":"text","text":"alpha beta\nsecond\nthird","wrap":true,"fold":1,"fold_style":"inline"}),
+            json!({"type":"text","format":"markdown","text":"alpha beta\n\nsecond\n\nthird","fold":1,"fold_style":"inline"}),
+            json!({"type":"message","text":"Summary","body":"alpha beta\nsecond\nthird","fold":1}),
+            json!({"type":"message","look":"card","text":"Summary","body":"alpha beta\nsecond\nthird","fold":1}),
+        ]
+    }
+
+    fn foldable_click_app(mut item: Value) -> App {
+        let (mut app, _) = app();
+        item["id"] = json!("foldable");
+        item["command"] = json!("client.quit");
+        item["menu"] = json!([{"label":"Copy","command":"client.copy"}]);
+        app.ws.entries.insert("view/p".into(), json!({"kind":"panel","items":[{"text":"First"},item]}));
+        app.leaves = vec!["p".into()];
+        draw_test_panel(&mut app);
+        app
+    }
+
+    #[tokio::test]
+    async fn foldable_row_single_click_on_text_label_or_padding_does_nothing() {
+        for item in foldable_click_items() { for target in ["text", "padding", "label"] {
+            let mut app = foldable_click_app(item.clone());
+            let lines = &app.hit.panels["p"].text.lines;
+            let label = if target == "label" && item["type"] == "message" { "Summary" } else { "alpha beta" };
+            let line = lines.iter().find(|l| l.cells.iter().map(|(_, s)| s.as_str()).collect::<String>().contains(label)).unwrap();
+            let pos = Position::new(if target == "padding" { line.rect.right() - 1 } else { line.rect.x + 1 }, line.rect.y);
+            let before = app.pstate["p"].clone();
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), pos.x, pos.y);
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), pos.x, pos.y);
+            assert_eq!(app.pstate["p"].sel, before.sel, "{item}: a foldable body must not select its row");
+            assert_eq!(app.pstate["p"].open, before.open, "{item}: only the expander folds");
+            assert!(!app.quit, "{item}: no row command");
+            assert!(app.copied.is_empty(), "{item}: no copy on a single click");
+            assert!(!app.panel_selections.contains_key("p"));
+        } }
+    }
+
+    #[tokio::test]
+    async fn foldable_row_multiclick_copies_text_without_row_selection_or_activation() {
+        for item in foldable_click_items() {
+            let mut app = foldable_click_app(item.clone());
+            let line = app.hit.panels["p"].text.lines.iter().find(|l| l.cells.iter().map(|(_, s)| s.as_str()).collect::<String>().contains("alpha beta")).unwrap();
+            let pos = Position::new(line.rect.x + 1, line.rect.y);
+            let rendered_line: String = line.cells.iter().map(|(_, s)| s.as_str()).collect();
+            let before = app.pstate["p"].clone();
+            for count in 1..=3 {
+                panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), pos.x, pos.y);
+                panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), pos.x, pos.y);
+                assert_eq!(app.pstate["p"].sel, before.sel, "{item}: text selection is not row selection");
+                assert_eq!(app.pstate["p"].open, before.open);
+                assert!(!app.quit);
+                if count == 2 {
+                    assert_eq!(app.copied, b"\x1b]52;c;YWxwaGE=\x07", "only the word alpha is copied");
+                    let selected = &app.panel_selections["p"];
+                    assert_eq!(selected.range.unit, scrollback::Unit::Word);
+                    assert_eq!(selected.text.selected(&selected.range), "alpha");
+                    let buf = draw_test_panel(&mut app);
+                    assert!(buf[(pos.x, pos.y)].modifier.contains(Modifier::REVERSED), "the word is highlighted");
+                    assert!(!buf[(pos.x + 6, pos.y)].modifier.contains(Modifier::REVERSED), "the rest of the row is not highlighted");
+                } else if count == 3 {
+                    let selected = &app.panel_selections["p"];
+                    assert_eq!(selected.range.unit, scrollback::Unit::Line);
+                    assert_eq!(selected.text.selected(&selected.range), rendered_line);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn foldable_row_expanders_actions_and_right_click_keep_working() {
+        for item in foldable_click_items() {
+            let mut app = foldable_click_app(item.clone());
+            for expected in [true, false] {
+                let expander = app.hit.panels["p"].expanders[0].0;
+                panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), expander.x, expander.y);
+                panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), expander.x, expander.y);
+                assert_eq!(app.pstate["p"].open.get("foldable"), Some(&expected), "{item}");
+                assert!(!app.quit);
+                draw_test_panel(&mut app);
+            }
+            app.pstate.get_mut("p").unwrap().sel = 0;
+            let rect = app.hit.panels["p"].text.lines.iter().find(|l| l.cells.iter().map(|(_, s)| s.as_str()).collect::<String>().contains("alpha beta")).unwrap().rect;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), rect.x + 1, rect.y);
+            assert_eq!(app.pstate["p"].sel, 1, "{item}: right click selects its row at {rect:?}");
+            assert!(matches!(app.overlay, Some(Overlay::Menu { .. })), "{item}: right click opens its menu");
+            assert!(!app.quit);
+        }
+        let mut app = foldable_click_app(json!({"text":"alpha beta","children":[{"text":"Child"}],
+            "actions":[{"text":"Table","command":"client.copy","args":{"text":"button"}}]}));
+        let rect = app.hit.panels["p"].actions[0].0;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), rect.x, rect.y);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), rect.x, rect.y);
+        assert_eq!(app.copied, b"\x1b]52;c;YnV0dG9u\x07");
+        assert!(!app.quit);
+    }
+
+    #[tokio::test]
+    async fn foldable_row_popup_and_detail_clicks_do_not_select_or_activate() {
+        for detail in [false, true] {
+            let mut app = foldable_click_app(json!({"text":"alpha beta","children":[{"text":"Child"}]}));
+            let items = app.ws.entries["view/p"]["items"].clone();
+            let key = if detail {
+                app.ws.entries.insert("view/p".into(), json!({"kind":"panel","list_detail":{"requires":["list_detail"]},
+                    "items":[{"id":"owner","text":"Owner","detail_panel":{"items":items}}]}));
+                app.pstate.remove("p");
+                app.invalidate_panel("p");
+                draw_test_panel(&mut app);
+                "p"
+            } else {
+                app.open_popup("p".into(), 50, json!({}), None);
+                let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+                terminal.draw(|f| app.draw_popup(f, Rect::new(0, 0, 80, 24), &Palette::default(), &Icons::new(None, false), "p", 50)).unwrap();
+                "@popup"
+            };
+            let hits = &app.hit.panels[key];
+            let hits = if detail { hits.detail.as_deref().unwrap() } else { hits };
+            let rect = hits.text.lines[1].rect;
+            for count in 1..=2 {
+                panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y);
+                panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), rect.x + 1, rect.y);
+                let root = &app.pstate[key];
+                let st = if detail { root.detail.as_deref().unwrap() } else { root };
+                assert_eq!(st.sel, 0);
+                assert!(st.open.is_empty());
+                assert!(!app.quit);
+                if count == 1 { assert!(app.copied.is_empty()); }
+                else { assert_eq!(app.copied, b"\x1b]52;c;YWxwaGE=\x07"); }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn foldable_row_chips_and_cell_actions_still_run() {
+        for cell in [false, true] {
+            let mut app = foldable_click_app(if cell {
+                json!({"text":"alpha beta","children":[{"text":"Child"}],"columns":["Copy"],
+                    "column_actions":[{"text":"Copy","command":"client.copy","args":{"text":"control"}}]})
+            } else {
+                json!({"type":"chips","text":"alpha beta","children":[{"text":"Child"}],
+                    "chips":[{"text":"Copy","command":"client.copy","args":{"text":"control"}}]})
+            });
+            if cell {
+                app.ws.entries.get_mut("view/p").unwrap()["columns"] = json!([{"width":20}]);
+                app.invalidate_panel("p");
+                draw_test_panel(&mut app);
+            }
+            let hits = &app.hit.panels["p"];
+            let rect = if cell { hits.column_actions[0].0 } else { hits.chips[0].0 };
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), rect.x, rect.y);
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), rect.x, rect.y);
+            assert_eq!(app.copied, b"\x1b]52;c;Y29udHJvbA==\x07");
+            assert!(app.pstate["p"].open.is_empty());
+            assert!(!app.quit);
+        }
+    }
+
+    #[tokio::test]
+    async fn non_foldable_row_single_click_still_selects_and_runs() {
+        let mut app = foldable_click_app(json!({"text":"alpha beta"}));
+        let line = app.hit.panels["p"].text.lines[1].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x + 1, line.y);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 1, line.y);
+        assert_eq!(app.pstate["p"].sel, 1);
+        assert!(app.quit);
+        assert!(app.copied.is_empty());
+    }
+
     #[tokio::test]
     async fn panel_mouse_one_cell_jitter_is_a_click_not_a_selection() {
         for dx in [-1i16, 1] {
@@ -5223,7 +5402,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inline_fold_body_click_marker_click_and_enter_share_fold_state() {
+    async fn inline_fold_marker_click_and_enter_share_fold_state() {
         for markdown in [false, true] {
             let (mut app, _) = app();
             app.ws.entries.insert("view/p".into(), json!({"kind":"panel","items":[{"id":"fold","type":"text","text":if markdown {"one\n\ntwo\n\nthree"} else {"one\ntwo\nthree"},
@@ -5235,7 +5414,7 @@ mod tests {
                 assert_eq!(buf[(row.x, row.y)].symbol(), if expanded {"▾"} else {"▸"});
                 assert_eq!(panel::unfolded(&panel::rows(&app.panel_value("p"), &app.pstate["p"])[0], &app.pstate["p"]), expanded);
                 if expanded { app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({})); }
-                else { app.panel_click("p", "p", Position::new(row.x + if app.pstate["p"].open.contains_key("fold") {0} else {2}, row.y), MouseButton::Left, json!({})); }
+                else { app.panel_click("p", "p", Position::new(row.x, row.y), MouseButton::Left, json!({})); }
             }
         }
     }
@@ -5639,8 +5818,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_double_click_on_a_place_row_runs_its_command_and_neither_opens_nor_closes_it() {
-        // The human: double-clicking a workspace should switch to it and its tabs, and once seemed to make pages.
+    async fn place_row_body_clicks_are_inert_but_enter_still_runs_its_command() {
+        // Foldable place rows follow the same caret-only click rule as every other panel parent.
         let (mut app, _) = app();
         let ws = json!({"id":"ws:vqro","text":"vqro","command":"workspaces.open","args":{"path":"/p"},"expanded":false,
             "on_toggle":{"command":"sidebar.place","args":{"id":"ws:vqro"}},"children":[{"text":"tab"}]});
@@ -5653,11 +5832,12 @@ mod tests {
         let x = line.find("vqro").map(|i| line[..i].chars().count() as u16).unwrap();
         for _ in 0..2 {
             app.panel_click("p", "p", Position { x: x + 1, y: 1 }, MouseButton::Left, json!({}));
-            assert_eq!(app.message, "running workspaces.open…", "the click switches");
-            app.message.clear();
+            assert!(app.message.is_empty(), "a foldable body click must not run its command");
         }
         let rows = panel::rows(&app.panel_value("p"), &app.pstate["p"]);
-        assert!(!rows[0].expanded, "still closed: the text runs the command; only the expander opens");
+        assert!(!rows[0].expanded, "only the expander opens");
+        app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({}));
+        assert_eq!(app.message, "running workspaces.open…", "keyboard activation is unchanged");
     }
 
     #[tokio::test]
@@ -5731,7 +5911,7 @@ mod tests {
             screen.iter().position(|l| l.contains("Activity · 7 tools")).is_some_and(|y| y <= 4).then_some(screen)
         }).expect("the group is in view after scrolling up");
         let y = screen.iter().position(|l| l.contains("Activity · 7 tools")).unwrap() as u16;
-        for x in [1u16, 6] {  // its expander, then the row's text
+        for (x, expanded) in [(1u16, true), (6, true), (1, false)] { // caret opens, text is inert, caret closes
             let top = app.pstate["p"].top;
             app.panel_click("p", "p", Position { x, y }, MouseButton::Left, json!({}));
             let after = draw(&mut app);
@@ -5741,9 +5921,8 @@ mod tests {
             assert_eq!(app.pstate["p"].editing.as_deref(), Some("c"), "typing goes on");
             assert_eq!(app.pstate["p"].composers["c"].editor.string(), "draft", "the draft is not sent");
             assert!(!app.message.starts_with("running agents.send"), "{}", app.message);
+            assert_eq!(after.iter().any(|l| l.contains("✓ bash ls")), expanded, "only caret clicks toggle: {after:#?}");
         }
-        let after = draw(&mut app);
-        assert!(!after.iter().any(|l| l.contains("✓ bash ls")), "clicked twice: opened, then closed: {after:#?}");
     }
 
     #[tokio::test]
