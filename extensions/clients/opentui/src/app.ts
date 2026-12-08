@@ -126,6 +126,7 @@ export class App {
       const snap = await this.peer.call("workspace.snapshot", {}, 10_000);
       const was = this.ws.load(snap);
       this.settlePendingPopup();
+      this.settlePopupReveal();
       this.win.settle(this.ws);
       this.safeModeChanged(this.ws.safeMode, was);
       try { await this.peer.call("events.subscribe", { from: snap.seq, epoch: snap.epoch, partial_resources: true }); }
@@ -137,7 +138,24 @@ export class App {
   /** A popup a command reply asked for. The reply and the view's entries event travel separately, so an unknown view
    *  waits for the next events (up to POPUP_WAIT_MS, or until the user does something) instead of being refused. */
   pendingPopup: { view: string; width: number; ctx: Json; until: number; reveal?: string } | null = null;
+  pendingPopupReveal: { view: string; args: Json } | null = null;
+  dropPopupReveal(report = false) {
+    const p = this.pendingPopupReveal;
+    this.pendingPopupReveal = null;
+    if (!p) return;
+    if (report) this.message = `client.panel: no row ${p.args.row}`;
+    else if (this.message === `finding ${p.args.row}…`) this.message = "";
+  }
+  settlePopupReveal() {
+    const p = this.pendingPopupReveal;
+    if (!p) return;
+    if (![this.overlay, this.under].some(o => o?.kind === "popup" && o.view === p.view)) { this.dropPopupReveal(); return; }
+    this.dropPopupReveal();
+    this.clientCommand("client.panel", p.args, { panel: "@popup", panel_view: p.view }, true);
+  }
   openPopup(view: string, width: number, ctx: Json, reveal?: string) {
+    this.dropPopupReveal();
+    this.pendingPopup = null;
     const kind = this.viewKind(view);
     if (kind === "terminal") this.message = "popup refused: terminals never pop up";
     else if (!kind) { this.message = `opening ${view}…`; this.pendingPopup = { view, width, ctx, until: Date.now() + POPUP_WAIT_MS, reveal }; }
@@ -147,7 +165,7 @@ export class App {
       if (!(this.overlay?.kind === "popup" && this.overlay.view === view)) { this.pstate.delete("@popup"); this.under = null; }
       this.overlay = { kind: "popup", view, width, ctx };
       if (this.message.startsWith("opening ")) this.message = "";
-      if (typeof reveal === "string") this.clientCommand("client.panel", { action: "reveal", row: reveal }, { panel: "@popup", panel_view: view });
+      if (typeof reveal === "string") this.clientCommand("client.panel", { action: "reveal", row: reveal }, { panel: "@popup", panel_view: view }, true);
     }
   }
   settlePendingPopup() {
@@ -173,6 +191,10 @@ export class App {
           if (!c.author.startsWith("ext:") && !c.author.startsWith("client:")) this.message = `workspace changed by ${c.author}`;
           break;
         }
+        case "view":
+          if (this.pendingPopup?.view === c.view) this.settlePendingPopup();
+          if (this.pendingPopupReveal?.view === c.view) this.settlePopupReveal();
+          break;
         case "resource": this.terminals.onResource(c.id, c.available, c.live, c.restored); break;
         case "failed": this.message = `extension ${c.name} failed: ${c.reason}`; break;
         case "safe_mode": this.safeModeChanged(c.on, c.was); break;
@@ -184,7 +206,7 @@ export class App {
   }
 
   safeModeChanged(on: boolean, was: boolean) {
-    if (on && !was) { this.safeSelected = new Set(this.ws.safeModeAllow); this.pstate.delete("@popup"); this.overlay = { kind: "popup", view: m.SAFE_MODE_VIEW, width: 76, ctx: {} }; }
+    if (on && !was) { this.pendingPopup = null; this.dropPopupReveal(); this.safeSelected = new Set(this.ws.safeModeAllow); this.pstate.delete("@popup"); this.overlay = { kind: "popup", view: m.SAFE_MODE_VIEW, width: 76, ctx: {} }; }
     if (!on && this.overlay?.kind === "popup" && this.overlay.view === m.SAFE_MODE_VIEW) this.overlay = null;
   }
 
@@ -287,7 +309,7 @@ export class App {
       const layout = m.replyLayout(name, reply);
       if (layout) this.win.show(this.ws, layout);
       if (isObj(hints)) {
-        if (hints.close === true && this.overlay?.kind === "popup") this.overlay = null;
+        if (hints.close === true) { this.pendingPopup = null; this.dropPopupReveal(); if (this.overlay?.kind === "popup") this.overlay = null; }
         if (isObj(hints.popup) && typeof hints.popup.view === "string") this.openPopup(hints.popup.view, hints.popup.width ?? 60, ctx, typeof hints.popup.reveal === "string" ? hints.popup.reveal : undefined);
         if (isObj(hints.focus) && typeof hints.focus.view === "string") {
           this.zoomed = null;
@@ -304,7 +326,7 @@ export class App {
     return true;
   }
 
-  clientCommand(name: string, args: Json, ctx: Json) {
+  clientCommand(name: string, args: Json, ctx: Json, popupReply = false) {
     switch (name) {
       case "client.prefix": this.overlay = { kind: "prefix", sel: 0 }; break;
       case "client.palette": this.overlay = { kind: "palette", query: "", sel: 0 }; break;
@@ -330,7 +352,7 @@ export class App {
       case "client.layout": { const [ok, r] = this.win.clientLayout(this.ws, args); if (!ok) this.message = String(r); break; }
       case "client.quit": this.quit = true; this.renderer.destroy(); process.exit(0);
       case "client.safe_mode":
-        if (this.ws.safeMode) { this.pstate.delete("@popup"); this.overlay = { kind: "popup", view: m.SAFE_MODE_VIEW, width: 76, ctx: {} }; }
+        if (this.ws.safeMode) { this.pendingPopup = null; this.dropPopupReveal(); this.pstate.delete("@popup"); this.overlay = { kind: "popup", view: m.SAFE_MODE_VIEW, width: 76, ctx: {} }; }
         else void this.run("vqro.safe_mode", { on: true }, ctx);
         break;
       case "client.safe_mode.toggle": if (!this.safeSelected.delete(args.name)) this.safeSelected.add(args.name); break;
@@ -354,6 +376,7 @@ export class App {
           else { this.message = `client.panel: panel ${view} is not shown`; break; }
         }
         if (!outerKey) break;
+        if (args.action === "reveal" && outerKey === "@popup") this.dropPopupReveal();
         const previous = this.pstate.get(outerKey), previousDetail = this.pstate.get(`${outerKey}#detail`);
         const previousOwner = previous?.detailFor;
         const outer = this.state(outerKey);
@@ -367,6 +390,10 @@ export class App {
             // selectedDetail may have reset its owner; an unknown id changes only the message.
             if (previous) previous.detailFor = previousOwner!; else this.pstate.delete(outerKey);
             if (previousDetail) this.pstate.set(`${outerKey}#detail`, previousDetail); else this.pstate.delete(`${outerKey}#detail`);
+            if (popupReply && outerKey === "@popup") {
+              this.pendingPopupReveal = { view, args };
+              this.message = `finding ${args.row}…`;
+            }
           }
         }
         else if (args.action === "filter") this.overlay = { kind: "filter", key };
@@ -443,6 +470,14 @@ export class App {
 
   onKey(k: KeyEvent) {
     this.settlePendingPopup();
+    const pending = this.pendingPopupReveal !== null;
+    this.dropPopupReveal(true);
+    const report = pending ? this.message : null;
+    this.onKeyInner(k);
+    if (report !== null) { this.message = report; this.redraw(); }
+  }
+
+  private onKeyInner(k: KeyEvent) {
     const name = keyName(k);
     if (!name) return;
     const o = this.overlay;
@@ -787,6 +822,14 @@ export class App {
   private mouseOwner: string | null = null;
 
   onMouse(e: MouseEvent) {
+    const pending = this.pendingPopupReveal !== null && this.overlay?.kind === "popup" && (e.type === "down" || e.type === "scroll");
+    if (pending) this.dropPopupReveal(true);
+    const report = pending ? this.message : null;
+    this.onMouseInner(e);
+    if (report !== null) { this.message = report; this.redraw(); }
+  }
+
+  private onMouseInner(e: MouseEvent) {
     // Terminals: the program gets the mouse when it asked for it (its own encoding); otherwise wheel is scrollback.
     const owner = this.mouseOwner && (e.type === "drag" || e.type === "move" || e.type === "up" || e.type === "drag-end") ? this.mouseOwner : null;
     const at = this.overlay ? -1 : this.leaves.findIndex((l) => inside(l.inner, e.x, e.y));

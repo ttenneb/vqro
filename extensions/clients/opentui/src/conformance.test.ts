@@ -345,6 +345,34 @@ test("popup replies reveal colon ids immediately or after a late view event", as
   }
 });
 
+test("popup reveal waits for content until input or replacement", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  for (const end of ["found", "key", "activate", "click", "replace", "close", "reveal", "missing"]) {
+    const a = new App({ requestRender() {} } as any, {} as any, "unused");
+    a.ws.load({ epoch: "e", seq: 0, entries: {} });
+    a.ws.entries.set("view/p", { kind: "panel", items: [{ id: "old", text: "Old", command: "client.panel", args: { action: "unknown" } }] });
+    a.ws.entries.set("view/other", { kind: "panel", items: [] });
+    a.openPopup("p", 60, {}, "th:m18");
+    expect(a.message).toBe("finding th:m18…");
+    a.onNotify("event", { epoch: "e", seq: 1, type: "view.content", data: { view: "p", content: { items: [{ id: "old", text: "Old", command: "client.panel", args: { action: "unknown" } }] } } });
+    expect(a.message).toBe("finding th:m18…");
+    if (end === "key") a.onKey({ name: "down" } as any);
+    if (end === "activate") a.onKey({ name: "return" } as any);
+    if (end === "click") a.onMouse({ type: "down", x: 0, y: 0 } as any);
+    if (end === "replace") a.openPopup("other", 60, {});
+    if (end === "close") { a.peer = { call: async () => ({ client: { close: true } }) } as any; await a.run("fixture.close", {}, {}); }
+    if (end === "reveal" || end === "missing") a.clientCommand("client.panel", { action: "reveal", row: end === "missing" ? "absent" : "old" }, { panel: "@popup", panel_view: "p" });
+    if (end === "key" || end === "activate" || end === "click") expect(a.message).toBe("client.panel: no row th:m18");
+    if (end === "missing") expect(a.message).toBe("client.panel: no row absent");
+    expect(a.pendingPopupReveal !== null).toBe(end === "found");
+    a.onNotify("event", { epoch: "e", seq: 2, type: "view.content", data: { view: "p", content: { items: [{ id: "old", text: "Old" }, { id: "g", text: "Group", children: [{ id: "th:m18", text: "Target" }] }] } } });
+    const st = a.state("@popup");
+    expect(m.rows(a.panelValue("p"), 0, "", st.open)[st.sel]?.id).toBe(end === "found" ? "th:m18" : "old");
+    expect(a.message).not.toContain("finding");
+  }
+});
+
 test("unknown reveal leaves detail ownership and missing state untouched", async () => {
   mockRenderer();
   const { App } = await import("./app");

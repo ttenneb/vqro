@@ -307,6 +307,7 @@ struct App {
     engine_notes: HashSet<String>,
     /// A popup whose view hasn't arrived yet: view, width, context, deadline and optional reveal row.
     pending_popup: Option<(String, u16, Value, std::time::Instant, Option<String>)>,
+    pending_popup_reveal: Option<(String, Value)>, // popup view and reveal args; no deadline
     /// The cursor shape the focused terminal's program asked for, and the one last sent to the outer terminal.
     cursor_style: CursorShape,
     cursor_sent: CursorShape,
@@ -662,7 +663,7 @@ impl App {
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
             leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
-            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
+            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
             under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None,
@@ -705,6 +706,8 @@ impl App {
     /// entries event travel separately, so a view this client doesn't know yet waits for the next events (up to
     /// `POPUP_WAIT`, or until the user does something) instead of being refused.
     fn open_popup(&mut self, view: String, width: u16, ctx: Value, reveal: Option<String>) {
+        self.drop_popup_reveal(false);
+        self.pending_popup = None;
         match self.view_kind(&view).as_str() {
             "" => {
                 self.message = format!("opening {view}…");
@@ -724,9 +727,35 @@ impl App {
                 self.overlay = Some(Overlay::Popup { view: view.clone(), width, ctx });
                 if self.message.starts_with("opening ") { self.message.clear(); }
                 if let Some(row) = reveal {
-                    self.run_command("client.panel", json!({"action":"reveal","row":row}), json!({"panel":"@popup","panel_view":view}), None);
+                    self.pending_popup_reveal = Some((view, json!({"action":"reveal","row":row})));
+                    self.settle_popup_reveal();
                 }
             }
+        }
+    }
+
+    fn drop_popup_reveal(&mut self, report: bool) {
+        if let Some((_, args)) = self.pending_popup_reveal.take() {
+            let row = args["row"].as_str().unwrap_or("");
+            if report { self.message = format!("client.panel: no row {row}"); }
+            else if self.message == format!("finding {row}…") { self.message.clear(); }
+        }
+    }
+
+    /// A reply can beat live content even for an already-known view. Retry only on content updates, not time.
+    fn settle_popup_reveal(&mut self) {
+        let Some((view, args)) = self.pending_popup_reveal.take() else { return };
+        if ![&self.overlay, &self.under].into_iter().any(|o| matches!(o, Some(Overlay::Popup { view: shown, .. }) if shown == &view)) {
+            self.pending_popup_reveal = Some((view, args));
+            self.drop_popup_reveal(false);
+            return;
+        }
+        let finding = format!("finding {}…", args["row"].as_str().unwrap_or(""));
+        if self.reveal_panel("@popup", &view, &args) {
+            if self.message == finding { self.message.clear(); }
+        } else {
+            self.message = finding;
+            self.pending_popup_reveal = Some((view, args));
         }
     }
 
@@ -752,6 +781,7 @@ impl App {
         self.resync_lazy_panels(None);
         self.safe_mode_changed(self.ws.safe_mode, was_safe);
         self.settle_pending_popup();
+        self.settle_popup_reveal();
         self.settle_window();
     }
 
@@ -869,6 +899,7 @@ impl App {
                     self.invalidate_panel(&view);
                     for state in self.pstate.values_mut() { state.prepared = None; }
                     if self.pending_popup.as_ref().is_some_and(|p| p.0 == view) { self.settle_pending_popup(); }
+                    if self.pending_popup_reveal.as_ref().is_some_and(|p| p.0 == view) { self.settle_popup_reveal(); }
                 }
                 // The committed layout replaces any local drag preview.
                 Change::Layout => self.overrides.clear(),
@@ -969,6 +1000,8 @@ impl App {
                 }
             }
             Msg::ClosePopup => {
+                self.pending_popup = None;
+                self.drop_popup_reveal(false);
                 if matches!(self.overlay, Some(Overlay::Popup { .. })) {
                     self.overlay = None;
                 }
@@ -1173,6 +1206,14 @@ impl App {
     }
 
     fn on_key(&mut self, k: KeyEvent) {
+        let pending = self.pending_popup_reveal.is_some();
+        self.drop_popup_reveal(true);
+        let report = pending.then(|| self.message.clone());
+        self.on_key_inner(k);
+        if let Some(report) = report { self.message = report; }
+    }
+
+    fn on_key_inner(&mut self, k: KeyEvent) {
         if let Some((key, ..)) = self.panel_press.take() { self.panel_selections.remove(&key); }
         let is_prefix = keys::name(&k) == Some(self.prefix());
         // The prefix reaches recovery from popups, filters and anything opened over them (a drop-down,
@@ -1308,6 +1349,8 @@ impl App {
     }
 
     fn open_safe_chooser(&mut self) {
+        self.pending_popup = None;
+        self.drop_popup_reveal(false);
         self.safe_selected=self.ws.safe_mode_allow.clone();
         self.pstate.remove("@popup");
         self.overlay=Some(Overlay::Popup { view:SAFE_MODE_VIEW.into(),width:76,ctx:json!({}) });
@@ -1707,7 +1750,7 @@ impl App {
     }
 
     /// Reveal in a cloned pane state: unknown ids must not even reset a detail pane's owner or create state.
-    fn reveal_panel(&mut self, key: &str, view: &str, args: &Value) {
+    fn reveal_panel(&mut self, key: &str, view: &str, args: &Value) -> bool {
         let value = self.panel_value(view);
         let mut root = self.pstate.get(key).cloned().unwrap_or_default();
         let detail = match args["pane"].as_str() { Some("detail") => true, Some("list") => false, _ => root.detail_focus };
@@ -1721,8 +1764,9 @@ impl App {
             Some(notices) => {
                 if !notices.is_empty() { self.message = notices.join("; "); }
                 self.pstate.insert(key.to_string(), root);
+                true
             }
-            None => self.message = format!("client.panel: no row {row}"),
+            None => { self.message = format!("client.panel: no row {row}"); false }
         }
     }
 
@@ -2570,7 +2614,11 @@ impl App {
                     let view = ctx["panel_view"].as_str().unwrap_or(&key).to_string();
                     (key, view)
                 };
-                if args["action"] == "reveal" { self.reveal_panel(&key, &view, &args); return; }
+                if args["action"] == "reveal" {
+                    if key == "@popup" { self.drop_popup_reveal(false); }
+                    self.reveal_panel(&key, &view, &args);
+                    return;
+                }
                 let value = self.panel_value(&view);
                 let root = self.pstate.entry(key.clone()).or_default();
                 // `pane`: "list" or "detail"; by default the focused one.
@@ -2784,6 +2832,17 @@ impl App {
     // ---- mouse ---    // ---- mouse -------------------------------------------------------------------------------
 
     fn on_mouse(&mut self, m: MouseEvent) -> bool {
+        let pending = self.pending_popup_reveal.is_some()
+            && matches!(m.kind, MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown)
+            && matches!(self.overlay, Some(Overlay::Popup { .. }));
+        if pending { self.drop_popup_reveal(true); }
+        let report = pending.then(|| self.message.clone());
+        let changed = self.on_mouse_inner(m);
+        if let Some(report) = report { self.message = report; }
+        changed
+    }
+
+    fn on_mouse_inner(&mut self, m: MouseEvent) -> bool {
         let pos = Position { x: m.column, y: m.row };
 
         // Resizing a split: preview locally, commit once on release.
@@ -4901,6 +4960,42 @@ mod tests {
         assert_eq!(st.sel, 0);
         assert_eq!(st.detail.as_ref().unwrap().sel, 1);
         assert_eq!(st.detail.as_ref().unwrap().open.get("g"), Some(&true));
+    }
+
+    #[tokio::test]
+    async fn popup_reveal_waits_for_content_until_input_or_replacement() {
+        for end in ["found", "key", "activate", "click", "replace", "close", "reveal", "missing"] {
+            let (mut app, _) = app();
+            app.load(&json!({"epoch":"e","seq":0,"entries":{
+                "view/p":{"value":{"kind":"panel","items":[{"id":"old","text":"Old","command":"client.panel","args":{"action":"unknown"}}]},"version":1},
+                "view/other":{"value":{"kind":"panel","items":[]},"version":1}}}));
+            app.open_popup("p".into(), 60, json!({}), Some("th:m18".into()));
+            assert_eq!(app.message, "finding th:m18…");
+            let before = app.pstate["@popup"].sel;
+            app.on_event_record(&json!({"epoch":"e","seq":1,"type":"view.content","data":{"view":"p","content":{"items":[{"id":"old","text":"Old","command":"client.panel","args":{"action":"unknown"}}]}}}));
+            assert_eq!(app.message, "finding th:m18…");
+            match end {
+                "key" => app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+                "activate" => app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                "click" => { app.hit.overlay = Some((Rect::new(1, 1, 30, 10), Rect::new(2, 2, 28, 8), 0)); app.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 0, row: 0, modifiers: KeyModifiers::NONE }); }
+                "replace" => app.open_popup("other".into(), 60, json!({}), None),
+                "close" => app.on_msg(Msg::ClosePopup),
+                "reveal" | "missing" => app.run_command("client.panel", json!({"action":"reveal","row":if end == "missing" {"absent"} else {"old"}}), json!({"panel":"@popup","panel_view":"p"}), None),
+                _ => {}
+            }
+            if matches!(end, "key" | "activate" | "click") { assert_eq!(app.message, "client.panel: no row th:m18"); }
+            if end == "missing" { assert_eq!(app.message, "client.panel: no row absent"); }
+            assert_eq!(app.pending_popup_reveal.is_some(), end == "found");
+            app.on_event_record(&json!({"epoch":"e","seq":2,"type":"view.content","data":{"view":"p","content":{"items":[{"id":"old","text":"Old"},{"id":"g","text":"Group","children":[{"id":"th:m18","text":"Target"}]}]}}}));
+            if end == "found" {
+                let st = &app.pstate["@popup"];
+                assert_eq!(panel::rows(&app.panel_value("p"), st)[st.sel].id, "th:m18");
+                assert!(!app.message.contains("finding"));
+            } else {
+                assert_eq!(app.pstate["@popup"].sel, before);
+                assert!(!app.message.contains("finding"));
+            }
+        }
     }
 
     #[tokio::test]
