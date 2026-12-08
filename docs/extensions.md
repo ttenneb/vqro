@@ -103,10 +103,15 @@ when set, otherwise the repository-relative extensions directory. Shared pure he
 The workspace/pane suites exercise several cooperating bundled extensions against an in-memory fake core.
 The `test-unit`, `test-integration` and `test-perf` extensions map existing mocked health/receipt, sandbox-policy,
 and measurement-policy suites against installed code; development-only e2e oracle tests remain in the private gate.
-The `herdr` extension's installed native suite currently covers **CLI/command-selection guards only**: help,
-invalid/missing options, orphan `--hc-arg`, and malformed/empty backend commands. It uses the resolved declared
-`vqro-herdr` with a private HOME, private nonexistent endpoints and explicit backend selection. This is not Herdr
-application, backend inventory, terminal or stream qualification; broader protocol tests remain separate.
+The `herdr` extension's installed native suite covers CLI/command-selection guards (help, invalid/missing
+options, orphan `--hc-arg`, malformed/empty backend commands) and **simulated provider protocol contracts**:
+registration, a one-terminal inventory, literal raw-byte stream echo, and observed finished facts/upsert from a
+kill reply with no corresponding backend event. It runs the resolved declared `vqro-herdr` against a bounded
+stdlib private vqro-core peer and shared stdio backend fixture, with private HOME/runtime/socket/session paths
+and explicit backend selection. The fake terminal record never executes its displayed argv. No real `hc`,
+herdr-core, shell, native runtime/model or Herdr application is started. The protocol control needs POSIX Unix
+sockets; other platforms report that control skipped, not qualified. Real backend/platform/lifetime behaviour
+still belongs to the separate private native integration gate, not this simulated Unit suite.
 After installation/restart, a fresh `testing_unit.py --record` run discovers all these suites from the installed
 `tests/<extension>/` directories; old receipts must not be restamped.
 A healthy status does not prove behaviour, rendering or performance; use the separate disposable integration

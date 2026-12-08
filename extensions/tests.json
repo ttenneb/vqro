@@ -22,6 +22,6 @@
     "test-unit": ["tests/test_testing_unit.py", "tests/test_testing_receipt_fallbacks.py"],
     "test-integration": ["tests/test_testing_integration.py"],
     "test-perf": ["tests/test_testing_perf.py"],
-    "herdr": ["tests/test_herdr_installed.py"]
+    "herdr": ["tests/test_herdr_installed.py", "tests/herdr_core_peer.py", "tests/herdr_backend_fixture.py"]
   }
 }
