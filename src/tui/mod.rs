@@ -5205,6 +5205,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn text_parent_expander_clicks_toggle_without_running_its_command() {
+        for markdown in [false, true] {
+            let (mut app, _) = app();
+            app.ws.entries.insert("view/p".into(), json!({"kind":"panel","items":[{"id":"parent","type":"text","text":"Parent","wrap":true,
+                "format":if markdown {"markdown"} else {"plain"},"command":"client.panel","args":{"action":"unknown"},"children":[{"text":"Child"}]}]}));
+            for expanded in [false, true, false] {
+                let buf = draw_test_panel(&mut app);
+                let hits = &app.hit.panels["p"];
+                let marker = hits.expanders.first().expect("text parents have an expander hit").0;
+                assert_eq!(buf[(marker.x, marker.y)].symbol(), if expanded {"▾"} else {"▸"});
+                assert_eq!(panel::rows(&app.panel_value("p"), &app.pstate["p"])[0].expanded, expanded);
+                app.panel_click("p", "p", Position::new(marker.x, marker.y), MouseButton::Left, json!({}));
+                assert!(!app.message.contains("unknown"), "expander must not activate the row command");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn message_blocks_are_framed_and_long_text_folds() {
         let (mut app, _) = app();
         app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[

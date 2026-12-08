@@ -130,10 +130,11 @@ fn chip_layout(item: &Value, width: u16, icons: &Icons) -> Vec<(u16, u16, u16, b
 struct TextLayout {
     indent: u16,
     gutter: u16,
+    marker: u16,
     width: u16,
 }
 
-/// One body width for text height, paint and copy cells, including depth and the quiet marker's gutter.
+/// One body width for text height, paint and copy cells, including depth, the tree marker and quiet gutter.
 /// Reserve the gutter even when unfocused so clicking never reflows text or changes its hit map.
 fn text_layout(r: &Flat, width: u16) -> TextLayout {
     let item = &r.item;
@@ -144,7 +145,8 @@ fn text_layout(r: &Flat, width: u16) -> TextLayout {
         && ["actions", "column_actions", "menu"].iter().all(|key| !item[*key].as_array().is_some_and(|a| !a.is_empty()))
         && body_lines(item, width).len() > 1;
     let gutter = u16::from(quiet);
-    TextLayout { indent, gutter, width: width.saturating_sub(gutter) }
+    let marker = if kind(item) == "text" && r.has_children { 2.min(width) } else { 0 };
+    TextLayout { indent, gutter, marker, width: width.saturating_sub(gutter + marker) }
 }
 
 /// A row's height; a composer's follows its draft (it grows as you type, up to its `rows`); a folding row's its
@@ -155,7 +157,7 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
         return crate::ui_model::panel::composer_height_for(&r.item, draft) + 2; // TUI box rules
     }
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
-        return block_lines(&r.item, width, r.depth, unfolded(r, st)).len().clamp(1, u16::MAX as usize) as u16;
+        return block_lines(r, width, unfolded(r, st)).len().clamp(1, u16::MAX as usize) as u16;
     }
     let width = if kind(&r.item) == "text" { text_layout(r, width).width } else { width };
     lines(&r.item, width, icons)
@@ -174,11 +176,13 @@ fn body_lines(item: &Value, width: u16) -> Vec<crate::ui_model::markdown::Line> 
 /// Every line a text row (with `fold`) or message block draws, as (text, style tag, kind): the frame of a message
 /// ("top", "side", "bottom"), or its unframed "title" on a card, its body, the fold line ("fold"), and a card's
 /// padding lines ("pad"). Tags: markdown's, or "" plain.
-fn block_lines(item: &Value, width: u16, depth: usize, open: bool) -> Vec<(crate::ui_model::markdown::Line, &'static str)> {
+fn block_lines(r: &Flat, width: u16, open: bool) -> Vec<(crate::ui_model::markdown::Line, &'static str)> {
+    let item = &r.item;
     let message = kind(item) == "message";
     let (card, frame) = message_look(item, SUPPORTED);
     let framed = message && frame;
-    let inner = width.saturating_sub((depth * 2) as u16 + if framed { 2 } else { 0 } + if card { 2 } else { 0 }).max(1);
+    let inner = if message { width.saturating_sub((r.depth * 2) as u16 + if framed { 2 } else { 0 } + if card { 2 } else { 0 }) }
+        else { text_layout(r, width).width }.max(1);
     let body = body_lines(item, inner);
     let total = body.len();
     let label = fold_label(item, total, open);
@@ -832,18 +836,19 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
     // column clear on each side; its frame, if kept, is drawn inside.
     let (card, framed) = message_look(item, SUPPORTED);
     let pad = if card { 1 } else { 0 };
-    let x0 = row.x + indent + pad;
-    let w = row.width.saturating_sub(indent + 2 * pad);
+    let marker = text_layout(r, row.width).marker;
+    let x0 = row.x + indent + pad + marker;
+    let w = row.width.saturating_sub(indent + 2 * pad + marker);
     let right = x0 + w;
     let frame = if item["style"].is_string() { text_style(item, pal) } else { pal.style(Some("heading")) };
     let base = if message || item["format"] == "markdown" { Style::new().fg(pal.text) } else if item["style"].is_string() { text_style(item, pal) } else { pal.style(Some("muted")) };
     if selectable(item) { hits.rows.push((row, i)); }
-    let body_width = row.width.saturating_sub(indent + if framed { 2 } else { 0 } + 2 * pad).max(1);
+    let body_width = row.width.saturating_sub(indent + if framed { 2 } else { 0 } + 2 * pad + marker).max(1);
     let joins = if item["format"] != "markdown" && (message || item["wrap"] == true) {
         super::panel_selection::wrapped_joins(if message { item["body"].as_str().or(item["text"].as_str()) } else { item["text"].as_str() }.unwrap_or(""), body_width)
     } else { Vec::new() };
     let body_start = usize::from(card) + usize::from(message);
-    for (dy, (line, part)) in block_lines(item, row.width, r.depth, open).into_iter().skip(skip as usize).take(row.height as usize).enumerate() {
+    for (dy, (line, part)) in block_lines(r, row.width, open).into_iter().skip(skip as usize).take(row.height as usize).enumerate() {
         let y = row.y + dy as u16;
         let mut x = x0;
         if card { buf.set_style(Rect { x: row.x + indent, y, width: row.width.saturating_sub(indent), height: 1 }, Style::new().bg(pal.card)); }
@@ -901,6 +906,13 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     draw_row_inner(buf, row, r, selected && text.gutter == 0, chip, i, skip, hits, pal, icons, comp, open);
     let item = &r.item;
     let kind = kind(item);
+    if text.marker > 0 && skip == 0 && row.height > 0 {
+        let x = row.x + text.indent;
+        let style = pal.style(Some("control"));
+        let style = if selected { style.patch(pal.selected()) } else { style };
+        buf.set_string(x, row.y, truncate(if r.expanded { "▾ " } else { "▸ " }, text.marker as usize), style);
+        hits.expanders.push((Rect::new(x, row.y, text.marker, 1), i));
+    }
     if kind == "message" || fold(item).is_some() || kind == "separator" || kind == "composer" { return; }
     let joins = if kind == "text" && item["wrap"] == true && item["format"] != "markdown" {
         super::panel_selection::wrapped_joins(item["text"].as_str().unwrap_or(""), text.width)
@@ -910,7 +922,7 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     } else { lines(item, row.width, icons) };
     for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
         if selected && text.gutter > 0 { buf.set_string(row.x, row.y + dy, "▎", pal.style(Some("accent"))); }
-        let prefix = if kind == "text" { text.indent + text.gutter } else if kind == "header" { text.indent } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
+        let prefix = if kind == "text" { text.indent + text.gutter + text.marker } else if kind == "header" { text.indent } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
         let x = row.x.saturating_add(prefix).min(row.right());
         let right = hits.actions.iter().filter(|(r, _, _)| r.y == row.y + dy).map(|(r, _, _)| r.x.saturating_sub(1)).min().unwrap_or(row.right());
         let rect = Rect::new(x, row.y + dy, right.saturating_sub(x), 1);
@@ -989,7 +1001,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             let layout = text_layout(r, row.width);
             let lines=crate::ui_model::markdown::lines(text,layout.width as usize);
             for (dy,line) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){
-                let mut x=row.x+layout.indent+layout.gutter;
+                let mut x=row.x+layout.indent+layout.gutter+layout.marker;
                 for (t,st) in line {
                     let style=markdown_style(base, st, pal);
                     let style=if selected {style.patch(pal.selected())}else{style};
@@ -1005,7 +1017,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             if selectable(item){hits.rows.push((row,i));}
             let layout = text_layout(r, row.width);
             let lines=if item["wrap"]==true {wrap_text(text,layout.width)}else{vec![text.into()]};
-            for (dy,text) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){buf.set_string(row.x+layout.indent+layout.gutter,y+dy as u16,truncate(text,layout.width as usize),style);}
+            for (dy,text) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){buf.set_string(row.x+layout.indent+layout.gutter+layout.marker,y+dy as u16,truncate(text,layout.width as usize),style);}
         },
         k => {
             let base = if selected { pal.selected() } else { Style::new() };
@@ -1271,6 +1283,27 @@ mod tests {
             s.trim_end().to_string()
         };
         (0..area.height).map(line).collect()
+    }
+
+    #[test]
+    fn text_parents_reserve_marker_width_for_height_paint_and_copy() {
+        for markdown in [false, true] { for expanded in [false, true] {
+            let value = Arc::new(json!({"items":[{"type":"text","id":"parent","text":"abcd efgh ijkl","wrap":true,
+                "format":if markdown {"markdown"} else {"plain"},"expanded":expanded,"children":[{"text":"child"}]}]}));
+            let area = Rect::new(0, 0, 14, 8);
+            let mut buf = Buffer::empty(area);
+            let pal = Palette::default();
+            let mut st = State::default();
+            let hits = render(&mut buf, area, &value, &mut st, false, &pal, &Icons::default(), None);
+            assert_eq!(buf[(0, 0)].symbol(), if expanded {"▾"} else {"▸"});
+            assert_eq!(buf[(0, 0)].fg, pal.style(Some("control")).fg.unwrap());
+            assert_eq!(buffer_line(&buf, area, 0).trim_end(), format!("{} abcd efgh", if expanded {"▾"} else {"▸"}));
+            assert_eq!(buffer_line(&buf, area, 1).trim_end(), "  ijkl");
+            assert_eq!(row_lines(&super::rows(&value, &st)[0], &st, area.width, &Icons::default()), 2, "height must use width minus the two-cell marker");
+            assert_eq!(hits.expanders[0], (Rect::new(0, 0, 2, 1), 0));
+            assert!(hits.text.lines.iter().take(2).all(|line| line.cells.iter().all(|(x, _)| *x >= 2)), "copy excludes marker");
+            assert_eq!(super::rows(&value, &st).len(), if expanded {2} else {1});
+        }}
     }
 
     #[test]

@@ -444,6 +444,31 @@ test("column action cells run commands, array menus and preserve plain row click
   click("Plain"); expect(a.zoomed).toBe("p");
 });
 
+test("text parents reserve a control marker in wrapping and toggle on its hit", async () => {
+  mockRenderer();
+  const { App, Screen, drawRow } = await import("./app");
+  const { Palette } = await import("./theme");
+  for (const markdown of [false, true]) for (const expanded of [false, true]) {
+    const screen = new Screen({} as any, {});
+    const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;
+    a.pal = new Palette({}, false);
+    a.ws.entries.set("view/p", { kind: "panel", items: [{ id: "parent", type: "text", text: "abcd efgh ijkl", wrap: true,
+      format: markdown ? "markdown" : "plain", expanded, command: "client.panel", args: { action: "unknown" }, children: [{ text: "Child" }] }] });
+    const rows = m.rows(a.panelValue("p")), row = rows[0];
+    const writes: { s: string; x: number; y: number; fg: unknown }[] = [], hits: any[] = [];
+    const buf = { drawText: (s: string, x: number, y: number, fg: unknown) => writes.push({ s, x, y, fg }), fillRect() {} };
+    const height = drawRow(a, buf as any, { x: 0, y: 0, w: 14, h: 8 }, row, false, 0, (x, w, chip, y = 0, column) => hits.push({ x, w, chip, y, column, i: 0 }));
+    expect(height).toBe(2);
+    const marker = writes.find(w => w.s === (expanded ? "▾ " : "▸ "));
+    expect(marker).toEqual({ s: expanded ? "▾ " : "▸ ", x: 0, y: 0, fg: a.pal.color("control") });
+    expect(writes.some(w => w.x === 2 && w.y === 1 && w.s.includes("ijkl"))).toBe(true);
+    a.listed.set("p", { rows, hits, area: { x: 0, y: 0, w: 14, h: 8 } } as any);
+    (screen as any).click("p", "p", { button: 0, x: 0, y: 0 }, {});
+    expect(a.state("p").open.parent).toBe(!expanded);
+    expect(a.message).not.toContain("unknown");
+  }
+});
+
 test("current labels retain bold in wrapped and ordinary renderer paths, including selection", async () => {
   mockRenderer();
   const { drawRow } = await import("./app");

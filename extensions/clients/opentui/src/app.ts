@@ -1003,6 +1003,8 @@ export class Screen extends Renderable {
       if (!hit || !dv) return;
       const st = a.state(`${key}#detail`);
       st.sel = hit.i;
+      const row = detail.rows[hit.i];
+      if (e.button === 0 && hit.column === undefined && hit.chip === undefined && m.kind(row.item) === "text" && row.has_children && e.x >= hit.x + row.depth * 2 && e.x < hit.x + row.depth * 2 + 2) { st.open[row.id] = !row.expanded; return; }
       if (hit.column !== undefined && e.button === 0) { st.manual = false; a.columnAction(detail.rows[hit.i].item.column_actions[hit.column], ctx, e); return; }
       if (hit.chip !== undefined) st.chip = hit.chip;
       if (e.button === 0) a.valueKey(`${key}#detail`, dv.value, "Enter", ctx);
@@ -1015,6 +1017,7 @@ export class Screen extends Renderable {
     const st = a.state(key);
     st.sel = hit.i;
     const row = listed!.rows[hit.i];
+    if (e.button === 0 && hit.column === undefined && hit.chip === undefined && m.kind(row.item) === "text" && row.has_children && e.x >= hit.x + row.depth * 2 && e.x < hit.x + row.depth * 2 + 2) { st.open[row.id] = !row.expanded; return; }
     if (hit.column !== undefined && e.button === 0) { st.manual = false; a.columnAction(row.item.column_actions[hit.column], ctx, e); return; }
     if (hit.chip !== undefined) st.chip = hit.chip;
     else if (m.kind(row.item) === "composer") st.chip = 0;  // the text area: click to type
@@ -1496,11 +1499,16 @@ function drawMarkdownLine(buf: OptimizedBuffer, x: number, y: number, w: number,
   }
 }
 
+const textLayout = (r: m.Row, w: number) => {
+  const indent = Math.min(r.depth * 2, w), marker = r.has_children ? Math.min(2, w - indent) : 0;
+  return { indent, marker, width: Math.max(0, w - indent - marker) };
+};
+
 const rowHeight = (r: m.Row, w: number) =>
   m.kind(r.item) === "composer" ? composerHeight(r.item)
     : m.kind(r.item) === "message" ? messageLines(r.item, w - r.depth * 2).length
-    : m.kind(r.item) === "text" && r.item.format === "markdown" ? Math.max(1, m.markdownLines(clean2(r.item.text), Math.max(1, w - r.depth * 2)).length)
-    : m.kind(r.item) === "text" && r.item.wrap === true ? wrapText(clean2(r.item.text), Math.max(1, w - r.depth * 2)).length
+    : m.kind(r.item) === "text" && r.item.format === "markdown" ? Math.max(1, m.markdownLines(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length)
+    : m.kind(r.item) === "text" && r.item.wrap === true ? wrapText(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length
     : m.kind(r.item) === "separator" ? 1 : 1 + (typeof r.item.description === "string" && r.item.description ? 1 : 0);
 
 const clean2 = (s: any) => String(s ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
@@ -1612,7 +1620,9 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   }
   if (k === "text" && it.format === "markdown") {
     // Formatted text (feature markdown): the shared layout, styled through the palette.
-    const lines = m.markdownLines(clean2(it.text), Math.max(1, r.w - indent));
+    const layout = textLayout(row, r.w);
+    x = r.x + layout.indent + layout.marker;
+    const lines = m.markdownLines(clean2(it.text), Math.max(1, layout.width));
     const base = p.style(it.style ?? null);
     const inverse = selected && !p.maybe("selection");
     lines.slice(0, r.h).forEach((l, j) => {
@@ -1620,17 +1630,21 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
       drawMarkdownLine(buf, x, r.y + j, Math.max(0, end - x), l, p, base, undefined, inverse,
         selected && !inverse ? p.maybe("selection_text") ?? undefined : undefined);
     });
+    if (layout.marker) text(buf, r.x + layout.indent, r.y, row.expanded ? "▾ " : "▸ ", p.color("control"));
     hit(r.x, r.w);
     return Math.min(lines.length, Math.max(1, r.h));
   }
   if (k === "text" && it.wrap === true) {
-    const lines = wrapText(clean2(it.text), Math.max(1, r.w - indent));
+    const layout = textLayout(row, r.w);
+    x = r.x + layout.indent + layout.marker;
+    const lines = wrapText(clean2(it.text), Math.max(1, layout.width));
     const [fg, attr] = labelStyle(p, it, "muted");
     lines.slice(0, r.h).forEach((l, j) => {
       if (selected) buf.fillRect(r.x, r.y + j, r.w, 1, p.maybe("selection") ?? p.bg);
       const inverse = selected && !p.maybe("selection");
       text(buf, x, r.y + j, l, selected && !inverse ? p.maybe("selection_text") ?? fg : fg, undefined, inverse ? attr | TextAttributes.INVERSE : attr);
     });
+    if (layout.marker) text(buf, r.x + layout.indent, r.y, row.expanded ? "▾ " : "▸ ", p.color("control"));
     hit(r.x, r.w);
     return Math.min(lines.length, Math.max(1, r.h));
   }
@@ -1655,7 +1669,10 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   }
   if (selected) buf.fillRect(r.x, r.y, r.w, 1, bg ?? p.bg);
   let label = "";
-  if (row.has_children && k !== "header") label += row.expanded ? "▾ " : "▸ ";
+  if (row.has_children && k !== "header") {
+    if (k === "text") { text(buf, x, r.y, row.expanded ? "▾ " : "▸ ", p.color("control")); x += 2; }
+    else label += row.expanded ? "▾ " : "▸ ";
+  }
   if (k === "toggle") label += it.checked ? "[x] " : "[ ] ";
   const icon = iconText(a, it.icon);
   if (icon) label += icon + " ";
