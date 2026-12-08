@@ -435,16 +435,23 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
 
 
 def reply_block(eid, value, names, receipts, view):
-    """Compatibility disclosure: first-line preview, full unchanged body and full source-copy payload.
-
-    Generic items paint the disclosure in existing clients. Keeping the full body avoids losing a clipped first
-    line or breaking Markdown context; the preview repeats until the client's optional inline-fold shape lands.
-    """
+    """One whole-text inline fold; preserve heterogeneous/native non-text rendering as a disclosure."""
     rendered = message_rows(eid, value, names, receipts, True, None, "hide", view["summary"], view["history_label"])
     head, body = rendered[0], rendered[1:]
     content = value.get("content") if isinstance(value.get("content"), list) else []
     source = next((block["text"] for block in content if isinstance(block, dict)
                    and block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip()), "")
+    text_only = all(isinstance(block, dict) and
+                    (block.get("type") in THOUGHT_BLOCKS or block.get("type") in TOOL_CALL_BLOCKS or
+                     block.get("type") == "text" and isinstance(block.get("text"), str)) for block in content)
+    formats = {row.get("format") for row in body}
+    if source and text_only and not value.get("quoted") and len(formats) == 1:
+        whole = plain("\n".join(block["text"] for block in content if block.get("type") == "text" and block["text"].strip()))
+        text_row = {"id": "m:" + eid, "type": "text", "focusable": True, "text": whole, "wrap": True, "style": "plain",
+                    **({"format": "markdown"} if formats == {"markdown"} else {}),
+                    **({"copy": head["copy"], "menu": [{"label": "Copy source", "command": "client.copy"}]} if "copy" in head else {})}
+        # Optional fields: clients without folding show this same full text; unknown styles use standard folding.
+        return dict(text_row, fold=1, fold_style="inline", expanded=True)
     first = next((line for line in source.split("\n") if line.strip()), "writing…" if value.get("final") is False else "Assistant message")
     label = clip(plain(first), 512)
     return {"id": "m:" + eid, "type": "item", "focusable": True, "text": label, "style": "plain",

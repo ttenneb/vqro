@@ -179,7 +179,7 @@ class TranscriptRows(unittest.TestCase):
         texts = [r.get("text") for r in self.rows()]
         self.assertIn("quoting alice (claimed)", texts)
         published = [r.get('text') for r in all_rows(self.rows())]
-        self.assertLess(published.index("Let me look."), published.index("First the CI log."), "body remains below its first-line label")
+        self.assertIn('Let me look.\nFirst the CI log.', published, 'whole reply is one row without a repeated label')
 
     def test_you_only_for_the_owner_principal_and_the_actor_is_shown(self):
         names = agent_transcript.Names({}, "r2", owner="p:owner")
@@ -403,7 +403,7 @@ class TranscriptRows(unittest.TestCase):
     def test_the_agents_work_sits_in_its_labelled_block(self):
         """Mockup Screens A and C: an Activity continues the agent's block, or the reply's label moves above it."""
         texts = [r.get("text") for r in self.rows()]
-        i = texts.index("Let me look.")
+        i = texts.index("Let me look.\nFirst the CI log.")
         self.assertLess(texts.index('Activity · 4.8s · 2 tools · 1 failed'), i, 'one summary is at the top')
         self.assertIn('First the CI log.', json.dumps(self.rows()))
         work_first = {("tool", "t1"): dict(CONVERSATION[("tool", "t1")], position=1),

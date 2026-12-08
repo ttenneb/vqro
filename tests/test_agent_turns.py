@@ -51,18 +51,17 @@ class TurnProjection(unittest.TestCase):
         self.values['message', 'next'] = {'position': 9, 'role': 'assistant', 'content': text('Next reply')}
         self.assertEqual(sum(row.get('id', '').startswith('turn:') for row in self.rows()), 2)
 
-    def test_generic_first_line_disclosures_keep_the_whole_source_body(self):
+    def test_inline_disclosures_keep_the_whole_source_body(self):
         row = next(row for row in self.rows() if row.get('id') == 'm:one')
-        self.assertEqual(row['text'], 'First reply')
+        self.assertEqual(row['text'], 'First reply\nrest of first')
         self.assertTrue(row['expanded'])
         self.assertEqual(row['copy'], t.text_of(self.values['message', 'one']))
-        self.assertEqual(row['type'], 'item', 'generic compatibility row paints the disclosure')
-        self.assertIn('First reply', [child.get('text') for child in row['children']])
-        self.assertIn('rest of first', [child.get('text') for child in row['children']])
+        self.assertEqual(row['type'], 'text')
+        self.assertNotIn('children', row)
         self.values['message', 'two']['content'] = text('Single line')
         row = next(row for row in self.rows() if row.get('id') == 'm:two')
         self.assertEqual(row['text'], 'Single line')
-        self.assertTrue(row['children'], 'even a one-line message keeps a disclosure affordance')
+        self.assertEqual((row['fold'], row['fold_style']), (1, 'inline'), 'even a one-line message keeps a disclosure affordance')
 
     def test_mixed_show_steps_stay_inline_and_summary_kind_stays_at_top(self):
         rows = self.rows(thinking='show', tools='show')
@@ -116,19 +115,37 @@ class TurnProjection(unittest.TestCase):
         self.assertTrue(all(action['args']['row'] in tool_ids for row in thinking['items']
                             for action in row.get('actions', []) if action['command'] == 'agents.tools'))
 
+    def test_inline_fold_is_whole_reply_optional_and_expanded_by_default(self):
+        self.values['message', 'one']['content'] = text('First line\n\n**whole body**', markdown=True)
+        row = next(r for r in self.rows() if r.get('id') == 'm:one')
+        self.assertEqual((row['type'], row['fold'], row['fold_style'], row['expanded']), ('text', 1, 'inline', True))
+        self.assertEqual(row['text'], 'First line\n\n**whole body**')
+        self.assertEqual(row['copy'], row['text'])
+        self.assertNotIn('children', row)
+        self.assertNotIn('requires', row, 'fold is an optional hint, not a mandatory client capability')
+        self.assertNotIn('fallback', row, 'old clients ignore fold and show this same whole text')
+
+    def test_non_text_and_mixed_formats_keep_existing_rendering(self):
+        self.values['message', 'one']['content'] = [*text('before'), {'type': 'image', 'mime': 'image/png'}, *text('after', markdown=True)]
+        row = next(r for r in self.rows() if r.get('id') == 'm:one')
+        self.assertEqual(row['type'], 'item')
+        self.assertEqual([r['text'] for r in row['children']], ['before', '[image: image/png]', 'after'])
+        self.assertEqual(row['children'][-1]['format'], 'markdown')
+
     def test_context_sensitive_markdown_and_truncated_previews_keep_full_body(self):
         for body in ('**Opening\nstill bold**', '| a | b |\n|---|---|\n| x | y |', 'x' * 900 + '\nrest'):
             with self.subTest(body=body[:20]):
                 self.values['message', 'one']['content'] = text(body, markdown=True)
                 row = next(r for r in self.rows() if r.get('id') == 'm:one')
                 self.assertEqual(row['copy'], body)
-                self.assertTrue(any(child.get('format') == 'markdown' and child.get('text') == body for child in row['children']))
+                self.assertEqual((row['format'], row['text']), ('markdown', body))
+                self.assertNotIn('children', row)
 
     def test_recursive_budget_and_markdown_structures_remain_whole(self):
         code = '```python\nprint(1)\n```'
         self.values['message', 'one']['content'] = [{'type': 'thought', 'text': 'SECOND THINKING'}, *text(code, markdown=True)]
         row = next(r for r in self.rows() if r.get('id') == 'm:one')
-        self.assertTrue(any(child.get('format') == 'markdown' and code in child.get('text', '') for child in row['children']))
+        self.assertEqual((row['format'], row['text']), ('markdown', code))
         self.values.update({('message', f'large{i}'): {'position': i + 10, 'role': 'assistant', 'content': text('first\n' + 'x' * 20000)} for i in range(40)})
         self.assertLessEqual(len(json.dumps(self.rows(), ensure_ascii=False).encode()), t.BUDGET)
         hidden = json.dumps(self.rows(thinking='hide', tools='hide'))

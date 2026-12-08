@@ -28,7 +28,7 @@ class ViewModes(unittest.TestCase):
     def rows(self, values=None, **settings):
         values = self.values if values is None else values
         return source.base(transcript.rows({key: (1, value) for key, value in values.items()}, self.names,
-                                           view=transcript.view_settings(settings), cwd='/work'))
+                                           view=transcript.view_settings(settings), cwd='/work'), features=('fold',))
 
     def test_human_default_summary_and_saved_show_remain_distinct_on_read(self):
         self.assertEqual(transcript.DEFAULT_VIEW['tools'], 'summary')
@@ -139,7 +139,8 @@ class ViewModes(unittest.TestCase):
                 if role == 'assistant':
                     reply = next(row for row in rows if row.get('id') == 'm:long')
                     self.assertTrue(reply['expanded'])
-                    self.assertEqual(len(reply['children']), transcript.FOLD_LINES + 3)
+                    self.assertEqual(reply['text'], body)
+                    self.assertEqual((reply['fold'], reply['fold_style']), (1, 'inline'))
                 else:
                     fold = next(row for row in source.all_rows(rows) if row.get('id') == 'f:long')
                     self.assertEqual(len(fold['children']), 3)
@@ -151,8 +152,8 @@ class ViewModes(unittest.TestCase):
                                                   'content': source.text(body, format='markdown')}})
         reply = next(row for row in rows if row.get('id') == 'm:markdown')
         self.assertTrue(reply['expanded'])
-        self.assertEqual(reply['children'][0]['text'], body)
-        self.assertEqual(reply['children'][0]['format'], 'markdown')
+        self.assertEqual(reply['text'], body)
+        self.assertEqual(reply['format'], 'markdown')
 
     def test_markdown_blocks_retain_source_within_one_reply_disclosure(self):
         first = '\n'.join('first ' + str(i) for i in range(20))
@@ -217,7 +218,7 @@ class ViewModes(unittest.TestCase):
                                                      'content': source.text(body, format='markdown')}})
                 row = next(row for row in source.all_rows(rows) if row.get('format') == 'markdown')
                 self.assertEqual(row['text'], body)
-                self.assertNotIn('fold', row)
+                self.assertEqual((row['fold'], row['fold_style']), (1, 'inline'))
                 self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), transcript.BUDGET)
                 self.assertNotIn('omitted (pane limit)', json.dumps(rows))
 
