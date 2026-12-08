@@ -14,6 +14,53 @@ from vqro_testing import (canonical, digest, fingerprint, process_identity, rele
 POLICY_KEY = "doc/settings/testing.require_unit"
 
 
+def installed_coverage_gaps(rows, snapshot):
+    """All enabled declarations, not the changed subset; None means not established.
+
+    Derive from receipt checks (including legacy wording), never from an absent
+    field or missing test row. This disclosure does not change finish policy.
+    """
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get('entries'), dict):
+        return None
+    facts = snapshot.get('extensions', {})
+    if not isinstance(facts, dict):
+        return None
+    enabled = {}
+    for key, entry in snapshot['entries'].items():
+        if not key.startswith('extension/'):
+            continue
+        value = entry.get('value') if isinstance(entry, dict) else None
+        name = key.removeprefix('extension/')
+        fact = facts.get(name, {})
+        if not isinstance(value, dict) or not isinstance(fact, dict):
+            return None
+        if value.get('enabled') is not False and fact.get('enabled') is not False:
+            enabled[name] = value
+    tests = {}
+    for check in rows:
+        if not check['id'].startswith('tests/'):
+            continue
+        name = check['id'].removeprefix('tests/')
+        if name in enabled:
+            if name in tests:
+                return None  # Contradictory/duplicate checks cannot establish a total.
+            tests[name] = check
+    if set(tests) != set(enabled):
+        return None
+    gaps = []
+    for name, check in sorted(tests.items()):
+        if check['status'] != 'skip':
+            continue
+        why = str(check.get('evidence') or '')
+        if why.startswith('no tests installed'):
+            gaps.append(extension_label(name, enabled[name]) + ' has no tests installed')
+        elif ' has no tests installed' in why:
+            gaps.append(why.removesuffix('; no coverage'))
+        else:
+            return None  # A legacy skipped test is not necessarily a no-tests check.
+    return gaps
+
+
 def rpc_launches(snapshot):
     """Per-process bridge reports; absent, old and unavailable bridges never establish loading."""
     launches = []
@@ -308,6 +355,8 @@ class SetupStore:
                 if suite == "unit" and result.get("tests_enabled") is not True:
                     assessed.update(state="unverified", why="installed tests were disabled or not attested; not completion evidence")
                     return assessed
+                if suite == "unit":
+                    assessed['coverage_gaps_total'] = installed_coverage_gaps(result['rows'], snapshot)
                 if suite == "unit" and verdict == "pass":
                     tests = {r.get("subject"): r for r in result.get("rows", []) if str(r.get("id", "")).startswith("tests/")}
                     gaps, unfinished = [], []
@@ -392,7 +441,8 @@ class SetupStore:
                 "unit": unit, "integration": integration, "performance": performance,
                 "rpc_testing": {"principal": rpc_principal, "launches": rpc_launches(snapshot), "lookup_error": snapshot.get("rpc_lookup_error"),
                                 "verified": rpc_principal is not None and scope_notice is None},
-                "finish_ok": bool(finish), "not_verified_reasons": list(dict.fromkeys(reasons)), "coverage_gaps": unit.get("coverage_gaps", [])}
+                "finish_ok": bool(finish), "not_verified_reasons": list(dict.fromkeys(reasons)), "coverage_gaps": unit.get("coverage_gaps", []),
+                "coverage_gaps_total": unit.get("coverage_gaps_total")}
 
     def skip(self, value, snapshot, suite, reason):
         if suite != "integration" or not isinstance(reason, str) or not reason.strip() or len(reason) > 300:

@@ -734,6 +734,62 @@ class SetupTests(unittest.TestCase):
         self.assertIn(expected, json.dumps(unit.setup_page(status)))
         self.assertTrue(status['finish_ok'])
 
+    def test_zero_changed_gaps_still_discloses_installed_total_from_legacy_receipt(self):
+        self.record(coverage=False)
+        with self.store.locked():
+            state = self.store.read()
+            state['changed_extensions'] = []
+            shared.write_receipt(state, self.store.path)
+        status = self.store.skip(self.value(), self.snapshot, 'integration', 'explicit fixture skip')
+        self.assertEqual(status['coverage_gaps'], [])
+        self.assertIn('coverage_gaps_total', status)
+        self.assertEqual(status['coverage_gaps_total'], ['the sample extension has no tests installed'])
+        self.assertTrue(status['finish_ok'], 'installed total is disclosure, not a new finish gate')
+        page = json.dumps(unit.setup_page(status))
+        self.assertIn('0 of the extensions changed since the last check have no tests', page)
+        self.assertIn('1 installed extension has no tests in total', page)
+        self.assertIn('the sample extension has no tests installed', page)
+
+    def test_total_counts_all_enabled_receipt_gaps_with_labels_not_the_changed_scope(self):
+        snapshot = {'entries': {
+            'extension/alpha': {'value': {'kind': 'provider', 'description': 'Terminals in alpha-core.'}},
+            'extension/beta': {'value': {}},
+            'extension/off': {'value': {'enabled': False}},
+            'extension/observed-off': {'value': {}}},
+            'extensions': {'observed-off': {'enabled': False}}}
+        rows = [shared.row('tests', name, 'skip', 'no tests installed: no coverage')
+                for name in ('beta', 'alpha', 'off', 'observed-off')]
+        expected = ['the alpha extension (backend: Terminals in alpha-core) has no tests installed',
+                    'the beta extension has no tests installed']
+        self.assertEqual(setup.installed_coverage_gaps(rows, snapshot), expected)
+        rows[0]['evidence'] = 'the beta extension (UI: Widgets) has no tests installed; no coverage'
+        expected[1] = 'the beta extension (UI: Widgets) has no tests installed'
+        self.assertEqual(setup.installed_coverage_gaps(rows, snapshot), expected)
+        for bad_rows in (rows[1:], rows + [rows[0]],
+                         [*rows[1:], shared.row('tests', 'beta', 'skip', 'tests disabled by caller')]):
+            self.assertIsNone(setup.installed_coverage_gaps(bad_rows, snapshot))
+        for unavailable in (None, {}, {'entries': {'extension/alpha': None}},
+                            {'entries': {'extension/alpha': {'value': {}}}, 'extensions': None}):
+            self.assertIsNone(setup.installed_coverage_gaps(rows, unavailable))
+
+    def test_total_zero_needs_complete_current_receipt_and_unknown_never_becomes_zero(self):
+        self.assertIsNone(self.status()['coverage_gaps_total'])
+        path, receipt = self.record()
+        self.assertEqual(self.status()['coverage_gaps_total'], [])
+        receipt['rows'] = receipt['rows'][:1]  # Legacy/incomplete: no tests row at all.
+        receipt['counts'] = {s: sum(r['status'] == s for r in receipt['rows']) for s in shared.STATUSES}
+        shared.write_receipt(receipt, path)
+        self.assertIsNone(self.status()['coverage_gaps_total'])
+        self.assertEqual(self.status()['unit']['state'], 'pass', 'unknown total cannot demote Unit evidence')
+        self.assertIn('no tests in total: unknown', json.dumps(unit.setup_page(self.status())))
+        self.assertIsNone(unit.error_status('checker unavailable')['coverage_gaps_total'])
+
+    def test_total_is_disclosed_even_for_current_failed_unit_and_unknown_when_stale(self):
+        self.record(verdict='fail', coverage=False)
+        self.assertEqual(self.status()['coverage_gaps_total'], ['the sample extension has no tests installed'])
+        (self.ext / 'sample.py').write_text('# another setup\n')
+        self.assertIsNone(self.status()['coverage_gaps_total'])
+
     def test_coverage_gaps_warn_but_do_not_turn_a_unit_pass_into_a_finish_block(self):
         self.record(coverage=False)
         status = self.store.skip(self.value(), self.snapshot, "integration", "explicit unit-only change")

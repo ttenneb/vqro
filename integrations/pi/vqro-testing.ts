@@ -16,6 +16,7 @@ type Status = {
   policy_state?: "on" | "off" | "unknown";
   instance: { socket: string | null; state_dir: string | null; extensions_dir: string; epoch: string | null };
   coverage_gaps: string[];
+  coverage_gaps_total?: string[] | null; // Absent in older checker responses: unknown, not zero.
   unit: { state: string; receipt: string | null; verdict: unknown; current?: boolean; exception: null | {
     reason: string; setup_id: string; generation: number; accepted_by: string;
   } };
@@ -43,8 +44,10 @@ function policyEnvelope(value: any): Policy | undefined {
 function isErrorStatus(value: any): boolean {
   const exact = (object: any, keys: string[]) => object !== null && typeof object === "object" && !Array.isArray(object) &&
     Object.keys(object).length === keys.length && keys.every(key => Object.hasOwn(object, key));
+  const totalKeys = value && Object.hasOwn(value, 'coverage_gaps_total') ? ['coverage_gaps_total'] : [];
   if (!exact(value, ["kind", "version", "setup_id", "generation", "require_unit", "policy_state", "unit", "integration",
-      "performance", "finish_ok", "not_verified_reasons", "coverage_gaps", "instance", "error"]) ||
+      "performance", "finish_ok", "not_verified_reasons", "coverage_gaps", "instance", "error", ...totalKeys]) ||
+      totalKeys.length > 0 && value.coverage_gaps_total !== null ||
       value.kind !== "vqro.setup-status-error" || value.version !== 1 || value.setup_id !== null || value.generation !== 0 ||
       value.instance !== null || value.finish_ok !== false || typeof value.error !== "string" || !value.error.trim() ||
       [...value.error].length > 300 || !Array.isArray(value.coverage_gaps) || value.coverage_gaps.length !== 0 ||
@@ -91,6 +94,10 @@ function parseStatus(value: any): Status {
       !Array.isArray(value.coverage_gaps) || !value.coverage_gaps.every((item: unknown) => typeof item === "string")) {
     throw new Error("invalid setup instance or coverage gaps");
   }
+  if (value.coverage_gaps_total !== undefined && value.coverage_gaps_total !== null &&
+      (!Array.isArray(value.coverage_gaps_total) || !value.coverage_gaps_total.every((item: unknown) => typeof item === 'string'))) {
+    throw new Error('invalid installed coverage gaps total');
+  }
   for (const receipt of [value.unit.receipt, value.integration.receipt]) {
     if (receipt !== null && (typeof receipt !== "string" || !receipt)) throw new Error("invalid receipt reference");
   }
@@ -115,7 +122,7 @@ function token(status: Status): string {
 }
 
 function summary(status?: Status, error?: string): string {
-  if (!status) return `Setup change: Unit NOT VERIFIED (${error || "checker unavailable"})`;
+  if (!status) return `Setup change: Unit NOT VERIFIED (${error || "checker unavailable"}); changed-extension no-tests gaps: unknown; installed extensions with no tests in total: unknown`;
   const verdict = status.unit.state === "pass" && status.unit.current === true ? "PASS" : status.unit.state === "fail" ? "FAIL" : "NOT VERIFIED";
   const older = "NOT VERIFIED: result is from an older setup";
   const receipt = (status.unit.receipt ? `receipt ${status.unit.receipt}` : "no current receipt") +
@@ -125,7 +132,13 @@ function summary(status?: Status, error?: string): string {
     (status.integration.receipt ? ` (receipt ${status.integration.receipt})` : "") +
     (status.integration.skip_reason ? `: ${status.integration.skip_reason}` : "");
   const scope = status.not_verified_reasons.find(reason => reason === "NOT VERIFIED: rule not active for vqro-launched Pi agents yet");
-  const gaps = status.coverage_gaps.length ? ` [Coverage gaps: ${status.coverage_gaps.join("; ")}]` : "";
+  const changed = status.coverage_gaps.length;
+  const total = status.coverage_gaps_total;
+  const counts = `${changed} of the extensions changed since the last check ${changed === 1 ? 'has' : 'have'} no tests; ` +
+    (total == null ? 'installed extensions with no tests in total: unknown (no complete current Unit receipt)' :
+      `${total.length} installed ${total.length === 1 ? 'extension has' : 'extensions have'} no tests in total`);
+  const gaps = ` [${counts}]` + (changed ? ` [Coverage gaps: ${status.coverage_gaps.join("; ")}]` : '') +
+    (total?.length ? ` [Installed coverage gaps: ${total.join('; ')}]` : '');
   return `Setup change: ${scope ? `[${scope}] · ` : ""}Unit ${verdict}${gaps} (${receipt}); Integration ${integration}; ${status.finish_ok ? "finish evidence accepted" : "NOT VERIFIED: finish refused"}` +
     (status.unit.exception ? `; human exception: ${status.unit.exception.reason}` : "") +
     (policyState(status) === "OFF" ? "; Unit requirement OFF" : policyState(status) === "UNKNOWN" ? "; Unit policy UNKNOWN" : "") +

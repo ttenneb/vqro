@@ -30,7 +30,7 @@ The backend's actual finish assessment remains authoritative; this wording does 
 ## In every state
 
 - Show failed, missing, skipped, pending, unverified and can't-tell results prominently. A future receipt filename alone is not a completed result.
-- Coverage gaps are disclosed but do not independently block finishing. Never describe missing coverage as tested.
+- Disclose both no-tests counts: extensions changed since the last check (`coverage_gaps`) and enabled installed extensions in total (`coverage_gaps_total`). They are different scopes; zero changed gaps does not mean zero installed gaps. Include the labelled names from details. A null/absent total is unknown, never zero. Neither disclosure independently blocks finishing. Never describe missing coverage as tested.
 - Performance is recommended only for rendering, input, streams, publishing or startup changes; use downtime/background. It never blocks completion.
 - Do not launch paid/model calls or blindly replay a check after a lost response. Inspect existing evidence first.
 

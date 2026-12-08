@@ -185,7 +185,19 @@ When required, an off/missing/failed testing extension also blocks finish unless
 changes are not tracked while it is off. The built-in recovery surface can make the extension accessible for an
 explicit owner action; stale exceptions are never carried across setup changes. Performance recommendations
 and results never gate finish. A Unit pass with no installed tests remains a pass;
-`coverage_gaps` and the Testing page make that missing coverage visible without silently claiming it was tested.
+`coverage_gaps` retains its existing meaning: missing coverage among extensions changed since the last check,
+which is the scope used by the testing rule. It is **not** the installed total.
+The additive `coverage_gaps_total` is a separate list of labelled enabled installed extensions with no tests,
+derived from every `tests/<name>` no-tests check in the current recorded Unit receipt, independent of the changed
+subset and Unit verdict. Its length is the total; an empty list establishes zero. Disabled extensions are excluded.
+Both lists use extension labels (including declared kind/purpose), not claims about similarly named applications.
+The agent summary and Settings → Testing show both counts separately; total-gap names remain available in JSON,
+the summary and the Testing page. These disclosures do not add a finish gate or change receipt verdicts.
+
+No new receipt field is required: legacy no-tests check wording is derived the same way. Missing/stale receipts,
+disabled/unattested tests, missing enabled-extension test rows, ambiguous skipped checks or unavailable metadata
+produce `coverage_gaps_total: null` (unknown), never an invented zero. Older checker responses without the additive
+field also display an unknown installed total. `coverage_gaps` remains unchanged for existing consumers.
 
 ```sh
 python3 extensions/testing_unit.py --setup-status --json --socket SOCKET --state-dir STATE --extensions-dir EXTENSIONS

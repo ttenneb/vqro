@@ -138,6 +138,8 @@ class PiTestingPluginTests(unittest.TestCase):
                 self.assertEqual(changed["status"]["integration"]["state"], "stale")
                 self.assertIn("the without-tests extension has no tests installed", changed["status"]["coverage_gaps"])
                 self.assertIn("Coverage gaps:", changed["summary"])
+                self.assertEqual(changed['status']['coverage_gaps_total'], ['the without-tests extension has no tests installed'])
+                self.assertIn('1 installed extension has no tests in total', changed['summary'])
                 receipts = list((state / "test-unit").glob("receipt-*.json"))
                 self.assertEqual(len(receipts), 1)
                 receipt = json.loads(receipts[0].read_text())
@@ -154,9 +156,15 @@ class PiTestingPluginTests(unittest.TestCase):
                 # Record an explicit Integration explanation through the real policy helper.
                 observed = store.read()
                 store.skip(observed["fingerprint"], snapshot, "integration", "private model-free fixture")
+                observed = store.read()
+                observed['changed_extensions'] = []
+                write_receipt(observed, store.path)
                 finished = drive("finish")
                 self.assertTrue(finished["finish_ok"], finished)
-                self.assertIn("Coverage gaps:", finished["summary"])
+                self.assertEqual(finished['status']['coverage_gaps'], [])
+                self.assertEqual(finished['status']['coverage_gaps_total'], ['the without-tests extension has no tests installed'])
+                self.assertIn('0 of the extensions changed since the last check have no tests', finished['summary'])
+                self.assertIn('1 installed extension has no tests in total', finished['summary'])
                 self.assertEqual(len(list((state / "test-unit").glob("receipt-*.json"))), 1)
                 self.assertTrue(set(methods) <= {"hello", "workspace.snapshot", "extension.list", "resource.list"})
                 # A sealed checker must not certify a missing installed setup as merely no tests.

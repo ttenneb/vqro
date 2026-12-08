@@ -271,6 +271,34 @@ else:
     expect(result.details.summary).toContain("Coverage gaps: the sample extension (backend: Terminals in sample-core) has no tests installed");
   });
 
+  test('zero changed gaps still shows all installed no-tests gaps without a new gate', async () => {
+    const gap = 'the sample extension (backend: Terminals in sample-core) has no tests installed';
+    const f = fixture(status('a', 0, { coverage_gaps: [], coverage_gaps_total: [gap] }));
+    await f.emit('session_start');
+    const result = await f.finish();
+    expect(result.details.finish_ok).toBe(true);
+    expect(result.details.summary).toContain('0 of the extensions changed since the last check have no tests');
+    expect(result.details.summary).toContain('1 installed extension has no tests in total');
+    expect(result.details.summary).toContain(gap);
+  });
+
+  test('legacy absent and explicit unknown totals are unknown, not zero; attested zero is zero', async () => {
+    for (const extra of [{}, { coverage_gaps_total: null }, { coverage_gaps_total: [] }]) {
+      const f = fixture(status('a', 0, extra));
+      await f.emit('session_start');
+      const result = await f.finish();
+      expect(result.details.finish_ok).toBe(true);
+      expect(result.details.summary).toContain('coverage_gaps_total' in extra && Array.isArray(extra.coverage_gaps_total)
+        ? '0 installed extensions have no tests in total' : 'installed extensions with no tests in total: unknown');
+    }
+  });
+
+  test('malformed installed total cannot be presented as verified evidence', async () => {
+    const f = fixture(status('a', 0, { coverage_gaps_total: 0 }));
+    await f.emit('session_start');
+    await expect(f.finish()).rejects.toThrow('no tests in total: unknown');
+  });
+
   test("RPC required-followup scope notice is not hidden by an accepted finish", async () => {
     const reason = "NOT VERIFIED: rule not active for vqro-launched Pi agents yet";
     const f = fixture(status("a", 0, { not_verified_reasons: [reason] }));

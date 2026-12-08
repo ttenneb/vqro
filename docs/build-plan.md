@@ -39,7 +39,9 @@ installation qualification are separate; existing HC environment passthrough is 
 Versioned recursive setup identity and observed generations bind recorded Unit evidence before/after a run.
 The default-off `doc/settings/testing.require_unit` policy exposes status, explicit Integration skips and current
 workspace-owner Unit exceptions; live Testing notices/settings pages disclose missing/stale/failed evidence and
-coverage gaps. No Pi runtime veto or universal prose enforcement is claimed. Integration/Performance receipts
+coverage gaps. Setup JSON, agent summaries and Settings distinguish the changed-extension gap list from the
+complete enabled installed no-tests total; legacy receipts are derived or explicitly unknown, never assumed zero.
+This is disclosure only, not another finish gate. No Pi runtime veto or universal prose enforcement is claimed. Integration/Performance receipts
 carry the same setup binding without changing their measurement rules. See `tests/test_testing_setup.py`.
 
 ## Claude Code route-1 vertical slice (2026-11-23, qualification in progress)

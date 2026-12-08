@@ -306,7 +306,7 @@ def error_status(reason, snapshot=None):
             "unit": {"state": "error", "receipt": None, "verdict": None, "exception": None},
             "integration": {"state": "unverified", "receipt": None, "skip_reason": None},
             "performance": {"state": "unverified", "recommended": True, "why": "checker unavailable"},
-            "finish_ok": False, "not_verified_reasons": reasons, "coverage_gaps": [], "instance": None, "error": text(reason)}
+            "finish_ok": False, "not_verified_reasons": reasons, "coverage_gaps": [], "coverage_gaps_total": None, "instance": None, "error": text(reason)}
 
 
 def setup_status(state_dir, extensions_dir, *, client=None, hello=None, endpoint=None, rpc_principal=None,
@@ -333,7 +333,7 @@ def notice(status):
     states = [status[suite]["state"] for suite in ("unit", "integration", "performance")]
     bad = any(state in ("fail", "error", "unverified", "missing", "stale", "pending") for state in states)
     bad = bad or bool(status["not_verified_reasons"]) or status["require_unit"] and not status["finish_ok"] or status["setup_id"] is None
-    gaps = bool(status.get("coverage_gaps"))
+    gaps = bool(status.get("coverage_gaps") or status.get('coverage_gaps_total'))
     if RPC_RULE_NOTICE in status["not_verified_reasons"]:
         label = RPC_RULE_NOTICE
     elif bad:
@@ -393,7 +393,15 @@ def setup_page(status):
     exception = status["unit"].get("exception")
     if exception:
         items.append({"type": "text", "text": f"Unit exception accepted by {exception['accepted_by']}: {exception['reason']}", "style": "warn"})
-    items += [{"type": "text", "text": "Coverage gap: " + text(gap), "style": "warn"} for gap in status.get("coverage_gaps", [])[:20]]
+    changed = status.get('coverage_gaps', [])
+    total = status.get('coverage_gaps_total')
+    items.append({'type': 'text', 'text': f"{len(changed)} of the extensions changed since the last check "
+                  + ('has' if len(changed) == 1 else 'have') + ' no tests', 'style': 'warn' if changed else 'dim'})
+    items += [{"type": "text", "text": "Coverage gap: " + text(gap), "style": "warn"} for gap in changed[:20]]
+    items.append({'type': 'text', 'text': 'Installed extensions with no tests in total: unknown (no complete current Unit receipt)'
+                  if total is None else f"{len(total)} installed " + ('extension has' if len(total) == 1 else 'extensions have')
+                  + ' no tests in total', 'style': 'warn' if total is None or total else 'dim'})
+    items += [{'type': 'text', 'text': 'Installed coverage gap: ' + text(gap), 'style': 'warn'} for gap in total or []]
     items += [{"type": "text", "text": text(reason), "style": "warn"} for reason in status["not_verified_reasons"][:20]]
     items += [{"type": "text", "text": "Performance is recommended, never a finish gate. No prose veto or universal runtime enforcement.", "style": "dim"},
               {"type": "chips", "chips": [{"text": "Run Unit", "command": "test.unit"},
