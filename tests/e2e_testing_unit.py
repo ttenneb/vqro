@@ -39,13 +39,21 @@ class Control(unittest.TestCase):
 '''
 FAIL_TEST = PASS_TEST.replace('self.assertTrue(True)', 'self.fail("intentional negative control")')
 ENV_TEST = '''import os, pathlib, unittest
+EXPECTED_PROGRAM = None
 class Control(unittest.TestCase):
     def test_no_endpoint_or_supervision_environment(self):
-        self.assertEqual(["VQRO_TEST_EXTENSIONS_DIR"], sorted(
-            k for k in os.environ if k.startswith(("VQRO_", "HC_", "HERDR_"))))
+        allowed = {"HOME", "PATH", "PYTHONIOENCODING", "VQRO_TEST_EXTENSIONS_DIR"}
+        if EXPECTED_PROGRAM is not None:
+            allowed.add("VQRO_TEST_PROGRAM")
+            self.assertEqual(EXPECTED_PROGRAM, os.environ.get("VQRO_TEST_PROGRAM"))
+        self.assertEqual(allowed, set(os.environ) - {"LC_CTYPE"})
         self.assertEqual(str(pathlib.Path(__file__).resolve().parents[2]),
                          os.environ["VQRO_TEST_EXTENSIONS_DIR"])
 '''
+
+
+def environment_test(program):
+    return ENV_TEST.replace('EXPECTED_PROGRAM = None', 'EXPECTED_PROGRAM = ' + repr(program), 1)
 
 
 class Oracle:
@@ -263,7 +271,7 @@ class PrivateCore:
                                      cwd=self.root, stdout=self.log, stderr=subprocess.STDOUT)
         wait_for(lambda: self.sock.exists() and self.call("extension.list"), "private core")
 
-    def seed(self, name, script=HEALTHY, test=None, enabled=True, badmanifest=False, needs=False):
+    def seed(self, name, script=HEALTHY, test=None, enabled=True, badmanifest=False, needs=False, argv=None):
         filename = name + ".py"
         if script is not None:
             (self.ext / filename).write_text(script)
@@ -278,7 +286,8 @@ class PrivateCore:
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "test_control.py").write_text(test)
         self.call("workspace.apply", {"ops": [{"op": "set", "key": "extension/" + name,
-                  "value": {"argv": ["python3", filename], "cwd": str(self.ext), "enabled": enabled}}],
+                  "value": {"argv": argv if argv is not None else ["python3", filename],
+                            "cwd": str(self.ext), "enabled": enabled}}],
                   "note": "independent private test control"})
 
     def settled(self, desired):
@@ -486,6 +495,10 @@ while not (pathlib.Path(os.environ["VQRO_STATE_DIR"]) / "release-control").exist
 
 
 def negative(core, oracle):
+    # Both the live CLI and reporter start with poisoned ambient selectors.
+    # Suites must receive only the runner-derived program (or no program), never these.
+    core.env.update(VQRO_TEST_PROGRAM=str(core.root / 'ambient-program-must-not-forward'),
+                    PRIVATE_SECRET='ambient-private-canary')
     core.start()
     core.seed("ctl-ok", test=PASS_TEST)
     core.seed("ctl-crash", script="raise SystemExit(1)\n")
@@ -493,11 +506,25 @@ def negative(core, oracle):
     core.seed("ctl-missing", script=None)
     core.seed("ctl-traceback", script='import sys\nprint("Traceback (most recent call last):", file=sys.stderr, flush=True)\n' + HEALTHY)
     core.seed("ctl-failtest", test=FAIL_TEST)
-    core.seed("ctl-envleak", test=ENV_TEST)
-    # Prove the exception cannot hide an endpoint or another inherited live variable.
-    environment = {"HOME": core.env["HOME"], "PATH": core.env["PATH"],
-                   "VQRO_TEST_EXTENSIONS_DIR": str(core.ext)}
-    for variable in ("VQRO_TEST_EXTENSIONS_DIR", "VQRO_SOCKET", "HC_SOCKET", "HERDR_SOCKET"):
+    declared_python = shutil.which('python3', path=core.env['PATH'])
+    if declared_python is None:
+        raise RuntimeError('private fixture declaration python3 must resolve')
+    expected_program = str(Path(declared_python).resolve())
+    core.seed("ctl-envleak", test=environment_test(expected_program))
+    # Declare the missing program atomically: never launch/rewrite a temporary
+    # Python generation, which would contaminate the terminal-startup barrier.
+    core.seed("ctl-envmissing", script=None, test=environment_test(None),
+              argv=[str(core.root / 'missing-declared-program')])
+    # Correct full environment passes; corrupting the allowed program VALUE or
+    # adding any live/unrelated variable must still fail, not merely be whitelisted.
+    environment = {"HOME": core.env["HOME"], "PATH": core.env["PATH"], "PYTHONIOENCODING": "utf-8",
+                   "VQRO_TEST_EXTENSIONS_DIR": str(core.ext), 'VQRO_TEST_PROGRAM': expected_program}
+    control = subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover', '-s', '.'],
+                             cwd=core.ext / 'tests/ctl-envleak', env=environment,
+                             capture_output=True, text=True, timeout=10)
+    oracle.check('environment control accepts exact derived program', control.returncode == 0,
+                 control.stdout + control.stderr)
+    for variable in ("VQRO_TEST_EXTENSIONS_DIR", "VQRO_TEST_PROGRAM", "VQRO_SOCKET", "HC_SOCKET", "HERDR_SOCKET", "PRIVATE_SECRET"):
         contaminated = dict(environment, **{variable: str(core.sock)})
         control = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "."],
                                  cwd=core.ext / "tests/ctl-envleak", env=contaminated,
@@ -508,7 +535,7 @@ def negative(core, oracle):
     core.seed("ctl-off", enabled=False)
     desired = {"ctl-ok": "running", "ctl-crash": "failed", "ctl-missing": "failed",
                "ctl-badmanifest": "running", "ctl-traceback": "running", "ctl-failtest": "running",
-               "ctl-envleak": "running", "ctl-needs": "running", "ctl-off": "off"}
+               "ctl-envleak": "running", "ctl-envmissing": "failed", "ctl-needs": "running", "ctl-off": "off"}
     core.settled(desired)
     wait_for(lambda: (core.state / "ext-ctl-traceback.log").exists() and
              "Traceback" in (core.state / "ext-ctl-traceback.log").read_text(), "traceback captured in log")
@@ -516,7 +543,8 @@ def negative(core, oracle):
     core.settled(dict(desired, **{"test-unit": "running"}))
     expected = {"status/ctl-ok": "pass", "tests/ctl-ok": "pass", "status/ctl-crash": "fail",
                 "manifest/ctl-badmanifest": "warn", "argv/ctl-missing": "fail", "log/ctl-traceback": "warn",
-                "tests/ctl-failtest": "fail", "tests/ctl-envleak": "pass", "deps/ctl-needs": "fail",
+                "tests/ctl-failtest": "fail", "tests/ctl-envleak": "pass", "tests/ctl-envmissing": "pass",
+                "argv/ctl-envmissing": "fail", "deps/ctl-needs": "fail",
                 "status/ctl-off": "skip"}
     before = core.snapshot()
     process = core.cli()

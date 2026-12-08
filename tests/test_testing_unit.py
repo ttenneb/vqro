@@ -356,8 +356,13 @@ class HealthChecks(unittest.TestCase):
                           f"  self.assertEqual(os.environ['VQRO_TEST_EXTENSIONS_DIR'], {str(self.extensions.resolve())!r})\n"
                           "  self.assertTrue(pathlib.Path(os.environ['HOME']).is_dir())\n")
         with patch.dict(os.environ, {"VQRO_SOCKET": "canary", "VQRO_PRINCIPAL": "secret", "HC_SOCKET": "canary",
-                                     "HERDR_ENV": "1", "HERDR_SOCKET": "canary", "PRIVATE_SECRET": "canary"}):
-            self.assertEqual(unit.tests_row("sample", self.extensions)["status"], "pass")
+                                     "HERDR_ENV": "1", "HERDR_SOCKET": "canary", "PRIVATE_SECRET": "canary",
+                                     "VQRO_TEST_PROGRAM": "ambient-must-not-forward"}):
+            # This exact-env assertion intentionally excludes PROGRAM: no declaration
+            # and an unresolved declaration must both omit it, even when ambient.
+            for declaration in (None, {"argv": [str(self.root / 'missing-declared-program')]}):
+                result = unit.tests_row("sample", self.extensions, declaration=declaration)
+                self.assertEqual(result["status"], "pass", result)
 
     def test_native_suite_gets_resolved_declared_program_not_ambient_override(self):
         self.install_test('import os, pathlib, unittest\nclass Tests(unittest.TestCase):\n'
