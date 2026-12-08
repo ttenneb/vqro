@@ -125,6 +125,15 @@ class TurnProjection(unittest.TestCase):
         self.assertNotIn('requires', row, 'fold is an optional hint, not a mandatory client capability')
         self.assertNotIn('fallback', row, 'old clients ignore fold and show this same whole text')
 
+    def test_whole_reply_preserves_whitespace_block_paragraph_boundaries(self):
+        for markdown in (False, True):
+            for middle in ('', '\n', '  \n  '):
+                with self.subTest(markdown=markdown, middle=middle):
+                    self.values['message', 'one']['content'] = [*text('before', markdown=markdown), *text(middle, markdown=markdown), *text('after', markdown=markdown)]
+                    row = next(r for r in self.rows() if r.get('id') == 'm:one')
+                    self.assertEqual(row['text'], 'before\n' + middle + '\nafter')
+                    self.assertEqual(row['text'], row['copy'])
+
     def test_non_text_and_mixed_formats_keep_existing_rendering(self):
         self.values['message', 'one']['content'] = [*text('before'), {'type': 'image', 'mime': 'image/png'}, *text('after', markdown=True)]
         row = next(r for r in self.rows() if r.get('id') == 'm:one')

@@ -446,7 +446,7 @@ def reply_block(eid, value, names, receipts, view):
                      block.get("type") == "text" and isinstance(block.get("text"), str)) for block in content)
     formats = {row.get("format") for row in body}
     if source and text_only and not value.get("quoted") and len(formats) == 1:
-        whole = plain("\n".join(block["text"] for block in content if block.get("type") == "text" and block["text"].strip()))
+        whole = plain("\n".join(block["text"] for block in content if block.get("type") == "text"))
         text_row = {"id": "m:" + eid, "type": "text", "focusable": True, "text": whole, "wrap": True, "style": "plain",
                     **({"format": "markdown"} if formats == {"markdown"} else {}),
                     **({"copy": head["copy"], "menu": [{"label": "Copy source", "command": "client.copy"}]} if "copy" in head else {})}
