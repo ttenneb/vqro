@@ -112,6 +112,10 @@ and explicit backend selection. The fake terminal record never executes its disp
 herdr-core, shell, native runtime/model or Herdr application is started. The protocol control needs POSIX Unix
 sockets; other platforms report that control skipped, not qualified. Real backend/platform/lifetime behaviour
 still belongs to the separate private native integration gate, not this simulated Unit suite.
+The native suite's named arena lives under Unit's private HOME, so the surviving Unit parent removes it even
+when the unittest child times out. Unix socket paths are checked as encoded bytes (<103); long owned roots
+refuse clearly rather than relocating outside parent custody. Normal/failure cleanup signals the whole owned
+process group independently of leader state and requires a group-empty event, escalating if necessary.
 After installation/restart, a fresh `testing_unit.py --record` run discovers all these suites from the installed
 `tests/<extension>/` directories; old receipts must not be restamped.
 A healthy status does not prove behaviour, rendering or performance; use the separate disposable integration

@@ -6,7 +6,6 @@ The Unit runner supplies the resolved declared executable, never a guessed live 
 import base64
 import json
 import os
-import signal
 import socket
 from pathlib import Path
 import subprocess
@@ -26,15 +25,18 @@ class HerdrInstalledCase(unittest.TestCase):
         cls.program = program
 
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix='vq-hu-')
+        from herdr_core_peer import suite_arena, checked_socket_path
+        self.temporary = suite_arena()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root/'runtime').mkdir(mode=0o700)
         # Never inherit a real endpoint/session, extension lifetime, hc selection or HOME.
+        hc = checked_socket_path(self.root, 'h') if os.name == 'posix' else self.root/'h'
+        core = checked_socket_path(self.root, 'v') if os.name == 'posix' else self.root/'v'
         self.env = {'HOME': str(self.root), 'PATH': os.defpath,
                     'XDG_RUNTIME_DIR': str(self.root/'runtime'),
-                    'HC_SOCKET': str(self.root/'no-hc.sock'), 'HC_SESSION': 'installed-unit-private',
-                    'VQRO_SOCKET': str(self.root/'no-vqro.sock'), 'VQRO_STATE_DIR': str(self.root/'state'),
+                    'HC_SOCKET': str(hc), 'HC_SESSION': 'installed-unit-private',
+                    'VQRO_SOCKET': str(core), 'VQRO_STATE_DIR': str(self.root/'state'),
                     'VQRO_HERDR': json.dumps([str(self.root/'never-start-backend')])}
 
     def run_program(self, *args, command=None):
@@ -49,8 +51,8 @@ class HerdrInstalledCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))
         self.assertIn(diagnostic, result.stderr)
         self.assertEqual(result.stdout, '')
-        self.assertFalse((self.root/'no-hc.sock').exists())
-        self.assertFalse((self.root/'no-vqro.sock').exists())
+        self.assertFalse(Path(self.env['HC_SOCKET']).exists())
+        self.assertFalse(Path(self.env['VQRO_SOCKET']).exists())
 
 
 class HerdrCommandGuards(HerdrInstalledCase):
@@ -81,12 +83,12 @@ class HerdrCommandGuards(HerdrInstalledCase):
 @unittest.skipUnless(os.name == 'posix' and hasattr(socket, 'AF_UNIX'), 'private Unix peer requires POSIX; no native Windows protocol claim')
 class HerdrProtocolContracts(HerdrInstalledCase):
     def test_registration_inventory_literal_stream_and_kill_reply_without_event(self):
-        from herdr_core_peer import CorePeer
+        from herdr_core_peer import CorePeer, stop_owned_group
         # Keep the private endpoint short on macOS as well as Linux.
         self.env['VQRO_SOCKET'] = str(self.root/'v')
         peer = CorePeer(self.root/'v')
         self.addCleanup(peer.close)
-        stderr = tempfile.TemporaryFile()
+        stderr = tempfile.TemporaryFile(dir=self.root)
         self.addCleanup(stderr.close)
         (self.root/'state').mkdir(mode=0o700)
         backend = Path(__file__).with_name('herdr_backend_fixture.py')
@@ -95,22 +97,9 @@ class HerdrProtocolContracts(HerdrInstalledCase):
                                    env=dict(self.env, VQRO_EXTENSION_LIFETIME='stdin'), cwd=self.root,
                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                    stderr=stderr, start_new_session=True)
-        def stop():
-            # The native stdin lifetime also ends if the Unit runner is timed out/killed.
-            # Only the process group created above; its backend is our stdio fixture.
-            if process.stdin is not None:
-                process.stdin.close()
-            if process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=5)
-        self.addCleanup(stop)
+        # Also closes the native stdin lifetime; group teardown is independent
+        # of whether its leader has already exited or exits promptly after TERM.
+        self.addCleanup(stop_owned_group, process)
         peer.accept()
         probe = peer.read()
         self.assertEqual(probe['method'], 'hello')
