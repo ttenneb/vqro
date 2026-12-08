@@ -2593,6 +2593,20 @@ impl App {
 
     /// `client.*` commands are mechanism handled here; everything else goes to the core with context.
     fn run_command(&mut self, name: &str, args: Value, ctx: Value, at: Option<Position>) {
+        // Detail row ids are local to their owner. Never retarget a stale menu to another owner's same id.
+        if matches!(name, "client.copy" | "client.panel") {
+            if let Some(owner) = ctx["panel_detail_owner"].as_str() {
+                let shown = ctx["panel"].as_str().and_then(|key| {
+                    let st = self.pstate.get(key)?;
+                    let view = ctx["panel_view"].as_str().unwrap_or(key);
+                    panel::selected_detail(&self.panel_value(view), st).map(|(id, _)| id)
+                });
+                if shown.as_deref() != Some(owner) {
+                    self.message = format!("{name}: that row is no longer shown");
+                    return;
+                }
+            }
+        }
         match name {
             "client.menu" => {
                 let place = args["where"].as_str().unwrap_or("pane").to_string();
@@ -3344,6 +3358,7 @@ impl App {
             if let Some(r) = rows.get(i) {
                 ctx["row"] = json!(r.id);
                 ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
+                if in_detail { ctx["panel_detail_owner"] = json!(container.detail_for); }
             }
         }
         if expander.is_some() {
@@ -4730,6 +4745,63 @@ mod tests {
             app.activate_overlay();
             assert_eq!(app.copied, b"\x1b]52;c;YWxwaGEgYmV0YQ==\x07", "copy uses the menu row in its original pane scope");
         }
+    }
+
+    fn detail_menu_owner_case(command: &str, change: &str) {
+        let (mut app, _) = app();
+        let owner = |id: &str, text: &str| json!({"id":id,"text":id,"detail_panel":{"items":[
+            {"id":"shared","type":"text","text":text,"children":[{"text":"Child"}],
+                "menu":[{"label":"Act","command":command,"args":if command == "client.panel" { json!({"action":"toggle"}) } else { json!({}) }}]}
+        ]}});
+        let alpha = owner("A", "Alpha");
+        let beta = owner("B", "Beta");
+        app.ws.entries.insert("view/p".into(), json!({"kind":"panel","list_detail":{"requires":["list_detail"]},"items":[alpha,beta]}));
+        app.leaves = vec!["p".into()];
+        draw_test_panel(&mut app);
+        let rect = app.hit.panels["p"].detail.as_deref().unwrap().text.lines[0].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), rect.x + 1, rect.y);
+        match change {
+            "replaced" => {
+                app.ws.entries.get_mut("view/p").unwrap()["items"] = json!([owner("B", "Beta")]);
+                app.invalidate_panel("p");
+            }
+            "removed" => {
+                app.ws.entries.get_mut("view/p").unwrap()["items"] = json!([]);
+                app.invalidate_panel("p");
+            }
+            "selected_other" => app.pstate.get_mut("p").unwrap().sel = 1,
+            "filtered_other" => app.pstate.get_mut("p").unwrap().filter = "B".into(),
+            "child_removed" => {
+                app.ws.entries.get_mut("view/p").unwrap()["items"][0]["detail_panel"]["items"] = json!([]);
+                app.invalidate_panel("p");
+            }
+            "same" => {}
+            _ => panic!("unknown case"),
+        }
+        draw_test_panel(&mut app);
+        let selected = app.pstate["p"].sel;
+        let filter = app.pstate["p"].filter.clone();
+        app.activate_overlay();
+        assert_eq!(app.pstate["p"].filter, filter, "menu activation never changes list filtering");
+        if change == "same" {
+            if command == "client.copy" { assert_eq!(app.copied, b"\x1b]52;c;QWxwaGE=\x07"); }
+            else { assert_eq!(app.pstate["p"].detail.as_deref().unwrap().open.get("shared"), Some(&true)); }
+        } else {
+            assert!(app.copied.is_empty(), "{command}/{change}: never copy Beta from another owner");
+            assert!(!app.pstate["p"].detail.as_deref().is_some_and(|st| st.open.contains_key("shared")), "{command}/{change}: never toggle in another owner");
+            assert!(!app.message.is_empty(), "refusal explains why the menu target is unavailable");
+            assert_eq!(app.pstate["p"].sel, selected, "refusal does not change list selection");
+        }
+    }
+
+    #[tokio::test]
+    async fn detail_menu_copy_refuses_replaced_or_removed_owner_and_keeps_same_owner() {
+        for change in ["replaced", "removed", "selected_other", "filtered_other", "child_removed", "same"] { detail_menu_owner_case("client.copy", change); }
+    }
+
+    #[tokio::test]
+    async fn detail_menu_toggle_refuses_replaced_or_removed_owner_and_keeps_same_owner() {
+        for change in ["replaced", "removed", "selected_other", "filtered_other", "child_removed", "same"] { detail_menu_owner_case("client.panel", change); }
     }
 
     #[tokio::test]
