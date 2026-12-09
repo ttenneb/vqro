@@ -54,7 +54,7 @@ class ThinkingTurns(unittest.TestCase):
         self.assertEqual([numbers[k] for k in [('message', 'a'), ('tool', 't1'), ('message', 'b'),
                                               ('tool', 't2'), ('message', 'c'), ('message', 'reply')]], list(range(1, 7)))
         thought = t.thinking_table(turns['a'], 'Thinking')
-        self.assertEqual([c['label'] for c in thought['columns']], ['Step', 'Time', 'Thinking', 'Link'])
+        self.assertEqual([c['label'] for c in thought['columns']], ['Step', 'Time', 'Thinking'])
         self.assertEqual([row['columns'][0] for row in thought['items']], ['1', '3', '5', '6'])
         tools = t.tools_table(t.tool_runs(self.entities())['t1'], 'Activity')
         self.assertEqual(tools['columns'][0]['label'], 'Step')

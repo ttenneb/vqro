@@ -127,15 +127,11 @@ def tool_clock(value):
     return "", None
 
 
-def link_text(value):
-    return ", ".join("Step " + str(link["number"]) for link in value.get("__links__", []))
-
-
 _ALL_LINK_TARGETS = object()  # private worst-case sizing pass, never a published action set
 
 
-def link_actions(row, value, resource, kind, available=None, cells=True):
-    """Optional cell affordance plus the same keyboard actions; plain cells remain a complete fallback."""
+def link_actions(row, value, resource, kind, available=None):
+    """The same fenced Step jumps live under Actions and the keyboard menu, never a duplicate Link cell."""
     if not resource or not value.get("__links__"):
         return
     actions = []
@@ -150,10 +146,8 @@ def link_actions(row, value, resource, kind, available=None, cells=True):
         actions.append({"text": "Step " + str(link["number"]), "command": command, "args": args})
     if not actions:
         return
-    if cells:
-        row["column_actions"] = [None] * (len(row["columns"]) - 1) + [actions[0] if len(actions) == 1 else actions]
-        row["column_styles"][-1] = "link"
     row["actions"] = row.get("actions", []) + actions
+    row["menu"] = row.get("menu", []) + [{"label": action["text"], **action} for action in actions]
 
 
 def plural(n):
@@ -827,9 +821,6 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=
         row["columns"].insert(4, clock)
         row["column_styles"].insert(4, "dim")
         row["column_sort"].insert(4, stamp)
-        row["columns"].append(link_text(value))
-        row["column_styles"].append("dim")
-        row["column_sort"].append(link_text(value))
         link_actions(row, value, resource, "tools", available)
         row.pop("badges", None)  # status/time/size are cells, not distant right-aligned chips
         children.append(row)
@@ -849,8 +840,8 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=
         left = len(children) - len(kept)
         kept.insert(0, {"type": "text", "style": "dim",
                         "text": f"… {left} earlier {'step' if left == 1 else 'steps'} not shown here (pane limit)"})
-    children = [{"id": "gh:" + tools[0][0], "text": "Step · Tool · Target · Status · Time · Duration · Output · Link · Actions",
-                 "columns": ["Step", "Tool", "Target", "Status", "Time", "Duration", "Output", "Link"],
+    children = [{"id": "gh:" + tools[0][0], "text": "Step · Tool · Target · Status · Time · Duration · Output · Actions",
+                 "columns": ["Step", "Tool", "Target", "Status", "Time", "Duration", "Output"],
                  "detail": "Actions" + " " * len("[copy]"),  # align with the start of [open] [copy], not its end
                  "style": "heading", "focusable": False, "table_header": True}] + kept
     starts = [v.get("started_ms") for _, v in tools if type(v.get("started_ms")) is int]
@@ -876,7 +867,7 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=
 ACTIVITY_COLUMNS = [{"width": 7, "align": "right", "sortable": True}, {"width": 12, "sortable": True},
                     {"width": "fill", "min_width": 16, "sortable": True}, {"width": 12, "priority": 3, "sortable": True},
                     {"width": 15, "sortable": True}, {"width": 8, "align": "right", "priority": 1, "sortable": True},
-                    {"width": 9, "align": "right", "priority": 2, "sortable": True}, {"width": 10, "sortable": True}]
+                    {"width": 9, "align": "right", "priority": 2, "sortable": True}]
 
 # The conversation panel's column layout: only rows carrying `columns` (tool lines) use it; no header (no labels).
 TOOL_COLUMNS = [{"width": 12}, {"width": "fill"}]
@@ -922,15 +913,15 @@ def thinking_turns(entities):
 
 
 THINKING_COLUMNS = [{"width": 7, "align": "right", "sortable": True},
-                    {"width": 7, "sortable": True}, {"width": "fill", "sortable": True}, {"width": 10, "sortable": True}]
+                    {"width": 7, "sortable": True}, {"width": "fill", "sortable": True}]
 
 
 def thinking_step(eid, value, resource=None, available=None):
     row = thought_step(eid, value["__thought__"])
     first = clip(plain(next((line.strip() for line in value["__thought__"].split("\n") if line.strip()), "")), STEP_BYTES)
     number, at = value["__step__"], value.get("at_ms")
-    row.update(columns=[str(number), when(at) or "", first, link_text(value)], column_styles=["dim", "dim", "dim", "dim"],
-               column_sort=[number, at if type(at) is int else None, first, link_text(value)],
+    row.update(columns=[str(number), when(at) or "", first], column_styles=["dim", "dim", "dim"],
+               column_sort=[number, at if type(at) is int else None, first],
                sort={"step": number, **({"time": at} if type(at) is int else {})})
     if row.get("copy"):
         row["actions"] = [{"text": "copy", "command": "client.copy"}]
@@ -952,7 +943,7 @@ def thinking_table(steps, title, resource=None, available=None):
         items.append(row)
     return {"title": title, "search": True, "requires": ["menu"],
             "columns": [{"label": "Step", "width": 7, "align": "right"}, {"label": "Time", "width": 7},
-                        {"label": "Thinking", "width": "fill"}, {"label": "Link", "width": 10}],
+                        {"label": "Thinking", "width": "fill"}],
             "sorts": [{"key": "step", "label": "step"}, {"key": "time", "label": "time"}],
             "items": items or [{"type": "text", "style": "dim", "text": "This turn's thinking is no longer in the conversation."}]}
 
@@ -966,7 +957,7 @@ def thinking_group(steps, resource, view, available=None, pager=None, scope=None
     if pager is not None:
         group_id = pager.group(scope or "thinking:" + first, group_id, data)
         data = pager.window(group_id, data, ACTIVITY_BYTES, "thinking steps")
-    children = [{"text": "Step · Time · Thinking · Link", "columns": ["Step", "Time", "Thinking", "Link"], "style": "heading",
+    children = [{"text": "Step · Time · Thinking", "columns": ["Step", "Time", "Thinking"], "style": "heading",
                  "focusable": False, "table_header": True}] + data
     return {"id": group_id, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
             "style": "dim", **table,
@@ -1027,8 +1018,6 @@ def tools_table(run, title, cwd=None, resource=None, available=None):
         clock, stamp = tool_clock(value)
         row["columns"].insert(5, clock)
         row["column_styles"].insert(5, "dim")
-        row["columns"].append(link_text(value))
-        row["column_styles"].append("dim")
         if stamp is not None:
             row["sort"]["started"] = stamp
         link_actions(row, value, resource, "tools", available)
@@ -1046,8 +1035,7 @@ def tools_table(run, title, cwd=None, resource=None, available=None):
             "columns": [{"label": "Step", "width": 7, "align": "right"}, {"label": "", "width": 1}, {"label": "Tool", "width": 10}, {"label": "What", "width": "fill"},
                         {"label": "Output", "width": 10, "align": "right", "priority": 2, "min_width": 6},
                         {"label": "Time", "width": 15},
-                        {"label": "Duration", "width": 8, "align": "right", "priority": 1, "min_width": 4},
-                        {"label": "Link", "width": 10}],
+                        {"label": "Duration", "width": 8, "align": "right", "priority": 1, "min_width": 4}],
             # Every status agent-v0 defines, so none counts only under All (review P3); labels as the tool lines show them.
             "facets": [{"key": "status", "label": "Show", "values": [{"value": "completed", "label": "✓ done"},
                                                                      {"value": "failed", "label": "✗ failed"},
@@ -1765,7 +1753,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
                     shown = tool_by_id[eid]
                     row = tool_row(eid, value, cwd)
                     row["text"] = f"Step {shown['__step__']} · " + row["text"]
-                    link_actions(row, shown, names.agent, "tools", available, cells=False)
+                    link_actions(row, shown, names.agent, "tools", available)
                     result.append(row)
                 continue
             if kind == "message" and value.get("role") in ("assistant", "thought"):

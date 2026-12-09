@@ -331,7 +331,7 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual((group["text"], group["expanded"]), ("Activity · 4.8s · 2 tools · 1 failed", False))
         self.assertEqual([b["text"] for b in group["badges"]], ["✓ read", "✗ bash"])
         header, read, test = group["children"]
-        self.assertEqual(header["columns"], ["Step", "Tool", "Target", "Status", "Time", "Duration", "Output", "Link"])
+        self.assertEqual(header["columns"], ["Step", "Tool", "Target", "Status", "Time", "Duration", "Output"])
         self.assertEqual((read["text"], read["columns"][5], read["expanded"]), ("✓ read   ci.yml", "200 ms", False))
         self.assertNotIn("badges", read)
         self.assertIn("/w/ci.yml:4", [c["text"] for c in read["children"]])
@@ -555,7 +555,7 @@ class TranscriptRows(unittest.TestCase):
         self.assertTrue(all(c.get('sortable') is True for c in group['child_table']['columns']))
         rows = group['children'][1:]
         self.assertEqual([r['id'] for r in rows], ['t:t1', 't:t2', 't:t3'], 'producer preserves given order')
-        self.assertEqual(rows[0]['column_sort'], [1, 'bash', rows[0]['columns'][2], 'completed', None, 9, 2, ''])
+        self.assertEqual(rows[0]['column_sort'], [1, 'bash', rows[0]['columns'][2], 'completed', None, 9, 2])
         self.assertEqual(rows[1]['column_sort'][5:7], [2000, 3])
         self.assertEqual(rows[2]['column_sort'][5:7], [None, None], 'unknown values are not zero')
         self.assertNotIn('column_sort', group['children'][0], 'header never participates as a data row')
@@ -572,8 +572,8 @@ class TranscriptRows(unittest.TestCase):
         header, read, test = group["children"]
         self.assertEqual((read["columns"][1:3], test["columns"][1:3]), (["read", "ci.yml"], ["bash", "npm test"]))
         self.assertEqual([read["columns"][3], read["columns"][5]], ["✓ completed", "200 ms"])
-        self.assertEqual(read["column_styles"], ["dim", None, "link", "ok", "dim", "dim", "dim", "dim"])
-        self.assertEqual(test["column_styles"], ["dim", None, None, "error", "dim", "dim", "dim", "dim"])
+        self.assertEqual(read["column_styles"], ["dim", None, "link", "ok", "dim", "dim", "dim"])
+        self.assertEqual(test["column_styles"], ["dim", None, None, "error", "dim", "dim", "dim"])
         self.assertTrue(test["columns"][6].endswith(" B"))
         self.assertEqual(group["child_table"], {"columns": agent_transcript.ACTIVITY_COLUMNS, "max_width": 128})
         unicode_group = agent_transcript.group_row([("unicode", {"title": "read", "content": text("界🙂")})])
@@ -594,10 +594,10 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual([g["id"] for g in groups], ["g:a"], "an entity with nothing to show doesn't split the Activity")
         self.assertEqual(list(agent_transcript.tool_runs({k: (1, v) for k, v in split.items()})), ["a"], "nor the table's run")
         table = agent_transcript.tools_table(runs["t1"], "Tools · Pi r2 · this turn")
-        self.assertEqual([c["label"] for c in table["columns"]], ["Step", "", "Tool", "What", "Output", "Time", "Duration", "Link"])
+        self.assertEqual([c["label"] for c in table["columns"]], ["Step", "", "Tool", "What", "Output", "Time", "Duration"])
         self.assertEqual([r["columns"] for r in table["items"]],
-                         [["1", "✓", "read", "ci.yml", "—", agent_transcript.when(CONVERSATION['tool', 't1']['started_ms']), "200 ms", ""],
-                          ["2", "✗", "bash", "npm test", "30 lines", agent_transcript.when(CONVERSATION['tool', 't2']['started_ms']), "4.6s", ""]])
+                         [["1", "✓", "read", "ci.yml", "—", agent_transcript.when(CONVERSATION['tool', 't1']['started_ms']), "200 ms"],
+                          ["2", "✗", "bash", "npm test", "30 lines", agent_transcript.when(CONVERSATION['tool', 't2']['started_ms']), "4.6s"]])
         self.assertEqual([(r["facets"], r["sort"]["output"]) for r in table["items"]],
                          [({"status": "completed", "tool": "read"}, 0), ({"status": "failed", "tool": "bash"}, 30)])
         self.assertEqual((table["title_right"], table["search"]), ("2 tools · 1 failed · 4.8s", True))

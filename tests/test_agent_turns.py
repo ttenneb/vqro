@@ -109,7 +109,7 @@ class TurnProjection(unittest.TestCase):
         thinking = t.thinking_table(turns['thought'], 'Thinking', resource='r', available=available)
         self.assertEqual(activity['columns'][0]['label'], 'Step')
         self.assertEqual(thinking['columns'][0]['label'], 'Step')
-        self.assertIn('Step 2', thinking['items'][0]['columns'][-1])
+        self.assertIn('Step 2', [a['text'] for a in thinking['items'][0]['actions']])
         self.assertTrue(all(action['text'].startswith('Step ') for row in activity['items'] for action in row.get('actions', [])))
         tool_ids = {row.get('id') for row in activity['items']}
         self.assertTrue(all(action['args']['row'] in tool_ids for row in thinking['items']
