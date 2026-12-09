@@ -1,6 +1,6 @@
 """The agent pane's conversation: panel rows from an agent's item-stream entities (agent-v0 section 4).
 
-Pure rendering, runtime-neutral: the same rows for every agent, built only from what the stream carries. Senders come
+Runtime-neutral rendering and bounded derived view cursors: the same rows for every agent, built only from what the stream carries. Senders come
 from the recorded `origin`, never from text; anything the agent doesn't report (times, durations) is left out, never
 guessed. Rows use base panel features (`wrap` text, `children`/`expanded`), so every client can show them.
 """
@@ -695,12 +695,97 @@ def thought_step(eid, text):
     return row
 
 
+class TablePager:
+    """Bounded shared view cursors, anchored by retained IDs rather than shifting page numbers."""
+    def __init__(self, resource):
+        self.resource, self.state, self.seen = resource, {}, set()
+
+    def move(self, key, direction):
+        state = self.state.get(key)
+        if state is None or direction not in ("prev", "next", "latest"):
+            return False
+        if direction == "prev":
+            if state["prev"] is None:
+                return False
+            state["anchor"] = state["prev"]
+        elif direction == "next":
+            if not state["has_next"]:
+                return False
+            state["anchor"] = state["next"]
+        else:
+            if state["anchor"] is None:
+                return False
+            state["anchor"] = None
+        return True
+
+    def footer(self, key, start, end, total, label, prev, next_):
+        def action(direction, text):
+            return {"text": text, "command": "agents.table_page", "args": {
+                "resource": self.resource, "group": key, "direction": direction}}
+        count = f"{start + 1}–{end + 1} of {total} {label}"
+        before, after = action("prev", "‹ Prev"), action("next", "Next ›")
+        return {"id": "pager:" + key, "type": "chips", "text": count,
+                "chips": [before if prev else {"text": "‹ Prev", "style": "dim"},
+                          {"text": "· " + count + " ·", "style": "dim"},
+                          after if next_ else {"text": "Next ›", "style": "dim"}],
+                "menu": ([{"label": "Previous page", **before}] if prev else []) +
+                        ([{"label": "Next page", **after}, {"label": "Latest page", **action("latest", "Latest")}] if next_ else [])}
+
+    def window(self, key, items, limit, label):
+        self.seen.add(key)
+        state = self.state.setdefault(key, {"anchor": None})
+        ids = [item.get("id") for item in items]
+        anchor = state["anchor"]
+        lost = anchor is not None and anchor not in ids
+        if lost:
+            state["anchor"] = None
+        notice = [{"type": "text", "style": "dim", "text": "Earlier page is no longer retained; showing latest."}] if lost else []
+        cost = lambda item: len(json.dumps(item, ensure_ascii=False).encode()) + 2
+        if sum(map(cost, items + notice)) + 2 <= limit:
+            state.update(anchor=None, prev=None, next=None, has_next=False)
+            return items + notice
+        # Reserve controls before data, including the longer counts and both enabled directions.
+        reserve = cost(self.footer(key, 0, max(0, len(items)-1), len(items), label, True, True)) + sum(map(cost, notice)) + 32
+        if reserve + 128 > limit:
+            state.update(anchor=None, prev=None, next=None, has_next=False)
+            return [{"type": "text", "style": "dim", "text": "Table controls do not fit the pane budget; open Table."}]
+        room = limit - reserve
+        end = ids.index(anchor) if anchor is not None and not lost else len(items)-1
+        start, used = end, 0
+        while start >= 0:
+            size = cost(items[start])
+            if used and used + size > room:
+                break
+            used += size
+            start -= 1
+        start += 1
+        selected = [budget_row(item, room - 2) if cost(item) > room else item for item in items[start:end+1]]
+        # The next window begins after this anchor, so row sizes cannot create gaps or overlaps.
+        next_end, used = end, 0
+        while next_end + 1 < len(items):
+            size = cost(items[next_end+1])
+            if used and used + size > room:
+                break
+            used += size
+            next_end += 1
+        state.update(prev=ids[start-1] if start else None, has_next=end+1 < len(items),
+                     next=ids[next_end] if next_end+1 < len(items) else None)
+        footer = self.footer(key, start, end, len(items), label, start > 0, state["has_next"])
+        return selected + notice + [footer]
+
+    def begin(self):
+        self.seen.clear()
+
+    def finish(self):
+        self.state = {key: value for key, value in self.state.items() if key in self.seen}
+
+
 def inline_table(command, args):
     """One optional Table action shape for summary rows; clients without placement support keep their fallback."""
     return {"suffix_position": "after_text", "actions": [{"text": "Table", "command": command, "args": args}]}
 
 
-def group_row(steps, cwd=None, resource=None, available=None):
+def group_row(steps, cwd=None, resource=None, available=None, pager=None):
     """A run of tool calls only, collapsed: count, time, failures and shared turn step numbers."""
     tools = steps
     children = []
@@ -738,7 +823,9 @@ def group_row(steps, cwd=None, resource=None, available=None):
         if kept and size > ACTIVITY_BYTES:
             break
         kept.insert(0, child)
-    if len(kept) < len(children):
+    if pager is not None:
+        kept = pager.window("g:" + tools[0][0], children, ACTIVITY_BYTES, "tools")
+    elif len(kept) < len(children):
         left = len(children) - len(kept)
         kept.insert(0, {"type": "text", "style": "dim",
                         "text": f"… {left} earlier {'step' if left == 1 else 'steps'} not shown here (pane limit)"})
@@ -850,12 +937,15 @@ def thinking_table(steps, title, resource=None, available=None):
             "items": items or [{"type": "text", "style": "dim", "text": "This turn's thinking is no longer in the conversation."}]}
 
 
-def thinking_group(steps, resource, view, available=None):
+def thinking_group(steps, resource, view, available=None, pager=None):
     first = steps[0][0]
     table = inline_table("agents.thinking", {"run": first, "resource": resource, "selected_resource": resource})
     action = table["actions"][0]
+    data = [thinking_step(eid, value, resource, available) for eid, value in steps]
+    if pager is not None:
+        data = pager.window("thinking:" + first, data, ACTIVITY_BYTES, "thinking steps")
     children = [{"text": "Step · Time · Thinking · Link", "columns": ["Step", "Time", "Thinking", "Link"], "style": "heading",
-                 "focusable": False, "table_header": True}] + [thinking_step(eid, value, resource, available) for eid, value in steps]
+                 "focusable": False, "table_header": True}] + data
     return {"id": "thinking:" + first, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
             "style": "dim", **table,
             "menu": [{"label": "Thinking of this turn as a table…", "command": action["command"], "args": action["args"]}],
@@ -1341,7 +1431,7 @@ def startup_details(value, facts, category, entry=None):
     return items
 
 
-def startup_table(value, category, title="Start-up"):
+def startup_table(value, category, title="Start-up", bounded=True):
     """The same ordinary columns/detail/menu popup as Activity; all native paths stay copy-only."""
     if category not in (*STARTUP_CATEGORIES, "identity"):
         raise ValueError("unknown start-up category")
@@ -1390,13 +1480,13 @@ def startup_table(value, category, title="Start-up"):
         items.append({"type": "text", "style": "dim", "text": message})
     if category in facts["incomplete"]:
         items.append({"type": "text", "style": "warn", "text": "Incomplete start-up details: " + category + " (partial)"})
-    bounded = budget_row({"children": items}, BUDGET - 2048)
+    projected = budget_row({"children": items}, BUDGET - 2048) if bounded else {"children": items}
     return {"title": title + " · " + category_title, "title_right": count, "search": True, "requires": ["menu"],
             "columns": STARTUP_COLUMNS, "list_detail": {"requires": ["list_detail"]},
-            "sorts": [{"key": "name", "label": "name"}], "items": bounded.get("children", [bounded])}
+            "sorts": [{"key": "name", "label": "name"}], "items": projected.get("children", [projected])}
 
 
-def startup_rows(value, resource=None):
+def startup_rows(value, resource=None, pager=None):
     """One plain identity line, then independently collapsed native inventory tables (relay-44)."""
     facts = startup_facts(value)
     if facts is None:
@@ -1413,7 +1503,7 @@ def startup_rows(value, resource=None):
         if category not in ("skills", "commands", "extensions") and category not in facts["inventories"] and category not in facts["incomplete"]:
             continue
         title, count = startup_category(facts, category)
-        panel = startup_table(value, category)
+        panel = startup_table(value, category, bounded=pager is None)
         inline = []
         for item in panel["items"]:
             compact = {key: part for key, part in item.items() if key not in ("detail_panel", "menu")}
@@ -1437,7 +1527,15 @@ def startup_rows(value, resource=None):
         if "child_table" not in row:
             bounded.append(budget_row(row, allocation))
             continue
-        enhanced = budget_row(row, (allocation - 512) // 2)
+        room = (allocation - 512) // 2
+        if pager is not None:
+            header, *children = row["children"]
+            items = [child for child in children if child.get("columns")]
+            notices = [child for child in children if not child.get("columns")]
+            base = dict(row, children=[header] + notices)
+            available = max(256, room - len(json.dumps(base, ensure_ascii=False).encode()) - 16)
+            row = dict(row, children=[header] + notices + pager.window(row["id"], items, available, "entries"))
+        enhanced = budget_row(row, room)
         fallback = {key: part for key, part in enhanced.items() if key != "child_table"}
         fallback["children"] = [{key: part for key, part in child.items()
                                  if key not in ("columns", "column_styles", "column_sort", "table_header")}
@@ -1510,12 +1608,14 @@ def budget_row(row, allocation):
     return best
 
 
-def rows(entities, names, coverage=None, view=None, cwd=None):
+def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
     """Panel rows for an agent's conversation, oldest first, bounded to BUDGET encoded bytes (newest kept).
     `entities` maps (kind, id) to (rev, value) as in vqro_items.ItemView; `view` is view_settings(); `cwd` is the
     agent's reported folder (relative file paths in tool calls resolve against it)."""
     view = view or view_settings()
-    startup = startup_rows(entities.get(("startup", "current"), (None, None))[1], names.agent)
+    if pager is not None:
+        pager.begin()
+    startup = startup_rows(entities.get(("startup", "current"), (None, None))[1], names.agent, pager)
     # Reserve room for the existing coverage/earlier-conversation notices and separators.
     budget = BUDGET - 1024 - (len(json.dumps(startup, ensure_ascii=False).encode()) + 2 if startup else 0)
     receipts = {eid: v for (kind, eid), (_, v) in entities.items()
@@ -1581,9 +1681,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
                 result.append({"type": "text", "text": ""})
             result.append(header)
             if thoughts and view["thinking"] == "summary":
-                result.append(thinking_group(thoughts, names.agent, view, available))
+                result.append(thinking_group(thoughts, names.agent, view, available, pager))
             if tools and view["tools"] == "summary":
-                group = group_row(tools, cwd, names.agent, available)
+                group = group_row(tools, cwd, names.agent, available, pager)
                 values = [value for _, value in tools]
                 group["text"], group["style"] = summary_text("Activity", values, view["summary"], len(values)), "dim"
                 failed = sum(value.get("status") == "failed" for value in values)
@@ -1733,4 +1833,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None):
     elif coverage == "tail":
         shown.insert(0, {"type": "text", "style": "dim", "text": "Showing the recent history this agent reported." if timeline
                          else "No messages in the recent history this agent reported."})
+    if pager is not None:
+        pager.finish()
     return startup + shown

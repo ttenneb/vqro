@@ -540,6 +540,7 @@ class Agents:
         self.open_thinking, self.published_thinking = {}, {}
         self.open_tools, self.published_tools = {}, {}  # rid -> the run its open tools table shows; last published  # ⚙ popups shown (republished as the view or agent changes)
         self.open_startup, self.published_startup = {}, {}  # rid -> open read-only categories; (rid, category) -> content
+        self.table_pages = {}  # resource -> (stream epoch, shared derived in-pane table cursors)
         self.published = {}  # Only current agents; suppress unchanged derived panel RPCs.
         self.published_aliases = {}
         # Conversations from item streams; a worker attaches, reattaches and republishes (coalesced).
@@ -566,6 +567,7 @@ class Agents:
                                 ("tools", self.tools_table, "One turn's tools as a table (args: run = the turn's first tool id)"),
                                 ("thinking", self.thinking_table, "One turn's thinking as a table (args: run = its first thinking message id)"),
                                 ("startup", self.startup, "Retained start-up details as a read-only table (args: category)"),
+                                ("table_page", self.table_page, "Page an in-pane agent table (args: group, direction)"),
                                 ("forget", self.forget, "Forget an unavailable agent's cached facts (its process is not touched)")]:
             ext.command("agents."+name, title)(self.guarded(fn))
         for op, title in EFFECTS.items():
@@ -1101,6 +1103,27 @@ class Agents:
                      **({"requires_absent": ["composer_buttons"]} if composing else {})})
         return rows
 
+    def table_page(self, args):
+        """Shared view navigation only; never reads from or sends input to the native runtime."""
+        self.ext.fresh()
+        r = self.agent(args, inspect=True)
+        group, direction = args.get("group"), args.get("direction")
+        if not isinstance(group, str) or not group or len(group) > 512 or direction not in ("prev", "next", "latest"):
+            raise VqroError("table page needs a group and prev, next or latest direction", "invalid")
+        with self.lock:
+            conversation = self.conversations.get(r["id"])
+            if conversation is None:
+                raise VqroError("the conversation is no longer retained", "not_found")
+            with conversation.lock:
+                saved = self.table_pages.get(r["id"])
+                if saved is None or saved[0] != conversation.view.epoch:
+                    raise VqroError("the table belongs to an earlier stream; reopen it", "conflict")
+                if group not in saved[1].state:
+                    raise VqroError("the table is no longer in this view", "not_found")
+                saved[1].move(group, direction)
+            self.publish_panel(r)
+        return {}
+
     def conversation_rows(self, r):
         """The agent's conversation as rows, or None when it has no item stream (today's panel stays)."""
         c = self.conversations.get(r["id"])
@@ -1120,8 +1143,12 @@ class Agents:
                 notes.append({"type": "text", "style": "warn", "text": "Retained conversation and native work may be stale; waiting for matching valid reconstruction on this stream."})
             session = agent_facts(r).get("session") if isinstance(agent_facts(r).get("session"), dict) else {}
             live = agent_transcript.notice_rows(c.notices, names.agent_name(r["id"]))
+            saved = self.table_pages.get(r["id"])
+            if saved is None or saved[0] != c.view.epoch:
+                saved = (c.view.epoch, agent_transcript.TablePager(r["id"]))
+                self.table_pages[r["id"]] = saved
             out = notes + agent_transcript.rows(agent_work.transcript_entities(c.view.entities), names, c.view.coverage, self.view_of(r["id"]),
-                                                session.get("cwd") if isinstance(session.get("cwd"), str) else None) + live
+                                                session.get("cwd") if isinstance(session.get("cwd"), str) else None, pager=saved[1]) + live
             out += agent_work.work_rows(c.view.entities, r["id"])
         if c.stream is None and r.get("available") is not False and not c.incompatible:  # stopped: the note says so
             out.append({"type": "text", "style": "dim", "text": "Reconnecting to the conversation…"})
@@ -2423,6 +2450,7 @@ class Agents:
                     self.published_pane[rid] = gear
 
     def publish_gone(self, rid):
+        self.table_pages.pop(rid, None)
         self.compose_refusals.pop(rid, None)
         self.published.pop(rid, None)
         with self.log_lock:  # the agent is gone: so are its logged errors
