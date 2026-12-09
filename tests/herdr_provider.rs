@@ -45,6 +45,7 @@ impl Hc {
             .env("XDG_RUNTIME_DIR", p.join("r"))
             .env("XDG_CONFIG_HOME", p.join("c"))
             .env("HC_SESSION", "p")
+            .env("HC_SOCKET", p.join("r/herdr-core/p.sock"))
             .env("PATH", "");
     }
     fn hc(&self, args: &[&str]) -> Value {
@@ -190,6 +191,42 @@ async fn backend_autostart_does_not_inherit_supervisor_identity() {
     let env=std::fs::read_to_string(&file).unwrap_or_else(|error|panic!("native terminal env: {error}; run={result}"));
     for key in ["VQRO_PRINCIPAL","VQRO_EXTENSION","VQRO_EXTENSION_TOKEN","VQRO_EXTENSION_LIFETIME","VQRO_HOST_CONTEXT","VQRO_OBSERVATION_CONTEXT","VQRO_SOCKET"] {
         assert!(!env.lines().any(|line|line.starts_with(&format!("{key}="))),"supervisor identity leaked into native user terminal: {env}");
+    }
+}
+
+/// The program measures its own PTY before any viewer/attach can resize it.
+#[tokio::test]
+#[ignore = "requires private herdr-core 0.1.18+ initial-size API"]
+async fn spawn_size_is_native_at_birth() {
+    let hc = Hc::new();
+    let config = hc.root.path().join("c/herdr-core");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "headless = \"73x19\"\n").unwrap();
+    let (mut core, _provider, _, _) = start(&hc, "birth-size").await;
+    for (id, explicit, expected) in [(101, true, json!([120, 40])), (102, false, json!([73, 19]))] {
+        let output = hc.root.path().join(format!("size-{id}.json"));
+        let script = "import json,os,sys; open(sys.argv[1],'w').write(json.dumps(list(os.get_terminal_size(0))))";
+        let mut args = json!({"argv": ["/usr/bin/python3", "-I", "-S", "-c", script, output]});
+        if explicit {
+            args["cols"] = json!(120);
+            args["rows"] = json!(40);
+        }
+        core.send(json!({"jsonrpc":"2.0", "id":id, "method":"effect.invoke", "params":{
+            "generation":5, "effect":format!("birth-{id}"), "op":"terminal.spawn", "args":args,
+            "deadline_ms":10000}})).await;
+        let reply = core.until(|message| message["id"] == id).await;
+        assert_eq!(reply["result"]["outcome"], "observed", "{reply}");
+        let mut actual = Value::Null;
+        for _ in 0..150 {
+            if let Ok(bytes) = std::fs::read(&output) {
+                if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                    actual = value;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(actual, expected, "explicit={explicit}; no post-spawn resize was issued");
     }
 }
 

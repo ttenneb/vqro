@@ -260,8 +260,14 @@ async fn session(
                         let mut p = json!({"no_parent": true});
                         if !req.argv.is_empty() { p["argv"] = json!(req.argv); }
                         if !req.env.is_empty() { p["env"] = json!(req.env); }
-                        if let Some(cols) = req.cols { p["cols"] = json!(cols); }
-                        if let Some(rows) = req.rows { p["rows"] = json!(rows); }
+                        // HC 0.1.18+ takes birth geometry in `size`, not flat fields.
+                        // With neither dimension, leave the native headless default alone.
+                        if req.cols.is_some() || req.rows.is_some() {
+                            let mut size = json!({});
+                            if let Some(cols) = req.cols { size["cols"] = json!(cols); }
+                            if let Some(rows) = req.rows { size["rows"] = json!(rows); }
+                            p["size"] = size;
+                        }
                         if let Some(cwd) = req.cwd { p["cwd"] = json!(cwd); }
                         if let Some(n) = req.name { p["name"] = json!(n); }
                         if let Some(keep) = req.keep { p["keep"] = json!(keep); }

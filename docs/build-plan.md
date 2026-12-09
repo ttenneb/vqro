@@ -3,6 +3,14 @@
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 
+## Herdr spawn-size wire fix (2026-12-08, candidate)
+
+The adapter sends native `terminal.run.size` instead of ignored flat cols/rows. An actual private
+HC0.1.21/provider regression measures120x40 at the child's birth before any attach/resize, and preserves
+configured73x19 when geometry is omitted (RED before fix; both controls PASS after). Native history places
+nested size at HC0.1.18; no flat-field compatibility alias was found. Exact quick, independent risky-adapter
+review and the lead's full merge gate remain separate; nothing installed. See `research/herdr-spawn-size.md`.
+
 ## Panel row reveal and column actions (2026-12-07, candidate)
 
 Rust TUI and OpenTUI accept `client.panel reveal` for rows in shown panels and `popup.reveal` reply
