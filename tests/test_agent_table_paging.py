@@ -66,6 +66,53 @@ class Paging(unittest.TestCase):
             if not self.pager.move('startup:skills','prev'): break
         self.assertEqual(len(seen),100)
 
+class PruningAnchors(unittest.TestCase):
+    def test_activity_and_thinking_survive_first_item_and_user_prefix_pruning(self):
+        for kind in ('tool','thought'):
+            with self.subTest(kind=kind):
+                pager=t.TablePager('r');names=t.Names({'r':{'name':'Pi'}},'r')
+                values={('message','u'):(1,{'position':0,'role':'user','content':[{'type':'text','text':'go'}]})}
+                for i in range(100):
+                    value={'position':i+1,'content':[{'type':'text','text':'x'*3000}]}
+                    if kind=='tool':value.update(title='read',input={'path':str(i)})
+                    else:value['role']='thought'
+                    values['tool' if kind=='tool' else 'message',f'w{i:03}']=(1,value)
+                def draw():
+                    rows=t.rows(values,names,view=t.view_settings({'thinking':'summary'}),pager=pager)
+                    return next(r for r in rows if r.get('id','').startswith('g:' if kind=='tool' else 'thinking:'))
+                group=draw();key=group['children'][-1]['chips'][0]['args']['group']
+                self.assertTrue(pager.move(key,'prev'));before=draw()
+                data=lambda g:[r['id'] for r in g['children'] if r.get('columns') and not r.get('table_header')]
+                values.pop(('tool' if kind=='tool' else 'message','w000'))
+                after=draw();self.assertEqual(data(after),data(before));self.assertEqual(after['id'],before['id'])
+                values.pop(('message','u'))
+                after=draw();self.assertEqual(data(after),data(before),'partial-turn migration keeps the surviving anchor')
+                self.assertEqual(after['id'],before['id'])
+    def test_startup_surviving_identity_and_actual_loss_are_distinct(self):
+        for duplicate_names in (False,True):
+            with self.subTest(duplicate_names=duplicate_names):
+                pager=t.TablePager('r')
+                value={'runtime':{'name':'Pi'},'skills':[{'name':'shared' if duplicate_names else f'skill{i:03}',
+                    'path':'/shared' if duplicate_names else f'/skills/{i}', 'description':f'entry {i:03} '+('x'*1000)} for i in range(100)]}
+                def draw():return next(r for r in t.startup_rows(value,'r',pager) if r.get('id')=='startup:skills')
+                data=lambda g:[(r['id'],r['columns']) for r in g['children'] if r.get('columns') and not r.get('table_header')]
+                draw();self.assertTrue(pager.move('startup:skills','prev'));before=draw()
+                value['skills'].pop(0)
+                after=draw();self.assertEqual(data(before),data(after),'no ordinal rebinding after an earlier entry prunes')
+                anchor_columns=data(after)[-1][1]
+                # The note contains the unique entry number even when names and paths are duplicates.
+                entry_number=int(next(word for word in anchor_columns[2].split() if word.isdigit()))
+                value['skills']=[entry for entry in value['skills'] if not entry['description'].startswith(f'entry {entry_number:03} ')]
+                self.assertIn('showing latest',json.dumps(draw()))
+    def test_identical_duplicate_count_changes_are_explicit_not_guessed(self):
+        pager=t.TablePager('r');entry={'name':'same','path':'/same','description':'x'*1000}
+        value={'runtime':{'name':'Pi'},'skills':[dict(entry) for _ in range(100)]}
+        def draw():return next(r for r in t.startup_rows(value,'r',pager) if r.get('id')=='startup:skills')
+        first=draw();ids=[r['id'] for r in first['children'] if r.get('columns') and not r.get('table_header')]
+        self.assertEqual(len(ids),len(set(ids)))
+        pager.move('startup:skills','prev');draw();value['skills'].pop(0)
+        self.assertIn('showing latest',json.dumps(draw()),'indistinguishable duplicate removal cannot silently rebind')
+
 class CommandPaging(unittest.TestCase):
     def test_real_command_republishes_only_and_epoch_reset_restores_latest(self):
         import test_agent_pane as source

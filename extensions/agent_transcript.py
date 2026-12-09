@@ -5,6 +5,8 @@ from the recorded `origin`, never from text; anything the agent doesn't report (
 guessed. Rows use base panel features (`wrap` text, `children`/`expanded`), so every client can show them.
 """
 import json
+import hashlib
+from collections import Counter
 import os
 import re
 import time
@@ -699,6 +701,19 @@ class TablePager:
     """Bounded shared view cursors, anchored by retained IDs rather than shifting page numbers."""
     def __init__(self, resource):
         self.resource, self.state, self.seen = resource, {}, set()
+        self.groups, self.scopes_seen = {}, set()
+
+    def group(self, scope, initial, items):
+        """Turn identity and visible group ID survive pruning of the popup's first-item run key."""
+        self.scopes_seen.add(scope)
+        if scope not in self.groups:
+            ids = {item.get("id") for item in items}
+            family = scope.split(":", 1)[0]
+            previous = next((key for old_scope, key in self.groups.items()
+                             if old_scope.split(":", 1)[0] == family and key not in self.seen
+                             and any(self.state.get(key, {}).get(field) in ids for field in ("anchor", "first", "last"))), None)
+            self.groups[scope] = previous or initial
+        return self.groups[scope]
 
     def move(self, key, direction):
         state = self.state.get(key)
@@ -739,10 +754,11 @@ class TablePager:
         lost = anchor is not None and anchor not in ids
         if lost:
             state["anchor"] = None
-        notice = [{"type": "text", "style": "dim", "text": "Earlier page is no longer retained; showing latest."}] if lost else []
+        notice = [{"type": "text", "style": "dim", "text": "Earlier page anchor is no longer identifiable; showing latest."}] if lost else []
         cost = lambda item: len(json.dumps(item, ensure_ascii=False).encode()) + 2
         if sum(map(cost, items + notice)) + 2 <= limit:
-            state.update(anchor=None, prev=None, next=None, has_next=False)
+            state.update(anchor=None, prev=None, next=None, has_next=False,
+                         first=ids[0] if ids else None, last=ids[-1] if ids else None)
             return items + notice
         # Reserve controls before data, including the longer counts and both enabled directions.
         reserve = cost(self.footer(key, 0, max(0, len(items)-1), len(items), label, True, True)) + sum(map(cost, notice)) + 32
@@ -769,15 +785,17 @@ class TablePager:
             used += size
             next_end += 1
         state.update(prev=ids[start-1] if start else None, has_next=end+1 < len(items),
-                     next=ids[next_end] if next_end+1 < len(items) else None)
+                     next=ids[next_end] if next_end+1 < len(items) else None, first=ids[start], last=ids[end])
         footer = self.footer(key, start, end, len(items), label, start > 0, state["has_next"])
         return selected + notice + [footer]
 
     def begin(self):
         self.seen.clear()
+        self.scopes_seen.clear()
 
     def finish(self):
         self.state = {key: value for key, value in self.state.items() if key in self.seen}
+        self.groups = {scope: key for scope, key in self.groups.items() if scope in self.scopes_seen}
 
 
 def inline_table(command, args):
@@ -785,7 +803,7 @@ def inline_table(command, args):
     return {"suffix_position": "after_text", "actions": [{"text": "Table", "command": command, "args": args}]}
 
 
-def group_row(steps, cwd=None, resource=None, available=None, pager=None):
+def group_row(steps, cwd=None, resource=None, available=None, pager=None, scope=None):
     """A run of tool calls only, collapsed: count, time, failures and shared turn step numbers."""
     tools = steps
     children = []
@@ -823,8 +841,10 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None):
         if kept and size > ACTIVITY_BYTES:
             break
         kept.insert(0, child)
+    group_id = "g:" + tools[0][0]
     if pager is not None:
-        kept = pager.window("g:" + tools[0][0], children, ACTIVITY_BYTES, "tools")
+        group_id = pager.group(scope or "activity:" + tools[0][0], group_id, children)
+        kept = pager.window(group_id, children, ACTIVITY_BYTES, "tools")
     elif len(kept) < len(children):
         left = len(children) - len(kept)
         kept.insert(0, {"type": "text", "style": "dim",
@@ -847,7 +867,7 @@ def group_row(steps, cwd=None, resource=None, available=None, pager=None):
     run = tools[0][0]
     table = inline_table("agents.tools", {"run": run,
                          **({"resource": resource, "selected_resource": resource} if resource else {})})
-    return {"id": "g:" + run, "text": "Activity · " + " · ".join(summary), "badges": badges, **table,
+    return {"id": group_id, "text": "Activity · " + " · ".join(summary), "badges": badges, **table,
             "menu": [{"label": "Tools of this turn as a table…", **{k: table["actions"][0][k] for k in ("command", "args")}}],
             "child_table": {"columns": ACTIVITY_COLUMNS, "max_width": 128},
             "children": children, "expanded": False}
@@ -937,16 +957,18 @@ def thinking_table(steps, title, resource=None, available=None):
             "items": items or [{"type": "text", "style": "dim", "text": "This turn's thinking is no longer in the conversation."}]}
 
 
-def thinking_group(steps, resource, view, available=None, pager=None):
+def thinking_group(steps, resource, view, available=None, pager=None, scope=None):
     first = steps[0][0]
     table = inline_table("agents.thinking", {"run": first, "resource": resource, "selected_resource": resource})
     action = table["actions"][0]
     data = [thinking_step(eid, value, resource, available) for eid, value in steps]
+    group_id = "thinking:" + first
     if pager is not None:
-        data = pager.window("thinking:" + first, data, ACTIVITY_BYTES, "thinking steps")
+        group_id = pager.group(scope or "thinking:" + first, group_id, data)
+        data = pager.window(group_id, data, ACTIVITY_BYTES, "thinking steps")
     children = [{"text": "Step · Time · Thinking · Link", "columns": ["Step", "Time", "Thinking", "Link"], "style": "heading",
                  "focusable": False, "table_header": True}] + data
-    return {"id": "thinking:" + first, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
+    return {"id": group_id, "text": summary_text("Thinking", [value for _, value in steps], view["summary"]),
             "style": "dim", **table,
             "menu": [{"label": "Thinking of this turn as a table…", "command": action["command"], "args": action["args"]}],
             "child_table": {"columns": THINKING_COLUMNS}, "children": children,
@@ -1505,9 +1527,22 @@ def startup_rows(value, resource=None, pager=None):
         title, count = startup_category(facts, category)
         panel = startup_table(value, category, bounded=pager is None)
         inline = []
+        # Source-derived identities, never ordinals: different facts sharing a name/path remain distinct.
+        # Fully identical duplicates have no native identity; a cardinality change invalidates their anchors
+        # explicitly instead of guessing which indistinguishable occurrence survived. Popup IDs stay unchanged.
+        entries = facts["inventories"].get(category, [])
+        fingerprints = [hashlib.sha256(json.dumps([category, facts["sources"].get(category), entry],
+                        sort_keys=True, ensure_ascii=False).encode()).hexdigest() for entry in entries] if pager else []
+        counts, occurrences = Counter(fingerprints), Counter()
+        stable_ids = []
+        for fingerprint in fingerprints:
+            stable_ids.append(f"startup:{category}:{fingerprint}:{counts[fingerprint]}:{occurrences[fingerprint]}")
+            occurrences[fingerprint] += 1
         for item in panel["items"]:
             compact = {key: part for key, part in item.items() if key not in ("detail_panel", "menu")}
             if item.get("columns"):
+                if pager is not None:
+                    compact["id"] = stable_ids[int(item["id"].rsplit(":", 1)[-1])]
                 compact["menu"] = [{"label": "Details in table…", **action(category)},
                                    {"label": "Copy full path or name", "command": "client.copy"}]
             inline.append(compact)
@@ -1681,9 +1716,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
                 result.append({"type": "text", "text": ""})
             result.append(header)
             if thoughts and view["thinking"] == "summary":
-                result.append(thinking_group(thoughts, names.agent, view, available, pager))
+                result.append(thinking_group(thoughts, names.agent, view, available, pager, "thinking:" + boundary))
             if tools and view["tools"] == "summary":
-                group = group_row(tools, cwd, names.agent, available, pager)
+                group = group_row(tools, cwd, names.agent, available, pager, "activity:" + boundary)
                 values = [value for _, value in tools]
                 group["text"], group["style"] = summary_text("Activity", values, view["summary"], len(values)), "dim"
                 failed = sum(value.get("status") == "failed" for value in values)
