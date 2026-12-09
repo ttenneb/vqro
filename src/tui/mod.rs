@@ -3335,8 +3335,21 @@ impl App {
             }
             return true;
         }
-        let expander = hits.expanders.iter().find(|(r, _)| r.contains(pos)).map(|x| x.1);
-        let Some(i) = expander.or_else(|| hits.rows.iter().find(|(r, _)| r.contains(pos)).map(|x| x.1)) else { return false };
+        if let Some((_, i)) = hits.expanders.iter().find(|(r, _)| r.contains(pos)) {
+            // Carets change only open state, never selection, focus, scrolling or composer editing.
+            let value = self.panel_value(view);
+            let root = self.pstate.entry(key.to_string()).or_default();
+            let (value, st) = if in_detail {
+                let Some((_, value)) = panel::selected_detail(&value, root) else { return false };
+                (Arc::new(value), root.detail.get_or_insert_with(Box::default).as_mut())
+            } else { (value, root) };
+            if let Some(r) = panel::rows(&value, st).get(*i) {
+                let open = if !r.has_children && panel::fold(&r.item).is_some() { !panel::unfolded(r, st) } else { !r.expanded };
+                st.open.insert(r.id.clone(), open);
+            }
+            return true;
+        }
+        let Some(i) = hits.rows.iter().find(|(r, _)| r.contains(pos)).map(|x| x.1) else { return false };
         let value=self.panel_value(view);
         let mut container=self.pstate.get(key).cloned().unwrap_or_default();container.detail_focus=in_detail;
         let (value,mut st)=if in_detail {let Some((id,v))=panel::selected_detail(&value,&container)else{return false};panel::sync_detail(&mut container,&id);(Arc::new(v),*container.detail.take().unwrap_or_default())}else{(value,container.clone())};
@@ -3344,7 +3357,7 @@ impl App {
         let save=|mut root:panel::State,state:panel::State|{if in_detail{root.detail=Some(Box::new(state));root}else{state}};
         // Commandless foldable bodies and passive text are selection surfaces, not row activation targets.
         // A row's own command still activates on click, even with children; controls and expanders keep their paths.
-        if button == MouseButton::Left && expander.is_none()
+        if button == MouseButton::Left
             && rows.get(i).is_some_and(|r| !r.item["command"].is_string()
                 && (r.has_children || panel::fold(&r.item).is_some() || panel::passive_text(&r.item))) {
             return true;
@@ -3360,15 +3373,6 @@ impl App {
                 ctx["panel_pane"] = json!(if in_detail { "detail" } else { "list" });
                 if in_detail { ctx["panel_detail_owner"] = json!(container.detail_for); }
             }
-        }
-        if expander.is_some() {
-            if let Some(r) = rows.get(i) {
-                // A tree row opens or closes; a folding row (its "▸ N more lines" / "▾ less" line) unfolds or folds.
-                let open = if !r.has_children && panel::fold(&r.item).is_some() { !panel::unfolded(r, &st) } else { !r.expanded };
-                st.open.insert(r.id.clone(), open);
-            }
-            self.pstate.insert(key.to_string(), save(container,st));
-            return true;
         }
         // A click on a composer's text while typing keeps typing (as a key, Enter would send the draft).
         if st.editing.is_some() && rows.get(i).is_some_and(|r| panel::kind(&r.item) == "composer") { self.pstate.insert(key.to_string(), save(container,st)); return true; }
@@ -4569,6 +4573,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn assert_caret_only_folds(items: Vec<Value>) {
+        let draw = |app: &mut App| {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 32)).unwrap();
+            terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, 80, 32), true, &Palette::default(), &Icons::new(None, false)); }).unwrap();
+        };
+        for item in items { for detail in [false, true] { for typing in [false, true] {
+            let mut app = foldable_click_app(item.clone());
+            if detail {
+                let items = app.ws.entries["view/p"]["items"].clone();
+                app.ws.entries.insert("view/p".into(), json!({"kind":"panel","list_detail":{"requires":["list_detail"]},
+                    "items":[{"id":"owner","text":"Owner","detail_panel":{"items":items}}]}));
+                app.pstate.remove("p");
+                app.invalidate_panel("p");
+            }
+            draw(&mut app);
+            for expected in [true, false] {
+                let root = app.pstate.get_mut("p").unwrap();
+                root.detail_focus = !detail;
+                let st = if detail { root.detail.as_deref_mut().unwrap() } else { root };
+                st.manual_scroll = !typing;
+                st.editing = typing.then(|| "draft".into());
+                let before = app.pstate["p"].clone();
+                let hits = &app.hit.panels["p"];
+                let hits = if detail { hits.detail.as_deref().unwrap() } else { hits };
+                let marker = hits.expanders.first().unwrap_or_else(|| panic!("missing expander for {item}, detail={detail}, typing={typing}, expected={expected}")).0;
+                assert!(app.panel_click("p", "p", Position::new(marker.x, marker.y), MouseButton::Left, json!({})));
+                let root = &app.pstate["p"];
+                assert_eq!(root.detail_focus, before.detail_focus, "{item}: caret must not move detail focus");
+                let st = if detail { root.detail.as_deref().unwrap() } else { root };
+                let before = if detail { before.detail.as_deref().unwrap() } else { &before };
+                assert_eq!(st.open.get("foldable"), Some(&expected), "{item}");
+                assert_eq!(st.sel, before.sel, "{item}: caret must not select its row");
+                assert_eq!(st.manual_scroll, before.manual_scroll, "{item}: caret must not change scroll mode");
+                assert_eq!(st.editing, before.editing, "{item}: caret must not change editing");
+                assert!(app.message.is_empty(), "no Enter or command: {}", app.message);
+                draw(&mut app);
+            }
+        } } }
+    }
+
+    #[tokio::test]
+    async fn caret_only_folds_inline_reply() {
+        assert_caret_only_folds(vec![json!({"type":"text","format":"markdown","text":"Reply\n\n| A | B |\n| --- | --- |\n| one | two |","fold":1,"fold_style":"inline"})]);
+    }
+
+    #[tokio::test]
+    async fn caret_only_folds_text_parent() {
+        assert_caret_only_folds(vec![json!({"type":"text","text":"Parent","children":[{"text":"Child"}]})]);
+    }
+
+    #[tokio::test]
+    async fn caret_only_folds_tree_parent() {
+        assert_caret_only_folds(vec![json!({"text":"Parent","children":[{"text":"Child"}]})]);
+    }
+
+    #[tokio::test]
+    async fn caret_only_folds_activity_summary() {
+        assert_caret_only_folds(vec![json!({"text":"Activity · 1 tool","children":[{"text":"✓ read README.md"}]})]);
+    }
+
+    #[tokio::test]
+    async fn caret_only_folds_all_expander_kinds() {
+        assert_caret_only_folds(foldable_click_items());
     }
 
     #[tokio::test]

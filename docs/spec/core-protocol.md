@@ -1557,7 +1557,8 @@ rows** (`type: "text"` with no own `command` and no nonempty `actions`), includi
 its own `command` keeps click = select + run even when it has children (for example sidebar workspaces, tabs,
 panes and agents). Inline `actions` and `menu` entries do not count as the row's own command. Only a foldable
 row's existing expander hit area toggles it: the ▸/▾ caret,
-inline-fold marker, or non-inline "▸ M more lines" / "▾ less" line. Inline buttons, chips and cell actions keep
+inline-fold marker, or non-inline "▸ M more lines" / "▾ less" line. An expander click changes only open state:
+no row selection, list/detail focus change, activation, scroll-mode change or editing change. Inline buttons, chips and cell actions keep
 their ordinary click behaviour. Double-clicking a commandless foldable or passive text row selects/copies only
 the word without selecting or highlighting the row; triple-click line selection and drag-select/copy are
 unchanged. Right-click still selects the row for its menu (including non-focusable passive text), and keyboard
