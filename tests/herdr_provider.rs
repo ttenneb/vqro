@@ -23,10 +23,16 @@ fn herdr_core() -> PathBuf {
 /// A private herdr-core session: every hc call gets exactly these variables.
 struct Hc {
     root: tempfile::TempDir,
+    owned: std::cell::RefCell<Option<std::process::Child>>,
+    autostart: bool,
+    stop_attempted: std::cell::Cell<bool>,
+    stop_confirmed: std::cell::Cell<bool>,
 }
 
 impl Hc {
-    fn new() -> Hc {
+    fn new() -> Hc { Self::private(false) }
+    fn new_autostart() -> Hc { Self::private(true) }
+    fn private(autostart: bool) -> Hc {
         assert!(herdr_core().exists(), "needs ~/.local/bin/herdr-core");
         // Short: herdr-core's socket path must stay under 107 bytes.
         let root = tempfile::Builder::new().prefix("phc").tempdir_in("/tmp").unwrap();
@@ -35,7 +41,24 @@ impl Hc {
         }
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(root.path().join("r"), std::fs::Permissions::from_mode(0o700)).unwrap();
-        Hc { root }
+        let hc = Hc { root, owned: std::cell::RefCell::new(None), autostart,
+            stop_attempted: std::cell::Cell::new(false), stop_confirmed: std::cell::Cell::new(false) };
+        hc
+    }
+    fn start_owned(&self) {
+        if self.autostart || self.owned.borrow().is_some() { return; }
+        let mut command = Command::new(herdr_core());
+        self.env(&mut command);
+        let child = command.arg("serve").stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        *self.owned.borrow_mut() = Some(child);
+        self.stop_attempted.set(false);
+        self.stop_confirmed.set(false);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !self.root.path().join("r/herdr-core/p.sock").exists() {
+            assert!(std::time::Instant::now() < deadline, "private owned HC startup not observed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
     fn env(&self, cmd: &mut Command) {
         let p = self.root.path();
@@ -49,6 +72,7 @@ impl Hc {
             .env("PATH", "");
     }
     fn hc(&self, args: &[&str]) -> Value {
+        self.start_owned();
         let mut cmd = Command::new(herdr_core());
         self.env(&mut cmd);
         let out = cmd.args(args).arg("--json").output().unwrap();
@@ -58,28 +82,78 @@ impl Hc {
         let v: Value = serde_json::from_slice(&std::fs::read(self.root.path().join("s/herdr-core/p/core.json")).ok()?).ok()?;
         v["id"].as_str().map(String::from)
     }
-    fn core_pid(&self) -> Option<u64> {
-        self.hc(&["server", "status"])["pid"].as_u64()
-    }
-    /// Stop only this private core (and make sure it is gone).
-    fn stop(&self) {
-        let pid = std::fs::read_to_string(self.root.path().join("s/herdr-core/p/core.json")).ok().and_then(|_| {
-            // `server status` would auto-start a stopped core; only ask while its socket exists.
-            self.root.path().join("r/herdr-core/p.sock").exists().then(|| self.core_pid()).flatten()
-        });
-        if self.root.path().join("r/herdr-core/p.sock").exists() {
-            self.hc(&["server", "stop"]);
+    /// Owned fixtures wait the retained foreground Child, never a reported PID.
+    /// Autostart mode proves only endpoint/CLI exit; stronger daemon custody is193.
+    fn stop_result(&self) -> Result<(), &'static str> {
+        if self.stop_attempted.replace(true) {
+            return if self.stop_confirmed.get() { Ok(()) }
+                else { Err("quiescence unknown: stop already attempted; not replayed") };
         }
-        if let Some(pid) = pid {
-            for _ in 0..100 {
-                if !Path::new(&format!("/proc/{pid}")).exists() {
-                    return;
+        let result = cleanup_native(
+            || {
+                let mut command = Command::new(herdr_core());
+                self.env(&mut command);
+                let child = command.args(["server", "stop", "--json"]).stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn()
+                    .map_err(|_| "quiescence unknown: native stop launch failed")?;
+                wait_child_event(child).and_then(|status| if status.success() { Ok(()) }
+                    else { Err("quiescence unknown: native stop CLI failed") })
+            },
+            || {
+                if let Some(mut child) = self.owned.borrow_mut().take() {
+                    // Both operations address ONLY this unreaped owned Child.
+                    let _ = child.kill();
+                    child.wait().map_err(|_| "quiescence unknown: owned HC wait failed")?;
                 }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let _ = Command::new("/bin/kill").args(["-KILL", &pid.to_string()]).status();
+                Ok(())
+            },
+            || self.root.path().join("r/herdr-core/p.sock").exists(),
+        );
+        self.stop_confirmed.set(result.is_ok());
+        result
+    }
+    fn stop(&self) {
+        if let Err(reason) = self.stop_result() {
+            if std::thread::panicking() { eprintln!("{reason}"); }
+            else { panic!("{reason}"); }
         }
     }
+}
+
+/// Event wait, not PID/proc polling. On timeout the waiter retains its Child;
+/// this path never invents signal authority or retries a native stop.
+fn wait_child_event(mut child: std::process::Child) -> Result<std::process::ExitStatus, &'static str> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || { let _ = tx.send(child.wait()); });
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(status)) => Ok(status),
+        _ => Err("quiescence unknown: CLI/proxy exit not observed"),
+    }
+}
+
+fn cleanup_native(
+    request_stop: impl FnOnce() -> Result<(), &'static str>,
+    owned_cleanup: impl FnOnce() -> Result<(), &'static str>,
+    endpoint_present: impl FnOnce() -> bool,
+) -> Result<(), &'static str> {
+    let stop = request_stop();
+    let owned = owned_cleanup(); // never skipped after a failed native request
+    stop?;
+    owned?;
+    if endpoint_present() { return Err("quiescence unknown: private endpoint remains"); }
+    Ok(())
+}
+
+#[test]
+fn uncertain_endpoint_never_authorizes_a_pid_signal_or_stop_retry() {
+    let stops = std::cell::Cell::new(0);
+    let result = cleanup_native(|| { stops.set(stops.get() + 1); Ok(()) }, || Ok(()), || true);
+    assert!(result.unwrap_err().starts_with("quiescence unknown"));
+    assert_eq!(stops.get(), 1); // no numeric-PID/signal API exists in this path
+    let owned = std::cell::Cell::new(false);
+    assert!(cleanup_native(|| Err("quiescence unknown"), || { owned.set(true); Ok(()) }, || false).is_err());
+    assert!(owned.get());
+    assert!(cleanup_native(|| Ok(()), || Ok(()), || false).is_ok());
 }
 
 impl Drop for Hc {
@@ -121,17 +195,25 @@ impl Core {
     }
 }
 
-struct Provider(std::process::Child);
+struct Provider(Option<std::process::Child>);
+impl Provider {
+    fn wait_without_signal(mut self) -> Result<(), &'static str> {
+        wait_child_event(self.0.take().unwrap()).map(|_| ())
+    }
+}
 impl Drop for Provider {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
 /// Start vqro-herdr against a fresh fake core; answer hello and register. Returns the register
 /// params and the sync's resources.
 async fn start(hc: &Hc, tag: &str) -> (Core, Provider, Value, Vec<Value>) {
+    hc.start_owned();
     let endpoint = hc.root.path().join(format!("core-{tag}.sock"));
     let listener = UnixListener::bind(&endpoint).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_vqro-herdr"));
@@ -140,7 +222,7 @@ async fn start(hc: &Hc, tag: &str) -> (Core, Provider, Value, Vec<Value>) {
         // Fixture-only supervisor identity: it must never reach an auto-started native service.
         .env("VQRO_PRINCIPAL","extension:herdr@test").env("VQRO_EXTENSION","herdr@test")
         .env("VQRO_EXTENSION_TOKEN","fixture-only-token").env("VQRO_EXTENSION_LIFETIME","1").env("VQRO_HOST_CONTEXT","fixture-only-host-context").env("VQRO_OBSERVATION_CONTEXT","fixture-only-observation-context");
-    let provider = Provider(cmd.spawn().unwrap());
+    let provider = Provider(Some(cmd.spawn().unwrap()));
     // The provider first makes a read-only hello connection for the core's
     // actual state root/epoch; it closes that before native backend probing.
     // Accept that public lifecycle instead of assuming one connection forever.
@@ -181,8 +263,8 @@ async fn start(hc: &Hc, tag: &str) -> (Core, Provider, Value, Vec<Value>) {
 #[tokio::test]
 #[ignore = "private native herdr-core required"]
 async fn backend_autostart_does_not_inherit_supervisor_identity() {
-    let hc=Hc::new();assert!(hc.core_id().is_none());
-    let(_core,_provider,_,_)=start(&hc,"identity-scrub").await;
+    let hc=Hc::new_autostart();assert!(hc.core_id().is_none());
+    let(core,provider,_,_)=start(&hc,"identity-scrub").await;
     assert!(hc.core_id().is_some(),"provider auto-started this private backend");
     let file=hc.root.path().join("user-terminal-env");
     // An ordinary backend user, NOT a vqro terminal.spawn: no per-spawn env override can hide a leak.
@@ -192,6 +274,12 @@ async fn backend_autostart_does_not_inherit_supervisor_identity() {
     for key in ["VQRO_PRINCIPAL","VQRO_EXTENSION","VQRO_EXTENSION_TOKEN","VQRO_EXTENSION_LIFETIME","VQRO_HOST_CONTEXT","VQRO_OBSERVATION_CONTEXT","VQRO_SOCKET"] {
         assert!(!env.lines().any(|line|line.starts_with(&format!("{key}="))),"supervisor identity leaked into native user terminal: {env}");
     }
+    // Close the provider's owner connection gracefully; no test signal is sent.
+    drop(core);
+    hc.stop();
+    provider.wait_without_signal().expect("quiescence unknown: proxy exit not observed");
+    // This observes CLI/proxy exit + endpoint absence, NOT a daemon lifetime handle.
+    // Stronger detached-daemon custody remains testing-lead follow-up193.
 }
 
 /// The program measures its own PTY before any viewer/attach can resize it.
@@ -381,22 +469,23 @@ async fn copied_realistic_state_upgrades_through_actual_defaults_and_provider_lo
     let bin=root.join("bin");std::fs::create_dir(&bin).unwrap();std::os::unix::fs::symlink(herdr_core(),bin.join("hc")).unwrap();
     let socket=root.join("new.sock");let mut cmd=Command::new(env!("CARGO_BIN_EXE_vqro"));hc.env(&mut cmd);
     cmd.arg("serve").env("PATH",&bin).env("VQRO_STATE_DIR",&state).env("VQRO_SOCKET",&socket).env_remove("VQRO_SOCKET_SOURCE").env("VQRO_EXTENSIONS_DIR",&ext).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    let mut process=Provider(cmd.spawn().unwrap());
+    let mut process=Provider(Some(cmd.spawn().unwrap()));
     let peer=tokio::time::timeout(Duration::from_secs(10),async{loop{if let Ok((p,_,_))=vqro::client::connect(&socket,"copy-upgrade").await {break p;}tokio::time::sleep(Duration::from_millis(20)).await;}}).await.unwrap();
     let snapshot=tokio::time::timeout(Duration::from_secs(10),async{loop{let snap=peer.call("workspace.snapshot",Value::Null).await.unwrap();if expected.iter().all(|id|snap["resources"].as_array().unwrap().iter().any(|r|r["id"]==id.as_str()&&r["available"]==true)){break snap;}tokio::time::sleep(Duration::from_millis(20)).await;}}).await.unwrap();
     for (key,value) in layouts {assert_eq!(snapshot["entries"][&key],value,"copied layout/id structure changed");}
     assert_eq!(peer.call("resource.spawn",json!({"argv":["/usr/bin/sleep","600"]})).await.unwrap()["resource"]["provider"],"herdr");
     peer.call("core.shutdown",Value::Null).await.unwrap();
-    for _ in 0..100 {if process.0.try_wait().unwrap().is_some(){break;}tokio::time::sleep(Duration::from_millis(20)).await;}
+    for _ in 0..100 {if process.0.as_mut().unwrap().try_wait().unwrap().is_some(){break;}tokio::time::sleep(Duration::from_millis(20)).await;}
     println!("private realistic-copy upgrade passed: {} remapped identities; no source values logged",expected.len());
 }
 
 /// argv prefix that runs a program in this Hc's private environment (keeping VQRO_SOCKET and friends).
 fn private_env(hc: &Hc) -> Vec<String> {
+    hc.start_owned();
     let p = hc.root.path();
     ["/usr/bin/env".to_string(), format!("HOME={}", p.join("h").display()), format!("XDG_STATE_HOME={}", p.join("s").display()),
         format!("XDG_RUNTIME_DIR={}", p.join("r").display()), format!("XDG_CONFIG_HOME={}", p.join("c").display()),
-        "HC_SESSION=p".into(), "PATH=".into()].to_vec()
+        "HC_SESSION=p".into(), format!("HC_SOCKET={}", p.join("r/herdr-core/p.sock").display()), "PATH=".into()].to_vec()
 }
 
 #[tokio::test]

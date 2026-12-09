@@ -9,7 +9,10 @@ The adapter sends native `terminal.run.size` instead of ignored flat cols/rows. 
 HC0.1.21/provider regression measures120x40 at the child's birth before any attach/resize, and preserves
 configured73x19 when geometry is omitted (RED before fix; both controls PASS after). Native history places
 nested size at HC0.1.18; no flat-field compatibility alias was found. Exact quick, independent risky-adapter
-review and the lead's full merge gate remain separate; nothing installed. See `research/herdr-spawn-size.md`.
+review and the lead's full merge gate remain separate; nothing installed. The cleanup follow-up removes
+bare-PID signals: ordinary fixtures retain a foreground HC Child, while the actual-autostart case observes
+bounded CLI/proxy exit and endpoint loss without test signals. Seven non-copy native tests and the mock
+negative control pass; stronger detached-daemon custody remains testing-lead follow-up193. See `research/herdr-spawn-size.md`.
 
 ## Panel row reveal and column actions (2026-12-07, candidate)
 
