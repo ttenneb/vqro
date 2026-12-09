@@ -14,6 +14,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::UnixListener;
 
+#[cfg(target_os = "linux")]
+#[path = "herdr_provider/daemon.rs"]
+mod daemon;
+
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 fn herdr_core() -> PathBuf {
@@ -25,6 +29,8 @@ struct Hc {
     root: tempfile::TempDir,
     owned: std::cell::RefCell<Option<std::process::Child>>,
     autostart: bool,
+    #[cfg(target_os = "linux")]
+    daemon: std::cell::RefCell<Option<daemon::Daemon>>,
     stop_attempted: std::cell::Cell<bool>,
     stop_confirmed: std::cell::Cell<bool>,
 }
@@ -42,6 +48,8 @@ impl Hc {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(root.path().join("r"), std::fs::Permissions::from_mode(0o700)).unwrap();
         let hc = Hc { root, owned: std::cell::RefCell::new(None), autostart,
+            #[cfg(target_os = "linux")]
+            daemon: std::cell::RefCell::new(None),
             stop_attempted: std::cell::Cell::new(false), stop_confirmed: std::cell::Cell::new(false) };
         hc
     }
@@ -82,8 +90,22 @@ impl Hc {
         let v: Value = serde_json::from_slice(&std::fs::read(self.root.path().join("s/herdr-core/p/core.json")).ok()?).ok()?;
         v["id"].as_str().map(String::from)
     }
-    /// Owned fixtures wait the retained foreground Child, never a reported PID.
-    /// Autostart mode proves only endpoint/CLI exit; stronger daemon custody is193.
+    #[cfg(target_os = "linux")]
+    fn bind_autostart_daemon(&self) -> std::io::Result<()> {
+        if !self.autostart || self.daemon.borrow().is_some() { return Ok(()); }
+        // Ask the established native status API only after observed autostart,
+        // never as a late stop-time lookup/rebind. An instance ID is not exit proof.
+        if self.core_id().is_none() || !self.root.path().join("r/herdr-core/p.sock").exists() {
+            return Err(std::io::Error::other("identity unknown: private daemon not observed before binding"));
+        }
+        let pid = self.hc(&["server", "status"])["pid"].as_u64()
+            .ok_or_else(|| std::io::Error::other("identity unknown: private status has no daemon PID"))?;
+        let bound = daemon::Daemon::bind(pid, self.root.path(), &herdr_core())?;
+        *self.daemon.borrow_mut() = Some(bound);
+        Ok(())
+    }
+    /// Owned fixtures retain their Child. Detached autostart retains only a verified
+    /// pidfd, observes native-stop exit, and NEVER signals the daemon or descendants.
     fn stop_result(&self) -> Result<(), &'static str> {
         if self.stop_attempted.replace(true) {
             return if self.stop_confirmed.get() { Ok(()) }
@@ -100,6 +122,23 @@ impl Hc {
                     else { Err("quiescence unknown: native stop CLI failed") })
             },
             || {
+                if self.autostart {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let bound = self.daemon.borrow();
+                        let bound = bound.as_ref().ok_or("quiescence unknown: detached daemon identity unknown")?;
+                        bound.wait_exit(Duration::from_secs(5))
+                            .map_err(|_| "quiescence unknown: detached daemon exit not observed by pidfd")?;
+                        // Direct stderr survives libtest's passing-test capture: full-gate
+                        // logs must not silently turn daemon-only proof into tree proof.
+                        std::io::Write::write_all(&mut std::io::stderr(),
+                            b"private detached daemon exit observed by pidfd; descendants unverified (layer 1 only)\n")
+                            .map_err(|_| "quiescence unknown: descendant qualification notice could not be reported")?;
+                        return Ok(());
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    return Err("quiescence unknown: pidfd unsupported; daemon identity and descendants unverified");
+                }
                 if let Some(mut child) = self.owned.borrow_mut().take() {
                     // Both operations address ONLY this unreaped owned Child.
                     let _ = child.kill();
@@ -154,6 +193,8 @@ fn uncertain_endpoint_never_authorizes_a_pid_signal_or_stop_retry() {
     assert!(cleanup_native(|| Err("quiescence unknown"), || { owned.set(true); Ok(()) }, || false).is_err());
     assert!(owned.get());
     assert!(cleanup_native(|| Ok(()), || Ok(()), || false).is_ok());
+    assert_eq!(cleanup_native(|| Ok(()), || Err("quiescence unknown: detached daemon identity unknown"), || false),
+               Err("quiescence unknown: detached daemon identity unknown"), "endpoint absence cannot erase unknown identity");
 }
 
 impl Drop for Hc {
@@ -257,6 +298,8 @@ async fn start(hc: &Hc, tag: &str) -> (Core, Provider, Value, Vec<Value>) {
             assert_eq!(resource["files_shared"]["epoch"], "fixture-core-epoch");
         }
     }
+    #[cfg(target_os = "linux")]
+    hc.bind_autostart_daemon().expect("identity unknown: cannot bind detached autostart daemon");
     (core, provider, reg["params"].clone(), resources)
 }
 
@@ -278,8 +321,33 @@ async fn backend_autostart_does_not_inherit_supervisor_identity() {
     drop(core);
     hc.stop();
     provider.wait_without_signal().expect("quiescence unknown: proxy exit not observed");
-    // This observes CLI/proxy exit + endpoint absence, NOT a daemon lifetime handle.
-    // Stronger detached-daemon custody remains testing-lead follow-up193.
+    // Linux additionally observed the verified detached daemon's pidfd exit.
+    // Layer 1 does not prove descendant quiescence; no daemon/descendant signal is sent.
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "installed native herdr-core; private autostart session only"]
+fn autostart_native_stop_observes_the_verified_daemon_exit() {
+    let hc = Hc::new_autostart();
+    hc.hc(&["server", "status"]);
+    hc.bind_autostart_daemon().expect("identity unknown: private daemon bind failed");
+    assert!(hc.daemon.borrow().as_ref().unwrap().wait_exit(Duration::ZERO).is_err(), "daemon is still alive before native stop");
+    hc.stop();
+    hc.daemon.borrow().as_ref().unwrap().wait_exit(Duration::ZERO).expect("pidfd exit already observed before stop returns");
+    assert!(hc.stop_confirmed.get(), "native stop and pidfd exit both observed");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "installed native herdr-core; private autostart refusal control"]
+#[should_panic(expected = "quiescence unknown: detached daemon identity unknown")]
+fn autostart_without_verified_identity_fails_loudly_after_native_stop() {
+    let hc = Hc::new_autostart();
+    hc.hc(&["server", "status"]);
+    // Deliberately omit binding. Native stop/endpoint disappearance alone must
+    // not approve quiescence; Drop reports the failure without replaying stop.
+    hc.stop();
 }
 
 /// The program measures its own PTY before any viewer/attach can resize it.
