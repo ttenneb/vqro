@@ -917,9 +917,11 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
 #[allow(clippy::too_many_arguments)]
 fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
     let text = text_layout(r, row.width);
-    // Text selection is a full-width card, including blank lines, indent and marker columns.
+    // Multi-line text selection is a full-width card, including blank lines, indent and marker columns.
     // Paint first, then patch each text span so markdown styles cannot punch holes in the fill.
-    if selected && kind(&r.item) == "text" { buf.set_style(row, pal.selected()); }
+    // Eligibility uses the whole laid-out body, before folding or viewport clipping.
+    // Genuinely one-line bodies keep their original span-only selection.
+    if selected && kind(&r.item) == "text" && body_lines(&r.item, text.width).len() > 1 { buf.set_style(row, pal.selected()); }
     draw_row_inner(buf, row, r, selected, chip, i, skip, hits, pal, icons, comp, open);
     let item = &r.item;
     let kind = kind(item);
@@ -1722,20 +1724,21 @@ mod tests {
         themed.selection = Some(themed.surface);
         themed.selection_text = Some(themed.text);
         for pal in [Palette::default(), themed] { for markdown in [false, true] {
-            for variant in ["plain", "parent", "fold", "inline"] { for skip in [0, 1] {
+            for variant in ["plain", "parent", "fold", "inline", "inline-one"] { for skip in [0, 1] {
                 let mut item = json!({"id":"body","type":"text","focusable":true,"wrap":true,
                     "format":if markdown {"markdown"} else {"plain"},
                     "text":if markdown {"**Reply**\n\n| A | B |\n| --- | --- |\n| one | two |"} else {"alpha beta gamma delta\nsecond\nthird"}});
                 if variant == "parent" { item["children"] = json!([{"text":"Child"}]); }
-                if variant == "fold" || variant == "inline" { item["fold"] = json!(2); }
-                if variant == "inline" { item["fold_style"] = json!("inline"); }
+                if variant == "fold" || variant.starts_with("inline") { item["fold"] = json!(if variant == "inline-one" { 1 } else { 2 }); }
+                if variant.starts_with("inline") { item["fold_style"] = json!("inline"); }
                 let value = json!({"items":[{"text":"Outer","expanded":true,"children":[item]}]});
                 let st = State::default();
                 let r = super::rows(&value, &st)[1].clone();
                 for open in [false, true] {
                     let height = if fold(&r.item).is_some() { block_lines(&r, 24, open).len() as u16 }
                         else { row_lines(&r, &st, 24, &icons) };
-                    assert!(height > 1);
+                    assert!(height > 0);
+                    if skip >= height { continue; }
                     let row = Rect::new(2, 1, 24, height.saturating_sub(skip).min(4));
                     let area = Rect::new(0, 0, 28, 16);
                     let mut idle = Buffer::empty(area);
@@ -1749,13 +1752,69 @@ mod tests {
                         let cell = &selected[(x, y)];
                         assert_eq!(cell.symbol(), idle[(x, y)].symbol());
                         if let Some(bg) = pal.selected().bg { assert_eq!(cell.bg, bg, "{variant}, markdown={markdown}, open={open}, skip={skip}, {x},{y}"); }
-                        else { assert!(cell.modifier.contains(Modifier::REVERSED), "full fallback selection at {x},{y}"); }
+                        else { assert!(cell.modifier.contains(Modifier::REVERSED), "full fallback selection: {variant}, markdown={markdown}, open={open}, skip={skip}, {x},{y}"); }
                     } }
                     assert_eq!(selected[(row.right(), row.y)], idle[(row.right(), row.y)], "fill stays inside row");
                     assert_eq!(selected[(row.x, row.bottom())], idle[(row.x, row.bottom())], "no padding line");
                 }
             } }
         } }
+    }
+
+    #[test]
+    fn folded_multiline_reply_with_one_visible_line_is_a_card() {
+        let pal = Palette::default();
+        let icons = Icons::new(None, false);
+        for format in ["plain", "markdown"] {
+            let value = json!({"items":[{"type":"text","focusable":true,"wrap":true,"format":format,
+                "text":"first\n\nsecond","fold":1,"fold_style":"inline"}]});
+            let st = State::default();
+            let r = super::rows(&value, &st)[0].clone();
+            assert_eq!(row_lines(&r, &st, 24, &icons), 1, "fold draws only the first body line");
+            let row = Rect::new(0, 0, 24, 1);
+            let mut buf = Buffer::empty(row);
+            draw_row(&mut buf, row, &r, true, 0, 0, 0, &mut Hits::default(), &pal, &icons, None, false);
+            assert!((0..row.width).all(|x| buf[(x, 0)].modifier.contains(Modifier::REVERSED)), "the whole multi-line body qualifies, even folded to one line");
+        }
+    }
+
+    fn assert_single_line_text_selection_matches_before_card_fill(markdown: bool) {
+        let icons = Icons::new(None, false);
+        let mut themed = Palette::default();
+        themed.selection = Some(themed.surface);
+        for pal in [Palette::default(), themed] { for variant in ["plain", "parent", "inline"] {
+            let mut item = json!({"type":"text","focusable":true,"wrap":true,
+                "format":if markdown {"markdown"} else {"plain"},
+                "text":if markdown {"**short**"} else {"short"}});
+            if variant == "parent" { item["children"] = json!([{"text":"Child"}]); }
+            if variant == "inline" { item["fold"] = json!(99); item["fold_style"] = json!("inline"); }
+            let value = json!({"items":[item]});
+            let r = super::rows(&value, &State::default())[0].clone();
+            let area = Rect::new(0, 0, 24, 4);
+            let row = Rect::new(2, 1, 20, 1);
+            let mut selected = Buffer::empty(area);
+            draw_row(&mut selected, row, &r, true, 0, 0, 0, &mut Hits::default(), &pal, &icons, None, false);
+            // Pre-e64a05c3 one-line paint: only text spans and an optional marker are selected.
+            // Trailing blank cells are untouched, for both explicit selection colours and reverse fallback.
+            let mut before_card_fill = Buffer::empty(area);
+            let marker = if variant == "plain" { 0 } else { 2 };
+            if marker > 0 { before_card_fill.set_string(row.x, row.y, "▸ ", pal.style(Some("control")).patch(pal.selected())); }
+            let style = if markdown { pal.selected().add_modifier(Modifier::BOLD) }
+                else if variant == "inline" { pal.style(Some("muted")).patch(pal.selected()) }
+                else { pal.selected() };
+            before_card_fill.set_string(row.x + marker, row.y, "short", style);
+            assert_eq!(selected, before_card_fill, "one-line {variant}, markdown={markdown} must remain cell-for-cell unchanged");
+        } }
+    }
+
+    #[test]
+    fn single_line_plain_selection_matches_before_card_fill() {
+        assert_single_line_text_selection_matches_before_card_fill(false);
+    }
+
+    #[test]
+    fn single_line_markdown_selection_matches_before_card_fill() {
+        assert_single_line_text_selection_matches_before_card_fill(true);
     }
 
     #[test]

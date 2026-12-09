@@ -1562,9 +1562,12 @@ no row selection, list/detail focus change, activation, scroll-mode change or ed
 their ordinary click behaviour. Double-clicking a commandless foldable or passive text row selects/copies only
 the word without selecting or highlighting the row; triple-click line selection and drag-select/copy are
 unchanged. Right-click still selects the row for its menu (including non-focusable passive text), and keyboard
-behaviour is unchanged. A selected text row (plain or markdown, including parents and folds) is highlighted
-across its full drawn width on every drawn line, including indent, marker columns and blank cells. Selection
-adds no padding lines and never changes wrapping or height; there is no selection gutter or thin bar.
+behaviour is unchanged. A selected text row (plain or markdown, including parents and folds) whose whole
+laid-out body has more than one line is highlighted across its full drawn width on every drawn line, including
+indent, marker columns and blank cells. It remains a card when folding or viewport clipping shows only one
+line. A genuinely one-line body keeps its previous span-only selection look, including untouched trailing
+blank cells. Selection adds no padding lines and never changes wrapping or height; there is no selection
+gutter or thin bar.
 Right-click row menus capture the target row id as context `row` and its list/detail
 scope as `panel_pane`, plus the owning list row id as `panel_detail_owner` for a detail menu. Row-targeting
 client commands use that identity rather than a selection normalized by a later redraw. If the owner is no
