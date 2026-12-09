@@ -37,6 +37,7 @@ struct Hc {
 
 impl Hc {
     fn new() -> Hc { Self::private(false) }
+    #[cfg(target_os = "linux")]
     fn new_autostart() -> Hc { Self::private(true) }
     fn private(autostart: bool) -> Hc {
         assert!(herdr_core().exists(), "needs ~/.local/bin/herdr-core");
@@ -303,6 +304,9 @@ async fn start(hc: &Hc, tag: &str) -> (Core, Provider, Value, Vec<Value>) {
     (core, provider, reg["params"].clone(), resources)
 }
 
+// macOS detached-daemon quiescence remains unverified, never reported as quiesced.
+// This autostart identity/lifetime control requires Linux pidfd custody.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "private native herdr-core required"]
 async fn backend_autostart_does_not_inherit_supervisor_identity() {
