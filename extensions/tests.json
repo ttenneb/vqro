@@ -1,10 +1,11 @@
 {
   "not_shipped": {
-    "agent-integrations": "Private-home installer controls invoke a generated bounded version-query executable; exercised by the private development gate, not the installed offline unit suite.",
+    "agent-integrations": "Partial exclusion: tests/test_agent_integrations_native_query.py runs a generated private executable; process-group/descriptor effects remain development-only. The shipped suite mocks version-query effects and does not qualify native runtimes.",
     "vqro_ext": "Shared SDK, not a bundled extension declaration.",
     "vqro_provider": "Shared SDK, not a bundled extension declaration; also imports a repository fixture."
   },
   "suites": {
+    "agent-integrations": ["tests/test_agent_integrations.py", "tests/agent_fixture.py"],
     "coord": [
       "tests/test_coordination_policy.py",
       "tests/test_coordination_store.py",

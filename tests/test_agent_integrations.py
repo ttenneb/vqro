@@ -6,8 +6,10 @@ import stat
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))))
 from agent_integrations_files import Files
 from agent_integrations_json import Document, merge_hooks, remove_hooks
 from agent_integrations_store import Store, activation
@@ -537,17 +539,51 @@ class SettingsProfiles(unittest.TestCase):
         self.assertIsNone(self.app.observation(value))
         self.assertIn('awaiting native trust', json.dumps(self.core.live['settings.page.agent-integrations']))
 
-    def test_selected_private_version_runner_is_bounded_and_clears_session_environment(self):
-        from agent_integrations_assets import Assets, Unsupported
-        runner = self.home / 'version.py'
-        runner.write_text('import os,sys\nassert not any(k.startswith("HERDR_") or k.startswith("VQRO_") for k in os.environ)\nprint("fixture-version")\n')
-        value = dict(self.app.values()[0], executable_argv=[sys.executable, str(runner)],
-                     _version_query_argv=[sys.executable, str(runner), '--version'])
-        self.assertEqual(Assets._version(value, self.home), 'fixture-version')
-        runner.write_text('print("x"*5000)\n')
-        with self.assertRaises(Unsupported): Assets._version(value, self.home)
-        runner.write_text('import sys\nprint("private error",file=sys.stderr)\n')
-        with self.assertRaises(Unsupported): Assets._version(value, self.home)
+    def version_query(self, output=b'fixture-version\n', *, stderr=False, code=0, clock=None):
+        """Mock every process/selector/descriptor effect; never execute the selected argv."""
+        import agent_integrations_assets as assets
+        child = Mock(returncode=code)
+        child.stdout.fileno.return_value = 101
+        child.stderr.fileno.return_value = 102
+        stream = child.stderr if stderr else child.stdout
+        selector = Mock()
+        selector.get_map.side_effect = [{101: stream}, {}]
+        selector.select.return_value = [(SimpleNamespace(fileobj=stream), 1)]
+        value = dict(self.app.values()[0], executable_argv=['fixture-cli'],
+                     _version_query_argv=['fixture-cli', '--version'])
+        with patch.object(assets.subprocess, 'Popen', return_value=child) as spawn, \
+             patch.object(assets.selectors, 'DefaultSelector') as factory, \
+             patch.object(assets.os, 'set_blocking'), \
+             patch.object(assets.os, 'read', return_value=output), \
+             patch.object(assets.os, 'killpg') as kill, \
+             patch.object(assets.time, 'monotonic', side_effect=clock or [0, 0, 0]):
+            factory.return_value.__enter__.return_value = selector
+            try:
+                result = assets.Assets._version(value, self.home)
+            finally:
+                self.assertEqual(spawn.call_args.args[0], ['fixture-cli', '--version'])
+                self.assertEqual(set(spawn.call_args.kwargs['env']), {'HOME', 'PATH', 'CLAUDE_CONFIG_DIR'})
+                self.assertEqual(spawn.call_args.kwargs['env']['HOME'], str(self.home))
+                self.assertTrue(spawn.call_args.kwargs['start_new_session'])
+                child.stdout.close.assert_called_once()
+                child.stderr.close.assert_called_once()
+                kill.assert_not_called()
+        return result
+
+    def test_selected_version_query_is_mocked_and_clears_session_environment(self):
+        with patch.dict(os.environ, {'HERDR_FIXTURE': 'never-inherited', 'VQRO_FIXTURE': 'never-inherited'}):
+            self.assertEqual(self.version_query(), 'fixture-version')
+
+    def test_selected_version_query_rejects_oversize_stderr_bad_utf8_and_exit(self):
+        from agent_integrations_assets import Unsupported
+        for options in ({'output': b'x' * 4097}, {'stderr': True}, {'output': b'\xff'}, {'code': 7}):
+            with self.subTest(options=list(options)), self.assertRaises(Unsupported):
+                self.version_query(**options)
+
+    def test_selected_version_query_deadline_fails_closed(self):
+        from agent_integrations_assets import Unsupported
+        with self.assertRaisesRegex(Unsupported, 'deadline'):
+            self.version_query(clock=[0, 3])
 
     def test_version_probe_never_accepts_runtime_flags_or_an_unqualified_loader_prefix(self):
         for argv in (['codex', 'exec', 'prompt'], ['pi', '--print'], ['pi', '--session', 'private']):

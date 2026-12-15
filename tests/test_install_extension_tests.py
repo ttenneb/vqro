@@ -160,6 +160,12 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             self.assertEqual(failed['status'], 'fail', failed)
             self.assertIn('installed test control', failed['evidence'])
 
+    @unittest.skipUnless(os.name == 'posix', 'integration installer is POSIX-only')
+    def test_agent_integrations_installed_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite(
+            'agent-integrations', ['agent_integrations', 'agent_integrations_store',
+                                   'agent_integrations_assets', 'agent_integrations_json'], 40)
+
     def test_coordination_installed_suite_uses_backing_name_and_mocked_unit(self):
         # Unit iterates extension/<backing>, not the canonical display-name catalogue.
         self.assert_installed_mocked_unit_suite(
