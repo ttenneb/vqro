@@ -1763,6 +1763,9 @@ impl App {
         c.sending = Some(item.clone());
         c.notice = None;
         let sent = ComposerSend { key: key.into(), row: id.into(), text: args["text"].as_str().unwrap_or("").into(), send_id: c.send_id, detail_for };
+        let mut ctx = ctx;
+        if let Some(context) = ctx.as_object_mut() { context.remove("send_id"); }
+        if let Some(id) = crate::send_timing::new_send_id() { ctx["send_id"] = json!(id); }
         let args = with_arg(&args, "context", ctx);
         self.invoke_then(&command, args, Some(sent));
     }
@@ -3614,9 +3617,12 @@ impl App {
         #[cfg(test)] self.command_submissions.push((name.into(), args.clone()));
         let (peer, tx, name, connection) = (self.peer.clone(), self.tx.clone(), name.to_string(), self.connection);
         self.message = format!("running {name}…");
+        let timing = composer.as_ref().and_then(|_| args["context"]["send_id"].as_str())
+            .map(|id| crate::send_timing::Trace::new(crate::send_timing::Layer::Client, id));
         tokio::spawn(async move {
             let ctx = args["context"].clone();
             let result = peer.call("command.invoke", json!({"name": name, "args": args})).await;
+            if let Some(mut timing) = timing { timing.mark(crate::send_timing::Stage::Reply); timing.finish(); }
             let _ = tx.send(Msg::CommandReply { connection, name, ctx, composer, result });
         });
     }
@@ -6983,6 +6989,8 @@ mod tests {
         let (id, method, params) = next(&mut requests).await;
         assert_eq!(method, "command.invoke");
         assert_eq!(params["name"], "agents.send");
+        let send_id = params["args"]["context"]["send_id"].as_str().expect("generic per-submit diagnostic id").to_string();
+        assert_eq!(send_id.len(), 34); assert!(send_id.starts_with("d:"));
         assert_eq!((&params["args"]["resource"], &params["args"]["mode"], params["args"]["text"].as_str()), (&json!("r2"), &json!("auto"), Some(text.as_str())));
         // All submission paths are fenced, including Send click and a scoped command with new control values.
         press(&mut app, KeyCode::Enter, none);
@@ -7017,6 +7025,7 @@ mod tests {
         press(&mut app, KeyCode::Enter, none);
         let (id, _, params) = next(&mut requests).await;
         assert_eq!(params["args"]["text"].as_str(), Some(newer.as_str()));
+        assert_ne!(params["args"]["context"]["send_id"], send_id, "deliberate sends get distinct diagnostic ids");
         server.respond(id, Ok(json!({"outcome":"dispatched"})));
         outcome(&mut app, &mut rx).await;
         assert_eq!(draft(&app), "", "a success clears the unchanged draft");

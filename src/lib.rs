@@ -6,6 +6,7 @@ pub mod client;
 pub mod transport;
 mod commit;
 mod commit_timing;
+pub mod send_timing;
 mod invocation;
 pub mod core;
 pub mod events;

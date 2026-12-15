@@ -1,0 +1,123 @@
+//! Best-effort, bounded slow-send spans. Never carry prompt, result, or raw identity into a sink.
+use sha2::{Digest, Sha256};
+use std::{io::Write, sync::{mpsc, Mutex, OnceLock}, time::{Duration, Instant}};
+
+const THRESHOLD: Duration = Duration::from_secs(1);
+const INTERVAL: Duration = Duration::from_secs(1);
+const MAX_LINE_BYTES: usize = 512;
+
+#[derive(Clone, Copy)]
+pub enum Layer { Client, Pi }
+#[derive(Clone, Copy)]
+pub enum Stage { Reply, Owner, Preflight, Write, Ack }
+impl Stage {
+    fn index(self) -> usize { self as usize }
+    fn name(self) -> &'static str {
+        match self { Self::Reply=>"reply", Self::Owner=>"owner", Self::Preflight=>"preflight", Self::Write=>"write", Self::Ack=>"ack" }
+    }
+}
+const STAGES: [Stage; 5] = [Stage::Reply, Stage::Owner, Stage::Preflight, Stage::Write, Stage::Ack];
+
+#[derive(Clone, Copy)]
+struct Record { layer: Layer, id: [u8; 8], total: Duration, times: [Duration; 5], suppressed: u64 }
+impl Record {
+    fn line(&self) -> String {
+        let ms = |d: Duration| d.as_millis().min(u32::MAX as u128) as u32;
+        let id: String = self.id.iter().map(|b| format!("{b:02x}")).collect();
+        let (layer, stages): (&str, &[Stage]) = match self.layer {
+            Layer::Client=>("client", &STAGES[..1]), Layer::Pi=>("pi", &STAGES[1..]),
+        };
+        let mut line = format!("vqro: slow_send_{layer} send=h:{id} total_ms={}", ms(self.total));
+        let mut other = self.total;
+        let mut slow = ("other", Duration::ZERO);
+        for stage in stages {
+            let elapsed = self.times[stage.index()];
+            other = other.saturating_sub(elapsed);
+            line.push_str(&format!(" {}_ms={}", stage.name(), ms(elapsed)));
+            if elapsed > slow.1 { slow = (stage.name(), elapsed); }
+        }
+        if other > slow.1 { slow = ("other", other); }
+        line.push_str(&format!(" other_ms={} slow={} suppressed={}", ms(other), slow.0, self.suppressed));
+        debug_assert!(line.len()+1 <= MAX_LINE_BYTES);
+        line
+    }
+}
+
+struct Sink(Option<mpsc::SyncSender<Record>>);
+impl Sink {
+    fn spawn(mut write: impl FnMut(&str)->std::io::Result<()> + Send + 'static) -> Self {
+        let (sender, receiver) = mpsc::sync_channel::<Record>(1);
+        let spawned = std::thread::Builder::new().name("vqro-send-log".into()).spawn(move || {
+            while let Ok(record) = receiver.recv() { let _ = write(&record.line()); }
+        });
+        Self(spawned.ok().map(|_| sender))
+    }
+    fn for_layer(layer: Layer) -> Self {
+        // The TUI has no log of its own. Use the core's established client startup log (client.rs).
+        // Opening and writing happen only on this detached thread, never on UI/native progress.
+        let path = match layer { Layer::Client=>crate::paths::state_dir().ok().map(|p|p.join("serve.log")), Layer::Pi=>None };
+        Self::spawn(move |line| match layer {
+            Layer::Client=>{
+                let Some(path) = &path else { return Ok(()); };
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+                writeln!(file, "{line}")
+            },
+            Layer::Pi=>writeln!(std::io::stderr(), "{line}"),
+        })
+    }
+}
+struct Reporter { last: Option<Instant>, suppressed: u64, sink: Sink }
+impl Reporter {
+    fn new(sink: Sink) -> Self { Self { last: None, suppressed: 0, sink } }
+    fn offer_at(&mut self, mut record: Record, now: Instant) -> bool {
+        if record.total <= THRESHOLD { return false; }
+        if self.last.is_some_and(|last| now.saturating_duration_since(last) < INTERVAL) {
+            self.suppressed = self.suppressed.saturating_add(1); return false;
+        }
+        record.suppressed = self.suppressed;
+        if !self.sink.0.as_ref().is_some_and(|sink| sink.try_send(record).is_ok()) {
+            self.suppressed = self.suppressed.saturating_add(1); return false;
+        }
+        self.last = Some(now); self.suppressed = 0; true
+    }
+}
+
+/// Monotonic measurement only: no waits, timeouts, retry or acceptance changes.
+/// The fixed record hashes the existing random delivery id, never message contents.
+pub struct Trace { started: Instant, previous: Instant, record: Record }
+impl Trace {
+    pub fn new(layer: Layer, id: &str) -> Self { Self::at(layer, id, Instant::now()) }
+    fn at(layer: Layer, id: &str, now: Instant) -> Self {
+        let digest = Sha256::digest(id.as_bytes());
+        Self { started: now, previous: now, record: Record { layer, id: digest[..8].try_into().unwrap(), total: Duration::ZERO, times: [Duration::ZERO; 5], suppressed: 0 } }
+    }
+    /// Charge elapsed time since the previous mark to this stage.
+    pub fn mark(&mut self, stage: Stage) { self.mark_at(stage, Instant::now()); }
+    fn mark_at(&mut self, stage: Stage, now: Instant) {
+        self.add(stage, now.saturating_duration_since(self.previous)); self.previous = now;
+    }
+    pub fn add(&mut self, stage: Stage, elapsed: Duration) {
+        self.record.times[stage.index()] = self.record.times[stage.index()].saturating_add(elapsed);
+    }
+    fn record_at(&self, now: Instant) -> Record { Record { total: now.saturating_duration_since(self.started), ..self.record } }
+    pub fn finish(self) {
+        let now = Instant::now(); let record = self.record_at(now);
+        if record.total <= THRESHOLD { return; }
+        static CLIENT: OnceLock<Mutex<Reporter>> = OnceLock::new();
+        static PI: OnceLock<Mutex<Reporter>> = OnceLock::new();
+        let reporter = match record.layer { Layer::Client=>&CLIENT, Layer::Pi=>&PI }
+            .get_or_init(|| Mutex::new(Reporter::new(Sink::for_layer(record.layer))));
+        // Contention is diagnostic loss, not another send-stage wait.
+        if let Ok(mut reporter) = reporter.try_lock() { reporter.offer_at(record, now); }
+    }
+}
+
+/// Generic composer diagnostic correlation. It is neither invocation proof nor native idempotency key.
+pub fn new_send_id() -> Option<String> {
+    let mut bytes = [0u8; 16]; getrandom::fill(&mut bytes).ok()?;
+    Some(format!("d:{}", bytes.iter().map(|b|format!("{b:02x}")).collect::<String>()))
+}
+
+#[cfg(test)]
+#[path="send_timing_tests.rs"]
+mod tests;

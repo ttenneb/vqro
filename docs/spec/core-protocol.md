@@ -241,7 +241,13 @@ This resolution never creates a layout or terminal. Switching extensions also
 write `workspace/active`, so new windows open there and older clients (which show the default) follow;
 another window's switch, or a script writing the default, never moves an open window. Every invocation a
 client sends carries `args.context.layout` (and `layout_version`) for the window it came from, also from the
-palette and status bar, and extensions act on that layout: the Python helper's `context_layout(args)` and
+palette and status bar. Composer submissions may also carry optional `args.context.send_id`, an opaque,
+client-generated per-submit diagnostic correlation string (currently a random `d:` plus 32 lowercase hex
+digits). It is diagnostic-only: it confers no authority, delivery identity, deduplication or replay guarantee.
+Extensions that do not know it ignore it. Agents hashes bounded values into the existing optional effect
+`correlation` metadata (`vqro-send:<SHA256 hex>`), independently of its freshly allocated semantic delivery id;
+missing/unusable values get a fresh diagnostic id. Reusing a diagnostic id never reuses a delivery id.
+Extensions act on that layout: the Python helper's `context_layout(args)` and
 `layout_folder(args)` read it, and nested `command.invoke`s inherit it. A layout's optional settings live beside it, in `doc/layout/<name>` = `{cwd?, title?}`: `cwd`
 is the folder new things start in (bundled `tabs.open`, `panes.split` and `pi.new` use it when not
 given one; the Python helper's `layout_folder(args)` reads the invoking context's layout, else the

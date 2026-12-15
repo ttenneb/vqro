@@ -110,6 +110,41 @@ is the committer's one-shot completion, **not** socket delivery or caller acknow
 also timed after dequeue; no record is offered until the attempt completes and releases its permits. These
 diagnostics add no workspace locks, awaits or changes to durability/order/results.
 
+### Slow send diagnostics
+
+Composer submit-to-command-reply spans above one second offer a bounded, payload-free line to a detached
+writer. The TUI uses the existing `serve.log` (the client startup log), not its interactive stderr:
+
+```text
+vqro: slow_send_client send=h:<16 hex> total_ms=N reply_ms=N other_ms=N slow=reply|other suppressed=N
+```
+
+`send` is the first eight SHA256 bytes of the random per-submit `context.send_id`, never a hash of message
+text. Agents carries its full hash in the existing optional causal `correlation` envelope (`vqro-send:<64 hex>`),
+not in the semantic delivery id. Delivery allocation, deduplication, receipts and no-replay fences are unchanged.
+Raw ids, command args, errors, output and session paths are absent.
+Durations saturate at u32::MAX milliseconds; lines are at most 512 bytes including newline. A one-second
+per-layer limit advances only on records accepted by a nonblocking one-record handoff (plus one in flight).
+Full/closed handoffs and rate suppression count toward the next accepted `suppressed`; contended reporter
+locks drop diagnostics. Logging errors/exit can lose records. No writer joins, per-record tasks, timers, waits,
+retries, replay or outcome changes are added to sending. A blocked sink cannot block UI/native progress.
+
+Agents writes through the SDK's existing extension logger (`ext-agents.log`), using the same hashed diagnostic
+id and threshold. Its additional format is:
+
+```text
+[agents] slow_send_agents send=h:<16 hex> delivery=h:<16 hex>|none total_ms=N snapshot_ms=N inventory_ms=N lock_wait_ms=N lock_hold_ms=N second_snapshot_ms=N invoke_ms=N notify_ms=N other_ms=N slow=<stage> suppressed=N
+```
+
+Snapshot stages include the SDK fresh/cache-lock/RPC wait; inventory includes target validation and inventory
+locks. `lock_wait` and `lock_hold` distinguish the shared rendering/reconciliation lock. Invoke is the full
+resource RPC round trip; notify is the synchronous UI notice. Compose, nested literal send and send-mode share
+one span, including errors and mode-choice replies, never duplicate records. Direct send and legacy mode actions
+start their own span. Missing/unusable client ids get a fresh random diagnostic id. `delivery` separately hashes
+the existing semantic delivery id, or is `none` before a native send (for example a mode-choice reply). Python also uses a bounded
+one-record handoff and detached writer, with the same accepted-record rate limit; sink failures never change
+command outcomes.
+
 ## Commands, UI and recovery
 
 The core/client keep mechanism and recovery; opinions live in extensions using public primitives (D0/D17).
