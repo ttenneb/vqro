@@ -725,6 +725,46 @@ test("text parents reserve a control marker in wrapping and toggle on its hit", 
   }
 });
 
+test("spinner tick is client-local and armed only for painted, uncovered glyphs", async () => {
+  const { Spinner, labels } = await import("./spinner");
+  let callback: (() => void) | null = null, scheduled = 0, canceled = 0, redraws = 0;
+  const clock = new Spinner(() => redraws++, ((fn: () => void, ms: number) => {
+    expect(ms).toBe(100); callback = fn; scheduled++; return 1;
+  }) as any, (() => { callback = null; canceled++; }) as any);
+  const raw = { drawText() {}, fillRect() {} };
+  const item = { text: "Working", spinner: true };
+  clock.begin(30, 10); clock.finish(); expect(clock.armed).toBe(false); expect(scheduled).toBe(0);
+  const paint = () => {
+    clock.begin(30, 10);
+    clock.buffer(raw, true).drawText(labels(item, clock.frame).text, 1, 1);
+    clock.finish();
+  };
+  paint(); expect(clock.armed).toBe(true); expect(scheduled).toBe(1);
+  paint(); expect(clock.frame).toBe(0); expect(scheduled).toBe(1); // redraws never reset or advance it
+  callback!(); expect(clock.frame).toBe(1); expect(redraws).toBe(1);
+  paint(); expect(scheduled).toBe(2);
+  clock.buffer(raw).fillRect(0, 0, 30, 10); clock.finish();
+  expect(clock.armed).toBe(false); expect(canceled).toBe(1);
+  clock.begin(30, 10);
+  clock.buffer(raw, true).drawText("⠙ Working", 50, 1); clock.finish();
+  expect(clock.armed).toBe(false); expect(scheduled).toBe(2); // offscreen
+  expect(item.text).toBe("Working");
+});
+
+test("spinner rows and badges retain static text and palette style", async () => {
+  mockRenderer();
+  const { drawRow } = await import("./app");
+  const { Palette } = await import("./theme");
+  const writes: string[] = [];
+  const buf = { drawText: (s: string) => writes.push(s), fillRect() {} };
+  const a = { pal: new Palette({}, false) } as any;
+  const rows = m.rows({ items: [{ type: "text", text: "Pi · Working", spinner: true },
+    { text: "Activity", badges: [{ text: "Working", style: "warn", spinner: true }] }] });
+  for (const row of rows) drawRow(a, buf as any, { x: 0, y: 0, w: 70, h: 4 }, row, false, 0, () => {});
+  expect(writes.join("\n")).toContain("⠋ Pi · Working");
+  expect(writes.join("\n")).toContain("⠋ Working");
+});
+
 test("current labels retain bold in wrapped and ordinary renderer paths, including selection", async () => {
   mockRenderer();
   const { drawRow } = await import("./app");

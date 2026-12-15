@@ -5,8 +5,9 @@ import * as m from "./model";
 import { Peer, RpcError, type Json } from "./rpc";
 import { Palette } from "./theme";
 import { Terminals } from "./terminal";
+import { Spinner, labels as spinnerLabels, requested as spinnerRequested } from "./spinner";
 
-export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card"];
+export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card", "spinner"];
 export const PROFILES = ["base", "keys", "terminal"];
 const KINDS = ["panel", "terminal"];
 
@@ -59,6 +60,7 @@ export function keyName(k: KeyEvent): string | null {
 
 export class App {
   ws = new m.Workspace();
+  spinner = new Spinner(() => this.redraw());
   win = new m.Window();
   peer!: Peer;
   pal = new Palette(null, false);
@@ -961,7 +963,12 @@ export class App {
 /** Menus, prompts, the prefix menu and popups, drawn above terminal panes; it also receives the mouse. */
 export class Top extends Renderable {
   app!: App;
-  protected renderSelf(buf: OptimizedBuffer) { if (this.app) this.app.screen.overlays(buf, this.width, this.height); }
+  protected renderSelf(buf: OptimizedBuffer) {
+    if (this.app) {
+      this.app.screen.overlays(this.app.spinner.buffer(buf), this.width, this.height);
+      this.app.spinner.finish();
+    }
+  }
 }
 
 const inside = (r: Rect, x: number, y: number) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
@@ -972,6 +979,8 @@ export class Screen extends Renderable {
   protected renderSelf(buf: OptimizedBuffer) {
     const a = this.app;
     if (!a) return;
+    a.spinner.begin(this.width, this.height);
+    buf = a.spinner.buffer(buf);
     a.pal = new Palette(a.ws.entries.get("doc/settings/theme"), a.ws.safeMode);
     a.hits = [];
     const W = this.width, H = this.height;
@@ -1419,7 +1428,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     const data = rows.filter((r) => Array.isArray(r.item.columns));
     const prefix = (r: m.Row) => r.depth * 2 + 2 + (m.kind(r.item) === "toggle" ? 4 : 0) + (r.item.icon ? 3 : 0);
     // Room for the detail and the first badge (further, rarer badges take room from that row's own cells).
-    const suffix = (r: m.Row) => (typeof r.item.detail === "string" ? width(r.item.detail) + 1 : 0) + (Array.isArray(r.item.badges) && r.item.badges.length ? width(String(r.item.badges[0]?.text ?? "")) + 3 : 0) + 1;
+    const suffix = (r: m.Row) => (typeof r.item.detail === "string" ? width(r.item.detail) + 1 : 0) + (Array.isArray(r.item.badges) && r.item.badges.length ? width(String(r.item.badges[0]?.text ?? "")) + 3 + (r.item.badges[0]?.spinner === true ? 2 : 0) : 0) + 1;
     const start = Math.max(1, ...data.map(prefix)), reserve = Math.max(1, ...data.map(suffix));
     const widths = m.columnWidths(spec, data, Math.max(1, area.w - 1 - start - reserve));
     const aligns = spec.map((c: Json) => c?.align === "right");
@@ -1612,12 +1621,14 @@ const textLayout = (r: m.Row, w: number) => {
   return { indent, marker, width: Math.max(0, w - indent - marker) };
 };
 
-const rowHeight = (r: m.Row, w: number, c?: m.Composer) =>
-  m.kind(r.item) === "composer" ? composerHeight(r.item, w, c)
+const rowHeight = (row: m.Row, w: number, c?: m.Composer) => {
+  const r = spinnerRequested(row.item) ? { ...row, item: spinnerLabels(row.item, 0) } : row;
+  return m.kind(r.item) === "composer" ? composerHeight(r.item, w, c)
     : m.kind(r.item) === "message" ? messageLines(r.item, w - r.depth * 2).length
     : m.kind(r.item) === "text" && r.item.format === "markdown" ? Math.max(1, m.markdownLines(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length)
     : m.kind(r.item) === "text" && r.item.wrap === true ? wrapText(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length
     : m.kind(r.item) === "separator" ? 1 : 1 + (typeof r.item.description === "string" && r.item.description ? 1 : 0);
+};
 
 const clean2 = (s: any) => String(s ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 
@@ -1718,6 +1729,10 @@ function labelStyle(p: Palette, item: Json, fallback: string | null): [RGBA, num
 
 /** `hit(x, w, chip?, y?)` records a click target; `y` defaults to the row's first line (multi-line rows pass it). */
 export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number) => void, comp: [m.Composer, boolean] | null = null): number {
+  if (spinnerRequested(row.item)) {
+    row = { ...row, item: spinnerLabels(row.item, a.spinner?.frame ?? 0) };
+    if (a.spinner) buf = a.spinner.buffer(buf, true, r);
+  }
   const p = a.pal;
   const it = row.item;
   const k = m.kind(it);
@@ -1812,7 +1827,7 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   if (k === "toggle") label += it.checked ? "[x] " : "[ ] ";
   const icon = iconText(a, it.icon);
   if (icon) label += icon + " ";
-  const textOffset = width(label);
+  const textOffset = width(label) + (it.spinner === true ? 2 : 0);
   label += clean(it.text);
   if (k === "select") label += `: ${clean(it.options?.find((o: Json) => o.value === it.value)?.label ?? it.value)} ▾`;
   else if (Array.isArray(it.options)) label += " ▾";
