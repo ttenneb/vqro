@@ -60,6 +60,9 @@ impl Sink {
         Self(spawned.ok().map(|_| sender))
     }
     fn for_layer(layer: Layer) -> Self {
+        // Unit tests run with the real HOME; global client logs must never write there.
+        #[cfg(test)]
+        if matches!(layer, Layer::Client) { return Self(None); }
         // The core keeps serve.log open: never rotate that handle out from under it. Reuse the existing
         // extension-log rotation for a separately owned client diagnostic destination (authorized by review).
         // Opening, interprocess locking and rotation happen only on this detached thread.
@@ -149,6 +152,9 @@ pub fn new_send_id() -> Option<String> {
     let mut bytes = [0u8; 16]; getrandom::fill(&mut bytes).ok()?;
     Some(format!("d:{}", bytes.iter().map(|b|format!("{b:02x}")).collect::<String>()))
 }
+
+#[cfg(test)]
+pub(crate) fn unit_global_client_sink_disabled() -> bool { Sink::for_layer(Layer::Client).0.is_none() }
 
 #[cfg(test)]
 #[path="send_timing_tests.rs"]

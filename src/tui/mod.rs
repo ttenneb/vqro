@@ -6919,6 +6919,33 @@ mod tests {
         app.reconnected(app.peer.clone(),&later);assert!(app.overlay.is_none(),"reconnect must not steal focus");assert!(app.safe_selected.contains("draft"));
     }
 
+    #[tokio::test]
+    async fn slow_composer_reply_cannot_write_through_the_global_client_sink() {
+        // No sender means no global file write is possible; do not inspect or mutate the real HOME to prove it.
+        assert!(crate::send_timing::unit_global_client_sink_disabled());
+        let (a,b)=tokio::io::duplex(1<<16);
+        let (ar,aw)=tokio::io::split(a);let (br,bw)=tokio::io::split(b);
+        let (client,_)=Peer::spawn(ar,aw);let (server,mut incoming)=Peer::spawn(br,bw);
+        let (tx,mut rx)=mpsc::unbounded_channel();let mut app=App::new(client.clone(),tx);
+        let sent=ComposerSend {key:"fixture".into(),row:"compose".into(),text:"private fixture draft".into(),send_id:1,detail_for:None};
+        let started=std::time::Instant::now();
+        app.invoke_then("fixture.send",json!({"text":"private fixture draft","context":{"send_id":"d:00000000000000000000000000000001"}}),Some(sent));
+        let completed=tokio::time::timeout(std::time::Duration::from_secs(30),async {
+            let Some(Incoming::Request {id,method,..})=incoming.recv().await else {panic!("missing composer invocation")};
+            assert_eq!(method,"command.invoke");
+            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            server.respond(id,Ok(json!({"outcome":"accepted"})));
+            loop {
+                let Some(message)=rx.recv().await else {panic!("missing command reply")};
+                if let Msg::CommandReply {result,..}=message {break result;}
+            }
+        }).await;
+        client.close();server.close();
+        assert!(completed.expect("bounded slow composer workflow expired").is_ok());
+        assert!(started.elapsed()>std::time::Duration::from_secs(1));
+        assert!(crate::send_timing::unit_global_client_sink_disabled());
+    }
+
     /// Composer to wire, through the real key/paste path and a local peer that holds each reply until the test
     /// answers: edits, newlines and pastes send nothing; Enter sends exactly one `command.invoke` with the draft;
     /// sending is immediate and read-only, duplicate submissions never invoke again; errors and disconnects
