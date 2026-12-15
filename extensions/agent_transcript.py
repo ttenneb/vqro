@@ -373,8 +373,6 @@ def message_rows(eid, value, names, receipts, show_time=True, fold=None, thinkin
     invoked = value.get("invoked")
     if isinstance(invoked, dict) and invoked.get("kind") in ("skill", "template", "command") and isinstance(invoked.get("name"), str):
         head.append("ran " + invoked["kind"] + " " + clip(plain(invoked["name"]), 128))
-    if value.get("final") is False:
-        head.append("writing…")
     # The sender line is selectable and copies the whole message (client.copy, bound to y in the pane).
     whole = copyable(text_of(value))
     rows = [{"type": "text", "focusable": True, "id": "m:" + eid, "text": " · ".join(head), "style": style or "bold",
@@ -448,7 +446,7 @@ def reply_block(eid, value, names, receipts, view):
                     **({"copy": head["copy"], "menu": [{"label": "Copy source", "command": "client.copy"}]} if "copy" in head else {})}
         # Optional fields: clients without folding show this same full text; unknown styles use standard folding.
         return dict(text_row, fold=1, fold_style="inline", expanded=True)
-    first = next((line for line in source.split("\n") if line.strip()), "writing…" if value.get("final") is False else "Assistant message")
+    first = next((line for line in source.split("\n") if line.strip()), "Assistant message")
     label = clip(plain(first), 512)
     return {"id": "m:" + eid, "type": "item", "focusable": True, "text": label, "style": "plain",
             "children": body or [{"type": "text", "text": ""}], "expanded": True,
@@ -1669,8 +1667,24 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
             return framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
         return framed(eid, value, body) if other else body
 
-    def turn(items, boundary):
-        if not items:
+    def turn(items, boundary, latest=False):
+        # A message's final flag ends that message, not the turn: tools/thinking may follow.
+        # Native foreground state is authoritative; only older runtimes without it use status/final.
+        resource = names.resources.get(names.agent, {})
+        data = resource.get("data") if isinstance(resource.get("data"), dict) else {}
+        facts = data.get("agent") if isinstance(data.get("agent"), dict) else {}
+        status = resource.get("status") if isinstance(resource.get("status"), dict) else {}
+        if isinstance(facts.get("state"), str):
+            active = facts.get("lifecycle") == "live" and facts["state"] in ("running", "requires_action")
+            incomplete = facts.get("incomplete") if isinstance(facts.get("incomplete"), list) else []
+            active = active and not any(field in incomplete for field in ("state", "lifecycle"))
+        elif isinstance(status.get("state"), str):
+            active = status["state"] in ("working", "running", "blocked", "queued")
+        else:
+            active = any(kind == "message" and value.get("role") == "assistant" and value.get("final") is False
+                         for _, kind, _, value in items)
+        active = latest and active and resource.get("available") is not False and facts.get("lifecycle", "live") == "live"
+        if not items and not active:
             return
         result, hidden, retries = [], {}, []
         thoughts = next((thinking[eid] for _, kind, eid, _ in items if kind == "message" and eid in thinking), [])
@@ -1695,11 +1709,11 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
             started = True
             header_value = {"role": "assistant", "at_ms": first_reply.get("at_ms"),
                             "historical": carrier.get("historical"), "history_label": carrier.get("history_label")}
-            if any(kind == "message" and value.get("role") == "assistant" and value.get("final") is False
-                   for _, kind, _, value in items):
-                header_value["final"] = False
             header = message_rows("turn:" + boundary, header_value, names, {}, thinking="hide", history_label=view["history_label"])[0]
             header["id"] = "turn:" + boundary
+            if active:
+                header["text"] += " · Working"
+                header["spinner"] = True
             if result:
                 result.append({"type": "text", "text": ""})
             result.append(header)
@@ -1765,8 +1779,10 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
                         result.append(row)
                 if value.get("role") == "thought" or is_step(kind, value):
                     continue
-                if not content_rows(value.get("content")) and value.get("final") is not False:
-                    continue
+                if not content_rows(value.get("content")):
+                    if active:
+                        begin()
+                    continue  # no empty reply/typing placeholder, including summary mode
                 begin()
                 block = reply_block(eid, value, names, receipts, view)
                 if "agent" in view["hidden_senders"]:
@@ -1798,6 +1814,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
                     if result and result[-1].get("text"):
                         result.append({"type": "text", "text": ""})
                     result.extend(rows_)
+        if active:
+            begin()  # native turn started before its first message/tool arrived
         end_retries()
         flush_hidden()
         if result:
@@ -1814,7 +1832,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
                 blocks.append(user_rows)
         else:
             pending.append(item)
-    turn(pending, boundary)
+    turn(pending, boundary, latest=True)
     for kind, eid, value in unplaced:
         rows_ = entity_rows(kind, eid, value, names.agent_name(names.agent))
         if rows_:

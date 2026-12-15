@@ -174,7 +174,7 @@ class TranscriptRows(unittest.TestCase):
         headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith('turn:') or r.get('id') in ('m:m1', 'm:m3')]
         self.assertEqual(headers[0].split(" · ")[0], "Human (undeclared)", "as recorded, never inferred to be the viewer")
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
-        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead (agent r7)", "Pi · writing…"], "thinking has no label of its own")
+        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead (agent r7)", "Pi · Working"], "thinking has no label of its own")
         self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
         texts = [r.get("text") for r in self.rows()]
         self.assertIn("quoting alice (claimed)", texts)
@@ -246,7 +246,8 @@ class TranscriptRows(unittest.TestCase):
                 ("receipt", "d:1"): {"delivery": "d:1", "stage": "inserted"}}
         self.assertTrue(any(r.get("id") == "m:u1" for r in self.rows(sent)),
                         "an empty message with a delivery receipt keeps its line, without a redundant suffix")
-        self.assertIn("Pi · writing…", texts, "a message still arriving keeps its line")
+        self.assertIn("Pi · Working", texts, "an active turn keeps one header, not an empty reply placeholder")
+        self.assertFalse(any(r.get('id') == 'm:m1' for r in self.rows(empty)))
 
     def test_historical_extra_is_labelled_without_dimming_normal_messages(self):
         names = agent_transcript.Names({}, "r2")

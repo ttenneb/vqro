@@ -33,6 +33,64 @@ class TurnProjection(unittest.TestCase):
     def entities(self): return {key: (1, value) for key, value in self.values.items()}
     def rows(self, **view): return t.rows(self.entities(), self.names, view=t.view_settings(view))
 
+    def test_working_is_one_steady_header_for_the_native_active_turn(self):
+        resource = self.names.resources['r']
+        resource['data'] = {'agent': {'v': 0, 'lifecycle': 'live', 'state': 'running'}}
+        for phase in ('thinking', 'tool', 'writing'):
+            with self.subTest(phase=phase):
+                self.values = {('message', 'u'): {'position': 0, 'role': 'user', 'content': text('go')}}
+                if phase == 'thinking':
+                    self.values['message', 'a'] = {'position': 1, 'role': 'assistant', 'final': False, 'content': [{'type': 'thought', 'text': 'reason'}]}
+                elif phase == 'tool':
+                    self.values['message', 'a'] = {'position': 1, 'role': 'assistant', 'final': True, 'content': []}
+                    self.values['tool', 'a'] = {'position': 2, 'title': 'read', 'status': 'running'}
+                else:
+                    self.values['message', 'a'] = {'position': 1, 'role': 'assistant', 'final': False, 'content': text('Partial reply')}
+                rows = self.rows(thinking='summary', tools='summary')
+                spinning = [r for r in rows if r.get('spinner') or any(b.get('spinner') for b in r.get('badges', []))]
+                self.assertEqual(len(spinning), 1)
+                self.assertTrue(spinning[0]['id'].startswith('turn:'))
+                self.assertIn('Working', json.dumps(spinning[0]))
+                self.assertNotIn('writing…', json.dumps(rows, ensure_ascii=False))
+                if phase == 'thinking':
+                    self.assertFalse(any(r.get('id') == 'm:a' for r in rows), 'no empty reply placeholder')
+        resource['data']['agent']['state'] = 'idle'
+        rows = self.rows()
+        self.assertFalse(any(r.get('spinner') or any(b.get('spinner') for b in r.get('badges', [])) for r in rows))
+        self.assertNotIn('Working', json.dumps(rows))
+        self.assertEqual(next(r for r in rows if r.get('id') == 'm:a')['text'], 'Partial reply')
+
+    def test_working_survives_pending_requests_and_pre_first_message_then_stops(self):
+        resource = self.names.resources['r']
+        for state in ('running', 'requires_action'):
+            resource['data'] = {'agent': {'v': 0, 'lifecycle': 'live', 'state': state}}
+            self.values = {('message', 'u'): {'position': 0, 'role': 'user', 'content': text('go')}}
+            headers = [r for r in self.rows() if r.get('id', '').startswith('turn:')]
+            self.assertEqual(len(headers), 1)
+            self.assertTrue(headers[0]['spinner'])
+        for state in ('idle', 'unknown', 'future'):
+            resource['data']['agent']['state'] = state
+            self.assertNotIn('Working', json.dumps(self.rows()))
+        resource['data']['agent'].update(state='running', incomplete=['state'])
+        self.assertNotIn('Working', json.dumps(self.rows()))
+        resource.pop('data')
+        for state in ('working', 'blocked', 'queued'):
+            resource['status'] = {'state': state}
+            self.assertIn('Working', json.dumps(self.rows()))
+        resource['status']['state'] = 'idle'
+        self.assertNotIn('Working', json.dumps(self.rows()))
+
+    def test_native_status_overrides_stale_final_and_old_turns_never_spin(self):
+        self.names.resources['r']['data'] = {'agent': {'v': 0, 'lifecycle': 'live', 'state': 'running'}}
+        self.values['message', 'one']['final'] = False
+        self.values['message', 'u2'] = {'position': 8, 'role': 'user', 'content': text('again')}
+        self.values['tool', 'next'] = {'position': 9, 'title': 'read', 'status': 'running'}
+        headers = [r for r in self.rows() if r.get('id', '').startswith('turn:')]
+        self.assertNotIn('Working', json.dumps(headers[0]))
+        self.assertIn('Working', json.dumps(headers[1]))
+        self.names.resources['r']['data']['agent']['lifecycle'] = 'ended'
+        self.assertNotIn('Working', json.dumps(self.rows()))
+
     def test_one_header_and_one_top_summary_per_user_turn(self):
         rows = self.rows(thinking='summary', tools='summary')
         headers = [row for row in rows if row.get('id', '').startswith('turn:')]
