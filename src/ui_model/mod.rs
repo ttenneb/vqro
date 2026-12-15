@@ -22,6 +22,7 @@ pub mod links;
 pub mod markdown;
 pub mod panel;
 pub mod recovery;
+pub mod spinner;
 pub mod tabbar;
 pub mod view;
 pub mod window;

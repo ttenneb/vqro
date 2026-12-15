@@ -12,6 +12,8 @@ use serde_json::Value;
 #[derive(Default, Clone)]
 pub struct State {
     pub sel: usize,
+    /// Render-only animation frame, supplied by the client's visible-spinner clock (not a cache key).
+    pub spinner_frame: usize,
     /// The page titles when last shown, so the same page stays shown when a page is added or removed before it.
     pub seen_pages: Vec<String>,
     /// Expansion the user chose, by row id (overrides the row's `expanded`).
@@ -156,7 +158,7 @@ pub struct Flat {
 
 
 /// Panel features this client renders. A panel may list what it needs in `requires`.
-pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "column_actions", "terminal_notice"];
+pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "column_actions", "terminal_notice", "spinner"];
 
 /// Features a panel needs that this client lacks.
 pub fn missing(v: &Value) -> Vec<String> { missing_for(v, SUPPORTED) }

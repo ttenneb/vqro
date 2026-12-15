@@ -320,6 +320,7 @@ struct App {
     panel_values: Mutex<HashMap<String, Arc<Value>>>,
     panel_dependencies: Mutex<HashMap<String, HashSet<String>>>,
     hit: Hit,
+    spinner: crate::ui_model::spinner::Clock,
     drag: Option<Drag>,
     overrides: HashMap<Vec<usize>, Vec<u16>>,
     mouse_owner: Option<String>,
@@ -395,6 +396,7 @@ enum UiInput {
     Key(Event),
     Reconnected(Connection),
     Tick,
+    Spinner,
     Frame,
     Closed,
 }
@@ -413,6 +415,7 @@ async fn next_input(
         Some(ev) = keys.recv() => UiInput::Key(ev),
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(redraw.unwrap_or_else(std::time::Instant::now))), if redraw.is_some() => UiInput::Frame,
         result = async { reconnecting.as_mut().unwrap().await }, if reconnecting.is_some() => UiInput::Reconnected(result?),
+        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.spinner.deadline.unwrap_or_else(std::time::Instant::now))), if app.spinner.deadline.is_some() => UiInput::Spinner,
         // An absolute deadline ahead of incoming events cannot be reset/starved by a storm.
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.retry_snapshot.unwrap_or_else(std::time::Instant::now))), if app.retry_snapshot.is_some() => UiInput::Tick,
         Some(m) = messages.recv() => UiInput::Message(m),
@@ -562,6 +565,7 @@ pub async fn run(socket: &Path) -> Result<()> {
                 UiInput::Message(m) => { app.on_queued_message(m, &mut incoming, &mut probe); true }
                 UiInput::Key(ev) => app.on_event(ev),
                 UiInput::Tick => { app.retry_snapshot_if_due(); true },
+                UiInput::Spinner => app.spinner.tick(std::time::Instant::now()),
                 UiInput::Frame => false,
                 UiInput::Closed => return Ok(()),
             };
@@ -677,7 +681,7 @@ impl App {
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
             under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
-            held: KeyModifiers::NONE, message: String::new(), key_hint: None,
+            held: KeyModifiers::NONE, message: String::new(), key_hint: None, spinner: Default::default(),
             quit: false, connected: true, connection: 0,
             generation: 0, resyncing: false, buffered: Vec::new(), buffered_bytes: 0, recovery_only: false, retry_snapshot: None, snapshot_retries: 0,
         }
@@ -3731,6 +3735,9 @@ impl App {
         self.draw_overlay(f, main, &pal, &icons);
         self.prune_hidden_panel_selections();
         self.draw_toast(f, main, &pal);
+        let glyph = crate::ui_model::spinner::FRAMES[self.spinner.frame];
+        let visible = self.hit.panels.values().any(|hits| hits.spinner_visible(f.buffer_mut(), glyph));
+        self.spinner.visible(visible, std::time::Instant::now());
         if let (Some(c), None) = (cursor, &self.overlay) {
             f.set_cursor_position(c);
         } else {
@@ -3942,6 +3949,7 @@ impl App {
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
                 let mut st = self.pstate.remove(view).unwrap_or_default();
+                st.spinner_frame = self.spinner.frame;
                 let hits = panel::render(f.buffer_mut(), inner, &v, &mut st, focused, pal, icons, self.ws.entries.get("doc/settings/tui").and_then(|s|s["key_labels"].as_str()));
                 self.highlight_panel(view, &hits, f.buffer_mut());
                 self.pstate.insert(view.to_string(), st);
@@ -4138,6 +4146,7 @@ impl App {
             let inner = block.inner(rect);
             f.render_widget(block, rect);
             let body = Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) };
+            st.spinner_frame = self.spinner.frame;
             let hits = panel::render(f.buffer_mut(), body, &v, &mut st, true, pal, icons, self.ws.entries.get("doc/settings/tui").and_then(|s|s["key_labels"].as_str()));
             self.highlight_panel("@popup", &hits, f.buffer_mut());
             self.pstate.insert("@popup".into(), st);
@@ -5151,6 +5160,35 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    #[tokio::test]
+    async fn spinner_clock_follows_only_cells_visible_in_the_final_frame() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":0,"entries":{
+            "workspace/active":{"value":{"layout":"main"}},
+            "layout/main":{"value":{"view":"p"}},
+            "view/p":{"value":{"kind":"panel","items":[{"type":"text","text":"Working","spinner":true}]}},
+            "view/idle":{"value":{"kind":"panel","items":[{"text":"Idle"}]}}
+        }}));
+        let first = draw_test_workspace(&mut app);
+        assert!(app.spinner.deadline.is_some());
+        let frame = app.spinner.frame;
+        let deadline = app.spinner.deadline;
+        assert_eq!(draw_test_workspace(&mut app), first, "redraws alone never advance frames");
+        assert_eq!(app.spinner.frame, frame);
+        assert_eq!(app.spinner.deadline, deadline);
+        assert!(app.spinner.tick(deadline.unwrap()));
+        assert_ne!(draw_test_workspace(&mut app), first, "client tick advances glyph without any publication");
+        app.pstate.get_mut("p").unwrap().filter = "not present".into();
+        draw_test_workspace(&mut app);
+        assert!(app.spinner.deadline.is_none(), "filtered spinner has no timer");
+        app.pstate.get_mut("p").unwrap().filter.clear();
+        draw_test_workspace(&mut app);
+        assert!(app.spinner.deadline.is_some());
+        replace_test_layout(&mut app, 1, "idle");
+        draw_test_workspace(&mut app);
+        assert!(app.spinner.deadline.is_none(), "hidden pane has no timer");
     }
 
     fn replace_test_layout(app: &mut App, seq: u64, view: &str) {

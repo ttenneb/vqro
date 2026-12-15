@@ -27,6 +27,13 @@ PANEL = {"title": "Provides", "facets": [{"key": "kind", "label": "Show"}], "sor
 
 
 class TextPanels(unittest.TestCase):
+    def test_spinner_is_an_optional_static_text_fallback(self):
+        c = client({'items': [{'text': 'Pi', 'spinner': True, 'badges': [{'text': 'Working', 'spinner': True}]}]})
+        lines = '\n'.join(c.handle('view p'))
+        self.assertIn('Pi', lines)
+        self.assertIn('Working', lines)
+        self.assertNotIn('⠋', lines)
+
     def test_current_row_has_a_text_marker_without_a_current_badge(self):
         c = client({"items": [
             {"text": "vqro", "style": "bold", "current_when": {"layout": "main"}, "badges": [{"text": "main"}]},

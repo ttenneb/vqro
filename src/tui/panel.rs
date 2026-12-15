@@ -42,6 +42,9 @@ pub use crate::ui_model::panel::*;
 #[derive(Default)]
 pub struct Hits {
     pub rows: Vec<(Rect, usize)>,
+    /// Only actually painted spinner cells; checked after overlays for visibility.
+    pub spinners: Vec<(u16, u16)>,
+    pub spinner_frame: usize,
     pub expanders: Vec<(Rect, usize)>,
     pub pages: Vec<(Rect, usize)>,
     /// Chips: rect, row index, chip index.
@@ -65,6 +68,13 @@ pub struct Hits {
     pub composers: Vec<(Rect, usize, usize)>,
     /// Copyable text from the same rendered cells, excluding panel chrome.
     pub text: super::panel_selection::Text,
+}
+
+impl Hits {
+    pub fn spinner_visible(&self, buf: &Buffer, glyph: &str) -> bool {
+        self.spinners.iter().any(|&pos| buf[pos].symbol() == glyph)
+            || self.detail.as_ref().is_some_and(|hits| hits.spinner_visible(buf, glyph))
+    }
 }
 
 /// Read-only text keeps mouse text selection and row menus, not single-click row activation.
@@ -159,6 +169,11 @@ fn text_layout(r: &Flat, width: u16) -> TextLayout {
 /// A row's height; a composer's follows its draft (it grows as you type, up to its `rows`); a folding row's its
 /// shown lines.
 fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
+    let painted;
+    let r = if crate::ui_model::spinner::requested(&r.item) {
+        painted = Flat { item: crate::ui_model::spinner::labels(&r.item, 0).into_owned(), ..r.clone() };
+        &painted
+    } else { r };
     if kind(&r.item) == "composer" {
         let draft = st.composers.get(&r.id).map(|c| c.editor.layout(width.saturating_sub(2) as usize).rows.len())
             .unwrap_or_else(|| crate::ui_model::composer::layout(r.item["prefill"].as_str().unwrap_or(""), 0, width.saturating_sub(2) as usize).rows.len());
@@ -254,7 +269,7 @@ fn badge_style(b: &Value, pal: &Palette) -> Style {
 
 /// Draw the panel into `area`. Keeps the selection visible and returns hit areas.
 pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>) -> Hits {
-    let mut hits = Hits::default();
+    let mut hits = Hits { spinner_frame: st.spinner_frame, ..Default::default() };
     if area.width < 6 || area.height == 0 {
         return hits;
     }
@@ -311,6 +326,7 @@ pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focu
                 buf.set_string(detail.x,detail.y,truncate(title,detail.width as usize),pal.style(Some("heading")).add_modifier(Modifier::BOLD));
                 let body=Rect{y:detail.y+1,height:detail.height-1,..detail};
                 let mut child=st.detail.take().unwrap_or_default();
+                child.spinner_frame = st.spinner_frame;
                 hits.detail=Some(Box::new(render(buf,body,&Arc::new(value),&mut child,focused&&st.detail_focus,pal,icons,key_labels)));
                 st.detail=Some(child);hits.detail_area=Some(detail);
             }else{buf.set_string(detail.x,detail.y,"Select an item for details",pal.style(Some("dim")));}
@@ -599,7 +615,7 @@ fn prefix_width(r: &Flat, icons: &Icons) -> u16 {
 /// (further badges, rarer, take room from that row's own cells).
 fn suffix_width(item: &Value) -> u16 {
     let detail = item["detail"].as_str().map(|d| icons::width(d) + 1).unwrap_or(0);
-    let badge = item["badges"].get(0).and_then(|b| b["text"].as_str()).map(|t| icons::width(t) + 3).unwrap_or(0);
+    let badge = item["badges"].get(0).and_then(|b| b["text"].as_str().map(|t| icons::width(t) + 3 + if b["spinner"] == true { 2 } else { 0 })).unwrap_or(0);
     let actions = item["actions"].as_array().into_iter().flatten()
         .filter(|a| a["command"].is_string()).filter_map(|a| a["text"].as_str())
         .fold(0u16, |n, t| n.saturating_add(icons::width(t).saturating_add(3)));
@@ -947,6 +963,12 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
 
 #[allow(clippy::too_many_arguments)]
 fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
+    let animated = crate::ui_model::spinner::requested(&r.item);
+    let painted;
+    let r = if animated {
+        painted = Flat { item: crate::ui_model::spinner::labels(&r.item, hits.spinner_frame).into_owned(), ..r.clone() };
+        &painted
+    } else { r };
     let text = text_layout(r, row.width);
     // Multi-line text selection is a full-width card, including blank lines, indent and marker columns.
     // Paint first, then patch each text span so markdown styles cannot punch holes in the fill.
@@ -964,6 +986,14 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
         buf.set_string(x, row.y, if expanded { "▾" } else { "▸" }, style);
         if text.marker > 1 { buf.set_string(x + 1, row.y, " ", style); }
         hits.expanders.push((Rect::new(x, row.y, text.marker, 1), i));
+    }
+    if animated {
+        let glyph = crate::ui_model::spinner::FRAMES[hits.spinner_frame % crate::ui_model::spinner::FRAMES.len()];
+        for y in row.y..row.bottom() {
+            for x in row.x..row.right() {
+                if buf[(x, y)].symbol() == glyph { hits.spinners.push((x, y)); }
+            }
+        }
     }
     if kind == "message" || fold(item).is_some() || kind == "separator" || kind == "composer" { return; }
     let joins = if kind == "text" && item["wrap"] == true && item["format"] != "markdown" {
@@ -1109,7 +1139,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                     .fold(0u16, |n, t| n.saturating_add(icons::width(t).saturating_add(3)));
                 let detail = item["detail"].as_str().filter(|s| !s.is_empty())
                     .map(|t| icons::width(t).saturating_add(1)).unwrap_or(0);
-                let text_width = item["_column_extent"].as_u64().map(|n| n.min(u16::MAX as u64) as u16)
+                let text_width = item["_column_extent"].as_u64().map(|n| (n.min(u16::MAX as u64) as u16).saturating_add(if item["spinner"] == true { 2 } else { 0 }))
                     .unwrap_or_else(|| icons::width(text));
                 right = right.min(x.saturating_add(text_width.max(12)).saturating_add(1)
                     .saturating_add(actions).saturating_add(badges).saturating_add(detail));
@@ -1159,6 +1189,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             // Cells with their own style (`column_styles`, laid out by `ColumnLayout::apply`), within the text's room.
             for c in item["_cell_styles"].as_array().into_iter().flatten() {
                 let (Some(off), Some(cw), Some(name)) = (c[0].as_u64(), c[1].as_u64(), c[2].as_str()) else { continue };
+                let off = off.saturating_add(if item["spinner"] == true { 2 } else { 0 });
                 let room = room_for_text(bx) as u64;
                 let cw = cw.min(room.saturating_sub(off));
                 if cw == 0 { continue; }
@@ -1166,6 +1197,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             }
             for c in item["_cell_actions"].as_array().into_iter().flatten() {
                 let (Some(off), Some(cw), Some(column)) = (c[0].as_u64(), c[1].as_u64(), c[2].as_u64()) else { continue };
+                let off = off.saturating_add(if item["spinner"] == true { 2 } else { 0 });
                 let cw = cw.min((room_for_text(bx) as u64).saturating_sub(off));
                 if cw > 0 { hits.column_actions.push((Rect::new(x + off as u16, y, cw as u16, 1), i, column as usize)); }
             }
@@ -1187,6 +1219,42 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn spinner_row_and_badge_keep_text_and_palette() {
+        let value = json!({"items":[
+            {"type":"text","text":"Pi","style":"agent","badges":[],"spinner":true},
+            {"text":"Activity","badges":[{"text":"Working","style":"warn","spinner":true}]}
+        ]});
+        let screen = draw(&value, &Icons::default(), 60).join("\n");
+        assert!(screen.contains("⠋ Pi"), "row spinner: {screen}");
+        assert!(screen.contains("⠋ Working"), "badge spinner: {screen}");
+        assert_eq!(value["items"][0]["text"], "Pi", "rendering never rewrites shared content");
+    }
+
+    #[test]
+    fn spinner_visibility_respects_scroll_collapse_and_overlays() {
+        let area = Rect::new(0, 0, 40, 3);
+        let pal = Palette::default();
+        let icons = Icons::default();
+        let value = Arc::new(json!({"items":[{"id":"parent","text":"Group","children":[
+            {"type":"text","text":"Working","spinner":true}]}]}));
+        let mut state = State::default();
+        let mut buf = Buffer::empty(area);
+        let hits = render(&mut buf, area, &value, &mut state, false, &pal, &icons, None);
+        assert!(!hits.spinner_visible(&buf, "⠋"), "collapsed child is not visible");
+        state.open.insert("parent".into(), true);
+        let hits = render(&mut buf, area, &value, &mut state, false, &pal, &icons, None);
+        assert!(hits.spinner_visible(&buf, "⠋"));
+        for &(x,y) in &hits.spinners { assert_eq!(buf[(x,y)].fg, pal.muted); }
+        buf.reset();
+        assert!(!hits.spinner_visible(&buf, "⠋"), "an opaque overlay removes visibility");
+        let value = Arc::new(json!({"items":[{"type":"text","text":"Working","spinner":true},
+            {"text":"a"},{"text":"b"},{"text":"c"},{"text":"d"},{"text":"e"}]}));
+        state.top = 3; state.manual_scroll = true;
+        let hits = render(&mut buf, area, &value, &mut state, false, &pal, &icons, None);
+        assert!(!hits.spinner_visible(&buf, "⠋"), "scrolled-out row is not visible");
+    }
 
     fn composer_fixture() -> Value {
         json!({"type":"composer","id":"c","text":"Message","rows":8,"placeholder":"Message Pi…",

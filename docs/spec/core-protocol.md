@@ -1224,7 +1224,7 @@ what it renders in `hello {client, version, build?, profiles, features}`:
   resize per the provider's owner rule). A viewer sends no query responses.
 - **`keys`**: the prefix key with the `C-g` fallback, binding precedence and `client.*` commands.
 - **Optional features** are the other ids (`badge_color`, `icon_names`, `list_detail`, `embedded_views`, `filter`,
-  `current_when`, `facets`, `sort`, `columns`,
+  `current_when`, `facets`, `sort`, `columns`, `spinner`,
   or a third party's `x.<owner>.<name>@<major>`). Content using one must keep a fallback: a row's or view's
   `fallback` (below, "Fallbacks"), or a scoped enhancement (as `list_detail`) so the plain content remains;
   otherwise clients without it show the panel's "missing" notice. A view kind is a feature too: a client claims
@@ -1358,7 +1358,7 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   The prefix key cancels it and opens the prefix menu.
 - Panels: `{title?, items: [row]}` or `{title?, pages: [{title, items}]}`. Rows:
   `{type?: "item"|"toggle"|"header"|"separator"|"text", text, id?, detail?, detail_style?, description?, checked?,
-  style?, disabled?, badges?: [{text, style?}], children?: [row], expanded?, command?, args?, input?, prefill?, pick?,
+  style?, disabled?, spinner?: true, badges?: [{text, style?, spinner?: true}], children?: [row], expanded?, command?, args?, input?, prefill?, pick?,
   menu?: [menu item], icon?: an icon (see Icons) before the text, in the icon column, icon_style?}`, plus `chips`
   rows (`{type: "chips", chips: [{text, icon?, checked?, style?, command, args?, input?, prefill?, options?}]}`, wrapping; a
   chip with an icon and empty text is the icon alone) and `select` rows (`{type: "select", text, value, options: [{label, value}], command}`);
@@ -1388,6 +1388,14 @@ and sets the prefix; the active profile is `doc/keys/profile`, and the list is l
   plain text and needs no `requires`. A badge may also carry `color` (a theme colour value) to show a
   colour as data, e.g. a swatch (feature `badge_color`; clients without it show a neutral badge). Use styles for
   everything else, so extensions follow the theme.
+- **`spinner`** (optional client feature): `spinner: true` on a row or badge draws a small animated glyph before
+  its text, in that row's/badge's palette style. Frames, in order: `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`; TUI and OpenTUI advance
+  them on a client-local 100 ms redraw tick. Incoming content and ordinary redraws do not advance the animation.
+  The tick is armed only while a spinner glyph is actually visible on screen, not for hidden tabs, collapsed or
+  filtered rows, offscreen content, or fully covered glyphs. With none visible there is no spinner timer/wakeup.
+  Nothing is published or transacted per frame. This is a presentation hint, not a claim about runtime state.
+  Clients without the feature, including the text client, ignore the field and show the same static text; no
+  `requires` or separate fallback is needed for the hint.
 - `ui.notify {text, style?}`: a transient message every client shows briefly (event `notify`). Not state.
 - Status-bar menu items may name a live `view`; clients take the label, icon and style from its content
   (`{label, icon?, style}`), hiding it while the label is empty. Or they may name a field of the window's own
