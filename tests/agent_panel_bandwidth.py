@@ -36,7 +36,8 @@ def run(args, count, before):
     root = Path(tempfile.mkdtemp(prefix='bw-', dir=args.scratch))
     for name in ('ext','state','run','home'):
         (root/name).mkdir()
-    install_extensions(ROOT / 'extensions', root / 'ext')
+    install_extensions(ROOT / 'extensions', root / 'ext',
+                       include=('*.py', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
     if before:
         shutil.copy2(args.before_agents, root/'ext/agents.py')
     (root/'ext/defaults.json').write_text(json.dumps({'version':1,'extensions':[{'name':'agents','argv':[python(),str(root/'ext/agents.py')]}]}))

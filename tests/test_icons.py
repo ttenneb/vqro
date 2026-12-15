@@ -19,13 +19,25 @@ class IconsTests(unittest.TestCase):
         self.ext = FakeCore('icons')
         self.ext.run = Mock()
         sys.modules.pop('icons', None)
-        with patch.object(sdk, 'Extension', return_value=self.ext):
-            self.mod = importlib.import_module('icons')
+        # The checkout bootstrap intentionally owns sys.path in its process.
+        # This mocked in-process rehearsal must not remove later tests' imports.
+        caller_path = sys.path[:]
+        try:
+            with patch.object(sdk, 'Extension', return_value=self.ext):
+                self.mod = importlib.import_module('icons')
+        finally:
+            sys.path[:] = caller_path
         # Checkout compatibility executes owner source; mapped installs retain the
         # original flat implementation. Neither may fall back to repository code.
         source = EXT / 'icons/main.py' if (EXT / 'icons/main.py').is_file() else EXT / 'icons.py'
         self.assertEqual(Path(self.mod.__file__).resolve(), source.resolve())
         self.ext.run.assert_called_once()
+
+    def test_source_bootstrap_does_not_contaminate_the_test_runner_path(self):
+        # This lazy import failed in the shared quick suite after icons replaced
+        # sys.path; it must work in both source and installed suite discovery.
+        import importlib.util
+        self.assertIsNotNone(importlib.util.find_spec('agent_fixture'))
 
     def test_startup_publishes_catalogue_without_workspace_changes(self):
         self.assertEqual(self.ext.transactions, [])

@@ -380,7 +380,8 @@ def main():
     for name in ("home", "st", "ext", "cfg", "run"):
         (root / name).mkdir()
     # Only sidebar: no unrelated policies/workspace scanners or real backend extensions.
-    install_extensions(repo / 'extensions', root / 'ext', defaults=False)
+    install_extensions(repo / 'extensions', root / 'ext', defaults=False,
+                       include=('*.py', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
     (root / "run").chmod(0o700)
     env = {"HOME": str(root / "home"), "PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8",
            "SHELL": "/bin/sh", "VQRO_STATE_DIR": str(root / "st"), "VQRO_SOCKET": str(root / "p.sock"),

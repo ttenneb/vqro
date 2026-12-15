@@ -99,7 +99,8 @@ def main():
     try:
         for name in ("home", "state", "run", "ext", "a", "b"):
             (root/name).mkdir()
-        install_extensions(REPO / 'extensions', root / 'ext')
+        install_extensions(REPO / 'extensions', root / 'ext',
+                           include=('*.py', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
         (root/"ext/defaults.json").write_text(json.dumps({"version": 1, "extensions": [
             {"name": n, "argv": [python(), str(root/"ext"/(n+".py"))]} for n in EXTENSIONS]}))
         env = {"HOME": str(root/"home"), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",

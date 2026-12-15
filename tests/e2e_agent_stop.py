@@ -59,7 +59,8 @@ class StopE2E(base.E2E):
     def run(self):
         started = self.hc('server', 'start')
         self.hc_process = base.identity(started['pid'])
-        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False)
+        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False,
+                           include=('*.py', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
         self.start()
         native = [python(), str(REPO/'tests/fixtures/fake_pi.py'), '--bridge-e2e',
                   '--trace-file', str(self.root/'native.jsonl'), '--timing-file', str(self.root/'timing.jsonl')]

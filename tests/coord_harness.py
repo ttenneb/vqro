@@ -161,7 +161,8 @@ class Harness:
         import json
         from extension_layout import install_extensions
         dest = os.path.join(self.root, "extensions")
-        install_extensions(coord_ext, dest)
+        install_extensions(coord_ext, dest,
+                           include=('*.py', 'manifests/coord.json', 'manifests/agents.json'))
         with open(os.path.join(coord_ext, "defaults.json")) as file:
             defaults = json.load(file)
         # coord (K2) and agents (K3: agents.status, the tier-1 status table); nothing else

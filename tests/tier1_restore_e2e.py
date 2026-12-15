@@ -41,7 +41,8 @@ def main():
            'XDG_STATE_HOME': str(root / 'home' / 'state'), 'XDG_CONFIG_HOME': str(root / 'home' / 'config'),
            'VQRO_HERDR': '["/bin/false"]', 'VQRO_CLAUDE_STATE': str(root / 'hook-state'), 'TERM': 'xterm-256color'}
     ext = root / 'ext'
-    install_extensions(repo / 'extensions', ext)
+    install_extensions(repo / 'extensions', ext,
+                       include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**', 'tier1/vqro-pull.ts'))
     defaults = json.loads((repo / 'extensions/defaults.json').read_text())
     defaults['extensions'] = [row for row in defaults['extensions']
                               if row['name'] in ('coord', 'tier1', 'tabs', 'restore', 'agent-restore')]

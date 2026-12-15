@@ -179,7 +179,8 @@ check("private tmux server started", out.returncode == 0, out.stderr)
 tmux("set-option", "-g", "remain-on-exit", "on")  # a runtime that exits stays readable for the checks
 
 # --- private core: coord (K2) + tier1, then the tmux provider -------------------------------------------------------
-install_extensions(os.path.join(REPO, 'extensions'), P['ext'])  # as dev-install does
+install_extensions(os.path.join(REPO, 'extensions'), P['ext'],
+                   include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**', 'tier1/vqro-pull.ts'))  # as dev-install does
 defaults = read_json(os.path.join(REPO, "extensions", "defaults.json"))
 defaults["extensions"] = [e for e in defaults["extensions"] if e["name"] in ("coord", "tier1")]
 write_json(os.path.join(P["ext"], "defaults.json"), defaults)

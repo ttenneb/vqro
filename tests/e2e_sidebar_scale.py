@@ -147,7 +147,8 @@ def sidebar_fence(control, observer, workspaces, purpose):
 def run(args, root):
     for name in ('home', 'state', 'config', 'run', 'ext'):
         (root/name).mkdir()
-    install_extensions(REPO / 'extensions', root / 'ext')
+    install_extensions(REPO / 'extensions', root / 'ext',
+                       include=('*.py', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
     if args.baseline_sidebar:
         shutil.copy2(args.baseline_sidebar, root/'ext/sidebar.py')
     names = ('sidebar', 'agents', 'settings', 'tabs')

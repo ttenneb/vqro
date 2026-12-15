@@ -22,7 +22,8 @@ class ClaudeLaunch(E2E):
     def run(self):
         self.env['VQRO_PRINCIPAL'] = 'owner'
         (self.root / 'empty/vqro-bridge-claude').symlink_to(self.args.bridge)
-        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False)
+        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False,
+                           include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
         if self.args.restart_fixture:
             shutil.copy2(REPO/'tests/fixtures/fake_claude_restart_helper.py',self.root/'ext/accounts_keychain_helper.py')
         peer = self.root / 'native-peer'

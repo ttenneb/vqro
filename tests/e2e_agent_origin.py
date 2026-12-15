@@ -92,7 +92,8 @@ def main():
         for d in ("home", "st", "ext", "run"):
             (root / d).mkdir()
         (root / "run").chmod(0o700)
-        install_extensions(ROOT / 'extensions', root / 'ext')
+        install_extensions(ROOT / 'extensions', root / 'ext',
+                           include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
         (root / "ext/defaults.json").write_text('{"version":5,"extensions":[{"name":"agents","argv":["python3","agents.py"]}]}')
         sock = root / "v.sock"
         env = {"HOME": str(root / "home"), "PATH": "/usr/bin:/bin", "VQRO_STATE_DIR": str(root / "st"), "VQRO_SOCKET": str(sock),

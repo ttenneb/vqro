@@ -32,7 +32,8 @@ R = tempfile.mkdtemp(prefix="pst", dir="/tmp")
 for d in ("home", "st", "xst", "run", "cfg", "ext", "bin", "out", "work"):
     os.makedirs(os.path.join(R, d))
 os.chmod(os.path.join(R, "run"), 0o700)
-install_extensions(os.path.join(REPO, 'extensions'), os.path.join(R, 'ext'))
+install_extensions(os.path.join(REPO, 'extensions'), os.path.join(R, 'ext'),
+                   include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
 with open(os.path.join(R, "ext", "defaults.json"), "w") as f:
     json.dump({"version": 2, "extensions": []}, f)  # only what this test enables below
 for tool in ("python3", "git"):

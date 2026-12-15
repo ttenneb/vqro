@@ -178,6 +178,73 @@ class ExtensionInstallMap(unittest.TestCase):
             self.assertNotEqual(tree(root / 'correct'), tree(root / 'wrong'))
             self.assertEqual((root / 'wrong/icons.py').read_bytes(), (ROOT / 'extensions/icons.py').read_bytes())
 
+    def test_selected_map_rows_do_not_require_or_publish_other_sources(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'checkout'
+            (root / 'scripts').mkdir(parents=True)
+            (root / 'owner').mkdir()
+            (root / 'owner/main.py').write_text('selected implementation')
+            (root / 'scripts/extension-install-map.json').write_text(json.dumps({
+                'version': 1, 'files': [
+                    {'source': 'owner/main.py', 'destination': 'old.py'},
+                    {'source': 'unselected/missing.py', 'destination': 'unselected.py'}],
+                'replace_directories': []}))
+            destination = Path(temporary) / 'installed'
+            installer.install(root, destination, files=['old.py'], check=True)
+            self.assertFalse(destination.exists())
+            installer.install(root, destination, files=['old.py'])
+            self.assertEqual(tree(destination), {'old.py': b'selected implementation'})
+            before = tree(destination)
+            for files in (['unknown.py'], ['../escape'], 'old.py'):
+                with self.subTest(files=files), self.assertRaises(ValueError):
+                    installer.install(root, destination, files=files)
+                self.assertEqual(tree(destination), before)
+            with self.assertRaisesRegex(ValueError, 'missing install source'):
+                installer.install(root, destination)
+            self.assertEqual(tree(destination), before)
+            with self.assertRaisesRegex(ValueError, 'overlaps source inputs'):
+                installer.install(root, root / 'unselected', files=['old.py'])
+            self.assertFalse((root / 'unselected').exists())
+
+    def test_partial_directory_selection_does_not_replace_unselected_package_files(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'checkout'
+            (root / 'scripts').mkdir(parents=True)
+            (root / 'one.py').write_text('one')
+            (root / 'two.py').write_text('two')
+            (root / 'scripts/extension-install-map.json').write_text(json.dumps({
+                'version': 1, 'files': [
+                    {'source': 'one.py', 'destination': 'pkg/one.py'},
+                    {'source': 'two.py', 'destination': 'pkg/two.py'}],
+                'replace_directories': ['pkg']}))
+            destination = Path(temporary) / 'installed'
+            (destination / 'pkg').mkdir(parents=True)
+            (destination / 'pkg/keep.py').write_text('unselected existing file')
+            installer.install(root, destination, files=['pkg/one.py'])
+            self.assertEqual(tree(destination), {'pkg/keep.py': b'unselected existing file', 'pkg/one.py': b'one'})
+            installer.install(root, destination)
+            self.assertEqual(tree(destination), {'pkg/one.py': b'one', 'pkg/two.py': b'two'})
+
+    def test_selected_compatibility_entry_requires_its_selected_target(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'checkout'
+            (root / 'scripts').mkdir(parents=True)
+            (root / 'main.py').write_text('implementation')
+            (root / 'scripts/extension-install-map.json').write_text(json.dumps({
+                'version': 1, 'files': [
+                    {'source': 'main.py', 'destination': 'owner/main.py'},
+                    {'entry': 'owner/main.py', 'destination': 'old.py'}],
+                'replace_directories': []}))
+            destination = Path(temporary) / 'installed'
+            with self.assertRaisesRegex(ValueError, 'same map selection'):
+                installer.install(root, destination, files=['old.py'])
+            self.assertFalse(destination.exists())
+            installer.install(root, destination, files=['old.py', 'owner/main.py'])
+            self.assertEqual(set(tree(destination)), {'old.py', 'owner/main.py'})
+
     def test_check_is_read_only_and_unknown_files_do_not_ship(self):
         installer = load_installer()
         with tempfile.TemporaryDirectory() as temporary:

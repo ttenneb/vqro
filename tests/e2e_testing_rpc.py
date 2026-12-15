@@ -59,6 +59,9 @@ def main():
         ext, state = root / "ext", root / "state"
         from extension_layout import install_extensions
         install_extensions(REPO / 'extensions', ext)
+        # Preserve the fixture's pre-existing native integration source overlay;
+        # this is not a new asset census or a relocation.
+        shutil.copytree(REPO / 'integrations/pi', ext / 'tier1', dirs_exist_ok=True)
         defaults = json.loads((ext / "defaults.json").read_text())
         for declaration in defaults["extensions"]:
             declaration["enabled"] = False

@@ -193,7 +193,8 @@ before = sha(guarded)
 # --- private tmux server, core with coord + tier1, tmux provider ---------------------------------------------------
 tmux("new-session", "-d", "-s", "work", "-x", "140", "-y", "40", "-c", P["work"], "/bin/sh")
 tmux("set-option", "-g", "remain-on-exit", "on")
-install_extensions(os.path.join(REPO, 'extensions'), P['ext'])
+install_extensions(os.path.join(REPO, 'extensions'), P['ext'],
+                   include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**', 'tier1/vqro-pull.ts'))
 defaults = read_json(os.path.join(REPO, "extensions", "defaults.json"))
 defaults["extensions"] = [e for e in defaults["extensions"] if e["name"] in ("coord", "tier1")]
 write_json(os.path.join(P["ext"], "defaults.json"), defaults)

@@ -88,8 +88,9 @@ is touched. In particular `testing_unit.py`, testing helpers and runner/custody/
 conditional tier1 seals: a later move intersecting those inputs is a stop/report, not an ordinary source rename.
 
 Targeted private checks passed for the first owner. Source review then caught full-gate fixtures copying only
-flat checkout launchers without their targets. Complete installed-layout fixtures now use the existing mapped
-installer; exact changed-fixture and deliberate source/evidence exclusions are recorded in
+flat checkout launchers without their targets. Fixture copiers now use the existing mapped installer with exact
+row selection where they previously staged subsets; whole-layout fixtures remain whole. Input-set controls,
+changed-fixture lists and deliberate source/evidence exclusions are recorded in
 `extension-fixture-layout-audit.md`. No package/closure contract was expanded to hide that fixture error.
 Final quick/full gate receipts and review remain separate clean-pin evidence; no live installation or declaration
 migration is part of this source-only pin.

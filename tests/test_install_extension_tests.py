@@ -246,7 +246,8 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
         with tempfile.TemporaryDirectory(prefix='vqro-testing-suites-') as temporary:
             home = Path(temporary)
             destination = home/'extensions'
-            fixture_install(ROOT / 'extensions', destination)
+            fixture_install(ROOT / 'extensions', destination,
+                            include=('*.py', 'manifests/*.json', 'defaults.json'))
             installer.install_tests(ROOT, destination)
             for name in ('test-unit', 'test-integration', 'test-perf'):
                 result = subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover',

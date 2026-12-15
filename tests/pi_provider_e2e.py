@@ -700,7 +700,8 @@ class E2E:
         assert self.hc_process and not self.hc('ls', '--all')['terminals']
         # Both direct and extension launches use the installed-directory layout, not source-path
         # imports. Private defaults still enable only herdr until UI extensions are requested.
-        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False)
+        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False,
+                           include=('*.py', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
         if self.args.bridge_program:
             shutil.copy2(self.args.bridge_program, self.root/'ext/pi_bridge/program.py')
         self.start()

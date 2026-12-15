@@ -27,12 +27,22 @@ async fn v1_native_state_upgrades_via_defaults_and_unconfigured_vqro_herdr() {
     std::fs::create_dir(&bin).unwrap();std::fs::create_dir(&ext).unwrap();
     let hc=bin.join("hc");test_script::write_executable(&hc,&std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upgrade_hc.py")).unwrap());
     symlink(test_python::python(),bin.join("python3")).unwrap();
-    // Use the same source-to-installed map as the product, including owner folders
-    // and account packages. No build, native profile/history or runtime is invoked.
+    // Preserve the old root-Python + account-package subset through the map.
+    // The fixture's ancillary non-Python root data remains a source snapshot.
+    let source=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("extensions");
     assert!(Command::new(test_python::python()).args(["-I", "-B"])
-        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/install_extensions.py"))
-        .arg(&ext).env_clear().env("HOME", root.path()).env("PATH", &bin)
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/extension_layout.py"))
+        .arg(&source).arg(&ext)
+        .args(["--include", "*.py", "--include", "defaults.json", "--include", "pi_accounts/**"])
+        .env_clear().env("HOME", root.path()).env("PATH", &bin)
         .status().unwrap().success());
+    for entry in std::fs::read_dir(&source).unwrap() {
+        let entry=entry.unwrap();
+        if entry.path().is_file() && entry.path().extension()!=Some(std::ffi::OsStr::new("py"))
+            && entry.file_name().to_string_lossy()!="defaults.json" {
+            std::fs::copy(entry.path(),ext.join(entry.file_name())).unwrap();
+        }
+    }
     let old=server::start(socket.clone(),state.clone(),false,Backend::Herdr(vec![hc.to_string_lossy().into(),"connect".into()]),None).unwrap();
     let p=peer(&socket).await;let before=resource(&p).await;let id=before["id"].clone();
     let layout=json!({"tabs":[{"title":"kept","node":{"view":"kept"}}],"active":0});

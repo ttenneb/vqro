@@ -79,7 +79,12 @@ def copy_source(source, target, *, metadata=False):
             shutil.copyfileobj(stream, output)
 
 
-def plan(root, *, platform=None):
+def plan(root, *, platform=None, files=None):
+    # Private fixtures may request exact installed destinations from this same
+    # map. Unselected source files are not read or required to exist.
+    if isinstance(files, (str, bytes)):
+        raise ValueError('install selection must be a collection of destinations')
+    requested = None if files is None else {relative(value).as_posix().casefold() for value in files}
     platform = selected_platform(platform)
     if platform not in ('unix', 'windows'):
         raise ValueError('unknown install platform')
@@ -108,6 +113,9 @@ def plan(root, *, platform=None):
         destinations.add(key)
         if ('source' in row) == ('entry' in row):
             raise ValueError('one source or compatibility entry required')
+        if requested is not None and key not in requested:
+            relative(row.get('source', row.get('entry')))
+            continue
         if 'source' in row:
             source = root / relative(row['source'])
             plain(source)
@@ -118,18 +126,27 @@ def plan(root, *, platform=None):
                 raise ValueError('compatibility launchers must live at the installed root')
             relative(row['entry'])
         rows.append(row)
+    if requested is not None and requested - destinations:
+        raise ValueError('unmapped install selection: ' + ', '.join(sorted(requested - destinations)))
+    selected = {row['destination'].casefold() for row in rows}
     for row in rows:
-        if 'entry' in row and row['entry'].casefold() not in destinations:
-            raise ValueError('compatibility entry must be installed by the same map')
-    replacements = [relative(p) for p in mapping['replace_directories']]
-    for directory in replacements:
-        if not any(Path(row['destination']).is_relative_to(directory) and Path(row['destination']) != directory for row in rows):
+        if 'entry' in row and row['entry'].casefold() not in selected:
+            raise ValueError('compatibility entry must be installed by the same map selection')
+    replacements = []
+    for value in mapping['replace_directories']:
+        directory = relative(value)
+        prefix = directory.as_posix().casefold() + '/'
+        children = {path for path in destinations if path.startswith(prefix)}
+        if not children:
             raise ValueError(f'unmapped replacement directory: {directory}')
+        # A partial package selection must not delete unselected installed files.
+        if children <= selected:
+            replacements.append(directory)
     return sorted(rows, key=lambda row: row['destination']), replacements
 
 
-def inventory(root, *, platform=None):
-    return plan(root, platform=platform)[0]
+def inventory(root, *, platform=None, files=None):
+    return plan(root, platform=platform, files=files)[0]
 
 
 def check_destination(destination, rows=()):
@@ -150,11 +167,14 @@ def check_destination(destination, rows=()):
                 raise ValueError(f'install parent is not a directory: {parent}')
 
 
-def install(root, destination, *, platform=None, check=False):
+def install(root, destination, *, platform=None, check=False, files=None):
     root, destination = Path(root), Path(os.path.abspath(destination))
-    rows, replacements = plan(root, platform=platform)
+    rows, replacements = plan(root, platform=platform, files=files)
     # Never replace a tree containing checkout inputs (private sibling roots work).
-    inputs = [root / MAP, *(root / row['source'] for row in rows if 'source' in row)]
+    # A subset must not publish over unselected checkout inputs either. This
+    # reads the map only, never the unselected source files themselves.
+    all_rows = json.loads((root / MAP).read_text(encoding='utf-8'))['files']
+    inputs = [root / MAP, *(root / relative(row['source']) for row in all_rows if 'source' in row)]
     if any(Path(os.path.abspath(source)).is_relative_to(destination) for source in inputs):
         raise ValueError('install destination overlaps source inputs')
     check_destination(destination, rows)

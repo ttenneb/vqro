@@ -27,7 +27,8 @@ class CodexLaunch(E2E):
     def run(self):
         self.env['VQRO_PRINCIPAL'] = 'owner'  # configured human caller; launcher must not inherit it
         (self.root / 'empty/vqro-bridge-codex').symlink_to(self.args.bridge)
-        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False)
+        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False,
+                           include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
         started = self.hc('server', 'start'); self.hc_process = identity(started['pid'])
         assert not self.hc('ls', '--all')['terminals']
         self.start()

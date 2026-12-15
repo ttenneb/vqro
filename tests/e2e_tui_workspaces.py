@@ -23,7 +23,8 @@ R = tempfile.mkdtemp(prefix="ptw", dir="/tmp")
 for d in ("home", "st", "xst", "run", "cfg", "ext", "bin", "a", "b"):
     os.makedirs(os.path.join(R, d))
 os.chmod(os.path.join(R, "run"), 0o700)
-install_extensions(os.path.join(REPO, 'extensions'), os.path.join(R, 'ext'))
+install_extensions(os.path.join(REPO, 'extensions'), os.path.join(R, 'ext'),
+                   include=('*.py', 'manifests/*.json', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
 with open(os.path.join(R, "ext", "defaults.json"), "w") as f:
     json.dump({"version": 1, "extensions": [{"name": n, "argv": ["python3", f"{n}.py"]} for n in ("tabs", "panes", "workspaces", "sidebar")]}, f)
 os.symlink(python(), os.path.join(R, "bin", "python3"))

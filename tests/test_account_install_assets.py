@@ -28,7 +28,8 @@ class AccountInstallAssets(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='vq-account-install-') as temporary:
             layout=Path(temporary)/'extensions';layout.mkdir()
             home=Path(temporary)/'home';home.mkdir()
-            install_extensions(ROOT / 'extensions', layout)
+            install_extensions(ROOT / 'extensions', layout,
+                               include=('*.py', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
             for name in assets:self.assertTrue((layout/'pi_accounts'/name).is_file())
             result=subprocess.run([sys.executable,'-c','import accounts, pi'],cwd=layout,
                 env={'HOME':str(home),'PATH':os.environ.get('PATH',''),'PYTHONPATH':str(layout),'PYTHONDONTWRITEBYTECODE':'1'},
@@ -38,7 +39,8 @@ class AccountInstallAssets(unittest.TestCase):
     def test_private_harness_copy_matches_installer_inventory_and_imports(self):
         with tempfile.TemporaryDirectory(prefix='vq-package-layout-') as temporary:
             layout=Path(temporary)/'extensions';layout.mkdir()
-            copied=install_extensions(ROOT/'extensions',layout)
+            copied=install_extensions(ROOT/'extensions',layout,
+                                      include=('*.py', 'pi_bridge/**', 'pi_accounts/**', 'tasking_tools/**'))
             listed=subprocess.run([sys.executable,str(ROOT/'extensions/vqro_packages.py'),
                 str(ROOT/'extensions')],capture_output=True,text=True,check=True,timeout=10)
             packages = {Path(p) for p in json.loads(listed.stdout)}
@@ -53,6 +55,58 @@ class AccountInstallAssets(unittest.TestCase):
                 cwd=home,env={'HOME':str(home),'PATH':os.environ.get('PATH',''),'PYTHONDONTWRITEBYTECODE':'1'},
                 capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_fixture_subsets_publish_exact_previous_input_sets(self):
+        # Independent old input classes, not the production map or selectors.
+        source = ROOT / 'extensions'
+        python_files = {Path(path.name) for path in source.glob('*.py')}
+        manifests = {path.relative_to(source) for path in (source / 'manifests').glob('*.json')}
+        packages = set(package_files(source))
+        code_packages = python_files | packages
+        metadata_packages = code_packages | manifests
+        classes = {
+            'code-packages': code_packages,
+            'metadata-packages': metadata_packages,
+            'defaults-metadata-packages': metadata_packages | {Path('defaults.json')},
+            'terminal-agents': metadata_packages | {Path('tier1/vqro-pull.ts')},
+            'coordination': python_files | {Path('manifests/coord.json'), Path('manifests/agents.json')},
+            'rex': {Path('optional/rex/rex.json')},
+        }
+        fixtures = {
+            'code-packages': ('pi_provider_e2e.py', 'e2e_agent_stop.py', 'e2e_tui_scale.py',
+                              'agent_popup_latency.py', 'agent_panel_bandwidth.py',
+                              'e2e_sidebar_scale.py', 'e2e_workspace_tabs.py'),
+            'metadata-packages': ('claude_launcher_e2e.py', 'codex_launcher_e2e.py', 'e2e_agent_origin.py',
+                                  'e2e_tui_workspaces.py', 'e2e_tui_sidebar_tree.py'),
+            'defaults-metadata-packages': ('e2e_tui_providers.py', 'e2e_tui_keys.py',
+                                           'e2e_tui_paste_dropdown.py', 'e2e_tui_pane_basics.py'),
+            'terminal-agents': ('tier1_e2e.py', 'tier1_smoke.py', 'tier1_restore_e2e.py'),
+            'coordination': ('coord_harness.py',),
+            'rex': ('e2e_rex.py',),
+        }
+        for kind, names in fixtures.items():
+            for name in names:
+                with self.subTest(fixture=name), tempfile.TemporaryDirectory() as temporary:
+                    tree = ast.parse((ROOT / 'tests' / name).read_text())
+                    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                             and isinstance(node.func, ast.Name) and node.func.id == 'install_extensions']
+                    self.assertEqual(len(calls), 1)
+                    keywords = {keyword.arg: ast.literal_eval(keyword.value) for keyword in calls[0].keywords}
+                    self.assertIn('include', keywords, 'subset fixture must select explicit map rows')
+                    destination = Path(temporary) / 'extensions'
+                    install_extensions(source, destination, **keywords)
+                    actual = {path.relative_to(destination) for path in destination.rglob('*') if path.is_file()}
+                    self.assertEqual(actual, classes[kind])
+                    if Path('icons.py') in actual:
+                        self.assertEqual((destination / 'icons.py').read_bytes(), (source / 'icons/main.py').read_bytes())
+        for include, expected in (
+                (('*.py', 'defaults.json', 'pi_bridge/**'), python_files | {Path('defaults.json')} | set(package_files(source, 'pi_bridge'))),
+                (('*.py', 'defaults.json', 'pi_accounts/**'), python_files | {Path('defaults.json')} | set(package_files(source, 'pi_accounts'))),
+                (('*.py', 'defaults.json', 'manifests/*.json'), python_files | manifests | {Path('defaults.json')})):
+            with self.subTest(include=include), tempfile.TemporaryDirectory() as temporary:
+                destination = Path(temporary) / 'extensions'
+                install_extensions(source, destination, include=include)
+                self.assertEqual({path.relative_to(destination) for path in destination.rglob('*') if path.is_file()}, expected)
 
     def test_fixture_layout_starts_icons_without_checkout_or_owner_folder(self):
         with tempfile.TemporaryDirectory(prefix='vq-icons-fixture-') as temporary:
@@ -125,11 +179,13 @@ assert pathlib.Path(module['__file__']).resolve() == (root / 'icons.py').resolve
                     and node.func.attr == 'glob' and node.args and isinstance(node.args[0], ast.Constant)
                     and node.args[0].value == '*.py' for node in ast.walk(tree)), 'flat Python copy can omit owner sources')
         shell = (ROOT / 'tests/e2e_tui_smoke.sh').read_text()
-        self.assertIn('scripts/install_extensions.py', shell)
+        self.assertIn('tests/extension_layout.py', shell)
+        self.assertIn("--include '*.py' --include defaults.json --include 'pi_bridge/**'", shell)
         self.assertNotIn('extensions/*.py', shell)
         rust = (ROOT / 'tests/upgrade_defaults.rs').read_text()
-        self.assertIn('scripts/install_extensions.py', rust)
-        self.assertNotIn('std::fs::read_dir', rust)
+        self.assertIn('tests/extension_layout.py', rust)
+        self.assertIn('["--include", "*.py", "--include", "defaults.json", "--include", "pi_accounts/**"]', rust)
+        self.assertIn('extension()!=Some(std::ffi::OsStr::new("py"))', rust)
 
     def test_windows_inventory_bootstrap_precedes_first_preflight_call(self):
         script=(ROOT/'scripts/dev-install.ps1').read_text(encoding='utf-8')
