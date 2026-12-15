@@ -1,12 +1,14 @@
 """Guided account registration edits metadata only; native reference discovery stays in its existing flow."""
 import copy
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'extensions'), str(Path(__file__).resolve().parent)]
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path[:0] = [str(EXT), str(Path(__file__).resolve().parent)]
 from account_credentials import SETTINGS, snapshot, selection_problem
 from accounts import Accounts
 from agent_fixture import FakeCore

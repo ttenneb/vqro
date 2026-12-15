@@ -1,13 +1,15 @@
 """Saved-login registration uses public primitives and synthetic native replies only."""
 import copy
 import json
+import os
 from pathlib import Path
 import sys
 import traceback
 import unittest
 from unittest.mock import patch
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'extensions'), str(Path(__file__).resolve().parent)]
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path[:0] = [str(EXT), str(Path(__file__).resolve().parent)]
 from accounts import Accounts
 from account_credentials import SETTINGS, snapshot
 from agent_fixture import FakeCore
@@ -54,7 +56,7 @@ class SavedLoginTests(unittest.TestCase):
         return copy.deepcopy([i['args'] for i in self.core.live[VIEW]['items'] if i.get('command')=='accounts.codex.logins.add'][index])
     def save(self,args):return self.invoke('accounts.codex.logins.add',dict(args,text='My second account'))
     def test_manifest_declares_the_picker_commands_and_view(self):
-        manifest=json.loads((Path(__file__).resolve().parents[1]/'extensions/manifests/accounts.json').read_text())
+        manifest=json.loads((EXT / 'manifests/accounts.json').read_text())
         for name in self.core.handlers:
             if name.startswith('accounts.codex.logins'):
                 self.assertIn('command/'+name,manifest['provides']);self.assertIn(name,manifest['contributes']['commands'])

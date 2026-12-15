@@ -94,6 +94,43 @@ class InstallExtensionTests(unittest.TestCase):
             self.assertEqual(failed['status'], 'fail', failed)
             self.assertIn('installed restore test control', failed['evidence'])
 
+    def test_accounts_installed_suite_is_offline_and_reads_installed_modules(self):
+        self.assertIn('accounts', installer.test_files(ROOT))
+        with tempfile.TemporaryDirectory(prefix='vqro-accounts-suite-') as temporary:
+            home = Path(temporary)
+            destination = home / 'extensions'
+            shutil.copytree(ROOT / 'extensions', destination,
+                            ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+            installer.install_tests(ROOT, destination)
+            # Only installed files are on the child import path; no repository fixtures.
+            # Any forgotten real effect fails rather than touching a native runtime/keychain/core.
+            control = '''
+import ctypes, os, pathlib, socket, subprocess, sys, unittest
+from unittest.mock import patch
+root = pathlib.Path(os.environ['VQRO_TEST_EXTENSIONS_DIR']).resolve()
+sys.path[:0] = [str(root), str(root / 'tests/accounts')]
+with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process effect')), \\
+     patch.object(socket.socket, 'connect', side_effect=AssertionError('real core/network effect')), \\
+     patch.object(os, 'execvpe', side_effect=AssertionError('real exec effect')), \\
+     patch.object(ctypes, 'WinDLL', create=True, side_effect=AssertionError('real credential DLL')):
+    suite = unittest.defaultTestLoader.discover(str(root / 'tests/accounts'))
+    count = suite.countTestCases()
+    result = unittest.TextTestRunner(verbosity=1).run(suite)
+    assert count > 200, count
+    for name in ('accounts', 'accounts_claude', 'accounts_pi', 'accounts_cutover',
+                 'accounts_dispatch', 'accounts_policy', 'accounts_form',
+                 'accounts_codex_logins', 'accounts_keychain', 'accounts_keychain_helper',
+                 'account_credentials'):
+        assert pathlib.Path(sys.modules[name].__file__).resolve().is_relative_to(root), name
+    sys.exit(not result.wasSuccessful())
+'''
+            result = subprocess.run([sys.executable, '-B', '-c', control], cwd=home,
+                env={'HOME': str(home), 'PATH': os.environ.get('PATH', os.defpath),
+                     'VQRO_TEST_EXTENSIONS_DIR': str(destination)},
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertNotIn('skipped=', result.stderr)
+
     def test_testing_extensions_have_installed_offline_suites(self):
         mapping = installer.test_files(ROOT)
         for name in ('test-unit', 'test-integration', 'test-perf'):
@@ -332,10 +369,14 @@ class InstallExtensionTests(unittest.TestCase):
             self.assertNotIn(completed.returncode, (1, 2), result)
             broken = destination / "tests/agents/test_broken.py"
             broken.write_text("import unittest\nclass Broken(unittest.TestCase):\n def test_control(self): self.fail('deliberately broken copied test')\n")
+            broken_account = destination / "tests/accounts/test_broken.py"
+            broken_account.write_text("import unittest\nclass Broken(unittest.TestCase):\n def test_control(self): self.fail('deliberately broken installed accounts test')\n")
             completed, result, rows = run_cli()
             self.assertEqual(completed.returncode, 1, result)
             self.assertEqual(rows["agents"]["status"], "fail")
             self.assertIn("deliberately broken copied test", rows["agents"]["evidence"])
+            self.assertEqual(rows["accounts"]["status"], "fail")
+            self.assertIn("deliberately broken installed accounts test", rows["accounts"]["evidence"])
 
 
 if __name__ == "__main__":

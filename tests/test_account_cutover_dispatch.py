@@ -1,7 +1,12 @@
 """Shared cutover dispatch with fake core/native callbacks, never a runtime."""
 import copy
+import os
+from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path[:0] = [str(EXT), str(Path(__file__).resolve().parent)]
 from test_account_cutover_claims import Core as JournalCore
 from test_account_capacity import resource, NOW
 from accounts_cutover import Cutovers

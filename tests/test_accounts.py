@@ -1,10 +1,12 @@
 """Accounts select credentials over one shared setup; fake paths/core only."""
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'extensions'), str(Path(__file__).resolve().parent)]
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path[:0] = [str(EXT), str(Path(__file__).resolve().parent)]
 from agent_fixture import FakeCore
 from vqro_ext import VqroError
 import account_credentials as profiles
@@ -115,22 +117,6 @@ class AccountTests(unittest.TestCase):
                 self.assertEqual(json.loads(argv[argv.index('--vqro-account') + 1])['native_provider'], 'vqro-account-work')
             self.assertFalse(spawns[0].get('bridge',False))
             self.assertFalse(any(m in ('resource.invoke','terminal.input') for m,p in core.calls))
-
-    def test_tier1_uses_same_account_and_keeps_configured_fact_in_declaration(self):
-        import test_tier1 as fixture
-        f=fixture.Tier1Tests(); f.setUp()
-        try:
-            # The same fact invariant applies to the supported native-bound Pi
-            # route; named Claude is separately tested as an explicit refusal.
-            f.configure(pi=['pi1'])
-            Accounts(f.core).add({'id':'work','label':'Work','runtime':'pi','kind':'subscription',
-                                  'provider':'anthropic','native_provider':'vqro_work'})
-            self.assertIn('popup', f.launch('pi')['client'])
-            self.assertEqual(f.spawns(), [])
-            f.launch('pi',account='work')
-            self.assertNotIn('PI_CODING_AGENT_DIR', f.spawns()[0]['env'])
-            self.assertEqual(f.core.value('doc/agents/terminals/r1')['account']['id'],'work')
-        finally: f.tearDown()
 
     def test_stale_choice_and_conflicting_provider_never_spawn(self):
         self.add()

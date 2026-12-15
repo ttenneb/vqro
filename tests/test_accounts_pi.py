@@ -1,11 +1,13 @@
 """Pi cutover preparation uses only synthetic public resource/native metadata."""
 import copy
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'extensions'),str(Path(__file__).resolve().parent)]
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path[:0] = [str(EXT), str(Path(__file__).resolve().parent)]
 from agent_fixture import FakeCore
 from account_credentials import SETTINGS, fact
 import accounts_policy as policy
@@ -175,13 +177,6 @@ class PiPrepare(unittest.TestCase):
         self.assertEqual(result['outcome'],'rejected');self.assertEqual(self.stops,[])
         self.assertEqual(self.row['data']['agent']['lifecycle'],'live')
         self.assertEqual(self.resumes,[])
-
-    def test_public_command_fake_contract_tracks_the_actual_bridge_closed_allowlist(self):
-        root=Path(__file__).resolve().parents[1]/'src/bin/vqro-bridge-pi'
-        command=(root/'main.rs').read_text(encoding='utf-8').split('async fn command(',1)[1].split('\nasync fn ',1)[0]
-        self.assertIn('["v","caps_rev","epoch","guard","cause","correlation","name","args"]',command)
-        self.assertIn('Some(Value::String(text)) if text.len()<=16*1024',
-                      (root/'commands.rs').read_text(encoding='utf-8'))
 
     def test_restart_observes_old_exit_and_exact_native_session_before_reporting_resumed(self):
         self.arm_restart();args=dict(self.args(),_claim='a'*32)

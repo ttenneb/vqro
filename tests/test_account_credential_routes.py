@@ -1,9 +1,11 @@
 """Known credential aliases and visible-but-unselectable metadata; no auth I/O."""
+import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / 'extensions'), str(Path(__file__).resolve().parent)]
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path[:0] = [str(EXT), str(Path(__file__).resolve().parent)]
 from agent_fixture import FakeCore
 from account_credentials import SETTINGS, validate, snapshot, choose, selection_problem, credential_identity, distinct_accounts, eligible_alternatives
 from vqro_ext import VqroError

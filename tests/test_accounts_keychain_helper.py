@@ -2,12 +2,14 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(EXT))
 import accounts_keychain as keys
 import accounts_keychain_helper as helper
 

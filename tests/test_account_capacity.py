@@ -1,11 +1,13 @@
 """Capacity policy with fake core/profiles only; no native/auth/model calls."""
 import copy
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
-sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'extensions'),str(Path(__file__).resolve().parent)]
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path[:0] = [str(EXT), str(Path(__file__).resolve().parent)]
 from agent_fixture import FakeCore
 from vqro_ext import VqroError
 from accounts import Accounts

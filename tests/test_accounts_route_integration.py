@@ -1,6 +1,11 @@
 """Accounts consumer integration of credential readiness/alias identity."""
+import os
+from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path[:0] = [str(EXT), str(Path(__file__).resolve().parent)]
 from vqro_ext import VqroError
 from test_account_credential_routes import row
 from test_account_capacity import resource

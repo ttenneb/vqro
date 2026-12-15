@@ -1,10 +1,12 @@
 """Fake-only cutover callback tests: no keychain, Claude process or real core."""
 import copy
+import os
 import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(EXT))
 from vqro_ext import VqroError
 import accounts_policy as policy
 from accounts_claude import ClaudeCutover, eligible_episode

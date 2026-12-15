@@ -23,6 +23,25 @@
     "test-unit": ["tests/test_testing_unit.py", "tests/test_testing_receipt_fallbacks.py"],
     "test-integration": ["tests/test_testing_integration.py"],
     "test-perf": ["tests/test_testing_perf.py"],
-    "herdr": ["tests/test_herdr_installed.py", "tests/herdr_core_peer.py", "tests/herdr_backend_fixture.py"]
+    "herdr": ["tests/test_herdr_installed.py", "tests/herdr_core_peer.py", "tests/herdr_backend_fixture.py"],
+    "accounts": [
+      "tests/test_accounts.py",
+      "tests/test_accounts_add_form.py",
+      "tests/test_accounts_claude.py",
+      "tests/test_accounts_claude_launch_ui.py",
+      "tests/test_accounts_keychain.py",
+      "tests/test_accounts_keychain_helper.py",
+      "tests/test_accounts_login_swap.py",
+      "tests/test_accounts_pi.py",
+      "tests/test_accounts_route_integration.py",
+      "tests/test_accounts_worker_integration.py",
+      "tests/test_codex_saved_logins.py",
+      "tests/test_account_capacity.py",
+      "tests/test_account_credential_routes.py",
+      "tests/test_account_cutover_claims.py",
+      "tests/test_account_cutover_dispatch.py",
+      "tests/agent_fixture.py",
+      "tests/public_provider_error.py"
+    ]
   }
 }
