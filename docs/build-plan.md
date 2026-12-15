@@ -1004,3 +1004,23 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   tests pass; the private workspace TUI integration covers migration/revert, default Undo
   and restart persistence. Python policy suites pass; final clean-pin gates and rendered evidence are external
   release receipts. Details: `research/sidebar-width.md`. No live core, backend, install, merge or push touched.
+
+## Extension public names over stable backings (2026-12-15)
+
+- One bounded transactionally versioned index routes canonical names and old aliases to the same backing
+  declaration, entry version and supervised identity. Legacy projection is the default; clients explicitly
+  opt into canonical facts. Tokens, owners, principals, generations and operational claims never transfer.
+- Snapshot/read/write/history/lifecycle/dependency projections use explicit cuts; events retain emission-time
+  fences with byte-bounded ownership and resync on transitions/eviction. Validation rejects collisions, cycles
+  and duplicate alias writes before effects. Raw undo keys retain their original backing custody; persisted
+  corruption remains explicitly recoverable. Removed declarations stay non-running tombstones.
+- A policy-supplied fingerprinted plan previews one CAS-fenced migration, including no-write preconditions,
+  then binds explicit apply to that exact preview/epoch. One ordinary revert undoes it, with fresh audit/versions
+  and exact application-value restoration. No effect replay, default resurrection or copied protected records.
+- New checker closures/descriptors bind the pure SDK name helper as a new asset revision. Historical checker
+  bytes still verify/run under their original receipt; old unbound descriptors fail visibly with the existing
+  Preview/Apply re-approval path, never automatic consent or silent re-blessing.
+- Deterministic private regressions cover legacy/canonical clients, CAS/events/dependencies, migration undo/redo,
+  custody, removal/recovery and controlled adoption/action/reply interleavings. Details and qualification boundaries:
+  `extension-name-migration.md`, `spec/core-protocol.md`. Gate receipts accompany the owning stream's report.
+  Actual bundled naming policy, UI and folder moves remain deferred; no live sessions, install or backend effects.
