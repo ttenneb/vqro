@@ -1,9 +1,11 @@
+"""Pure observation policy controls; no native runtime, filesystem or core."""
 import copy
+import os
 import sys
 from pathlib import Path
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))))
 import session_observer_policy as policy
 
 

@@ -160,6 +160,10 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             self.assertEqual(failed['status'], 'fail', failed)
             self.assertIn('installed test control', failed['evidence'])
 
+    def test_session_observer_installed_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite(
+            'session-observer', ['session_observer', 'session_observer_policy'], 50)
+
     def test_codex_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('codex', ['codex', 'codex_restore', 'codex_cutover'], 80)
 

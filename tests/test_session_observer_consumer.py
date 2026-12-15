@@ -1,9 +1,11 @@
+"""Offline observer controls using only the fake public core surface."""
 import copy
+import os
 import sys
 from pathlib import Path
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))))
 from agent_fixture import FakeCore
 from session_observer import Observer, REGISTRY, VIEW, PREFIX
 from session_observer_policy import STREAM
