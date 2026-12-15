@@ -37,3 +37,26 @@ async fn toggle_diagnostics_follow_the_actual_queue_head_target() {
     assert_eq!(p.call("workspace.get",json!({"key":"extension/second-agent"})).await.unwrap()["value"]["enabled"],true);
     assert_eq!(reply["needs_unmet"][0]["cap"],"command/missing-second-agent");shutdown(&core).await;
 }
+#[tokio::test]
+async fn adopted_namespace_facts_are_declared_even_before_the_reconcile_hook() {
+    let root=tempfile::tempdir().unwrap();let socket=root.path().join("s");let dir=root.path().join("ext");std::fs::create_dir_all(dir.join("manifests")).unwrap();
+    std::fs::write(dir.join("manifests/first-agent.json"),json!({"name":"first-agent","provides":["command/old-feature"]}).to_string()).unwrap();
+    std::fs::write(dir.join("manifests/other-agent.json"),json!({"name":"other-agent","needs":["command/old-feature"]}).to_string()).unwrap();
+    let core=start(socket.clone(),root.path().join("st"),true,Backend::Extensions,Some(dir)).unwrap();let(p,_,_)=crate::client::connect(&socket,"review").await.unwrap();
+    p.call("workspace.apply",json!({"ops":[{"op":"set","key":"extension/first-agent","value":{"argv":["first"],"enabled":false}},{"op":"set","key":"extension/other-agent","value":{"argv":["other"],"enabled":false}},{"op":"set","key":"doc/vqro/extension-names","value":map("public-agent","first-agent")}]})).await.unwrap();
+    {
+        let mut c=core.lock().unwrap();c.safe_mode_allow.insert("first-agent".into());
+        let result=c.store.apply("review-fixture",None,vec![Op::Delete{key:"extension/first-agent".into(),expect:None},set(crate::extension_names::KEY,map("first-agent","other-agent"))]);c.finish_txn(result).unwrap();
+        // The core mutex is released between adoption and the supervisor hook in production.
+        let legacy=c.snapshot();assert_eq!(legacy["extensions"].as_object().unwrap().len(),1);
+        assert_eq!(legacy["safe_mode_allow"],json!([]));
+        assert_eq!(legacy["extensions"]["other-agent"]["dependencies"]["needs"][0]["status"],"missing");
+        let canonical=c.capture_snapshot().into_value_projected(crate::rpc::LARGE_REPLY_BYTES,true).unwrap();
+        assert_eq!(canonical["extensions"]["first-agent"]["backing"],"other-agent");
+        let raw=json!({"type":"extension","data":{"name":"first-agent","status":"removed"}});
+        let retired=crate::extension_names::Event{raw:raw.clone(),index:c.extension_names.clone(),transition:false};assert!(retired.project(true).is_none());assert_eq!(retired.project(false).unwrap(),raw);
+        let result=c.store.apply("review-fixture",None,vec![set("extension/new-agent",json!({"argv":["new"],"enabled":false}))]);c.finish_txn(result).unwrap();
+        let fresh=c.snapshot();assert_eq!(fresh["extensions"]["new-agent"]["running"],false);assert_eq!(fresh["extensions"]["new-agent"]["spec_version"],c.store.get("extension/new-agent").unwrap().version);
+    }
+    shutdown(&core).await;
+}

@@ -48,6 +48,7 @@ impl Catalog {
     pub fn dependencies(&self,status:&BTreeMap<String,String>,clients:&[Value])->BTreeMap<String,Value> {
         let mut providers:BTreeMap<String,Vec<(String,u64)>>=BTreeMap::new();
         for (name,r) in &self.records {
+            if !status.contains_key(name){continue;} // Cached metadata is not installation authority.
             for cap in r.value["provides"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(parse_cap) {
                 providers.entry(cap.0).or_default().push((name.clone(),cap.1));
             }
@@ -56,6 +57,7 @@ impl Catalog {
         let mut out:BTreeMap<String,Value>=BTreeMap::new();
         let mut used_by:BTreeMap<String,Vec<Value>>=BTreeMap::new();
         for (name,r) in &self.records {
+            if !status.contains_key(name){continue;}
             let mut worst=0;
             let mut lists=serde_json::Map::new();
             for (field,hard) in [("needs",true),("works_with",false)] {

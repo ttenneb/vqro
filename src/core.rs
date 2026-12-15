@@ -373,8 +373,15 @@ impl Core {
     /// Publish every adopted transaction, including a replacement whose final directory sync
     /// failed. Clean persistence errors do not change state and never produce an entries event.
     pub fn finish_txn(&mut self, result: Result<Arc<Txn>, RpcError>) -> Result<Arc<Txn>, RpcError> {
+        let mut session_changed=false;
         if result.is_ok() || result.as_ref().is_err_and(|e|e.kind()=="durability_unconfirmed") {
-            self.extension_names=Arc::new(crate::extension_names::Index::read(self.store.entries()).unwrap_or_default());
+            let names=crate::extension_names::Index::read(self.store.entries()).unwrap_or_default();
+            if *self.extension_names!=names {self.extension_names=Arc::new(names);}
+            let before=(self.safe_mode_allow.len(),self.provider_extensions.len());
+            let store=&self.store;
+            self.safe_mode_allow.retain(|name|store.get(&format!("extension/{name}")).is_some());
+            self.provider_extensions.retain(|name|store.get(&format!("extension/{name}")).is_some());
+            session_changed=before!=(self.safe_mode_allow.len(),self.provider_extensions.len());
         }
         match &result {
             Ok(txn) => self.emit_txn(txn),
@@ -385,6 +392,7 @@ impl Core {
             }
             Err(_) => {}
         }
+        if session_changed {self.emit("safe_mode",json!({"on":self.safe_mode,"allow":self.safe_mode_allow,"provider_extensions":self.provider_extensions}));}
         result
     }
 
@@ -430,7 +438,9 @@ impl Core {
 
     /// Every declaration's facts plus its resolved `dependencies` (reported, never acted on).
     pub fn extension_states(&self)->BTreeMap<String,Value> {
-        let mut states:BTreeMap<String,Value>=self.exts.keys().map(|n|(n.clone(),self.extension_state(n))).collect();
+        // Declarations are authoritative even between durable adoption and the supervisor hook.
+        // Retiring runtimes must not become extra rows under a newly reused public spelling.
+        let mut states:BTreeMap<String,Value>=self.store.entries().keys().filter_map(|key|key.strip_prefix("extension/")).map(|n|(n.to_string(),self.extension_state(n))).collect();
         let status=states.iter().map(|(n,v)|(n.clone(),v["display_status"].as_str().unwrap_or("").to_string())).collect();
         let clients:Vec<Value>=self.clients.values().cloned().collect();
         let mut deps=self.manifest_catalog.dependencies(&status,&clients);
@@ -439,8 +449,8 @@ impl Core {
     }
 
     pub fn extension_state(&self,name:&str)->Value {
-        let mut value=self.exts.get(name).map(|r|r.to_json()).unwrap_or_else(||json!({"status":"stopped","crashes":0,"crashes_total":0,"crash_window_seconds":crate::ext::CRASH_WINDOW.as_secs(),"last_exit":null}));
-        let key=format!("extension/{name}");let spec=self.store.get(&key).map(|e|&e.value);
+        let key=format!("extension/{name}");let entry=self.store.get(&key);let spec=entry.map(|e|&e.value);
+        let mut value=self.exts.get(name).map(|r|r.to_json()).unwrap_or_else(||json!({"status":"stopped","running":false,"generation":0,"spec_version":entry.map(|e|e.version).unwrap_or(0),"crashes":0,"crashes_total":0,"crash_window_seconds":crate::ext::CRASH_WINDOW.as_secs(),"last_exit":null,"last_exits":[],"failure":null}));
         let enabled=spec.is_some_and(|s|s["enabled"]!=false);
         value["enabled"]=json!(enabled);
         value["safe_mode"]=json!(self.safe_mode);value["allowed_in_safe_mode"]=json!(self.safe_mode_allow.contains(name));

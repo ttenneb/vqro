@@ -2138,7 +2138,9 @@ the same handler by extension policy, not core prefix substitution. Old registra
 
 Manifest lookup/cache stays backing-keyed. A manifest name is accepted only if it resolves to the same backing;
 its source bytes remain unchanged and its name/title/dependency suggestions project per client. Index-only changes
-refresh metadata without changing declaration versions or restarting healthy consumers. A real declaration path
+refresh metadata without changing declaration versions or restarting healthy consumers. Fact rows follow committed
+declarations even before supervisor reconciliation; removal clears session allowances, and cached manifests alone
+never count as installed dependency providers. A real declaration path
 change retains ordinary single replacement/generation invalidation; native backend work is never replayed.
 
 Migration is explicit external policy: preview a versioned snapshot/defaults ledger, validate recognized artifacts
