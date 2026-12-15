@@ -102,6 +102,18 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(ext.public_name, "public-agent")
         self.assertEqual(ext.name, "old-agent")
 
+    def test_public_cache_helpers_remain_borrowable_by_entries_only_facades(self):
+        from types import SimpleNamespace
+        facade = SimpleNamespace(entries={"doc/saved": {"version": 3, "value": {"keep": True}}})
+        self.assertEqual(vqro_ext.Extension.value(facade, "doc/saved"), {"keep": True})
+        self.assertEqual(vqro_ext.Extension.version(facade, "doc/saved"), 3)
+        facade.entries[MIGRATE.KEY] = {"version": 4, "value": {"version": 1, "entries": [
+            {"id": "public-agent", "backing": "old-agent", "aliases": []}]}}
+        facade.entries["extension/public-agent"] = {"version": 7, "value": {"enabled": False}}
+        facade.info = {"extension_names": "canonical"}
+        self.assertEqual(vqro_ext.Extension.value(facade, "extension/old-agent"), {"enabled": False})
+        self.assertEqual(vqro_ext.Extension.version(facade, "extension/public-agent"), 7)
+
     def test_canonical_cache_reads_and_test_receipts_use_the_one_backing_suite(self):
         import testing_setup
         document = {"version": 1, "entries": [{"id": "public-agent", "backing": "old-agent", "aliases": ["old-agent"]}]}

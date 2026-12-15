@@ -555,6 +555,17 @@ def command_payload(args):
     return {key:value for key,value in args.items() if key!='context'}
 
 
+def _extension_entry_key(extension, key):
+    """Cache helpers remain usable on the existing entries-only public facades."""
+    if not key.startswith("extension/"):
+        return key
+    header = getattr(extension, "snapshot_header", {})
+    snapshot = dict(header if isinstance(header, dict) else {}, entries=extension.entries)
+    info = getattr(extension, "info", {})
+    return projected_extension_key(key, snapshot,
+                                   isinstance(info, dict) and info.get("extension_names") == "canonical")
+
+
 class Extension:
     def __init__(self, name=None, event_types=None, view_content=None, *, public_names=False):
         """event_types: only these types; None for all. view_content: optional {names, prefixes}
@@ -757,17 +768,12 @@ class Extension:
             return None
         return value
 
-    def _entry_key(self, key):
-        snapshot = dict(getattr(self, "snapshot_header", {}), entries=self.entries)
-        return projected_extension_key(key, snapshot,
-                                       getattr(self, "info", {}).get("extension_names") == "canonical")
-
     def value(self, key, default=None):
-        e = self.entries.get(self._entry_key(key))
+        e = self.entries.get(_extension_entry_key(self, key))
         return e["value"] if e else default
 
     def version(self, key):
-        e = self.entries.get(self._entry_key(key))
+        e = self.entries.get(_extension_entry_key(self, key))
         return e["version"] if e else 0
 
     def active_layout(self):
