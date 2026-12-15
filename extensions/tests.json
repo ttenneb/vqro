@@ -7,6 +7,7 @@
   },
   "suites": {
     "agents": ["tests/test_agents.py", "tests/agent_fixture.py"],
+    "agent-restore": ["tests/test_agent_restore.py", "tests/test_agent_restore_handback.py", "tests/agent_fixture.py"],
     "pi": ["tests/test_pi.py", "tests/agent_fixture.py"],
     "claude-code": ["tests/test_claude_code_launcher.py"],
     "sidebar": ["tests/test_sidebar.py"],

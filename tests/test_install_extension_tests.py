@@ -50,6 +50,50 @@ class InstallExtensionTests(unittest.TestCase):
     def test_herdr_extension_has_an_installed_native_suite(self):
         self.assertIn('herdr', installer.test_files(ROOT))
 
+    def test_agent_restore_runs_installed_code_and_tests_through_unit(self):
+        self.assertEqual(installer.test_files(ROOT)['agent-restore'], [
+            'tests/test_agent_restore.py', 'tests/test_agent_restore_handback.py', 'tests/agent_fixture.py'])
+        with tempfile.TemporaryDirectory(prefix='vqro-agent-restore-unit-') as temporary:
+            home = Path(temporary)
+            destination = home / 'extensions'
+            shutil.copytree(ROOT / 'extensions', destination,
+                            ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+            installer.install_tests(ROOT, destination)
+            state = home / 'state'
+            state.mkdir()
+            declaration = next(entry for entry in json.loads((destination / 'defaults.json').read_text())['extensions']
+                               if entry['name'] == 'agent-restore')
+            (state / 'workspace.json').write_text(json.dumps({'entries': {
+                'extension/agent-restore': {'version': 1, 'value': declaration}}}))
+            command = [sys.executable, '-B', str(destination / 'testing_unit.py'), '--offline', '--json',
+                       '--extensions-dir', str(destination), '--state-dir', str(state)]
+            environment = {'HOME': str(home), 'PATH': os.environ.get('PATH', os.defpath)}
+
+            def run_unit():
+                completed = subprocess.run(command, env=environment, cwd=home,
+                                           capture_output=True, text=True, timeout=30)
+                result = json.loads(completed.stdout)
+                return next(row for row in result['rows'] if row['id'] == 'tests/agent-restore')
+
+            passed = run_unit()
+            self.assertEqual(passed['status'], 'pass', passed)
+            self.assertNotIn('Ran 0 tests', passed['evidence'])
+            # Deliberately poison only the private installed product; repository fallback must not pass.
+            product = destination / 'agent_restore.py'
+            original = product.read_text()
+            product.write_text("raise RuntimeError('installed restore source control')\n" + original)
+            failed = run_unit()
+            self.assertEqual(failed['status'], 'fail', failed)
+            self.assertIn('installed restore source control', failed['evidence'])
+            product.write_text(original)
+            # A failing installed-only test proves Unit discovers the installed suite too.
+            (destination / 'tests/agent-restore/test_control.py').write_text(
+                "import unittest\nclass Control(unittest.TestCase):\n"
+                " def test_control(self): self.fail('installed restore test control')\n")
+            failed = run_unit()
+            self.assertEqual(failed['status'], 'fail', failed)
+            self.assertIn('installed restore test control', failed['evidence'])
+
     def test_testing_extensions_have_installed_offline_suites(self):
         mapping = installer.test_files(ROOT)
         for name in ('test-unit', 'test-integration', 'test-perf'):

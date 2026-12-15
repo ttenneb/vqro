@@ -1,9 +1,12 @@
+"""Offline native-session restore policy; all resources, journals and effects are fake."""
 import copy
+import os
 import pathlib
 import sys
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(pathlib.Path(os.environ.get(
+    'VQRO_TEST_EXTENSIONS_DIR', pathlib.Path(__file__).resolve().parents[1] / 'extensions'))))
 from agent_restore import PREFIX, Restore, agent_restore_views, record_launch
 from vqro_ext import VqroError
 
@@ -809,7 +812,8 @@ class Tests(unittest.TestCase):
     def test_real_coordination_engine_accepts_window_qualified_pause_and_unpause(self):
         from coordination_engine import Coordinator, CoordinationError
         from coordination_store import MemoryStore
-        from test_coordination_engine import resource, OWNER
+        # Keep this installed suite independent of repository-only engine tests.
+        OWNER = {'principal': 'p:owner', 'actor': 'p:owner', 'author': 'client:boot:1', 'kind': 'human'}
         self.agent.update(state='finished', available=False, exit={'reason': 'stopped_by_restart'})
         self.ext.resources['r1'].update(state='finished', exit={'reason': 'stopped_by_restart'})
         self.ext.entries['doc/principals/owner'] = {'version': 1, 'value': 'p:owner'}
@@ -838,8 +842,11 @@ class Tests(unittest.TestCase):
                 except CoordinationError as error:
                     raise VqroError(str(error), error.kind) from error
             if name == 'pi.restore':
-                row = resource('r3')
-                row.update(state='live', host='r4')
+                row = {'id': 'r3', 'kind': 'agent', 'incarnation': 'i1', 'available': True,
+                       'state': 'live', 'host': 'r4', 'data': {'agent': {
+                           'v': 0, 'state': 'idle', 'lifecycle': 'live', 'epoch': 'e1',
+                           'caps': {'rev': 1, 'agent.send': {'modes': {'start': {'busy': 'reject'}},
+                               'origin': [{'as': 'attributed_user', 'role': 'user', 'frame': 'sender_header'}]}}}}}
                 row['data']['agent']['session'] = copy.deepcopy(self.ext.value(PREFIX + 'agents-r2')['session'])
                 self.ext.resources['r3'] = row
             return original(name, args)
@@ -1039,6 +1046,88 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.resumes + self.launches)
         with self.assertRaisesRegex(VqroError, 'not available yet'):
             self.policy.fresh({'view': 'agents-r2'})
+
+
+class RecordValidation(unittest.TestCase):
+    def test_record_size_and_count_refuse_before_mutation(self):
+        import agent_restore as policy
+        from unittest.mock import patch
+        ext = Fake()
+        for record in ({'title': 'x' * policy.MAX_BYTES}, {'title': 'é' * policy.MAX_BYTES}):
+            with self.subTest(record_bytes=len(record['title'].encode())):
+                with self.assertRaises(VqroError) as error:
+                    policy.put_record(ext, 'oversize', record)
+                self.assertEqual(error.exception.kind, 'too_large')
+                self.assertFalse(ext.writes)
+        with patch.object(policy, 'MAX_RECORDS', 1):
+            policy.put_record(ext, 'first', {'resource': 'r1'}, create=True)
+            before = copy.deepcopy(ext.entries)
+            with self.assertRaises(VqroError) as error:
+                policy.put_record(ext, 'second', {'resource': 'r2'}, create=True)
+            self.assertEqual(error.exception.kind, 'too_large')
+            self.assertEqual(ext.entries, before)
+            policy.put_record(ext, 'first', {'resource': 'r3'})  # updates still fit
+
+    def test_record_copy_no_churn_and_stale_version_fails_closed(self):
+        from agent_restore import put_record
+        ext = Fake()
+        record = {'session': {'id': 'saved'}}
+        put_record(ext, 'pane', record, create=True)
+        record['session']['id'] = 'changed outside'
+        self.assertEqual(ext.value(PREFIX + 'pane')['session']['id'], 'saved')
+        put_record(ext, 'pane', {'session': {'id': 'saved'}})
+        self.assertEqual(len(ext.writes), 1)
+        with self.assertRaises(VqroError) as error:
+            put_record(ext, 'pane', record, expected=0)
+        self.assertEqual(error.exception.kind, 'conflict')
+        self.assertEqual(ext.value(PREFIX + 'pane')['session']['id'], 'saved')
+
+    def test_elsewhere_evidence_requires_live_exact_session_and_explicit_terminal_declaration(self):
+        from agent_restore import elsewhere_refusal, refusal_matches
+        record = {'resource': 'source', 'runtime': 'pi', 'session': {'id': 'saved'}}
+        agent = {'id': 'other', 'kind': 'agent', 'state': 'live', 'available': True,
+                 'data': {'agent': {'lifecycle': 'live', 'session': {'id': 'saved'}}}}
+        refusal = elsewhere_refusal(record, [agent, agent])
+        self.assertEqual(refusal['resources'], ['other'])
+        self.assertTrue(refusal_matches(refusal, record))
+        for invalid in (dict(agent, id='source'), dict(agent, available=False),
+                        dict(agent, state='finished'), dict(agent, data={'agent': {'session': []}}),
+                        dict(agent, data={'agent': {'session': {'id': 'different'}}}),
+                        dict(agent, data={'agent': {'lifecycle': 'unknown', 'session': {'id': 'saved'}}})):
+            with self.subTest(resource=invalid):
+                self.assertIsNone(elsewhere_refusal(record, [invalid]))
+        terminal = dict(agent, kind='terminal', name='saved', argv=['saved'])
+        self.assertIsNone(elsewhere_refusal(record, [terminal]))
+        entries = {'doc/agents/terminals/other': {'value': {'session': {'id': 'saved'}}}}
+        self.assertEqual(elsewhere_refusal(record, [terminal], entries), refusal)
+
+    def test_elsewhere_metadata_bounds_do_not_truncate_targets(self):
+        from agent_restore import elsewhere_refusal
+        record = {'resource': 'source', 'runtime': 'pi', 'session': {'id': 'saved'}}
+        row = {'id': 'other', 'kind': 'agent', 'state': 'live', 'available': True,
+               'data': {'agent': {'session': {'id': 'saved'}}}}
+        rows = [dict(row, id=f'r{i:02}') for i in range(32)]
+        self.assertEqual(len(elsewhere_refusal(record, rows)['resources']), 32)
+        self.assertIsNone(elsewhere_refusal(record, rows + [row]))
+        for invalid in ('', 'x' * 129, 'é' * 65, 'line\nbreak'):
+            with self.subTest(identifier=invalid):
+                self.assertIsNone(elsewhere_refusal(record, [dict(row, id=invalid)]))
+                self.assertIsNone(elsewhere_refusal(dict(record, runtime=invalid), [row]))
+        self.assertIsNone(elsewhere_refusal(record, {}))
+
+    def test_forged_refusal_envelopes_do_not_authorize_actions(self):
+        from agent_restore import refusal_matches
+        record = {'resource': 'source', 'runtime': 'pi', 'session': {'id': 'saved'}}
+        refusal = {'v': 1, 'kind': 'running_elsewhere', 'phase': 'pre_dispatch',
+                   'source': 'source', 'runtime': 'pi', 'session': 'saved', 'resources': ['a', 'b']}
+        self.assertTrue(refusal_matches(refusal, record))
+        for changes in ({'v': True}, {'phase': 'post_dispatch'}, {'source': 'other'},
+                        {'runtime': 'codex'}, {'session': 'different'}, {'extra': 'untrusted'},
+                        {'resources': []}, {'resources': ['b', 'a']}, {'resources': ['a', 'a']},
+                        {'resources': ['source']}, {'resources': ['é' * 65]}, {'resources': ['x\ny']}):
+            with self.subTest(changes=changes):
+                self.assertFalse(refusal_matches(dict(refusal, **changes), record))
+        self.assertFalse(refusal_matches(None, record))
 
 
 if __name__ == '__main__':

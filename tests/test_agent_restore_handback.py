@@ -1,10 +1,12 @@
 """Reconnect presentation recovery only; no native runtime, input or gate effects."""
 import copy
+import os
 import pathlib
 import sys
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(pathlib.Path(os.environ.get(
+    'VQRO_TEST_EXTENSIONS_DIR', pathlib.Path(__file__).resolve().parents[1] / 'extensions'))))
 from agent_restore import PREFIX, MENU_PREFIX, Restore, record_launch
 from vqro_ext import VqroError
 from test_agent_restore import Fake, MemoryAttempts
