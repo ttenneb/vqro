@@ -1751,6 +1751,34 @@ Illustrative row (inside an enhanced panel/page):
           {"text":"Open","command":"example.open"}]}}
 ```
 
+### Compact panel chrome (optional)
+
+Panels, pages and nested `detail_panel` objects may declare these generic rendering hints. The active page
+wins over the panel, including an explicit disabled value. Unknown values are ignored. Do not require these
+features for a usable fallback: older clients retain the ordinary page bar, facet lines and list/detail footer.
+Rust TUI and OpenTUI support them; the text client ignores the chrome and keeps readable rows/tree/actions.
+
+- `compact_header: {title: string}` (feature `compact_header`) adds one row **below the page tabs**: title,
+  an editable text-filter field (`/`, or click), and one matching/total count. With no filtering it shows the
+  total alone; with filtering, `matching/total`; when scrolled/paged, `matching · first–last` instead. Counts
+  exclude headers, separators and pinned rows. The header replaces the separate active-filter line.
+- `compact_facets: true` (feature `compact_facets`) replaces expanded facet/count lines with one selected-value
+  dropdown per facet (`Label: value ▾`), and one Sort dropdown (including given order). Each uses the ordinary
+  menu overlay and `client.panel facet/sort` actions. At widths below 96 cells controls wrap at two per row;
+  otherwise they wrap when needed. `/` filters; `f` opens a facet chooser (facet, then value), so every facet
+  remains keyboard-reachable without new shortcuts; `s` cycles Sort as before.
+  `client.panel {action:"compact_menu",index}` opens the indexed control (zero-based, facets then Sort),
+  with the usual `pane` targeting. Facet/sort/text changes preserve the selected row identity while visible; otherwise the
+  first visible row is selected. Choices remain local to the client, never transactions.
+- `list_footer: false` (feature `list_footer`) hides only the list/detail count/range/help footer; it does not
+  hide the global badge, prefix/recovery controls or scrollbars. A compact header can own the single count.
+- Nested detail headers honor existing `title_right` and semantic `title_right_style`, reserving room for the
+  badge without painting over the title. Unknown style names use the ordinary palette fallback.
+
+Collapsible “More” sections need no new widget: use ordinary tree rows with `expanded:false` and readable
+children. Every action and warning must remain available in the ordinary fallback. None of these hints changes
+selection activation, explicit toggles, confirmations, safe mode, extension naming or lifecycle policy.
+
 ### Facets, sort and columns (D29)
 
 Any panel, page or `detail_panel` may declare these; they are per-window view state like the filter (never saved,
@@ -1766,11 +1794,15 @@ given rows in clients without the feature. Fixtures: `tests/fixtures/client/pane
   "bottom"` rows don't count (and pinned rows are never hidden); rows without the key count only under All.
   Without `values`, values are collected from the rows in first-seen order. `f` cycles the first facet (All, each
   value, All); `client.panel {action: "facet", key, value?}` chooses one (no value: All).
-- **Sort** (feature `sort`): `sorts: [{key, label?, desc?}]` on the panel; rows carry `sort: {key: string | number}`.
+- **Sort** (feature `sort`): `sorts: [{key, label?, desc?, default?}]` on the panel; rows carry `sort: {key: string | number}`.
   The given order is always the first choice. Sorting is stable and per sibling list (top level, and each node's
   children); `header` and `separator` rows stay put and split runs, so groups survive. Numbers come before strings,
   strings compare case-insensitively, `desc` reverses keyed rows, and rows without the key stay last. The client
   shows `Sort: <label>` in the same line; `s` cycles; `client.panel {action: "sort", key?}` chooses (no key: given).
+  Optional `default:true` selects that sort only when a panel/page is first shown. At most one should be marked;
+  if several are marked, the first true value wins. Absent/unknown values keep given order. Later choices,
+  including an explicit Given choice, remain client-local and are not reset by republishing content. Older
+  clients ignore this hint; publish rows in the desired initial order when their fallback must match.
 - **Columns** (feature `columns`): `columns: [{label?, width?: cells | "fill", align?: "left"|"right",
   min_width?, priority?}]` on the panel; rows carry `columns: [text…]`. Widths are terminal cells (wide CJK and
   emoji characters take two): a number is fixed, absent is the widest cell or label (at most a third of the width),

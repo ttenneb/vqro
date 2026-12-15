@@ -1563,6 +1563,21 @@ impl App {
         let mut container = self.pstate.get(key).cloned().unwrap_or_default();
         // The focused pane is a full panel: its own pages, filter, facets and sort (core-protocol.md, list_detail).
         let focused_detail = container.detail_focus.then(|| panel::selected_detail(&value, &container)).flatten();
+        let (active, active_state) = match &focused_detail {
+            Some((_, detail)) => (detail, container.detail.as_deref().unwrap_or(&container)),
+            None => (value.as_ref(), &container),
+        };
+        if k.code == KeyCode::Char('f') && k.modifiers.is_empty() && active_state.editing.is_none()
+            && panel::option(active, active_state, "compact_facets") == true {
+            let count = panel::facet_counts(active, active_state, panel::SUPPORTED).len();
+            let choices = panel::compact_menus(active, active_state).into_iter().take(count).enumerate().map(|(i, menu)|
+                json!({"label":menu["text"],"command":"client.panel","args":{"action":"compact_menu","index":i}})).collect::<Vec<_>>();
+            if !choices.is_empty() {
+                ctx["panel_pane"] = json!(if focused_detail.is_some() { "detail" } else { "list" });
+                self.row_menu(&json!({"menu":choices}), ctx, None);
+                return true;
+            }
+        }
         if let Some((id, detail)) = focused_detail.clone() {
             panel::sync_detail(&mut container, &id);
             let dst = container.detail.get_or_insert_with(Box::default);
@@ -1938,8 +1953,12 @@ impl App {
     fn on_filter_key(&mut self, k: KeyEvent) {
         let Some(key) = self.filtering.clone() else { return };
         if !self.filter_detail && self.pstate.get(&key).is_some_and(|s| s.searching) { return self.on_search_key(&key, k); }
+        let view = self.panel_view_for(&key);
+        let value = self.panel_value(&view);
         let root = self.pstate.entry(key).or_default();
+        let value = if self.filter_detail { panel::selected_detail(&value, root).map(|(_,v)| Arc::new(v)).unwrap_or(value) } else { value };
         let st = if self.filter_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
+        let keep = (panel::option(&value, st, "compact_facets") == true).then(|| panel::rows(&value, st).get(st.sel).map(|r|r.id.clone())).flatten();
         match k.code {
             KeyCode::Esc => {
                 st.filter.clear();
@@ -1956,6 +1975,7 @@ impl App {
             }
             _ => {}
         }
+        if panel::option(&value, st, "compact_facets") == true { panel::retain_selection(&value, st, keep.as_deref()); }
     }
 
     /// Typing a search (feature search): each change jumps to the first match; Enter keeps it for n/N, Esc ends it.
@@ -2801,6 +2821,11 @@ impl App {
                     };
                     st.sel = i;
                 }
+                if args["action"] == "compact_menu" {
+                    let menu = panel::compact_menus(&value, st).get(args["index"].as_u64().unwrap_or(0) as usize).cloned();
+                    if let Some(menu) = menu { self.row_menu(&menu, ctx, None); }
+                    return;
+                }
                 match args["action"].as_str().unwrap_or("") {
                     "expand_all" | "collapse_all" => {
                         let open = args["action"] == "expand_all";
@@ -3390,6 +3415,18 @@ impl App {
         ctx["panel"] = json!(key);
         ctx["panel_view"] = json!(view);
         let Some(root_hits) = self.hit.panels.get(key) else { return false };
+        let compact = root_hits.detail.as_deref().filter(|h| h.compact_controls.iter().any(|(r,_)|r.contains(pos)) || h.compact_search.is_some_and(|r|r.contains(pos)));
+        let controls = compact.unwrap_or(root_hits);
+        let mut compact_ctx = ctx.clone();
+        compact_ctx["panel_pane"] = json!(if compact.is_some() { "detail" } else { "list" });
+        if let Some(menu) = controls.compact_controls.iter().find(|(rect,_)| rect.contains(pos)).map(|(_,menu)| menu.clone()) {
+            if button == MouseButton::Left { self.row_menu(&menu, compact_ctx, Some(Position { x: pos.x, y: pos.y.saturating_add(1) })); }
+            return true;
+        }
+        if controls.compact_search.is_some_and(|rect| rect.contains(pos)) {
+            self.run_command("client.panel", json!({"action":"filter"}), compact_ctx, None);
+            return true;
+        }
         let in_detail=root_hits.detail_area.is_some_and(|r|r.contains(pos));
         let hits=if in_detail {let Some(h)=root_hits.detail.as_deref()else{return false};h}else{root_hits};
         if let Some((_, page)) = hits.pages.iter().find(|(r, _)| r.contains(pos)).copied() {
@@ -6947,6 +6984,22 @@ mod tests {
             params["partial"] = json!(true);
         }
         Incoming::Notification { method: "event".into(), params }
+    }
+
+    #[tokio::test]
+    async fn compact_popup_f_reaches_each_facet_without_new_shortcuts() {
+        let(mut app,_)=app();
+        app.ws.entries.insert("view/test".into(),json!({"kind":"panel","pages":[{"title":"Extensions","compact_facets":true,
+            "facets":[{"key":"show","label":"Show"},{"key":"kind","label":"Kind"},{"key":"category","label":"Category"}],
+            "items":[{"id":"a","text":"alpha","facets":{"show":"On","kind":"runtime","category":"Agents"}}]}]}));
+        app.overlay=Some(Overlay::Popup{view:"test".into(),width:80,ctx:json!({})});
+        app.on_popup_key(KeyEvent::new(KeyCode::Char('f'),KeyModifiers::NONE));
+        let Some(Overlay::Menu{items,ctx,..})=&app.overlay else {panic!("facet chooser missing")};
+        assert_eq!(items.len(),3);assert!(items[2].label.contains("Category"));
+        let (command,args,ctx)=(items[2].command.clone(),items[2].args.clone(),ctx.clone());
+        app.run_command(&command,args,ctx,None);
+        let Some(Overlay::Menu{items,..})=&app.overlay else {panic!("value menu missing")};
+        assert!(items.iter().any(|item| item.label=="Agents"));
     }
 
     #[tokio::test]

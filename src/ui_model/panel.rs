@@ -45,6 +45,8 @@ pub struct State {
     pub facets: BTreeMap<String, String>,
     /// The chosen entry of the panel's `sorts` (feature `sort`); None is the given order.
     pub sort: Option<usize>,
+    /// Initial declared sorts are applied once per page identity, never over a later local choice.
+    pub sort_initialized: HashSet<String>,
     /// Column and direction (false: ascending), per panel or child table group id.
     pub column_sort: Option<(usize, bool)>,
     pub child_column_sorts: HashMap<String, (usize, bool)>,
@@ -64,6 +66,11 @@ impl State {
         if titles != self.seen_pages {
             if let Some(i) = self.seen_pages.get(self.page).and_then(|t| titles.iter().position(|x| x == t)) { self.page = i; }
             self.seen_pages = titles;
+        }
+        if self.sort_initialized.insert(sort_page(v, self)) {
+            if let Some(index) = declared(v, self, "sorts").and_then(|sorts| sorts.iter().position(|s| s["default"] == true)) {
+                self.sort = Some(index);
+            }
         }
     }
 
@@ -158,7 +165,7 @@ pub struct Flat {
 
 
 /// Panel features this client renders. A panel may list what it needs in `requires`.
-pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "column_actions", "terminal_notice", "spinner"];
+pub const SUPPORTED: &[&str] = &["items", "pages", "tree", "badges", "menu", "input", "description", "filter", "toolbar", "chips", "select", "options", "badge_color", "icon", "icon_names", "list_detail", "wrap", "embedded_views", "current_when", "follow", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "message", "fold", "actions", "title_actions", "composer_buttons", "card", "lazy_children", "child_table", "column_sort", "column_actions", "terminal_notice", "spinner", "compact_header", "compact_facets", "list_footer"];
 
 /// Features a panel needs that this client lacks.
 pub fn missing(v: &Value) -> Vec<String> { missing_for(v, SUPPORTED) }
@@ -522,8 +529,10 @@ pub fn facet_counts(v: &Value, st: &State, features: &[&str]) -> Vec<FacetCount>
 /// `client.panel {action: "facet", key, value?}`: choose a value (None: All). Unknown keys are ignored.
 pub fn choose_facet(v: &Value, st: &mut State, key: &str, value: Option<&str>) {
     if !declared(v, st, "facets").into_iter().flatten().any(|f| f["key"] == key) { return; }
+    let selected = option(v, st, "compact_facets").as_bool().filter(|v| *v).and_then(|_| rows(v, st).get(st.sel).map(|r| r.id.clone()));
     match value { Some(w) => { st.facets.insert(key.to_string(), w.to_string()); } None => { st.facets.remove(key); } }
     st.sel = 0; st.top = 0;
+    retain_selection(v, st, selected.as_deref());
 }
 
 /// The facet key `f` cycles: the first declared facet, All -> each value in order -> All.
@@ -536,17 +545,23 @@ pub fn cycle_facet(v: &Value, st: &mut State, features: &[&str]) {
 
 /// `client.panel {action: "sort", key?}`: sort by that entry of `sorts` (no key: the given order).
 pub fn choose_sort(v: &Value, st: &mut State, key: Option<&str>) {
+    st.sort_initialized.insert(sort_page(v, st));
+    let selected = (option(v, st, "compact_facets") == true).then(|| rows(v, st).get(st.sel).map(|r| r.id.clone())).flatten();
     st.column_sort = None;
     st.child_column_sorts.clear();
     st.sort = key.and_then(|k| declared(v, st, "sorts")?.iter().position(|s| s["key"] == k));
+    if option(v, st, "compact_facets") == true { retain_selection(v, st, selected.as_deref()); }
 }
 
 /// The sort key `s` cycles: given order -> each entry of `sorts` -> given order.
 pub fn cycle_sort(v: &Value, st: &mut State) {
+    st.sort_initialized.insert(sort_page(v, st));
+    let selected = (option(v, st, "compact_facets") == true).then(|| rows(v, st).get(st.sel).map(|r| r.id.clone())).flatten();
     let n = declared(v, st, "sorts").map(|s| s.len()).unwrap_or(0);
     st.column_sort = None;
     st.child_column_sorts.clear();
     st.sort = match st.sort { None if n > 0 => Some(0), Some(i) if i + 1 < n => Some(i + 1), _ => None };
+    if option(v, st, "compact_facets") == true { retain_selection(v, st, selected.as_deref()); }
 }
 
 /// The label of the sort in effect (`given` for the given order), for the client's line.
@@ -743,6 +758,41 @@ pub fn parent_ids(v: &Value, st: &State) -> Vec<String> {
     }
     walk(page_items(v, st), "", &mut out);
     out
+}
+
+fn sort_page(v: &Value, st: &State) -> String {
+    page_titles(v).get(st.page).map(|title| format!("page:{title}")).unwrap_or_else(|| "panel".into())
+}
+
+/// Page-local optional chrome overrides panel chrome; unknown values are ignored by renderers.
+pub fn option<'a>(v: &'a Value, st: &State, field: &str) -> &'a Value {
+    page_value(v, st).get(field).unwrap_or(&v[field])
+}
+
+/// Preserve a visible identity after client-local filtering/sorting; otherwise choose the first visible row.
+pub fn retain_selection(v: &Value, st: &mut State, id: Option<&str>) {
+    let visible = rows(v, st);
+    st.sel = id.and_then(|id| visible.iter().position(|r| r.id == id)).unwrap_or_else(|| first(&visible));
+}
+
+/// Ordinary menu contributions used by compact facet controls and keyboard actions alike.
+pub fn compact_menus(v: &Value, st: &State) -> Vec<Value> {
+    if option(v, st, "compact_facets") != true { return Vec::new(); }
+    let mut menus = Vec::new();
+    for facet in facet_counts(v, st, SUPPORTED) {
+        let shown = facet.chosen.as_ref().and_then(|chosen| facet.values.iter().find(|(value,_,_)| value == chosen).map(|(_,label,_)| label.as_str())).unwrap_or("All");
+        let mut items = vec![serde_json::json!({"label":"All","command":"client.panel","args":{"action":"facet","key":facet.key,"value":null}})];
+        for (value, label, _) in &facet.values {
+            items.push(serde_json::json!({"label":label,"command":"client.panel","args":{"action":"facet","key":facet.key,"value":value}}));
+        }
+        menus.push(serde_json::json!({"text":format!("{}: {} ▾",facet.label,shown),"menu":items}));
+    }
+    if let Some(sorts) = declared(v, st, "sorts").filter(|s| !s.is_empty()) {
+        let mut items = vec![serde_json::json!({"label":"given","command":"client.panel","args":{"action":"sort"}})];
+        items.extend(sorts.iter().map(|sort| serde_json::json!({"label":sort["label"].as_str().or(sort["key"].as_str()).unwrap_or("?"),"command":"client.panel","args":{"action":"sort","key":sort["key"]}})));
+        menus.push(serde_json::json!({"text":format!("Sort: {} ▾",sort_label(v,st).unwrap_or_default()),"menu":items}));
+    }
+    menus
 }
 
 fn page_value<'a>(v:&'a Value,st:&State)->&'a Value {v["pages"].as_array().and_then(|p|p.get(st.page.min(p.len().saturating_sub(1)))).unwrap_or(v)}

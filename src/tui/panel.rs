@@ -47,6 +47,8 @@ pub struct Hits {
     pub spinner_frame: usize,
     pub expanders: Vec<(Rect, usize)>,
     pub pages: Vec<(Rect, usize)>,
+    pub compact_controls: Vec<(Rect, Value)>,
+    pub compact_search: Option<Rect>,
     /// Chips: rect, row index, chip index.
     pub chips: Vec<(Rect, usize, usize)>,
     pub detail: Option<Box<Hits>>,
@@ -240,6 +242,8 @@ fn lines(item: &Value, width: u16, icons: &Icons) -> u16 {
 /// Height the content wants at `width` (for sizing popups), including page/toolbar/facet/column chrome.
 pub fn height(v: &Value, st: &State, width: u16, icons: &Icons) -> u16 {
     let bar:u16 = if page_titles(v).is_empty() { 0 } else { 2 };
+    let bar = bar + u16::from(option(v, st, "compact_header")["title"].is_string())
+        + compact_layout(v, st, width).last().map(|(_, y, _, _)| y + 1).unwrap_or(0);
     if list_detail(v,st){return bar+28;}
     let rows = rows(v, st);
     // Chrome uses styles only for painting, so the default palette has the same measured widths.
@@ -281,6 +285,7 @@ pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focu
         }
         return hits;
     }
+    st.keep_page(v);
     let mut area = area;
 
     // Page bar.
@@ -304,7 +309,37 @@ pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focu
         }
         area = Rect { y: area.y + 2, height: area.height.saturating_sub(2), ..area };
     }
-    if !st.filter.is_empty() && area.height > 1 {
+    // Optional chrome belongs to the active page, below the page bar.
+    let compact_header_area = if option(v, st, "compact_header")["title"].is_string() && area.height > 0 {
+        let row = Rect { height: 1, ..area };
+        let title = option(v, st, "compact_header")["title"].as_str().unwrap_or("");
+        let title_width = icons::width(title).min(row.width.saturating_sub(12));
+        buf.set_string(row.x, row.y, truncate(title, title_width as usize), pal.style(Some("heading")).add_modifier(Modifier::BOLD));
+        let sx = row.x.saturating_add(title_width).saturating_add(3).min(row.right());
+        let search = Rect { x: sx, width: row.right().saturating_sub(sx).saturating_sub(12), ..row };
+        if search.width > 0 {
+            buf.set_string(search.x, search.y, " ".repeat(search.width as usize), Style::new().bg(pal.surface));
+            let query = if st.filter.is_empty() { "Search /".to_string() } else { format!("/{}", st.filter) };
+            buf.set_string(search.x, search.y, truncate(&query, search.width as usize), pal.style(Some(if st.filter.is_empty() { "dim" } else { "accent" })).bg(pal.surface));
+            hits.compact_search = Some(search);
+        }
+        area.y += 1; area.height -= 1;
+        Some(row)
+    } else { None };
+    if option(v, st, "compact_facets") == true {
+        let controls = compact_layout(v, st, area.width);
+        let mut height = 0;
+        for (x, y, w, menu) in controls {
+            if y < area.height {
+                let rect = Rect::new(area.x + x, area.y + y, w, 1);
+                buf.set_string(rect.x, rect.y, truncate(menu["text"].as_str().unwrap_or(""), w as usize), pal.style(Some("control")).bg(pal.surface));
+                hits.compact_controls.push((rect, menu));
+                height = y + 1;
+            }
+        }
+        area.y += height; area.height -= height;
+    }
+    if !st.filter.is_empty() && area.height > 1 && compact_header_area.is_none() {
         buf.set_string(area.x, area.y, format!("/{}", st.filter), Style::new().fg(pal.prompt));
         area = Rect { y: area.y + 1, height: area.height - 1, ..area };
     }
@@ -323,7 +358,11 @@ pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focu
             if let Some((id,value))=selected {
                 sync_detail(st,&id);
                 let title=value["title"].as_str().unwrap_or("Details");
-                buf.set_string(detail.x,detail.y,truncate(title,detail.width as usize),pal.style(Some("heading")).add_modifier(Modifier::BOLD));
+                let right = value["title_right"].as_str().unwrap_or("");
+                let rw = icons::width(right).min(detail.width);
+                let tw = detail.width.saturating_sub(if right.is_empty() { 0 } else { rw.saturating_add(2) });
+                buf.set_string(detail.x,detail.y,truncate(title,tw as usize),pal.style(Some("heading")).add_modifier(Modifier::BOLD));
+                if rw > 0 { buf.set_string(detail.right()-rw,detail.y,truncate(right,rw as usize),pal.badge(value["title_right_style"].as_str())); }
                 let body=Rect{y:detail.y+1,height:detail.height-1,..detail};
                 let mut child=st.detail.take().unwrap_or_default();
                 child.spinner_frame = st.spinner_frame;
@@ -332,12 +371,28 @@ pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focu
             }else{buf.set_string(detail.x,detail.y,"Select an item for details",pal.style(Some("dim")));}
         }
     } else { render_list(buf,area,v,st,focused,pal,icons,&mut hits,false,key_labels); }
+    if let Some(header) = compact_header_area {
+        let prepared = st.prepare(v);
+        let result = |r: &&Flat| selectable(&r.item) && !r.pinned && !r.bottom;
+        let n = prepared.rows.iter().filter(result).count();
+        let mut unfiltered = st.clone(); unfiltered.filter.clear(); unfiltered.facets.clear();
+        let total = rows(v, &unfiltered).iter().filter(result).count();
+        let visible: Vec<usize> = hits.rows.iter().filter_map(|(_,i)| prepared.rows.get(*i).filter(|r| selectable(&r.item) && !r.pinned && !r.bottom).map(|_| *i)).collect();
+        let count = if visible.len() < n && !visible.is_empty() {
+            let first = prepared.rows[..visible[0]].iter().filter(result).count()+1;
+            let last = prepared.rows[..=*visible.last().unwrap()].iter().filter(result).count();
+            format!("{n} · {first}–{last}")
+        } else if n < total { format!("{n}/{total}") } else { n.to_string() };
+        let width = icons::width(&count).min(header.width);
+        buf.set_string(header.right()-width,header.y,truncate(&count,width as usize),pal.style(Some("muted")));
+    }
     hits
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused:bool,pal:&Palette,icons:&Icons,hits:&mut Hits,indicator:bool,key_labels:Option<&str>) {
     if area.width<2 || area.height==0{return;}
+    let indicator = indicator && option(v, st, "list_footer") != false;
     let prepared = st.prepare(v);
     let rows = &prepared.rows;
     // Autofocus can mark a fresh composer as editing before any key has created
@@ -545,7 +600,17 @@ fn hint_keys(v: &Value, st: &State) -> String {
 /// The `Show: All n · value n …   Sort: label ▾` line (features `facets`, `sort`) as chips laid out in `width`,
 /// wrapping onto further lines: (dx, dy, text, style, what) where `what` is a facet (key, value) or the sort chip.
 type LineChip = (u16, u16, String, Style, Option<(String, Option<String>)>, bool);
+fn compact_layout(v: &Value, st: &State, width: u16) -> Vec<(u16, u16, u16, Value)> {
+    let (mut x, mut y) = (0u16, 0u16);
+    compact_menus(v, st).into_iter().enumerate().map(|(i, menu)| {
+        let w = icons::width(menu["text"].as_str().unwrap_or("")).min(width);
+        if i > 0 && ((width < 96 && i % 2 == 0) || x.saturating_add(w) > width) { x = 0; y += 1; }
+        let out = (x, y, w, menu); x = x.saturating_add(w).saturating_add(3); out
+    }).collect()
+}
+
 fn facet_chips(v: &Value, st: &State, width: u16, pal: &Palette) -> Vec<LineChip> {
+    if option(v, st, "compact_facets") == true { return Vec::new(); }
     let counts = facet_counts(v, st, SUPPORTED);
     let sort = sort_label(v, st);
     let mut out: Vec<LineChip> = Vec::new();
@@ -1771,6 +1836,57 @@ mod tests {
         let wide=draw(60);assert!(wide.contains("retention")&&wide.contains("management"),"{wide}");
         let narrow=draw(34);assert!(!narrow.contains(" retention ")&&narrow.contains("management")&&narrow.contains("Finished resource"),"{narrow}");
         let tight=draw(24);assert!(!tight.contains("management")&&tight.contains("Finished resource re"),"{tight}");
+    }
+
+    #[test]
+    fn declared_sort_default_is_first_show_only_and_first_true_wins() {
+        let v=serde_json::json!({"pages":[{"title":"One","sorts":[{"key":"a","default":true},{"key":"b","default":true}],"items":[]},
+            {"title":"Two","sorts":[{"key":"a","default":"future"},{"key":"b","default":true}],"items":[]}]});
+        let mut st=State::default();st.keep_page(&v);assert_eq!(st.sort,Some(0));
+        choose_sort(&v,&mut st,None);st.keep_page(&v);assert_eq!(st.sort,None,"given is a real local choice");
+        st.page=1;st.keep_page(&v);assert_eq!(st.sort,Some(1));
+        choose_sort(&v,&mut st,Some("a"));st.keep_page(&v);assert_eq!(st.sort,Some(0));
+    }
+
+    #[test]
+    fn compact_controls_wrap_keep_selection_and_ignore_unknown_values() {
+        let v=serde_json::json!({"compact_header":{"title":"Items"},"compact_facets":true,"list_footer":false,
+            "facets":[{"key":"a","label":"Show"},{"key":"b","label":"Kind"},{"key":"c","label":"Category"}],
+            "sorts":[{"key":"name","label":"Name ↑"}],"items":[
+            {"id":"b","text":"beta","facets":{"a":"on","b":"runtime","c":"Agents"},"sort":{"name":"beta"}},
+            {"id":"a","text":"alpha","facets":{"a":"off","b":"runtime","c":"Agents"},"sort":{"name":"alpha"}}]});
+        let mut st=State::default();
+        assert_eq!(compact_layout(&v,&st,80).iter().map(|c|c.1).collect::<Vec<_>>(),vec![0,0,1,1]);
+        choose_sort(&v,&mut st,Some("name")); assert_eq!(crate::ui_model::panel::rows(&v,&st)[st.sel].id,"b");
+        choose_facet(&v,&mut st,"b",Some("runtime")); assert_eq!(crate::ui_model::panel::rows(&v,&st)[st.sel].id,"b");
+        choose_facet(&v,&mut st,"a",Some("off")); assert_eq!(crate::ui_model::panel::rows(&v,&st)[st.sel].id,"a");
+        let mut legacy=v.clone();legacy["compact_facets"]=serde_json::json!("future");
+        assert!(compact_layout(&legacy,&st,80).is_empty());
+        assert!(!facet_chips(&legacy,&st,80,&Palette::default()).is_empty());
+    }
+
+    #[test]
+    fn compact_options_are_page_scoped_below_tabs_and_keep_one_count() {
+        let v = Arc::new(serde_json::json!({"pages":[{"title":"Extensions",
+            "compact_header":{"title":"Catalogue"},"compact_facets":true,"list_footer":false,
+            "facets":[{"key":"kind","label":"Kind"}],"sorts":[{"key":"name","label":"Name ↑"}],
+            "list_detail":{"requires":["list_detail"]},"items":[{"id":"a","text":"alpha",
+            "facets":{"kind":"interface"},"detail_panel":{"title":"alpha","title_right":"running","title_right_style":"ok","items":[{"text":"purpose"}]}},
+            {"id":"b","text":"beta","facets":{"kind":"interface"}}]}, {"title":"Interface","items":[{"text":"plain"}]}]}));
+        for width in [80,184] {
+            let area=Rect::new(0,0,width,24); let mut buf=Buffer::empty(area); let mut st=State::default();
+            let hits=render(&mut buf,area,&v,&mut st,true,&Palette::default(),&Icons::default(),None);
+            let line=|y| (0..width).map(|x|buf[(x,y)].symbol()).collect::<String>();
+            assert!(line(0).contains("Extensions") && line(0).contains("Interface"));
+            assert!(line(2).contains("Catalogue") && line(2).contains("Search /") && line(2).trim_end().ends_with('2'));
+            assert!(line(3).contains("Kind: All ▾") && line(3).contains("Sort: given order ▾"));
+            assert_eq!(hits.rows[0].0.y,4);
+            assert!(!(0..24).any(|y|line(y).contains("Tab: details")));
+            assert!((0..24).any(|y|line(y).contains("running")));
+            st.page=1; let mut buf=Buffer::empty(area);
+            render(&mut buf,area,&v,&mut st,true,&Palette::default(),&Icons::default(),None);
+            assert!(!(0..24).any(|y|(0..width).map(|x|buf[(x,y)].symbol()).collect::<String>().contains("Catalogue")));
+        }
     }
 
     #[test]
