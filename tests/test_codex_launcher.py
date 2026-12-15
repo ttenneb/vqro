@@ -1,11 +1,13 @@
 """Codex extension policy doubles; actual bridge/backend evidence is a separate suite."""
 import copy
+import os
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+EXT = Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(EXT))
 from codex import Codex, DEFAULTS, SETTINGS, runtimes
 from vqro_ext import VqroError
 from agent_fixture import FakeCore

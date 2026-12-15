@@ -94,6 +94,75 @@ class InstallExtensionTests(unittest.TestCase):
             self.assertEqual(failed['status'], 'fail', failed)
             self.assertIn('installed restore test control', failed['evidence'])
 
+    def assert_installed_mocked_unit_suite(self, name, modules, minimum_count):
+        """Exercise installed bytes only, with every external effect refused."""
+        self.assertIn(name, installer.test_files(ROOT))
+        with tempfile.TemporaryDirectory(prefix='vqro-mocked-unit-') as temporary:
+            home = Path(temporary)
+            destination = home / 'extensions'
+            shutil.copytree(ROOT / 'extensions', destination,
+                            ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+            installer.install_tests(ROOT, destination)
+            control = '''
+import os, pathlib, socket, subprocess, sys, unittest
+from unittest.mock import patch
+root = pathlib.Path(os.environ['VQRO_TEST_EXTENSIONS_DIR']).resolve()
+name, modules, minimum = sys.argv[1], sys.argv[2].split(','), int(sys.argv[3])
+sys.path[:0] = [str(root), str(root / 'tests' / name)]
+with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process effect')), \\
+     patch.object(socket.socket, 'connect', side_effect=AssertionError('real core/network effect')), \\
+     patch.object(os, 'startfile', create=True, side_effect=AssertionError('real opener effect')):
+    suite = unittest.defaultTestLoader.discover(str(root / 'tests' / name))
+    count = suite.countTestCases()
+    result = unittest.TextTestRunner().run(suite)
+    assert count >= minimum, count
+    for module in modules:
+        assert pathlib.Path(sys.modules[module].__file__).resolve().is_relative_to(root), module
+    sys.exit(not result.wasSuccessful())
+'''
+            environment = {'HOME': str(home), 'PATH': os.environ.get('PATH', os.defpath),
+                           'VQRO_TEST_EXTENSIONS_DIR': str(destination)}
+            checked = subprocess.run([sys.executable, '-B', '-c', control, name,
+                                      ','.join(modules), str(minimum_count)], cwd=home,
+                                     env=environment, capture_output=True, text=True, timeout=30)
+            self.assertEqual(checked.returncode, 0, (checked.stdout, checked.stderr))
+            self.assertNotIn('skipped=', checked.stderr)
+            state = home / 'state'
+            state.mkdir()
+            declaration = next(entry for entry in json.loads((destination / 'defaults.json').read_text())['extensions']
+                               if entry['name'] == name)
+            (state / 'workspace.json').write_text(json.dumps({'entries': {
+                'extension/' + name: {'version': 1, 'value': declaration}}}))
+            command = [sys.executable, '-B', str(destination / 'testing_unit.py'), '--offline', '--json',
+                       '--extensions-dir', str(destination), '--state-dir', str(state)]
+
+            def run_unit():
+                completed = subprocess.run(command, env=environment, cwd=home,
+                                           capture_output=True, text=True, timeout=30)
+                result = json.loads(completed.stdout)
+                return next(row for row in result['rows'] if row['id'] == 'tests/' + name)
+
+            passed = run_unit()
+            self.assertEqual(passed['status'], 'pass', passed)
+            self.assertNotIn('Ran 0 tests', passed['evidence'])
+            # Fail only installed product bytes, then only an installed test.
+            product = destination / (modules[0] + '.py')
+            original = product.read_text()
+            product.write_text("raise RuntimeError('installed product control')\n" + original)
+            failed = run_unit()
+            self.assertEqual(failed['status'], 'fail', failed)
+            self.assertIn('installed product control', failed['evidence'])
+            product.write_text(original)
+            (destination / 'tests' / name / 'test_control.py').write_text(
+                "import unittest\nclass Control(unittest.TestCase):\n"
+                " def test_control(self): self.fail('installed test control')\n")
+            failed = run_unit()
+            self.assertEqual(failed['status'], 'fail', failed)
+            self.assertIn('installed test control', failed['evidence'])
+
+    def test_codex_installed_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite('codex', ['codex', 'codex_restore', 'codex_cutover'], 80)
+
     def test_accounts_installed_suite_is_offline_and_reads_installed_modules(self):
         self.assertIn('accounts', installer.test_files(ROOT))
         with tempfile.TemporaryDirectory(prefix='vqro-accounts-suite-') as temporary:

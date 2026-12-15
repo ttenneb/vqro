@@ -1,14 +1,15 @@
 import copy
 import importlib.util
 import pathlib
+import os
 import sys
 import unittest
 import time
 import itertools
 import threading
 from unittest.mock import patch
-ROOT=pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'extensions'))
+EXT = pathlib.Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', pathlib.Path(__file__).resolve().parents[1] / 'extensions'))
+sys.path.insert(0, str(EXT))
 from vqro_ext import Vqro, VqroError
 from codex_cutover import Cutover, SETTINGS, HOST_COMMANDS
 from accounts_policy import episode, DEFAULTS, POLICY
