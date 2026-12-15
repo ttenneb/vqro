@@ -39,6 +39,7 @@ struct Conn {
     extension: Mutex<Option<String>>,
     supervised: Mutex<Option<crate::ext::Owner>>,
     host_context:Mutex<Option<provider::HostContext>>,
+    name_projection:AtomicU8, //0=fresh,1=legacy,2=canonical; immutable after hello
     observation_mode:AtomicU8, //0=fresh,1=ordinary,2=observation-only (even on failed hello)
     observation:Mutex<Option<crate::observation::Claim>>,
     streams: Mutex<HashMap<u64, StreamBinding>>,
@@ -73,13 +74,13 @@ impl Conn {
         if known.as_ref().is_some_and(|known|known!=&actor){return Err(RpcError::new("conflict","connection identity is already bound; open a new connection to change it"));}
         *known=Some(actor);Ok(())
     }
-    fn caller(&self)->Caller { Caller { author:self.actual_author.clone(), owner:self.supervised.lock().unwrap().clone(),host:self.host_context.lock().unwrap().clone(),diagnostic:crate::commit_timing::Identity::rpc(self.id,&Value::Null) } }
+    fn caller(&self)->Caller { Caller { canonical:self.name_projection.load(Ordering::Acquire)==2, author:self.actual_author.clone(), owner:self.supervised.lock().unwrap().clone(),host:self.host_context.lock().unwrap().clone(),diagnostic:crate::commit_timing::Identity::rpc(self.id,&Value::Null) } }
 }
 
 /// Immutable request attribution. A shared author name is not a lifetime credential.
 #[derive(Clone, serde::Serialize)]
 #[serde(transparent)]
-struct Caller { author:String, #[serde(skip)] owner:Option<ext::Owner>,#[serde(skip)] host:Option<provider::HostContext>,#[serde(skip)] diagnostic:crate::commit_timing::Identity }
+struct Caller { #[serde(skip)] canonical:bool, author:String, #[serde(skip)] owner:Option<ext::Owner>,#[serde(skip)] host:Option<provider::HostContext>,#[serde(skip)] diagnostic:crate::commit_timing::Identity }
 impl std::ops::Deref for Caller { type Target=str; fn deref(&self)->&str { &self.author } }
 impl From<&Caller> for Caller { fn from(caller:&Caller)->Self { caller.clone() } }
 impl Caller {
@@ -141,10 +142,21 @@ fn install_defaults(store: &mut crate::store::Store, dir: &std::path::Path) {
     let recorded = store.get("doc/vqro/defaults").map(|e| e.value.clone());
     // No record: nothing installed yet. A record without a version predates versioned defaults (1).
     let installed = recorded.as_ref().map(|r| r["version"].as_u64().unwrap_or(1)).unwrap_or(0);
+    let default_names=match list.get("extension_names").map(crate::extension_names::Index::parse).transpose() {
+        Ok(index)=>index.unwrap_or_default(),Err(error)=>{eprintln!("vqro: invalid default extension-name index: {error}; defaults not installed");return;}
+    };
+    let stored_names=crate::extension_names::Index::read(store.entries()).unwrap_or_default();
+    for spec in list["extensions"].as_array().into_iter().flatten() {
+        if let Some(name)=spec["name"].as_str() {
+            let backing=default_names.backing(name);
+            if stored_names.backing(backing)!=backing {eprintln!("vqro: default name collides with reserved extension alias; defaults not installed");return;}
+        }
+    }
     // Repair only declarations still identical to an installed default, except its old pinned program.
     let mut repairs=Vec::new();
     for spec in list["extensions"].as_array().into_iter().flatten() {
         let (Some(name),Some(program))=(spec["name"].as_str(),spec["argv"][0].as_str()) else {continue};
+        let name=default_names.backing(name);
         if spec["kind"]!="provider" || !program.starts_with("vqro-") {continue}
         if !recorded.as_ref().and_then(|r|r["installed"].as_array()).is_some_and(|names|names.iter().any(|n|n==name)) {continue}
         let key=format!("extension/{name}"); let Some(entry)=store.get(&key) else {continue};
@@ -153,7 +165,7 @@ fn install_defaults(store: &mut crate::store::Store, dir: &std::path::Path) {
         let filename=std::path::Path::new(old).file_name().and_then(|n|n.to_str()).unwrap_or("");
         if filename!=program && filename!=format!("{program}.exe") {continue}
         let mut expected=json!({"argv":spec["argv"]});
-        for field in ["description","kind","enabled","default"] {if !spec[field].is_null(){expected[field]=spec[field].clone();}}
+        for field in ["description","kind","enabled","default","manifest"] {if !spec[field].is_null(){expected[field]=spec[field].clone();}}
         let mut current=entry.value.clone();current["argv"][0]=json!(program);
         if current==expected {repairs.push(Op::Set{key,value:expected,expect:Some(entry.version)});}
     }
@@ -165,6 +177,7 @@ fn install_defaults(store: &mut crate::store::Store, dir: &std::path::Path) {
     let mut names: Vec<Value> = recorded.as_ref().and_then(|r| r["installed"].as_array().cloned()).unwrap_or_default();
     for e in list["extensions"].as_array().into_iter().flatten() {
         let (Some(name), Some(argv)) = (e["name"].as_str(), e["argv"].as_array()) else { continue };
+        let name=default_names.backing(name);
         if e["since"].as_u64().unwrap_or(1) <= installed || names.iter().any(|n| n == name) {
             // Offered before (by version, or recorded by name when an entry's `since` moved later, as coord's did):
             // never re-add what the user removed.
@@ -183,7 +196,7 @@ fn install_defaults(store: &mut crate::store::Store, dir: &std::path::Path) {
             .collect();
         if store.get(&format!("extension/{name}")).is_none() {
             let mut value = json!({"argv": argv});
-            for key in ["description", "kind", "enabled", "default"] {
+            for key in ["description", "kind", "enabled", "default", "manifest"] {
                 if !e[key].is_null() {
                     value[key] = e[key].clone();
                 }
@@ -192,6 +205,16 @@ fn install_defaults(store: &mut crate::store::Store, dir: &std::path::Path) {
         }
         if !names.iter().any(|n| n == name) {
             names.push(json!(name));
+        }
+    }
+    // Routing migration is explicit on upgrades. A fresh installation can publish its names
+    // together with the same stable backing declarations, never beside a canonical declaration.
+    if installed==0 && store.get(crate::extension_names::KEY).is_none() {
+        if let Some(mut document)=list.get("extension_names").cloned() {
+            if let Some(rows)=document["entries"].as_array_mut(){rows.retain(|row|row["backing"].as_str().is_some_and(|backing| {
+                let key=format!("extension/{backing}");store.get(&key).is_some()||ops.iter().any(|op|matches!(op,Op::Set{key:k,..}if k==&key))
+            }));}
+            if document["entries"].as_array().is_some_and(|rows|!rows.is_empty()){ops.push(Op::Set{key:crate::extension_names::KEY.into(),value:document,expect:Some(0)});}
         }
     }
     ops.push(Op::Set { key: "doc/vqro/defaults".into(), value: json!({"installed": names, "from": dir.to_string_lossy(), "version": version}), expect: None });
@@ -302,6 +325,7 @@ pub async fn serve(core: Shared, mut listener: Listener) -> anyhow::Result<()> {
             extension: Mutex::new(None),
             supervised: Mutex::new(None),
             host_context:Mutex::new(None),
+            name_projection:AtomicU8::new(0),
             observation_mode:AtomicU8::new(0),
             observation:Mutex::new(None),
             streams: Mutex::new(HashMap::new()),
@@ -488,8 +512,13 @@ struct Apply {
     #[serde(default)] durability:crate::store::Durability,
     #[serde(default)] history:Option<bool>,
     ops: Vec<Op>,
+    #[serde(default)] preconditions:Vec<Precondition>,
     note: Option<String>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Precondition {key:String,expect:u64}
 
 #[derive(Deserialize)]
 struct WorkspaceGet {
@@ -631,6 +660,9 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             for list in [&h.features,&h.profiles].into_iter().flatten() {
                 if list.len()>256 || list.iter().any(|f|f.is_empty() || f.len()>128) {return Err(RpcError::invalid("hello features/profiles: at most 256 names of 1-128 bytes"));}
             }
+            let projection=if h.features.as_ref().is_some_and(|f|f.iter().any(|f|f==crate::extension_names::FEATURE)){2}else{1};
+            let bound=conn.name_projection.load(Ordering::Acquire);
+            if bound!=0 && bound!=projection {return Err(RpcError::new("conflict","extension-name projection is fixed per connection"));}
             let observation=if let Some(token)=h.observation_context.as_deref(){
                 let claim=crate::observation::claim(core,&conn.peer,token).await?;
                 if conn.observation.lock().unwrap().as_ref().is_some_and(|old|old.context_id!=claim.context_id){return Err(RpcError::new("forbidden","observation connection cannot change context"));}
@@ -662,6 +694,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             *conn.host_context.lock().unwrap()=host_context;
             *conn.observation.lock().unwrap()=observation.clone();
             conn.wire.hello()?;
+            conn.name_projection.store(projection,Ordering::Release);
             if let Some(owner)=supervised {
                 *conn.author.lock().unwrap()=format!("ext:{}",owner.name);
                 *conn.extension.lock().unwrap()=Some(owner.name);
@@ -674,7 +707,8 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             c.clients.insert(conn.id, me);
             let mut reply=json!({
                 "server": "vqro", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "you": conn.author(),
-                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1"],
+                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1",crate::extension_names::ABILITY],
+                "extension_names":if projection==2{"canonical"}else{"legacy"},
                 "epoch": c.epoch, "seq": c.seq, "machine":c.machine, "actual_author":conn.actual_author,"actor":conn.actor(),"principal":conn.actor(),"owner_unset":conn.actor()==principal::OWNER_UNSET,"owner_notice":(conn.actor()==principal::OWNER_UNSET).then_some(principal::OWNER_NOTICE),"backend_notice":c.backend_notice(), "safe_mode": c.safe_mode, "socket": c.socket, "state_dir": c.state_dir,
             });
             if let Some(claim)=observation{reply["observation"]=claim.metadata(&c);}
@@ -688,14 +722,15 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
                 .map_err(|_|provider::rejected("overloaded","snapshot construction busy; retry recovery later"))?
                 .map_err(|_|provider::rejected("unavailable","snapshot construction stopped"))?;
             let snapshot=core.lock().unwrap().capture_snapshot();
+            let canonical=caller.canonical;
             tokio::task::spawn_blocking(move || {
                 let _slot=slot;
-                snapshot.into_value_limited(if limited {crate::provider_wire::MAX_RECORD_BYTES} else {crate::rpc::LARGE_REPLY_BYTES})
+                snapshot.into_value_projected(if limited {crate::provider_wire::MAX_RECORD_BYTES} else {crate::rpc::LARGE_REPLY_BYTES},canonical)
             }).await.map_err(|_|provider::rejected("unavailable","snapshot construction stopped"))?
         },
         "workspace.get" => {
             let query: WorkspaceGet = params(p)?;
-            let entry = { core.lock().unwrap().store.entries().get(&query.key).cloned() };
+            let entry = {let c=core.lock().unwrap();c.store.entries().get(&c.extension_names.key(&query.key)).cloned()};
             Ok(json!(entry))
         }
         "operational.register" | "operational.get" | "operational.list" | "operational.apply" => operational(core,conn,&caller,method,p,context.attribution).await,
@@ -703,11 +738,22 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
         "workspace.apply" => {
             let a: Apply = params(p)?;
             if a.history==Some(false) {return Err(provider::rejected("forbidden","history:false is not a raw workspace bypass; use the owning protected operational domain"));}
-            apply(core, &caller, None, a.note, a.ops, context.attribution, a.durability).await
+            let bytes=crate::limits::encoded_bytes(&(&a.ops,&a.preconditions.iter().map(|p|(&p.key,p.expect)).collect::<Vec<_>>()));
+            if a.preconditions.len()>1024 {return Err(RpcError::invalid("at most 1024 transaction preconditions"));}
+            apply_prepared_with_durability(core,&caller,None,a.note,bytes,context.attribution,a.durability,move |c| {
+                let mut seen=BTreeMap::new();
+                for check in a.preconditions {
+                    let key=c.extension_names.key(&check.key);
+                    if key.len()>512 || seen.insert(key.clone(),check.expect).is_some_and(|old|old!=check.expect) {return Err(RpcError::invalid("invalid/conflicting preconditions"));}
+                    let current=c.store.get(&key).map(|e|e.version).unwrap_or(0);
+                    if current!=check.expect {return Err(RpcError::new("conflict",format!("{key} is at version {current}, expected {}",check.expect)));}
+                }
+                Ok(a.ops)
+            }).await
         }
         "workspace.history" => {
             let limit = p.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize;
-            Ok(json!({"txns": core.lock().unwrap().store.history(limit)}))
+            let c=core.lock().unwrap();let mut value=json!({"txns": c.store.history(limit)});c.extension_names.reply(method,&mut value,caller.canonical);Ok(value)
         }
         "workspace.revert" => {
             let revert_request: Revert = params(p)?;
@@ -785,7 +831,10 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
         "command.list" => Ok(json!({"commands": core.lock().unwrap().commands.values().map(|c| c.to_json()).collect::<Vec<_>>()})),
         "command.invoke" => {
             let i: Invoke = params(p)?;
-            invoke_deadline(core, &caller, context, &i.name, i.args, i.deadline_ms).await
+            let builtin=i.name.starts_with("vqro.");
+            let mut result=invoke_deadline(core, &caller, context, &i.name, i.args, i.deadline_ms).await?;
+            if builtin {core.lock().unwrap().extension_names.reply(method,&mut result,caller.canonical);}
+            Ok(result)
         }
         "ui.notify" => {
             // A transient message for every client (toast). Not state.
@@ -833,8 +882,8 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
         "extension.list" => {
             let mut c = core.lock().unwrap();
             let specs=c.store.entries().iter().filter_map(|(key,e)|Some((key.strip_prefix("extension/")?.to_string(),e.version,json!({"manifest":e.value["manifest"]})))).collect::<Vec<_>>();
-            c.manifest_catalog.refresh(&specs);
-            Ok(json!({"extensions": c.extension_states()}))
+            let index=c.extension_names.clone();c.manifest_catalog.refresh_with_index(&specs,&index);
+            let mut value=json!({"extensions":c.extension_states()});index.reply(method,&mut value,caller.canonical);Ok(value)
         }
         _ => Err(RpcError::method_not_found(method)),
     };
@@ -898,17 +947,19 @@ fn subscribe(core: &Shared, conn: &Arc<Conn>, opts: crate::events::SubscribeOpti
         let c = core.lock().unwrap();
         // A sequence without its epoch cannot identify a log position after restart.
         let backlog = match from {
-            Some(from) if epoch == Some(c.epoch.as_str()) => c.events_since(from),
+            Some(from) if epoch == Some(c.epoch.as_str()) => c.captured_events_since(from),
             Some(_) => None,
             None => Some(Vec::new()),
         };
         (backlog, c.events.subscribe(), c.seq, c.epoch.clone())
     };
     let peer = conn.peer.clone();
+    let canonical=conn.name_projection.load(Ordering::Acquire)==2;
     match backlog {
         None => peer.notify("missed", json!({"epoch": epoch, "seq": seq})),
+        Some(evs) if canonical && evs.iter().any(|e|e.transition)=>peer.notify("missed",json!({"epoch":epoch,"seq":seq,"reason":"extension_names_changed"})),
         Some(evs) => {
-            let shaped: Vec<_> = evs.into_iter().filter_map(|e| filter.shape(e)).collect();
+            let shaped: Vec<_> = evs.into_iter().filter_map(|e|e.project(canonical)).filter_map(|e| filter.shape(e)).collect();
             let bytes: usize = shaped.iter().map(|e| crate::limits::encoded_bytes(e).saturating_add(64)).sum();
             if bytes > crate::rpc::CONTROL_BYTES - 4096 {
                 filter.reset();
@@ -923,6 +974,7 @@ fn subscribe(core: &Shared, conn: &Arc<Conn>, opts: crate::events::SubscribeOpti
             match received {
                 // The receiver was created under the same lock as `seq`, so everything here is newer.
                 Ok((_, ev)) => {
+                    let Some(ev)=ev.project(canonical) else {filter.reset();peer.notify("missed",json!({"epoch":epoch,"seq":ev.raw["seq"],"reason":"extension_names_changed"}));continue;};
                     if let Some(ev) = filter.shape(ev) {
                         peer.notify("event", ev);
                     }
@@ -1216,12 +1268,13 @@ async fn revert(core: &Shared, author: &Caller, on_behalf_of: Option<Arc<str>>, 
     let owner=author.lifetime();
     if txn.is_none() && attribution.effective().is_none(){return Err(RpcError::invalid("default undo needs a connection-known principal; explicit transaction revert remains available"));}
     let diagnostic=author.diagnostic;
+    let canonical=author.canonical;
     let author = author.to_string();
     // Reserve the currently known undo payload, without cloning it. A preceding queued
     // commit may change default undo; the worker re-resolves and re-accounts before dispatch.
     let known_bytes={let core=core.lock().unwrap();undo_target(&core,txn,attribution.effective()).and_then(|id|core.store.revert_bytes(id)).unwrap_or(0)};
     let bytes = known_bytes.saturating_add(crate::limits::encoded_bytes(&(&author, &attribution, on_behalf_of.as_deref()))).saturating_add(128);
-    crate::commit::submit(core, bytes, diagnostic, move |c| {
+    crate::commit::submit_projected(core, bytes, diagnostic, canonical, move |c| {
         principal::check_lifetime(c,owner.as_ref())?;
         // Preserve the presser's scope, including command work started on their behalf.
         // Select only after preceding queued commits have been adopted.
@@ -1229,7 +1282,7 @@ async fn revert(core: &Shared, author: &Caller, on_behalf_of: Option<Arc<str>>, 
         let id = undo_target(c,txn,attribution.effective())
             .ok_or_else(|| RpcError::new("not_found", "no transactions to revert"))?;
         principal::validate_revert(&c.store,&attribution,id)?;
-        let touched_ext = c.store.transaction(id).is_some_and(|t| t.changes.iter().any(|ch| ch.key.starts_with("extension/")));
+        let touched_ext = c.store.transaction(id).is_some_and(|t| t.changes.iter().any(|ch| ch.key.starts_with("extension/")||ch.key==crate::extension_names::KEY));
         Ok(crate::commit::Plan { owner, action:crate::commit::Action::Revert { author, attribution, on_behalf_of, txn:id }, after_adopt:if touched_ext { Some(ext::reconcile) } else { None } })
     }).await
 }
@@ -1334,20 +1387,16 @@ async fn apply_prepared_with_durability(
     let bytes = bytes.saturating_add(crate::limits::encoded_bytes(&(author, &attribution, on_behalf_of.as_deref(), &note)));
     let owner=author.lifetime();
     let diagnostic=author.diagnostic;
+    let canonical=author.canonical;
     let author = author.to_string();
-    crate::commit::submit(core, bytes, diagnostic, move |c| {
+    crate::commit::submit_projected(core, bytes, diagnostic, canonical, move |c| {
         principal::check_lifetime(c,owner.as_ref())?;
         let attribution=principal::revalidate(c,&attribution)?;
-        let ops = ops(c)?;
+        let ops = c.extension_names.normalize(ops(c)?)?;
         principal::validate_writes(&c.store,&attribution,&ops)?;
-        let touched_ext = ops.iter().any(|o| op_key(o).starts_with("extension/"));
+        let touched_ext = ops.iter().any(|o| op_key(o).starts_with("extension/")||op_key(o)==crate::extension_names::KEY);
         Ok(crate::commit::Plan { owner, action:crate::commit::Action::Apply { durability, author, attribution, on_behalf_of, note, ops }, after_adopt:if touched_ext { Some(ext::reconcile) } else { None } })
     }).await
-}
-
-async fn apply(core:&Shared, author:&Caller, on_behalf_of:Option<Arc<str>>, note:Option<String>, ops:Vec<Op>, attribution:Attribution, durability:crate::store::Durability) -> RpcResult {
-    let bytes = crate::limits::encoded_bytes(&ops);
-    apply_prepared_with_durability(core, author, on_behalf_of, note, bytes, attribution, durability, move |_| Ok(ops)).await
 }
 
 /// Explicit recovery only: no existing owner can be replaced through this primitive.
@@ -1379,7 +1428,7 @@ pub async fn invoke_as(core:&Shared,author:&str,principal:&str,name:&str,args:Va
     if principal!=principal::UNDECLARED{principal::validate(principal)?;}
     let attribution=Attribution::for_actor(principal,&mut json!({}))?;
     let context=crate::invocation::Context {attribution,..Default::default()};
-    invoke_deadline(core,&Caller{author:actual,owner:None,host:None,diagnostic:Default::default()},context,name,args,None).await
+    invoke_deadline(core,&Caller{canonical:false,author:actual,owner:None,host:None,diagnostic:Default::default()},context,name,args,None).await
 }
 
 async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocation::Context, name: &str, args: Value, deadline_ms: Option<u64>) -> RpcResult {
@@ -1420,6 +1469,7 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
                 let mut c=core.lock().unwrap();
                 author.check(&c)?;
                 if !c.safe_mode { return Err(RpcError::new("conflict","safe mode is not on")); }
+                let ext_name=c.extension_names.backing(&ext_name).to_string();
                 if c.store.get(&format!("extension/{ext_name}")).is_none() { return Err(RpcError::new("not_found","no declared extension")); }
                 if on {
                     c.safe_mode_allow.insert(ext_name.clone());
@@ -1436,9 +1486,9 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
         "vqro.extension.disable" | "vqro.extension.enable" => {
             let ext_name = arg("name").as_str().map(String::from).or_else(|| arg("text").as_str().map(String::from)).ok_or_else(|| RpcError::invalid("needs `name`"))?;
             let enabled = name == "vqro.extension.enable";
-            let target=ext_name.clone();
+            let target=core.lock().unwrap().extension_names.backing(&ext_name).to_string();
             let mut reply=apply_prepared(core, author, None, Some(name.into()), crate::limits::encoded_bytes(&ext_name).saturating_add(128), context.attribution.clone(), move |c| {
-                let key = format!("extension/{ext_name}");
+                let key = c.extension_names.key(&format!("extension/{ext_name}"));
                 let mut value = c.store.get(&key).map(|e| e.value.clone()).ok_or_else(|| RpcError::new("not_found", format!("no extension {ext_name}")))?;
                 value["enabled"] = json!(enabled);
                 Ok(vec![Op::Set { key, value, expect:None }])
@@ -1462,6 +1512,7 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
         }
         "vqro.extension.restart" => {
             let ext_name = arg("name").as_str().map(String::from).or_else(|| arg("text").as_str().map(String::from)).ok_or_else(|| RpcError::invalid("needs `name`"))?;
+            let ext_name=core.lock().unwrap().extension_names.backing(&ext_name).to_string();
             ext::restart_owned(core, &ext_name, author.owner.as_ref())?;
             Ok(json!({"restarted": ext_name}))
         }

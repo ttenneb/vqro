@@ -25,7 +25,7 @@ pub(crate) struct Plan {
     /// cannot suppress necessary runtime reconciliation after a durable state change.
     pub after_adopt: Option<fn(&Shared)>,
 }
-struct Request { prepare:Prepare, receipt:oneshot::Sender<RpcResult>, _slot:Completion,op_charge:Option<queue::Charge>, started:Instant, context:Context }
+struct Request { canonical:bool, prepare:Prepare, receipt:oneshot::Sender<RpcResult>, _slot:Completion,op_charge:Option<queue::Charge>, started:Instant, context:Context }
 struct Completion { slot:Option<OwnedSemaphorePermit>, _op_slot:Option<OwnedSemaphorePermit>, progress:watch::Sender<()> }
 impl Drop for Completion {
     fn drop(&mut self) { drop(self.slot.take()); self.progress.send_replace(()); }
@@ -90,9 +90,9 @@ impl Committer {
     }
     #[cfg(test)]
     fn enqueue_since(&self, core:&Shared, bytes:usize, prepare:Prepare,control:bool,operational:bool,started:Instant) -> Result<oneshot::Receiver<RpcResult>,RpcError> {
-        self.enqueue_context(core,bytes,prepare,control,operational,started,Context::submit(Identity::default()))
+        self.enqueue_context(core,bytes,prepare,control,operational,started,Context::submit(Identity::default()),false)
     }
-    fn enqueue_context(&self, core:&Shared, bytes:usize, prepare:Prepare,control:bool,operational:bool,started:Instant,context:Context) -> Result<oneshot::Receiver<RpcResult>,RpcError> {
+    fn enqueue_context(&self, core:&Shared, bytes:usize, prepare:Prepare,control:bool,operational:bool,started:Instant,context:Context,canonical:bool) -> Result<oneshot::Receiver<RpcResult>,RpcError> {
         let slot=(if control {self.control_slots.clone()}else{self.slots.clone()}).try_acquire_owned().map_err(|e| match e {
             tokio::sync::TryAcquireError::Closed=>rejected("unavailable","commits are stopping; not admitted"),
             tokio::sync::TryAcquireError::NoPermits=>rejected("overloaded","commit lane request limit; not admitted"),
@@ -109,7 +109,7 @@ impl Committer {
             tokio::spawn(run(Arc::downgrade(core),receiver,self.control_receiver.clone(),self.cancel_queued.clone(),self.diagnostics.clone()));
         }
         let sender=if control {&self.control_sender}else{&self.sender};
-        sender.try_send(Request { prepare,receipt,op_charge,started,context,_slot:Completion { slot:Some(slot),_op_slot:op_slot,progress:self.progress.clone() } }, bytes.max(256))
+        sender.try_send(Request { canonical,prepare,receipt,op_charge,started,context,_slot:Completion { slot:Some(slot),_op_slot:op_slot,progress:self.progress.clone() } }, bytes.max(256))
             .map_err(|e| rejected(if e == queue::QueueError::Closed { "unavailable" } else { "overloaded" }, format!("workspace commit was not admitted: {e}")))?;
         Ok(received)
     }
@@ -125,19 +125,22 @@ fn indeterminate(message:impl Into<String>) -> RpcError {
     err
 }
 pub(crate) async fn submit(core:&Shared, bytes:usize, identity:Identity, prepare:impl FnOnce(&Core)->Result<Plan,RpcError> + Send + 'static) -> RpcResult {
+    submit_projected(core,bytes,identity,false,prepare).await
+}
+pub(crate) async fn submit_projected(core:&Shared, bytes:usize, identity:Identity, canonical:bool, prepare:impl FnOnce(&Core)->Result<Plan,RpcError> + Send + 'static) -> RpcResult {
     let started=Instant::now();
     let context=Context::submit(identity);
     let received={
         let c=core.lock().unwrap();
         if c.shutdown.is_requested() { return Err(rejected("unavailable","core is shutting down; commit not admitted")); }
-        c.committer.enqueue_context(core,bytes,Box::new(prepare),false,false,started,context)?
+        c.committer.enqueue_context(core,bytes,Box::new(prepare),false,false,started,context,canonical)?
     };
     received.await.map_err(|_| indeterminate("workspace committer stopped after admission; inspect state before retrying"))?
 }
 pub(crate) async fn submit_operational(core:&Shared,bytes:usize,control:bool,identity:Identity,prepare:impl FnOnce(&Core)->Result<Plan,RpcError>+Send+'static)->RpcResult {
     let started=Instant::now();
     let context=Context::submit(identity);
-    let received={let c=core.lock().unwrap();if c.shutdown.is_requested(){return Err(rejected("unavailable","core stopping; operational commit not admitted"));}c.committer.enqueue_context(core,bytes,Box::new(prepare),control,true,started,context)?};
+    let received={let c=core.lock().unwrap();if c.shutdown.is_requested(){return Err(rejected("unavailable","core stopping; operational commit not admitted"));}c.committer.enqueue_context(core,bytes,Box::new(prepare),control,true,started,context,false)?};
     received.await.map_err(|_|indeterminate("operational committer stopped after admission; inspect, never replay"))?
 }
 /// Stop admission before waiting. At expiry, queued work is definitely not attempted;
@@ -196,7 +199,7 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
         let Some(item)=item else {if control {control_open=false;}else{normal_open=false;}continue;};
         if control {control_burst=control_burst.saturating_add(1);}else{control_burst=0;}
         // Keep both the byte charge and request slot through writing, adoption and hooks.
-        let queue::Item {value:Request {prepare,receipt,_slot,op_charge,started,context},charge}=item;
+        let queue::Item {value:Request {canonical,prepare,receipt,_slot,op_charge,started,context},charge}=item;
         let mut attempt=Attempt {receipt:Some(receipt),completion:Some(_slot),charge:Some(charge),op_charge,
             trace:crate::commit_timing::Trace::new(started,context,&mut diagnostics)};
         if cancel.load(Ordering::Acquire) { attempt.complete(Err(rejected("unavailable","shutdown before commit started; no effect"))); continue; }
@@ -279,8 +282,10 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
                 // late deferred adoption must fence replacement startup until its flush ends.
                 if adopted && durability==Some(Durability::Deferred) {deferred_flush=Some(store.committed_copy());}
                 let(result,retired)={let mut c=core.lock().unwrap();if c.shutdown.is_stopped(){store.release_state();}
-                    let retired=if adopted {Some(std::mem::replace(&mut c.store,store))}else{None};(c.finish_txn(result),retired)};
-                drop(retired);(result.map(|txn|Core::txn_summary(&txn)),adopted)
+                    let retired=if adopted {Some(std::mem::replace(&mut c.store,store))}else{None};
+                    let result=c.finish_txn(result).map(|txn|{let mut value=Core::txn_summary(&txn);c.extension_names.changes(&mut value,canonical);value});
+                    (result,retired)};
+                drop(retired);(result,adopted)
             },
             Written::Operational(mut domain,result,registration)=>{
                 let adopted=result.is_ok()||result.as_ref().is_err_and(|e|e.kind()=="durability_unconfirmed");
@@ -344,7 +349,7 @@ mod tests {
             note:Some("private-note".into()),ops:vec![Op::Set {key:"doc/private-key".into(),value:serde_json::json!("private-value"),expect:None}],
         }}));
         let receipt=core.lock().unwrap().committer.enqueue_context(&core,256,prepare,false,false,
-            Instant::now()-std::time::Duration::from_secs(2),context).unwrap();
+            Instant::now()-std::time::Duration::from_secs(2),context,false).unwrap();
         assert!(receipt.await.unwrap().is_ok());
         let line=tokio::time::timeout(std::time::Duration::from_secs(2),line).await.unwrap().unwrap();
         assert!(line.contains("conn=42 req=314"),"{line}");

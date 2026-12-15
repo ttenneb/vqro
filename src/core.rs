@@ -56,6 +56,7 @@ impl serde::Serialize for Resource {
 #[derive(serde::Serialize)]
 pub struct CapturedSnapshot {
     #[serde(flatten)] header:Value,
+    #[serde(skip)] names:Arc<crate::extension_names::Index>,
     entries:Arc<crate::store::Entries>,resources:Vec<Resource>,
     providers:BTreeMap<String,Arc<Value>>,adapters:BTreeMap<String,Arc<Value>>,live:BTreeMap<String,Arc<Value>>,
 }
@@ -67,7 +68,9 @@ impl CapturedSnapshot {
     }
     pub fn into_value(mut self)->Value {
         self.add_entry_notice();
-        serde_json::to_value(self).expect("snapshot JSON")
+        let names=self.names.clone();
+        let mut value=serde_json::to_value(self).expect("snapshot JSON");
+        names.snapshot(&mut value,false);value
     }
     pub fn into_value_limited(mut self,limit:usize)->Result<Value,RpcError> {
         struct Budget(usize);
@@ -81,7 +84,15 @@ impl CapturedSnapshot {
         self.add_entry_notice();
         let mut budget=Budget(limit);
         serde_json::to_writer(&mut budget,&self).map_err(|_|provider::rejected("too_large","snapshot exceeds this connection recovery envelope"))?;
-        Ok(serde_json::to_value(self).expect("snapshot JSON"))
+        let names=self.names.clone();
+        let mut value=serde_json::to_value(self).expect("snapshot JSON");names.snapshot(&mut value,false);
+        Ok(value)
+    }
+    pub fn into_value_projected(self,limit:usize,canonical:bool)->Result<Value,RpcError> {
+        let names=self.names.clone();let mut value=self.into_value_limited(limit)?;
+        names.snapshot(&mut value,canonical);
+        if crate::limits::encoded_bytes(&value)>limit {return Err(provider::rejected("too_large","projected snapshot exceeds recovery envelope"));}
+        Ok(value)
     }
 }
 
@@ -145,13 +156,15 @@ pub struct Core {
     identity_failures: BTreeMap<String, RpcError>,
     pending_facts: BTreeMap<String, BTreeMap<String, (String, ResourceFacts)>>,
     recovering_identities: bool,
-    log: VecDeque<(u64, Value, usize)>,
+    log: VecDeque<(u64, crate::extension_names::Event, usize)>,
+    pub(crate) extension_names:Arc<crate::extension_names::Index>,
+    extension_names_version:u64,
     log_bytes: usize,
     pub seq: u64,
     /// Opaque identity of this event log; sequence numbers are meaningful only within it.
     pub epoch: String,
     pub machine: crate::machine::Machine,
-    pub events: broadcast::Sender<(u64, Value)>,
+    pub events: broadcast::Sender<(u64, crate::extension_names::Event)>,
     pub commands: BTreeMap<String, CommandInfo>,
     pub(crate) invocations: crate::invocation::Shared,
     pub exts: BTreeMap<String, ExtRuntime>,
@@ -190,6 +203,8 @@ impl Core {
             commands.insert(name.to_string(), CommandInfo { name: name.to_string(), title: title.to_string(), input: None, owner: "core".into(), connection: None, available: true, peer: None, lifetime:None });
         }
         let operational=crate::operational::Registry::open(state_dir.as_deref(),&store);
+        let extension_names=Arc::new(crate::extension_names::Index::read(store.entries()).unwrap_or_default());
+        let extension_names_version=store.get(crate::extension_names::KEY).map(|e|e.version).unwrap_or(0);
         Ok(Core {
             store,
             operational,
@@ -203,6 +218,7 @@ impl Core {
             providers: BTreeMap::new(),provider_metadata_bytes:0,
             adapter_state: BTreeMap::new(),
             manifest_catalog:crate::manifest::Catalog::new(crate::paths::extensions_dir()?),
+            extension_names,extension_names_version,
             default_adapter: None,
             embedder_backend: None,
             next_provider_source: 1,
@@ -288,7 +304,9 @@ impl Core {
         }
         self.seq += 1;
         let ev = json!({"epoch": self.epoch, "seq": self.seq, "type": ty, "data": data});
-        let bytes = crate::limits::encoded_bytes(&ev).max(64);
+        let transition=ty=="entries" && ev["data"]["changes"].as_array().is_some_and(|changes|changes.iter().any(|c|c["key"]==crate::extension_names::KEY));
+        let ev=crate::extension_names::Event{raw:ev,index:self.extension_names.clone(),transition};
+        let bytes = crate::limits::encoded_bytes(&ev.raw).max(64).saturating_add(ev.index.retained_bytes());
         // An oversized record creates a cursor gap, not an oversized retained allocation. Keep
         // live delivery unchanged; subscribers unable to accept it recover through a snapshot.
         if bytes > LOG_BYTES {
@@ -310,14 +328,21 @@ impl Core {
         if from > self.seq || from.saturating_add(1) < oldest {
             return None;
         }
-        Some(self.log.iter().filter(|(s, _, _)| *s > from).map(|(_, e, _)| e.clone()).collect())
+        Some(self.log.iter().filter(|(s, _, _)| *s > from).map(|(_, e, _)| e.raw.clone()).collect())
+    }
+    pub(crate) fn captured_events_since(&self,from:u64)->Option<Vec<crate::extension_names::Event>> {
+        let oldest=self.log.front().map(|(s,_,_)|*s).unwrap_or(self.seq+1);
+        if from>self.seq || from.saturating_add(1)<oldest {return None;}
+        Some(self.log.iter().filter(|(s,_,_)|*s>from).map(|(_,e,_)|e.clone()).collect())
     }
 
     pub fn snapshot(&self) -> Value {self.capture_snapshot().into_value()}
 
     pub fn capture_snapshot(&self)->CapturedSnapshot {
         CapturedSnapshot {
+            names:self.extension_names.clone(),
             header:json!({"epoch":self.epoch,"seq":self.seq,"machine":self.machine,"operational":self.operational.summaries(),"identity_reservations":self.identities.reservation_stats(),"recovery_notice":self.store.recovery_notice(),
+                "extension_names_error":crate::extension_names::Index::read(self.store.entries()).err().map(|e|e.message),
                 "commands":self.commands.values().map(|c|c.to_json()).collect::<Vec<_>>(),
                 "extensions":self.extension_states(),
                 "backend_notice":self.backend_notice(),"safe_mode":self.safe_mode,"safe_mode_allow":self.safe_mode_allow,"provider_extensions":self.provider_extensions}),
@@ -342,6 +367,13 @@ impl Core {
     /// Publish every adopted transaction, including a replacement whose final directory sync
     /// failed. Clean persistence errors do not change state and never produce an entries event.
     pub fn finish_txn(&mut self, result: Result<Arc<Txn>, RpcError>) -> Result<Arc<Txn>, RpcError> {
+        if result.is_ok() || result.as_ref().is_err_and(|e|e.kind()=="durability_unconfirmed") {
+            let version=self.store.get(crate::extension_names::KEY).map(|e|e.version).unwrap_or(0);
+            if version!=self.extension_names_version {
+                self.extension_names=Arc::new(crate::extension_names::Index::read(self.store.entries()).unwrap_or_default());
+                self.extension_names_version=version;
+            }
+        }
         match &result {
             Ok(txn) => self.emit_txn(txn),
             Err(err) if err.kind() == "durability_unconfirmed" => {

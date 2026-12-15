@@ -8,6 +8,7 @@ from pathlib import Path
 import threading
 import uuid
 
+from vqro_extension_names import backing_extension_snapshot
 from vqro_testing import (canonical, digest, fingerprint, process_identity, relevant_entries,
                           is_settings_key, text, utc_now, write_receipt, RPC_RULE_NOTICE, extension_label)
 
@@ -25,6 +26,8 @@ def installed_coverage_gaps(rows, snapshot):
     facts = snapshot.get('extensions', {})
     if not isinstance(facts, dict):
         return None
+    snapshot = backing_extension_snapshot(snapshot)
+    facts = snapshot.get('extensions', {})
     enabled = {}
     for key, entry in snapshot['entries'].items():
         if not key.startswith('extension/'):
@@ -120,6 +123,7 @@ def read_snapshot(client, state_dir):
 def scan(client, hello, state_dir, extensions_dir, endpoint=None, *, snapshot=None):
     if snapshot is None:
         snapshot = read_snapshot(client, state_dir)
+    snapshot = backing_extension_snapshot(snapshot)
     entries = relevant_entries(snapshot)
     declarations = {key: entry["value"] for key, entry in entries.items() if key.startswith("extension/")}
     settings = {key: entry["value"] for key, entry in entries.items() if is_settings_key(key)}

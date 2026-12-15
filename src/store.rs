@@ -451,6 +451,8 @@ impl Store {
         if ops.is_empty() {
             return Err(RpcError::invalid("empty transaction"));
         }
+        let index = crate::extension_names::Index::read(&self.entries).unwrap_or_default();
+        let ops = index.normalize(ops)?;
         let mut next = self.entries.as_ref().clone();
         let mut rev = self.rev;
         let mut touched: BTreeMap<String, Option<SharedEntry>> = BTreeMap::new();
@@ -478,6 +480,7 @@ impl Store {
             }
         }
         validate_references(&next)?;
+        crate::extension_names::Index::validate_transition(&self.entries,&next)?;
         // Old oversized state remains loadable and shrinkable. Limits reject growth, never
         // block deletion/revert that reduces a legacy violation.
         for (key, entry) in &next {

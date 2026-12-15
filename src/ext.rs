@@ -92,7 +92,8 @@ pub fn reconcile(core: &Shared) {
         .filter_map(|(k, e)| Some((k.strip_prefix("extension/")?.to_string(), e.version, e.value.clone())))
         .collect();
 
-    c.manifest_catalog.refresh(&specs);
+    let index=c.extension_names.clone();
+    c.manifest_catalog.refresh_with_index(&specs,&index);
     // Stop extensions whose entry is gone.
     let names: Vec<String> = c.exts.keys().cloned().collect();
     for name in names {
@@ -338,7 +339,8 @@ pub(crate) fn restart_owned(core:&Shared,name:&str,owner:Option<&Owner>)->Result
     {
         let mut c = core.lock().unwrap();
         check_owner(&c,owner)?;
-        let rt = c.exts.get_mut(name).ok_or_else(|| crate::rpc::RpcError::new("not_found", format!("no extension {name}")))?;
+        let name=c.extension_names.backing(name).to_string();
+        let rt = c.exts.get_mut(&name).ok_or_else(|| crate::rpc::RpcError::new("not_found", format!("no extension {name}")))?;
         rt.crashes.clear();
         rt.failure=None;
         if let Some(stop) = rt.stop.take() {

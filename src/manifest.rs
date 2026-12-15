@@ -4,20 +4,25 @@ use serde_json::{json,Value};
 const FILE_BYTES:u64=32*1024;
 const CATALOG_BYTES:usize=1024*1024;
 #[derive(Clone)]
-struct Record { path:PathBuf, stamp:Option<(SystemTime,u64)>, value:Value, error:Option<String> }
+struct Record { path:PathBuf, stamp:Option<(SystemTime,u64)>, names:String, value:Value, error:Option<String> }
 pub struct Catalog { pub root:PathBuf, records:BTreeMap<String,Record>, overflow:bool }
 impl Catalog {
     pub fn new(root:PathBuf)->Self {Self{root,records:BTreeMap::new(),overflow:false}}
     /// Reconciliation and extension.list refresh cached file stamps; snapshots perform no file I/O.
-    pub fn refresh(&mut self,specs:&[(String,u64,Value)]) {
+    pub fn refresh(&mut self,specs:&[(String,u64,Value)]) {self.refresh_with_index(specs,&crate::extension_names::Index::default());}
+    pub fn refresh_with_index(&mut self,specs:&[(String,u64,Value)],index:&crate::extension_names::Index) {
         let mut records=BTreeMap::new();let mut bytes=0;self.overflow=false;
         for (name,_,spec) in specs {
             let explicit=spec["manifest"].as_str();
-            let path=explicit.map(PathBuf::from).map(|p|if p.is_absolute(){p}else{self.root.join(p)}).unwrap_or_else(||self.root.join("manifests").join(format!("{name}.json")));
+            let path=explicit.map(PathBuf::from).map(|p|if p.is_absolute(){p}else{self.root.join(p)}).unwrap_or_else(|| {
+                let canonical=self.root.join("manifests").join(format!("{}.json",index.public(name)));
+                if canonical.is_file(){canonical}else{self.root.join("manifests").join(format!("{name}.json"))}
+            });
             let meta=std::fs::metadata(&path);
             if explicit.is_none() && meta.as_ref().is_err_and(|e|e.kind()==std::io::ErrorKind::NotFound){continue;}
             let stamp=meta.as_ref().ok().and_then(|m|m.modified().ok().map(|t|(t,m.len())));
-            let record=if let Some(old)=self.records.get(name).filter(|r|r.path==path && r.stamp==stamp && stamp.is_some()){old.clone()}else{
+            let names=index.manifest_identity(name);
+            let record=if let Some(old)=self.records.get(name).filter(|r|r.path==path && r.stamp==stamp && r.names==names && stamp.is_some()){old.clone()}else{
                 let loaded=(||->Result<Value,String>{
                     let m=meta.map_err(|e|format!("Cannot read manifest: {e}"))?;
                     if !m.is_file(){return Err("Manifest is not a regular file".into());}
@@ -25,11 +30,11 @@ impl Catalog {
                     let mut data=Vec::new();std::fs::File::open(&path).map_err(|e|e.to_string())?.take(FILE_BYTES+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
                     if data.len() as u64>FILE_BYTES{return Err("Manifest exceeds 32 KiB".into());}
                     let value:Value=serde_json::from_slice(&data).map_err(|e|format!("Invalid manifest JSON: {e}"))?;
-                    if !value.is_object() || value["name"].as_str()!=Some(name){return Err("Manifest name must match the extension declaration".into());}
+                    if !value.is_object() || value["name"].as_str().is_none_or(|public|index.backing(public)!=name){return Err("Manifest name must match the extension declaration".into());}
                     Ok(value)
                 })();
                 let(value,error)=match loaded{Ok(v)=>(v,None),Err(e)=>(Value::Null,Some(e))};
-                Record{path,stamp,value,error}
+                Record{path,stamp,names,value,error}
             };
             let size=serde_json::to_vec(&json!({"name":name,"source":record.path.to_string_lossy(),"manifest":record.value,"error":record.error})).map(|v|v.len()+128).unwrap_or(CATALOG_BYTES+1);
             if bytes+size>CATALOG_BYTES{self.overflow=true;continue;}
@@ -120,14 +125,14 @@ pub fn parse_cap(text:&str)->Option<(String,u64)> {
 }
 /// A family need (`prefix*`) met by the core: it owns every `command/vqro.*` command, and the listed built-ins.
 fn core_family(prefix:&str,major:u64)->bool {
-    const MEMBERS:[&str;6]=["doc/settings/tui","doc/settings/theme","doc/settings/icons","ability/vqro.operational-domains","ability/vqro.principals","ability/vqro.terminal-observation"];
+    const MEMBERS:[&str;7]=["doc/settings/tui","doc/settings/theme","doc/settings/icons","ability/vqro.operational-domains","ability/vqro.principals","ability/vqro.terminal-observation","ability/vqro.extension-names"];
     prefix.starts_with("command/vqro.") || "command/vqro.".starts_with(prefix)
         || MEMBERS.iter().any(|c|c.starts_with(prefix) && core_provides(c,major))
 }
 /// Built-in capabilities: core commands and the spec-defined shared settings, whose readers always have a fallback.
 fn core_provides(cap:&str,major:u64)->bool {
     // Abilities the core itself implements unconditionally (core-protocol.md): only their known major is claimed.
-    if matches!(cap,"ability/vqro.operational-domains"|"ability/vqro.principals"|"ability/vqro.terminal-observation") {return major==1;}
+    if matches!(cap,"ability/vqro.operational-domains"|"ability/vqro.principals"|"ability/vqro.terminal-observation"|"ability/vqro.extension-names") {return major==1;}
     cap.starts_with("command/vqro.") || matches!(cap,"doc/settings/tui"|"doc/settings/theme"|"doc/settings/icons")
 }
 /// Declared entries of `needs`/`works_with` as objects; `requires.client_features` are UI needs (`ui/vqro.<feature>`).

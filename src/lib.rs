@@ -11,6 +11,7 @@ mod invocation;
 pub mod core;
 pub mod events;
 pub mod ext;
+pub mod extension_names;
 mod ext_log;
 pub mod paths;
 pub mod principal;

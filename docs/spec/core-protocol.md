@@ -217,7 +217,7 @@ disconnect uses legacy positive-pid signal fallback, never a protocol refusal. S
 | `workspace.snapshot` | | `epoch`, `seq`, `entries` (key → `{version, value}`), `resources`, `commands`, `extensions`, `providers`, `adapters` (compatibility alias), `safe_mode` |
 | `workspace.get` | `key` | the single entry `{version, value}`, or `null` if absent |
 | `workspace.owner.bootstrap` | `principal` (explicit new owner), `cause?`, `correlation?` | standard transaction receipt; refused `conflict` if a valid owner exists at serialized prepare |
-| `workspace.apply` | `ops: [{op: "set", key, value, expect?} \| {op: "delete", key, expect?}]`, `note?`, `durability?: "durable" \| "deferred"`, `invocation?` (proof), `on_behalf_of?` (target principal) | `txn`, `undoable`, `changes`, `durability` |
+| `workspace.apply` | `ops: [{op: "set", key, value, expect?} \| {op: "delete", key, expect?}]`, `preconditions?: [{key, expect}]`, `note?`, `durability?: "durable" \| "deferred"`, `invocation?` (proof), `on_behalf_of?` (target principal) | `txn`, `undoable`, `changes`, `durability` |
 | `workspace.history` | `limit?` | `txns` (newest first) |
 | `workspace.revert` | `txn`, `invocation?` (proof), `on_behalf_of?` (target principal) | reverting `txn`, `undoable`, `changes` |
 
@@ -2083,6 +2083,67 @@ page when its publisher stops. The sidebar uses it for the same options as its S
 hidden; worktree limits), stored in `doc/settings/sidebar`.
 
 ## Extensions
+
+### Public names over stable declarations (`extension-names@1`)
+
+The core advertises `ability/vqro.extension-names@1`. A client explicitly selects canonical public names with
+`hello.features:["extension-names@1"]`; hello reports `extension_names:"canonical"|"legacy"`. Omission is legacy.
+Projection is fixed after the first successful hello; changing it requires a new connection. This is identifier
+routing, not authority or display-label policy. Rust `client::extension_names_hello` and Python
+`extension_names_hello` opt in explicitly. Python `Extension(public_names=True)` exposes `public_name` separately
+from `name`, which remains its authenticated backing identity. Unaware SDKs keep legacy facts.
+
+One ordinary versioned entry, `doc/vqro/extension-names`, holds
+`{version:1,entries:[{id:"public-name",backing:"stable-name",aliases:["old-name"]}]}`. There is exactly one
+canonical ID per backing declaration; canonical, backing and alias spellings are reserved to that backing.
+The backing spelling is an implicit alias. No alias chains/cycles, case folding, owner transfer or forwarding.
+Rows are bounded to 256, aliases to 16 per row, names to 128 ASCII bytes (`A-Z a-z 0-9 . _ -`), encoded document
+size to 64 KiB. Canonical IDs are lowercase kebab-case beginning with a letter, without consecutive/trailing
+hyphens. Duplicate aliases, collisions with another declaration/backing, unknown schema fields/versions and
+conflicting duplicate extension operations reject atomically. These mapping restrictions do not retroactively
+invalidate unrelated legacy declarations.
+
+Adding/changing a mapping requires its backing declaration in the resulting transaction, including installation
+at that explicit stable key in the same transaction. An unchanged mapping survives deliberate declaration removal
+as a non-running tombstone. It reserves names, but lookups return absent/not installed; neither reads nor defaults
+recreate the declaration. Invalid already-persisted metadata falls back to backing names for recovery with an
+`extension_names_error` diagnostic; new invalid writes reject all-or-nothing.
+
+Both projections accept either spelling for `workspace.get`, extension-key writes, built-in enable/disable/restart
+and safe-mode allow. They address the same entry, exact version and lifetime. Keys normalize against the committed
+index at ordered queue head, before authority checks. Multiple operations addressing one backing reject, even if
+identical; a just-added public spelling becomes available after adoption (same-transaction installation uses the
+stable key). `preconditions:[{key,expect}]` supplies at most 1024 read-only version fences, with 0 meaning absent;
+these normalize identically and check at queue head, without changes/history/version increments or restarts.
+Conflicting duplicate fences reject. They allow migration to fence declarations without no-op sets.
+
+Legacy snapshots/lists/events retain backing extension names. Canonical projections substitute one public
+`extension/*` key and one extension fact row, with matching manifest `name`/`title`; compatibility facts expose
+`public_name`, `backing` and `aliases`. Apply/revert/history change keys, lifecycle target names, safe-mode extension
+sets, dependency providers/users/suggestions receive the same projection. Snapshot projection uses the captured
+entries/index/sequence cut; each event retains its emission-time index, including backlog. On an index transition,
+canonical subscriptions receive `missed` with reason `extension_names_changed`, even when entries are filtered;
+backlog crossing a transition also requires resnapshot. Legacy subscribers retain ordinary events. Normal cursor,
+epoch, lag and snapshot fencing apply. Retained index fences are charged inside bounded event storage.
+
+Only recognized extension-reference fields project. Opaque document/command/keymap/menu payloads, argv/source
+paths, capabilities, operational keys/owners/claims, actors, principals, receipt bytes and on-disk immutable audit
+records are never rewritten. Public names are not accepted as supervision identity: `VQRO_EXTENSION`, tokens,
+`Owner.name`, generations and `ext:<backing>` custody remain stable. Command aliases are direct registrations of
+the same handler by extension policy, not core prefix substitution. Old registrations/keymaps remain valid.
+
+Manifest lookup/cache stays backing-keyed. A manifest name is accepted only if it resolves to the same backing;
+its source bytes remain unchanged and its name/title/dependency suggestions project per client. Index-only changes
+refresh metadata without changing declaration versions or restarting healthy consumers. A real declaration path
+change retains ordinary single replacement/generation invalidation; native backend work is never replayed.
+
+Migration is explicit external policy: preview a versioned snapshot/defaults ledger, validate recognized artifacts
+and conflicts, then apply the complete index/bookkeeping/approved declaration changes as **one** CAS-fenced
+transaction. Ordinary revert is the undo unit. Application values and entry presence restore exactly; unchanged
+declarations keep their versions and operational files/claims stay byte-identical. Modified entries get normal
+fresh undo versions, append-only history and sequence; undo never restores old versions or old workspace-file bytes.
+Intervening edits conflict normally. File installation/rollback and canonical command registrations are separate
+policy/artifacts, not effects hidden in this transaction. Downgrade to an unaware core requires undo first.
 
 | Method | Result |
 |---|---|

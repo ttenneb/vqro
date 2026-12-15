@@ -16,6 +16,7 @@ them while the extension is off. Everything goes through the public core protoco
 import base64
 import collections
 import copy
+from vqro_extension_names import extension_backing, backing_extension_snapshot, projected_extension_key
 import json
 import os
 import queue
@@ -78,6 +79,13 @@ def supervision_hello(params=None):
         name, token = os.environ.get("VQRO_EXTENSION"), os.environ.get("VQRO_EXTENSION_TOKEN")
         if name is not None and token is not None:
             params.update(extension=name, extension_token=token)
+    return params
+
+
+def extension_names_hello(params=None):
+    """Explicit canonical public facts; never change supervision credentials or owner identity."""
+    params = dict(params or {})
+    params["features"] = list(dict.fromkeys([*params.get("features", []), "extension-names@1"]))
     return params
 
 
@@ -548,7 +556,7 @@ def command_payload(args):
 
 
 class Extension:
-    def __init__(self, name=None, event_types=None, view_content=None):
+    def __init__(self, name=None, event_types=None, view_content=None, *, public_names=False):
         """event_types: only these types; None for all. view_content: optional {names, prefixes}
         allowlist for live view events. Caches follow only subscribed facts between snapshots."""
         self.name = os.environ.get("VQRO_EXTENSION", name or "ext")
@@ -567,8 +575,19 @@ class Extension:
         # A slow core delays startup (until run() subscribes); it must not burn the crash budget.
         # A dead connection still exits (the reader's EOF).
         self.vqro.name, self.vqro.patient = self.name, True
-        self.info = self.vqro.call("hello", {"extension": self.name, "extension_token": os.environ.get("VQRO_EXTENSION_TOKEN")})
+        hello = {"extension": self.name, "extension_token": os.environ.get("VQRO_EXTENSION_TOKEN")}
+        self.info = self.vqro.call("hello", extension_names_hello(hello) if public_names else hello)
+        if public_names and self.info.get("extension_names") != "canonical":
+            raise VqroError("core does not support canonical extension names", "unsupported")
         self._load(self.vqro.call("workspace.snapshot"))
+
+    @property
+    def public_name(self):
+        """Current public fact, separate from self.name (the authenticated backing identity)."""
+        for name, facts in self.snapshot_header.get("extensions", {}).items():
+            if facts.get("backing", name) == self.name:
+                return name
+        return self.name
 
     # -- setup --------------------------------------------------------------------------------
 
@@ -738,12 +757,17 @@ class Extension:
             return None
         return value
 
+    def _entry_key(self, key):
+        snapshot = dict(getattr(self, "snapshot_header", {}), entries=self.entries)
+        return projected_extension_key(key, snapshot,
+                                       getattr(self, "info", {}).get("extension_names") == "canonical")
+
     def value(self, key, default=None):
-        e = self.entries.get(key)
+        e = self.entries.get(self._entry_key(key))
         return e["value"] if e else default
 
     def version(self, key):
-        e = self.entries.get(key)
+        e = self.entries.get(self._entry_key(key))
         return e["version"] if e else 0
 
     def active_layout(self):

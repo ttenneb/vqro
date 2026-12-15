@@ -18,6 +18,7 @@ import stat
 from collections import deque
 from fnmatch import fnmatchcase
 from vqro_process import background_kwargs
+from vqro_extension_names import backing_extension_snapshot
 
 from vqro_transport import connect_endpoint
 
@@ -119,8 +120,8 @@ def dependency_row(name, facts, *, fake_providers=None):
 
 
 def source_mark(client):
-    snapshot = client.call("workspace.snapshot")
-    facts = client.call("extension.list")["extensions"]
+    snapshot = backing_extension_snapshot(client.call("workspace.snapshot"))
+    facts = backing_extension_snapshot(dict(snapshot, extensions=client.call("extension.list")["extensions"]))["extensions"]
     declarations = {key: entry["value"] for key, entry in snapshot["entries"].items() if key.startswith("extension/")}
     return snapshot, {"seq": snapshot["seq"], "epoch": snapshot["epoch"],
                       "declarations": digest([canonical(declarations)]),

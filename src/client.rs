@@ -41,6 +41,14 @@ pub fn supervision_hello(mut hello:Value)->Value {
     }
     hello
 }
+/// Explicit public-name projection. This never changes supervised backing credentials.
+pub fn extension_names_hello(mut hello:Value)->Value {
+    if let Some(object)=hello.as_object_mut() {
+        let features=object.entry("features").or_insert_with(||json!([]));
+        if let Some(features)=features.as_array_mut(){if !features.iter().any(|f|f==crate::extension_names::FEATURE){features.push(json!(crate::extension_names::FEATURE));}}
+    }
+    hello
+}
 /// Explicit pane-only observer hello. No endpoint/context means inert; no core discovery.
 /// Callers own the one 200ms total transport attempt. Never combine inherited identities.
 pub fn observation_hello(mut hello:Value)->Option<Value>{
