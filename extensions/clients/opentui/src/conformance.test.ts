@@ -341,6 +341,102 @@ test("reveal opens nested rows, switches pages and reports hidden or unknown tar
   expect(JSON.stringify(st)).toBe(before); expect(a.message).toContain("not shown");
 });
 
+test("composer sending is immediate, read-only, single-flight and reply-driven", async () => {
+  mockRenderer();
+  const { App, Screen, drawRow } = await import("./app");
+  const ui = new Screen({} as any, {});
+  const a = new App({ requestRender() {} } as any, ui, "unused"); ui.app = a;
+  const item = { type: "composer", id: "c", command: "agents.send", args: { resource: "r" },
+    controls: [{ type: "select", arg: "target", text: "To", value: "r", options: [{ value: "r", label: "Pi" }] }] };
+  a.ws.entries.set("view/p", { kind: "panel", items: [item] });
+  a.leaves = [{ view: "p" }] as any;
+  a.composerCommand({ panel: "p" }, {});
+  const c = a.state("p").composers.get("c")!;
+  c.editor.insert("draft");
+  const calls: any[] = [];
+  let resolve!: (r: any) => void, reject!: (e: any) => void;
+  a.peer = { call: (...args: any[]) => { calls.push(args); return new Promise((ok, no) => { resolve = ok; reject = no; }); } } as any;
+  const screen = () => {
+    const out: string[] = [];
+    const buf = { drawText: (s: string) => out.push(s) } as any;
+    drawRow(a, buf, { x: 0, y: 0, w: 100, h: 4 }, { id: "c", item } as any, true, 0, () => {}, [c, true]);
+    return out.join(" ");
+  };
+  a.valueKey("p", a.panelValue("p"), "Enter", {});
+  expect(screen()).toContain("Sending…");
+  expect(screen()).toContain("draft"); expect(screen()).toContain("Pi");
+  a.valueKey("p", a.panelValue("p"), "Enter", {});
+  expect(a.message).toContain("still sending");
+  a.composerCommand({ action: "send", panel: "p", set: { target: "wrong" } }, {});
+  a.listed.set("p", { rows: m.rows(a.panelValue("p"), 0, "", {}, ["composer"]), hits: [{ x: 1, y: 3, w: 6, i: 0, chip: 2 }] });
+  (ui as any).click("p", "p", { x: 2, y: 3, button: 0 }, {});
+  expect(a.message).toContain("still sending");
+  a.onPaste({ bytes: new TextEncoder().encode("blocked paste") } as any);
+  a.valueKey("p", a.panelValue("p"), "!", {});
+  expect(c.editor.string()).toBe("draft"); expect(c.values.target).toBe("r"); expect(calls.length).toBe(1);
+  a.ws.entries.set("view/other", { kind: "panel", items: [{ ...item, id: "other" }] });
+  a.composerCommand({ panel: "other" }, {});
+  a.valueKey("other", a.panelValue("other"), "z", {});
+  expect(a.state("other").composers.get("other")!.editor.string()).toBe("z");
+  reject(new Error("agent busy")); await Bun.sleep(0);
+  expect(screen()).not.toContain("Sending…"); expect(a.message).toContain("agent busy"); expect(c.editor.string()).toBe("draft");
+  a.valueKey("p", a.panelValue("p"), "!", {});
+  expect(c.editor.string()).toBe("draft!");
+  a.composerCommand({ action: "send", panel: "p" }, {});
+  resolve({ outcome: "dispatched" }); await Bun.sleep(0);
+  expect(c.editor.string()).toBe(""); expect(screen()).not.toContain("Sending…");
+  expect(screen()).toContain("dispatched");
+  a.valueKey("p", a.panelValue("p"), "l", {});
+  expect(screen()).not.toContain("dispatched");
+  c.editor.insert("ast"); a.composerCommand({ action: "send", panel: "p" }, {});
+  reject(Object.assign(new Error("connection closed"), { kind: "disconnected" })); await Bun.sleep(0);
+  expect(c.editor.string()).toBe("last"); expect(screen()).toContain("unknown"); expect(screen()).not.toContain("Sending…");
+  expect(calls.length).toBe(3);
+});
+
+test("detail composer scoped sends share one pending draft", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  a.ws.entries.set("view/p", { kind: "panel", list_detail: true, items: [{ id: "owner", text: "Owner", detail_panel: {
+    items: [{ type: "composer", id: "c", command: "x", prefill: "detail draft" }] } }] });
+  a.state("p").detailFocus = true;
+  let calls = 0;
+  a.peer = { call: () => { calls++; return new Promise(() => {}); } } as any;
+  a.composerCommand({ panel: "p", action: "send" }, {});
+  expect(a.state("p").composers.size).toBe(0);
+  expect(a.state("p#detail").composers.get("c")!.sending).not.toBeNull();
+  a.composerCommand({ panel: "p", action: "send", set: { target: "wrong" } }, {});
+  expect(calls).toBe(1); expect(a.message).toBe("still sending…");
+});
+
+test("composer reply status uses supplied text without inferring delivery", () => {
+  for (const [reply, expected] of [
+    [{ outcome: "dispatched" }, "dispatched"], [{ outcome: "unknown" }, "unknown"],
+    [{ message: "native message", status: "accepted" }, "native message"],
+    [{ message: " ", notice: "notice", outcome: "accepted" }, "notice"],
+    [{ status: { state: "accepted" } }, null], [{ client: { popup: { view: "choose" } } }, null],
+  ]) expect(m.composerReplyText(reply)).toBe(expected);
+});
+
+test("composer disconnect preserves drafts and ignores stale reply hints", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  const item = { type: "composer", id: "c", command: "x", prefill: "keep" };
+  a.ws.entries.set("view/p", { kind: "panel", items: [item] });
+  a.composerCommand({ panel: "p" }, {});
+  let resolve!: (v: any) => void;
+  a.peer = { call: () => new Promise(ok => { resolve = ok; }) } as any;
+  a.composerCommand({ panel: "p", action: "send" }, {});
+  a.disconnected();
+  expect(a.message).toContain("unknown");
+  a.valueKey("p", a.panelValue("p"), "!", {});
+  resolve({ client: { popup: { view: "old" } } }); await Bun.sleep(0);
+  expect(a.state("p").composers.get("c")!.editor.string()).toBe("keep!");
+  expect(a.pendingPopup).toBeNull();
+});
+
 test("reveal combined narrowing uses the target rather than different descendants", async () => {
   mockRenderer();
   const { App } = await import("./app");

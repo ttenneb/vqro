@@ -1285,6 +1285,11 @@ export const composerControls = (row: Json): Json[] =>
 export class Composer {
   values: Record<string, Json> = {};
   editor: Editor;
+  /** Frozen row while its command awaits a reply. No edits or control changes during this interval. */
+  sending: Json | null = null;
+  sendId = 0;
+  notice: string | null = null;
+  status(): string | null { return this.sending ? "Sending…" : this.notice; }
   constructor(row: Json) {
     for (const c of composerControls(row)) {
       this.values[c.arg] = c.type === "chips" ? ((c.chips ?? []).find((x: Json) => isObj(x) && x.checked === true)?.value ?? null) : c.value ?? null;
@@ -1297,6 +1302,12 @@ export class Composer {
     args.text = this.editor.string();
     return args;
   }
+}
+
+/** Display only text actually supplied by a command, never infer delivery from an OK reply. */
+export function composerReplyText(reply: Json): string | null {
+  for (const key of ["message", "notice", "status", "outcome"]) if (isStr(reply?.[key]) && reply[key].trim()) return reply[key];
+  return null;
 }
 
 // ---- tab bar (doc/settings/tabs; ui_model::tabbar) ----------------------------------------------------------------

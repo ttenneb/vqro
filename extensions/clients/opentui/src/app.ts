@@ -97,6 +97,17 @@ export class App {
   terminals: Terminals;
   quit = false;
   private resyncing = false;
+  private connection = 0;
+
+  /** Retain drafts, never replay input, and fence all replies from the retired connection. */
+  disconnected() {
+    this.connection++;
+    let pending = false;
+    for (const st of this.pstate.values()) for (const c of st.composers.values()) {
+      if (c.sending) { c.sending = null; c.notice = "Outcome unknown — not resent"; pending = true; }
+    }
+    this.message = "core disconnected, reconnecting…" + (pending ? "; Outcome unknown — not resent" : "");
+  }
 
   constructor(public renderer: CliRenderer, public screen: Screen, private socketPath: string) {
     this.terminals = new Terminals(this);
@@ -106,7 +117,7 @@ export class App {
 
   async start() {
     this.peer = await Peer.connect(this.socketPath, (method, params) => this.onNotify(method, params));
-    this.peer.onClose = () => { this.message = "core disconnected, reconnecting…"; this.terminals.reset(); this.redraw(); void this.reconnect(); };
+    this.peer.onClose = () => { this.disconnected(); this.terminals.reset(); this.redraw(); void this.reconnect(); };
     await this.peer.call("hello", { client: "opentui", version: "0.1.0", profiles: PROFILES, features: FEATURES });
     await this.resync();
   }
@@ -307,13 +318,23 @@ export class App {
 
   closeOverlay() { this.overlay = this.under; this.under = null; }
 
-  async run(name: string, args: Json, ctx: Json): Promise<boolean> {
+  async run(name: string, args: Json, ctx: Json, send?: { composer: m.Composer; key: string; row: string; id: number; text: string }): Promise<boolean> {
     if (!name) return false;
-    if (name.startsWith("client.")) { this.clientCommand(name, args ?? {}, ctx); this.redraw(); return true; }
+    if (name.startsWith("client.") && !send) { this.clientCommand(name, args ?? {}, ctx); this.redraw(); return true; }
+    const connection = this.connection;
+    const current = () => connection === this.connection && (!send || (this.pstate.get(send.key)?.composers.get(send.row) === send.composer && send.composer.sending && send.composer.sendId === send.id));
     this.message = `running ${name}…`;
     this.redraw();
     try {
       const reply = await this.peer.call("command.invoke", { name, args: { ...(isObj(args) ? args : {}), context: this.win.invocationContext(this.ws, ctx) } });
+      if (!current()) return false;
+      if (send) {
+        const c = send.composer;
+        c.sending = null;
+        if (c.editor.string() === send.text) c.editor = new m.Editor("", c.editor.maxBytes, c.editor.submitCtrl ? "C-Enter" : "Enter");
+        c.notice = m.composerReplyText(reply);
+        if (this.message === "still sending…" || this.message === `running ${name}…`) this.message = `${name}: ${c.notice ?? "done"}`;
+      }
       const hints = reply?.client;
       const layout = m.replyLayout(name, reply);
       if (layout) this.win.show(this.ws, layout);
@@ -322,12 +343,21 @@ export class App {
         if (isObj(hints.popup) && typeof hints.popup.view === "string") this.openPopup(hints.popup.view, hints.popup.width ?? 60, ctx, typeof hints.popup.reveal === "string" ? hints.popup.reveal : undefined);
         if (isObj(hints.focus) && typeof hints.focus.view === "string") {
           this.zoomed = null;
-          setTimeout(() => { const i = this.leaves.findIndex((l) => l.view === hints.focus.view); if (i >= 0) this.focus = i; this.redraw(); }, 50);
+          setTimeout(() => { if (connection !== this.connection) return; const i = this.leaves.findIndex((l) => l.view === hints.focus.view); if (i >= 0) this.focus = i; this.redraw(); }, 50);
         }
       }
       if (this.message === `running ${name}…`) this.message = `${name}: done`;
     } catch (e) {
-      this.message = `${name}: ${(e as Error).message}`;
+      if (!current()) return false;
+      const error = e as Error & { kind?: string };
+      let message = error.message;
+      if (send) {
+        const c = send.composer;
+        c.sending = null;
+        if (["disconnected", "timeout", "io"].includes(error.kind ?? "")) message = `Outcome unknown — not resent: ${message}`;
+        c.notice = message;
+      }
+      this.message = `${name}: ${message}`;
       this.redraw();
       return false;
     }
@@ -525,7 +555,8 @@ export class App {
     } else if (!this.overlay && leaf) {
       const st = this.pstate.get(leaf.view);
       const c = st?.editing ? st.composers.get(st.editing) : undefined;
-      if (c && c.editor.insert(new TextDecoder().decode(e.bytes)) === "refused") this.message = "paste refused: over the composer's size limit";
+      if (c?.sending) this.message = "still sending…";
+      else if (c) { c.notice = null; if (c.editor.insert(new TextDecoder().decode(e.bytes)) === "refused") this.message = "paste refused: over the composer's size limit"; }
       this.redraw();
     }
   }
@@ -703,23 +734,30 @@ export class App {
     return c;
   }
 
-  /** Send a composer's draft; it is cleared only after a successful reply (on an error it stays). */
+  /** Mark pending before invoking, retaining the draft and target until the actual command reply. */
   sendComposer(key: string, row: m.Row, c: m.Composer, ctx: Json) {
+    if (c.sending) { this.message = "still sending…"; return; }
     if (typeof row.item.command !== "string") { this.message = "composer has no command"; return; }
-    const args = c.submitArgs(row.item), sent = c.editor.string();
-    void this.run(row.item.command, args, ctx).then((ok) => { if (ok && c.editor.string() === sent) { c.editor = new m.Editor("", row.item.max_bytes, row.item.submit); this.redraw(); } });
+    if (this.peer.closed) { this.message = "core disconnected; nothing sent"; return; }
+    c.sending = structuredClone(row.item); c.sendId++; c.notice = null;
+    void this.run(row.item.command, c.submitArgs(row.item), ctx, { composer: c, key, row: row.id, id: c.sendId, text: c.editor.string() });
   }
 
   /** `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local). */
   composerCommand(args: Json, ctx: Json) {
-    const key = args.panel ?? ctx.panel ?? this.leaves[this.focus]?.view;
+    let key = args.panel ?? ctx.panel ?? this.leaves[this.focus]?.view;
     if (!key) return;
     const view = ctx.panel_view ?? (key === "@popup" && this.overlay?.kind === "popup" ? this.overlay.view : key);
+    const value = this.panelValue(view);
+    const detail = this.state(key).detailFocus ? this.selectedDetail(key, value) : null;
+    if (detail) key = `${key}#detail`;
     const st = this.state(key);
-    const rows = rowsOf(this.panelValue(view), st);
+    const rows = rowsOf(detail?.value ?? value, st);
     const at = rows.findIndex((r) => m.kind(r.item) === "composer" && (args.row == null || args.row === r.id));
     if (at < 0) { this.message = "no composer here"; return; }
     const c = this.composerOf(st, rows[at]);
+    if (c.sending) { this.message = "still sending…"; return; }
+    c.notice = null;
     if (isObj(args.set)) Object.assign(c.values, args.set);
     if (args.action === "set") c.values[args.arg] = args.value;
     else if (args.action === "send") { if (c.editor.string().trim()) this.sendComposer(key, rows[at], c, ctx); else this.message = "nothing to send"; }
@@ -754,7 +792,9 @@ export class App {
       const r = rows.find((x) => x.id === st.editing && m.kind(x.item) === "composer");
       if (r) {
         const c = this.composerOf(st, r);
+        if (!c.sending) c.notice = null;
         if (name === "Tab") { st.editing = null; st.chip = 1; return; }
+        if (c.sending) { if (name === "Esc") st.editing = null; else this.message = "still sending…"; return; }
         const draft = this.listed.get(key)?.hits.find(h => h.visual !== undefined && rows[h.i]?.id === r.id);
         const outcome = draft ? c.editor.keyWrapped(name, draft.w) : c.editor.key(name);
         if (outcome === "submit") this.sendComposer(key, r, c, ctx);
@@ -773,6 +813,7 @@ export class App {
     const row = rows[st.sel];
     if (row && m.kind(row.item) === "composer") {
       const c = this.composerOf(st, row);
+      if (!c.sending) c.notice = null;
       const buttons = composerButtons(row.item);
       if (name === "Left") { st.chip = Math.max(0, st.chip - 1); return; }
       if (name === "Right") { st.chip = Math.min(buttons.length, st.chip + 1); return; }
@@ -780,6 +821,7 @@ export class App {
       if (name === "Enter" || name === "Space") {
         const b = buttons[st.chip - 1];
         if (!b) return;
+        if (c.sending) { this.message = "still sending…"; return; }
         if (b.send) { if (c.editor.string().trim()) this.sendComposer(key, row, c, ctx); else this.message = "nothing to send"; }
         else if (b.value !== undefined) c.values[b.arg] = b.value;
         else {  // a select control: pick a value for this composer only (client-local until Send)
@@ -1551,7 +1593,9 @@ const composerHeight = (it: Json, width: number, c = new m.Composer(it)) =>
 /** A composer: rules around a growing, cursor-following soft-wrapped draft, then the existing controls. */
 function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected: boolean, chipSel: number, comp: [m.Composer, boolean] | null, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number) => void): number {
   const p = a.pal;
-  const [c, editing] = comp ?? [new m.Composer(it), false];
+  const [c, focused] = comp ?? [new m.Composer(it), false];
+  it = c.sending ?? it;
+  const editing = focused && !c.sending;
   if (r.w < 2 || r.h <= 0) return 0;
   const height = Math.min(r.h, composerHeight(it, r.w, c));
   const rowsN = Math.min(Math.max(1, height - 3), Math.max(0, height - 1));
@@ -1580,6 +1624,8 @@ function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected:
   const y = bottom + 1;
   if (y >= r.y + height) return height;
   let x = r.x + 1;
+  const status = c.status();
+  if (status) { const label = fit(status, Math.max(0, r.w - 1)); text(buf, x, y, label, p.color("dim")); x += width(label) + 1; }
   composerButtons(it).forEach((b, j) => {
     const sel = c.values[b.arg];
     const ctl = m.composerControls(it).find((x) => x.arg === b.arg);
@@ -1593,7 +1639,7 @@ function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected:
   });
   const n = layout.rows.length;
   const hint = `${n} line${n === 1 ? "" : "s"} · ${it.submit === "C-Enter" ? "Ctrl-Enter send · Enter new line" : "Enter send · Alt-Enter new line"}`;
-  if (x + width(hint) < r.x + r.w) text(buf, r.x + r.w - width(hint), y, hint, p.color("dim"));
+  if (!status && x + width(hint) < r.x + r.w) text(buf, r.x + r.w - width(hint), y, hint, p.color("dim"));
   return height;
 }
 
