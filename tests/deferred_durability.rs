@@ -10,17 +10,21 @@ const INDEX:&str="doc/vqro/extension-names";
 fn names()->Value {json!({"version":1,"entries":[{"id":"public-agent","backing":"old-agent","aliases":["old-agent"]}]})}
 fn declaration(extra:i64)->Value {json!({"argv":["never-run-fixture"],"enabled":false,"extra":extra})}
 fn set(key:&str,value:Value)->Value {json!({"op":"set","key":key,"value":value})}
-struct Gate {entered:tokio::sync::Notify,released:Mutex<bool>,wake:Condvar,armed:AtomicBool}
+struct Gate {entered:tokio::sync::Notify,persisted:tokio::sync::Notify,released:Mutex<bool>,wake:Condvar,armed:AtomicBool}
 impl Gate {
-    fn new()->Arc<Self> {Arc::new(Self {entered:tokio::sync::Notify::new(),released:Mutex::new(false),wake:Condvar::new(),armed:AtomicBool::new(true)})}
+    fn new()->Arc<Self> {Arc::new(Self {entered:tokio::sync::Notify::new(),persisted:tokio::sync::Notify::new(),released:Mutex::new(false),wake:Condvar::new(),armed:AtomicBool::new(true)})}
     fn writer(self:&Arc<Self>)->store::DurableWriter {
-        let gate=self.clone();Arc::new(move|path,bytes|store::write_atomic_with_file_sync(path,bytes,|file| {
-            if gate.armed.swap(false,Ordering::SeqCst) {
-                gate.entered.notify_one();let mut open=gate.released.lock().unwrap();
-                while !*open {open=gate.wake.wait(open).unwrap();}
-            }
-            file.sync_all()
-        }))
+        let gate=self.clone();Arc::new(move|path,bytes| {
+            let result=store::write_atomic_with_file_sync(path,bytes,|file| {
+                if gate.armed.swap(false,Ordering::SeqCst) {
+                    gate.entered.notify_one();let mut open=gate.released.lock().unwrap();
+                    while !*open {open=gate.wake.wait(open).unwrap();}
+                }
+                file.sync_all()
+            });
+            // The replacement, including parent-directory sync, is complete before this signal.
+            if result.is_ok() {gate.persisted.notify_one();}result
+        })
     }
     fn release(&self) {*self.released.lock().unwrap()=true;self.wake.notify_all();}
 }
@@ -296,9 +300,19 @@ async fn durable_index_is_in_deferred_snapshot_and_durable_undo_beats_pending_fl
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn deferred_flush_contains_the_preceding_durable_index_without_undo_repair() {
     let f=indexed_fixture().await;let canonical=canonical_peer(&f).await;
+    // Consume the setup write's completion, not the upcoming navigation flush's signal.
+    tokio::time::timeout(DEADLINE,f.gate.persisted.notified()).await.unwrap();
     let reply=canonical.call("workspace.apply",change("doc/navigation/active",1,"deferred")).await.unwrap();
     assert_eq!(reply["durability"],"deferred");assert_eq!(reply["changes"][0]["key"],"doc/navigation/active");
-    tokio::time::timeout(DEADLINE,f.gate.entered.notified()).await.unwrap();f.gate.release();f.stop().await;
+    tokio::time::timeout(DEADLINE,f.gate.entered.notified()).await.unwrap();f.gate.release();
+    tokio::time::timeout(DEADLINE,f.gate.persisted.notified()).await.expect("background replacement never completed");
+    {
+        // Check BEFORE shutdown: its final flush must not repair a skipped/broken background snapshot.
+        let flushed=f.reload();assert_eq!(flushed.entries()[INDEX].value,names());
+        assert_eq!(flushed.entries()["extension/old-agent"].value,declaration(0));
+        assert_eq!(flushed.entries()["doc/navigation/active"].value,1);assert!(!flushed.entries().contains_key("extension/public-agent"));
+    }
+    f.stop().await;
     let state=f.reload();assert_eq!(state.entries()[INDEX].value,names());assert_eq!(state.entries()["extension/old-agent"].value,declaration(0));
     assert_eq!(state.entries()["doc/navigation/active"].value,1);assert!(!state.entries().contains_key("extension/public-agent"));
 }
