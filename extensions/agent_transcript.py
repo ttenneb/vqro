@@ -1629,10 +1629,11 @@ def budget_row(row, allocation):
     return best
 
 
-def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
+def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_active=None):
     """Panel rows for an agent's conversation, oldest first, bounded to BUDGET encoded bytes (newest kept).
     `entities` maps (kind, id) to (rev, value) as in vqro_items.ItemView; `view` is view_settings(); `cwd` is the
-    agent's reported folder (relative file paths in tool calls resolve against it)."""
+    agent's reported folder (relative file paths in tool calls resolve against it). `turn_active` explicitly
+    supplies this transcript's activity for scoped callers; None derives the root resource's facts."""
     view = view or view_settings()
     if pager is not None:
         pager.begin()
@@ -1674,7 +1675,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None):
         data = resource.get("data") if isinstance(resource.get("data"), dict) else {}
         facts = data.get("agent") if isinstance(data.get("agent"), dict) else {}
         status = resource.get("status") if isinstance(resource.get("status"), dict) else {}
-        if isinstance(facts.get("state"), str):
+        if turn_active is not None:
+            active = turn_active is True
+        elif isinstance(facts.get("state"), str):
             active = facts.get("lifecycle") == "live" and facts["state"] in ("running", "requires_action")
             incomplete = facts.get("incomplete") if isinstance(facts.get("incomplete"), list) else []
             active = active and not any(field in incomplete for field in ("state", "lifecycle"))

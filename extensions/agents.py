@@ -1394,7 +1394,14 @@ class Agents:
         resources = dict(self.ext.resources)
         resources[r["id"]] = dict(r, name=name)
         names = agent_transcript.Names(resources, r["id"], self.ext.owner())
-        activity = agent_transcript.rows(agent_work.transcript_entities(entities, child), names, coverage, self.view_of(r["id"]))
+        transcript = agent_work.transcript_entities(entities, child)
+        # The parent resource supplies naming only, never this child's foreground state. A native running
+        # child needs confirmed own timeline evidence; missing/stale metadata or an empty scope stays unmarked.
+        child_active = (ready and value.get("items") == "scoped" and value.get("status") == "running"
+                        and value.get("incomplete") is not True and any(
+                            kind in ("message", "tool") and type(item.get("position")) is int
+                            for (kind, _), (_, item) in transcript.items()))
+        activity = agent_transcript.rows(transcript, names, coverage, self.view_of(r["id"]), turn_active=child_active)
         # Scoped tools remain inline; the parent's turn-table command has no child-scope contract.
         def inline_only(items):
             for item in items:

@@ -759,6 +759,25 @@ class AgentPane(unittest.TestCase):
         self.core.handlers[row['command']](dict(row['args'], context=dict(origin, panel_view=target)))
         self.assertEqual(self.core.value(agents_module.VIEW_DEFAULTS)['view']['tools'], 'summary')
 
+    def test_scoped_working_uses_only_that_childs_confirmed_activity(self):
+        r = self.core.resources['r2']
+        for parent, child_status, empty, expected in [
+            ('running', 'completed', False, False), ('idle', 'running', False, True),
+            ('running', 'running', True, False), ('running', 'unknown', False, False),
+            ('running', None, False, False), ('running', 'waiting', False, False)]:
+            with self.subTest(parent=parent, child=child_status, empty=empty):
+                r['data']['agent'] = {'v': 0, 'lifecycle': 'live', 'state': parent, 'epoch': 'e1'}
+                values = {('child', 'review'): {'parent': None, 'name': 'Reviewer', 'status': child_status, 'items': 'scoped'}}
+                if not empty:
+                    values['message', 'kid'] = {'child': 'review', 'position': 1, 'role': 'assistant', 'final': False,
+                                                'content': text('Child reply')}
+                self.feed(snapshot(values))
+                panel = self.agents.child_panel(r, 'review')
+                active = [row for row in all_rows(panel['items']) if row.get('spinner')]
+                self.assertEqual(bool(active), expected)
+                if empty:
+                    self.assertFalse(any(row.get('id', '').startswith('turn:') for row in panel['items']))
+
     def test_native_work_and_scoped_child_popup_follow_item_only_updates(self):
         values = {
             ('child', 'review'): {'parent': None, 'name': 'Reviewer', 'status': 'running', 'items': 'scoped'},
