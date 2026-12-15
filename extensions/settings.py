@@ -338,8 +338,10 @@ def ordinary_detail(items, owner, facets, tags):
     """A complete readable/actionable tree for clients without the optional list/detail enhancement."""
     rows = []
     for index, item in enumerate(items):
-        row = dict(item)
-        row["id"] = owner + "/" + str(item.get("id", index))
+        # Plain rows already carry readable text. Repeating columns/sort data would both waste
+        # the live-view byte budget and let the parent's one-column schema hide technical values.
+        row = {key: value for key, value in item.items() if key not in ("columns", "sort", "column_styles", "facets", "tags")}
+        row["id"] = owner + "/" + str(index)
         row["facets"] = facets
         row["tags"] = [*tags, *item.get("tags", [])]
         if isinstance(item.get("children"), list):
@@ -432,7 +434,7 @@ def ext_rows(states, commands=None):
         row = rows[-1]
         fallback = {key: value for key, value in row.items() if key != "detail_panel"}
         fallback["expanded"] = True
-        fallback["children"] = ordinary_detail(row["detail_panel"]["items"], row["id"] + "/fallback", row["facets"], row["tags"])
+        fallback["children"] = ordinary_detail(row["detail_panel"]["items"], row["id"] + "/fallback", row["facets"], [name, *state.get("aliases", [])])
         # Important warnings also remain on the row while a text/facet filter narrows its children.
         fallback["description"] = " · ".join([r["text"] for r in warnings] + [purpose, "When off: " + when_off])
         row["requires"] = ["list_detail"]

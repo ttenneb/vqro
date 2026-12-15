@@ -79,6 +79,24 @@ class SettingsTests(unittest.TestCase):
             self.assertNotIn("pages",detail)
             self.assertEqual(detail["title_right"],row["badges"][0]["text"])
 
+    def test_plain_fallback_does_not_multiply_catalogue_search_and_layout_metadata(self):
+        import json
+        module=load(); ext=module["ext"]
+        manifest=json.loads((EXT/"manifests/tasking.json").read_text())
+        ext.entries={"extension/tasking":{"value":{"enabled":False}}}
+        ext.states={"tasking":{"display_status":"off","manifest":manifest}}
+        row=module["ext_rows"](ext.states,set())[0]
+        detail_bytes=len(json.dumps(row["detail_panel"],ensure_ascii=False).encode())
+        fallback_bytes=len(json.dumps(row["fallback"],ensure_ascii=False).encode())
+        # Ordinary rows need their own scoped ids and facet membership, but not repeated purpose/summary tags.
+        self.assertLess(fallback_bytes,detail_bytes*1.5+4096,"fallback should copy facts, not multiply search/layout metadata per technical row")
+        def walk(items):
+            for item in items:
+                self.assertNotIn("columns",item,"a page's one-column schema must not hide technical values")
+                yield item
+                yield from walk(item.get("children",[]))
+        self.assertTrue(list(walk(row["fallback"]["children"])))
+
     def test_actual_settings_text_fallback_keeps_warnings_impact_actions_and_more(self):
         module=load(); ext=module["ext"]
         for name in ("tasking","tmux-server","retention","tmux"):
