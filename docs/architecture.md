@@ -73,8 +73,9 @@ runtime resources remain visible while their facts are still relevant. See the p
 
 ### Slow commit diagnostics
 
-Completed admitted commits taking more than one second from submit offer a fixed-size diagnostic record,
-at most once per second per committer, **after** receipt completion and release of request/byte permits. The
+Completed admitted commits taking more than one second from submit offer a fixed-size diagnostic record
+**after** receipt completion and release of request/byte permits. The 1 Hz per-committer limit counts records
+accepted by the handoff, not failed offers: a failed offer does not advance the rate-limit clock. The
 producer only uses nonblocking `try_send`: full/unavailable handoffs are dropped and counted with rate-suppressed
 slow completions in the next accepted record's `suppressed` field (fast commits do not clear it). One process-wide
 detached diagnostics thread formats and writes the best-effort `vqro: slow_commit` core-log line, at most once
@@ -100,7 +101,8 @@ existing wall-clock helper); exceptionally large values saturate at u64::MAX.
 `conn` is the server's existing numeric connection id; `req` is the existing JSON-RPC numeric id (fractional ids
 use bounded scientific notation), or `h:` plus the first eight SHA256 hex digits of a decoded string id's UTF-8.
 Raw string ids, keys, values, authors and payloads are never carried into the diagnostic. Internal commits without
-a request use `conn=none req=none`; a wire null id uses `req=none` with its real connection. These are correlation
+a request use `conn=none req=none`. A method-bearing wire message with `id:null` parses as a notification,
+not a mutation request, so it does not produce a workspace commit carrying that id. These are correlation
 hints, not authority: connection numbers reset on restart and short hashes can collide. The immutable serde-skipped
 Caller identity is copied through submit/submit_operational into the bounded Request, Trace and fixed handoff;
 it does not enter workspace state or change wire replies. Receipt timing

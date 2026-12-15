@@ -34,6 +34,9 @@ the core forwards `command.invoke` to the connection that registered the command
   restore privilege can assign an arbitrary valid owner SID; take-ownership privilege permits taking ownership only
   with legitimately assignable SIDs, not arbitrary reassignment by itself. This is not protection against such actors.
 - Messages are UTF-8 JSON, one per line, separated by LF. Open the endpoint in binary mode: no newline translation.
+  A method-bearing message with a missing or null `id` parses as a notification, not a request. In particular,
+  `workspace.apply` with `id:null` is not dispatched as a mutation; stream/provider notifications retain their
+  documented notification semantics.
 - Where the native transport supports a request-input half-close (Unix sockets), clean request-input EOF is
   one-shot: the serving core finishes already-read valid requests under
   normal admission limits, locally flushes their replies, then closes the response half and runs connection cleanup.
