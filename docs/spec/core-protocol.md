@@ -2118,7 +2118,9 @@ stable key). `preconditions:[{key,expect}]` supplies at most 1024 read-only vers
 these normalize identically and check at queue head, without changes/history/version increments or restarts.
 Conflicting duplicate fences reject. They allow migration to fence declarations without no-op sets.
 
-Legacy snapshots/lists/events retain backing extension names. Canonical projections substitute one public
+Lifecycle and dependency diagnostic replies project under the same lock/index cut as their action or observed
+facts. Copied capabilities/status/user/provider names are never re-projected by an outer reply handler with a later
+index. Legacy snapshots/lists/events retain backing extension names. Canonical projections substitute one public
 `extension/*` key and one extension fact row, with matching manifest `name`/`title`; compatibility facts expose
 `public_name`, `backing` and `aliases`. Apply/revert/history change keys, lifecycle target names, safe-mode extension
 sets, dependency providers/users/suggestions receive the same projection. Snapshot projection uses the captured

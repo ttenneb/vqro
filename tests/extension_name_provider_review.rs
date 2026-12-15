@@ -12,7 +12,7 @@ fn core_provider_sentinel_survives_a_vqro_backing_and_a_vqro_alias() {
             assert_eq!(deps["needs"][0]["providers"][1]["name"],if canonical{"public-agent"}else{backing});
             assert_eq!(deps["needs"][0]["cap"],"ability/vqro.principals");
             let mut reply=json!({"needs_unmet":[{"cap":"ability/vqro.principals","providers":[{"name":"vqro","display_status":"core"}]}]});
-            index.reply("command.invoke",&mut reply,canonical);assert_eq!(reply["needs_unmet"][0]["providers"][0]["name"],"vqro");
+            index.diagnostics(&mut reply,canonical);assert_eq!(reply["needs_unmet"][0]["providers"][0]["name"],"vqro");
         }
     }
 }

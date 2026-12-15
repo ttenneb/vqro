@@ -843,10 +843,9 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
         "command.list" => Ok(json!({"commands": core.lock().unwrap().commands.values().map(|c| c.to_json()).collect::<Vec<_>>()})),
         "command.invoke" => {
             let i: Invoke = params(p)?;
-            let builtin=i.name.starts_with("vqro.");
-            let mut result=invoke_deadline(core, &caller, context, &i.name, i.args, i.deadline_ms).await?;
-            if builtin {core.lock().unwrap().extension_names.reply(method,&mut result,caller.canonical);}
-            Ok(result)
+            // Built-in replies project at their action/observation cut. Never reinterpret
+            // copied evidence through an index that may have changed after that action.
+            invoke_deadline(core, &caller, context, &i.name, i.args, i.deadline_ms).await
         }
         "ui.notify" => {
             // A transient message for every client (toast). Not state.
@@ -1446,6 +1445,10 @@ pub async fn invoke_as(core:&Shared,author:&str,principal:&str,name:&str,args:Va
     invoke_deadline(core,&Caller{canonical:false,author:actual,owner:None,host:None,diagnostic:Default::default()},context,name,args,None).await
 }
 
+fn safe_mode_reply(core:&Shared,author:&Caller)->Value {
+    let c=core.lock().unwrap();let mut reply=json!({"safe_mode":c.safe_mode,"safe_mode_allow":c.safe_mode_allow});
+    c.extension_names.reply("command.invoke",&mut reply,author.canonical);reply
+}
 async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocation::Context, name: &str, args: Value, deadline_ms: Option<u64>) -> RpcResult {
     crate::limits::json_depth(&args,crate::limits::JSON_DEPTH)?;
     let deadline = provider::deadline(deadline_ms)?;
@@ -1474,7 +1477,7 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
             if on { ext::shutdown(core).await; stop_recovery_providers(handles).await; }
             ext::reconcile(core);
             if let Some(backend)=restart { let(tx,rx)=mpsc::unbounded_channel(); if let Some(handle)=backend.start(tx) { crate::core::add_adapter(core,handle,rx,true); } }
-            Ok(json!({"safe_mode":on,"safe_mode_allow":core.lock().unwrap().safe_mode_allow}))
+            Ok(safe_mode_reply(core,author))
         }
         "vqro.safe_mode.allow" => {
             let gate=core.lock().unwrap().recovery_gate.clone(); let _guard=gate.lock().await;
@@ -1496,7 +1499,7 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
             };
             ext::reconcile(core);
             stop_recovery_providers(handles).await;
-            Ok(json!({"safe_mode":true,"safe_mode_allow":core.lock().unwrap().safe_mode_allow}))
+            Ok(safe_mode_reply(core,author))
         }
         "vqro.extension.disable" | "vqro.extension.enable" => {
             let ext_name = arg("name").as_str().map(String::from).or_else(|| arg("text").as_str().map(String::from)).ok_or_else(|| RpcError::invalid("needs `name`"))?;
@@ -1515,8 +1518,9 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
             // the actual queue-head backing, never an admission-time resolution of the spelling.
             let target=target.lock().unwrap().take().expect("successful toggle reports its queue-head target");
             // Report what the change leaves unmet; never cascade (the caller decides what else to switch).
-            if let Some(obj)=reply.as_object_mut() {
-                let states=core.lock().unwrap().extension_states();
+            {
+                let c=core.lock().unwrap();let states=c.extension_states();
+                if let Some(obj)=reply.as_object_mut() {
                 let deps=&states.get(&target).map(|s|s["dependencies"].clone()).unwrap_or(Value::Null);
                 if enabled {
                     let unmet:Vec<Value>=deps["needs"].as_array().into_iter().flatten().filter(|n|matches!(n["status"].as_str(),Some("off"|"missing"|"version"))).cloned().collect();
@@ -1528,7 +1532,10 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
                     }).map(|u|json!({"name":u["name"],"cap":u["cap"]})).collect();
                     obj.insert("breaks".into(),Value::Array(breaks));
                 }
+                }
+                c.extension_names.diagnostics(&mut reply,author.canonical);
             }
+            #[cfg(test)] extension_names_lifecycle_review_tests::diagnostic_cut(core);
             Ok(reply)
         }
         "vqro.extension.restart" => {

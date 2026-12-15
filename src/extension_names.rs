@@ -105,6 +105,11 @@ impl Index {
         if canonical {if let Some(entries)=value.get_mut("entries").and_then(Value::as_object_mut){let raw=std::mem::take(entries);for(k,v)in raw {entries.insert(self.public_key(&k),v);}}}
         self.extensions(value,canonical);self.set_names(value,"safe_mode_allow",canonical);self.set_names(value,"provider_extensions",canonical);
     }
+    /// Diagnostic names are projected at the same observation cut as their capabilities/status.
+    pub fn diagnostics(&self,value:&mut Value,canonical:bool) {
+        if let Some(rows)=value.get_mut("needs_unmet").and_then(Value::as_array_mut){for row in rows {self.name_field(row,"suggest",canonical);if let Some(providers)=row.get_mut("providers").and_then(Value::as_array_mut){for p in providers {self.provider_field(p,canonical);}}}}
+        if let Some(rows)=value.get_mut("breaks").and_then(Value::as_array_mut){for row in rows {self.name_field(row,"name",canonical);}}
+    }
     pub fn reply(&self,method:&str,value:&mut Value,canonical:bool) {
         match method {
             "workspace.snapshot"=>self.snapshot(value,canonical),
@@ -115,8 +120,6 @@ impl Index {
                 // Mutation summaries were projected at adoption, not with this later read fence.
                 // Restart's target names were captured under its action lock too.
                 self.set_names(value,"safe_mode_allow",canonical);
-                if let Some(rows)=value.get_mut("needs_unmet").and_then(Value::as_array_mut){for row in rows {self.name_field(row,"suggest",canonical);if let Some(providers)=row.get_mut("providers").and_then(Value::as_array_mut){for p in providers {self.provider_field(p,canonical);}}}}
-                if let Some(rows)=value.get_mut("breaks").and_then(Value::as_array_mut){for row in rows {self.name_field(row,"name",canonical);}}
             },_=>{}
         }
     }
