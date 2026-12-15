@@ -145,6 +145,23 @@ the existing semantic delivery id, or is `none` before a native send (for exampl
 one-record handoff and detached writer, with the same accepted-record rate limit; sink failures never change
 command outcomes.
 
+Pi uses its existing bridge stderr:
+
+```text
+vqro: slow_send_pi send=h:<16 hex> delivery=h:<16 hex> total_ms=N owner_ms=N preflight_ms=N write_ms=N ack_ms=N other_ms=N slow=<stage> suppressed=N
+```
+
+`send` uses the verified-shape diagnostic correlation hash when present, otherwise the existing delivery hash;
+`delivery` always hashes that independent existing native delivery id. Neither is an authority or an idempotency
+input. Owner is the owner-row read. Preflight covers bridge validation/admission and the native write-queue wait;
+the start gate still refuses overlap immediately. Write is native stdin write plus flush, not acceptance. ACK
+measures waiting after that write, including Pi's own input hooks/auth/compaction/before-agent-start preflight
+and bridge response scheduling. Ticket boundary stamps are opt-in measurements, not new write phases or timers.
+A native error or existing caller deadline ends the measured wait; a late receipt, post-ACK idle fence and
+native run/output are outside this request span. No ACK/idle evidence is fabricated; incomplete writes remain
+outcome-unknown. Each layer is independently slow-only, so a missing line does not prove a fast runtime (handoff,
+sink loss and rate suppression are possible). These spans measure rather than remove latency.
+
 ## Commands, UI and recovery
 
 The core/client keep mechanism and recovery; opinions live in extensions using public primitives (D0/D17).

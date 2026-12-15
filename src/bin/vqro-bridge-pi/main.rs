@@ -335,10 +335,14 @@ async fn invoke(shared:&Arc<Shared>,provider:&Provider,effect:&EffectRequest)->R
             let bound=match contract::bind_origin(args,&effect.attribution){Ok(bound)=>bound,Err(error)=>return rejected(error.kind,error.message)};
             // A caller's human claim is insufficient. Resolve the current owner through the public
             // core primitive; absent/invalid/unavailable ownership stays conservatively attributed.
+            let mut timing=vqro::send_timing::Trace::for_pi(bound["delivery"].as_str().unwrap_or(""),bound["correlation"].as_str());
             let owner_proven=match tokio::time::timeout_at(effect.deadline,provider.call("workspace.get",json!({"key":vqro::principal::OWNER_KEY}))).await {
                 Ok(Ok(owner))=>contract::recorded_owner(&effect.attribution,&owner),_=>false,
             };
-            send(shared,&bound,effect.deadline,owner_proven).await
+            timing.mark(vqro::send_timing::Stage::Owner);
+            let result=send(shared,&bound,effect.deadline,owner_proven,&mut timing).await;
+            timing.finish();
+            result
         },
         "agent.queue"=>queue_op(shared,args,effect.deadline).await,
         "agent.respond"=>respond(shared,args,effect.deadline).await,
@@ -367,12 +371,12 @@ fn native_message(reply:&native::Reply)->String {reply.error.as_str().unwrap_or(
 /// both stay `admitted` (placement unknown), as does an ACK without a disposition.
 fn ack_stage(reply:&native::Reply)->&'static str {if reply.data["disposition"]=="queued" {"queued"} else {"admitted"}}
 fn record_receipt(shared:&Shared,delivery:&str,value:Value){shared.agent.lock().unwrap().receipt(delivery,value);shared.wake();}
-async fn send(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool)->Result<Outcome,ProviderError> {
+async fn send(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool,timing:&mut vqro::send_timing::Trace)->Result<Outcome,ProviderError> {
     let prepared={
         let agent=shared.agent.lock().unwrap();let current=agent.signals.current();
-        if agent.configuration.pending{return rejected("busy","native configuration change is unresolved");}
-        if args["mode"]=="start" && agent.state()!="idle"{return rejected("busy","endpoint is not evidenced idle");}
-        if agent.caps()["agent.send"]["modes"].get(args["mode"].as_str().unwrap_or("")).is_none(){return rejected("unsupported","mode not in current capabilities");}
+        if agent.configuration.pending{timing.mark(vqro::send_timing::Stage::Preflight);return rejected("busy","native configuration change is unresolved");}
+        if args["mode"]=="start" && agent.state()!="idle"{timing.mark(vqro::send_timing::Stage::Preflight);return rejected("busy","endpoint is not evidenced idle");}
+        if agent.caps()["agent.send"]["modes"].get(args["mode"].as_str().unwrap_or("")).is_none(){timing.mark(vqro::send_timing::Stage::Preflight);return rejected("unsupported","mode not in current capabilities");}
         // While extensions are loaded they can register commands at any time (Pi's registerCommand stays callable and the
         // runner reads live maps), and Pi reports no change: the start-up get_commands list is no proof that a
         // /name is free. The slash namespace is then unknown: every leading /name is refused (contract::send).
@@ -380,8 +384,8 @@ async fn send(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool
         let context=contract::Context {caps_rev:agent.caps()["rev"].as_u64().unwrap(),epoch:agent.epoch(),session:current.metadata["sessionId"].as_str(),owner_proven,
             images:agent.caps()["agent.send"]["content"]["types"].as_array().is_some_and(|types|types.iter().any(|kind|kind=="image")),literal:true,
             slash_names:slash_names.as_deref()};
-        let prepared=match contract::send(args,&context){Ok(prepared)=>prepared,Err(error)=>return rejected(error.kind,error.message)};
-        if agent.receipts.contains_key(&prepared.delivery){return rejected("conflict","delivery already recorded; lookup is not a native insertion key");}
+        let prepared=match contract::send(args,&context){Ok(prepared)=>prepared,Err(error)=>{timing.mark(vqro::send_timing::Stage::Preflight);return rejected(error.kind,error.message)}};
+        if agent.receipts.contains_key(&prepared.delivery){timing.mark(vqro::send_timing::Stage::Preflight);return rejected("conflict","delivery already recorded; lookup is not a native insertion key");}
         prepared
     };
     shared.agent.lock().unwrap().invalidate_queue();shared.wake();
@@ -400,9 +404,9 @@ async fn send(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool
     let entry=origins::Entry::new(&delivery,&base["origin"],&native_args);let weak=Arc::downgrade(shared);
     let arm:admission::Arm=Box::new(move||{if let Some(shared)=weak.upgrade(){shared.agent.lock().unwrap().origins.arm(entry);}});
     let result=match mode.as_str() {
-        "start"=>shared.starts.get().unwrap().start_armed(native_args,deadline,receipt,arm).await,
-        "admit"|"boundary"|"settle"=>shared.starts.get().unwrap().admit_armed(native_args,deadline,receipt,arm).await,
-        _=>direct(shared.native.get().unwrap(),command,native_args,deadline,receipt).await,
+        "start"=>shared.starts.get().unwrap().start_traced(native_args,deadline,receipt,arm,timing).await,
+        "admit"|"boundary"|"settle"=>shared.starts.get().unwrap().admit_traced(native_args,deadline,receipt,arm,timing).await,
+        _=>direct_traced(shared.native.get().unwrap(),command,native_args,deadline,receipt,Some(timing)).await,
     };
     match result {
         Admission::Acknowledged {native,reply}=>{
@@ -607,9 +611,15 @@ async fn queue_op(shared:&Arc<Shared>,args:&Value,deadline:Instant)->Result<Outc
     }
 }
 async fn direct(native:&Native,command:&str,args:Value,deadline:Instant,receipt:admission::Receipt)->Admission {
-    let mut ticket=match native.submit(command,args,deadline){Ok(ticket)=>ticket,Err(error)=>return if error.may_have_acted{Admission::Unknown(error)}else{Admission::Refused(admission::Refusal {kind:error.kind,message:error.message})}};
+    direct_traced(native,command,args,deadline,receipt,None).await
+}
+async fn direct_traced(native:&Native,command:&str,args:Value,deadline:Instant,receipt:admission::Receipt,mut timing:Option<&mut vqro::send_timing::Trace>)->Admission {
+    if let Some(timing)=timing.as_deref_mut(){timing.mark(vqro::send_timing::Stage::Preflight);}
+    let submitted=if timing.is_some(){native.submit_timed(command,args,deadline)}else{native.submit(command,args,deadline)};
+    let mut ticket=match submitted{Ok(ticket)=>ticket,Err(error)=>{if let Some(timing)=timing{timing.mark(vqro::send_timing::Stage::Preflight);}return if error.may_have_acted{Admission::Unknown(error)}else{Admission::Refused(admission::Refusal {kind:error.kind,message:error.message})}}};
     let id=ticket.id.clone();
     let result=tokio::select! {result=ticket.reply()=>Some(result),_=tokio::time::sleep_until(deadline)=>None};
+    if let Some(timing)=timing{admission::ticket_times(timing,&ticket);}
     if let Some(result)=result {receipt(id.clone(),result.clone());return match result{Ok(reply)=>Admission::Acknowledged {native:id,reply},Err(error)=>Admission::Unknown(error)};}
     if ticket.cancel_before_write(){return Admission::Refused(admission::Refusal {kind:"timeout",message:"deadline before native dispatch".into()});}
     let written=ticket.written();

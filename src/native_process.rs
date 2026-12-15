@@ -83,6 +83,32 @@ pub trait Codec: Send + Sync {
     fn reply(&self, record: &Value, command: &str) -> Result<Reply, String>;
 }
 
+/// Exclusive monotonic intervals for an opt-in native ticket. No request/output data retained.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SendTimes { pub queued: Duration, pub write: Duration, pub ack: Duration }
+struct NativeTiming {
+    started: std::time::Instant,
+    write_started: AtomicU64,
+    write_done: AtomicU64,
+}
+impl NativeTiming {
+    fn at(started: std::time::Instant) -> Self {
+        Self { started, write_started: AtomicU64::new(0), write_done: AtomicU64::new(0) }
+    }
+    fn stamp(&self, field: &AtomicU64) {
+        field.store(self.started.elapsed().as_nanos().min(u64::MAX as u128).max(1) as u64, Ordering::Release);
+    }
+    fn sample(&self, now: std::time::Instant) -> SendTimes {
+        let elapsed = now.saturating_duration_since(self.started);
+        let begin = self.write_started.load(Ordering::Acquire);
+        if begin == 0 { return SendTimes { queued: elapsed, ..SendTimes::default() }; }
+        let begin = Duration::from_nanos(begin).min(elapsed);
+        let done = self.write_done.load(Ordering::Acquire);
+        let end = if done == 0 { elapsed } else { Duration::from_nanos(done).min(elapsed).max(begin) };
+        SendTimes { queued: begin, write: end.saturating_sub(begin), ack: elapsed.saturating_sub(end) }
+    }
+}
+
 struct Pending {
     command: String,
     result: oneshot::Sender<Result<Reply, Error>>,
@@ -94,6 +120,7 @@ struct Write {
     deadline: Instant,
     phase: Arc<AtomicU8>,
     _permit: OwnedSemaphorePermit,
+    timing: Option<Arc<NativeTiming>>,
 }
 struct Inner {
     pending: Mutex<HashMap<String, Pending>>,
@@ -124,6 +151,9 @@ fn publish_exit(state:&Inner,status:std::io::Result<std::process::ExitStatus>){
 #[cfg(test)]
 #[path="native_process_exit_tests.rs"]
 mod exit_tests;
+#[cfg(test)]
+#[path="native_process_timing_tests.rs"]
+mod timing_tests;
 
 impl Inner {
     fn fail_pending(&self, message: &str) {
@@ -151,6 +181,7 @@ pub struct Ticket {
     result: Option<oneshot::Receiver<Result<Reply, Error>>>,
     phase: Arc<AtomicU8>,
     inner: Weak<Inner>,
+    timing: Option<Arc<NativeTiming>>,
 }
 impl Ticket {
     pub fn cancel_before_write(&self) -> bool {
@@ -164,6 +195,8 @@ impl Ticket {
     }
     pub fn write_begun(&self) -> bool { matches!(self.phase.load(Ordering::SeqCst), WRITING | WRITTEN | REPLIED) }
     pub fn written(&self) -> bool { matches!(self.phase.load(Ordering::SeqCst), WRITTEN | REPLIED) }
+    /// Measured wait through the caller's current reply/deadline cut, not a native acceptance assertion.
+    pub fn send_times(&self) -> Option<SendTimes> { self.timing.as_ref().map(|timing|timing.sample(std::time::Instant::now())) }
     pub async fn reply(&mut self) -> Result<Reply, Error> {
         let Some(result) = self.result.as_mut() else { return Err(Error::new("invalid", "native result already taken")); };
         let result = result.await.map_err(|_| if revoke_unwritten(&self.phase) { Error::new("unavailable", "native response channel closed") }
@@ -256,6 +289,14 @@ impl Process {
         }
     }
     pub fn submit(&self, command: &str, args: Value, deadline: Instant) -> Result<Ticket, Error> {
+        self.submit_inner(command,args,deadline,None)
+    }
+    /// Opt-in diagnostics only; queueing, deadlines and irreversible writer admission are identical to submit.
+    pub fn submit_timed(&self, command: &str, args: Value, deadline: Instant) -> Result<Ticket, Error> {
+        let timing = Arc::new(NativeTiming::at(std::time::Instant::now()));
+        self.submit_inner(command,args,deadline,Some(timing))
+    }
+    fn submit_inner(&self, command: &str, args: Value, deadline: Instant, timing: Option<Arc<NativeTiming>>) -> Result<Ticket, Error> {
         if !self.alive() { return Err(Error::new("unavailable", format!("native {} is not available", self.inner.codec.name()))); }
         if deadline <= Instant::now() { return Err(Error::new("timeout", "deadline before native dispatch")); }
         if !args.is_object() { return Err(Error::new("invalid", "native arguments must be an object")); }
@@ -272,12 +313,12 @@ impl Process {
             if pending.len() >= 32 { return Err(Error::new("overloaded","native pending limit; not sent")); }
             pending.insert(id.clone(),Pending { command:command.into(),result:tx,phase:phase.clone() });
         }
-        let write = Write { id:Some(id.clone()),line,deadline,phase:phase.clone(),_permit:permit };
+        let write = Write { id:Some(id.clone()),line,deadline,phase:phase.clone(),_permit:permit,timing:timing.clone() };
         if self.inner.writes.try_send(write).is_err() {
             self.inner.pending.lock().unwrap().remove(&id);
             return Err(Error::new("overloaded","native write queue full; not sent"));
         }
-        Ok(Ticket { id,result:Some(rx),phase,inner:Arc::downgrade(&self.inner) })
+        Ok(Ticket { id,result:Some(rx),phase,inner:Arc::downgrade(&self.inner),timing })
     }
     /// Metadata convenience. Input admission keeps its Ticket for a late receipt instead of using this timeout.
     pub async fn call(&self, command: &str, args: Value, timeout: Duration) -> Result<Reply, Error> {
@@ -305,7 +346,7 @@ impl Process {
         if line.len() > MAX_RECORD { return Err(Error::new("too_large","native record exceeds byte limit; not sent")); }
         let permit = self.inner.budget.clone().try_acquire_many_owned(line.len().max(64) as u32).map_err(|_|Error::new("overloaded","native output budget full; not sent"))?;
         let phase=token.phase;
-        self.inner.writes.try_send(Write { id:None,line,deadline,phase:phase.clone(),_permit:permit }).map_err(|_|Error::new("overloaded","native write queue full; not sent"))?;
+        self.inner.writes.try_send(Write { id:None,line,deadline,phase:phase.clone(),_permit:permit,timing:None }).map_err(|_|Error::new("overloaded","native write queue full; not sent"))?;
         loop {
             match phase.load(Ordering::SeqCst) {
                 WRITTEN => return Ok(()),
@@ -334,8 +375,10 @@ async fn write_native(mut stdin: impl AsyncWrite + Unpin, mut writes: mpsc::Rece
             }
             continue;
         }
+        if let Some(timing) = &write.timing { timing.stamp(&timing.write_started); }
         let result = tokio::time::timeout(Duration::from_secs(5),async { stdin.write_all(&write.line).await?; stdin.flush().await }).await;
         if !matches!(result,Ok(Ok(()))) { state.protocol_error("native write failed/blocked; outcomes unknown"); break; }
+        if let Some(timing) = &write.timing { timing.stamp(&timing.write_done); }
         let _ = write.phase.compare_exchange(WRITING,WRITTEN,Ordering::SeqCst,Ordering::SeqCst);
     }
 }

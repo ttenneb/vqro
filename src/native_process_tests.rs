@@ -65,6 +65,7 @@ async fn queued_revoked_record_never_reaches_actual_writer_and_committed_record_
                 deadline: Instant::now() + Duration::from_secs(3),
                 phase: token.phase.clone(),
                 _permit: permit,
+                timing: None,
             })
             .unwrap_or_else(|_| panic!("fixture queue full"));
         // It is already QUEUED, but the real writer has not committed it. Withdrawal wins atomically.

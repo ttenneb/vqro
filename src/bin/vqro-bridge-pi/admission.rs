@@ -85,35 +85,53 @@ impl Starts {
     pub fn session_guard(&self)->Result<tokio::sync::OwnedMutexGuard<()>,Refusal>{self.gate.clone().try_lock_owned().map_err(|_|Refusal {kind:"busy",message:"a native prompt preflight is unresolved".into()})}
     // Unarmed forms: the bridge always arms; tests/pi_admission.rs and pi_real_start.rs drive these directly.
     #[allow(dead_code)]
-    pub async fn start(&self,args:Value,deadline:Instant,receipt:Receipt) -> Admission { self.prompt(args,deadline,receipt,false,None).await }
+    pub async fn start(&self,args:Value,deadline:Instant,receipt:Receipt) -> Admission { self.prompt(args,deadline,receipt,false,None,None).await }
     #[allow(dead_code)]
-    pub async fn admit(&self,args:Value,deadline:Instant,receipt:Receipt) -> Admission { self.prompt(args,deadline,receipt,true,None).await }
+    pub async fn admit(&self,args:Value,deadline:Instant,receipt:Receipt) -> Admission { self.prompt(args,deadline,receipt,true,None,None).await }
     /// As start/admit, running `arm` inside the start gate just before the native write: the gate admits one prompt at
     /// a time, so whatever `arm` records belongs to the next native `prompt` response.
     #[allow(dead_code)] // tests that include this module drive only the unarmed forms
-    pub async fn start_armed(&self,args:Value,deadline:Instant,receipt:Receipt,arm:Arm) -> Admission { self.prompt(args,deadline,receipt,false,Some(arm)).await }
+    pub async fn start_armed(&self,args:Value,deadline:Instant,receipt:Receipt,arm:Arm) -> Admission { self.prompt(args,deadline,receipt,false,Some(arm),None).await }
     #[allow(dead_code)] // tests that include this module drive only the unarmed forms
-    pub async fn admit_armed(&self,args:Value,deadline:Instant,receipt:Receipt,arm:Arm) -> Admission { self.prompt(args,deadline,receipt,true,Some(arm)).await }
-    async fn prompt(&self,args:Value,deadline:Instant,receipt:Receipt,allow_busy:bool,arm:Option<Arm>) -> Admission {
+    pub async fn admit_armed(&self,args:Value,deadline:Instant,receipt:Receipt,arm:Arm) -> Admission { self.prompt(args,deadline,receipt,true,Some(arm),None).await }
+    #[allow(dead_code)] // Path-based admission tests use the untraced forms.
+    pub async fn start_traced(&self,args:Value,deadline:Instant,receipt:Receipt,arm:Arm,timing:&mut vqro::send_timing::Trace) -> Admission {
+        self.prompt(args,deadline,receipt,false,Some(arm),Some(timing)).await
+    }
+    #[allow(dead_code)]
+    pub async fn admit_traced(&self,args:Value,deadline:Instant,receipt:Receipt,arm:Arm,timing:&mut vqro::send_timing::Trace) -> Admission {
+        self.prompt(args,deadline,receipt,true,Some(arm),Some(timing)).await
+    }
+    async fn prompt(&self,args:Value,deadline:Instant,receipt:Receipt,allow_busy:bool,arm:Option<Arm>,mut timing:Option<&mut vqro::send_timing::Trace>) -> Admission {
         // Never wait for the gate: it also serializes session switches and commands, and input validated for one
         // session must not land in the next. A momentary overlap is a plain busy the caller can retry.
         let Ok(guard) = self.gate.clone().try_lock_owned() else {
+            if let Some(timing) = timing { timing.mark(vqro::send_timing::Stage::Preflight); }
             return refuse("busy",if allow_busy {"momentary overlap with another native send or session change; retry"} else {"a native start preflight is unresolved"});
         };
         let baseline = {
             let mut current = self.signals.current.lock().unwrap();
-            if current.ended || (!allow_busy && !current.idle()) { return refuse("busy","native idle is not established"); }
+            if current.ended || (!allow_busy && !current.idle()) {
+                if let Some(timing) = timing { timing.mark(vqro::send_timing::Stage::Preflight); }
+                return refuse("busy","native idle is not established");
+            }
             current.preflights+=1;
             current.starts
         };
         let flight = Flight { guard:Some(guard),signals:self.signals.clone() };
         if let Some(arm)=arm {arm();}
         self.signals.changed.send_modify(|value|*value=value.wrapping_add(1));
-        let mut ticket = match self.native.submit("prompt",args,deadline) {
+        if let Some(timing) = timing.as_deref_mut() { timing.mark(vqro::send_timing::Stage::Preflight); }
+        let submitted = if timing.is_some() { self.native.submit_timed("prompt",args,deadline) } else { self.native.submit("prompt",args,deadline) };
+        let mut ticket = match submitted {
             Ok(ticket)=>ticket,
-            Err(error)=>return failure(error),
+            Err(error)=>{
+                if let Some(timing) = timing { timing.mark(vqro::send_timing::Stage::Preflight); }
+                return failure(error);
+            },
         };
         let response = tokio::select! { response=ticket.reply()=>Some(response), _=tokio::time::sleep_until(deadline)=>None };
+        if let Some(timing) = timing { ticket_times(timing,&ticket); }
         let native = ticket.id.clone();
         if let Some(response) = response {
             receipt(native.clone(),response.clone());
@@ -148,6 +166,13 @@ impl Starts {
             if current.ended || current.starts>baseline { return; }
             if changed.changed().await.is_err() { return; }
         }
+    }
+}
+pub fn ticket_times(timing:&mut vqro::send_timing::Trace,ticket:&Ticket) {
+    if let Some(times) = ticket.send_times() {
+        timing.add(vqro::send_timing::Stage::Preflight,times.queued);
+        timing.add(vqro::send_timing::Stage::Write,times.write);
+        timing.add(vqro::send_timing::Stage::Ack,times.ack);
     }
 }
 fn refuse(kind:&'static str,message:&str) -> Admission { Admission::Refused(Refusal { kind,message:message.into() }) }

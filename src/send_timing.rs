@@ -19,7 +19,7 @@ impl Stage {
 const STAGES: [Stage; 5] = [Stage::Reply, Stage::Owner, Stage::Preflight, Stage::Write, Stage::Ack];
 
 #[derive(Clone, Copy)]
-struct Record { layer: Layer, id: [u8; 8], total: Duration, times: [Duration; 5], suppressed: u64 }
+struct Record { layer: Layer, id: [u8; 8], delivery: Option<[u8; 8]>, total: Duration, times: [Duration; 5], suppressed: u64 }
 impl Record {
     fn line(&self) -> String {
         let ms = |d: Duration| d.as_millis().min(u32::MAX as u128) as u32;
@@ -27,7 +27,12 @@ impl Record {
         let (layer, stages): (&str, &[Stage]) = match self.layer {
             Layer::Client=>("client", &STAGES[..1]), Layer::Pi=>("pi", &STAGES[1..]),
         };
-        let mut line = format!("vqro: slow_send_{layer} send=h:{id} total_ms={}", ms(self.total));
+        let mut line = format!("vqro: slow_send_{layer} send=h:{id}");
+        if matches!(self.layer, Layer::Pi) {
+            let delivery = self.delivery.map(|digest|format!("h:{}", digest.iter().map(|b|format!("{b:02x}")).collect::<String>())).unwrap_or_else(||"none".into());
+            line.push_str(&format!(" delivery={delivery}"));
+        }
+        line.push_str(&format!(" total_ms={}", ms(self.total)));
         let mut other = self.total;
         let mut slow = ("other", Duration::ZERO);
         for stage in stages {
@@ -83,13 +88,27 @@ impl Reporter {
 }
 
 /// Monotonic measurement only: no waits, timeouts, retry or acceptance changes.
-/// The fixed record hashes the existing random delivery id, never message contents.
+/// The fixed record hashes a diagnostic or existing delivery id, never message contents.
 pub struct Trace { started: Instant, previous: Instant, record: Record }
 impl Trace {
     pub fn new(layer: Layer, id: &str) -> Self { Self::at(layer, id, Instant::now()) }
+    /// Agents carries a full diagnostic hash through the existing causal envelope. Delivery identity stays
+    /// independent; other callers without that hint correlate by their existing delivery id instead.
+    pub fn for_pi(delivery: &str, correlation: Option<&str>) -> Self {
+        let mut trace = Self::new(Layer::Pi, delivery);
+        trace.record.delivery = Some(trace.record.id);
+        if let Some(hash) = correlation.and_then(|s|s.strip_prefix("vqro-send:"))
+            .filter(|s|s.len()==64 && s.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+            for (i, pair) in hash.as_bytes()[..16].chunks_exact(2).enumerate() {
+                let nibble = |b: u8| if b.is_ascii_digit() { b-b'0' } else { b-b'a'+10 };
+                trace.record.id[i] = nibble(pair[0])*16 + nibble(pair[1]);
+            }
+        }
+        trace
+    }
     fn at(layer: Layer, id: &str, now: Instant) -> Self {
         let digest = Sha256::digest(id.as_bytes());
-        Self { started: now, previous: now, record: Record { layer, id: digest[..8].try_into().unwrap(), total: Duration::ZERO, times: [Duration::ZERO; 5], suppressed: 0 } }
+        Self { started: now, previous: now, record: Record { layer, id: digest[..8].try_into().unwrap(), delivery: None, total: Duration::ZERO, times: [Duration::ZERO; 5], suppressed: 0 } }
     }
     /// Charge elapsed time since the previous mark to this stage.
     pub fn mark(&mut self, stage: Stage) { self.mark_at(stage, Instant::now()); }

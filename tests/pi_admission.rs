@@ -150,6 +150,28 @@ async fn unknown_idle_and_expired_start_refuse_before_native_write() {
 }
 
 #[tokio::test]
+async fn timed_native_preflight_delay_is_ack_wait_not_a_slow_write() {
+    let f=Fixture::new().await;f.idle().await;
+    let mut ticket=f.native.submit_timed("prompt",json!({"message":"gated"}),Instant::now()+Duration::from_secs(5)).unwrap();
+    let release=f.root.path().join("release");let ledger=f.root.path().join("ledger");
+    let releaser=tokio::spawn(async move {
+        tokio::time::timeout(Duration::from_secs(3),async {
+            while !std::fs::read_to_string(&ledger).unwrap_or_default().contains("gated") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.expect("prompt was not dispatched");
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        std::fs::write(release,b"release").unwrap();
+    });
+    assert!(ticket.reply().await.unwrap().success);
+    let times=ticket.send_times().unwrap();
+    assert!(times.ack>=Duration::from_secs(1),"{times:?}");
+    assert!(times.write<Duration::from_secs(1),"{times:?}");
+    assert!(times.queued<Duration::from_secs(1),"{times:?}");
+    releaser.await.unwrap();assert_eq!(f.prompts(),1);f.close().await;
+}
+
+#[tokio::test]
 async fn post_write_protocol_failure_is_unknown_not_rejected() {
     let f=Fixture::new().await;f.idle().await;
     let Admission::Unknown(error)=f.send("broken",500).await else {panic!("unknown after native write");};

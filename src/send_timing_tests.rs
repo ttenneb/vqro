@@ -54,6 +54,25 @@ fn every_bridge_delay_is_one_slow_line_in_the_right_stage() {
 }
 
 #[test]
+fn pi_correlation_is_diagnostic_only_and_delivery_remains_separate() {
+    let diagnostic = "d:client-id";
+    let hash = Sha256::digest(diagnostic.as_bytes());
+    let correlation = format!("vqro-send:{hash:x}");
+    let mut trace = Trace::for_pi("semantic-native-delivery", Some(&correlation));
+    trace.add(Stage::Ack, Duration::from_secs(2));
+    let mut record = trace.record_at(Instant::now()); record.total = Duration::from_secs(2);
+    let line = record.line();
+    let expected: String = hash[..8].iter().map(|b|format!("{b:02x}")).collect();
+    assert!(line.contains(&format!("send=h:{expected}")), "{line}");
+    assert!(line.contains(" delivery=h:"), "{line}");
+    assert!(!line.contains(diagnostic)); assert!(!line.contains("semantic-native"));
+    for untrusted in ["PRIVATE /session", "vqro-send:bad", "vqro-send:zzzzzzzzzzzzzzzz"] {
+        let trace = Trace::for_pi("native", Some(untrusted));
+        assert_eq!(trace.record.id, Trace::new(Layer::Pi, "native").record.id);
+    }
+}
+
+#[test]
 fn durations_saturate_without_truncating_fields() {
     let now = Instant::now();
     let mut trace = Trace::at(Layer::Pi, "private session path and prompt", now);
