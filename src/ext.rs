@@ -334,12 +334,13 @@ fn on_exit(core: &Shared, name: &str, generation: u64, why: String) -> bool {
 }
 
 /// Explicit restart: clears the crash budget.
-pub fn restart(core: &Shared, name: &str) -> Result<(), crate::rpc::RpcError> { restart_owned(core,name,None) }
-pub(crate) fn restart_owned(core:&Shared,name:&str,owner:Option<&Owner>)->Result<(),crate::rpc::RpcError> {
-    {
+pub fn restart(core: &Shared, name: &str) -> Result<(), crate::rpc::RpcError> { restart_owned(core,name,None).map(|_|()) }
+pub(crate) fn restart_owned(core:&Shared,name:&str,owner:Option<&Owner>)->Result<(String,String),crate::rpc::RpcError> {
+    let target={
         let mut c = core.lock().unwrap();
         check_owner(&c,owner)?;
         let name=c.extension_names.backing(name).to_string();
+        let public=c.extension_names.public(&name).to_string();
         let rt = c.exts.get_mut(&name).ok_or_else(|| crate::rpc::RpcError::new("not_found", format!("no extension {name}")))?;
         rt.crashes.clear();
         rt.failure=None;
@@ -351,9 +352,10 @@ pub(crate) fn restart_owned(core:&Shared,name:&str,owner:Option<&Owner>)->Result
         rt.generation += 1;
         rt.status = "stopped".into();
         c.fence_retired_extensions();
-    }
+        (name,public)
+    };
     reconcile(core);
-    Ok(())
+    Ok(target)
 }
 
 /// Close lifetimes, await child cleanup/reaping, and never restart while the core is stopping.

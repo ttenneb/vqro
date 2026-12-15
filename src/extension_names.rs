@@ -103,7 +103,8 @@ impl Index {
             "workspace.history"=>{if let Some(txns)=value.get_mut("txns").and_then(Value::as_array_mut){for t in txns {self.changes(t,canonical);}}},
             "command.invoke"=>{
                 // Mutation summaries were projected at adoption, not with this later read fence.
-                self.set_names(value,"safe_mode_allow",canonical);self.name_field(value,"restarted",canonical);
+                // Restart's target names were captured under its action lock too.
+                self.set_names(value,"safe_mode_allow",canonical);
                 if let Some(rows)=value.get_mut("needs_unmet").and_then(Value::as_array_mut){for row in rows {self.name_field(row,"suggest",canonical);if let Some(providers)=row.get_mut("providers").and_then(Value::as_array_mut){for p in providers {self.name_field(p,"name",canonical);}}}}
                 if let Some(rows)=value.get_mut("breaks").and_then(Value::as_array_mut){for row in rows {self.name_field(row,"name",canonical);}}
             },_=>{}

@@ -29,6 +29,9 @@ const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STA
 #[cfg(test)]
 #[path="operational_read_tests.rs"]
 mod operational_read_tests;
+#[cfg(test)]
+#[path="extension_names_lifecycle_review_tests.rs"]
+mod extension_names_lifecycle_review_tests;
 
 struct Conn {
     id: u64,
@@ -1486,13 +1489,19 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
         "vqro.extension.disable" | "vqro.extension.enable" => {
             let ext_name = arg("name").as_str().map(String::from).or_else(|| arg("text").as_str().map(String::from)).ok_or_else(|| RpcError::invalid("needs `name`"))?;
             let enabled = name == "vqro.extension.enable";
-            let target=core.lock().unwrap().extension_names.backing(&ext_name).to_string();
+            let target=Arc::new(Mutex::new(None));
+            let actual_target=target.clone();
+            #[cfg(test)] extension_names_lifecycle_review_tests::toggle_cut(core);
             let mut reply=apply_prepared(core, author, None, Some(name.into()), crate::limits::encoded_bytes(&ext_name).saturating_add(128), context.attribution.clone(), move |c| {
                 let key = c.extension_names.key(&format!("extension/{ext_name}"));
                 let mut value = c.store.get(&key).map(|e| e.value.clone()).ok_or_else(|| RpcError::new("not_found", format!("no extension {ext_name}")))?;
                 value["enabled"] = json!(enabled);
+                *actual_target.lock().unwrap()=Some(key["extension/".len()..].to_string());
                 Ok(vec![Op::Set { key, value, expect:None }])
             }).await?;
+            // A preceding queued naming transaction may change the target. Diagnostics follow
+            // the actual queue-head backing, never an admission-time resolution of the spelling.
+            let target=target.lock().unwrap().take().expect("successful toggle reports its queue-head target");
             // Report what the change leaves unmet; never cascade (the caller decides what else to switch).
             if let Some(obj)=reply.as_object_mut() {
                 let states=core.lock().unwrap().extension_states();
@@ -1512,9 +1521,9 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
         }
         "vqro.extension.restart" => {
             let ext_name = arg("name").as_str().map(String::from).or_else(|| arg("text").as_str().map(String::from)).ok_or_else(|| RpcError::invalid("needs `name`"))?;
-            let ext_name=core.lock().unwrap().extension_names.backing(&ext_name).to_string();
-            ext::restart_owned(core, &ext_name, author.owner.as_ref())?;
-            Ok(json!({"restarted": ext_name}))
+            #[cfg(test)] extension_names_lifecycle_review_tests::restart_cut(core);
+            let(backing,public)=ext::restart_owned(core, &ext_name, author.owner.as_ref())?;
+            Ok(json!({"restarted":if author.canonical{public}else{backing}}))
         }
         _ => {
             let (peer, connection, invocations, lifetime) = {
