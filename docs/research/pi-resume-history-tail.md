@@ -45,11 +45,11 @@ existing transcript row/byte clipping still applies. No `details`, raw media or 
 is retained. Pi may use an extension's custom renderer instead (`:48-60`); that presentation cannot be
 reconstructed by the bridge, which does not execute native TUI renderers.
 
-Live behavior is unchanged: native `core/agent-session.js:1521-1524` emits role `custom` through
-`message_start`/`message_end`; the bridge's `state.rs` currently projects those as `message` entities
-without testing `display`. Thus displayed live custom text is already visible, but not with restored
-notice/label styling, and hidden live custom text is not filtered there. This is a separate existing
-live-path limitation, not repaired by this restored-pane change.
+Native `core/agent-session.js:1521-1524` emits live role `custom` through `message_start`/`message_end`.
+The existing bridge already displayed those as `message` entities, but did not check `display`. A separately
+approved follow-up filters live custom records before projection unless `display` is strictly boolean true,
+including full-message updates. Hidden text/details never enter retained items or the transcript. Displayed
+live custom messages keep their existing message presentation, not the restored notice/label styling.
 
 A giant single record, unreadable file, mismatched/unknown header, malformed records or unusable
 tail gets the plain omission notice, not another history fetch. The file read runs off the bridge's
@@ -68,4 +68,6 @@ compaction boundaries, unknown counts/formats, unreadable files and a single >51
 `tests/pi_state.rs` checks the visible notice and that historical projection leaves state idle.
 The bridge unit tests in `src/bin/vqro-bridge-pi/tests.rs` also cover strict display filtering, chain order,
 dim notices, string/text-block extraction, count/byte/entity bounds and compaction without inflated omission
-counts. These are fixture regressions, not a second installed-Pi/model smoke.
+counts. Live regressions cover hidden/absent/non-boolean display with transcript and item-snapshot leak checks,
+unchanged displayed-custom presentation, and continuity of an interleaved assistant message. These are fixture
+regressions, not a second installed-Pi/model smoke.

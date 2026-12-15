@@ -473,6 +473,9 @@ impl Agent {
     fn message(&mut self,record:&Value,final_value:bool) {self.message_at(record,final_value,None);}
     fn message_at(&mut self,record:&Value,final_value:bool,started:Option<&str>) {
         let message=&record["message"];
+        // Display intent applies before retaining any live custom content/details.
+        // Consume an ignored start so it cannot split the next assistant update/end.
+        if message["role"]=="custom" && message["display"].as_bool()!=Some(true){self.starting=false;return;}
         if message["role"]=="toolResult" {self.tool_result_clock(message);return;}
         // Pi keeps a message's role and creation timestamp from start to end: an update/end continues the open entity
         // with that identity (the latest one, if timestamps are missing and only the role can tell). A start, or a

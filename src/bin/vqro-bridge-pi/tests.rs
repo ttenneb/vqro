@@ -2,6 +2,33 @@
 use super::*;
 #[path="../../../tests/support/frame_metadata.rs"] mod frame_metadata;
 use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader,DuplexStream,ReadHalf,WriteHalf};
+#[test]
+fn live_custom_hidden_absent_and_non_boolean_display_never_leak(){
+    for display in [None,Some(json!(false)),Some(Value::Null),Some(json!("true")),Some(json!(1)),Some(json!({})),Some(json!([]))]{
+        let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+        let assistant=json!({"role":"assistant","timestamp":100,"content":"before"});
+        agent.observe(&native::Event::Record(json!({"type":"message_start","message":assistant})));
+        let mut message=json!({"role":"custom","customType":"secret-type","content":"hidden-secret-text","details":{"secret":"hidden-secret-details"},"timestamp":101});
+        if let Some(display)=display{message["display"]=display;}
+        for kind in ["message_start","message_update","message_end"]{
+            agent.observe(&native::Event::Record(json!({"type":kind,"message":message})));
+            assert!(!agent.transcript().to_string().contains("hidden-secret"));
+            assert!(!String::from_utf8(agent.journal.snapshot()).unwrap().contains("secret"));
+        }
+        agent.observe(&native::Event::Record(json!({"type":"message_end","message":{"role":"assistant","timestamp":100,"content":"after","stopReason":"stop"}})));
+        let (_,value)=agent.journal.entity("message","m1").unwrap();assert_eq!(value["content"][0]["text"],"after");assert_eq!(value["final"],true);
+        assert!(agent.journal.entity("message","m2").is_none(),"ignored custom start must not split the next assistant end");
+    }
+}
+#[test]
+fn live_custom_display_true_keeps_existing_visible_message_projection(){
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    let message=json!({"role":"custom","customType":"fixture","display":true,"content":"visible custom text","timestamp":101});
+    for kind in ["message_start","message_end"]{agent.observe(&native::Event::Record(json!({"type":kind,"message":message})));}
+    let (_,value)=agent.journal.entity("message","m1").expect("displayed live custom stays a message");
+    assert_eq!(value["role"],"custom");assert_eq!(value["content"][0]["text"],"visible custom text");assert_eq!(value["final"],true);
+    assert!(agent.transcript().to_string().contains("visible custom text"));assert!(agent.journal.entity("message","m2").is_none());
+}
 fn saved_custom_history(rows:Vec<Value>)->(tempfile::TempDir,history::Tail){
     let root=tempfile::tempdir().unwrap();let file=root.path().join("fixture.jsonl");
     let header=json!({"type":"session","version":3,"id":"custom-fixture"});

@@ -8,8 +8,10 @@ workspace through reliable public primitives, without changing the host or endan
 Pi's bounded restored tail now includes parent-chain `custom_message` records only when `display` is
 boolean true. They share existing count/byte/entity bounds, render as dim notices with Pi's default
 `[customType]` label and text-only content, and never inflate the earlier-standard-message omission count.
-Fixtures cover strict filtering, abandoned branches, order, compaction and bounds. Native extension renderers
-and live custom-message filtering remain outside this restore-only change. See `research/pi-resume-history-tail.md`.
+Fixtures cover strict filtering, abandoned branches, order, compaction and bounds. A separately approved
+live-path follow-up also suppresses custom records unless display is boolean true, before text/details enter
+items or transcript; displayed live messages keep their existing presentation. Native extension renderers
+remain outside this change. See `research/pi-resume-history-tail.md`.
 Nothing installed; risky-bridge review and the parent's merge gate remain separate.
 
 ## Herdr spawn-size wire fix (2026-12-08, candidate)
