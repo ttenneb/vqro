@@ -1526,7 +1526,19 @@ New row types, components and view kinds are progressive enhancements: every cli
   `multiline: true`) so they can still send. Clients draw the draft (or placeholder) and a control line: each
   control's choices (a select opens its options; a chips row shows each chip, the checked one is the default) and
   Send. Choices and the draft are client-local per row `id` until Send, which invokes `command` with `args`, the
-  controls' values (by `arg`) and `text`; the draft clears only after a successful reply. The Rust TUI puts
+  controls' values (by `arg`) and `text`; the draft clears only after a successful command reply.
+  Sending is client-local, with no wire change: on submit immediately show **Sending…** in the composer's dim
+  hint/controls line, retaining the draft, target and control values. That composer is read-only until the reply;
+  repeat Enter, Send clicks and `client.composer send` are refused with “still sending…”, never another invoke.
+  Other panes, navigation and recovery keys remain live; the UI does not wait synchronously. An error ends
+  Sending, retains the unchanged editable draft and shows the error. A disconnect, core restart or reply timeout
+  ends Sending and retains the editable draft with **Outcome unknown — not resent**; late replies from the old
+  connection cannot clear it or apply reply hints. Nothing automatically replays a send. Sending is not a claim
+  of sent/delivered/accepted: only the command's actual reply reports the outcome (D10). If an OK reply supplies
+  a nonempty string `message`, `notice`, `status` or `outcome` (in that order), show that text in place of Sending
+  until the next keypress in that composer. Unknown outcome strings remain readable as supplied, not promoted
+  to delivery claims; a popup-only reply has no fabricated send status.
+  The Rust TUI puts
   full-width rules above and below the draft: `accent` while editing, `border` otherwise. Draft text uses `text`,
   the placeholder uses `dim`, and a single dim controls line sits below the bottom rule (including Send when
   present); its key hint appears only while editing. Other clients may present the same controls differently.

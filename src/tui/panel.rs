@@ -742,6 +742,8 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
     use crate::ui_model::composer;
     let fresh;
     let (c, editing) = match comp { Some(c) => c, None => { fresh = composer::Composer::new(item); (&fresh, false) } };
+    let item = c.sending.as_ref().unwrap_or(item);
+    let editing = editing && c.sending.is_none();
     if row.width < 2 || row.height == 0 { return; }
     // In a clipped/tiny area prefer one draft line to controls, but never draw
     // beyond the supplied rectangle. Normally: top + draft + bottom + controls.
@@ -797,6 +799,11 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
     let y = bottom_y + 1;
     if y >= row.bottom() { return; }
     let mut x = row.x + 1;
+    if let Some(status) = c.status() {
+        let w = icons::width(status).min(row.right().saturating_sub(x));
+        buf.set_string(x, y, truncate(status, w as usize), pal.style(Some("dim")));
+        x = x.saturating_add(w + 1);
+    }
     let controls = composer::controls(item);
     let mut b = 0usize;
     let mut button = |label: String, x: &mut u16, buf: &mut Buffer, hits: &mut Hits| {
@@ -843,7 +850,7 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
         (false, false) => "Enter send · Alt-Enter new line",
     };
     let hw = icons::width(send);
-    if editing && x.saturating_add(hw) < row.right() { buf.set_string(row.right() - hw, y, send, pal.style(Some("dim"))); }
+    if editing && c.status().is_none() && x.saturating_add(hw) < row.right() { buf.set_string(row.right() - hw, y, send, pal.style(Some("dim"))); }
 }
 
 /// Shared markdown tags contain only semantic roles and attributes. Keep text/message/fold rendering identical.
@@ -1242,6 +1249,30 @@ mod tests {
             if buf[(x, 3)].symbol() != " " { assert_eq!(buf[(x, 3)].fg, pal.dim, "control cell {x}"); }
         }
         assert!(hits.chips.iter().all(|(r, _, _)| r.y == 3 && r.height == 1));
+    }
+
+    #[test]
+    fn composer_sending_is_dim_keeps_target_and_draft_and_hides_edit_cursor() {
+        let item = composer_fixture();
+        let mut c = crate::ui_model::composer::Composer::new(&item);
+        c.editor = crate::ui_model::composer::Editor::new("pending draft", None, None);
+        c.sending = Some(item.clone());
+        let changed = json!({"type":"composer","placeholder":"Different target","controls":[]});
+        let pal = Palette::default();
+        let row = Rect::new(0, 0, 140, 4);
+        let mut buf = Buffer::empty(row);
+        draw_composer(&mut buf, row, &changed, true, 0, 0, &mut Hits::default(), &pal, &Icons::default(), Some((&c, true)));
+        assert!(buffer_line(&buf, row, 1).contains("pending draft"));
+        let controls = buffer_line(&buf, row, 3);
+        assert!(controls.contains("Sending… Input: auto"), "{controls}");
+        assert!(!controls.contains("Enter send"));
+        for x in 1..9 { assert_eq!(buf[(x, 3)].fg, pal.dim); }
+        assert!(!buf.content.iter().any(|c| c.modifier.contains(Modifier::REVERSED)), "no editing cursor while read-only");
+        assert_eq!(buf[(0, 0)].fg, pal.border);
+        // Status is prioritized in narrow panes even when no controls fit.
+        let mut small = Buffer::empty(Rect::new(0, 0, 12, 4));
+        draw_composer(&mut small, Rect::new(0, 0, 12, 4), &item, false, 0, 0, &mut Hits::default(), &pal, &Icons::default(), Some((&c, false)));
+        assert!(buffer_line(&small, Rect::new(0, 0, 12, 4), 3).contains("Sending…"));
     }
 
     #[test]

@@ -255,6 +255,12 @@ mod wrap_tests {
 pub struct Composer {
     pub editor: Editor,
     pub values: BTreeMap<String, Value>,
+    /// Frozen row while its command awaits a reply; draft and controls are read-only.
+    pub sending: Option<Value>,
+    /// Client-assigned fence for replies from an earlier send (never reused when a row is replaced).
+    pub send_id: u64,
+    /// Reply text or a failed/unknown outcome stays beside the draft until the next composer key.
+    pub notice: Option<String>,
 }
 
 impl Composer {
@@ -269,7 +275,11 @@ impl Composer {
                 values.insert(arg.to_string(), v);
             }
         }
-        Composer { editor: Editor::new(row["prefill"].as_str().unwrap_or(""), row["max_bytes"].as_u64(), row["submit"].as_str()), values }
+        Composer { editor: Editor::new(row["prefill"].as_str().unwrap_or(""), row["max_bytes"].as_u64(), row["submit"].as_str()), values, ..Self::default() }
+    }
+
+    pub fn status(&self) -> Option<&str> {
+        if self.sending.is_some() { Some("Sending…") } else { self.notice.as_deref() }
     }
 
     /// The arguments Send invokes the row's command with: its `args`, the controls' values, then `text`.
@@ -279,6 +289,12 @@ impl Composer {
         args["text"] = json!(self.editor.string());
         args
     }
+}
+
+/// Display only text actually supplied by a command, never infer delivery from an OK reply.
+pub fn reply_text(reply: &Value) -> Option<String> {
+    ["message", "notice", "status", "outcome"].into_iter()
+        .find_map(|key| reply[key].as_str().filter(|s| !s.trim().is_empty()).map(String::from))
 }
 
 /// A composer row's controls: `select` and `chips` rows with an `arg`, and `button`s with a `command` (feature
@@ -318,4 +334,21 @@ pub fn buttons(row: &Value) -> Vec<Button> {
     // Send, unless the row hides it (`send_button: false`: Enter still sends).
     if row["send_button"] != false { out.push(Button::Send); }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_status_is_supplied_text_not_an_inferred_delivery_claim() {
+        for (reply, expected) in [
+            (json!({"outcome":"dispatched"}), Some("dispatched")),
+            (json!({"outcome":"unknown"}), Some("unknown")),
+            (json!({"message":"native message","status":"accepted"}), Some("native message")),
+            (json!({"message":" ","notice":"notice","outcome":"accepted"}), Some("notice")),
+            (json!({"status":{"state":"accepted"}}), None),
+            (json!({"client":{"popup":{"view":"choose"}}}), None),
+        ] { assert_eq!(reply_text(&reply).as_deref(), expected); }
+    }
 }
