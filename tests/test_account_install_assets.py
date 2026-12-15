@@ -17,14 +17,13 @@ from vqro_packages import package_files, copy_packages
 class AccountInstallAssets(unittest.TestCase):
     def test_windows_preflight_and_copy_share_complete_native_account_inventory(self):
         script=(ROOT/'scripts/dev-install.ps1').read_text(encoding='utf-8')
-        helper=script.split('function Get-PythonPackageFiles($Package) {',1)[1].split('function Find-Python',1)[0]
-        self.assertIn("'vqro_packages.py'",helper)
-        self.assertIn("'--package', $Package.Name",helper)
+        self.assertIn("'scripts/install_extensions.py'), '--platform', 'windows', '--check', $extensions",script)
+        self.assertIn("'scripts/install_extensions.py'), '--platform', 'windows', $extensions",script)
         assets=[p.name for p in package_files(ROOT/'extensions','pi_accounts') if p.suffix!='.py']
         self.assertEqual(set(assets),{'index.mjs','provider.mjs','limit_messages.json'})
-        self.assertEqual(script.count('Get-PythonPackageFiles $package'),2)
-        self.assertIn("foreach ($file in @(Get-PythonPackageFiles $package)) {\n            Assert-PlainPath (Join-Path $destination $file.Name) 'File'",script)
-        self.assertIn('Get-PythonPackageFiles $package |\n            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $destination -Force }',script)
+        mapping=json.loads((ROOT/'scripts/extension-install-map.json').read_text())['files']
+        for name in assets:
+            self.assertIn({'source':'extensions/pi_accounts/'+name,'destination':'pi_accounts/'+name},mapping)
         with tempfile.TemporaryDirectory(prefix='vq-account-install-') as temporary:
             layout=Path(temporary)/'extensions';layout.mkdir()
             home=Path(temporary)/'home';home.mkdir()
@@ -82,15 +81,15 @@ class AccountInstallAssets(unittest.TestCase):
 
     def test_windows_inventory_bootstrap_precedes_first_preflight_call(self):
         script=(ROOT/'scripts/dev-install.ps1').read_text(encoding='utf-8')
-        first=script.index('foreach ($file in @(Get-PythonPackageFiles $package))')
+        first=script.index("'scripts/install_extensions.py'), '--platform', 'windows', '--check'")
         self.assertLess(script.index('$python = Find-Python'),first)
         self.assertLess(script.index('assert sys.version_info >= (3, 11)'),first)
-        self.assertLess(script.index("'extensions/vqro_packages.py'), (Join-Path $root 'extensions'), '--check'"),first)
+        self.assertLess(first,script.index('$messages = & cargo build'))
 
     def test_unix_inventory_check_precedes_first_destination_write(self):
         script=(ROOT/'scripts/dev-install.sh').read_text(encoding='utf-8')
-        self.assertLess(script.index('python3 extensions/vqro_packages.py extensions --check'),
-            script.index('mkdir -p "$HOME/.local/share/vqro/extensions"'))
+        self.assertLess(script.index('python3 scripts/install_extensions.py --platform unix --check'),
+            script.index('python3 scripts/install_extensions.py --platform unix "$HOME'))
 
     def test_missing_asset_package_or_marker_refuses_before_copy(self):
         for marker in ('absent-package','absent-marker'):
@@ -114,8 +113,8 @@ class AccountInstallAssets(unittest.TestCase):
     def test_unix_package_marker_and_nonpython_assets_are_installed(self):
         self.assertTrue((ROOT/'extensions/pi_accounts/__init__.py').is_file())
         script=(ROOT/'scripts/dev-install.sh').read_text(encoding='utf-8')
-        self.assertIn('python3 extensions/vqro_packages.py extensions --check',script)
-        self.assertIn('python3 extensions/vqro_packages.py extensions --copy-to',script)
+        self.assertIn('python3 scripts/install_extensions.py --platform unix --check',script)
+        self.assertIn('python3 scripts/install_extensions.py --platform unix "$HOME',script)
 
 
 if __name__=='__main__':unittest.main()

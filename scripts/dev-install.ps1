@@ -26,15 +26,6 @@ if (-not $PSCmdlet.ShouldProcess($BinDir, 'Build and install vqro and bundled ex
 # One consent scope: required backup/copy operations cannot be individually skipped.
 $ConfirmPreference = 'None'
 
-function Get-PythonPackageFiles($Package) {
-    # Same code/data inventory as Unix installation and isolated e2e layouts.
-    $source = Join-Path $root 'extensions'
-    $inventory = Invoke-Python -Arguments @((Join-Path $source 'vqro_packages.py'), $source, '--package', $Package.Name)
-    foreach ($relative in @($inventory | ConvertFrom-Json)) {
-        Get-Item -LiteralPath (Join-Path $source $relative)
-    }
-}
-
 function Find-Python {
     if ($env:VQRO_PYTHON) {
         if ($env:VQRO_PYTHON -match '(?i)[\\/]WindowsApps[\\/]') { throw 'VQRO_PYTHON points to a WindowsApps stub.' }
@@ -210,26 +201,10 @@ try {
     foreach ($file in @('defaults.json', 'tests.json', 'optional/rex/rex.json', 'optional/rex/README.md', 'tier1/vqro-pull.ts', 'clients/text.json')) {
         Assert-PlainPath (Join-Path $extensions $file) 'File'
     }
-    foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root 'extensions') -Filter '*.py' -File) {
-        Assert-PlainPath (Join-Path $extensions $file.Name) 'File'
-    }
-    foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root 'extensions/manifests') -Filter '*.json' -File) {
-        Assert-PlainPath (Join-Path (Join-Path $extensions 'manifests') $file.Name) 'File'
-    }
-    foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root 'extensions/clients') -Filter '*.py' -File) {
-        Assert-PlainPath (Join-Path (Join-Path $extensions 'clients') $file.Name) 'File'
-    }
     $python = Find-Python
     Invoke-Python -Arguments @('-c', 'import sys; assert sys.version_info >= (3, 11), "Python 3.11+ required"')
-    Invoke-Python -Arguments @((Join-Path $root 'extensions/vqro_packages.py'), (Join-Path $root 'extensions'), '--check')
-    foreach ($package in Get-ChildItem -LiteralPath (Join-Path $root 'extensions') -Directory) {
-        if (-not (Test-Path -LiteralPath (Join-Path $package.FullName '__init__.py'))) { continue }
-        $destination = Join-Path $extensions $package.Name
-        Assert-PlainPath $destination
-        foreach ($file in @(Get-PythonPackageFiles $package)) {
-            Assert-PlainPath (Join-Path $destination $file.Name) 'File'
-        }
-    }
+    # The same explicit source/destination map as Unix/macOS; no source globbing.
+    Invoke-Python -Arguments @((Join-Path $root 'scripts/install_extensions.py'), '--platform', 'windows', '--check', $extensions)
     Assert-Separate $BinDir $root
     Assert-Separate $extensions $root
     Assert-Separate $backupRoot $root
@@ -357,38 +332,10 @@ try {
 
     [IO.Directory]::CreateDirectory($extensions) | Out-Null
     [IO.Directory]::CreateDirectory($BinDir) | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $root 'extensions') -Filter '*.py' -File |
-        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $extensions -Force }
-    Copy-Item -LiteralPath (Join-Path $root 'extensions/defaults.json') -Destination $extensions -Force
-    $manifests = Join-Path $extensions 'manifests'
-    [IO.Directory]::CreateDirectory($manifests) | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $root 'extensions/manifests') -Filter '*.json' -File |
-        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $manifests -Force }
+    Invoke-Python -Arguments @((Join-Path $root 'scripts/install_extensions.py'), '--platform', 'windows', $extensions)
     Invoke-Python -Arguments @((Join-Path $root 'scripts/install_extension_tests.py'), $extensions)
     Invoke-Python -Arguments @((Join-Path $root 'scripts/install_observer_assets.py'), '--binary', $artifacts['vqro-session-report'], $extensions)
-    $rex = Join-Path $extensions 'optional/rex'
-    [IO.Directory]::CreateDirectory($rex) | Out-Null
-    foreach ($file in @('rex.json', 'README.md')) {
-        Copy-Item -LiteralPath (Join-Path (Join-Path $root 'extensions/optional/rex') $file) -Destination $rex -Force
-    }
-    $tier1 = Join-Path $extensions 'tier1'
-    [IO.Directory]::CreateDirectory($tier1) | Out-Null
-    Copy-Item -LiteralPath (Join-Path $root 'integrations/pi/vqro-pull.ts') -Destination $tier1 -Force
-    $clients = Join-Path $extensions 'clients'
-    [IO.Directory]::CreateDirectory($clients) | Out-Null
-    Get-ChildItem -LiteralPath (Join-Path $root 'extensions/clients') -Filter '*.py' -File |
-        ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $clients -Force }
-    Copy-Item -LiteralPath (Join-Path $root 'extensions/clients/text.json') -Destination $clients -Force
-    foreach ($package in Get-ChildItem -LiteralPath (Join-Path $root 'extensions') -Directory) {
-        if (-not (Test-Path -LiteralPath (Join-Path $package.FullName '__init__.py'))) { continue }
-        $destination = Join-Path $extensions $package.Name
-        if ($package.Name -eq 'pi_bridge' -and (Test-Path -LiteralPath $destination)) {
-            Remove-Item -LiteralPath $destination -Recurse -Force
-        }
-        [IO.Directory]::CreateDirectory($destination) | Out-Null
-        Get-PythonPackageFiles $package |
-            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $destination -Force }
-    }
+    # Optional rex, tier1 assets, clients and packages were published by the map.
     foreach ($name in $names) {
         $source = $artifacts[$name]
         $destination = Join-Path $BinDir "$name.exe"

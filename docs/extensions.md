@@ -377,6 +377,40 @@ RSS uses 25% and 10 MiB, size growth uses 2×. Absolute defaults are 170 ms inte
 and warns, without pretending that one noisy sample proves a regression. Functional correctness, rendering
 and real agent profiles remain outside this report; use integration checks for functional failures.
 
+## Bundled source layout and installation
+
+`scripts/extension-install-map.json` is the version-1 explicit source → installed-path inventory used by both
+`dev-install.sh` (Linux/macOS) and `dev-install.ps1` (Windows). Paths are repository-relative sources and
+extensions-root-relative destinations, written with `/`; optional `platforms` selects `unix` or `windows`.
+No glob discovers shipped code. When adding or moving bundled source, update the map explicitly. Tests and
+observer/native assets retain their dedicated installers; sealed filenames and package censuses are unchanged.
+The Windows map intentionally retains its existing asset selection; this preparation does not add Windows
+qualification or change unsupported surfaces.
+
+`python3 scripts/install_extensions.py --check DIR` validates without writing. Publication stages a complete
+copy beside DIR, preserving unrelated plain files, then renames with rollback; failed rollback retains the
+previous complete tree in `.extension-install-*/previous`. Links/reparse points and wrong output types refuse.
+Like the existing developer installers this requires a single installer/writer; it is not a concurrent installer
+or a crash-durable multi-step release transaction. Native binaries, test suites and observer catalogues keep
+their existing publication/backup rules. Never invoke a developer installer against live data without approval.
+
+All current map rows copy existing bytes to existing flat paths. Future owner-by-owner moves may retain a flat
+compatibility entry using `{"entry":"owner-name/main.py","destination":"old_program.py"}` alongside the mapped
+new source. No such row is active yet. The generated launcher executes in-process, retaining native argv and
+stdin lifetime monitoring; it prepends the entry's private directory, `sdk/`, `shared/` and the installed root
+before the interpreter's stdlib, not cwd, user site or `PYTHONPATH`. The same bootstrap handles flat targets and
+kebab-case owner folders without shell commands or symlinks. It also supports legacy module imports. A moved
+program's declaration should continue using its retained launcher until an explicit, previewed path transaction
+chooses a new entry; merely moving a source never edits saved declarations or native restore records.
+
+Folder metadata needs no new manifest execution field. Set the **declaration** `manifest` to
+`"owner-name/manifest.json"` (including in `defaults.json`); the existing defaults mechanism forwards it unchanged.
+Keep `argv` explicit. Flat declarations without `manifest` retain today's conventional lookup, and absolute/custom
+manifest paths retain their existing semantics. Manifests remain descriptive, never a second launch authority.
+The install map and Python launcher are not used by the core's built-in badge/prefix, undo, reset or safe mode.
+Native Windows/macOS execution of this preparation remains unverified; private path/argv fixtures are not native
+platform qualification.
+
 ## A manifest is data, never an executable probe
 
 Each bundled extension has UTF-8 JSON at `extensions/manifests/<name>.json`. The supervisor looks for
@@ -447,7 +481,7 @@ read errors and budget omissions appear as `manifest_error`. The supervisor neve
 it does or obtain a version. Reconciliation and `extension.list` check file stamps; snapshots reuse the last
 observed cache. Editing a file is seen on the next list refresh; there is no background watcher.
 
-`scripts/dev-install.sh` copies the bundled manifest directory with the extension code. This guide does not
+`scripts/dev-install.sh` copies the explicitly mapped bundled manifests with the extension code. This guide does not
 change the rule that a live install/restart requires the human's approval. Development tests use private state,
 endpoints, HOME and backend sessions. The pty regression in `tests/e2e_tui_providers.py` emits rendered wide/narrow
 captures and checks controls against private providers; its injected missing-program failure is intentional.

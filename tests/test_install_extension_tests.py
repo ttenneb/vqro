@@ -281,7 +281,8 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             self.assertEqual(checked.returncode, 0, checked.stderr)
             self.assertEqual(list(home.iterdir()), [])
         script = (ROOT / "scripts/dev-install.sh").read_text(encoding="utf-8")
-        self.assertLess(script.index("install_extension_tests.py --check"), script.index("cp extensions/"))
+        self.assertLess(script.index("install_extension_tests.py --check"),
+                        script.index('install_extensions.py --platform unix "$HOME'))
 
     def test_bad_mapping_preflight_preserves_existing_suite(self):
         with tempfile.TemporaryDirectory(prefix="vqro-test-invalid-") as temporary:

@@ -1046,3 +1046,20 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   declaration writes explicitly reject deferred durability instead of silently upgrading. Private RED/green,
   gated-flush/undo and killed-child regressions preserve the exact durable index snapshot while only pending
   navigation is lost; reply projection and requested durability share the adoption cut.
+
+## Extension folders: preparation only, no source moves (2026-12-15)
+
+- Both developer installers use one explicit versioned source/destination map for bundled Python, manifests,
+  clients, optional examples and existing package/terminal-plugin files. Today's per-platform output remains
+  unchanged; tests and observer/native assets retain their dedicated installers and exact closures.
+- A small dormant compatibility-launcher generator supplies deterministic private/SDK/shared/root imports,
+  literal argv and the existing stdin lifetime channel. No launcher is emitted for today's flat tree.
+- Existing declaration `manifest` paths already support owner folders and custom absolute paths, including
+  defaults pass-through; regression coverage proves this rather than introducing executable manifest fields.
+  Recovery has no map/bootstrap dependency. Code/data publication stages beside the destination and rolls back
+  on rename failure, retaining a complete backup if rollback itself fails; native installer backup rules remain.
+- RED-first private regressions compare every installed byte against legacy Linux/macOS and Windows selection,
+  exercise generated folder/flat launchers, hostile cwd/PYTHONPATH, spaces/non-ASCII/native argv and rollback
+  controls. A private full Unix copy-step rehearsal uses stub build/products, never a live core/backend.
+  Native Windows/macOS execution remains unverified. Gate receipts accompany the owning stream's report.
+  Details: `extensions.md`, `tests/test_extension_install_map.py`, `tests/extension_folder_manifests.rs`.

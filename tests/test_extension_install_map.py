@@ -1,0 +1,237 @@
+"""Private copy/launcher controls; no build, installed core, backend or native runtime."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_installer():
+    spec = importlib.util.spec_from_file_location('extension_install_map', ROOT / 'scripts/install_extensions.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def legacy_files(platform):
+    files = {p.relative_to(ROOT).as_posix(): p.relative_to(ROOT / 'extensions').as_posix()
+             for pattern in ('*.py', 'manifests/*.json', 'clients/*.py')
+             for p in (ROOT / 'extensions').glob(pattern)}
+    for relative in ('defaults.json', 'clients/text.json', 'optional/rex/rex.json', 'optional/rex/README.md'):
+        files['extensions/' + relative] = relative
+    spec = importlib.util.spec_from_file_location('packages', ROOT / 'extensions/vqro_packages.py')
+    packages = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packages)
+    for path in packages.package_files(ROOT / 'extensions'):
+        files['extensions/' + path.as_posix()] = path.as_posix()
+    files['integrations/pi/vqro-pull.ts'] = 'tier1/vqro-pull.ts'
+    if platform == 'unix':
+        files['integrations/pi/vqro-testing.ts'] = 'tier1/vqro-testing.ts'
+        files['integrations/pi/skills/vqro-setup-testing/SKILL.md'] = 'tier1/skills/vqro-setup-testing/SKILL.md'
+    return files
+
+
+def tree(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+
+
+class ExtensionInstallMap(unittest.TestCase):
+    def test_current_outputs_are_byte_identical_to_legacy_selection_on_both_platforms(self):
+        installer = load_installer()
+        for platform in ('unix', 'windows'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                before, after = root / 'before', root / 'after'
+                expected = legacy_files(platform)
+                for source, destination in expected.items():
+                    output = before / destination
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(ROOT / source, output)
+                installer.install(ROOT, after, platform=platform)
+                self.assertEqual(tree(before), tree(after))
+                rows = installer.inventory(ROOT, platform=platform)
+                self.assertEqual([(r['destination'], r['source']) for r in rows],
+                                 sorted((destination, source) for source, destination in expected.items()))
+
+    def test_check_is_read_only_and_unknown_files_do_not_ship(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / 'source'
+            (source / 'scripts').mkdir(parents=True)
+            (source / 'extensions').mkdir()
+            (source / 'extensions/known.py').write_text('known')
+            (source / 'extensions/unknown.py').write_text('not shipped')
+            (source / 'scripts/extension-install-map.json').write_text(json.dumps({
+                'version': 1, 'files': [{'source': 'extensions/known.py', 'destination': 'known.py'}],
+                'replace_directories': []}))
+            destination = root / 'absent'
+            installer.install(source, destination, check=True)
+            self.assertFalse(destination.exists())
+            installer.install(source, destination)
+            self.assertEqual(tree(destination), {'known.py': b'known'})
+
+    def test_copy_and_publication_failures_restore_complete_tree(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / 'extensions'
+            destination.mkdir()
+            (destination / 'custom').write_text('keep unrelated')
+            (destination / 'tabs.py').write_text('previous')
+            before = tree(destination)
+            with mock.patch.object(installer.shutil, 'copy2', side_effect=OSError('copy control')):
+                with self.assertRaisesRegex(OSError, 'copy control'):
+                    installer.install(ROOT, destination)
+            self.assertEqual(tree(destination), before)
+            rename = Path.rename
+            def fail_publish(source, target):
+                if source.name == 'staged':
+                    raise OSError('publish control')
+                return rename(source, target)
+            with mock.patch.object(Path, 'rename', fail_publish):
+                with self.assertRaisesRegex(OSError, 'publish control'):
+                    installer.install(ROOT, destination)
+            self.assertEqual(tree(destination), before)
+            self.assertEqual(list(destination.parent.iterdir()), [destination])
+
+    def test_invalid_mapping_paths_collisions_and_links_refuse_before_writes(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'source'
+            (source / 'scripts').mkdir(parents=True)
+            (source / 'code.py').write_text('ok')
+            for files in ([{'source': '../escape', 'destination': 'code.py'}],
+                          [{'source': 'code.py', 'destination': '../escape'}],
+                          [{'source': 'code.py', 'destination': 'A.py'},
+                           {'source': 'code.py', 'destination': 'a.py'}]):
+                (source / 'scripts/extension-install-map.json').write_text(json.dumps({
+                    'version': 1, 'files': files, 'replace_directories': []}))
+                destination = Path(temporary) / 'absent'
+                with self.assertRaises(ValueError):
+                    installer.install(source, destination)
+                self.assertFalse(destination.exists())
+
+    def test_launcher_flat_and_folder_imports_ignore_cwd_and_pythonpath(self):
+        installer = load_installer()
+        for entry in ('program.py', 'owner-name/main.py'):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory(prefix='vq map é ') as temporary:
+                root = Path(temporary)
+                ext = root / 'extensions'
+                ext.mkdir()
+                for directory, module, value in (('sdk', 'sdk_probe', 'sdk'), ('shared', 'shared_probe', 'shared')):
+                    (ext / directory).mkdir()
+                    (ext / directory / (module + '.py')).write_text('VALUE = ' + repr(value))
+                target = ext / entry
+                target.parent.mkdir(parents=True, exist_ok=True)
+                (target.parent / 'private_probe.py').write_text('VALUE = "private"')
+                target.write_text('import sdk_probe, shared_probe, private_probe, sys, json\n'
+                                  'print(json.dumps([sdk_probe.VALUE, shared_probe.VALUE, private_probe.VALUE, sys.argv[1:]]))\n')
+                launcher = ext / 'legacy.py'
+                launcher.write_text(installer.launcher(entry))
+                hostile = root / 'hostile'
+                hostile.mkdir()
+                for name in ('sdk_probe', 'pathlib'):
+                    (hostile / (name + '.py')).write_text('raise AssertionError("cwd/PYTHONPATH imported")')
+                result = subprocess.run([sys.executable, '-B', str(launcher), 'space é', 'quote"', 'back\\slash'],
+                    cwd=hostile, env={'HOME': str(root), 'PATH': os.defpath, 'PYTHONPATH': str(hostile)},
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), ['sdk', 'shared', 'private', ['space é', 'quote"', 'back\\slash']])
+
+    def test_generated_map_launcher_executes_and_is_importable(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory(prefix='vq map é ') as temporary:
+            root = Path(temporary)
+            (root / 'scripts').mkdir()
+            (root / 'product.py').write_text('from dataclasses import dataclass\n@dataclass\nclass Result:\n value: str = "folder"\n')
+            (root / 'scripts/extension-install-map.json').write_text(json.dumps({
+                'version': 1, 'files': [
+                    {'source': 'product.py', 'destination': 'owner-name/main.py'},
+                    {'entry': 'owner-name/main.py', 'destination': 'legacy.py'}],
+                'replace_directories': []}))
+            destination = root / 'installed'
+            installer.install(root, destination)
+            self.assertEqual((destination / 'legacy.py').read_text(), installer.launcher('owner-name/main.py'))
+            result = subprocess.run([sys.executable, '-B', '-I', '-c',
+                'import sys;sys.path.insert(0,sys.argv[1]);import legacy;assert legacy.Result().value == "folder"',
+                str(destination)], env={'HOME': str(root), 'PATH': os.defpath},
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_folder_launcher_keeps_managed_stdin_lifetime(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'owner-name').mkdir()
+            (root / 'sdk').mkdir()
+            for name in ('vqro_ext.py', 'vqro_transport.py', 'vqro_extension_names.py'):
+                shutil.copy2(ROOT / 'extensions' / name, root / 'sdk' / name)
+            (root / 'owner-name/main.py').write_text(
+                'print("ready", flush=True)\nimport vqro_ext, time\ntime.sleep(30)\n')
+            (root / 'legacy.py').write_text(installer.launcher('owner-name/main.py'))
+            process = subprocess.Popen([sys.executable, '-B', str(root / 'legacy.py')],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env={'HOME': str(root), 'PATH': os.defpath, 'VQRO_EXTENSION_LIFETIME': 'stdin'})
+            try:
+                # Closing the lifetime channel must terminate the same interpreter,
+                # not an orphan target or a bootstrap that replays/reconnects.
+                stdout, stderr = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 0, stderr)
+                self.assertIn(b'ready', stdout)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+
+    def test_wrong_destination_types_and_links_refuse_in_check_mode(self):
+        from test_install_extension_tests import symlink_or_skip
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            destination = root / 'extensions'
+            destination.mkdir()
+            (destination / 'tabs.py').mkdir()
+            with self.assertRaisesRegex(ValueError, 'output is not a file'):
+                installer.install(ROOT, destination, check=True)
+            (destination / 'tabs.py').rmdir()
+            outside = root / 'outside'
+            outside.mkdir()
+            symlink_or_skip(self, destination / 'sdk', outside, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'linked install path'):
+                installer.install(ROOT, destination, check=True)
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_failed_rollback_retains_previous_complete_tree(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / 'extensions'
+            destination.mkdir()
+            (destination / 'custom').write_text('previous complete tree')
+            rename = Path.rename
+            def fail_publish_and_restore(source, target):
+                if source.name in ('staged', 'previous'):
+                    raise OSError('rollback control')
+                return rename(source, target)
+            with mock.patch.object(Path, 'rename', fail_publish_and_restore):
+                with self.assertRaisesRegex(OSError, 'rollback control'):
+                    installer.install(ROOT, destination)
+            backup, = destination.parent.glob('.extension-install-*/previous/custom')
+            self.assertEqual(backup.read_text(), 'previous complete tree')
+
+    def test_installers_use_map_and_no_source_globs(self):
+        for filename in ('dev-install.sh', 'dev-install.ps1'):
+            script = (ROOT / 'scripts' / filename).read_text()
+            self.assertIn('install_extensions.py', script)
+            self.assertNotIn('cp extensions/*.py', script)
+            self.assertNotIn("-Filter '*.py'", script)
+
+
+if __name__ == '__main__':
+    unittest.main()

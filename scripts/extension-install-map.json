@@ -1,0 +1,630 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "source": "extensions/account_credentials.py",
+      "destination": "account_credentials.py"
+    },
+    {
+      "source": "extensions/accounts.py",
+      "destination": "accounts.py"
+    },
+    {
+      "source": "extensions/accounts_claude.py",
+      "destination": "accounts_claude.py"
+    },
+    {
+      "source": "extensions/accounts_codex_logins.py",
+      "destination": "accounts_codex_logins.py"
+    },
+    {
+      "source": "extensions/accounts_cutover.py",
+      "destination": "accounts_cutover.py"
+    },
+    {
+      "source": "extensions/accounts_dispatch.py",
+      "destination": "accounts_dispatch.py"
+    },
+    {
+      "source": "extensions/accounts_form.py",
+      "destination": "accounts_form.py"
+    },
+    {
+      "source": "extensions/accounts_keychain.py",
+      "destination": "accounts_keychain.py"
+    },
+    {
+      "source": "extensions/accounts_keychain_helper.py",
+      "destination": "accounts_keychain_helper.py"
+    },
+    {
+      "source": "extensions/accounts_pi.py",
+      "destination": "accounts_pi.py"
+    },
+    {
+      "source": "extensions/accounts_policy.py",
+      "destination": "accounts_policy.py"
+    },
+    {
+      "source": "extensions/agent_integrations.py",
+      "destination": "agent_integrations.py"
+    },
+    {
+      "source": "extensions/agent_integrations_assets.py",
+      "destination": "agent_integrations_assets.py"
+    },
+    {
+      "source": "extensions/agent_integrations_files.py",
+      "destination": "agent_integrations_files.py"
+    },
+    {
+      "source": "extensions/agent_integrations_installed.py",
+      "destination": "agent_integrations_installed.py"
+    },
+    {
+      "source": "extensions/agent_integrations_json.py",
+      "destination": "agent_integrations_json.py"
+    },
+    {
+      "source": "extensions/agent_integrations_store.py",
+      "destination": "agent_integrations_store.py"
+    },
+    {
+      "source": "extensions/agent_launch.py",
+      "destination": "agent_launch.py"
+    },
+    {
+      "source": "extensions/agent_request_routes.py",
+      "destination": "agent_request_routes.py"
+    },
+    {
+      "source": "extensions/agent_restore.py",
+      "destination": "agent_restore.py"
+    },
+    {
+      "source": "extensions/agent_transcript.py",
+      "destination": "agent_transcript.py"
+    },
+    {
+      "source": "extensions/agent_work.py",
+      "destination": "agent_work.py"
+    },
+    {
+      "source": "extensions/agents.py",
+      "destination": "agents.py"
+    },
+    {
+      "source": "extensions/claude_code.py",
+      "destination": "claude_code.py"
+    },
+    {
+      "source": "extensions/claude_plugin.py",
+      "destination": "claude_plugin.py"
+    },
+    {
+      "source": "extensions/clients/text.json",
+      "destination": "clients/text.json"
+    },
+    {
+      "source": "extensions/clients/text.py",
+      "destination": "clients/text.py"
+    },
+    {
+      "source": "extensions/clients/vqro_client_model.py",
+      "destination": "clients/vqro_client_model.py"
+    },
+    {
+      "source": "extensions/codex.py",
+      "destination": "codex.py"
+    },
+    {
+      "source": "extensions/codex_cutover.py",
+      "destination": "codex_cutover.py"
+    },
+    {
+      "source": "extensions/codex_identity_restore.py",
+      "destination": "codex_identity_restore.py"
+    },
+    {
+      "source": "extensions/codex_plugin.py",
+      "destination": "codex_plugin.py"
+    },
+    {
+      "source": "extensions/codex_restore.py",
+      "destination": "codex_restore.py"
+    },
+    {
+      "source": "extensions/coordination.py",
+      "destination": "coordination.py"
+    },
+    {
+      "source": "extensions/coordination_archive.py",
+      "destination": "coordination_archive.py"
+    },
+    {
+      "source": "extensions/coordination_engine.py",
+      "destination": "coordination_engine.py"
+    },
+    {
+      "source": "extensions/coordination_policy.py",
+      "destination": "coordination_policy.py"
+    },
+    {
+      "source": "extensions/coordination_receipts.py",
+      "destination": "coordination_receipts.py"
+    },
+    {
+      "source": "extensions/coordination_requests.py",
+      "destination": "coordination_requests.py"
+    },
+    {
+      "source": "extensions/coordination_store.py",
+      "destination": "coordination_store.py"
+    },
+    {
+      "source": "extensions/coordination_streams.py",
+      "destination": "coordination_streams.py"
+    },
+    {
+      "source": "extensions/defaults.json",
+      "destination": "defaults.json"
+    },
+    {
+      "source": "extensions/gestures.py",
+      "destination": "gestures.py"
+    },
+    {
+      "source": "extensions/icons.py",
+      "destination": "icons.py"
+    },
+    {
+      "source": "extensions/identity_restore.py",
+      "destination": "identity_restore.py"
+    },
+    {
+      "source": "extensions/identity_restore_builtin.py",
+      "destination": "identity_restore_builtin.py"
+    },
+    {
+      "source": "extensions/identity_restore_runtime.py",
+      "destination": "identity_restore_runtime.py"
+    },
+    {
+      "source": "extensions/identity_saved_file.py",
+      "destination": "identity_saved_file.py"
+    },
+    {
+      "source": "extensions/keys.py",
+      "destination": "keys.py"
+    },
+    {
+      "source": "extensions/links.py",
+      "destination": "links.py"
+    },
+    {
+      "source": "extensions/logs.py",
+      "destination": "logs.py"
+    },
+    {
+      "source": "extensions/manifests/accounts.json",
+      "destination": "manifests/accounts.json"
+    },
+    {
+      "source": "extensions/manifests/agent-integrations.json",
+      "destination": "manifests/agent-integrations.json"
+    },
+    {
+      "source": "extensions/manifests/agent-restore.json",
+      "destination": "manifests/agent-restore.json"
+    },
+    {
+      "source": "extensions/manifests/agents.json",
+      "destination": "manifests/agents.json"
+    },
+    {
+      "source": "extensions/manifests/claude-code.json",
+      "destination": "manifests/claude-code.json"
+    },
+    {
+      "source": "extensions/manifests/codex.json",
+      "destination": "manifests/codex.json"
+    },
+    {
+      "source": "extensions/manifests/coord.json",
+      "destination": "manifests/coord.json"
+    },
+    {
+      "source": "extensions/manifests/coordination.json",
+      "destination": "manifests/coordination.json"
+    },
+    {
+      "source": "extensions/manifests/gestures.json",
+      "destination": "manifests/gestures.json"
+    },
+    {
+      "source": "extensions/manifests/herdr.json",
+      "destination": "manifests/herdr.json"
+    },
+    {
+      "source": "extensions/manifests/icons.json",
+      "destination": "manifests/icons.json"
+    },
+    {
+      "source": "extensions/manifests/keys.json",
+      "destination": "manifests/keys.json"
+    },
+    {
+      "source": "extensions/manifests/links.json",
+      "destination": "manifests/links.json"
+    },
+    {
+      "source": "extensions/manifests/logs.json",
+      "destination": "manifests/logs.json"
+    },
+    {
+      "source": "extensions/manifests/panes.json",
+      "destination": "manifests/panes.json"
+    },
+    {
+      "source": "extensions/manifests/pi.json",
+      "destination": "manifests/pi.json"
+    },
+    {
+      "source": "extensions/manifests/restore.json",
+      "destination": "manifests/restore.json"
+    },
+    {
+      "source": "extensions/manifests/retention.json",
+      "destination": "manifests/retention.json"
+    },
+    {
+      "source": "extensions/manifests/session-observer.json",
+      "destination": "manifests/session-observer.json"
+    },
+    {
+      "source": "extensions/manifests/settings.json",
+      "destination": "manifests/settings.json"
+    },
+    {
+      "source": "extensions/manifests/shell-restore.json",
+      "destination": "manifests/shell-restore.json"
+    },
+    {
+      "source": "extensions/manifests/sidebar.json",
+      "destination": "manifests/sidebar.json"
+    },
+    {
+      "source": "extensions/manifests/tabs.json",
+      "destination": "manifests/tabs.json"
+    },
+    {
+      "source": "extensions/manifests/tasking.json",
+      "destination": "manifests/tasking.json"
+    },
+    {
+      "source": "extensions/manifests/terminal-agents.json",
+      "destination": "manifests/terminal-agents.json"
+    },
+    {
+      "source": "extensions/manifests/test-integration.json",
+      "destination": "manifests/test-integration.json"
+    },
+    {
+      "source": "extensions/manifests/test-perf.json",
+      "destination": "manifests/test-perf.json"
+    },
+    {
+      "source": "extensions/manifests/test-unit.json",
+      "destination": "manifests/test-unit.json"
+    },
+    {
+      "source": "extensions/manifests/themes.json",
+      "destination": "manifests/themes.json"
+    },
+    {
+      "source": "extensions/manifests/tier1.json",
+      "destination": "manifests/tier1.json"
+    },
+    {
+      "source": "extensions/manifests/tmux-server.json",
+      "destination": "manifests/tmux-server.json"
+    },
+    {
+      "source": "extensions/manifests/tmux.json",
+      "destination": "manifests/tmux.json"
+    },
+    {
+      "source": "extensions/manifests/workspaces.json",
+      "destination": "manifests/workspaces.json"
+    },
+    {
+      "source": "extensions/native_executable_identity.py",
+      "destination": "native_executable_identity.py"
+    },
+    {
+      "source": "extensions/optional/rex/README.md",
+      "destination": "optional/rex/README.md"
+    },
+    {
+      "source": "extensions/optional/rex/rex.json",
+      "destination": "optional/rex/rex.json"
+    },
+    {
+      "source": "extensions/panes.py",
+      "destination": "panes.py"
+    },
+    {
+      "source": "extensions/pi.py",
+      "destination": "pi.py"
+    },
+    {
+      "source": "extensions/pi_accounts/__init__.py",
+      "destination": "pi_accounts/__init__.py"
+    },
+    {
+      "source": "extensions/pi_accounts/index.mjs",
+      "destination": "pi_accounts/index.mjs"
+    },
+    {
+      "source": "extensions/pi_accounts/limit_messages.json",
+      "destination": "pi_accounts/limit_messages.json"
+    },
+    {
+      "source": "extensions/pi_accounts/limits.py",
+      "destination": "pi_accounts/limits.py"
+    },
+    {
+      "source": "extensions/pi_accounts/provider.mjs",
+      "destination": "pi_accounts/provider.mjs"
+    },
+    {
+      "source": "extensions/pi_bridge/__init__.py",
+      "destination": "pi_bridge/__init__.py"
+    },
+    {
+      "source": "extensions/pi_bridge/__main__.py",
+      "destination": "pi_bridge/__main__.py"
+    },
+    {
+      "source": "extensions/pi_bridge/client.py",
+      "destination": "pi_bridge/client.py"
+    },
+    {
+      "source": "extensions/pi_bridge/control.py",
+      "destination": "pi_bridge/control.py"
+    },
+    {
+      "source": "extensions/pi_bridge/display.py",
+      "destination": "pi_bridge/display.py"
+    },
+    {
+      "source": "extensions/pi_bridge/launch.py",
+      "destination": "pi_bridge/launch.py"
+    },
+    {
+      "source": "extensions/pi_bridge/program.py",
+      "destination": "pi_bridge/program.py"
+    },
+    {
+      "source": "extensions/pi_bridge/python_launch.py",
+      "destination": "pi_bridge/python_launch.py"
+    },
+    {
+      "source": "extensions/pi_bridge/testing.py",
+      "destination": "pi_bridge/testing.py"
+    },
+    {
+      "source": "extensions/pi_restore.py",
+      "destination": "pi_restore.py"
+    },
+    {
+      "source": "extensions/pi_testing.py",
+      "destination": "pi_testing.py"
+    },
+    {
+      "source": "extensions/plugin_installed_backend.py",
+      "destination": "plugin_installed_backend.py"
+    },
+    {
+      "source": "extensions/plugin_launch_selection.py",
+      "destination": "plugin_launch_selection.py"
+    },
+    {
+      "source": "extensions/plugin_testing_context.py",
+      "destination": "plugin_testing_context.py"
+    },
+    {
+      "source": "extensions/restore.py",
+      "destination": "restore.py"
+    },
+    {
+      "source": "extensions/retention.py",
+      "destination": "retention.py"
+    },
+    {
+      "source": "extensions/session_observer.py",
+      "destination": "session_observer.py"
+    },
+    {
+      "source": "extensions/session_observer_plugin.py",
+      "destination": "session_observer_plugin.py"
+    },
+    {
+      "source": "extensions/session_observer_policy.py",
+      "destination": "session_observer_policy.py"
+    },
+    {
+      "source": "extensions/settings.py",
+      "destination": "settings.py"
+    },
+    {
+      "source": "extensions/settings_catalogue.py",
+      "destination": "settings_catalogue.py"
+    },
+    {
+      "source": "extensions/sidebar.py",
+      "destination": "sidebar.py"
+    },
+    {
+      "source": "extensions/tabs.py",
+      "destination": "tabs.py"
+    },
+    {
+      "source": "extensions/tasking.py",
+      "destination": "tasking.py"
+    },
+    {
+      "source": "extensions/tasking_authority.py",
+      "destination": "tasking_authority.py"
+    },
+    {
+      "source": "extensions/tasking_board.py",
+      "destination": "tasking_board.py"
+    },
+    {
+      "source": "extensions/tasking_cli.py",
+      "destination": "tasking_cli.py"
+    },
+    {
+      "source": "extensions/tasking_exports.py",
+      "destination": "tasking_exports.py"
+    },
+    {
+      "source": "extensions/tasking_model.py",
+      "destination": "tasking_model.py"
+    },
+    {
+      "source": "extensions/tasking_tools/__init__.py",
+      "destination": "tasking_tools/__init__.py"
+    },
+    {
+      "source": "extensions/tasking_tools/commands.json",
+      "destination": "tasking_tools/commands.json"
+    },
+    {
+      "source": "extensions/tasking_tools/index.mjs",
+      "destination": "tasking_tools/index.mjs"
+    },
+    {
+      "source": "extensions/testing_integration.py",
+      "destination": "testing_integration.py"
+    },
+    {
+      "source": "extensions/testing_perf.py",
+      "destination": "testing_perf.py"
+    },
+    {
+      "source": "extensions/testing_setup.py",
+      "destination": "testing_setup.py"
+    },
+    {
+      "source": "extensions/testing_unit.py",
+      "destination": "testing_unit.py"
+    },
+    {
+      "source": "extensions/themes.py",
+      "destination": "themes.py"
+    },
+    {
+      "source": "extensions/tier1.py",
+      "destination": "tier1.py"
+    },
+    {
+      "source": "integrations/pi/skills/vqro-setup-testing/SKILL.md",
+      "destination": "tier1/skills/vqro-setup-testing/SKILL.md",
+      "platforms": [
+        "unix"
+      ]
+    },
+    {
+      "source": "integrations/pi/vqro-pull.ts",
+      "destination": "tier1/vqro-pull.ts"
+    },
+    {
+      "source": "integrations/pi/vqro-testing.ts",
+      "destination": "tier1/vqro-testing.ts",
+      "platforms": [
+        "unix"
+      ]
+    },
+    {
+      "source": "extensions/tier1_assets.py",
+      "destination": "tier1_assets.py"
+    },
+    {
+      "source": "extensions/tier1_run.py",
+      "destination": "tier1_run.py"
+    },
+    {
+      "source": "extensions/tmux_server.py",
+      "destination": "tmux_server.py"
+    },
+    {
+      "source": "extensions/vqro_display.py",
+      "destination": "vqro_display.py"
+    },
+    {
+      "source": "extensions/vqro_ext.py",
+      "destination": "vqro_ext.py"
+    },
+    {
+      "source": "extensions/vqro_extension_names.py",
+      "destination": "vqro_extension_names.py"
+    },
+    {
+      "source": "extensions/vqro_items.py",
+      "destination": "vqro_items.py"
+    },
+    {
+      "source": "extensions/vqro_packages.py",
+      "destination": "vqro_packages.py"
+    },
+    {
+      "source": "extensions/vqro_plugin.py",
+      "destination": "vqro_plugin.py"
+    },
+    {
+      "source": "extensions/vqro_plugin_plan.py",
+      "destination": "vqro_plugin_plan.py"
+    },
+    {
+      "source": "extensions/vqro_process.py",
+      "destination": "vqro_process.py"
+    },
+    {
+      "source": "extensions/vqro_provider.py",
+      "destination": "vqro_provider.py"
+    },
+    {
+      "source": "extensions/vqro_provider_stream.py",
+      "destination": "vqro_provider_stream.py"
+    },
+    {
+      "source": "extensions/vqro_scratch.py",
+      "destination": "vqro_scratch.py"
+    },
+    {
+      "source": "extensions/vqro_send_timing.py",
+      "destination": "vqro_send_timing.py"
+    },
+    {
+      "source": "extensions/vqro_testing.py",
+      "destination": "vqro_testing.py"
+    },
+    {
+      "source": "extensions/vqro_transport.py",
+      "destination": "vqro_transport.py"
+    },
+    {
+      "source": "extensions/vqro_views.py",
+      "destination": "vqro_views.py"
+    },
+    {
+      "source": "extensions/workspaces.py",
+      "destination": "workspaces.py"
+    }
+  ],
+  "replace_directories": [
+    "pi_bridge"
+  ]
+}
