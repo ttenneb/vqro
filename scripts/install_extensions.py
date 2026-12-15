@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import stat
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,8 +62,25 @@ exec(compile(_entry.read_bytes(), __file__, 'exec'), globals())
 ''' % entry
 
 
+def selected_platform(platform):
+    return platform or ('windows' if os.name == 'nt' else 'unix')
+
+
+def copy_source(source, target, *, metadata=False):
+    if metadata:
+        shutil.copy2(source, target)
+    else:
+        # Former plain cp outputs: creation is source mode masked by umask;
+        # overwriting preserves the staged destination's existing mode. Write
+        # through the creation fd so read-only source modes can still be copied.
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                             stat.S_IMODE(source.stat().st_mode))
+        with os.fdopen(descriptor, 'wb') as output, source.open('rb') as stream:
+            shutil.copyfileobj(stream, output)
+
+
 def plan(root, *, platform=None):
-    platform = platform or ('windows' if os.name == 'nt' else 'unix')
+    platform = selected_platform(platform)
     if platform not in ('unix', 'windows'):
         raise ValueError('unknown install platform')
     root = Path(root)
@@ -74,8 +92,10 @@ def plan(root, *, platform=None):
         raise ValueError('invalid install map lists')
     rows, destinations = [], set()
     for row in mapping['files']:
-        if not isinstance(row, dict) or set(row) - {'source', 'entry', 'destination', 'platforms'}:
+        if not isinstance(row, dict) or set(row) - {'source', 'entry', 'destination', 'platforms', 'copy'}:
             raise ValueError('invalid install map row')
+        if row.get('copy', 'plain') not in ('plain', 'metadata'):
+            raise ValueError('invalid copy semantics')
         platforms = row.get('platforms', ['unix', 'windows'])
         if not isinstance(platforms, list) or not platforms or any(p not in ('unix', 'windows') for p in platforms):
             raise ValueError('invalid install platforms')
@@ -157,7 +177,10 @@ def install(root, destination, *, platform=None, check=False):
             target = staged / relative(row['destination'])
             target.parent.mkdir(parents=True, exist_ok=True)
             if 'source' in row:
-                shutil.copy2(root / relative(row['source']), target)
+                # Windows Copy-Item copied source attributes for every class;
+                # Unix package rows used copy2, unlike the former plain cp rows.
+                copy_source(root / relative(row['source']), target,
+                            metadata=selected_platform(platform) == 'windows' or row.get('copy') == 'metadata')
             else:
                 target.write_text(launcher(row['entry']), encoding='utf-8', newline='\n')
         check_destination(destination, rows)

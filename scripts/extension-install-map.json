@@ -359,59 +359,73 @@
     },
     {
       "source": "extensions/pi_accounts/__init__.py",
-      "destination": "pi_accounts/__init__.py"
+      "destination": "pi_accounts/__init__.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_accounts/index.mjs",
-      "destination": "pi_accounts/index.mjs"
+      "destination": "pi_accounts/index.mjs",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_accounts/limit_messages.json",
-      "destination": "pi_accounts/limit_messages.json"
+      "destination": "pi_accounts/limit_messages.json",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_accounts/limits.py",
-      "destination": "pi_accounts/limits.py"
+      "destination": "pi_accounts/limits.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_accounts/provider.mjs",
-      "destination": "pi_accounts/provider.mjs"
+      "destination": "pi_accounts/provider.mjs",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_bridge/__init__.py",
-      "destination": "pi_bridge/__init__.py"
+      "destination": "pi_bridge/__init__.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_bridge/__main__.py",
-      "destination": "pi_bridge/__main__.py"
+      "destination": "pi_bridge/__main__.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_bridge/client.py",
-      "destination": "pi_bridge/client.py"
+      "destination": "pi_bridge/client.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_bridge/control.py",
-      "destination": "pi_bridge/control.py"
+      "destination": "pi_bridge/control.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_bridge/display.py",
-      "destination": "pi_bridge/display.py"
+      "destination": "pi_bridge/display.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_bridge/launch.py",
-      "destination": "pi_bridge/launch.py"
+      "destination": "pi_bridge/launch.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_bridge/program.py",
-      "destination": "pi_bridge/program.py"
+      "destination": "pi_bridge/program.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_bridge/python_launch.py",
-      "destination": "pi_bridge/python_launch.py"
+      "destination": "pi_bridge/python_launch.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_bridge/testing.py",
-      "destination": "pi_bridge/testing.py"
+      "destination": "pi_bridge/testing.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/pi_restore.py",
@@ -495,15 +509,18 @@
     },
     {
       "source": "extensions/tasking_tools/__init__.py",
-      "destination": "tasking_tools/__init__.py"
+      "destination": "tasking_tools/__init__.py",
+      "copy": "metadata"
     },
     {
       "source": "extensions/tasking_tools/commands.json",
-      "destination": "tasking_tools/commands.json"
+      "destination": "tasking_tools/commands.json",
+      "copy": "metadata"
     },
     {
       "source": "extensions/tasking_tools/index.mjs",
-      "destination": "tasking_tools/index.mjs"
+      "destination": "tasking_tools/index.mjs",
+      "copy": "metadata"
     },
     {
       "source": "extensions/testing_integration.py",

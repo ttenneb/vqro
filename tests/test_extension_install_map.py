@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,6 +43,11 @@ def tree(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()}
 
 
+def tree_with_modes(root):
+    return {p.relative_to(root).as_posix(): (p.read_bytes() if p.is_file() else None,
+            stat.S_IMODE(p.stat().st_mode)) for p in root.rglob('*')}
+
+
 class ExtensionInstallMap(unittest.TestCase):
     def test_current_outputs_are_byte_identical_to_legacy_selection_on_both_platforms(self):
         installer = load_installer()
@@ -59,6 +65,56 @@ class ExtensionInstallMap(unittest.TestCase):
                 rows = installer.inventory(ROOT, platform=platform)
                 self.assertEqual([(r['destination'], r['source']) for r in rows],
                                  sorted((destination, source) for source, destination in expected.items()))
+
+    @unittest.skipUnless(os.name == 'posix', 'legacy Unix cp/umask semantics; not a Windows ACL oracle')
+    def test_actual_legacy_installer_matches_bytes_and_modes_for_umasks_and_existing_outputs(self):
+        # Run the unmodified pre-slice-4 shell logic, not a Python model of cp.
+        # Cargo and every product are explicit private stubs: no real build/core.
+        with tempfile.TemporaryDirectory(prefix='vq-install-mode-') as temporary:
+            arena = Path(temporary)
+            checkout = arena / 'checkout'
+            for directory in ('extensions', 'integrations', 'scripts', 'tests', 'docs/spec'):
+                shutil.copytree(ROOT / directory, checkout / directory,
+                    ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+            tools = arena / 'tools'
+            tools.mkdir()
+            (tools / 'cargo').write_text('#!/bin/sh\nexit 0\n')
+            (tools / 'cargo').chmod(0o755)
+            target = arena / 'target/release'
+            target.mkdir(parents=True)
+            for name in ('vqro-herdr', 'vqro-tmux', 'vqro-rex', 'vqro-bridge-pi', 'vqro-bridge-codex',
+                         'vqro-bridge-claude', 'vqro-claude-hook', 'vqro-session-report', 'vqro'):
+                product = target / name
+                product.write_text('#!/bin/sh\ncase "$1" in --version) echo fixture;; *) echo stopped;; esac\n')
+                product.chmod(0o755)
+            legacy = ROOT / 'tests/fixtures/install/dev-install-before-folders.sh'
+            current = (ROOT / 'scripts/dev-install.sh').read_bytes()
+            for mask in (0o022, 0o077):
+                for existing in (False, True):
+                    with self.subTest(umask=oct(mask), existing=existing):
+                        outputs = []
+                        for label, script in (('before', legacy.read_bytes()), ('after', current)):
+                            home = arena / f'{mask}-{existing}-{label}'
+                            home.mkdir()
+                            if existing:
+                                destination = home / '.local/share/vqro/extensions'
+                                for index, name in enumerate(legacy_files('unix').values()):
+                                    path = destination / name
+                                    path.parent.mkdir(parents=True, exist_ok=True)
+                                    path.write_text('previous customized output')
+                                    path.chmod(0o600 if index % 2 else 0o755)
+                                (destination / 'unrelated').write_text('keep')
+                            (checkout / 'scripts/dev-install.sh').write_bytes(script)
+                            completed = subprocess.run(['/bin/sh', str(checkout / 'scripts/dev-install.sh')],
+                                env={'HOME': str(home), 'PATH': str(tools) + os.pathsep + os.environ.get('PATH', os.defpath),
+                                     'CARGO_TARGET_DIR': str(target.parent)},
+                                umask=mask, capture_output=True, text=True, timeout=60)
+                            self.assertEqual(completed.returncode, 0, completed.stderr)
+                            outputs.append(tree_with_modes(home / '.local'))
+                        # Compare every installed file/dir, not only representative map rows.
+                        differences = [name for name in outputs[0].keys() | outputs[1].keys()
+                                       if outputs[0].get(name) != outputs[1].get(name)]
+                        self.assertEqual(differences, [], differences[:10])
 
     def test_check_is_read_only_and_unknown_files_do_not_ship(self):
         installer = load_installer()
@@ -139,11 +195,36 @@ class ExtensionInstallMap(unittest.TestCase):
                 hostile.mkdir()
                 for name in ('sdk_probe', 'pathlib'):
                     (hostile / (name + '.py')).write_text('raise AssertionError("cwd/PYTHONPATH imported")')
-                result = subprocess.run([sys.executable, '-B', str(launcher), 'space é', 'quote"', 'back\\slash'],
+                result = subprocess.run([sys.executable, '-I', '-S', '-B', str(launcher), 'space é', 'quote"', 'back\\slash'],
                     cwd=hostile, env={'HOME': str(root), 'PATH': os.defpath, 'PYTHONPATH': str(hostile)},
                     capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), ['sdk', 'shared', 'private', ['space é', 'quote"', 'back\\slash']])
+
+    def test_launcher_isolated_invocation_blocks_startup_hooks(self):
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'program.py').write_text('print("isolated target")\n')
+            (root / 'legacy.py').write_text(installer.launcher('program.py'))
+            hostile = root / 'hostile'
+            hostile.mkdir()
+            canary = root / 'startup-hook-ran'
+            (hostile / 'sitecustomize.py').write_text(
+                'from pathlib import Path\nPath(' + repr(str(canary)) + ').touch()\n')
+            environment = {'HOME': str(root), 'PATH': os.defpath, 'PYTHONPATH': str(hostile)}
+            # Negative control: in-script sys.path changes happen too late to
+            # prevent startup hooks. Do not claim otherwise for old argv.
+            result = subprocess.run([sys.executable, '-B', str(root / 'legacy.py')],
+                env=environment, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(canary.exists())
+            canary.unlink()
+            result = subprocess.run([sys.executable, '-I', '-S', '-B', str(root / 'legacy.py')],
+                env=environment, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), 'isolated target')
+            self.assertFalse(canary.exists())
 
     def test_generated_map_launcher_executes_and_is_importable(self):
         installer = load_installer()
@@ -176,7 +257,7 @@ class ExtensionInstallMap(unittest.TestCase):
             (root / 'owner-name/main.py').write_text(
                 'print("ready", flush=True)\nimport vqro_ext, time\ntime.sleep(30)\n')
             (root / 'legacy.py').write_text(installer.launcher('owner-name/main.py'))
-            process = subprocess.Popen([sys.executable, '-B', str(root / 'legacy.py')],
+            process = subprocess.Popen([sys.executable, '-I', '-S', '-B', str(root / 'legacy.py')],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 env={'HOME': str(root), 'PATH': os.defpath, 'VQRO_EXTENSION_LIFETIME': 'stdin'})
             try:

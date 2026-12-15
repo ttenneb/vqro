@@ -382,7 +382,11 @@ and real agent profiles remain outside this report; use integration checks for f
 `scripts/extension-install-map.json` is the version-1 explicit source → installed-path inventory used by both
 `dev-install.sh` (Linux/macOS) and `dev-install.ps1` (Windows). Paths are repository-relative sources and
 extensions-root-relative destinations, written with `/`; optional `platforms` selects `unix` or `windows`.
-No glob discovers shipped code. When adding or moving bundled source, update the map explicitly. Tests and
+No glob discovers shipped code. Unix plain-copy rows preserve destination modes on overwrite and mask source
+modes with the caller's umask on creation, just like the former `cp`. Package rows explicitly set `copy: "metadata"`
+for their existing `copy2` behavior. Windows retains source-attribute copying for every class, as its former
+`Copy-Item` paths did; native Windows ACL behavior remains unverified. When adding or moving bundled source,
+update the map explicitly. Tests and
 observer/native assets retain their dedicated installers; sealed filenames and package censuses are unchanged.
 The Windows map intentionally retains its existing asset selection; this preparation does not add Windows
 qualification or change unsupported surfaces.
@@ -398,8 +402,12 @@ All current map rows copy existing bytes to existing flat paths. Future owner-by
 compatibility entry using `{"entry":"owner-name/main.py","destination":"old_program.py"}` alongside the mapped
 new source. No such row is active yet. The generated launcher executes in-process, retaining native argv and
 stdin lifetime monitoring; it prepends the entry's private directory, `sdk/`, `shared/` and the installed root
-before the interpreter's stdlib, not cwd, user site or `PYTHONPATH`. The same bootstrap handles flat targets and
-kebab-case owner folders without shell commands or symlinks. It also supports legacy module imports. A moved
+before the interpreter's stdlib. This is **post-startup path precedence**, not full isolation: Python startup hooks
+may already have run and preloaded modules. When activating a launcher, use literal interpreter flags
+`["python3", "-I", "-S", "-B", "old_program.py"]` to ignore user environment/site paths and skip site startup hooks.
+No current declaration is changed; a retained old argv without those flags has only the narrower post-startup
+lookup guarantee. The same bootstrap handles flat targets and kebab-case owner folders without shell commands
+or symlinks. It also supports legacy module imports. A moved
 program's declaration should continue using its retained launcher until an explicit, previewed path transaction
 chooses a new entry; merely moving a source never edits saved declarations or native restore records.
 

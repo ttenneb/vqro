@@ -23,7 +23,7 @@ class AccountInstallAssets(unittest.TestCase):
         self.assertEqual(set(assets),{'index.mjs','provider.mjs','limit_messages.json'})
         mapping=json.loads((ROOT/'scripts/extension-install-map.json').read_text())['files']
         for name in assets:
-            self.assertIn({'source':'extensions/pi_accounts/'+name,'destination':'pi_accounts/'+name},mapping)
+            self.assertIn({'source':'extensions/pi_accounts/'+name,'destination':'pi_accounts/'+name,'copy':'metadata'},mapping)
         with tempfile.TemporaryDirectory(prefix='vq-account-install-') as temporary:
             layout=Path(temporary)/'extensions';layout.mkdir()
             home=Path(temporary)/'home';home.mkdir()

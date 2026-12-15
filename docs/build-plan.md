@@ -1063,3 +1063,8 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   controls. A private full Unix copy-step rehearsal uses stub build/products, never a live core/backend.
   Native Windows/macOS execution remains unverified. Gate receipts accompany the owning stream's report.
   Details: `extensions.md`, `tests/test_extension_install_map.py`, `tests/extension_folder_manifests.rs`.
+- Source review caught blanket copy2 resetting former Unix cp output permissions. A separate RED-first fix
+  retains explicit package-metadata rows and plain-copy umask/overwrite modes. Four regressions execute the
+  unchanged legacy shell installer and current installer (stub Cargo/products) under 022/077, fresh/existing,
+  comparing complete bytes and modes. Bootstrap documentation now distinguishes post-startup precedence
+  from isolation; activation fixtures use literal `-I -S -B`, with a startup-hook negative control for old argv.
