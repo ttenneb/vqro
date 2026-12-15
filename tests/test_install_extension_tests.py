@@ -160,6 +160,9 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             self.assertEqual(failed['status'], 'fail', failed)
             self.assertIn('installed test control', failed['evidence'])
 
+    def test_icons_installed_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite('icons', ['icons'], 12)
+
     def test_gestures_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('gestures', ['gestures'], 7)
 
@@ -375,9 +378,11 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
 
             def fail_second_copy(source, target):
                 nonlocal count
-                count += 1
-                if count == 2:
-                    raise OSError("injected copy failure")
+                # Inject into the asserted suite, not whichever mapping happens to be first.
+                if Path(target).parent.parent.name.startswith('.agents-'):
+                    count += 1
+                    if count == 2:
+                        raise OSError("injected copy failure")
                 return copyfile(source, target)
 
             with mock.patch.object(installer.shutil, "copyfile", side_effect=fail_second_copy):
@@ -395,7 +400,7 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             rename = Path.rename
 
             def fail_publication(source, target):
-                if source.name == "suite":
+                if source.name == "suite" and target == suite:
                     raise OSError("injected rename failure")
                 return rename(source, target)
 
@@ -413,11 +418,11 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             rename = Path.rename
 
             def fail_publication_and_rollback(source, target):
-                if source.name == "suite":
+                if source.name == "suite" and target == suite:
                     target.mkdir()
                     (target / "interloper").write_text("simulated competing destination")
                     raise OSError("injected publication failure")
-                if source.name == "previous":
+                if source.name == "previous" and target == suite:
                     raise OSError("injected rollback failure")
                 return rename(source, target)
 

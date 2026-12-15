@@ -5,6 +5,7 @@
     "vqro_provider": "Shared SDK, not a bundled extension declaration; also imports a repository fixture."
   },
   "suites": {
+    "icons": ["tests/test_icons.py", "tests/agent_fixture.py"],
     "gestures": ["tests/test_gestures.py", "tests/agent_fixture.py"],
     "keys": ["tests/test_keys.py", "tests/agent_fixture.py"],
     "logs": ["tests/test_logs.py", "tests/agent_fixture.py"],
