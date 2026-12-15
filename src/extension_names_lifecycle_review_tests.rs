@@ -78,3 +78,16 @@ async fn copied_toggle_diagnostics_keep_their_observation_index_for_both_project
         shutdown(&core).await;
     }
 }
+#[tokio::test]
+async fn removed_backing_is_not_restartable_even_before_its_runtime_is_reconciled() {
+    let root=tempfile::tempdir().unwrap();let socket=root.path().join("s");let dir=root.path().join("ext");std::fs::create_dir(&dir).unwrap();
+    let core=start(socket.clone(),root.path().join("st"),true,Backend::Extensions,Some(dir)).unwrap();let(p,_,_)=crate::client::connect(&socket,"tombstone-action").await.unwrap();
+    p.call("workspace.apply",json!({"ops":[{"op":"set","key":"extension/old-agent","value":{"argv":["old"],"enabled":false}},{"op":"set","key":"doc/vqro/extension-names","value":map("public-agent","old-agent")}]})).await.unwrap();
+    let generation=core.lock().unwrap().exts["old-agent"].generation;
+    {let mut c=core.lock().unwrap();let result=c.store.apply("review-fixture",None,vec![Op::Delete{key:"extension/old-agent".into(),expect:None}]);c.finish_txn(result).unwrap();}
+    assert!(ext::restart(&core,"public-agent").is_err(),"a tombstone must report not installed before any restart effect");
+    assert_eq!(core.lock().unwrap().exts["old-agent"].generation,generation);
+    {let mut c=core.lock().unwrap();let result=c.store.apply("review-fixture",None,vec![set("extension/new-agent",json!({"argv":["new"],"enabled":false}))]);c.finish_txn(result).unwrap();}
+    assert_eq!(ext::restart(&core,"new-agent").unwrap_err().kind(),"unavailable");
+    assert!(!core.lock().unwrap().exts.contains_key("new-agent"));shutdown(&core).await;
+}

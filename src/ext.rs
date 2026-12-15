@@ -340,8 +340,9 @@ pub(crate) fn restart_owned(core:&Shared,name:&str,owner:Option<&Owner>)->Result
         let mut c = core.lock().unwrap();
         check_owner(&c,owner)?;
         let name=c.extension_names.backing(name).to_string();
+        if c.store.get(&format!("extension/{name}")).is_none() {return Err(crate::rpc::RpcError::new("not_found",format!("no declared extension {name}")));}
         let public=c.extension_names.public(&name).to_string();
-        let rt = c.exts.get_mut(&name).ok_or_else(|| crate::rpc::RpcError::new("not_found", format!("no extension {name}")))?;
+        let rt = c.exts.get_mut(&name).ok_or_else(|| crate::rpc::RpcError::new("unavailable", format!("extension {name} is declared but supervisor state is not reconciled yet")))?;
         rt.crashes.clear();
         rt.failure=None;
         if let Some(stop) = rt.stop.take() {

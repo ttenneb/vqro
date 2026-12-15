@@ -2111,7 +2111,9 @@ recreate the declaration. Invalid already-persisted metadata falls back to backi
 `extension_names_error` diagnostic; new invalid writes reject all-or-nothing.
 
 Both projections accept either spelling for `workspace.get`, extension-key writes, built-in enable/disable/restart
-and safe-mode allow. They address the same entry, exact version and lifetime. Keys normalize against the committed
+and safe-mode allow. They address the same entry, exact version and lifetime. Restart checks declaration presence
+under its action lock, even if a removed runtime is still retiring; a declared but not-yet-reconciled runtime reports
+`unavailable`, never a fabricated restart or an installation. Keys normalize against the committed
 index at ordered queue head, before authority checks. Multiple operations addressing one backing reject, even if
 identical; a just-added public spelling becomes available after adoption (same-transaction installation uses the
 stable key). `preconditions:[{key,expect}]` supplies at most 1024 read-only version fences, with 0 meaning absent;
