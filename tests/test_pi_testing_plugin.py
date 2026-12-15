@@ -61,11 +61,11 @@ class PiTestingPluginTests(unittest.TestCase):
             extensions, state, home = root / "ext", root / "state", root / "home"
             for path in (extensions, state, home):
                 path.mkdir()
-            for name in ("testing_unit.py", "testing_setup.py", "vqro_testing.py", "vqro_process.py", "vqro_transport.py"):
+            for name in ("testing_unit.py", "testing_setup.py", "vqro_testing.py", "vqro_process.py", "vqro_transport.py", "vqro_extension_names.py"):
                 shutil.copyfile(ROOT / "extensions" / name, extensions / name)
             sealed = root / 'sealed-runtime'
             (sealed / 'tier1').mkdir(parents=True)
-            for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'vqro_transport.py'):
+            for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'vqro_transport.py', 'vqro_extension_names.py'):
                 shutil.copyfile(ROOT / 'extensions' / name, sealed / name)
             staged_plugin = sealed / 'tier1/vqro-testing.ts'
             shutil.copyfile(ROOT / 'integrations/pi/vqro-testing.ts', staged_plugin)
@@ -199,7 +199,7 @@ class PiTestingPluginTests(unittest.TestCase):
             extensions, state, home = root / "ext", root / "state", root / "home"
             for directory in (extensions, state, home):
                 directory.mkdir()
-            for name in ("testing_setup.py", "vqro_testing.py", "vqro_process.py", "vqro_transport.py"):
+            for name in ("testing_setup.py", "vqro_testing.py", "vqro_process.py", "vqro_transport.py", "vqro_extension_names.py"):
                 shutil.copyfile(ROOT / "extensions" / name, extensions / name)
             shutil.copyfile(ROOT / "extensions/testing_unit.py", extensions / "real_unit.py")
             (extensions / "sample.py").write_text("# private fingerprint input\n")

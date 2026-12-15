@@ -119,7 +119,7 @@ class Tier1Tests(unittest.TestCase):
         import tier1_assets
         installed = self.home/'installed-extensions'
         installed.mkdir()
-        for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'vqro_transport.py'):
+        for name in ('testing_unit.py', 'testing_setup.py', 'vqro_testing.py', 'vqro_process.py', 'vqro_transport.py', 'vqro_extension_names.py'):
             shutil.copyfile(EXT/name, installed/name)
         (installed/'manifests').mkdir()
         for i in range(45):
@@ -138,15 +138,22 @@ class Tier1Tests(unittest.TestCase):
         self.assertEqual(tier1_assets.MAX_FILES, 64)
         self.assertLess(len(paths), 64)
         self.assertTrue({'tier1/vqro-testing.ts', 'testing_unit.py', 'testing_setup.py', 'vqro_testing.py',
-                         'vqro_process.py', 'vqro_transport.py'} <= paths)
+                         'vqro_process.py', 'vqro_transport.py', 'vqro_extension_names.py'} <= paths)
         self.assertFalse(any(path.startswith(('tests/', 'manifests/')) for path in paths))
         self.assertNotIn('tests.json', paths)
-        self.assertEqual(len(paths), 9)
+        self.assertEqual(len(paths), 10)
         self.assertFalse((installed/'tests.json').exists())
         self.assertEqual(result['env']['VQRO_TESTING_EXTENSIONS_DIR'], str(installed))
         self.assertEqual(len(list((installed/'tests').iterdir())), 45)
         (installed/'tests/fixture-0/test_installed.py').write_text('# changed after launch\n')
         self.assertNotIn('tests/fixture-0/test_installed.py', paths)
+        # Execute the sealed checker with isolated imports, not the source checkout's sys.path.
+        import subprocess
+        checker = Path(result['env']['VQRO_TIER1_MANIFEST']).parent / 'testing_unit.py'
+        probe = subprocess.run([sys.executable, '-I', str(checker), '--help'], cwd=self.home,
+                               env={'HOME': str(self.home), 'PATH': os.environ.get('PATH', '')},
+                               capture_output=True, text=True, timeout=10)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
 
     def test_pi_missing_testing_asset_does_not_stop_launch_and_warns_once(self):
         with tempfile.TemporaryDirectory(prefix="missing-tier1-testing-") as directory, patch("tier1.HERE", Path(directory)):

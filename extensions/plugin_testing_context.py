@@ -6,12 +6,19 @@ A descriptor is not authority; the sealed installed-launch path owns its admissi
 from pathlib import Path
 from agent_integrations_files import Files
 
-FILES = frozenset(('testing_unit.py', 'vqro_testing.py', 'testing_setup.py', 'vqro_process.py', 'vqro_transport.py'))
+FILES = frozenset(('testing_unit.py', 'vqro_testing.py', 'testing_setup.py', 'vqro_process.py', 'vqro_transport.py', 'vqro_extension_names.py'))
 SELECTORS = ('VQRO_TESTING_EXTENSIONS_DIR', 'VQRO_TESTING_STATE_DIR', 'VQRO_TESTING_SOCKET')
 
 
 class TestingContextRefused(ValueError):
-    pass
+    def __init__(self, reason):
+        self.reason = reason
+        if reason == 'testing_helper_set_changed':
+            super().__init__('Testing plugin checker files differ from the approved set; re-approve or reinstall '
+                             'the testing plugin through its existing Preview/Apply. Nothing is re-approved '
+                             'automatically. (testing_helper_set_changed)')
+        else:
+            super().__init__(reason)
 
 
 def _path(value):

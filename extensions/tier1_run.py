@@ -296,8 +296,11 @@ def main(argv):
             if not launched['client_features']['testing']:
                 for key in ('VQRO_TESTING_EXTENSIONS_DIR', 'VQRO_TESTING_STATE_DIR', 'VQRO_TESTING_SOCKET'):
                     env.pop(key, None)
-        except (OSError, ValueError, TypeError, AttributeError):
-            print('tier1: installed launch backend verification refused; native runtime not started', file=sys.stderr)
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            if getattr(error, 'reason', None) == 'testing_helper_set_changed':
+                print(f'tier1: {error}; native runtime not started', file=sys.stderr)
+            else:
+                print('tier1: installed launch backend verification refused; native runtime not started', file=sys.stderr)
             return 2
     if not restoring and not plain and launch_manifest is None:
         try:

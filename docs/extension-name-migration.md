@@ -85,6 +85,20 @@ backings are not installed. An upgrade never silently installs this index: exist
 Existing `since`/installed-name removal bookkeeping remains authoritative; do not offer canonical declarations as new
 defaults beside old backings. This change does not alter bundled defaults or choose any names.
 
+## Checker closure compatibility
+
+The pure `vqro_extension_names.py` SDK helper is part of newly staged fixed checker runtimes and newly captured
+installed-testing descriptors. Those are **new asset revisions**, with new normal closure hashes; no old sealed
+bundle or receipt is edited, no native plugin census/profile/path is changed, and no approval is performed automatically.
+
+Old sealed checker bytes without this helper still verify and run under their original seal receipt: the historical
+five-file checker fixture tests both `--help` and an isolated read-only offline report, before and after a new closure
+is staged, and compares every old file/manifest byte. This does not claim live native runtime qualification.
+An old five-file installed-testing descriptor presented to the current verifier is instead explicitly unavailable
+(`testing_helper_set_changed`). The native wrapper gives plain instructions to **re-approve or reinstall the testing
+plugin through its existing Preview/Apply**, and refuses native execution. It never fills in new fingerprints or
+silently re-blesses the old descriptor. Source fixture provenance: `tests/fixtures/checker-legacy/README.md`.
+
 ## Evidence
 
 - `tests/extension_names.rs`: RED-before-implementation protocol fixture; alias reads/CAS, projection, dependencies,
