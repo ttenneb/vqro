@@ -1,6 +1,6 @@
 {
-  "name":"agent-integrations", "title":"The vqro plugin", "version":"0.1.0",
-  "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"interface",
+  "name":"agent-integrations", "title":"agent-integrations", "version":"0.1.0",
+  "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"management",
   "summary":"The vqro plugin: independent per-runtime feature selection with explicit Preview, Apply and selective Remove.",
   "description":"Disabled until owner consent. Separates desired, installed, qualified, policy-eligible and partial observed facts; legacy observers stay identity-only until explicit upgrade. Uses retained journals, per-file CAS, revoke-first updates and enable-last verification. No grants, credential fallback or auth/model/session edits; client features apply on restart, native qualification and Codex trust stay separate. Windows is next phase.",
   "requires":{"protocol":1,"client_features":["items","menu","input"]},

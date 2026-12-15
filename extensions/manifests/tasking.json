@@ -1,6 +1,6 @@
 {
-  "name": "tasking", "title": "Shared tasking (experimental)", "version": "0.1.0",
-  "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "interface",
+  "name": "tasking", "title": "tasking", "version": "0.1.0",
+  "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "management",
   "summary": "Opt-in shared task authority, explicit work/review and protected archive recovery.",
   "description": "Disabled by default. Explicit lifecycle, bounded workspace-readable board and derived readiness; no automatic dispatch, notifications, native agent effects or input replay. Requires a full 16 MiB operational declaration; unavailable capacity fails visibly without fallback. Native Windows export and maximum-load tasking safety are not qualified for live use.",
   "requires": {"protocol": 1},

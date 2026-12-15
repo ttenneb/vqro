@@ -1,5 +1,5 @@
 {
-  "name":"sidebar", "title":"Sidebar", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"interface",
+  "name":"sidebar", "title":"sidebar", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"interface",
   "summary":"Browse terminals, agents and workspace activity.",
   "description":"Publishes the live sidebar as one tree: workspaces and their worktrees, tabs, and the panes in each tab, plus terminals in no tab; every level can be hidden. Its options, including one fixed column width shared by every layout, are in the Show popup and in Settings. It can show a resource in a tab or explicitly kill a terminal program. Turn it off to lose live sidebar content and its controls; saved layouts and backend-owned programs remain.",
   "requires":{"protocol":1,"client_features":["items","tree","chips","menu"]},

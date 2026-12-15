@@ -1,5 +1,5 @@
 {
-  "name":"codex", "title":"Codex launcher", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"runtime",
+  "name":"codex", "title":"codex", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"runtime",
   "summary":"Launch Codex app-server agents through the Rust A2 bridge.",
   "description":"Adds New Codex agent, shared runtime settings and explicit shared-login switching consent. At a subscription limit, switches automatically by restarting the agent on the other account; the conversation continues. All managed hosts sharing the setup are fenced and each native saved login and exact thread resume is confirmed. Common accounts policy owns one new labelled continuation turn, never earlier input replay. Codex owns credentials and refresh; vqro reads no profile/token files. Disabling this extension leaves existing processes intact.",
   "requires":{"protocol":1,"client_features":["items","input","menu"]},

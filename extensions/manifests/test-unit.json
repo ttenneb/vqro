@@ -1,5 +1,5 @@
 {
-  "name":"test-unit", "title":"Unit health report", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"management",
+  "name":"test-unit", "title":"test-unit", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"management",
   "summary":"Installed-setup health, current evidence and an opt-in completion rule.",
   "description":"Checks observed status, metadata, launch paths, logs and installed offline tests. Versioned setup identity, observed generations and recorded receipts back an opt-in Unit completion rule, owner exceptions and integration skip explanations. Publishes NOT VERIFIED and a Testing settings page when evidence is absent or stale. The rule defaults off. The CLI remains available if the extension is off; this is cooperative policy, not a prose veto or universal runtime guard.",
   "requires":{"protocol":1,"client_features":["items","chips"]},

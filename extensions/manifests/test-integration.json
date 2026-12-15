@@ -1,5 +1,5 @@
 {
-  "name":"test-integration", "title":"Integration report", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"management",
+  "name":"test-integration", "title":"test-integration", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"management",
   "summary":"Test a disposable copy of your setup, not your live workspace.",
   "description":"The sandbox is not supported on native Windows yet; it refuses construction instead of starting a partial run. Audits and copies declarations, settings and extension files into a private core, then checks startup, registrations, recovery, cleanup and change scenarios. Runs asynchronously only when asked. Turning it off removes the in-app commands; the CLI remains available. Real agent profiles and rendering are not covered; performance is measured by test-perf.",
   "requires":{"protocol":1,"client_features":["items"]},

@@ -1,5 +1,5 @@
 {
-  "name":"accounts", "title":"Runtime accounts", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"runtime",
+  "name":"accounts", "title":"accounts", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"management",
   "summary":"Credential-only accounts over a shared runtime setup, with opt-in capacity policy.",
   "description":"A replaceable credential-reference registry for Pi, Codex and Claude Code. Accounts never select configuration folders. Native runtimes own login and refresh. Opt-in Claude setup tokens remain in the execution-host keychain/private helper and only the Claude child environment; configured references are not authentication claims. Old input is never replayed. API keys retain their execution-host keychain helper. Disabling this UI does not stop agents or remove native logins.",
   "requires":{"protocol":1,"client_features":["items","menu","input"]},

@@ -17,6 +17,7 @@ class Extension:
         self.name = name
         self.cache_lock = threading.RLock()
         self.event_types = _.get("event_types")
+        self.public_names = _.get("public_names")
         self.entries = {"extension/"+n: {"value": {"argv": ["never-run"], "enabled": n != "off"}} for n in (name,"off","broken","third-party")}
         self.live = {}
         self.info = {"state_dir":"private-state"}
@@ -46,7 +47,53 @@ def load():
         return runpy.run_path(str(EXT / "settings.py"))
 
 
+def sections(detail):
+    more=next(r for r in detail["items"] if r.get("id")=="more")
+    return [{"title":r["text"],"items":r["children"]} for r in more["children"]]
+
+
+def actions(detail):
+    return next(r["chips"] for r in detail["items"] if r.get("type")=="chips")
+
+
 class SettingsTests(unittest.TestCase):
+    def test_compact_canonical_page_keeps_tabs_and_closed_technical_detail(self):
+        module=load(); ext=module["ext"]
+        pages=ext.published["settings"]["pages"]
+        self.assertEqual([p["title"] for p in pages if p["title"] in ("Extensions","Interface","Theme","Keys","About")],
+                         ["Extensions","Interface","Theme","Keys","About"])
+        page=pages[0]
+        self.assertTrue(ext.public_names)
+        self.assertEqual(page["compact_header"],{"title":"Extensions"})
+        self.assertTrue(page["compact_facets"]); self.assertFalse(page["list_footer"])
+        self.assertEqual([f["key"] for f in page["facets"]],["show","kind","category"])
+        for row in page["items"]:
+            name=row["id"].split("/",1)[1]
+            self.assertEqual(row["text"],name)
+            self.assertEqual(row["columns"],[name])
+            detail=row["detail_panel"]
+            self.assertEqual(detail["title"],name)
+            self.assertTrue(detail["items"][1]["text"].startswith("When off: "))
+            more=next(r for r in detail["items"] if r.get("id")=="more")
+            self.assertFalse(more["expanded"])
+            self.assertNotIn("pages",detail)
+            self.assertEqual(detail["title_right"],row["badges"][0]["text"])
+
+    def test_core_projected_alias_is_searchable_but_only_visible_under_more(self):
+        module=load(); ext=module["ext"]
+        ext.entries["extension/coordination"]={"value":{"enabled":True}}
+        ext.states["coordination"]={"backing":"coord","aliases":["coord"],"display_status":"running","manifest":{"title":"not a second name","kind":"management"}}
+        row=next(r for r in module["ext_rows"](ext.states,set()) if r["id"]=="extension/coordination")
+        self.assertEqual(row["text"],"coordination")
+        self.assertEqual(row["facets"]["category"],"Coordination & tasks")
+        self.assertIn("coord",row["tags"])
+        quiet=[r for r in row["detail_panel"]["items"] if r.get("id")!="more"]
+        self.assertNotIn("Legacy alias",str(quiet))
+        self.assertIn("Legacy alias: coord",str(sections(row["detail_panel"])[-1]))
+        self.assertEqual(module["migration_notice"](),[])
+        ext.entries["extension/coord"]=ext.entries.pop("extension/coordination")
+        self.assertIn("1 extensions have new names",str(module["migration_notice"]()))
+
     def test_uniform_rows_include_self_and_manifest_settings_for_any_name(self):
         module=load();ext=module["ext"]
         page=ext.published["settings"]["pages"][0]
@@ -57,24 +104,22 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(row["type"],"toggle")
             self.assertNotIn("disabled",row)
             self.assertNotIn("description",row,"one dense line per extension");self.assertEqual(row["summary"],"A searchable summary")
-            about=[r.get("text") for r in row["detail_panel"]["pages"][0]["items"]]
-            self.assertIn("Readable even while not running",about[:2])
-            if row["id"]=="extension/broken":self.assertEqual(about[0],"Failed: fixture failure (Runtime has the exit history)")
+            about=[r.get("text") for r in row["detail_panel"]["items"]]
+            self.assertIn("Readable even while not running",str(row["detail_panel"]),"complete description retained under More")
+            if row["id"]=="extension/broken":self.assertIn("Failed: fixture failure (More → Runtime has the exit history)",about)
         own=next(r for r in rows if r["id"]=="extension/settings")
         self.assertEqual(own["command"],"vqro.extension.disable")
         third=next(r for r in rows if r["id"]=="extension/third-party")
-        self.assertEqual(third["detail_panel"]["toolbar"][0]["chips"][-1]["command"],"demo.configure")
-        self.assertEqual(rows[0]["columns"],[rows[0]["text"].split(" (")[0],rows[0]["id"].split("/")[1],"interface"])
-        self.assertEqual(set(rows[0]["facets"]),{"status","kind"});self.assertEqual(set(rows[0]["sort"]),{"name","id","kind","status"})
-        self.assertEqual([f["key"] for f in page["facets"]],["status","kind"]);self.assertEqual([s["key"] for s in page["sorts"]],["name","status","id","kind"])
-        self.assertEqual([c.get("label") for c in page["columns"]],["extension","id","kind"])
+        self.assertEqual(actions(third["detail_panel"])[-1]["command"],"demo.configure")
+        self.assertEqual(rows[0]["columns"],[rows[0]["id"].split("/")[1]])
+        self.assertEqual(set(rows[0]["facets"]),{"show","kind","category"})
+        self.assertEqual([s["key"] for s in page["sorts"]],["name","name-desc","status","status-desc","kind","kind-desc","category","category-desc"])
         detail=rows[0]["detail_panel"]
-        self.assertEqual([p["title"].split(" ")[0] for p in detail["pages"]],["About","Needs","Used","Provides","Runtime"])
-        self.assertIn({"key":"kind","label":"Show"},next(p for p in detail["pages"] if p["title"].startswith("Provides"))["facets"])
+        self.assertEqual([p["title"].split(" ")[0] for p in sections(detail)],["Needs","Used","Provides","Runtime","Compatibility"])
         off=next(r for r in rows if r["id"]=="extension/off")
         self.assertEqual(off["badges"][0]["text"],"off")
         self.assertEqual(off["command"],"vqro.extension.enable")
-        self.assertTrue(off["detail_panel"]["toolbar"][0]["chips"][-1]["disabled"])
+        self.assertTrue(actions(off["detail_panel"])[-1]["disabled"])
         broken=next(r for r in rows if r["id"]=="extension/broken")
         self.assertIn("fixture failure",str(broken["detail_panel"]))
 
@@ -122,7 +167,7 @@ class SettingsTests(unittest.TestCase):
         row=next(row for row in rows if row["id"]=="extension/third-party")
         self.assertEqual(row["badges"],[{"text":"provider-not-connected","style":"warn"}])
         self.assertIn("Process: running",str(row["detail_panel"]))
-        self.assertFalse(row["detail_panel"]["toolbar"][0]["chips"][-1]["disabled"],"configuration can repair an unreachable backend")
+        self.assertFalse(actions(row["detail_panel"])[-1]["disabled"],"configuration can repair an unreachable backend")
 
     def test_key_label_option_and_keys_page_keep_configured_ids_unchanged(self):
         module=load();ext=module["ext"]
@@ -169,7 +214,7 @@ class SettingsTests(unittest.TestCase):
         for text in ("Crashes (300 s): 0","Total crashes: 3","At failure: 3 exits",
                      module["time_text"](at),"exit-2","Stopped until explicitly restarted","built-in failed/recover"):
             self.assertIn(text,details)
-        action=next(c for c in row["detail_panel"]["toolbar"][0]["chips"] if c["command"]=="vqro.extension.restart")
+        action=next(c for c in actions(row["detail_panel"]) if c["command"]=="vqro.extension.restart")
         self.assertEqual(action["args"],{"name":"broken"})
         self.assertFalse(action["disabled"])
 
@@ -195,13 +240,13 @@ class SettingsTests(unittest.TestCase):
         row=rows["extension/off"]
         self.assertEqual(row["command"],"settings.switch");self.assertEqual(row["args"],{"name":"off","on":True})
         self.assertEqual([o["value"] for o in row["options"]],["with","only","cancel"])
-        self.assertEqual(row["options"][0]["label"],"Turn on Off and Tabs")
+        self.assertEqual(row["options"][0]["label"],"Turn on off and tabs")
         self.assertIn("still needs gpu (not installed)",row["options"][1]["label"])
-        self.assertIn({"text":"needs Tabs (off)","style":"warn"},row["badges"])
+        self.assertIn({"text":"needs tabs (off)","style":"warn"},row["badges"])
         detail=str(row["detail_panel"])
-        for text in ("'Needs 2'","Tabs: command/tabs.show (off) · opens panels","gpu: ability/x.gpu (not installed)","Client features missing in: text"):
+        for text in ("'Needs 2'","tabs: command/tabs.show (off) · opens panels","gpu: ability/x.gpu (not installed)","Client features missing in: text"):
             self.assertIn(text,detail)
-        chip=row["detail_panel"]["toolbar"][0]["chips"][0]
+        chip=actions(row["detail_panel"])[0]
         self.assertEqual((chip["command"],chip["options"]),("settings.switch",row["options"]))
         # Choosing `with` turns on the provider, then the extension; nothing else is switched.
         ext.states["off"]["safe_mode"]=False
@@ -220,8 +265,8 @@ class SettingsTests(unittest.TestCase):
         ext.states["tabs"]["display_status"]="running";ext.entries["extension/tabs"]["value"]["enabled"]=True
         rows={r["id"]:r for r in module["ext_rows"](ext.states,set())}
         row=rows["extension/tabs"]
-        self.assertEqual(row["options"],[{"label":"Turn off Tabs: breaks Third-Party; limits Settings","value":"off"},{"label":"Cancel","value":"cancel"}])
-        self.assertIn("Third-Party needs command/tabs.show (running)",str(row["detail_panel"]))
+        self.assertEqual(row["options"],[{"label":"Turn off tabs: breaks third-party; limits settings","value":"off"},{"label":"Cancel","value":"cancel"}])
+        self.assertIn("third-party needs command/tabs.show (running)",str(row["detail_panel"]))
         self.assertIn("command/tabs.show",str(row["detail_panel"]).split("'Provides 1'")[1])
         module["switch"]({"name":"tabs","on":False,"value":"off"})
         self.assertEqual(ext.invoked,[("vqro.extension.disable",{"name":"tabs"})])
@@ -237,7 +282,7 @@ class SettingsTests(unittest.TestCase):
         module,ext,rows=self.dependency_fixture()
         ext.states["tabs"]["manifest"]["provides"]=["command/tabs.show","data/tabs","view/tab-*"]
         rows={r["id"]:r for r in module["ext_rows"](ext.states,set())}
-        pages={p["title"].rsplit(" ",1)[0] if p["title"][-1].isdigit() else p["title"]:p for p in rows["extension/tabs"]["detail_panel"]["pages"]}
+        pages={p["title"].rsplit(" ",1)[0] if p["title"][-1].isdigit() else p["title"]:p for p in sections(rows["extension/tabs"]["detail_panel"])}
         provides=pages["Provides"]
         self.assertEqual(provides["title"],"Provides 3")
         self.assertEqual([(r["columns"],r["facets"]["kind"]) for r in provides["items"]],
@@ -245,23 +290,24 @@ class SettingsTests(unittest.TestCase):
         used=pages["Used by"]
         self.assertEqual(used["title"],"Used by 3")
         self.assertEqual(sorted(r["facets"]["relation"] for r in used["items"]),["needs","needs","works with"])
-        needs={p["title"].rsplit(" ",1)[0]:p for p in rows["extension/off"]["detail_panel"]["pages"]}["Needs"]
+        needs={p["title"].rsplit(" ",1)[0]:p for p in sections(rows["extension/off"]["detail_panel"])}["Needs"]
         self.assertEqual([(r["columns"][:3],r["facets"]) for r in needs["items"] if "facets" in r],
-                         [(["Tabs","command/tabs.show","needs"],{"relation":"needs","status":"off"}),
+                         [(["tabs","command/tabs.show","needs"],{"relation":"needs","status":"off"}),
                           (["gpu","ability/x.gpu","needs"],{"relation":"needs","status":"not installed"})])
         runtime=pages["Runtime"]
         self.assertEqual(runtime["items"][0]["columns"],["Status","off"])
         # A flat list (the human's choice); narrow panes drop id, then kind, before titles get under 16 cells.
         page=module["extensions_page"](ext.states,set())
         self.assertTrue(all(r.get("type")!="header" for r in page["items"]))
-        self.assertEqual([(c.get("min_width"),c.get("priority")) for c in page["columns"]],[(16,None),(None,1),(None,2)])
+        self.assertEqual(page["columns"],[{"width":"fill"}],"kind remains filterable without crowding names")
 
     def test_builtins_have_complete_readable_manifests(self):
         import json
         root=EXT
         seed=json.loads((root/"defaults.json").read_text(encoding="utf-8"))
         defaults=seed["extensions"]
-        names={s["name"] for s in defaults}
+        public={r["backing"]:r["id"] for r in seed.get("extension_names",{}).get("entries",[])}
+        names={public.get(s["name"],s["name"]) for s in defaults}
         self.assertEqual(len(names),len(defaults),"default extension names must be unique")
         self.assertEqual(len(names),30)
         self.assertEqual(seed["version"],18)
@@ -270,7 +316,7 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(next(row["since"] for row in defaults if row["name"]==name),18)
         tasking=next(row for row in json.loads((root/"defaults.json").read_text(encoding="utf-8"))["extensions"] if row["name"]=="tasking")
         self.assertFalse(tasking["enabled"])
-        self.assertIn('restore', names)
+        self.assertIn('shell-restore', names)
         self.assertIn('claude-code', names)
         self.assertIn('accounts', names)
         self.assertIn("test-perf",names)
@@ -279,6 +325,7 @@ class SettingsTests(unittest.TestCase):
         for name in names:
             manifest=json.loads((root/"manifests"/(name+".json")).read_text(encoding="utf-8"))
             self.assertEqual(manifest["name"],name)
+            self.assertEqual(manifest["title"],name)
             self.assertTrue(manifest["summary"])
             self.assertNotIn("\n",manifest["summary"])
             self.assertGreater(len(manifest["description"]),80)

@@ -1,5 +1,5 @@
 {
-  "name":"claude-code", "title":"Claude Code headless launcher", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"runtime",
+  "name":"claude-code", "title":"claude-code", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"runtime",
   "summary":"Launch Claude Code stream/control agents in the vqro agent UI; native TUI remains separate.",
   "description":"Route 1 uses the backend-owned vqro-bridge-claude and native user login/settings without bare mode or a startup prompt. Literal send is currently qualified by source for CLI2.1.329; other versions remain observable without guessed input guarantees. Native TUI parity, profile management and authentication are not provided. Disabling this extension leaves existing processes intact.",
   "requires":{"protocol":1,"client_features":["items","input","menu"]},

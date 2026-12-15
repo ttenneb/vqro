@@ -1,5 +1,5 @@
 {
-  "name":"logs", "title":"Extension logs", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"management",
+  "name":"logs", "title":"logs", "version":"0.1.0", "license":"Apache-2.0", "author":"Bennett Garcia", "kind":"interface",
   "summary":"Read extension logs inside vqro, following new lines.",
   "description":"Shows the end of an extension's log file from the core host (including its rotated part), follows new lines while you stay at the end, and filters with /. Settings offers it as View log. Turn it off to lose the viewer; the core keeps writing the logs.",
   "requires":{"protocol":1,"client_features":["items","toolbar","select","chips"]},

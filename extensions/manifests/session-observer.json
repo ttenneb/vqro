@@ -1,6 +1,6 @@
 {
-  "name": "session-observer", "title": "Native session observations", "version": "0.1.0",
-  "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "interface",
+  "name": "session-observer", "title": "session-observer", "version": "0.1.0",
+  "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "management",
   "summary": "Identity-only native lifecycle metadata for explicitly installed agent observers.",
   "description": "Consumes only core-proven terminal observations. Records bounded native session identity and ambiguity using workspace transactions; publishes per-profile status for Settings. It never sends input, prompts, messages or grants, and does not install or edit native configuration. Missing lifecycle evidence and event gaps withdraw automatic selection.",
   "requires": {"protocol": 1},

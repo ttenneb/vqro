@@ -16,7 +16,9 @@ Any extension can add its own page: it publishes live content `settings.page.<na
 same switches can live in the extension's own popup and here without a second copy of the state. The
 page goes away when the extension stops (its live content is cleared).
 """
+import json
 import os
+import shlex
 import sys
 import time
 import unicodedata
@@ -24,9 +26,10 @@ import unicodedata
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError  # noqa: E402
 from vqro_display import label, key_labels
+from settings_catalogue import CATEGORIES, CATEGORY, PURPOSE, WHEN_OFF
 
 PAGE_PREFIX = "settings.page."  # other extensions' own Settings pages (live content)
-ext = Extension("settings", event_types=["entries", "view.content", "extension", "provider", "safe_mode", "command"],
+ext = Extension("settings", public_names=True, event_types=["entries", "view.content", "extension", "provider", "safe_mode", "command"],
                 view_content={"names": ["themes", "icons", "keys"], "prefixes": [PAGE_PREFIX]})  # no resource events: not used here
 TUI = "doc/settings/tui"
 THEME = "doc/settings/theme"
@@ -126,8 +129,7 @@ SWITCHABLE = ("off", "stopped-by-safe-mode")  # providers that turning on would 
 
 
 def ext_title(states, name):
-    manifest = (states.get(name) or {}).get("manifest") or {}
-    return manifest_text(manifest, "title", name) or name
+    return label(name or "?")
 
 
 def need_who(states, need):
@@ -200,9 +202,8 @@ def switch_options(states, name, on, deps):
     return [{"label": f"Turn off {title}: " + "; ".join(what), "value": "off"}, {"label": "Cancel", "value": "cancel"}]
 
 
-# Extensions page: a dense list (one row per extension: checkbox, title, id, kind, status chip) and a detail with
-# section pages, each a list with Show (facets) and Sort where useful (core-protocol.md, "Facets, sort and
-# columns"). All choices are per-window client state; nothing here is saved.
+# Extensions page: canonical ID and runtime badge once, purpose/impact/actions with technical tree rows
+# closed under More. Filters and sort are generic per-window client state; nothing here is saved.
 STATUS_ORDER = {"failed": 0, "provider-not-connected": 1, "starting": 2, "stopped-by-safe-mode": 3, "off": 4, "running": 5}
 
 
@@ -321,8 +322,9 @@ def about_page(name, state, manifest, value, kind, commands, safe):
         if isinstance(features, list):
             rows.append(kv("Client features", ", ".join(label(f) for f in features if isinstance(f, str))))
     log_root = ext.info.get("state_dir")
+    log_name = state.get("backing") or name
     viewer = "View log above" if "logs.open" in commands else "turn on Extension logs to read it here"
-    rows.append(kv("Log", f"{os.path.join(log_root, 'ext-'+name+'.log')} ({viewer})" if log_root else "location unavailable"))
+    rows.append(kv("Log", f"{os.path.join(log_root, 'ext-'+log_name+'.log')} ({viewer})" if log_root else "location unavailable"))
     contributes = manifest.get("contributes") or {}
     if isinstance(contributes, dict) and any(isinstance(contributes.get(f), list) and contributes.get(f) for f in contributes):
         rows.append({"type": "header", "text": "Contributes (manifest summary)", "expanded": True, "children": [
@@ -344,7 +346,10 @@ def ext_rows(states, commands=None):
         on = bool(state.get("allowed_in_safe_mode")) if safe else state.get("enabled", value.get("enabled", True))
         manifest = state.get("manifest") or {}
         kind = manifest_text(manifest, "kind", value.get("kind", "other"))
-        title = manifest_text(manifest, "title", name)
+        backing = state.get("backing") or name
+        category = CATEGORY.get(backing, "Other")
+        purpose = PURPOSE.get(backing) or manifest_text(manifest, "description", value.get("description") or "No description provided.")
+        when_off = WHEN_OFF.get(backing) or manifest_text(manifest, "when_off", "Its contributed controls and services stop; backend-owned programs are not stopped.")
         summary = manifest_text(manifest, "summary", value.get("description") or "No summary provided.").replace("\n", " ")
         status = state.get("display_status") or ("off" if not on else {"running": "running", "failed": "failed", "safe_mode": "stopped-by-safe-mode", "disabled": "off"}.get(state.get("status"), "starting"))
         switch = "vqro.safe_mode.allow" if safe else "vqro.extension.disable" if on else "vqro.extension.enable"
@@ -358,40 +363,90 @@ def ext_rows(states, commands=None):
                    {"text": "Restart", "command": "vqro.extension.restart", "args": {"name": name}, "disabled": not on}]
         settings_command = manifest_text(manifest, "settings_command")
         if settings_command:
-            actions.append({"text": "Extension settings", "command": settings_command,
+            actions.append({"text": "Settings", "command": settings_command,
                             "disabled": status not in ("running", "provider-not-connected") or settings_command not in commands})
         if "logs.open" in commands:  # the logs extension's viewer, when it runs
-            actions.append({"text": "View log", "command": "logs.open", "args": {"name": name}})
-        pages = [about_page(name, state, manifest, value, kind, commands, safe), needs_page(states, deps),
-                 used_by_page(states, deps), provides_page(manifest), runtime_page(state, status)]
-        shown = title if title == name else f"{title} ({name})"
+            actions.append({"text": "Log", "command": "logs.open", "args": {"name": backing}})
+        metadata = about_page(name, state, manifest, value, kind, commands, safe)
+        metadata["title"] = "Compatibility & metadata"
+        metadata["items"] += [kv("Stable backing", "extension/" + backing), kv("Authenticated principal", "extension:" + backing),
+                              kv("Saved enabled", value.get("enabled", True))]
+        metadata["items"] += [kv("Legacy alias", alias) for alias in state.get("aliases") or [] if alias != name]
+        metadata["items"].append({"id": "manifest", "text": "Manifest declarations", "expanded": False,
+                                  "children": [info_row(json.dumps(manifest, ensure_ascii=False, sort_keys=True))]})
+        sections = [needs_page(states, deps), used_by_page(states, deps), provides_page(manifest), runtime_page(state, status), metadata]
+        technical = [{"id": "technical/" + p["title"].split()[0].lower(), "text": p["title"], "expanded": False,
+                      "children": p["items"]} for p in sections]
+        warnings = []
+        if status == "failed":
+            reason = (state.get("failure") or {}).get("reason") or state.get("last_exit") or "unknown reason"
+            warnings.append(info_row("Failed: " + reason + " (More → Runtime has the exit history)", "error"))
+        if safe:
+            warnings.append(info_row("Safe-mode session choice only; the normal enabled declaration is unchanged.", "warn"))
+        warnings += [info_row("Needs " + need_who(states, n) + ": " + NEED_TEXT.get(n.get("status"), "unavailable"), "warn") for n in unmet(deps)]
+        if backing == "tasking":
+            warnings.append(info_row("Experimental · off by default; native Windows/max-load safety not qualified", "warn"))
+        if backing == "tmux-server":
+            warnings.append(info_row("Stopping the owned server ends all its terminals and programs; explicit confirmation is required.", "warn"))
+        if backing == "retention":
+            warnings.append(info_row("Forgetting finished terminals is irreversible; live programs are not touched.", "warn"))
+        if backing == "tmux" and sys.platform == "win32":
+            warnings.append(info_row("Not supported on native Windows; run vqro inside WSL to use tmux.", "warn"))
+        shown = name
+        show = ["On" if on else "Off"]
+        if status in ("failed", "provider-not-connected") or unmet(deps):
+            show.append("Problems")
+        sort = {"name": name, "kind": f"{kind}/{name}", "category": f"{category}/{name}", "status": STATUS_ORDER.get(status, 9)}
+        sort.update({key + "-desc": val for key, val in list(sort.items())})
         # One dense row: no description line (the summary stays searchable through `summary`/`tags`).
         rows.append({"id": "extension/"+name, "type": "toggle", "text": shown,
-            "columns": [title, name, kind],
-            "checked": on, "summary": summary, "tags": [name, kind, summary, status],
-            "facets": {"status": status, "kind": kind},
-            "sort": {"name": title.lower(), "id": name, "kind": f"{kind}/{title.lower()}", "status": STATUS_ORDER.get(status, 9)},
+            "columns": [name],
+            "checked": on, "summary": summary, "tags": [name, kind, summary, status, purpose, *state.get("aliases", [])],
+            "facets": {"show": show, "kind": kind if kind in ("provider", "runtime", "interface", "management") else "Other", "category": category},
+            "sort": sort,
             "badges": [{"text": status, "style": STATUS_STYLE.get(status, "dim")}] + [
                 {"text": f"needs {need_who(states, n)} ({NEED_TEXT.get(n.get('status'), 'unavailable')})", "style": "warn"}
                 for n in unmet(deps)[:1]],
             **switch_row,
             "menu": [{"label": a["text"], "command": a["command"], "args": a.get("args", {})} for a in actions
                      if not a.get("disabled") and not a.get("options")],
-            "detail_panel": {"title": shown, "requires": ["items", "chips", "wrap", "pages"],
-                             "toolbar": [{"type": "chips", "chips": actions}], "pages": pages}})
+            "detail_panel": {"title": shown, "title_right": status, "title_right_style": STATUS_STYLE.get(status, "dim"),
+                             "requires": ["items", "chips", "wrap", "tree"], "list_footer": False,
+                             "items": [info_row(purpose), info_row("When off: " + when_off, "dim"), *warnings,
+                                       {"type": "chips", "chips": actions},
+                                       {"id": "more", "text": "More", "expanded": False, "children": technical}]}})
     return rows
 
 
+def migration_notice():
+    """Upgrade guidance only. No automatic rename, artifact install or transaction from Settings."""
+    root = os.path.dirname(os.path.abspath(__file__))
+    try:
+        with open(os.path.join(root, "defaults.json"), encoding="utf-8") as stream:
+            policy = json.load(stream).get("extension_names", {}).get("entries", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    pending = [r for r in policy if "extension/" + r["backing"] in ext.entries and r["id"] != r["backing"]]
+    if not pending:
+        return []
+    socket = ext.info.get("socket")
+    if not socket:
+        return [info_row(f"{len(pending)} extensions have new names; preview and apply the naming migration. Old names keep working.", "warn")]
+    command = "python3 scripts/migrate-extension-names.py --socket " + shlex.quote(str(socket)) + " --bundled " + shlex.quote(root)
+    return [info_row(f"{len(pending)} extensions have new names. Run {command} from the source checkout to preview; add --apply --expect-preview DIGEST --backup NEW_FILE to apply the reviewed preview. Old names keep working.", "warn")]
+
+
 def extensions_page(states, commands):
-    """The Extensions page (the human's choice: a flat list, Kind a sortable column): Show by status and kind, Sort,
-    and title/id/kind columns over the dense rows. Narrow panes drop id, then kind, rather than squeeze titles under
-    16 cells; About still shows both."""
-    columns = [{"label": "extension", "width": "fill", "min_width": 16}, {"label": "id", "priority": 1}, {"label": "kind", "priority": 2}]
-    return {"title": "Extensions", "list_detail": {"requires": ["list_detail"]}, "items": ext_rows(states, commands),
-            "facets": [{"key": "status", "label": "Show"}, {"key": "kind", "label": "Kind"}],
-            "sorts": [{"key": "name", "label": "name"}, {"key": "status", "label": "status"}, {"key": "id", "label": "id"},
-                      {"key": "kind", "label": "kind"}],
-            "columns": columns}
+    """One core-projected name per row; optional compact chrome, ordinary list/tree fallback."""
+    return {"toolbar": migration_notice(),"title": "Extensions", "compact_header": {"title": "Extensions"}, "compact_facets": True, "list_footer": False,
+            "list_detail": {"requires": ["list_detail"]}, "items": ext_rows(states, commands),
+            "facets": [{"key": "show", "label": "Show", "values": [{"value": s} for s in ("On", "Off", "Problems")]},
+                       {"key": "kind", "label": "Kind", "values": [{"value": k} for k in ("provider", "runtime", "interface", "management", "Other")]},
+                       {"key": "category", "label": "Category", "values": [{"value": c} for c in [*CATEGORIES, "Other"]]}],
+            "sorts": [{"key": key + ("-desc" if desc else ""), "label": title + (" ↓" if desc else " ↑"), "desc": desc, "default": key == "name" and not desc}
+                      for key, title in (("name", "Name"), ("status", "Status"), ("kind", "Kind"), ("category", "Category"))
+                      for desc in (False, True)],
+            "columns": [{"width": "fill"}]}
 
 
 def backend_entries():

@@ -1,7 +1,9 @@
 # Extension metadata and the Extensions page
 
 Settings → Extensions is a local catalogue of **declared** extensions, not a registry or installer. The list
-shows a checkbox, title/name, short summary and runtime badge. Select a row to read what it does and what is lost
+shows a checkbox, canonical ID once and runtime badge. The Settings tabs stay above the compact header,
+which owns the search field and single result/range count. Show, Kind, Category and Sort compose; each extension
+has one primary category (unknown extensions use Other). Select a row to read what it does and what is lost
 when it is turned off. Static information remains available when the extension is off, failed or stopped by safe
 mode. A missing/bad manifest affects information, not whether the program is permitted to run.
 
@@ -32,23 +34,26 @@ environment for GUI/launchd startup; see [setup](setup.md#macos-runtime-python).
 
 ## Browsing and testing
 
-- `/` starts a list search (title/name, summary and tags); Enter finishes typing, Esc clears the search.
+- `/` starts a list search (ID, purpose, summary and compatibility aliases); Enter finishes typing, Esc clears it.
+  `f` opens the compact facet chooser (Show, Kind or Category, then the value); `s` cycles Sort. Clicking each
+  dropdown opens its choices directly. There are no new function-key bindings. Sort offers both directions.
 - Up/Down selects a row. PgUp/PgDn moves by the visible row count; Home/End selects first/last. Group headings,
   result count, visible range and scrollbar keep position readable. `[` and `]` change Settings pages.
 - Tab/Shift-Tab switches between list and detail. Arrow keys retain their usual chip/tree behavior in either.
 - A mouse click on a list label only selects it. The checkbox, or Enter/Space on the list, deliberately toggles
   it. Detail buttons are explicit actions. The wheel scrolls detail text independently.
-- The detail includes runtime status, crash count, last-exit reason, manifest kind/version/source, requirements,
-  contribution summaries and controls. Restart retries the declared program; it is unavailable when not enabled.
+- Quiet detail shows purpose, “When off”, explicit actions and any failure/safety/dependency warning. More is
+  initially closed; its technical tree sections retain dependencies, runtime history, manifest declarations and
+  Compatibility & metadata (the only place old aliases/backing identities are displayed). Restart retries the declared program; it is unavailable when not enabled.
   An extension's settings button comes from its manifest, not from a hard-coded name.
 - On/off edits the normal enabled declaration. If Settings is explicitly run in safe mode, on/off instead uses
   the existing session-only recovery allowance; saved enabled declarations remain unchanged.
 - Turning Settings itself off stops that page. The vqro badge/prefix still reaches commands and recovery,
   including enabling it again. The prefix remains available inside the popup and while searching.
-- View log (when the `logs` extension runs) opens the extension's core-host log in a following, filterable viewer;
+- Log (when the `logs` extension runs) opens the extension's core-host log in a following, filterable viewer;
   the detail also reports the log path for external inspection.
 - Dependencies (D29): the detail lists **Needs**, **Works with**, **Used by** and **Provides**, each with its status;
-  a list badge says `needs Tabs (off)` (or `not installed`). Turning on an extension whose needs are off opens one
+  a list badge says `needs tabs (off)` (or `not installed`). Turning on an extension whose needs are off opens one
   confirmation: turn on both (default), turn on this one only, or cancel. A provider that is not installed is named
   with its suggested extension; the extension can still be turned on. Turning off an extension that enabled
   extensions need warns once with what breaks (and what is merely limited) before switching. If only optional users
@@ -56,7 +61,10 @@ environment for GUI/launchd startup; see [setup](setup.md#macos-runtime-python).
   the `needs` text.
 
 Wide windows put details beside the list; narrow windows put them below. Settings uses the generic `list_detail`
-panel enhancement in `spec/core-protocol.md`; other extensions can use exactly the same primitive.
+panel enhancement and optional compact chrome in `spec/core-protocol.md`; other extensions can use exactly the
+same primitives. Older clients keep their ordinary chrome/list fallback. Name-aware Settings opts into the core's
+public-name index; older clients retain backing names. See [the naming migration](extension-name-migration.md)
+for the three bundled renames, first-install/upgrade behavior and one-transaction undo.
 
 ## Checking your installed setup
 
