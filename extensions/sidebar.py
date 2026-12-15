@@ -956,7 +956,8 @@ def width_ops(width, source=None, *, convert=False, expected_prefs=None):
             sizes = [1] * len(root["children"])
         root["sizes"] = [{"cells": width}] + sizes[1:]
         root["resize"] = {"command": "sidebar.resize"}
-        if root != before:
+        if root != before or source and key == source[0]:
+            # Even an unchanged source must fence the proposal at commit, not only during preparation.
             ops.append({"op": "set", "key": key, "value": root, "expect": ver})
     return ops
 
@@ -979,12 +980,15 @@ def reconcile_width():
     def attempt():
         with ext.cache_lock:
             version, wanted = ext.version(PREFS), sidebar_width()
-            intent = pending_width[0]
-            if not intent and not any(k.startswith("layout/") and fixed_width(e["value"]) is not None for k, e in ext.entries.items()):
-                return {}  # do not recreate a preference removed by Undo of an all-ratio migration
+            intent, source = pending_width[0], None
             if intent and version == intent["prefs_version"] and fixed_width(ext.value(intent["key"])) == intent["width"]:
                 wanted = intent["width"]
-        ops = width_ops(wanted, expected_prefs=version)
+                entry = ext.entries[intent["key"]]
+                source = (intent["key"], copy.deepcopy(entry["value"]["sizes"]), entry["version"])
+            elif not any(k.startswith("layout/") and fixed_width(e["value"]) is not None for k, e in ext.entries.items()):
+                pending_width[0] = None
+                return {}  # an invalidated intent cannot recreate a preference removed by ratio Undo
+        ops = width_ops(wanted, source, expected_prefs=version)
         result = ext.apply(ops, "sidebar: width") if ops else {}
         with ext.cache_lock:
             if pending_width[0] == intent:

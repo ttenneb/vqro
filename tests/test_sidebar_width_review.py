@@ -14,6 +14,19 @@ MARKER = "doc/sidebar/fixed-width-migration"
 class WidthReview(unittest.TestCase):
     core = fixture.SidebarWidth.core
 
+    def test_unchanged_source_still_carries_a_commit_time_version_fence(self):
+        core = self.core({"cells": 30}, 30)
+        module = load(core, "sidebar")["sidebar"]
+        module["width_cmd"]({"text": "30"})
+        version = core.version("layout/a")
+        ops = module["width_ops"](30, ("layout/a", [{"cells": 30}, 3], version))
+        self.assertTrue(any(op["key"] == "layout/a" and op["expect"] == version for op in ops))
+        root = copy.deepcopy(core.value("layout/a")); root["sizes"][0] = {"cells": 44}
+        core.apply([{"op": "set", "key": "layout/a", "value": root}], "intervening resize")
+        with self.assertRaises(vqro_ext.VqroError):
+            core.apply(ops, "stale proposal")
+        self.assertEqual(core.value("layout/a")["sizes"][0], {"cells": 44})
+
     def test_absolute_resize_requires_current_source_version(self):
         core = self.core({"cells": 30}, 30)
         module = load(core, "sidebar")["sidebar"]
@@ -64,6 +77,47 @@ class WidthReview(unittest.TestCase):
         self.assertNotIn(fn, core._deferred)
         self.assertEqual(core.value(PREFS)["width"], 39)
         self.assertTrue(all(core.value("layout/"+name)["sizes"][0] == {"cells": 39} for name in ("a", "b")))
+
+    def test_pending_intent_is_fenced_against_a_newer_raw_resize_at_commit(self):
+        core = self.core({"cells": 30}, 30)
+        module = load(core, "sidebar")["sidebar"]
+        module["width_cmd"]({"text": "30"})
+        core.value("layout/a")["sizes"][0] = {"cells": 39}
+        core.retrying = types.MethodType(vqro_ext.Extension.retrying, core)
+        core.defer = mock.Mock()
+        apply = core.apply
+        def race(ops, note, **kwargs):
+            core.apply = apply
+            root = copy.deepcopy(core.value("layout/a")); root["sizes"][0] = {"cells": 42}
+            apply([{"op": "set", "key": "layout/a", "value": root}], "resize")
+            return apply(ops, note, **kwargs)
+        core.apply = race
+        fn = module["on_event"]
+        event = {"author": "client:123", "note": "resize", "changes": [{"key": "layout/a"}]}
+        vqro_ext.Extension._listen(core, fn, ("entries", event))
+        self.assertEqual(core.value(PREFS)["width"], 30, "stale intent must not partially adopt")
+        self.assertEqual(core.value("layout/a")["sizes"][0], {"cells": 42})
+        vqro_ext.Extension._listen(core, fn, ("entries", event))
+        self.assertEqual(core.value(PREFS)["width"], 42)
+        self.assertEqual(core.value("layout/b")["sizes"][0], {"cells": 42})
+
+    def test_invalidated_intent_does_not_recreate_a_preference_after_ratio_undo(self):
+        core = self.core({"cells": 30}, 30)
+        module = load(core, "sidebar")["sidebar"]
+        module["width_cmd"]({"text": "30"})
+        core.value("layout/a")["sizes"][0] = {"cells": 39}
+        core.retrying = types.MethodType(vqro_ext.Extension.retrying, core)
+        core.defer = mock.Mock(); core.conflict_once = True
+        fn = module["on_event"]
+        vqro_ext.Extension._listen(core, fn, ("entries", {"author": "client:123", "note": "resize", "changes": [{"key": "layout/a"}]}))
+        ops = [{"op": "delete", "key": PREFS}]
+        for name in ("a", "b"):
+            root = copy.deepcopy(core.value("layout/"+name)); root["sizes"][0] = 1; root.pop("resize", None)
+            ops.append({"op": "set", "key": "layout/"+name, "value": root})
+        core.apply(ops, "migration Undo")
+        vqro_ext.Extension._listen(core, fn, ("missed", {"reason": "retry"}), retry=True)
+        self.assertIsNone(core.value(PREFS))
+        self.assertIsNone(module["pending_width"][0])
 
     def test_gap_reconciles_fixed_layouts_to_setting_without_remigrating_ratios(self):
         core = self.core({"cells": 30}, 30)
