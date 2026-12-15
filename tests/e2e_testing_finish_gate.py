@@ -16,7 +16,7 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
+from testing_scratch import scratch_root
 import time
 
 from e2e_testing_unit import PrivateCore, Oracle, PASS_TEST, FAIL_TEST, decode, wait_for
@@ -432,9 +432,7 @@ def main():
     parser.add_argument("--vqro", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target") / "debug/vqro")
     args = parser.parse_args()
     oracle = Oracle()
-    scratch = REPO / ".run"
-    scratch.mkdir(exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="fg-", dir=scratch))
+    root = scratch_root("fg-")
     before = identities()
     core = None
     started = time.monotonic()

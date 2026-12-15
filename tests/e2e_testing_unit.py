@@ -18,7 +18,7 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
+from testing_scratch import scratch_root
 import time
 
 REPO = Path(__file__).resolve().parents[1]
@@ -633,9 +633,7 @@ def main():
     parser.add_argument("--vqro", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target") / "debug" / "vqro")
     args = parser.parse_args()
     oracle = Oracle()
-    scratch = REPO / ".run"  # ignored scratch space (AGENTS.md)
-    scratch.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="tu-", dir=scratch))
+    root = scratch_root("tu-")
     cores = []
     try:
         if not args.vqro.is_file():

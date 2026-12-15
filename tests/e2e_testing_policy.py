@@ -8,7 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
+from testing_scratch import scratch_root
 import time
 
 REPO = Path(__file__).resolve().parents[1]
@@ -23,8 +23,7 @@ def main():
     parser.add_argument("--vqro", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    (REPO / ".run").mkdir(exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="tsw-", dir=REPO / ".run"))
+    root = scratch_root("tsw-")
     root.chmod(0o700)
     checks, clients = [], []
     process = log = None

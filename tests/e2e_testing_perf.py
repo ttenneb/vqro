@@ -18,7 +18,7 @@ import signal
 import statistics
 import subprocess
 import sys
-import tempfile
+from testing_scratch import scratch_root
 import threading
 import time
 
@@ -392,9 +392,7 @@ def main():
     parser.add_argument("--timeout", type=int, default=600)
     args = parser.parse_args()
     checks = Checks()
-    scratch = REPO / ".run"  # ignored scratch space (AGENTS.md)
-    scratch.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="tp-", dir=scratch))
+    root = scratch_root("tp-")
     source = driver = None
     start = time.monotonic()
     before = state()

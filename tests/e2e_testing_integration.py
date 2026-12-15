@@ -21,7 +21,7 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
+from testing_scratch import scratch_root
 import time
 
 from e2e_testing_unit import PrivateCore, wait_for
@@ -514,9 +514,7 @@ def main():
     parser.add_argument("--timeout", type=int, default=600)
     args = parser.parse_args()
     checks = Checks()
-    scratch = REPO / ".run"  # ignored scratch space (AGENTS.md)
-    scratch.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="ti-", dir=scratch))
+    root = scratch_root("ti-")
     source = None
     driver = None
     started = time.monotonic()
