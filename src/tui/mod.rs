@@ -3420,7 +3420,9 @@ impl App {
                 let st = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
                 if let Some(row) = panel::rows(&value, st).get(i) {
                     let c = st.composers.entry(row.id.clone()).or_insert_with(|| Composer::new(&row.item));
-                    c.editor.cursor = c.editor.layout(rect.width as usize).offset(first + (pos.y - rect.y) as usize, (pos.x - rect.x) as usize);
+                    if c.sending.is_none() {
+                        c.editor.cursor = c.editor.layout(rect.width as usize).offset(first + (pos.y - rect.y) as usize, (pos.x - rect.x) as usize);
+                    }
                     st.sel = i; st.chip = 0; st.editing = Some(row.id.clone());
                     return true;
                 }
@@ -6862,6 +6864,10 @@ mod tests {
         let screen: String = buf.content.iter().map(|c| c.symbol()).collect();
         assert!(screen.contains("Sending…"), "immediate feedback in the composer's controls: {screen}");
         assert!(screen.contains("line1"), "the pending draft remains visible");
+        let cursor = app.pstate["p"].composers["c"].editor.cursor;
+        let rect = app.hit.panels["p"].composers[0].0;
+        app.panel_click("p", "p", Position::new(rect.x, rect.y), MouseButton::Left, json!({}));
+        assert_eq!(app.pstate["p"].composers["c"].editor.cursor, cursor, "wrapped mouse hits cannot edit the pending cursor");
         let (id, method, params) = next(&mut requests).await;
         assert_eq!(method, "command.invoke");
         assert_eq!(params["name"], "agents.send");
