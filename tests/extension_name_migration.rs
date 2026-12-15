@@ -21,7 +21,7 @@ async fn preview_apply_undo_and_redo_preserve_values_and_do_not_reinstall_remove
     let before=p.call("workspace.snapshot",Value::Null).await.unwrap();
     let preview=run(vec!["--plan".into(),plan.to_string_lossy().into()]);assert_eq!(preview["ops"].as_array().unwrap().len(),2);
     assert_eq!(p.call("workspace.snapshot",Value::Null).await.unwrap()["entries"],before["entries"]);
-    let applied=run(vec!["--plan".into(),plan.to_string_lossy().into(),"--apply".into(),"--backup".into(),root.path().join("before.json").to_string_lossy().into()]);
+    let applied=run(vec!["--plan".into(),plan.to_string_lossy().into(),"--apply".into(),"--expect-preview".into(),preview["preview_digest"].as_str().unwrap().into(),"--backup".into(),root.path().join("before.json").to_string_lossy().into()]);
     assert_eq!(applied["changes"].as_array().unwrap().len(),2);
     let undo=run(vec!["--undo".into(),applied["txn"].to_string(),"--backup".into(),root.path().join("undo.json").to_string_lossy().into()]);
     assert_eq!(p.call("workspace.snapshot",Value::Null).await.unwrap()["entries"],before["entries"]);

@@ -39,6 +39,16 @@ class MigrationTests(unittest.TestCase):
         self.assertIn({"key": "extension/old-agent", "expect": 7}, plan["preconditions"])
         self.assertEqual(plan["ops"][0]["value"]["entries"][0]["backing"], "old-agent")
 
+    def test_preview_digest_binds_versions_and_epoch_without_rewriting_the_snapshot(self):
+        initial = MIGRATE.preview(self.snapshot, self.plan, self.root)
+        self.assertEqual(initial["preview_digest"], MIGRATE.preview(self.snapshot, self.plan, self.root)["preview_digest"])
+        changed = copy.deepcopy(self.snapshot)
+        changed["epoch"] = "another-core"
+        self.assertNotEqual(initial["preview_digest"], MIGRATE.preview(changed, self.plan, self.root)["preview_digest"])
+        changed = copy.deepcopy(self.snapshot)
+        changed["entries"]["extension/old-agent"]["version"] += 1
+        self.assertNotEqual(initial["preview_digest"], MIGRATE.preview(changed, self.plan, self.root)["preview_digest"])
+
     def test_removed_and_never_installed_stay_absent(self):
         del self.snapshot["entries"]["extension/old-agent"]
         self.assertEqual(MIGRATE.preview(self.snapshot, self.plan, self.root)["skipped"][0]["reason"], "removed")

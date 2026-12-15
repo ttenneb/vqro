@@ -60,6 +60,9 @@ def preview(snapshot, plan, artifact_root):
         raise ValueError("unsupported migration plan")
     if not isinstance(plan["entries"], list) or len(plan["entries"]) > 256:
         raise ValueError("invalid migration rows")
+    epoch = snapshot.get("epoch")
+    if not isinstance(epoch, str) or not epoch:
+        raise ValueError("preview requires the snapshot epoch")
     entries = snapshot["entries"]
     installed = {key[len("extension/"):] for key in entries if key.startswith("extension/")}
     defaults = entries.get(LEDGER, {}).get("value", {})
@@ -137,7 +140,9 @@ def preview(snapshot, plan, artifact_root):
         ops.append({"op": "set", "key": BOOK, "value": {"version": 1, "plan_sha256": hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()}, "expect": checks[BOOK]})
     if len(checks) > 1024:
         raise ValueError("migration needs more than 1024 version fences")
-    return {"ops": ops, "preconditions": [{"key": key, "expect": version} for key, version in sorted(checks.items())], "note": "explicit extension public-name migration", "skipped": skipped}
+    result = {"epoch": epoch, "ops": ops, "preconditions": [{"key": key, "expect": version} for key, version in sorted(checks.items())], "note": "explicit extension public-name migration", "skipped": skipped}
+    result["preview_digest"] = hashlib.sha256(json.dumps(result, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    return result
 
 
 def main():
@@ -148,11 +153,16 @@ def main():
     action.add_argument("--apply", action="store_true")
     action.add_argument("--undo", type=int, metavar="TRANSACTION", help="revert one migration (or undo transaction for redo)")
     parser.add_argument("--backup", type=Path, help="new snapshot backup file; mandatory before any mutation")
+    parser.add_argument("--expect-preview", help="exact reviewed preview_digest, required for --apply")
     args = parser.parse_args()
     if args.undo is None and args.plan is None:
         parser.error("--plan is required for preview/apply")
     if (args.apply or args.undo is not None) and args.backup is None:
         parser.error("mutation requires --backup (a new file)")
+    if args.apply and not args.expect_preview:
+        parser.error("--apply requires --expect-preview from the reviewed preview")
+    if args.expect_preview and not args.apply:
+        parser.error("--expect-preview is only valid with --apply")
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "extensions"))
     from vqro_ext import Vqro
     rpc = Vqro(args.socket, lambda *_: None, principal="undeclared")
@@ -163,6 +173,8 @@ def main():
         snapshot = rpc.call("workspace.snapshot")
         if args.undo is None:
             result = preview(snapshot, json.loads(args.plan.read_text(encoding="utf-8")), args.plan.parent)
+            if args.apply and args.expect_preview != result["preview_digest"]:
+                raise ValueError("preview changed (epoch, operations, fences or skipped declarations); review a fresh preview before apply")
         else:
             if args.undo < 0:
                 raise ValueError("transaction must be unsigned")
@@ -176,7 +188,7 @@ def main():
             if args.undo is not None:
                 result = rpc.call("workspace.revert", result)
             elif result["ops"]:
-                result = rpc.call("workspace.apply", {key: value for key, value in result.items() if key != "skipped"})
+                result = rpc.call("workspace.apply", {key: value for key, value in result.items() if key in ("ops", "preconditions", "note")})
         print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2))
     finally:
         rpc.sock.close()

@@ -2142,7 +2142,8 @@ refresh metadata without changing declaration versions or restarting healthy con
 change retains ordinary single replacement/generation invalidation; native backend work is never replayed.
 
 Migration is explicit external policy: preview a versioned snapshot/defaults ledger, validate recognized artifacts
-and conflicts, then apply the complete index/bookkeeping/approved declaration changes as **one** CAS-fenced
+and conflicts, bind approval to the exact preview operations/preconditions and snapshot epoch, then apply the
+complete index/bookkeeping/approved declaration changes as **one** CAS-fenced
 transaction. Ordinary revert is the undo unit. Application values and entry presence restore exactly; unchanged
 declarations keep their versions and operational files/claims stay byte-identical. Modified entries get normal
 fresh undo versions, append-only history and sequence; undo never restores old versions or old workspace-file bytes.

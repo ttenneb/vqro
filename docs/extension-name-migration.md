@@ -43,7 +43,7 @@ Use an **explicit approved endpoint**, never the live core for tests:
 python3 scripts/migrate-extension-names.py --socket /private/core.sock --plan /private/plan.json
 # Inspect all ops, skipped declarations, artifact checks and preconditions before approval.
 python3 scripts/migrate-extension-names.py --socket /private/core.sock --plan /private/plan.json \
-  --apply --backup /private/new-snapshot-backup.json
+  --apply --expect-preview PREVIEW_DIGEST_FROM_OUTPUT --backup /private/new-snapshot-backup.json
 # Save the returned transaction receipt. Undo that one transaction:
 python3 scripts/migrate-extension-names.py --socket /private/core.sock \
   --undo <transaction> --backup /private/new-before-undo.json
@@ -54,6 +54,10 @@ The tool checks advertised core support, uses legacy/backing snapshots and never
 implicitly selects a principal. Raw transactions retain ordinary core attribution. Endpoint discovery, core startup,
 installer effects, native profile/credential reads and mutation retries are absent. A timeout/uncertain result must
 be inspected through ordinary history/state, never blindly repeated.
+
+Preview returns `preview_digest`, binding the exact operations, version preconditions, skipped declarations and
+snapshot epoch. Apply requires `--expect-preview` and recomputes/checks that digest **before** backup or mutation;
+changed conclusions require a new explicit review, never silently expand or shrink the approved transaction.
 
 Apply submits one `workspace.apply`: the complete index, migration bookkeeping and any approved manifest reference
 changes together, with ordinary CAS plus no-write declaration/defaults/index/bookkeeping preconditions. Concurrent
