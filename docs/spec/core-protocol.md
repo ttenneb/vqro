@@ -1537,7 +1537,14 @@ New row types, components and view kinds are progressive enhancements: every cli
   of sent/delivered/accepted: only the command's actual reply reports the outcome (D10). If an OK reply supplies
   a nonempty string `message`, `notice`, `status` or `outcome` (in that order), show that text in place of Sending
   until the next keypress in that composer. Unknown outcome strings remain readable as supplied, not promoted
-  to delivery claims; a popup-only reply has no fabricated send status.
+  to delivery claims; a popup-only reply has no fabricated send status. Draft identity includes the detail owner
+  and row, independently of which detail is selected: navigating away and back preserves the draft, cursor and
+  pending guard, and an offscreen reply settles that same draft. Filtering, folding, page changes and routine
+  content publication do not close a declared input box. Removing its row or view does: discard its draft and
+  pending identity, report once in the message line “<target>: send outcome unknown (its input box closed)” for
+  a pending send, or “<target>: unsent draft discarded (its input box closed)” for a nonempty unsent draft.
+  Nothing is archived or resent. A same-id replacement starts fresh; replies from the retired identity cannot
+  clear its draft or apply popup/focus/close hints.
   The Rust TUI puts
   full-width rules above and below the draft: `accent` while editing, `border` otherwise. Draft text uses `text`,
   the placeholder uses `dim`, and a single dim controls line sits below the bottom rule (including Send when

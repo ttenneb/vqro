@@ -3,7 +3,7 @@
 //! for other clients are `tests/fixtures/client/panels.json`.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -24,6 +24,8 @@ pub struct State {
     /// Optional detail pane has independent selection and scroll, but follows the selected row id.
     pub detail: Option<Box<State>>,
     pub detail_for: String,
+    /// Draft identities belong to their detail owner, not to the disposable selected-detail presentation.
+    pub detail_composers: HashMap<String, HashMap<String, super::composer::Composer>>,
     pub detail_focus: bool,
     pub page_step: usize,
     pub manual_scroll: bool,
@@ -61,6 +63,42 @@ impl State {
             if let Some(i) = self.seen_pages.get(self.page).and_then(|t| titles.iter().position(|x| x == t)) { self.page = i; }
             self.seen_pages = titles;
         }
+    }
+
+    /// Find the same draft even while another detail owner is selected.
+    pub fn composer_mut(&mut self, owner: Option<&str>, row: &str) -> Option<&mut super::composer::Composer> {
+        match owner {
+            None => self.composers.get_mut(row),
+            Some(owner) if self.detail_for == owner => self.detail.as_deref_mut()?.composers.get_mut(row),
+            Some(owner) => self.detail_composers.get_mut(owner)?.get_mut(row),
+        }
+    }
+
+    /// Reconcile declaration lifetime, not visibility: filters, folds, pages and owner selection never retire a send.
+    pub fn retire_composers(&mut self, value: &Value) -> Vec<String> {
+        if self.composers.is_empty() && self.detail_composers.is_empty()
+            && self.detail.as_ref().is_none_or(|st| st.composers.is_empty()) { return Vec::new(); }
+        let (rows, owners) = declared_composers(value);
+        let mut notices = Vec::new();
+        fn retain(composers: &mut HashMap<String, super::composer::Composer>, rows: &HashSet<String>, notices: &mut Vec<String>) {
+            composers.retain(|id, c| {
+                if rows.contains(id) { return true; }
+                if let Some(notice) = c.closed_notice() { notices.push(notice); }
+                false
+            });
+        }
+        retain(&mut self.composers, &rows, &mut notices);
+        if self.editing.as_ref().is_some_and(|id| !self.composers.contains_key(id)) { self.editing = None; }
+        let empty = HashSet::new();
+        if let Some(detail) = self.detail.as_deref_mut() {
+            retain(&mut detail.composers, owners.get(&self.detail_for).unwrap_or(&empty), &mut notices);
+            if detail.editing.as_ref().is_some_and(|id| !detail.composers.contains_key(id)) { detail.editing = None; }
+        }
+        self.detail_composers.retain(|owner, composers| {
+            retain(composers, owners.get(owner).unwrap_or(&empty), &mut notices);
+            !composers.is_empty()
+        });
+        notices
     }
 
     /// A lazy publisher can refuse/close an opening (for example after a budget cut). Reconcile only on a
@@ -716,8 +754,35 @@ pub fn selected_detail(v:&Arc<Value>,st:&State)->Option<(String,Value)> {
     let row=rows.get(at)?;row.item["detail_panel"].is_object().then(||(row.id.clone(),row.item["detail_panel"].clone()))
 }
 pub fn sync_detail(st:&mut State,id:&str) {
-    if st.detail_for!=id {st.detail=Some(Box::default());st.detail_for=id.into();}
+    if st.detail_for!=id {
+        if let Some(detail) = st.detail.take() {
+            if !detail.composers.is_empty() { st.detail_composers.insert(st.detail_for.clone(), detail.composers); }
+        }
+        let composers = st.detail_composers.remove(id).unwrap_or_default();
+        st.detail=Some(Box::new(State { composers, ..State::default() }));
+        st.detail_for=id.into();
+    }
     if st.detail.is_none(){st.detail=Some(Box::default());}
+}
+
+/// Declared composer identities on all pages and below collapsed/filtered rows, with owner-qualified details.
+fn declared_composers(value: &Value) -> (HashSet<String>, HashMap<String, HashSet<String>>) {
+    fn item(item: Value, id: String, rows: &mut HashSet<String>, details: &mut HashMap<String, HashSet<String>>) {
+        if kind(&item) == "composer" { rows.insert(id.clone()); }
+        if item["detail_panel"].is_object() { details.insert(id.clone(), declared_composers(&item["detail_panel"]).0); }
+        walk(item["children"].as_array().map(Vec::as_slice).unwrap_or(&[]), &format!("{id}/"), rows, details);
+    }
+    fn walk(items: &[Value], prefix: &str, rows: &mut HashSet<String>, details: &mut HashMap<String, HashSet<String>>) {
+        for (row, id) in shown(items, prefix, SUPPORTED) { item(row, id, rows, details); }
+    }
+    let mut rows = HashSet::new(); let mut details = HashMap::new();
+    for (n, (row, _)) in shown(value["toolbar"].as_array().map(Vec::as_slice).unwrap_or(&[]), "toolbar/", SUPPORTED).into_iter().enumerate() {
+        item(row, format!("toolbar/{n}"), &mut rows, &mut details);
+    }
+    if let Some(pages) = value["pages"].as_array() {
+        for page in pages { walk(page["items"].as_array().map(Vec::as_slice).unwrap_or(&[]), "", &mut rows, &mut details); }
+    } else { walk(value["items"].as_array().map(Vec::as_slice).unwrap_or(&[]), "", &mut rows, &mut details); }
+    (rows, details)
 }
 
 /// The next selectable row from `from` in direction `delta` (any distance), clamped at the ends.
@@ -829,6 +894,26 @@ pub fn right(rows: &[Flat], st: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composer_lifetimes_follow_declarations_not_visibility_or_publication_revisions() {
+        let row = serde_json::json!({"type":"composer","id":"c","text":"Target","command":"x","args":{"rev":1}});
+        let mut st = State { filter: "not visible".into(), ..State::default() };
+        let mut c = super::super::composer::Composer::new(&row);
+        c.editor.insert("draft"); c.sending = Some(row.clone());
+        st.composers.insert("c".into(), c);
+        let mut current = row.clone(); current["args"]["rev"] = serde_json::json!(2);
+        let value = serde_json::json!({"pages":[{"items":[]},{"items":[{"id":"closed","children":[current]}]}]});
+        assert!(st.retire_composers(&value).is_empty());
+        assert!(st.composers["c"].sending.is_some());
+        let notices = st.retire_composers(&serde_json::json!({"items":[]}));
+        assert_eq!(notices, ["Target: send outcome unknown (its input box closed)"]);
+        assert!(st.composers.is_empty());
+        assert!(st.retire_composers(&serde_json::json!({"items":[]})).is_empty(), "report removal once");
+        let mut unsent = super::super::composer::Composer::new(&row); unsent.editor.insert("unsent");
+        st.composers.insert("c".into(), unsent);
+        assert_eq!(st.retire_composers(&serde_json::json!({"items":[]})), ["Target: unsent draft discarded (its input box closed)"]);
+    }
 
     #[test]
     fn reveal_combined_narrowing_uses_the_target_not_different_descendants() {

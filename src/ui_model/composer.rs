@@ -255,6 +255,8 @@ mod wrap_tests {
 pub struct Composer {
     pub editor: Editor,
     pub values: BTreeMap<String, Value>,
+    /// Human-readable identity for reporting a closed input box (never a resend target).
+    pub label: String,
     /// Frozen row while its command awaits a reply; draft and controls are read-only.
     pub sending: Option<Value>,
     /// Client-assigned fence for replies from an earlier send (never reused when a row is replaced).
@@ -275,7 +277,14 @@ impl Composer {
                 values.insert(arg.to_string(), v);
             }
         }
-        Composer { editor: Editor::new(row["prefill"].as_str().unwrap_or(""), row["max_bytes"].as_u64(), row["submit"].as_str()), values, ..Self::default() }
+        Composer { editor: Editor::new(row["prefill"].as_str().unwrap_or(""), row["max_bytes"].as_u64(), row["submit"].as_str()), values, label: row["text"].as_str().or_else(|| row["id"].as_str()).unwrap_or("composer").into(), ..Self::default() }
+    }
+
+    /// Closing a box discards its draft and send guard, with one brief report, never archival/replay.
+    pub fn closed_notice(&self) -> Option<String> {
+        let outcome = if self.sending.is_some() { "send outcome unknown" }
+            else if !self.editor.text.is_empty() { "unsent draft discarded" } else { return None };
+        Some(format!("{}: {outcome} (its input box closed)", self.label))
     }
 
     pub fn status(&self) -> Option<&str> {

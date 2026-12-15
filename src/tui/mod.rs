@@ -331,6 +331,7 @@ struct App {
     input_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
     next_attachment: u64,
     next_composer_send: u64,
+    composer_closed: Option<String>,
     /// Each terminal view's current stream, shared with paste senders so a paste interrupted by a
     /// reattach (a gap ends a stream) continues on the view's new stream.
     view_streams: Arc<Mutex<HashMap<String, u64>>>,
@@ -671,7 +672,7 @@ impl App {
             #[cfg(test)] copied: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
-            under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, next_composer_send: 0, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
+            under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None,
             quit: false, connected: true, connection: 0,
             generation: 0, resyncing: false, buffered: Vec::new(), buffered_bytes: 0, recovery_only: false, retry_snapshot: None, snapshot_retries: 0,
@@ -681,7 +682,7 @@ impl App {
     fn disconnected(&mut self) {
         fn end_sends(st: &mut panel::State) -> bool {
             let mut pending = false;
-            for c in st.composers.values_mut() {
+            for c in st.composers.values_mut().chain(st.detail_composers.values_mut().flat_map(|rows| rows.values_mut())) {
                 if c.sending.take().is_some() { c.notice = Some(COMPOSER_UNKNOWN.into()); pending = true; }
             }
             if let Some(detail) = st.detail.as_deref_mut() { pending |= end_sends(detail); }
@@ -713,8 +714,8 @@ impl App {
         self.stream_view.clear();
         self.early.clear();
         self.early_closed.clear();
-        self.load(snap);
         self.message = snap["recovery_notice"].as_str().unwrap_or(if self.owner_unset {crate::principal::OWNER_NOTICE}else{"reconnected"}).into();
+        self.load(snap);
     }
 
     /// Open a popup a command reply asked for. A command may write the view and reply at once; the reply and the
@@ -798,6 +799,7 @@ impl App {
         self.settle_pending_popup();
         self.settle_popup_reveal();
         self.settle_window();
+        if let Some(notice) = self.composer_closed.take() { self.message = notice; }
     }
 
     /// Entering safe mode opens the built-in chooser; leaving it closes the chooser.
@@ -944,6 +946,7 @@ impl App {
                 Change::BackendDisconnected { name, error } => self.message = format!("backend {} disconnected: {error}", json!(name)),
             }
         }
+        if let Some(notice) = self.composer_closed.take() { self.message = notice; }
     }
 
     fn on_queued_message(&mut self, m: Msg, incoming: &mut crate::rpc::IncomingReceiver, probe: &mut probe::Probe) {
@@ -1012,12 +1015,7 @@ impl App {
                 if connection != self.connection || !self.connected { return; }
                 if let Some(sent) = composer {
                     let Some(root) = self.pstate.get_mut(&sent.key) else { return };
-                    let st = if let Some(owner) = sent.detail_for {
-                        if root.detail_for != owner { return; }
-                        let Some(detail) = root.detail.as_deref_mut() else { return };
-                        detail
-                    } else { root };
-                    let Some(c) = st.composers.get_mut(&sent.row) else { return };
+                    let Some(c) = root.composer_mut(sent.detail_for.as_deref(), &sent.row) else { return };
                     if c.send_id != sent.send_id || c.sending.is_none() { return; }
                     c.sending = None;
                     match &result {
@@ -1471,7 +1469,10 @@ impl App {
         }).collect();
         for (key, view) in panels {
             let value = self.panel_value(&view);
-            if let Some(state) = self.pstate.get_mut(&key) { state.resync_lazy(&value); }
+            if let Some(state) = self.pstate.get_mut(&key) {
+                state.resync_lazy(&value);
+                if let Some(notice) = state.retire_composers(&value).last() { self.composer_closed = Some(notice.clone()); }
+            }
         }
     }
 
@@ -6951,10 +6952,91 @@ mod tests {
         app.on_event(Event::Key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE)));
         assert_eq!(app.pstate["p"].composers["c"].editor.string(), "keep!");
         server.respond(id, Ok(json!({"client":{"popup":{"view":"stale-popup"}}})));
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        while let Ok(m) = rx.try_recv() { app.on_msg(m); }
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(reply, Msg::CommandReply { .. }), "exercise the actual stale reply");
+        app.on_msg(reply);
         assert_eq!(app.pstate["p"].composers["c"].editor.string(), "keep!");
         assert!(app.pending_popup.is_none(), "old reply hints must not apply to the new connection");
+    }
+
+    fn composer_peer() -> (App, mpsc::UnboundedReceiver<Msg>, Peer, crate::rpc::IncomingReceiver) {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+        let (client, _) = Peer::spawn(ar, aw); let (server, incoming) = Peer::spawn(br, bw);
+        let (tx, rx) = mpsc::unbounded_channel();
+        (App::new(client, tx), rx, server, incoming)
+    }
+
+    async fn composer_reply(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Msg>) {
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert!(matches!(reply, Msg::CommandReply { .. }));
+        app.on_msg(reply);
+    }
+
+    #[tokio::test]
+    async fn pending_detail_composer_survives_owner_selection_and_offscreen_failure() {
+        let (mut app, mut rx, server, mut incoming) = composer_peer();
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","list_detail":true,"items":[
+            {"id":"a","text":"A","detail_panel":{"items":[{"type":"composer","id":"c","command":"x"}]}},
+            {"id":"b","text":"B","detail_panel":{"items":[{"type":"composer","id":"c","command":"x"}]}}]}}}}));
+        app.leaves = vec!["p".into()];
+        draw_test_panel(&mut app);
+        app.pstate.get_mut("p").unwrap().detail_focus = true;
+        app.composer_command(&json!({"panel":"p"}), &json!({}));
+        for ch in "typed A".chars() { app.panel_key("p", "p", KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE), json!({})); }
+        app.panel_key("p", "p", KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), json!({}));
+        app.composer_command(&json!({"panel":"p","action":"send"}), &json!({}));
+        let Some(Incoming::Request { id, .. }) = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap() else { panic!("invoke") };
+        for selected in [1, 0] {
+            let root = app.pstate.get_mut("p").unwrap(); root.sel = selected; root.detail_focus = false;
+            draw_test_panel(&mut app);
+        }
+        let c = &app.pstate["p"].detail.as_ref().unwrap().composers["c"];
+        assert_eq!(c.editor.string(), "typed A"); assert_eq!(c.editor.cursor, 6); assert!(c.sending.is_some());
+        app.pstate.get_mut("p").unwrap().detail_focus = true;
+        app.composer_command(&json!({"panel":"p","action":"send"}), &json!({}));
+        assert_eq!(app.message, "still sending…");
+        // Receive the failure while B is shown, then return through the real render path.
+        { let root = app.pstate.get_mut("p").unwrap(); root.sel = 1; root.detail_focus = false; }
+        draw_test_panel(&mut app);
+        server.respond(id, Err(crate::rpc::RpcError::new("failed", "A refused")));
+        composer_reply(&mut app, &mut rx).await;
+        app.pstate.get_mut("p").unwrap().sel = 0; draw_test_panel(&mut app);
+        let c = &app.pstate["p"].detail.as_ref().unwrap().composers["c"];
+        assert_eq!(c.editor.string(), "typed A"); assert_eq!(c.editor.cursor, 6);
+        assert!(c.sending.is_none()); assert!(c.notice.as_deref().unwrap().contains("A refused"));
+        assert!(incoming.try_recv().is_err(), "the only invocation has replied; no duplicate was submitted");
+    }
+
+    #[tokio::test]
+    async fn removed_composer_identity_cannot_leak_pending_state_or_reply_hints() {
+        for remove_view in [false, true] {
+            let (mut app, mut rx, server, mut incoming) = composer_peer();
+            let old = json!({"kind":"panel","items":[{"type":"composer","id":"c","command":"x","args":{"target":"a"},"prefill":"old draft"}]});
+            let new = json!({"kind":"panel","items":[{"type":"composer","id":"c","command":"x","args":{"target":"b"},"prefill":"new draft"}]});
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":old}}})); app.leaves = vec!["p".into()];
+            app.composer_command(&json!({"panel":"p","action":"send"}), &json!({}));
+            let Some(Incoming::Request { id, .. }) = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap() else { panic!("invoke") };
+            if remove_view { app.on_event_record(&json!({"epoch":"e","seq":2,"type":"entries","data":{"changes":[{"key":"view/p","value":null}]}})); }
+            else { app.on_event_record(&json!({"epoch":"e","seq":2,"type":"view.content","data":{"view":"p","content":{"items":[]}}})); }
+            assert!(app.message.contains("send outcome unknown (its input box closed)"), "{}", app.message);
+            draw_test_panel(&mut app);
+            if remove_view { app.on_event_record(&json!({"epoch":"e","seq":3,"type":"entries","data":{"changes":[{"key":"view/p","value":new,"version":2}]}})); }
+            else { app.on_event_record(&json!({"epoch":"e","seq":3,"type":"view.content","data":{"view":"p","content":new}})); }
+            draw_test_panel(&mut app);
+            let c = &app.pstate["p"].composers["c"];
+            assert_eq!(c.editor.string(), "new draft"); assert!(c.sending.is_none());
+            // A replacement may send independently; A's token must not clear its pending state or apply hints.
+            app.composer_command(&json!({"panel":"p","action":"send"}), &json!({}));
+            let Some(Incoming::Request { id: new_id, .. }) = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap() else { panic!("new invoke") };
+            server.respond(id, Ok(json!({"client":{"popup":{"view":"old-popup"},"focus":{"view":"old"},"close":true}})));
+            composer_reply(&mut app, &mut rx).await;
+            assert_eq!(app.pstate["p"].composers["c"].editor.string(), "new draft");
+            assert!(app.pstate["p"].composers["c"].sending.is_some());
+            assert!(app.pending_popup.is_none()); assert!(app.pending_focus.is_none());
+            server.respond(new_id, Ok(json!({}))); composer_reply(&mut app, &mut rx).await;
+            assert_eq!(app.pstate["p"].composers["c"].editor.string(), "");
+        }
     }
 
     #[tokio::test]
