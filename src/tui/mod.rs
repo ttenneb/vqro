@@ -1533,11 +1533,15 @@ impl App {
             }
             if let Some(item) = rows.iter().find(|r| r.id == id && panel::kind(&r.item) == "composer").map(|r| r.item.clone()) {
                 let name = keys::name(&k).unwrap_or_default();
+                let width = self.hit.panels.get(key)
+                    .and_then(|h| if in_detail { h.detail.as_deref() } else { Some(h) })
+                    .and_then(|h| h.composers.iter().find(|(_, i, _)| rows.get(*i).is_some_and(|r| r.id == id)))
+                    .map(|(r, _, _)| r.width as usize);
                 let comp = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
                 let mut send = None;
                 if name == "Tab" { st.editing = None; st.chip = 1; }
                 else {
-                    match comp.editor.key(&name) {
+                    match width.map(|w| comp.editor.key_wrapped(&name, w)).unwrap_or_else(|| comp.editor.key(&name)) {
                         Outcome::Submit => send = Some(comp.submit_args(&item)),
                         Outcome::Leave => st.editing = None,
                         Outcome::Refused => self.message = "too long: the composer's size limit".into(),
@@ -3315,6 +3319,22 @@ impl App {
                 match facet { Some((k, v)) => panel::choose_facet(&value, st, &k, v.as_deref()), None => panel::cycle_sort(&value, st) }
             }
             return true;
+        }
+        // Draft hit geometry comes from the same cursor-following visual layout as drawing.
+        if button == MouseButton::Left {
+            if let Some((rect, i, first)) = hits.composers.iter().find(|(r, _, _)| r.contains(pos)).copied() {
+                let value = self.panel_value(view);
+                let root = self.pstate.entry(key.to_string()).or_default();
+                root.detail_focus = in_detail;
+                let value = if in_detail { panel::selected_detail(&value, root).map(|(_, v)| Arc::new(v)).unwrap_or(value) } else { value };
+                let st = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
+                if let Some(row) = panel::rows(&value, st).get(i) {
+                    let c = st.composers.entry(row.id.clone()).or_insert_with(|| Composer::new(&row.item));
+                    c.editor.cursor = c.editor.layout(rect.width as usize).offset(first + (pos.y - rect.y) as usize, (pos.x - rect.x) as usize);
+                    st.sel = i; st.chip = 0; st.editing = Some(row.id.clone());
+                    return true;
+                }
+            }
         }
         let toggle=hits.toggles.iter().any(|(r,_)|r.contains(pos));
         if let Some((_, row, chip)) = hits.chips.iter().find(|(r, _, _)| r.contains(pos)).copied() {
@@ -5633,6 +5653,40 @@ mod tests {
                     if expected == Some((0, false)) { "a" } else { "b" });
                 assert!(!app.quit, "a header click must not activate a data row");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn composer_wrapped_clicks_and_arrows_use_the_drawn_viewport_in_list_and_detail() {
+        for detail in [false, true] {
+            let (mut app, _) = app();
+            let items = json!([{"type":"composer","id":"c","rows":3,"prefill":"abcdefghijklmnopqrstuvwx"}]);
+            app.ws.entries.insert("view/p".into(), if detail {
+                json!({"kind":"panel","list_detail":true,"items":[{"id":"owner","text":"Owner","detail_panel":{"items":items}}]})
+            } else { json!({"kind":"panel","items":items}) });
+            app.leaves = vec!["p".into()];
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(14, 24)).unwrap();
+            terminal.draw(|f| { app.draw_view(f, "p", Rect::new(0, 0, 14, 24), true, &Palette::default(), &Icons::default()); }).unwrap();
+            let hits = &app.hit.panels["p"];
+            let hits = if detail { hits.detail.as_deref().unwrap() } else { hits };
+            let (rect, _, first) = hits.composers[0];
+            let clicked_row = first + 1;
+            let st = &app.pstate["p"];
+            let st = if detail { st.detail.as_deref().unwrap() } else { st };
+            let expected = st.composers["c"].editor.layout(rect.width as usize).offset(clicked_row, 2);
+            assert!(app.panel_click("p", "p", Position::new(rect.x + 2, rect.y + 1), MouseButton::Left, json!({})));
+            let st = &app.pstate["p"];
+            let st = if detail { st.detail.as_deref().unwrap() } else { st };
+            assert_eq!(st.composers["c"].editor.cursor, expected);
+            assert_eq!(st.editing.as_deref(), Some("c"));
+            assert!(app.panel_key("p", "p", KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), json!({})));
+            let st = &app.pstate["p"];
+            let st = if detail { st.detail.as_deref().unwrap() } else { st };
+            assert_eq!(st.composers["c"].editor.layout(rect.width as usize).cursor.0, clicked_row - 1);
+            assert!(app.panel_key("p", "p", KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), json!({})));
+            let st = &app.pstate["p"];
+            let st = if detail { st.detail.as_deref().unwrap() } else { st };
+            assert_eq!(st.composers["c"].editor.cursor, expected);
         }
     }
 

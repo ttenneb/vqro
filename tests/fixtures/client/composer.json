@@ -429,5 +429,541 @@
         "type": "composer"
       }
     }
+  ],
+  "layout_cases": [
+    {
+      "clicks": [
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ]
+      ],
+      "cursor": 22,
+      "expect": {
+        "clicks": [
+          12,
+          20
+        ],
+        "cursor": [
+          2,
+          5
+        ],
+        "first": 0,
+        "offset": 22,
+        "outcomes": [],
+        "rows": [
+          {
+            "end": 10,
+            "hard_break": false,
+            "start": 0,
+            "text": "alpha beta"
+          },
+          {
+            "end": 17,
+            "hard_break": false,
+            "start": 10,
+            "text": " gamma "
+          },
+          {
+            "end": 22,
+            "hard_break": false,
+            "start": 17,
+            "text": "delta"
+          }
+        ]
+      },
+      "height": 3,
+      "name": "words preserve spaces across soft rows",
+      "text": "alpha beta gamma delta",
+      "width": 10
+    },
+    {
+      "clicks": [
+        [
+          1,
+          2
+        ]
+      ],
+      "cursor": 11,
+      "expect": {
+        "clicks": [
+          6
+        ],
+        "cursor": [
+          2,
+          3
+        ],
+        "first": 1,
+        "offset": 11,
+        "outcomes": [],
+        "rows": [
+          {
+            "end": 4,
+            "hard_break": false,
+            "start": 0,
+            "text": "abcd"
+          },
+          {
+            "end": 8,
+            "hard_break": false,
+            "start": 4,
+            "text": "efgh"
+          },
+          {
+            "end": 11,
+            "hard_break": false,
+            "start": 8,
+            "text": "ijk"
+          }
+        ]
+      },
+      "height": 2,
+      "name": "long word breaks by grapheme",
+      "text": "abcdefghijk",
+      "width": 4
+    },
+    {
+      "clicks": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          3
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          3
+        ]
+      ],
+      "cursor": 16,
+      "expect": {
+        "clicks": [
+          0,
+          1,
+          6,
+          9
+        ],
+        "cursor": [
+          2,
+          4
+        ],
+        "first": 1,
+        "offset": 16,
+        "outcomes": [],
+        "rows": [
+          {
+            "end": 5,
+            "hard_break": false,
+            "start": 0,
+            "text": "界界 é"
+          },
+          {
+            "end": 12,
+            "hard_break": false,
+            "start": 5,
+            "text": " 👩‍💻 #️"
+          },
+          {
+            "end": 16,
+            "hard_break": false,
+            "start": 12,
+            "text": " fin"
+          }
+        ]
+      },
+      "height": 2,
+      "name": "wide combined emoji and CJK",
+      "text": "界界 é 👩‍💻 #️ fin",
+      "width": 6
+    },
+    {
+      "clicks": [
+        [
+          2,
+          8
+        ],
+        [
+          3,
+          2
+        ]
+      ],
+      "cursor": 13,
+      "expect": {
+        "clicks": [
+          8,
+          11
+        ],
+        "cursor": [
+          4,
+          0
+        ],
+        "first": 2,
+        "offset": 13,
+        "outcomes": [],
+        "rows": [
+          {
+            "end": 4,
+            "hard_break": false,
+            "start": 0,
+            "text": "abc "
+          },
+          {
+            "end": 7,
+            "hard_break": false,
+            "start": 4,
+            "text": "def"
+          },
+          {
+            "end": 8,
+            "hard_break": true,
+            "start": 8,
+            "text": ""
+          },
+          {
+            "end": 12,
+            "hard_break": true,
+            "start": 9,
+            "text": "xyz"
+          },
+          {
+            "end": 13,
+            "hard_break": true,
+            "start": 13,
+            "text": ""
+          }
+        ]
+      },
+      "name": "hard newlines and blank final row",
+      "text": "abc def\n\nxyz\n",
+      "width": 4
+    },
+    {
+      "cursor": 10,
+      "expect": {
+        "clicks": [],
+        "cursor": [
+          1,
+          2
+        ],
+        "first": 0,
+        "offset": 6,
+        "outcomes": [
+          "edit"
+        ],
+        "rows": [
+          {
+            "end": 4,
+            "hard_break": false,
+            "start": 0,
+            "text": "abcd"
+          },
+          {
+            "end": 8,
+            "hard_break": false,
+            "start": 4,
+            "text": "efgh"
+          },
+          {
+            "end": 11,
+            "hard_break": false,
+            "start": 8,
+            "text": "ijk"
+          }
+        ]
+      },
+      "keys": [
+        "Up"
+      ],
+      "name": "up across wrapped rows",
+      "text": "abcdefghijk",
+      "width": 4
+    },
+    {
+      "cursor": 2,
+      "expect": {
+        "clicks": [],
+        "cursor": [
+          2,
+          2
+        ],
+        "first": 0,
+        "offset": 10,
+        "outcomes": [
+          "edit",
+          "edit"
+        ],
+        "rows": [
+          {
+            "end": 4,
+            "hard_break": false,
+            "start": 0,
+            "text": "abcd"
+          },
+          {
+            "end": 8,
+            "hard_break": false,
+            "start": 4,
+            "text": "efgh"
+          },
+          {
+            "end": 11,
+            "hard_break": false,
+            "start": 8,
+            "text": "ijk"
+          }
+        ]
+      },
+      "keys": [
+        "Down",
+        "Down"
+      ],
+      "name": "down across wrapped rows",
+      "text": "abcdefghijk",
+      "width": 4
+    },
+    {
+      "cursor": 6,
+      "expect": {
+        "clicks": [],
+        "cursor": [
+          2,
+          3
+        ],
+        "first": 0,
+        "offset": 11,
+        "outcomes": [
+          "edit",
+          "edit"
+        ],
+        "rows": [
+          {
+            "end": 4,
+            "hard_break": false,
+            "start": 0,
+            "text": "abcd"
+          },
+          {
+            "end": 8,
+            "hard_break": false,
+            "start": 4,
+            "text": "efgh"
+          },
+          {
+            "end": 11,
+            "hard_break": false,
+            "start": 8,
+            "text": "ijk"
+          },
+          {
+            "end": 16,
+            "hard_break": true,
+            "start": 12,
+            "text": "next"
+          }
+        ]
+      },
+      "keys": [
+        "Home",
+        "End"
+      ],
+      "name": "Home End stay on hard line",
+      "text": "abcdefghijk\nnext",
+      "width": 4
+    },
+    {
+      "cursor": 2,
+      "expect": {
+        "clicks": [],
+        "cursor": [
+          1,
+          2
+        ],
+        "first": 0,
+        "offset": 5,
+        "outcomes": [
+          "edit"
+        ],
+        "rows": [
+          {
+            "end": 2,
+            "hard_break": false,
+            "start": 0,
+            "text": "界a"
+          },
+          {
+            "end": 8,
+            "hard_break": true,
+            "start": 3,
+            "text": "bcdef"
+          }
+        ]
+      },
+      "keys": [
+        "Down"
+      ],
+      "name": "unwrapped vertical movement stays character based",
+      "text": "界a\nbcdef",
+      "width": 20
+    },
+    {
+      "cursor": 0,
+      "expect": {
+        "clicks": [],
+        "cursor": [
+          0,
+          0
+        ],
+        "first": 0,
+        "offset": 0,
+        "outcomes": [],
+        "rows": [
+          {
+            "end": 0,
+            "hard_break": false,
+            "start": 0,
+            "text": ""
+          }
+        ]
+      },
+      "name": "empty draft placeholder layout unchanged",
+      "text": "",
+      "width": 5
+    },
+    {
+      "cursor": 4,
+      "expect": {
+        "clicks": [],
+        "cursor": [
+          0,
+          4
+        ],
+        "first": 0,
+        "offset": 4,
+        "outcomes": [],
+        "rows": [
+          {
+            "end": 4,
+            "hard_break": false,
+            "start": 0,
+            "text": "abcd"
+          }
+        ]
+      },
+      "name": "exact full row end keeps cursor visible",
+      "text": "abcd",
+      "width": 4
+    },
+    {
+      "cursor": 7,
+      "expect": {
+        "clicks": [],
+        "cursor": [
+          0,
+          3
+        ],
+        "first": 0,
+        "offset": 3,
+        "outcomes": [
+          "edit"
+        ],
+        "rows": [
+          {
+            "end": 4,
+            "hard_break": false,
+            "start": 0,
+            "text": "one "
+          },
+          {
+            "end": 12,
+            "hard_break": false,
+            "start": 4,
+            "text": "lengthy "
+          },
+          {
+            "end": 16,
+            "hard_break": false,
+            "start": 12,
+            "text": "word"
+          }
+        ]
+      },
+      "keys": [
+        "Up"
+      ],
+      "name": "up to short soft row stays on that row",
+      "text": "one lengthy word",
+      "width": 8
+    },
+    {
+      "clicks": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "cursor": 20,
+      "expect": {
+        "clicks": [
+          1,
+          5
+        ],
+        "cursor": [
+          4,
+          1
+        ],
+        "first": 2,
+        "offset": 20,
+        "outcomes": [],
+        "rows": [
+          {
+            "end": 5,
+            "hard_break": false,
+            "start": 0,
+            "text": "  one"
+          },
+          {
+            "end": 10,
+            "hard_break": false,
+            "start": 5,
+            "text": "  two"
+          },
+          {
+            "end": 13,
+            "hard_break": false,
+            "start": 10,
+            "text": "   "
+          },
+          {
+            "end": 19,
+            "hard_break": true,
+            "start": 14,
+            "text": "three"
+          },
+          {
+            "end": 21,
+            "hard_break": false,
+            "start": 19,
+            "text": "  "
+          }
+        ]
+      },
+      "name": "spaces and multiple hard lines preserved",
+      "text": "  one  two   \nthree  ",
+      "width": 5
+    }
   ]
 }

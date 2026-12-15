@@ -12,10 +12,12 @@ fn fixture(name: &str) -> (std::path::PathBuf, Value) {
 }
 
 /// Compare (or, when updating, record) every case's `expect`.
-fn check(name: &str, run: impl Fn(&Value) -> Value) {
+fn check(name: &str, run: impl Fn(&Value) -> Value) { check_group(name, "cases", run); }
+
+fn check_group(name: &str, group: &str, run: impl Fn(&Value) -> Value) {
     let (path, mut doc) = fixture(name);
     let update = std::env::var_os("VQRO_FIXTURE_UPDATE").is_some();
-    for case in doc["cases"].as_array_mut().unwrap() {
+    for case in doc[group].as_array_mut().unwrap() {
         let got = run(case);
         if update { case["expect"] = got; } else { assert_eq!(got, case["expect"], "{name}: {}", case["name"]); }
     }
@@ -182,6 +184,21 @@ fn composer_edits_like_the_model() {
             outcomes.push(outcome.name());
         }
         json!({"outcomes": outcomes, "text": c.editor.string(), "cursor": c.editor.cursor, "args": args})
+    });
+}
+
+#[test]
+fn composer_layout_is_shared() {
+    check_group("composer.json", "layout_cases", |case| {
+        let mut editor = composer::Editor::new(case["text"].as_str().unwrap(), None, None);
+        editor.cursor = case["cursor"].as_u64().unwrap() as usize;
+        let width = case["width"].as_u64().unwrap() as usize;
+        let outcomes: Vec<_> = case["keys"].as_array().into_iter().flatten().map(|k| editor.key_wrapped(k.as_str().unwrap(), width).name()).collect();
+        let layout = editor.layout(width);
+        let clicks: Vec<_> = case["clicks"].as_array().into_iter().flatten().map(|p| layout.offset(p[0].as_u64().unwrap() as usize, p[1].as_u64().unwrap() as usize)).collect();
+        json!({"rows":layout.rows.iter().map(|r| json!({"text":r.text,"start":r.start,"end":r.end,"hard_break":r.hard_break})).collect::<Vec<_>>(),
+            "cursor":layout.cursor,"offset":editor.cursor,"outcomes":outcomes,"clicks":clicks,
+            "first":layout.first_visible(case["height"].as_u64().unwrap_or(3) as usize)})
     });
 }
 

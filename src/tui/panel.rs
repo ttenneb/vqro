@@ -61,6 +61,8 @@ pub struct Hits {
     pub actions: Vec<(Rect, usize, usize)>,
     /// Column action cells: rect, row index, column index (visible cells only).
     pub column_actions: Vec<(Rect, usize, usize)>,
+    /// Composer draft rectangles, row indices and first visible visual rows (not rules/controls).
+    pub composers: Vec<(Rect, usize, usize)>,
     /// Copyable text from the same rendered cells, excluding panel chrome.
     pub text: super::panel_selection::Text,
 }
@@ -158,7 +160,8 @@ fn text_layout(r: &Flat, width: u16) -> TextLayout {
 /// shown lines.
 fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
     if kind(&r.item) == "composer" {
-        let draft = st.composers.get(&r.id).map(|c| c.editor.lines().0.len()).unwrap_or(1);
+        let draft = st.composers.get(&r.id).map(|c| c.editor.layout(width.saturating_sub(2) as usize).rows.len())
+            .unwrap_or_else(|| crate::ui_model::composer::layout(r.item["prefill"].as_str().unwrap_or(""), 0, width.saturating_sub(2) as usize).rows.len());
         return crate::ui_model::panel::composer_height_for(&r.item, draft) + 2; // TUI box rules
     }
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
@@ -748,27 +751,48 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
     buf.set_string(row.x, row.y, "─".repeat(row.width as usize), rule);
     let bottom_y = text_y + text_rows;
     if bottom_y < row.bottom() { buf.set_string(row.x, bottom_y, "─".repeat(row.width as usize), rule); }
-    let (lines, (cl, cc)) = c.editor.lines();
-    let first = cl.saturating_sub(text_rows.saturating_sub(1) as usize);
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    let layout = c.editor.layout(row.width.saturating_sub(2) as usize);
+    let (cl, cc) = layout.cursor;
+    let first = layout.first_visible(text_rows as usize);
     let empty = c.editor.text.is_empty();
     for dy in 0..text_rows {
         let y = text_y + dy;
         if empty && dy == 0 {
             buf.set_string(row.x + 1, y, truncate(item["placeholder"].as_str().unwrap_or("Message"), row.width.saturating_sub(2) as usize), pal.style(Some("dim")));
-        } else if let Some(line) = lines.get(first + dy as usize) {
-            buf.set_string(row.x + 1, y, truncate(line, row.width.saturating_sub(2) as usize), Style::new().fg(pal.text));
+        } else if let Some(line) = layout.rows.get(first + dy as usize) {
+            buf.set_stringn(row.x + 1, y, &line.text, row.width.saturating_sub(1) as usize, Style::new().fg(pal.text));
+        }
+        // Capture before painting the cursor: neither its blank cell nor rules/controls are draft text.
+        if let Some(line) = layout.rows.get(first + dy as usize) {
+            let rect = Rect::new(row.x + 1, y, row.width.saturating_sub(2), 1);
+            hits.text.capture(buf, rect, if dy == 0 || line.hard_break { "\n" } else { "" });
+            // Ordinary panel copy trims padding; draft whitespace is meaningful, including soft-break spaces.
+            if !empty { if let Some(captured) = hits.text.lines.iter_mut().find(|l| l.rect == rect) {
+                let trailing = line.text.chars().rev().take_while(|c| *c == ' ').count();
+                let end = UnicodeWidthStr::width(line.text.as_str());
+                for col in end.saturating_sub(trailing)..end {
+                    captured.cells.push((rect.x + col as u16, " ".into()));
+                }
+            } }
         }
         if editing && first + dy as usize == cl {
-            let before: String = lines.get(cl).map(|l| l.chars().take(cc).collect()).unwrap_or_default();
-            let x = row.x + 1 + icons::width(&before).min(row.width.saturating_sub(2));
+            let x = row.x + 1 + (cc as u16).min(row.width.saturating_sub(2));
             // On an empty draft the cursor sits on the placeholder's first letter, which stays readable.
-            let under = if empty { item["placeholder"].as_str().unwrap_or("Message").chars().next().map(String::from) } else { lines.get(cl).and_then(|l| l.chars().nth(cc)).map(String::from) };
-            buf.set_string(x, y, under.unwrap_or(" ".into()), Style::new().add_modifier(Modifier::REVERSED));
+            let mut used = 0;
+            let under = if empty { item["placeholder"].as_str().unwrap_or("Message").graphemes(true).next() }
+                else { layout.rows[cl].text.graphemes(true).find(|g| {
+                    let at = used; used += UnicodeWidthStr::width(*g); at == cc
+                }) };
+            let under = under.unwrap_or(" ");
+            buf.set_stringn(x, y, under, row.right().saturating_sub(x) as usize, Style::new().add_modifier(Modifier::REVERSED));
         }
-        // Box rules and controls are chrome, not part of copied draft text.
-        hits.text.capture(buf, Rect::new(row.x + 1, y, row.width.saturating_sub(2), 1), "\n");
     }
-    if text_rows > 0 { hits.rows.push((Rect { y: text_y, height: text_rows, ..row }, i)); }
+    if text_rows > 0 {
+        hits.rows.push((Rect { y: text_y, height: text_rows, ..row }, i));
+        hits.composers.push((Rect::new(row.x + 1, text_y, row.width.saturating_sub(2).max(1), text_rows), i, first));
+    }
     // Control line: each control's choices, then Send; the hint fills what is left.
     let y = bottom_y + 1;
     if y >= row.bottom() { return; }
@@ -1241,6 +1265,53 @@ mod tests {
         c.editor = crate::ui_model::composer::Editor::new(&"line\n".repeat(12), None, None);
         state.composers.insert("c".into(), c);
         assert_eq!(row_lines(&rows[0], &state, 120, &Icons::default()), 11, "eight text lines plus box/controls");
+    }
+
+    #[test]
+    fn composer_soft_wrap_copy_preserves_spaces_newlines_and_wide_graphemes() {
+        use super::super::scrollback::{Pos, Selection};
+        for text in ["  one  two   \nthree  ", "界界 e\u{301} 👩‍💻 #\u{fe0f} fin", "abc\n\nxyz\n"] {
+            let item = json!({"type":"composer","id":"c","rows":12,"prefill":text});
+            let mut c = crate::ui_model::composer::Composer::new(&item);
+            let area = Rect::new(0, 0, 8, 15);
+            for cursor in [0, c.editor.text.len() / 2, c.editor.text.len()] {
+                c.editor.cursor = cursor;
+                let mut buf = Buffer::empty(area);
+                let mut hits = Hits::default();
+                draw_composer(&mut buf, area, &item, true, 0, 0, &mut hits, &Palette::default(), &Icons::default(), Some((&c, true)));
+                let copied = hits.text.selected(&Selection { anchor: Pos::default(), head: Pos { row: hits.text.lines.len() - 1, col: u16::MAX }, dragged: true, ..Default::default() });
+                assert_eq!(copied, text, "cursor {cursor}");
+                assert!((1..13).any(|y| (1..8).any(|x| buf[(x, y)].modifier.contains(Modifier::REVERSED))));
+            }
+        }
+    }
+
+    #[test]
+    fn composer_soft_wrap_grows_scrolls_and_copies_without_newlines() {
+        use super::super::scrollback::{Pos, Selection};
+        let item = json!({"type":"composer","id":"c","rows":3,"prefill":"alpha beta gamma delta"});
+        let value = json!({"items":[item.clone()]});
+        let mut state = State::default();
+        let c = crate::ui_model::composer::Composer::new(&item);
+        state.composers.insert("c".into(), c.clone());
+        let rows = super::rows(&value, &state);
+        assert_eq!(row_lines(&rows[0], &state, 12, &Icons::default()), 6, "three visual rows plus two rules and controls");
+        let area = Rect::new(0, 0, 12, 6);
+        let mut buf = Buffer::empty(area);
+        let mut hits = Hits::default();
+        draw_composer(&mut buf, area, &item, true, 0, 0, &mut hits, &Palette::default(), &Icons::default(), Some((&c, true)));
+        assert!(!buffer_line(&buf, area, 1).contains('…'));
+        let copied = hits.text.selected(&Selection { anchor: Pos::default(), head: Pos { row: hits.text.lines.len() - 1, col: u16::MAX }, dragged: true, ..Default::default() });
+        assert_eq!(copied, "alpha beta gamma delta");
+        let mut c = c;
+        c.editor.insert(" epsilon zeta eta theta");
+        let mut buf = Buffer::empty(area);
+        draw_composer(&mut buf, area, &item, true, 0, 0, &mut Hits::default(), &Palette::default(), &Icons::default(), Some((&c, true)));
+        assert!(buffer_line(&buf, area, 3).contains("theta"), "cursor follows the last visual row");
+        c.editor.cursor = 0;
+        let mut buf = Buffer::empty(area);
+        draw_composer(&mut buf, area, &item, true, 0, 0, &mut Hits::default(), &Palette::default(), &Icons::default(), Some((&c, true)));
+        assert!(buffer_line(&buf, area, 1).contains("alpha"), "cursor follows back to the beginning");
     }
 
     #[test]

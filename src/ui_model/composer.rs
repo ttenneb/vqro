@@ -5,6 +5,95 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+/// One visual draft row. Offsets are Unicode scalar indices, like `Editor::cursor`.
+/// Spaces are preserved (including at soft breaks); only hard newlines are omitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisualRow {
+    pub text: String,
+    pub start: usize,
+    pub end: usize,
+    pub hard_break: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub rows: Vec<VisualRow>,
+    pub cursor: (usize, usize),
+}
+
+impl Layout {
+    /// Cursor-following viewport, also used by drawing and click hit testing.
+    pub fn first_visible(&self, height: usize) -> usize { self.cursor.0.saturating_sub(height.saturating_sub(1)) }
+
+    /// A display-cell position back to a scalar offset. Wide/combined glyphs are indivisible.
+    pub fn offset(&self, row: usize, column: usize) -> usize {
+        let row = row.min(self.rows.len() - 1);
+        let line = &self.rows[row];
+        let (mut at, mut used, mut last) = (line.start, 0, line.start);
+        for g in line.text.graphemes(true) {
+            let w = UnicodeWidthStr::width(g);
+            if column < used + w { return at; }
+            last = at;
+            at += g.chars().count();
+            used += w;
+        }
+        // A soft boundary belongs to the following row. Keep vertical motion/clicks on this row.
+        if self.rows.get(row + 1).is_some_and(|next| !next.hard_break) { last } else { line.end }
+    }
+}
+
+/// Greedy word wrapping without changing the draft. A word wider than the available cells breaks only
+/// between graphemes. Hard newlines always start a row; even an empty draft has one row.
+pub fn layout(text: &str, cursor: usize, width: usize) -> Layout {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut offset = 0;
+    for (p, paragraph) in text.split('\n').enumerate() {
+        let mut start = offset;
+        let mut line = String::new();
+        let mut used = 0;
+        let mut hard_break = p > 0;
+        let graphemes: Vec<&str> = paragraph.graphemes(true).collect();
+        let mut i = 0;
+        while i < graphemes.len() {
+            let whitespace = graphemes[i].chars().all(char::is_whitespace);
+            let end = if whitespace { i + 1 } else {
+                (i + 1..graphemes.len()).find(|&j| graphemes[j].chars().all(char::is_whitespace)).unwrap_or(graphemes.len())
+            };
+            let word_width: usize = graphemes[i..end].iter().map(|g| UnicodeWidthStr::width(*g)).sum();
+            if !whitespace && word_width <= width && used > 0 && used + word_width > width {
+                rows.push(VisualRow { text: std::mem::take(&mut line), start, end: offset, hard_break });
+                start = offset; used = 0; hard_break = false;
+            }
+            for g in &graphemes[i..end] {
+                let w = UnicodeWidthStr::width(*g);
+                if used + w > width && !line.is_empty() {
+                    rows.push(VisualRow { text: std::mem::take(&mut line), start, end: offset, hard_break });
+                    start = offset; used = 0; hard_break = false;
+                }
+                line.push_str(g);
+                used += w;
+                offset += g.chars().count();
+            }
+            i = end;
+        }
+        rows.push(VisualRow { text: line, start, end: offset, hard_break });
+        offset += 1; // the hard newline, if present
+    }
+    let at = cursor.min(text.chars().count());
+    let row = rows.iter().rposition(|r| r.start <= at).unwrap_or(0);
+    let mut chars = rows[row].start;
+    let mut column = 0;
+    for g in rows[row].text.graphemes(true) {
+        if chars + g.chars().count() > at { break; }
+        chars += g.chars().count();
+        column += UnicodeWidthStr::width(g);
+    }
+    Layout { rows, cursor: (row, column) }
+}
 
 /// Default and largest prompt size, in UTF-8 bytes.
 pub const DEFAULT_MAX_BYTES: usize = 16 * 1024;
@@ -89,6 +178,23 @@ impl Editor {
         }
     }
 
+    pub fn layout(&self, width: usize) -> Layout { layout(&self.string(), self.cursor, width) }
+
+    /// Composers use visual Up/Down only when wrapping; Home/End remain hard-line operations.
+    pub fn key_wrapped(&mut self, key: &str, width: usize) -> Outcome {
+        if matches!(key, "Up" | "Down") {
+            let layout = self.layout(width);
+            if layout.rows.len() > self.text.iter().filter(|c| **c == '\n').count() + 1 {
+                let (row, col) = layout.cursor;
+                let target = if key == "Up" { row.checked_sub(1) } else { (row + 1 < layout.rows.len()).then_some(row + 1) };
+                let Some(target) = target else { return Outcome::Ignored };
+                self.cursor = layout.offset(target, col);
+                return Outcome::Edited;
+            }
+        }
+        self.key(key)
+    }
+
     fn submit(&self) -> Outcome { if self.text.iter().all(|c| c.is_whitespace()) { Outcome::Ignored } else { Outcome::Submit } }
 
     /// Lines of the text and the cursor's (line, column), for drawing.
@@ -98,6 +204,49 @@ impl Editor {
         let line = before.iter().filter(|c| **c == '\n').count();
         let column = self.cursor - self.line_start(self.cursor);
         (lines, (line, column))
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::*;
+
+    #[test]
+    fn composer_wrap_preserves_every_character_and_hard_break() {
+        for text in ["alpha beta gamma delta", "  one  two   \nthree  ", "界界 e\u{301} 👩‍💻 #\u{fe0f} fin", "abc\n\nxyz\n"] {
+            for width in [2, 4, 10] {
+                let layout = layout(text, text.chars().count(), width);
+                let mut joined = String::new();
+                for row in &layout.rows {
+                    if row.hard_break { joined.push('\n'); }
+                    joined.push_str(&row.text);
+                    assert!(UnicodeWidthStr::width(row.text.as_str()) <= width);
+                }
+                assert_eq!(joined, text);
+            }
+        }
+    }
+
+    #[test]
+    fn composer_wrap_long_words_wide_clicks_and_visual_arrows() {
+        let mut e = Editor::new("abcdefghijk", None, None);
+        let l = e.layout(4);
+        assert_eq!(l.rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["abcd", "efgh", "ijk"]);
+        assert_eq!(l.cursor, (2, 3));
+        assert_eq!(l.offset(1, 2), 6);
+        assert_eq!(l.first_visible(2), 1);
+        assert_eq!(e.key_wrapped("Up", 4), Outcome::Edited);
+        assert_eq!(e.cursor, 7);
+        assert_eq!(e.key_wrapped("Down", 4), Outcome::Edited);
+        assert_eq!(e.cursor, 11);
+        assert_eq!(e.key_wrapped("Home", 4), Outcome::Edited);
+        assert_eq!(e.cursor, 0, "Home stays on the hard line");
+        let l = layout("界e\u{301}👩‍💻", 6, 3);
+        assert_eq!(l.rows[0].text, "界e\u{301}");
+        assert_eq!(l.offset(0, 1), 0);
+        assert_eq!(l.offset(0, 2), 1);
+        assert_eq!(l.offset(1, 1), 3);
+        assert_eq!(layout("", 0, 0).cursor, (0, 0));
     }
 }
 

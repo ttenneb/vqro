@@ -1535,7 +1535,12 @@ New row types, components and view kinds are progressive enhancements: every cli
   reports it), Alt-Enter and Ctrl-J add a line, arrows/Home/End move, Backspace/Delete edit, Esc leaves with the
   draft kept, Tab moves to the controls; a paste is inserted (refused whole over `max_bytes`); the prefix key always
   wins. On the row: Enter, Space or `i` starts typing; Left/Right walk the controls. `autofocus: true` starts
-  typing when the pane gains focus. The text area starts at one line and grows with the draft up to `rows`. The
+  typing when the pane gains focus. The text area starts at one visual row and grows with the draft up to `rows`.
+  Graphical/terminal composers soft-wrap words by display width, breaking oversized words only between graphemes;
+  hard newlines always start a row. Beyond `rows` the draft viewport follows the cursor. Clicks position the cursor
+  in that visual layout; Up/Down move by visual rows when wrapped (otherwise the existing hard-line movement),
+  while Home/End remain hard-line operations. Copying joins soft wraps without inserting newlines or changing
+  draft whitespace. The line-oriented text client does not need a visual draft layout. The
   key hint names the new-line key that works: Shift-Enter when the terminal reports it (the Rust TUI asks for
   keyboard disambiguation while a composer or multi-line prompt is being typed in), else Alt-Enter; Ctrl-J always. While typing,
   the wheel and PgUp/PgDn scroll the rows above the composer (the conversation); scrolling stops `follow` until a
