@@ -451,8 +451,11 @@ impl Store {
         if ops.is_empty() {
             return Err(RpcError::invalid("empty transaction"));
         }
-        let index = crate::extension_names::Index::read(&self.entries).unwrap_or_default();
-        let ops = index.normalize(ops)?;
+        // Undo keys are immutable backing custody, not public input to reinterpret through
+        // today's aliases. Final namespace validation below still applies to the candidate.
+        let ops = if reverts.is_none() {
+            crate::extension_names::Index::read(&self.entries).unwrap_or_default().normalize(ops)?
+        } else { ops };
         let mut next = self.entries.as_ref().clone();
         let mut rev = self.rev;
         let mut touched: BTreeMap<String, Option<SharedEntry>> = BTreeMap::new();
