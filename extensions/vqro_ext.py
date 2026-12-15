@@ -655,8 +655,12 @@ class Extension:
 
     # -- workspace helpers --------------------------------------------------------------------
 
-    def apply(self, ops, note):
-        return self.vqro.call("workspace.apply", {"ops": ops, "note": note})
+    def apply(self, ops, note, *, durability=None):
+        """Apply a transaction; optional durability is passed through, never guessed by the SDK."""
+        params = {"ops": ops, "note": note}
+        if durability is not None:
+            params["durability"] = durability
+        return self.vqro.call("workspace.apply", params)
 
     def fresh(self):
         """Reload caches from the core (after a compare-and-set conflict)."""

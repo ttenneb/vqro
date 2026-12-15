@@ -18,6 +18,20 @@ def event(seq, value):
     return {"epoch": "boot", "seq": seq, "type": "entries", "data": {"changes": [{"key": "doc/test/value", "version": seq, "value": value}]}}
 
 
+class ApplyDurability(unittest.TestCase):
+    def test_apply_passes_optional_durability_without_changing_the_default(self):
+        from types import SimpleNamespace
+        ext = Extension.__new__(Extension)
+        calls = []
+        ext.vqro = SimpleNamespace(call=lambda method, params: calls.append((method, params)) or {"txn": 1})
+        ops = [{"op": "set", "key": "doc/view", "value": 1}]
+        self.assertEqual(ext.apply(ops, "default"), {"txn": 1})
+        self.assertEqual(ext.apply(ops, "navigation", durability="deferred"), {"txn": 1})
+        self.assertEqual(calls, [
+            ("workspace.apply", {"ops": ops, "note": "default"}),
+            ("workspace.apply", {"ops": ops, "note": "navigation", "durability": "deferred"})])
+
+
 class CommandInputHints(unittest.TestCase):
     def test_run_registers_optional_hint_and_replacement_clears_it(self):
         from types import SimpleNamespace
