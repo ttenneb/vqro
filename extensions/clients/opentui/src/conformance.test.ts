@@ -319,6 +319,22 @@ test("composer renderer grows, scrolls, draws graphemes and maps wrapped clicks 
   }
 });
 
+test("tab navigation defers only the active index transaction", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  const root = { tabs: [{ title: "A", node: { view: "a" } }, { title: "B", node: { view: "b" } }], active: 0 };
+  a.ws.entries.set("workspace/active", { layout: "main" });
+  a.ws.entries.set("layout/main", root); a.ws.versions.set("layout/main", 7);
+  const calls: any[] = [];
+  a.peer = { call: (method: string, params: any) => { calls.push([method, params]); return Promise.resolve({}); } } as any;
+  a.tabTo("next", {});
+  expect(calls).toEqual([["workspace.apply", { durability: "deferred", note: "select tab", ops: [
+    { op: "set", key: "layout/main", value: { ...root, active: 1 }, expect: 7 },
+  ] }]]);
+  expect(root.active).toBe(0); // Never mutate the cached tree while selecting.
+});
+
 test("reveal opens nested rows, switches pages and reports hidden or unknown targets", async () => {
   mockRenderer();
   const { App } = await import("./app");

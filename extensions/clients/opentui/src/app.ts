@@ -502,7 +502,7 @@ export class App {
     const next = to === "next" ? (cur + 1) % count : to === "prev" ? (cur + count - 1) % count : Number(to) - 1;
     if (!(next >= 0 && next < count) || next === cur) return;
     n.active = next;
-    void this.peer.call("workspace.apply", { note: "select tab", ops: [{ op: "set", key: `layout/${name}`, value: copy, expect: this.ws.versions.get(`layout/${name}`) }] })
+    void this.peer.call("workspace.apply", { durability: "deferred", note: "select tab", ops: [{ op: "set", key: `layout/${name}`, value: copy, expect: this.ws.versions.get(`layout/${name}`) }] })
       .catch((e) => { this.message = (e as Error).message; this.redraw(); });
   }
 

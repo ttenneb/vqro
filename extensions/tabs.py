@@ -28,6 +28,7 @@ def show(view, title, view_value=None, args=None):
     """Activate the tab showing `view`, or add one, in the invoking window's layout (`args.context`)."""
     def attempt():
         ops = []
+        selection_only = False
         if view_value is not None and ext.value(f"view/{view}") != view_value:
             ops.append({"op": "set", "key": f"view/{view}", "value": view_value, "expect": ext.version(f"view/{view}")})
         tab = {"title": title, "node": {"view": view}}
@@ -42,13 +43,15 @@ def show(view, title, view_value=None, args=None):
             key, ver, root = lay
             t = first_tabs(root)
             if focus_view(root, view):
-                pass
+                selection_only = not ops  # No view write, new tab, or other structural/content change.
             elif t is None:
                 root = {"tabs": [{"title": "main", "node": root}, tab], "active": 1}
             else:
                 t["tabs"].append(tab)
                 t["active"] = len(t["tabs"]) - 1
             ops.append({"op": "set", "key": key, "value": root, "expect": ver})
+        if selection_only:
+            return ext.apply(ops, f"tabs: show {view}", durability="deferred")
         return ext.apply(ops, f"tabs: show {view}")
     # Navigation only: bounded CAS retries recompute from fresh state, never repeat spawn/input.
     # Three attempts proved too little during concurrent layout churn (soak-4).

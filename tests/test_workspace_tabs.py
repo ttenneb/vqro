@@ -35,7 +35,7 @@ class Core:
     invocation_layout = vqro_ext.Extension.invocation_layout
     context_layout = vqro_ext.Extension.context_layout
 
-    def apply(self, ops, note):
+    def apply(self, ops, note, *, durability=None):
         candidate = copy.deepcopy(self.entries)
         for op in ops:
             if "expect" in op and op["expect"] != candidate.get(op["key"], {}).get("version", 0):
@@ -141,6 +141,27 @@ class WorkspaceTabs(unittest.TestCase):
 
     def spawns(self):
         return [p for m, p in self.core.calls if m == "resource.spawn"]
+
+    def test_navigation_defers_only_existing_view_selection(self):
+        with mock.patch.object(self.core, "apply", wraps=self.core.apply) as apply:
+            self.mods["tabs"]["show"]("term-r0", "existing")
+            self.assertEqual(apply.call_args.kwargs, {"durability": "deferred"})
+        with mock.patch.object(self.core, "apply", wraps=self.core.apply) as apply:
+            self.mods["tabs"]["show"]("term-r0", "existing", view_value={"kind": "terminal", "resource": "r0", "title": "changed"})
+            self.assertNotEqual(apply.call_args.kwargs.get("durability"), "deferred", "mixed view-content writes must remain durable")
+        self.core.apply([{"op": "set", "key": "view/new", "value": {"kind": "panel"}}], "setup")
+        with mock.patch.object(self.core, "apply", wraps=self.core.apply) as apply:
+            self.mods["tabs"]["show"]("new", "new tab")
+            self.assertNotEqual(apply.call_args.kwargs.get("durability"), "deferred", "tab creation must remain durable")
+
+    def test_sidebar_switch_defers_but_sidebar_structure_stays_durable(self):
+        self.core.apply([{"op": "set", "key": "layout/other", "value": {"view": "term-r0"}}], "setup")
+        with mock.patch.object(self.core, "apply", wraps=self.core.apply) as apply:
+            self.mods["sidebar"]["switch"]("switch test", "other")
+            self.assertEqual(apply.call_args.kwargs, {"durability": "deferred"})
+        with mock.patch.object(self.core, "apply", wraps=self.core.apply) as apply:
+            self.core.invoke("sidebar.toggle", {})
+            self.assertNotEqual(apply.call_args.kwargs.get("durability"), "deferred")
 
     def test_required_text_commands_hint_but_optional_and_picker_commands_do_not(self):
         self.assertEqual(self.core.inputs["workspaces.add"], "Folder path, or a new folder name")
@@ -310,10 +331,10 @@ class LaggingCore(Core):
 
     retrying = vqro_ext.Extension.retrying
 
-    def apply(self, ops, note):
+    def apply(self, ops, note, *, durability=None):
         cache, self.entries = self.entries, self.store
         try:
-            result = Core.apply(self, ops, note)
+            result = Core.apply(self, ops, note, durability=durability)
             self.store = self.entries
         finally:
             self.entries = cache

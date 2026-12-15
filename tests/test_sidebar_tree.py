@@ -23,7 +23,7 @@ class Extension:
         return copy.deepcopy(self.entries.get(key, {}).get("value", default))
     def version(self, key):
         return self.entries.get(key, {}).get("version", 0)
-    def apply(self, ops, note):
+    def apply(self, ops, note, *, durability=None):
         for op in ops:
             self.entries[op["key"]] = {"value": op["value"], "version": self.version(op["key"]) + 1}
         return {}

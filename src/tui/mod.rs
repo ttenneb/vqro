@@ -3566,7 +3566,7 @@ impl App {
         node["sizes"] = json!(d.sizes);
         let key = format!("layout/{name}");
         let expect = self.ws.versions.get(&key).copied();
-        self.apply("resize", json!([{"op": "set", "key": key, "value": root, "expect": expect}]));
+        self.apply("resize", json!([{"op": "set", "key": key, "value": root, "expect": expect}]), crate::store::Durability::Durable);
     }
 
     // ---- actions (all through public primitives) ---------------------------------------------
@@ -3598,11 +3598,11 @@ impl App {
         });
     }
 
-    fn apply(&mut self, note: &str, ops: Value) {
+    fn apply(&mut self, note: &str, ops: Value, durability:crate::store::Durability) {
         let (peer, tx) = (self.peer.clone(), self.tx.clone());
         let note = note.to_string();
         tokio::spawn(async move {
-            if let Err(e) = peer.call("workspace.apply", json!({"ops": ops, "note": note})).await {
+            if let Err(e) = peer.call("workspace.apply", json!({"ops": ops, "note": note, "durability":durability})).await {
                 let _ = tx.send(Msg::Info(format!("{note}: {e}")));
                 let _ = tx.send(Msg::ClearOverrides);
             }
@@ -3653,7 +3653,7 @@ impl App {
         tabs["active"] = json!(i);
         let key = format!("layout/{name}");
         let expect = self.ws.versions.get(&key).copied();
-        self.apply("select tab", json!([{"op": "set", "key": key, "value": root, "expect": expect}]));
+        self.apply("select tab", json!([{"op": "set", "key": key, "value": root, "expect": expect}]), crate::store::Durability::Deferred);
     }
 
     // ---- drawing -----------------------------------------------------------------------------
@@ -4537,6 +4537,31 @@ mod tests {
         let (peer, _) = Peer::spawn(tokio::io::empty(), tokio::io::sink());
         let (tx, rx) = mpsc::unbounded_channel();
         (App::new(peer, tx), rx)
+    }
+
+    #[tokio::test]
+    async fn tab_selection_defers_but_resize_helper_keeps_durable_writes() {
+        let (a,b)=tokio::io::duplex(1<<16);
+        let (ar,aw)=tokio::io::split(a);let (br,bw)=tokio::io::split(b);
+        let (client,_)=Peer::spawn(ar,aw);let (server,mut incoming)=Peer::spawn(br,bw);
+        let (tx,_rx)=mpsc::unbounded_channel();let mut app=App::new(client,tx);
+        let root=json!({"tabs":[{"title":"a","node":{"view":"a"}},{"title":"b","node":{"view":"b"}}],"active":0});
+        app.load(&json!({"epoch":"test","seq":1,"entries":{
+            "view/a":{"version":1,"value":{"kind":"panel"}},"view/b":{"version":2,"value":{"kind":"panel"}},
+            "layout/main":{"version":3,"value":root},"workspace/active":{"version":4,"value":{"layout":"main"}}
+        }}));
+        app.select_tab(&[],1);
+        let request=tokio::time::timeout(std::time::Duration::from_secs(3),incoming.recv()).await.unwrap().unwrap();
+        let Incoming::Request {id,method,params}=request else {panic!("expected selection apply");};
+        assert_eq!(method,"workspace.apply");assert_eq!(params["durability"],"deferred");
+        let mut expected=root.clone();expected["active"]=json!(1);
+        assert_eq!(params["ops"],json!([{"op":"set","key":"layout/main","value":expected,"expect":3}]));
+        server.respond(id,Ok(json!({"durability":"deferred"})));
+        // The same generic helper's structural resize path must not inherit navigation durability.
+        app.apply("resize",json!([{"op":"set","key":"layout/main","value":root}]),crate::store::Durability::Durable);
+        let request=tokio::time::timeout(std::time::Duration::from_secs(3),incoming.recv()).await.unwrap().unwrap();
+        let Incoming::Request {id,params,..}=request else {panic!("expected durable resize");};
+        assert_eq!(params["durability"],"durable");server.respond(id,Ok(json!({})));
     }
 
     #[test]

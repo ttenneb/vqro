@@ -956,7 +956,7 @@ def select_ops(layout, path=None, tab=None):
 def switch(note, *target):
     def attempt():
         ops = select_ops(*target)
-        return ext.apply(ops, note) if ops else {}
+        return ext.apply(ops, note, durability="deferred") if ops else {}
     result = ext.retrying(attempt, attempts=8)
     return dict(result or {}, client={"layout": target[0]})
 

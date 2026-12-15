@@ -43,7 +43,7 @@ class FakeCore:
     def value(self, key, default=None):
         return copy.deepcopy(self.entries.get(key, {}).get("value", default))
 
-    def apply(self, ops, note):
+    def apply(self, ops, note, *, durability=None):
         for op in ops:
             if "expect" in op and op["expect"] != self.version(op["key"]):
                 raise VqroError("changed", "conflict")
