@@ -3,7 +3,7 @@
 //! snapshot captured at admission. Only this module mutates a running Core's workspace store.
 use std::{sync::{Arc, Mutex, Weak, atomic::{AtomicBool,Ordering}}, time::Instant};
 use tokio::sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore};
-use crate::{commit_timing::{Context,Identity,Stage}, core::{Core, Shared}, queue, rpc::{RpcError, RpcResult}, store::Op};
+use crate::{commit_timing::{Context,Identity,Stage}, core::{Core, Shared}, queue, rpc::{RpcError, RpcResult}, store::{Op,Durability}};
 
 const REQUESTS: usize = 128;
 const BYTES: usize = 8 * 1024 * 1024;
@@ -14,7 +14,7 @@ const OPERATIONAL_BYTES:usize=4*1024*1024;
 type Prepare = Box<dyn FnOnce(&Core) -> Result<Plan, RpcError> + Send>;
 
 pub(crate) enum Action {
-    Apply { author:String, attribution:crate::principal::Attribution, on_behalf_of:Option<Arc<str>>, note:Option<String>, ops:Vec<Op> },
+    Apply { durability:Durability, author:String, attribution:crate::principal::Attribution, on_behalf_of:Option<Arc<str>>, note:Option<String>, ops:Vec<Op> },
     Revert { author:String, attribution:crate::principal::Attribution, on_behalf_of:Option<Arc<str>>, txn:u64 },
     Operational {domain:Box<crate::operational::Domain>,author:String,attribution:crate::principal::Attribution,on_behalf_of:Option<Arc<str>>,note:Option<String>,ops:Option<Vec<Op>>,control:bool},
 }
@@ -151,7 +151,13 @@ pub(crate) async fn shutdown(core:&Shared,grace:std::time::Duration) -> Drain {
     let pending=||REQUESTS-slots.available_permits()+CONTROL_REQUESTS-control_slots.available_permits();
     let drained=tokio::time::timeout(grace,async {
         while pending()!=0 { if progress.changed().await.is_err() { break; } }
-    }).await.is_ok() && pending()==0;
+        let store=core.lock().unwrap().store.committed_copy();
+        match tokio::task::spawn_blocking(move ||store.flush_deferred()).await {
+            Ok(Ok(()))=>true,
+            Ok(Err(error))=>{eprintln!("vqro: workspace shutdown flush unconfirmed: {error}; do not replay");false},
+            Err(error)=>{eprintln!("vqro: workspace shutdown writer stopped: {error}; do not replay");false},
+        }
+    }).await.is_ok_and(|flushed|flushed) && pending()==0;
     if drained { return Drain { completed:true,rejected:0,active:0 }; }
     cancel.store(true,Ordering::Release);
     let mut rejected_count=0;
@@ -204,7 +210,7 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
             Err(err) => { attempt.complete(Err(err)); continue; }
         };
         let expanded_bytes=match &plan.action {
-            Action::Apply {author,attribution,on_behalf_of,note,ops}=>crate::limits::encoded_bytes(ops).saturating_add(crate::limits::encoded_bytes(&(author,attribution,on_behalf_of.as_deref(),note))),
+            Action::Apply {author,attribution,on_behalf_of,note,ops,..}=>crate::limits::encoded_bytes(ops).saturating_add(crate::limits::encoded_bytes(&(author,attribution,on_behalf_of.as_deref(),note))),
             Action::Revert {author,attribution,on_behalf_of,txn}=>store.as_ref().unwrap().revert_bytes(*txn).unwrap_or(0).saturating_add(crate::limits::encoded_bytes(&(author,attribution,on_behalf_of.as_deref(),format!("revert {txn}")))),
             Action::Operational {author,attribution,on_behalf_of,note,ops,..}=>crate::limits::encoded_bytes(ops).saturating_add(crate::limits::encoded_bytes(&(author,attribution,on_behalf_of.as_deref(),note))),
         };
@@ -215,6 +221,7 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
             continue;
         }
         let after_adopt = plan.after_adopt;
+        let durability=match &plan.action {Action::Apply {durability,..}=>Some(*durability),_=>None};
         // Candidate cloning, CAS/validation, size accounting, encoding and all filesystem
         // operations run on a blocking thread without the core mutex or an async worker.
         let persist_started=Instant::now();
@@ -231,7 +238,14 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
             tokio::task::spawn_blocking(move || {
                 let started=Instant::now();
                 let (written,io)=crate::commit_timing::capture_io(|| match plan.action {
-                    Action::Apply { author, attribution, on_behalf_of, note, ops } => {let mut store=store.take().unwrap();let result=store.apply_context(&author,on_behalf_of.as_deref(),attribution,note,ops);Written::Workspace(store,result)},
+                    Action::Apply { durability, author, attribution, on_behalf_of, note, ops } => {
+                        let mut store=store.take().unwrap();
+                        let result=match durability {
+                            Durability::Durable=>store.apply_context(&author,on_behalf_of.as_deref(),attribution,note,ops),
+                            Durability::Deferred=>store.apply_deferred_context(&author,on_behalf_of.as_deref(),attribution,note,ops),
+                        };
+                        Written::Workspace(store,result)
+                    },
                     Action::Revert { author, attribution, on_behalf_of, txn } => {let mut store=store.take().unwrap();let result=store.revert_context(&author,on_behalf_of.as_deref(),attribution,txn);Written::Workspace(store,result)},
                     Action::Operational {mut domain,author,attribution,on_behalf_of,note,ops,control}=>{
                         let registration=ops.is_none();
@@ -257,9 +271,13 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
         };
         attempt.trace.begin(Stage::Adopt);
         let adopt_started=Instant::now();
+        let mut deferred_flush=None;
         let (result,adopted)=match written {
             Written::Workspace(mut store,result)=>{
                 let adopted=result.is_ok()||result.as_ref().is_err_and(|e|e.kind()=="durability_unconfirmed");
+                // Capture the writer fence BEFORE releasing a stopped core's store. Even a
+                // late deferred adoption must fence replacement startup until its flush ends.
+                if adopted && durability==Some(Durability::Deferred) {deferred_flush=Some(store.committed_copy());}
                 let(result,retired)={let mut c=core.lock().unwrap();if c.shutdown.is_stopped(){store.release_state();}
                     let retired=if adopted {Some(std::mem::replace(&mut c.store,store))}else{None};(c.finish_txn(result),retired)};
                 drop(retired);(result.map(|txn|Core::txn_summary(&txn)),adopted)
@@ -276,6 +294,17 @@ async fn run(core:Weak<Mutex<Core>>, queue:Receiver,control_queue:Receiver,cance
         let hook_started=Instant::now();
         if adopted { if let Some(hook) = after_adopt { hook(&core); } }
         attempt.trace.end(Stage::Hook,hook_started.elapsed());
+        if let Some(store)=deferred_flush {
+            let weak=Arc::downgrade(&core);
+            store.defer_flush(move |error| {
+                if let Some(core)=weak.upgrade() {
+                    let mut c=core.lock().unwrap();
+                    c.emit("persistence.error",serde_json::json!({"scope":"workspace","durability":"deferred","message":error.message,"error":error}));
+                    c.emit("notify",serde_json::json!({"author":"vqro","style":"warn","text":format!("could not save view state: {}; a later change or shutdown can attempt saving it",error.message)}));
+                }
+            });
+        }
+        let result=result.map(|mut reply| {if let Some(durability)=durability {reply["durability"]=serde_json::json!(durability);}reply});
         attempt.complete(result);
     }
 }
@@ -287,7 +316,7 @@ mod tests {
         Arc::new(Mutex::new(Core::new(crate::store::Store::in_memory(), None, "unused".into(), false).unwrap()))
     }
     fn prepare() -> Prepare {
-        Box::new(|_| Ok(Plan { owner:None, action:Action::Apply { author:"test".into(), attribution:crate::principal::Attribution::default(), on_behalf_of:None, note:None, ops:Vec::new() }, after_adopt:None }))
+        Box::new(|_| Ok(Plan { owner:None, action:Action::Apply { durability:Durability::Durable, author:"test".into(), attribution:crate::principal::Attribution::default(), on_behalf_of:None, note:None, ops:Vec::new() }, after_adopt:None }))
     }
     fn observed_worker(core:&Shared)->(tokio::task::JoinHandle<()>,oneshot::Receiver<String>) {
         let (sent,line)=oneshot::channel();let mut sent=Some(sent);
@@ -301,7 +330,7 @@ mod tests {
     }
     fn stage_plan(hook:Option<fn(&Shared)>)->Prepare {
         Box::new(move |_| Ok(Plan {owner:None,after_adopt:hook,action:Action::Apply {
-            author:"fixture".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,
+            durability:Durability::Durable,author:"fixture".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,
             ops:vec![Op::Set {key:"doc/active-stage".into(),value:serde_json::json!(1),expect:None}],
         }}))
     }
@@ -311,7 +340,7 @@ mod tests {
         let core=core();let (_worker,line)=observed_worker(&core);
         let context=Context::submit(Identity::rpc(42,&serde_json::json!(314)));
         let prepare:Prepare=Box::new(|_|Ok(Plan {owner:None,after_adopt:None,action:Action::Apply {
-            author:"private-author".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,
+            durability:Durability::Durable,author:"private-author".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,
             note:Some("private-note".into()),ops:vec![Op::Set {key:"doc/private-key".into(),value:serde_json::json!("private-value"),expect:None}],
         }}));
         let receipt=core.lock().unwrap().committer.enqueue_context(&core,256,prepare,false,false,
@@ -371,7 +400,7 @@ mod tests {
     async fn blocked_diagnostics_cannot_hold_receipts_permits_next_commit_or_shutdown() {
         fn change(value:u64)->Prepare {
             Box::new(move |_| Ok(Plan {owner:None,after_adopt:None,action:Action::Apply {
-                author:"fixture".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,
+                durability:Durability::Durable,author:"fixture".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,
                 ops:vec![Op::Set {key:"doc/blocked-log".into(),value:serde_json::json!(value),expect:None}],
             }}))
         }
@@ -418,7 +447,7 @@ mod tests {
         let core=Arc::new(Mutex::new(Core::new(store,None,"unused".into(),false).unwrap()));
         let result=submit(&core,256,Identity::default(),move |_| Ok(Plan {
             owner:None, after_adopt:None,
-            action:Action::Apply {author:"fixture".into(),attribution:crate::principal::Attribution::default(),
+            action:Action::Apply {durability:Durability::Durable,author:"fixture".into(),attribution:crate::principal::Attribution::default(),
                 on_behalf_of:None,note:None,ops:vec![Op::Set {key:"doc/timing".into(),value:serde_json::json!(1),expect:None}]},
         })).await;
         assert!(result.is_ok(),"{result:?}");
@@ -449,7 +478,7 @@ mod tests {
         {let c=core.lock().unwrap();
             for (control,count,label) in [(false,2,"n"),(true,8,"c")] {for n in 0..count {
                 let author=format!("{label}{n}");let key=format!("doc/{author}");
-                let prepare=Box::new(move|_:&Core|Ok(Plan {owner:None,action:Action::Apply {author,attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:vec![Op::Set {key,value:serde_json::json!(1),expect:None}]},after_adopt:None}));
+                let prepare=Box::new(move|_:&Core|Ok(Plan {owner:None,action:Action::Apply {durability:Durability::Durable,author,attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:vec![Op::Set {key,value:serde_json::json!(1),expect:None}]},after_adopt:None}));
                 receipts.push(c.committer.enqueue_kind(&core,512,prepare,control,false).unwrap());
             }}
         }
@@ -482,7 +511,7 @@ mod tests {
             let until=std::time::Instant::now()+std::time::Duration::from_secs(5);
             let owner=loop {if let Ok(token)=std::fs::read_to_string(&token_path) {if let Some(owner)=crate::ext::authenticate(&core.lock().unwrap(),"owner",&token){break owner;}}assert!(std::time::Instant::now()<until,"owner fixture did not export a token; supervisor state: {}",core.lock().unwrap().exts["owner"].to_json());tokio::time::sleep(std::time::Duration::from_millis(5)).await;};
             let registration_owner=owner.clone();submit_operational(&core,256,true,Identity::default(),move|c|Ok(Plan {owner:Some(crate::principal::CallerLifetime::Extension(registration_owner.clone())),action:Action::Operational {domain:Box::new(c.operational.prepare("state",&registration_owner.name,None)?),author:"ext:owner".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:None,control:true},after_adopt:None})).await.unwrap();
-            let blocker=if !dispatched {let c=core.lock().unwrap();Some(c.committer.enqueue(&core,512,Box::new(|_|Ok(Plan {owner:None,action:Action::Apply {author:"fixture".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:vec![Op::Set {key:"doc/block".into(),value:serde_json::json!(1),expect:None}]},after_adopt:None}))).unwrap())}else{None};
+            let blocker=if !dispatched {let c=core.lock().unwrap();Some(c.committer.enqueue(&core,512,Box::new(|_|Ok(Plan {owner:None,action:Action::Apply {durability:Durability::Durable,author:"fixture".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:vec![Op::Set {key:"doc/block".into(),value:serde_json::json!(1),expect:None}]},after_adopt:None}))).unwrap())}else{None};
             if !dispatched {tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();}
             let c=core.clone();let owner2=owner.clone();let request=tokio::spawn(async move {submit_operational(&c,512,true,Identity::default(),move|c|Ok(Plan {owner:Some(crate::principal::CallerLifetime::Extension(owner2.clone())),action:Action::Operational {domain:Box::new(c.operational.prepare("state",&owner2.name,None)?),author:"ext:owner".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:Some("claim".into()),ops:Some(vec![Op::Set {key:"operational/state/a".into(),value:serde_json::json!({"phase":"claimed"}),expect:Some(0)}]),control:true},after_adopt:None})).await});
             if dispatched {tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();}else{let until=std::time::Instant::now()+std::time::Duration::from_secs(2);while core.lock().unwrap().committer.pending()<2 {assert!(std::time::Instant::now()<until,"operational request not queued");tokio::task::yield_now().await;}}
@@ -532,7 +561,7 @@ mod tests {
             let _keep=&root;entered.notify_one();let mut open=gate.0.lock().unwrap();while !*open {open=gate.1.wait(open).unwrap();}crate::store::write_atomic(path,bytes)
         }})).unwrap();
         fn hook(core:&Shared) { core.lock().unwrap().safe_mode=true; }
-        let plan=||Box::new(|_:&Core|Ok(Plan { owner:None, action:Action::Apply { author:"test".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:vec![Op::Set {key:"doc/queued".into(),value:serde_json::json!(1),expect:None}] },after_adopt:Some(hook) })) as Prepare;
+        let plan=||Box::new(|_:&Core|Ok(Plan { owner:None, action:Action::Apply { durability:Durability::Durable,author:"test".into(),attribution:crate::principal::Attribution::default(),on_behalf_of:None,note:None,ops:vec![Op::Set {key:"doc/queued".into(),value:serde_json::json!(1),expect:None}] },after_adopt:Some(hook) })) as Prepare;
         let first=core.lock().unwrap().committer.enqueue(&core,256,plan()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2),entered.notified()).await.unwrap();
         let second=core.lock().unwrap().committer.enqueue(&core,256,plan()).unwrap();
@@ -549,6 +578,43 @@ mod tests {
         assert!(replacement.is_ok(),"late adoption must not re-pin the stopped core's fence: {:?}",replacement.as_ref().err());
         assert_eq!(crate::store::Store::open(root.path().join("workspace.json")).unwrap().history(10).len(),1,"queued work must never be replayed");
     }
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn late_deferred_flush_keeps_its_fence_after_shutdown_deadline() {
+        static HOOK:std::sync::OnceLock<(tokio::sync::Notify,Mutex<bool>,std::sync::Condvar)>=std::sync::OnceLock::new();
+        fn hook(_: &Shared) {
+            let gate=HOOK.get().unwrap();gate.0.notify_one();let mut open=gate.1.lock().unwrap();
+            while !*open {open=gate.2.wait(open).unwrap();}
+        }
+        let gate=HOOK.get_or_init(||(tokio::sync::Notify::new(),Mutex::new(false),std::sync::Condvar::new()));
+        let io=Arc::new((tokio::sync::Notify::new(),Mutex::new(false),std::sync::Condvar::new()));
+        struct Release(Arc<(tokio::sync::Notify,Mutex<bool>,std::sync::Condvar)>);
+        impl Drop for Release {fn drop(&mut self) {
+            let gate=HOOK.get().unwrap();*gate.1.lock().unwrap()=true;gate.2.notify_all();
+            *self.0.1.lock().unwrap()=true;self.0.2.notify_all();
+        }}
+        let _release=Release(io.clone());let root=tempfile::tempdir().unwrap();let path=root.path().join("workspace.json");
+        let mut store=crate::store::Store::open_locked(path.clone()).unwrap();
+        store.set_writer(Arc::new({let io=io.clone();move|path,bytes| {
+            io.0.notify_one();let mut open=io.1.lock().unwrap();while !*open {open=io.2.wait(open).unwrap();}
+            crate::store::write_atomic(path,bytes)
+        }}));
+        let core=Arc::new(Mutex::new(Core::new(store,None,"unused".into(),false).unwrap()));
+        let receipt=core.lock().unwrap().committer.enqueue(&core,256,Box::new(|_|Ok(Plan {owner:None,after_adopt:Some(hook),action:Action::Apply {
+            durability:Durability::Deferred,author:"fixture".into(),attribution:Default::default(),on_behalf_of:None,note:None,
+            ops:vec![Op::Set {key:"doc/late".into(),value:serde_json::json!(1),expect:None}],
+        }}))).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3),gate.0.notified()).await.unwrap();
+        assert!(!shutdown(&core,std::time::Duration::from_millis(20)).await.completed);
+        {let mut c=core.lock().unwrap();c.store.release_state();c.shutdown.finish();}
+        assert!(crate::store::Store::open_locked_within(path.clone(),std::time::Duration::ZERO).is_err(),"late deferred adoption must retain its original state fence");
+        *gate.1.lock().unwrap()=true;gate.2.notify_all();receipt.await.unwrap().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3),io.0.notified()).await.unwrap();
+        assert!(crate::store::Store::open_locked_within(path.clone(),std::time::Duration::ZERO).is_err());
+        *io.1.lock().unwrap()=true;io.2.notify_all();let store=core.lock().unwrap().store.committed_copy();
+        tokio::task::spawn_blocking(move||store.flush_deferred()).await.unwrap().unwrap();
+        assert_eq!(crate::store::Store::open_locked_within(path,std::time::Duration::ZERO).unwrap().entries()["doc/late"].value,serde_json::json!(1));
+    }
+
     #[test]
     fn metadata_admission_is_globally_count_bounded_too() {
         let core = core(); let c = core.lock().unwrap();

@@ -217,7 +217,7 @@ disconnect uses legacy positive-pid signal fallback, never a protocol refusal. S
 | `workspace.snapshot` | | `epoch`, `seq`, `entries` (key → `{version, value}`), `resources`, `commands`, `extensions`, `providers`, `adapters` (compatibility alias), `safe_mode` |
 | `workspace.get` | `key` | the single entry `{version, value}`, or `null` if absent |
 | `workspace.owner.bootstrap` | `principal` (explicit new owner), `cause?`, `correlation?` | standard transaction receipt; refused `conflict` if a valid owner exists at serialized prepare |
-| `workspace.apply` | `ops: [{op: "set", key, value, expect?} \| {op: "delete", key, expect?}]`, `note?`, `invocation?` (proof), `on_behalf_of?` (target principal) | `txn`, `undoable`, `changes` |
+| `workspace.apply` | `ops: [{op: "set", key, value, expect?} \| {op: "delete", key, expect?}]`, `note?`, `durability?: "durable" \| "deferred"`, `invocation?` (proof), `on_behalf_of?` (target principal) | `txn`, `undoable`, `changes`, `durability` |
 | `workspace.history` | `limit?` | `txns` (newest first) |
 | `workspace.revert` | `txn`, `invocation?` (proof), `on_behalf_of?` (target principal) | reverting `txn`, `undoable`, `changes` |
 
@@ -252,7 +252,27 @@ deletes its settings in the same transaction. The core does not interpret them. 
 path) and `main` holds the rest; `vqro.layout.reset` rebuilds `main` with every live terminal and makes
 it the default, and the client that ran it shows it (other windows keep theirs).
 
-A successful apply or revert has persisted the candidate through a unique temporary file in the same directory,
+`workspace.apply` defaults to `durability: "durable"`; unknown values (including explicit null) are `invalid`,
+never silently substituted. The apply receipt reports the requested `durability`, not a promise about a future
+flush. `"deferred"` is a generic opt-in for expendable view state (where the user is looking), not a different
+transaction model: validation, all-or-nothing application, attribution, versions, history, undo and ordered
+entries publication are unchanged. The transaction is adopted and published without waiting for storage.
+Bundled callers opt in only for active workspace/tab selection, never creation, removal, resizing or mixed
+structural/content writes. Focus and panel selection that are client-local remain client-local.
+
+Deferred state starts flushing immediately in the background, using the same **fully durable replacement**
+below; there is no delay timer. While one snapshot is in flight, only the newest pending snapshot is retained.
+A durable workspace commit includes every earlier adopted deferred change. All workspace replacements share
+one writer gate and a transaction-sequence watermark: an older background snapshot cannot overwrite a newer
+durable replacement. No non-fsynced file ever replaces durable workspace state. A kill/crash reloads the last
+complete durable snapshot; only deferred changes not in a completed write may be lost. A background failure
+does not roll back the acknowledged transaction or retry it: it emits a warning through `notify` (and
+`persistence.error` with `scope: "workspace"`); a later mutation or shutdown can attempt to save current state.
+Shutdown drains admitted transactions and flushes the latest adopted deferred state within the existing commit
+deadline; a failure/deadline is reported as unconfirmed, not as a successful flush. An active late writer retains
+the state-lock fence until it finishes. Revert stays durable, including undo of a deferred transaction.
+
+A successful **durable** apply or revert has persisted the candidate through a unique temporary file in the same directory,
 then the platform's **durable replace**: on Unix file sync, rename, then directory sync (implemented); on Windows file
 flush, then a write-through replace (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`;
 implemented), where "directory sync" below means that final confirmation step. Before replacement, persistence failure returns `io` with no change
@@ -273,7 +293,7 @@ extension changes are reconciled too. The file now names the candidate, but a cr
 state. **Do not automatically replay**: inspect snapshot/history using the transaction id instead. This exception
 reports uncertainty about crash durability, not partial application of operations.
 
-All running durable mutations (including built-in undo/reset/extension changes and protected operational
+All running transactions (including deferred applies, built-in undo/reset/extension changes and protected operational
 state) share one serialized committer. Its normal FIFO admission remains bounded by **128 requests and8MiB
 encoded work**, including the active write; each request has a256-byte metadata floor. Operational-normal
 work is additionally capped at80 requests/4MiB inside that lane, retaining workspace headroom. A separate
@@ -522,6 +542,9 @@ provider's lifetime relationship and evidence determine that interpretation.
 `persistence.error {scope: "resources", provider, message, error}` reports a resource-identity map failure and is
 logged once per affected provider until recovery. Repeated resource/status events are coalesced, not logged as a
 new failure each time. `persistence.recovered {scope: "resources", provider}` makes recovery visible.
+`persistence.error {scope: "workspace", durability: "deferred", message, error}` reports a failed background
+workspace snapshot once per failed attempt, accompanied by a `notify` warning for clients. There is no automatic
+retry or workspace recovery event; a subsequent completed durable write persists all preceding deferred state.
 
 ## Providers (native and wire)
 

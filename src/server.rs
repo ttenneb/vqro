@@ -485,6 +485,7 @@ struct Hello {
 
 #[derive(Deserialize)]
 struct Apply {
+    #[serde(default)] durability:crate::store::Durability,
     #[serde(default)] history:Option<bool>,
     ops: Vec<Op>,
     note: Option<String>,
@@ -702,7 +703,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
         "workspace.apply" => {
             let a: Apply = params(p)?;
             if a.history==Some(false) {return Err(provider::rejected("forbidden","history:false is not a raw workspace bypass; use the owning protected operational domain"));}
-            apply(core, &caller, None, a.note, a.ops, context.attribution).await
+            apply(core, &caller, None, a.note, a.ops, context.attribution, a.durability).await
         }
         "workspace.history" => {
             let limit = p.get("limit").and_then(|l| l.as_u64()).unwrap_or(20) as usize;
@@ -1322,6 +1323,13 @@ async fn apply_prepared(
     core:&Shared, author:&Caller, on_behalf_of:Option<Arc<str>>, note:Option<String>, bytes:usize, attribution:Attribution,
     ops:impl FnOnce(&Core)->Result<Vec<Op>,RpcError> + Send + 'static,
 ) -> RpcResult {
+    apply_prepared_with_durability(core,author,on_behalf_of,note,bytes,attribution,crate::store::Durability::Durable,ops).await
+}
+
+async fn apply_prepared_with_durability(
+    core:&Shared, author:&Caller, on_behalf_of:Option<Arc<str>>, note:Option<String>, bytes:usize, attribution:Attribution, durability:crate::store::Durability,
+    ops:impl FnOnce(&Core)->Result<Vec<Op>,RpcError> + Send + 'static,
+) -> RpcResult {
     crate::store::validate_note(note.as_deref())?;
     let bytes = bytes.saturating_add(crate::limits::encoded_bytes(&(author, &attribution, on_behalf_of.as_deref(), &note)));
     let owner=author.lifetime();
@@ -1333,13 +1341,13 @@ async fn apply_prepared(
         let ops = ops(c)?;
         principal::validate_writes(&c.store,&attribution,&ops)?;
         let touched_ext = ops.iter().any(|o| op_key(o).starts_with("extension/"));
-        Ok(crate::commit::Plan { owner, action:crate::commit::Action::Apply { author, attribution, on_behalf_of, note, ops }, after_adopt:if touched_ext { Some(ext::reconcile) } else { None } })
+        Ok(crate::commit::Plan { owner, action:crate::commit::Action::Apply { durability, author, attribution, on_behalf_of, note, ops }, after_adopt:if touched_ext { Some(ext::reconcile) } else { None } })
     }).await
 }
 
-async fn apply(core:&Shared, author:&Caller, on_behalf_of:Option<Arc<str>>, note:Option<String>, ops:Vec<Op>, attribution:Attribution) -> RpcResult {
+async fn apply(core:&Shared, author:&Caller, on_behalf_of:Option<Arc<str>>, note:Option<String>, ops:Vec<Op>, attribution:Attribution, durability:crate::store::Durability) -> RpcResult {
     let bytes = crate::limits::encoded_bytes(&ops);
-    apply_prepared(core, author, on_behalf_of, note, bytes, attribution, move |_| Ok(ops)).await
+    apply_prepared_with_durability(core, author, on_behalf_of, note, bytes, attribution, durability, move |_| Ok(ops)).await
 }
 
 /// Explicit recovery only: no existing owner can be replaced through this primitive.
@@ -1357,7 +1365,7 @@ async fn bootstrap_owner(core:&Shared,caller:&Caller,p:Value,attribution:Attribu
         system_context.initiator=context.effective().map(String::from);system_context.causality=context.causality;
         let version=c.store.get(principal::OWNER_KEY).map(|entry|entry.version).unwrap_or(0);
         let ops=vec![Op::Set{key:principal::OWNER_KEY.into(),value:json!(request.principal),expect:Some(version)}];
-        Ok(crate::commit::Plan{owner,action:crate::commit::Action::Apply{author:system_author,attribution:system_context,on_behalf_of:None,note:Some(format!("explicit workspace owner bootstrap requested by {requester}")),ops},after_adopt:None})
+        Ok(crate::commit::Plan{owner,action:crate::commit::Action::Apply{durability:crate::store::Durability::Durable,author:system_author,attribution:system_context,on_behalf_of:None,note:Some(format!("explicit workspace owner bootstrap requested by {requester}")),ops},after_adopt:None})
     }).await
 }
 

@@ -2,9 +2,11 @@
 //!
 //! State is a map of keyed JSON entries, each with a version. It changes only through transactions:
 //! a list of operations that is validated against the resulting state and applied all-or-nothing,
-//! recorded with its author, persisted atomically, and revertible.
+//! recorded with its author, persisted atomically, and revertible. Deferred applies adopt the same
+//! transaction without an IO barrier; the committer schedules a fully durable snapshot afterwards.
+//! Committed copies share one writer gate and sequence watermark (see `persistence`).
 //!
-//! Success means the platform's durable publication completed: file + containing-directory sync on Unix,
+//! By default success means the platform's durable publication completed: file + containing-directory sync on Unix,
 //! or file flush + write-through replacement on Windows. Before replacement, persistence failure leaves
 //! memory and history untouched. After a Unix rename, a directory-sync failure
 //! adopts the candidate (the file already names it) but returns `durability_unconfirmed`, with the
@@ -34,6 +36,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json,Value};
 
 use crate::rpc::RpcError;
+mod persistence;
+use persistence::Persistence;
+
+/// Only apply opts into deferred persistence; undo and all existing callers stay durable.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum Durability {#[default] Durable,Deferred}
 
 const HISTORY: usize = 500;
 pub const HISTORY_BYTES: usize = 8 * 1024 * 1024;
@@ -279,6 +288,7 @@ pub struct Store {
     history: std::sync::Arc<History>,
     path: Option<PathBuf>,
     writer: DurableWriter,
+    persistence:std::sync::Arc<Persistence>,
     // Copied into dispatched writers: a late replace must fence replacement core startup.
     lifetime:Option<std::sync::Arc<std::fs::File>>,
     recovery:Option<std::sync::Arc<Recovery>>,
@@ -286,7 +296,7 @@ pub struct Store {
 
 impl Store {
     pub fn in_memory() -> Store {
-        Store { rev: 0, next_txn: 1, entries: std::sync::Arc::new(BTreeMap::new()), history: std::sync::Arc::new(History::default()), path: None, writer: std::sync::Arc::new(write_atomic), lifetime:None,recovery:None }
+        Store { rev: 0, next_txn: 1, entries: std::sync::Arc::new(BTreeMap::new()), history: std::sync::Arc::new(History::default()), path: None, writer: std::sync::Arc::new(write_atomic), persistence:Persistence::new(0), lifetime:None,recovery:None }
     }
 
     /// Load from a file, or start empty if it does not exist.
@@ -316,7 +326,7 @@ impl Store {
             eprintln!("vqro: {note}");
             Some(std::sync::Arc::new(Recovery {info:RecoveryInfo {note,backup:None},preserve_source:true,backup:Default::default()}))
         } else {p.recovery.map(|info|std::sync::Arc::new(Recovery {info,preserve_source:false,backup:Default::default()}))};
-        Ok(Store { rev: p.rev, next_txn: p.next_txn.max(1), entries: std::sync::Arc::new(p.entries), history: std::sync::Arc::new(p.history), path: Some(path), writer: std::sync::Arc::new(write_atomic), lifetime:None,recovery })
+        Ok(Store { rev: p.rev, next_txn: p.next_txn.max(1), entries: std::sync::Arc::new(p.entries), history: std::sync::Arc::new(p.history), path: Some(path), writer: std::sync::Arc::new(write_atomic), persistence:Persistence::new(p.next_txn.max(1)-1), lifetime:None,recovery })
     }
 
     /// Acquire before reading state; blocking writers retain the same process-held lock.
@@ -362,7 +372,7 @@ impl Store {
 
     /// O(1) immutable committed-state copy. Only the serialized committer may persist it.
     pub(crate) fn committed_copy(&self) -> Self {
-        Self { rev:self.rev, next_txn:self.next_txn, entries:self.entries.clone(), history:self.history.clone(), path:self.path.clone(), writer:self.writer.clone(), lifetime:self.lifetime.clone(),recovery:self.recovery.clone() }
+        Self { rev:self.rev, next_txn:self.next_txn, entries:self.entries.clone(), history:self.history.clone(), path:self.path.clone(), writer:self.writer.clone(), persistence:self.persistence.clone(), lifetime:self.lifetime.clone(),recovery:self.recovery.clone() }
     }
 
     pub(crate) fn transaction(&self, id:u64) -> Option<&Txn> { self.history.txns.iter().find(|t| t.id == id).map(|txn|txn.as_ref()) }
@@ -414,13 +424,27 @@ impl Store {
         self.apply_inner(author,on_behalf_of,attribution,note,None,ops)
     }
 
+    pub(crate) fn apply_deferred_context(&mut self,author:&str,on_behalf_of:Option<&str>,attribution:crate::principal::Attribution,note:Option<String>,ops:Vec<Op>)->Result<std::sync::Arc<Txn>,RpcError> {
+        self.persistence.healthy()?;
+        self.apply_with_writer(author,on_behalf_of,note,None,ops,&attribution,false,|_,_|unreachable!("deferred adoption does not write"))
+    }
+
     fn apply_inner(&mut self, author: &str, on_behalf_of: Option<&str>, attribution:crate::principal::Attribution, note: Option<String>, reverts: Option<u64>, ops: Vec<Op>) -> Result<std::sync::Arc<Txn>, RpcError> {
+        self.persistence.healthy()?;
+        let lane=self.persistence.clone();
+        let mut order=lane.writer.lock().map_err(|_|RpcError::new("indeterminate","workspace writer panicked; restart required; do not replay"))?;
+        let sequence=self.next_txn;
         let writer = self.writer.clone();
-        self.apply_with_writer(author, on_behalf_of, note, reverts, ops, &attribution, |path, bytes| writer(path, bytes))
+        self.apply_with_writer(author, on_behalf_of, note, reverts, ops, &attribution, true, |path, bytes| {
+            let result=writer(path,bytes);
+            if result.is_ok() || result.as_ref().is_err_and(|error|error.renamed) {order.published=sequence;}
+            if result.is_ok() {order.confirmed=sequence;}
+            result
+        })
     }
 
     fn apply_with_writer(
-        &mut self, author: &str, on_behalf_of: Option<&str>, note: Option<String>, reverts: Option<u64>, ops: Vec<Op>, attribution:&crate::principal::Attribution,
+        &mut self, author: &str, on_behalf_of: Option<&str>, note: Option<String>, reverts: Option<u64>, ops: Vec<Op>, attribution:&crate::principal::Attribution, persist:bool,
         write: impl FnOnce(&Path, &[u8]) -> Result<(), AtomicWriteError>,
     ) -> Result<std::sync::Arc<Txn>, RpcError> {
         validate_note(note.as_deref())?;
@@ -474,7 +498,7 @@ impl Store {
             .filter(|change| change.before.as_ref().map(|entry|entry.version) != change.after_version)
             .collect();
         let txn = retained_txn(Txn { id: self.next_txn, author: author.to_string(), attribution:attribution.clone().recorded(), on_behalf_of:on_behalf_of.map(String::from), at_ms: now_ms(), note, reverts, changes, undoable:true, encoded_bytes:0, revert_bytes:0,depth_quarantined:false },false)?;
-        if let (Some(recovery),Some(path))=(&self.recovery,&self.path) {
+        if let (true,Some(recovery),Some(path))=(persist,&self.recovery,&self.path) {
             if recovery.preserve_source && recovery.backup.get().is_none() {
                 let backup=backup_quarantine(path).map_err(|error| {
                     let mut error=RpcError::new("io",format!("quarantine backup failed; original workspace retained, write not applied: {error}"));
@@ -486,7 +510,7 @@ impl Store {
         let mut candidate = Persisted { rev, next_txn: self.next_txn + 1, entries: next, history: self.history.as_ref().clone(),recovery:self.recovery.as_ref().map(|r|r.persisted()) };
         candidate.history.push(txn.clone());
         let mut uncertain = None;
-        if let Some(path) = &self.path {
+        if let (true,Some(path)) = (persist,&self.path) {
             let bytes = serde_json::to_vec(&candidate).map_err(|e| RpcError::new("io", format!("could not serialize workspace: {e}")))?;
             if let Err(e) = write(path, &bytes) {
                 if !e.renamed {
@@ -600,6 +624,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AtomicWriteError> {
 
 #[cfg(unix)]
 fn write_atomic_with_sync(path: &Path, bytes: &[u8], sync_dir: impl FnOnce(&std::fs::File) -> std::io::Result<()>) -> Result<(), AtomicWriteError> {
+    write_atomic_with_syncs(path, bytes, |file| file.sync_all(), sync_dir)
+}
+
+/// In-process IO-stage injection for deterministic persistence tests, not a wire option.
+#[cfg(unix)]
+pub fn write_atomic_with_file_sync(path:&Path, bytes:&[u8], sync_file:impl FnOnce(&std::fs::File)->std::io::Result<()>) -> Result<(),AtomicWriteError> {
+    write_atomic_with_syncs(path, bytes, sync_file, |dir| dir.sync_all())
+}
+
+#[cfg(unix)]
+fn write_atomic_with_syncs(path:&Path, bytes:&[u8], sync_file:impl FnOnce(&std::fs::File)->std::io::Result<()>, sync_dir:impl FnOnce(&std::fs::File)->std::io::Result<()>) -> Result<(),AtomicWriteError> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     create_dir_all_durable(dir)?;
     let directory = std::fs::File::open(dir)?;
@@ -607,7 +642,7 @@ fn write_atomic_with_sync(path: &Path, bytes: &[u8], sync_dir: impl FnOnce(&std:
     // own temp on any pre-rename failure, never another writer's file or a fixed `.tmp` path.
     let mut tmp = tempfile::Builder::new().prefix(".vqro-").tempfile_in(dir)?;
     tmp.write_all(bytes)?;
-    crate::commit_timing::io(crate::commit_timing::IoStage::TempSync, || tmp.as_file().sync_all())?;
+    crate::commit_timing::io(crate::commit_timing::IoStage::TempSync, || sync_file(tmp.as_file()))?;
     crate::commit_timing::io(crate::commit_timing::IoStage::Rename, || tmp.persist(path).map_err(|e| e.error))?;
     crate::commit_timing::io(crate::commit_timing::IoStage::DirSync, || sync_dir(&directory))
         .map_err(|source| AtomicWriteError { renamed: true, source })
@@ -977,7 +1012,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ws.json");
         let mut s = Store::open(path.clone()).unwrap();
-        let err = s.apply_with_writer("t", None, None, None, vec![set("doc/a/b", json!(1))], &crate::principal::Attribution::default(), |path, bytes| {
+        let err = s.apply_with_writer("t", None, None, None, vec![set("doc/a/b", json!(1))], &crate::principal::Attribution::default(), true, |path, bytes| {
             write_atomic_with_sync(path, bytes, |_| Err(std::io::Error::other("injected directory sync failure")))
         }).unwrap_err();
         assert_eq!(err.kind(), "durability_unconfirmed");

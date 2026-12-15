@@ -14,6 +14,16 @@ items or transcript; displayed live messages keep their existing presentation. N
 remain outside this change. See `research/pi-resume-history-tail.md`.
 Nothing installed; risky-bridge review and the parent's merge gate remain separate.
 
+## Deferred view-state transactions (2026-12-14, candidate)
+
+`workspace.apply` accepts explicit `durability: "deferred"` without changing validation, audit, history or undo.
+Adoption/publication no longer waits for fsync; one background writer uses the existing fully durable atomic
+replacement, coalesces pending snapshots and fences stale writes behind newer durable commits. Shutdown flushes;
+background failures emit client warnings without retry. Default durability and all structural mutations remain
+durable. Private tests cover blocked file sync, kill/reload, ordering, coalescing, state-lock lifetime, undo,
+invalid options and receipts. Bundled navigation-only call sites and SDK forwarding are qualified separately
+from the protected core/store change; nothing installed.
+
 ## Herdr spawn-size wire fix (2026-12-08, candidate)
 
 The adapter sends native `terminal.run.size` instead of ignored flat cols/rows. An actual private
