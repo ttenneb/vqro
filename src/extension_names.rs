@@ -64,7 +64,7 @@ impl Index {
     /// Validate namespace reservations and newly introduced rows against the complete candidate.
     pub fn validate_transition(old:&Entries,next:&Entries)->Result<(),RpcError> {
         // Unreadable old metadata remains recoverable: unrelated writes/deletion are allowed.
-        if old.get(KEY).map(|e|e.version)==next.get(KEY).map(|e|e.version)&&Self::read(next).is_err(){return Ok(())}
+        if old.get(KEY).map(|e|e.version)==next.get(KEY).map(|e|e.version)&&Self::read(old).is_err()&&Self::read(next).is_err(){return Ok(())}
         let index=Self::read(next)?;let previous=Self::read(old).unwrap_or_default();
         for (backing,row) in &index.rows {
             let installed=next.contains_key(&format!("extension/{backing}"));
