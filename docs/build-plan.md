@@ -9,7 +9,9 @@ The optional `spinner` row/badge hint animates in the Rust TUI and OpenTUI using
 100 ms tick, only while a painted glyph is visible; older clients retain the static text. No per-frame
 publication or transaction is sent. The agent transcript uses native foreground state for one steady
 `Working` turn header through thinking, tools and writing, removes empty reply placeholders, and drops
-the hint when the turn ends. Legacy status/final flags are fallbacks only when native state is absent.
+the hint when the turn ends. User/operation waits (`requires_action`, blocked availability or pending
+requests) do not spin; scoped child transcripts use only their own confirmed activity, never the parent's.
+Legacy status/final flags are fallbacks only when native state is absent.
 Layout notices use plain words without author/transaction ids and suppress this window's own connection.
 RED-first regressions cover animation, visibility/idle timers, static fallback, active/ended turns and notices.
 Protocol addition: `spec/core-protocol.md`; nothing installed, independent contract review remains separate.

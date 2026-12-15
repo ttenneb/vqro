@@ -60,15 +60,15 @@ class TurnProjection(unittest.TestCase):
         self.assertNotIn('Working', json.dumps(rows))
         self.assertEqual(next(r for r in rows if r.get('id') == 'm:a')['text'], 'Partial reply')
 
-    def test_working_survives_pending_requests_and_pre_first_message_then_stops(self):
+    def test_working_before_first_message_stops_for_native_and_legacy_waits(self):
         resource = self.names.resources['r']
-        for state in ('running', 'requires_action'):
+        for state in ('running',):
             resource['data'] = {'agent': {'v': 0, 'lifecycle': 'live', 'state': state}}
             self.values = {('message', 'u'): {'position': 0, 'role': 'user', 'content': text('go')}}
             headers = [r for r in self.rows() if r.get('id', '').startswith('turn:')]
             self.assertEqual(len(headers), 1)
             self.assertTrue(headers[0]['spinner'])
-        for state in ('idle', 'unknown', 'future'):
+        for state in ('idle', 'requires_action', 'unknown', 'future'):
             resource['data']['agent']['state'] = state
             self.assertNotIn('Working', json.dumps(self.rows()))
         resource['data']['agent'].update(state='running', incomplete=['state'])
@@ -76,9 +76,21 @@ class TurnProjection(unittest.TestCase):
         resource.pop('data')
         for state in ('working', 'blocked', 'queued'):
             resource['status'] = {'state': state}
-            self.assertIn('Working', json.dumps(self.rows()))
+            self.assertEqual('Working' in json.dumps(self.rows()), state == 'working')
         resource['status']['state'] = 'idle'
         self.assertNotIn('Working', json.dumps(self.rows()))
+
+    def test_working_is_absent_during_availability_and_operation_request_waits(self):
+        facts = {'v': 0, 'lifecycle': 'live', 'state': 'running'}
+        self.names.resources['r']['data'] = {'agent': facts}
+        facts['availability'] = {'state': 'blocked', 'reason': 'auth'}
+        self.assertNotIn('Working', json.dumps(self.rows()))
+        facts['availability']['state'] = 'available'
+        self.assertIn('Working', json.dumps(self.rows()))
+        self.values['request', 'dialog'] = {'status': 'pending', 'operation': 'login', 'title': 'Sign in'}
+        self.assertNotIn('Working', json.dumps(self.rows()))
+        self.values['request', 'dialog']['status'] = 'answered'
+        self.assertIn('Working', json.dumps(self.rows()))
 
     def test_native_status_overrides_stale_final_and_old_turns_never_spin(self):
         self.names.resources['r']['data'] = {'agent': {'v': 0, 'lifecycle': 'live', 'state': 'running'}}

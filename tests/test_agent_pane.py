@@ -778,6 +778,19 @@ class AgentPane(unittest.TestCase):
                 if empty:
                     self.assertFalse(any(row.get('id', '').startswith('turn:') for row in panel['items']))
 
+    def test_scoped_working_waits_only_for_that_childs_requests(self):
+        r = self.core.resources['r2']
+        r['data']['agent'] = {'v': 0, 'lifecycle': 'live', 'state': 'requires_action', 'epoch': 'e1',
+                              'availability': {'state': 'blocked', 'reason': 'auth'}}
+        values = {('child', 'review'): {'parent': None, 'status': 'running', 'items': 'scoped'},
+                  ('message', 'kid'): {'child': 'review', 'position': 1, 'role': 'assistant', 'content': text('Child reply')},
+                  ('request', 'dialog'): {'status': 'pending', 'operation': 'login', 'title': 'Sign in'}}
+        self.feed(snapshot(values))
+        self.assertTrue(any(row.get('spinner') for row in self.agents.child_panel(r, 'review')['items']))
+        values['request', 'dialog']['child'] = 'review'
+        self.feed(snapshot(values))
+        self.assertFalse(any(row.get('spinner') for row in self.agents.child_panel(r, 'review')['items']))
+
     def test_native_work_and_scoped_child_popup_follow_item_only_updates(self):
         values = {
             ('child', 'review'): {'parent': None, 'name': 'Reviewer', 'status': 'running', 'items': 'scoped'},

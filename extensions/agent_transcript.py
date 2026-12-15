@@ -1650,6 +1650,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     unplaced = sorted((kind, eid, v) for (kind, eid), (_, v) in entities.items()
                       if isinstance(v, dict) and type(v.get("position")) is not int and generic_kind(kind))
     thinking, runs, available = table_context(entities, names.agent, cwd)
+    # A permission/dialog wait (including operation-scoped requests without a run) is not work.
+    waiting = any(kind == "request" and isinstance(value, dict) and value.get("status") == "pending"
+                  for (kind, _), (_, value) in entities.items())
     blocks = []
 
     def ordinary_message(eid, value):
@@ -1678,15 +1681,17 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         if turn_active is not None:
             active = turn_active is True
         elif isinstance(facts.get("state"), str):
-            active = facts.get("lifecycle") == "live" and facts["state"] in ("running", "requires_action")
+            active = facts.get("lifecycle") == "live" and facts["state"] == "running"
+            availability = facts.get("availability") if isinstance(facts.get("availability"), dict) else {}
+            active = active and availability.get("state") != "blocked"
             incomplete = facts.get("incomplete") if isinstance(facts.get("incomplete"), list) else []
             active = active and not any(field in incomplete for field in ("state", "lifecycle"))
         elif isinstance(status.get("state"), str):
-            active = status["state"] in ("working", "running", "blocked", "queued")
+            active = status["state"] in ("working", "running")
         else:
             active = any(kind == "message" and value.get("role") == "assistant" and value.get("final") is False
                          for _, kind, _, value in items)
-        active = latest and active and resource.get("available") is not False and facts.get("lifecycle", "live") == "live"
+        active = latest and active and not waiting and resource.get("available") is not False and facts.get("lifecycle", "live") == "live"
         if not items and not active:
             return
         result, hidden, retries = [], {}, []
