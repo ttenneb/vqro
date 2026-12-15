@@ -180,7 +180,9 @@ async fn timed_native_preflight_delay_is_measured_until_ack() {
     // drops the release guard; every ordinary error reaches close() before it is asserted.
     let workflow=tokio::time::timeout(Duration::from_secs(20),async {
         let dispatched=tokio::time::timeout(Duration::from_secs(10),async {
-            while !std::fs::read_to_string(&ledger).unwrap_or_default().contains("gated") {
+            // The child ledger does not fence the parent's flush completion (notably on Windows).
+            // This gated prompt cannot ACK before release, so written() here witnesses WRITTEN after write_done.
+            while !ticket.written() || !std::fs::read_to_string(&ledger).unwrap_or_default().contains("gated") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await;
