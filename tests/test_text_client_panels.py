@@ -27,6 +27,21 @@ PANEL = {"title": "Provides", "facets": [{"key": "kind", "label": "Show"}], "sor
 
 
 class TextPanels(unittest.TestCase):
+    def test_compact_hints_and_sort_default_degrade_to_ordinary_readable_controls(self):
+        import copy
+        panel=copy.deepcopy(PANEL)
+        panel.update(compact_header={"title":"Compact catalogue"},compact_facets=True,list_footer=False,
+                     list_detail={"requires":["list_detail"]})
+        panel["sorts"][0]["default"]=True
+        panel["items"][0]["detail_panel"]={"title":"b","title_right":"off","items":[{"text":"More","expanded":False,"children":[{"text":"Compatibility"}]}]}
+        c=client(panel)
+        lines=c.handle("view p")
+        self.assertTrue(any("Show (kind):" in line for line in lines))
+        self.assertTrue(any("sort:" in line for line in lines))
+        self.assertTrue(any("command  b.cmd" in line for line in lines))
+        self.assertNotIn("cannot show","\n".join(lines))
+        self.assertEqual(c.listed[0]["item"]["command"],"x")
+
     def test_spinner_is_an_optional_static_text_fallback(self):
         c = client({'items': [{'text': 'Pi', 'spinner': True, 'badges': [{'text': 'Working', 'spinner': True}]}]})
         lines = '\n'.join(c.handle('view p'))

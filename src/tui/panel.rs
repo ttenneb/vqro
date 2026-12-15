@@ -392,7 +392,7 @@ pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focu
 #[allow(clippy::too_many_arguments)]
 fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused:bool,pal:&Palette,icons:&Icons,hits:&mut Hits,indicator:bool,key_labels:Option<&str>) {
     if area.width<2 || area.height==0{return;}
-    let indicator = indicator && option(v, st, "list_footer") != false;
+    let show_footer = indicator && option(v, st, "list_footer") != false;
     let prepared = st.prepare(v);
     let rows = &prepared.rows;
     // Autofocus can mark a fresh composer as editing before any key has created
@@ -400,8 +400,8 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     for r in rows.iter().filter(|r| kind(&r.item) == "composer") {
         st.composers.entry(r.id.clone()).or_insert_with(|| crate::ui_model::composer::Composer::new(&r.item));
     }
-    let footer=(indicator && area.height>1).then_some(area.bottom().saturating_sub(1));
-    if indicator && area.height>1 {
+    let footer=(show_footer && area.height>1).then_some(area.bottom().saturating_sub(1));
+    if show_footer && area.height>1 {
         let n=rows.iter().filter(|r|selectable(&r.item)).count();
         let total=prepared.total;
         let text=super::keys::display_labels(&format!("{n} of {total} · PgUp/PgDn{} · Tab: details",hint_keys(v,st)),key_labels);
@@ -1836,6 +1836,18 @@ mod tests {
         let wide=draw(60);assert!(wide.contains("retention")&&wide.contains("management"),"{wide}");
         let narrow=draw(34);assert!(!narrow.contains(" retention ")&&narrow.contains("management")&&narrow.contains("Finished resource"),"{narrow}");
         let tight=draw(24);assert!(!tight.contains("management")&&tight.contains("Finished resource re"),"{tight}");
+    }
+
+    #[test]
+    fn suppressing_footer_retains_scrolled_group_context() {
+        let v=Arc::new(serde_json::json!({"list_footer":false,"items":[{"type":"header","text":"Group","expanded":true,
+            "children":(0..20).map(|i|serde_json::json!({"text":format!("item {i}")})).collect::<Vec<_>>()}]}));
+        let area=Rect::new(0,0,40,6);let mut buf=Buffer::empty(area);
+        let mut st=State{sel:8,top:4,manual_scroll:true,..Default::default()};let mut hits=Hits::default();
+        render_list(&mut buf,area,&v,&mut st,true,&Palette::default(),&Icons::default(),&mut hits,true,None);
+        let first=(0..40).map(|x|buf[(x,0)].symbol()).collect::<String>();
+        assert!(first.contains("Group"),"footer suppression must not remove sticky group context: {first}");
+        assert!(!buf.content.iter().any(|cell|cell.symbol()=="Tab: details"));
     }
 
     #[test]

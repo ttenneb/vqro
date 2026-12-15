@@ -3,6 +3,21 @@
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 
+## Compact Settings and three public extension names (2026-12-15, candidate)
+
+Settings keeps its page tabs above a compact header/search/count and Show/Kind/Category/Sort dropdowns.
+The list shows one core-projected ID and status; selected detail shows purpose, “When off”, explicit actions
+and current warnings, with technical sections initially closed under More. Existing `f` reaches each facet,
+`s` cycles sorts and `/` filters; no function-key shortcuts or popup binding policy is added. Generic TUI and
+OpenTUI hints, nested detail badges and first-show `sorts[].default` are documented in the protocol; text/older
+clients retain ordinary controls and readable rows. RED-first layout tests include tabs and narrow stacking.
+The defaults index chooses only `tier1` → `terminal-agents`, `coord` → `coordination`, and `restore` →
+`shell-restore`, over unchanged backings. Fresh defaults apply atomically; upgrades show guidance and use the
+existing explicit migration CLI with `--bundled`, preview digest, backup and one undoable transaction.
+Compatibility manifests and both command spellings remain; private RPC tests preserve legacy clients,
+keymaps and document values through apply/undo. No folders, native assets, seals, receipts, protected owners
+or live state are changed. Private real-TUI rendering and final quick/full gates precede offering this candidate.
+
 ## Steady Working indicator and client-local spinners (2026-12-14, candidate)
 
 The optional `spinner` row/badge hint animates in the Rust TUI and OpenTUI using each client's own
