@@ -54,6 +54,32 @@ def validate_index(document, installed, previous=None):
         raise ValueError("public name collides with another declaration")
 
 
+def bundled_plan(root):
+    """Read installed naming policy from defaults; select no names in the migration mechanism.
+
+    Retain program paths and legacy manifests for undo. Fingerprint every referenced artifact
+    before preview; a custom declaration still fails the ordinary exact recognition check.
+    """
+    root = Path(root).resolve()
+    defaults_path = root / "defaults.json"
+    defaults = json.loads(defaults_path.read_text(encoding="utf-8"))
+    index = defaults.get("extension_names", {"version": 1, "entries": []})
+    validate_index(index, {r["backing"] for r in index["entries"]})
+    specs = {e["name"]: e for e in defaults["extensions"]}
+    entries = []
+    for row in index["entries"]:
+        spec = specs.get(row["id"]) or specs.get(row["backing"])
+        if spec is None:
+            raise ValueError("name policy has no bundled declaration")
+        argv = [str(root / a) if a.endswith(".py") and not Path(a).is_absolute() else a for a in spec["argv"]]
+        expected = {"argv": argv, **{k: spec[k] for k in ("cwd", "manifest") if k in spec}}
+        paths = [defaults_path, root / "manifests" / (row["id"] + ".json"), root / "manifests" / (row["backing"] + ".json")]
+        paths += [Path(a) for a in argv if a.endswith(".py")]
+        artifacts = [{"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in paths]
+        entries.append({**row, "expected": expected, "artifacts": artifacts})
+    return {"version": 1, "entries": entries}
+
+
 def preview(snapshot, plan, artifact_root):
     """Pure read-only plan construction. Every snapshot conclusion is fenced by the one apply."""
     if not isinstance(plan, dict) or set(plan) != {"version", "entries"} or type(plan["version"]) is not int or plan["version"] != 1:
@@ -148,15 +174,17 @@ def preview(snapshot, plan, artifact_root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", required=True, help="explicit approved core endpoint; no discovery")
-    parser.add_argument("--plan", type=Path)
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--plan", type=Path)
+    policy.add_argument("--bundled", type=Path, help="installed extensions root: build an index-only plan from its defaults policy")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--undo", type=int, metavar="TRANSACTION", help="revert one migration (or undo transaction for redo)")
     parser.add_argument("--backup", type=Path, help="new snapshot backup file; mandatory before any mutation")
     parser.add_argument("--expect-preview", help="exact reviewed preview_digest, required for --apply")
     args = parser.parse_args()
-    if args.undo is None and args.plan is None:
-        parser.error("--plan is required for preview/apply")
+    if args.undo is None and args.plan is None and args.bundled is None:
+        parser.error("--plan or --bundled is required for preview/apply")
     if (args.apply or args.undo is not None) and args.backup is None:
         parser.error("mutation requires --backup (a new file)")
     if args.apply and not args.expect_preview:
@@ -172,7 +200,8 @@ def main():
             raise ValueError("core lacks extension-name compatibility; no fallback")
         snapshot = rpc.call("workspace.snapshot")
         if args.undo is None:
-            result = preview(snapshot, json.loads(args.plan.read_text(encoding="utf-8")), args.plan.parent)
+            plan = bundled_plan(args.bundled) if args.bundled else json.loads(args.plan.read_text(encoding="utf-8"))
+            result = preview(snapshot, plan, args.bundled if args.bundled else args.plan.parent)
             if args.apply and args.expect_preview != result["preview_digest"]:
                 raise ValueError("preview changed (epoch, operations, fences or skipped declarations); review a fresh preview before apply")
         else:

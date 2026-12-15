@@ -98,7 +98,9 @@ class CoordinationService:
         # default synchronous path remains for existing component callers only;
         # production main defers until register() has received every public ACK.
         for name in COMMANDS:
-            ext.command("coord." + name, "Coordination: " + name)(lambda args: None)
+            handler = lambda args: None  # handle() below serves both spellings with identical caller proof.
+            ext.command("coord." + name, "Coordination: " + name)(handler)
+            ext.command("coordination." + name, "Coordination: " + name)(handler)
         ext.on_event(self.on_event)
         if not defer_bootstrap:
             self._bootstrap_started = True
@@ -316,9 +318,11 @@ class CoordinationService:
     def handle(self, method, params):
         if self.items.handle(method, params):
             return None
-        if method != "command.invoke" or not str(params.get("name", "")).startswith("coord."):
+        name = str(params.get("name", ""))
+        prefix = next((p for p in ("coord.", "coordination.") if name.startswith(p)), None)
+        if method != "command.invoke" or prefix is None:
             return self.old_handler(method, params)
-        command = params["name"][len("coord."):]
+        command = name[len(prefix):]
         if command not in COMMANDS:
             raise VqroError("unknown coordination command", "not_found")
         args = params.get("args") or {}

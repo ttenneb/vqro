@@ -1,5 +1,10 @@
 {
   "version": 18,
+  "extension_names": {"version": 1, "entries": [
+    {"id": "terminal-agents", "backing": "tier1", "aliases": ["tier1"]},
+    {"id": "coordination", "backing": "coord", "aliases": ["coord"]},
+    {"id": "shell-restore", "backing": "restore", "aliases": ["restore"]}
+  ]},
   "extensions": [
     {
       "name": "tabs",

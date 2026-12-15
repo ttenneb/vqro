@@ -140,9 +140,13 @@ class Tier1:
         self.restore_attempted = set()
         self.restore_lock = threading.Lock()
         for runtime, title in (("claude", "New Claude agent"), ("pi", "New Pi agent (tier 1)")):
-            ext.command("tier1." + runtime, title + " (args: cwd)")(lambda args, runtime=runtime: self.launch(runtime, args))
+            handler = lambda args, runtime=runtime: self.launch(runtime, args)
+            ext.command("tier1." + runtime, title + " (args: cwd)")(handler)
+            ext.command("terminal-agents." + runtime, title + " (args: cwd)")(handler)
         if sys.platform != 'win32':
-            ext.command('tier1.restore', 'Resume a recorded tier-1 agent (internal; args: view, record)')(self.restore)
+            handler = self.restore
+            ext.command('tier1.restore', 'Resume a recorded terminal agent (internal; args: view, record)')(handler)
+            ext.command('terminal-agents.restore', 'Resume a recorded terminal agent (internal; args: view, record)')(handler)
         ext.contribute({'view/accounts-choice-tier1-pi':{'kind':'panel','title':'Pi account','items':[]},
                         'view/accounts-choice-tier1-claude':{'kind':'panel','title':'Claude account','items':[]}})
         ext.on_event(self.changed)

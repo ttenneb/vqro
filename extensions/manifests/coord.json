@@ -1,9 +1,9 @@
 {
-  "name": "coord", "title": "Agent coordination", "version": "0.1.0", "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "interface",
+  "name": "coord", "title": "coord", "version": "0.1.0", "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "management",
   "summary": "Durable attributed inboxes, safe-point pull, grants and explicit scope resume.",
   "description": "Archive export is not supported on native Windows yet; source evidence is retained. The replaceable coordination-v0 policy over the core protected operational domain. Restart closes inbox admission, never suspends backend processes or replays uncertain input. Turning it off leaves native terminals and recovery available; saved evidence stays in its protected domain.",
   "requires": {"protocol": 1},
-  "provides": ["command/coord.inbox.window", "command/coord.inbox.send", "command/coord.inbox.edit", "command/coord.inbox.withdraw",
+  "provides": ["command/coordination.inbox.window", "command/coordination.inbox.send", "command/coordination.inbox.edit", "command/coordination.inbox.withdraw", "command/coordination.inbox.take", "command/coordination.inbox.report", "command/coordination.inbox.reconcile", "command/coordination.inbox.peek", "command/coordination.inbox.resolve", "command/coordination.inbox.list", "command/coordination.inbox.get", "command/coordination.inbox.op", "command/coordination.inbox.archive", "command/coordination.handover", "command/coordination.scope", "command/coordination.control", "command/coordination.names", "command/coordination.grants", "command/coordination.membership.set", "command/coordination.request_route", "command/coordination.status", "command/coord.inbox.window", "command/coord.inbox.send", "command/coord.inbox.edit", "command/coord.inbox.withdraw",
     "command/coord.inbox.take", "command/coord.inbox.report", "command/coord.inbox.reconcile", "command/coord.inbox.peek",
     "command/coord.inbox.resolve", "command/coord.inbox.list", "command/coord.inbox.get", "command/coord.inbox.op",
     "command/coord.inbox.archive", "command/coord.handover", "command/coord.scope", "command/coord.control",

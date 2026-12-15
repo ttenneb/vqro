@@ -17,6 +17,16 @@ import vqro_ext
 
 
 class MigrationTests(unittest.TestCase):
+    def test_bundled_plan_is_exact_three_index_only_mappings_with_rollback_manifests(self):
+        plan=MIGRATE.bundled_plan(ROOT / "extensions")
+        self.assertEqual([(r["backing"],r["id"]) for r in plan["entries"]],
+                         [("tier1","terminal-agents"),("coord","coordination"),("restore","shell-restore")])
+        for row in plan["entries"]:
+            self.assertNotIn("manifest",row,"index-only: no declaration rewrite/restart")
+            self.assertEqual(row["aliases"],[row["backing"]])
+            self.assertEqual(json.loads((ROOT/"extensions/manifests"/(row["id"]+".json")).read_text())["name"],row["id"])
+            self.assertEqual(json.loads((ROOT/"extensions/manifests"/(row["backing"]+".json")).read_text())["name"],row["backing"])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="names with spaces-κ-")
         self.addCleanup(self.temp.cleanup)

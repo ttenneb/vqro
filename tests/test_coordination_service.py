@@ -100,7 +100,9 @@ class ServiceTests(unittest.TestCase):
                                                        "initiator": actor or principal, "label": label, "invocation": "proof"})
 
     def test_registers_only_owned_coord_commands_and_one_protected_domain(self):
-        self.assertEqual(set(self.ext.handlers), {"coord." + name for name in COMMANDS})
+        self.assertEqual(set(self.ext.handlers), {prefix + name for name in COMMANDS for prefix in ("coord.", "coordination.")})
+        for name in COMMANDS:
+            self.assertIs(self.ext.handlers["coord."+name],self.ext.handlers["coordination."+name])
         registers = [params for method, params in self.ext.vqro.calls if method == "operational.register"]
         self.assertEqual(registers, [{"name": "coord", "bytes": 4 * 1024 * 1024}])
         self.assertFalse(any(method == "workspace.apply" for method, _ in self.ext.vqro.calls))

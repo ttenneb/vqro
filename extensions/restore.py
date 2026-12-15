@@ -192,7 +192,7 @@ class Restore:
         enabled = (entries.get(SETTINGS, {}).get("value") or {}).get("enabled", True) is not False
         self.ext.publish(PAGE, {"title": "Restore", "items": [
             {"type": "toggle", "text": "Restore shells after restart", "checked": enabled,
-             "command": "restore.toggle", "description": "New shells in place, never rerun programs. Agent panes are left alone."}]})
+             "command": "shell-restore.toggle", "description": "New shells in place, never rerun programs. Agent panes are left alone."}]})
         for view, (_, expiry) in list(self.notices.items()):
             if expiry is not None and now >= expiry:
                 self.ext.publish(view, {"notice": None})
@@ -419,6 +419,7 @@ def main():
     policy = Restore(ext, Records(ext.vqro.call))
     dirty = threading.Event()
 
+    @ext.command("shell-restore.toggle", "Toggle new shell restoration after restart")
     @ext.command("restore.toggle", "Toggle new shell restoration after restart")
     def toggle(args):
         def attempt():

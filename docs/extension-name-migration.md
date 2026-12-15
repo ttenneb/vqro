@@ -1,9 +1,9 @@
 # Explicit extension public-name migration
 
 The core index/projection contract is in [core-protocol](spec/core-protocol.md#public-names-over-stable-declarations-extension-names1).
-This tool supplies no naming policy: it does not perform the proposed bundled renames, move source, install files,
-register command aliases or touch native work. The operator supplies and reviews an exact plan for their approved
-workspace and installed artifacts. Preview is the default; there is no automatic migration or repair.
+The tool supplies no naming policy itself: it consumes an exact plan, or reads the bundled index policy from an
+approved installed extensions root with `--bundled`. It never moves source, installs files, registers commands or
+touches native work. Preview is the default; upgrades have no automatic migration or repair.
 
 ## Plan
 
@@ -83,7 +83,9 @@ selected mappings and their **stable backing** declarations in the existing defa
 backing identities. A default cannot borrow an existing reserved alias without that explicit source mapping. Rows for absent
 backings are not installed. An upgrade never silently installs this index: existing workspaces use explicit migration.
 Existing `since`/installed-name removal bookkeeping remains authoritative; do not offer canonical declarations as new
-defaults beside old backings. This change does not alter bundled defaults or choose any names.
+defaults beside old backings. The bundled policy now chooses exactly `tier1` → `terminal-agents`, `coord` → `coordination`, and `restore` →
+`shell-restore`. The defaults version stays 18: existing installations must not acquire new declarations or a hidden
+rename transaction on upgrade. Fresh installations publish those three mappings in their normal defaults transaction.
 
 ## Checker closure compatibility
 
@@ -111,4 +113,42 @@ silently re-blesses the old descriptor. Source fixture provenance: `tests/fixtur
 - `tests/test_extension_name_migration.py`: deterministic policy/artifact validation, custom/removal handling, retained
   receipt bytes and SDK opt-in/authenticated-name separation.
 
-No actual bundled naming migration, live install or platform source move is qualified by these fixtures.
+## Bundled rename-only upgrade
+
+Install the compatible code and both manifest spellings first, under the separately approved installation procedure.
+Canonical source manifests are `manifests/terminal-agents.json`, `manifests/coordination.json` and
+`manifests/shell-restore.json`; the three old-location manifests are compatibility artifacts retained for index undo.
+There is one declaration/process/switch per backing, not six. All other bundled manifest titles equal their IDs.
+No source folder, native asset census, seal, protected domain, principal, receipt or document schema is renamed.
+
+On first fresh startup, the existing defaults transaction installs the mappings alongside the stable backing
+declarations. On upgrades, Settings shows a plain-language pending-migration notice until the operator applies it.
+There is deliberately no Settings mutation flow or first-start background repair. The release coordinator performs
+the following from the source checkout, against the explicitly approved endpoint (never infer or start one):
+
+```sh
+# Set ENDPOINT and EXTENSIONS to the approved endpoint and installed extensions root.
+python3 scripts/migrate-extension-names.py --socket "$ENDPOINT" --bundled "$EXTENSIONS"
+# Inspect the complete preview, including skipped removals and the digest, then apply exactly that preview:
+python3 scripts/migrate-extension-names.py --socket "$ENDPOINT" --bundled "$EXTENSIONS" \
+  --apply --expect-preview REVIEWED_DIGEST --backup NEW_BACKUP_FILE
+# Retain the returned transaction receipt. Undo uses the same core, before restoring older binaries/artifacts:
+python3 scripts/migrate-extension-names.py --socket "$ENDPOINT" --undo TRANSACTION --backup NEW_UNDO_BACKUP
+```
+
+`--bundled` constructs the ordinary plan from installed `defaults.json`; it fingerprints that policy, the current
+program files and both manifest spellings, recognizes exact default argv/optional cwd/manifest, and makes no
+manifest/declaration writes. Custom declarations are conflicts, not repaired. Removed backings stay removed;
+settings/docs, bindings and recorded receipts retain their exact old strings. The single apply writes only the
+index and migration bookkeeping, with no-write fences. Rename/undo do not restart healthy declarations.
+
+Both command families are direct registrations of the same handlers, independent of the index transaction:
+`tier1.{claude,pi,restore}` / `terminal-agents.{claude,pi,restore}` (restore remains absent on native Windows),
+`coord.*` / `coordination.*`, and `restore.toggle` / `shell-restore.toggle`. No prefix substitution dispatch,
+extra provider, native effect replay or saved-keymap rewrite is involved. Menu contributions remain single entries.
+Old commands and retained document schemas remain supported after undo.
+
+Additional evidence: `tests/extension_name_migration.rs` exercises the actual three bundled mappings through private
+RPC preview/apply/undo, both manifest projections and unchanged saved keymaps/docs; `tests/test_bundled_name_commands.py`
+checks same-handler registrations and callback proof. Native launches are mocked, not executed or newly qualified.
+No live migration/install or platform source move is qualified by these fixtures.

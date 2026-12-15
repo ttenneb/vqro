@@ -54,10 +54,10 @@ class BootstrapTests(unittest.TestCase):
                 return result
             if method == "events.subscribe":
                 self.assertTrue(ext.listeners, "listener installed before subscription")
-                self.assertEqual(registered, {"coord." + command for command in COMMANDS})
+                self.assertEqual(registered, {prefix + command for command in COMMANDS for prefix in ("coord.", "coordination.")})
             if method == block and not blocked[0]:
                 blocked[0] = True
-                self.assertEqual(registered, {"coord." + command for command in COMMANDS},
+                self.assertEqual(registered, {prefix + command for command in COMMANDS for prefix in ("coord.", "coordination.")},
                                  "no mutation may precede public command registration")
                 self.assertIn("events.subscribe", timeline)
                 self.assertFalse(ext.vqro.patient)
