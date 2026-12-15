@@ -1637,8 +1637,11 @@ function composerButtons(row: Json): { arg: string; value?: Json; send?: boolean
   return out;
 }
 
-const composerHeight = (it: Json, width: number, c = new m.Composer(it)) =>
-  Math.min(Math.min(12, Math.max(1, Number.isInteger(it.rows) ? it.rows : 3)), c.editor.layout(Math.max(1, width - 2)).rows.length) + 3;
+const composerHeight = (it: Json, width: number, c = new m.Composer(it)) => {
+  // Measurement and painting must use the same pending declaration, including its rows cap.
+  it = c.sending ?? it;
+  return Math.min(Math.min(12, Math.max(1, Number.isInteger(it.rows) ? it.rows : 3)), c.editor.layout(Math.max(1, width - 2)).rows.length) + 3;
+};
 
 /** A composer: rules around a growing, cursor-following soft-wrapped draft, then the existing controls. */
 function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected: boolean, chipSel: number, comp: [m.Composer, boolean] | null, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number) => void): number {

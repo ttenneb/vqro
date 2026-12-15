@@ -470,6 +470,27 @@ test("row and view removal retire old composer tokens before same-id replacement
   }
 });
 
+test("pending composer rows updates use the same frozen geometry for height and paint", async () => {
+  mockRenderer();
+  const { App, Screen } = await import("./app");
+  for (const [before, after] of [[3, 1], [1, 3]]) {
+    const screen = new Screen({} as any, {});
+    const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;
+    const item = { type: "composer", id: "c", command: "x", rows: before, prefill: "one\ntwo\nthree" };
+    a.ws.load({ epoch: "e", seq: 1, entries: { "view/p": { value: { kind: "panel", items: [item, { id: "tail", text: "TAIL" }] } } } });
+    a.peer = { call: () => new Promise(() => {}) } as any;
+    a.composerCommand({ panel: "p", action: "send" }, {});
+    a.onNotify("event", { epoch: "e", seq: 2, type: "view.content", data: { view: "p", content: { items: [{ ...item, rows: after }, { id: "tail", text: "TAIL" }] } } });
+    const st = a.state("p"); st.sel = 1; st.editing = null;
+    const writes: { s: string; x: number; y: number }[] = [];
+    const leaf = { view: "p", rect: { x: 0, y: 0, w: 22, h: 7 }, inner: { x: 1, y: 1, w: 20, h: 5 }, path: [] };
+    (screen as any).pane({ drawText: (s: string, x: number, y: number) => writes.push({ s, x, y }), fillRect() {} }, leaf, 0);
+    expect(writes.some(w => w.s.includes("TAIL"))).toBe(true);
+    expect(st.top).toBe(before === 3 ? 1 : 0);
+    expect(writes.some(w => w.x === 20 && ["┃", "│"].includes(w.s))).toBe(before === 3);
+  }
+});
+
 test("composer declarations ignore visibility and discarded drafts are reported once", async () => {
   mockRenderer();
   const { App, FEATURES } = await import("./app");
