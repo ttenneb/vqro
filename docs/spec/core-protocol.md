@@ -2125,7 +2125,10 @@ sets, dependency providers/users/suggestions receive the same projection. Snapsh
 entries/index/sequence cut; each event retains its emission-time index, including backlog. On an index transition,
 canonical subscriptions receive `missed` with reason `extension_names_changed`, even when entries are filtered;
 backlog crossing a transition also requires resnapshot. Legacy subscribers retain ordinary events. Normal cursor,
-epoch, lag and snapshot fencing apply. Retained index fences are charged inside bounded event storage.
+epoch, lag and snapshot fencing apply. Retained index fences are charged inside the byte-bounded log. Broadcast
+holds only weak fence references; if the charged fence was evicted, canonical delivery reports `missed` with
+reason `extension_name_fence_evicted` rather than retaining an uncharged generation or reinterpreting its event.
+Retired runtime events whose backing spelling now names another declaration also require canonical resnapshot.
 
 Only recognized extension-reference fields project. Opaque document/command/keymap/menu payloads, argv/source
 paths, capabilities, operational keys/owners/claims, actors, principals, receipt bytes and on-disk immutable audit

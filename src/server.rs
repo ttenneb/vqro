@@ -969,7 +969,7 @@ fn subscribe(core: &Shared, conn: &Arc<Conn>, opts: crate::events::SubscribeOpti
     let canonical=conn.name_projection.load(Ordering::Acquire)==2;
     match backlog {
         None => peer.notify("missed", json!({"epoch": epoch, "seq": seq})),
-        Some(evs) if canonical && evs.iter().any(|e|e.transition)=>peer.notify("missed",json!({"epoch":epoch,"seq":seq,"reason":"extension_names_changed"})),
+        Some(evs) if evs.iter().any(|e|e.requires_resync(canonical))=>peer.notify("missed",json!({"epoch":epoch,"seq":seq,"reason":"extension_names_changed"})),
         Some(evs) => {
             let shaped: Vec<_> = evs.into_iter().filter_map(|e|e.project(canonical)).filter_map(|e| filter.shape(e)).collect();
             let bytes: usize = shaped.iter().map(|e| crate::limits::encoded_bytes(e).saturating_add(64)).sum();
@@ -986,7 +986,10 @@ fn subscribe(core: &Shared, conn: &Arc<Conn>, opts: crate::events::SubscribeOpti
             match received {
                 // The receiver was created under the same lock as `seq`, so everything here is newer.
                 Ok((_, ev)) => {
-                    let Some(ev)=ev.project(canonical) else {filter.reset();peer.notify("missed",json!({"epoch":epoch,"seq":ev.raw["seq"],"reason":"extension_names_changed"}));continue;};
+                    let ev=match ev.project(canonical) {
+                        Ok(projected)=>projected,
+                        Err(reason)=>{filter.reset();peer.notify("missed",json!({"epoch":epoch,"seq":ev.raw["seq"],"reason":reason}));continue;},
+                    };
                     if let Some(ev) = filter.shape(ev) {
                         peer.notify("event", ev);
                     }

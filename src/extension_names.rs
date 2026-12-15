@@ -120,6 +120,11 @@ impl Index {
             },_=>{}
         }
     }
+    fn unprojectable_event(&self,event:&Value)->bool {
+        // A retired backing can have been reused as another extension's public spelling.
+        // Never report that old runtime as the new declaration; resnapshot instead.
+        event["type"]=="extension" && event["data"]["name"].as_str().is_some_and(|name|self.backing(name)!=name)
+    }
     pub fn event(&self,event:&mut Value,canonical:bool) {
         match event["type"].as_str().unwrap_or("") {
             "entries"=>self.changes(&mut event["data"],canonical),
@@ -133,8 +138,27 @@ impl Index {
 pub struct Event {pub raw:Value,pub index:std::sync::Arc<Index>,pub transition:bool}
 impl std::ops::Deref for Event {type Target=Value;fn deref(&self)->&Value{&self.raw}}
 impl Event {
+    pub fn requires_resync(&self,canonical:bool)->bool {canonical&&(self.transition||self.index.unprojectable_event(&self.raw))}
     pub fn project(&self,canonical:bool)->Option<Value> {
-        if canonical&&self.transition {return None}
-        let mut value=self.raw.clone();self.index.event(&mut value,canonical);Some(value)
+        if self.requires_resync(canonical) {return None}
+        let mut value=self.raw.clone();if canonical{self.index.event(&mut value,true);}Some(value)
+    }
+}
+/// Broadcast has no ownership of fence allocations: only the byte-charged log (and the
+/// current Core index) retain them. Eviction becomes ordinary canonical `missed` recovery.
+#[derive(Clone,Debug)]
+pub struct BroadcastEvent {pub raw:Value,index:std::sync::Weak<Index>,transition:bool}
+impl From<&Event> for BroadcastEvent {
+    fn from(event:&Event)->Self {Self{raw:event.raw.clone(),index:std::sync::Arc::downgrade(&event.index),transition:event.transition}}
+}
+impl std::ops::Deref for BroadcastEvent {type Target=Value;fn deref(&self)->&Value{&self.raw}}
+impl BroadcastEvent {
+    pub fn retained_index(&self)->Option<std::sync::Arc<Index>> {self.index.upgrade()}
+    pub fn project(&self,canonical:bool)->Result<Value,&'static str> {
+        if !canonical{return Ok(self.raw.clone())}
+        if self.transition{return Err("extension_names_changed")}
+        let index=self.index.upgrade().ok_or("extension_name_fence_evicted")?;
+        if index.unprojectable_event(&self.raw){return Err("extension_names_changed")}
+        let mut value=self.raw.clone();index.event(&mut value,true);Ok(value)
     }
 }

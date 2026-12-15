@@ -132,6 +132,9 @@ pub const BUILTINS: &[(&str, &str)] = &[
 #[cfg(test)]
 #[path="spawn_core_tests.rs"]
 mod spawn_core_tests;
+#[cfg(test)]
+#[path="extension_names_budget_tests.rs"]
+mod extension_names_budget_tests;
 
 pub struct Core {
     // Runtime mutations must go through the serialized, cancellation-independent committer.
@@ -164,7 +167,7 @@ pub struct Core {
     /// Opaque identity of this event log; sequence numbers are meaningful only within it.
     pub epoch: String,
     pub machine: crate::machine::Machine,
-    pub events: broadcast::Sender<(u64, crate::extension_names::Event)>,
+    pub events: broadcast::Sender<(u64, crate::extension_names::BroadcastEvent)>,
     pub commands: BTreeMap<String, CommandInfo>,
     pub(crate) invocations: crate::invocation::Shared,
     pub exts: BTreeMap<String, ExtRuntime>,
@@ -322,7 +325,7 @@ impl Core {
             self.log_bytes += bytes;
             self.log.push_back((self.seq, ev.clone(), bytes));
         }
-        let _ = self.events.send((self.seq, ev));
+        let _ = self.events.send((self.seq, crate::extension_names::BroadcastEvent::from(&ev)));
     }
 
     /// Events after `from`, or None if some were already dropped from the bounded log (`missed`).
