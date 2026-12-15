@@ -329,7 +329,7 @@ impl Core {
             self.log_bytes += bytes;
             self.log.push_back((self.seq, ev.clone(), bytes));
         }
-        let _ = self.events.send((self.seq, crate::extension_names::BroadcastEvent::from(&ev)));
+        let _ = self.events.send((self.seq, crate::extension_names::BroadcastEvent::from(ev)));
     }
 
     /// Events after `from`, or None if some were already dropped from the bounded log (`missed`).

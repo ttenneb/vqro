@@ -151,8 +151,10 @@ impl Event {
 /// current Core index) retain them. Eviction becomes ordinary canonical `missed` recovery.
 #[derive(Clone,Debug)]
 pub struct BroadcastEvent {pub raw:Value,index:std::sync::Weak<Index>,transition:bool}
-impl From<&Event> for BroadcastEvent {
-    fn from(event:&Event)->Self {Self{raw:event.raw.clone(),index:std::sync::Arc::downgrade(&event.index),transition:event.transition}}
+impl From<Event> for BroadcastEvent {
+    // The charged log already retained its copy. Move the remaining payload into broadcast;
+    // borrowing here would deep-clone every event again only to drop the original.
+    fn from(event:Event)->Self {Self{raw:event.raw,index:std::sync::Arc::downgrade(&event.index),transition:event.transition}}
 }
 impl std::ops::Deref for BroadcastEvent {type Target=Value;fn deref(&self)->&Value{&self.raw}}
 impl BroadcastEvent {
