@@ -263,6 +263,7 @@ struct Divider {
 struct Drag {
     div: Divider,
     sizes: Vec<u16>,
+    moved: bool,
 }
 
 /// A left press on a tab chip, for the `mouse.drag` tab gesture: (tab group path, tab index).
@@ -3174,7 +3175,7 @@ impl App {
                 if button == MouseButton::Left {
                     if let Some(div) = self.hit.dividers.iter().find(|d| on_divider(d, pos)).cloned() {
                         let sizes = div.children.iter().map(|r| if div.side_by_side { r.width } else { r.height }).collect();
-                        self.drag = Some(Drag { div, sizes });
+                        self.drag = Some(Drag { div, sizes, moved: false });
                         return true;
                     }
                     if let Some((_, item, ctx)) = self.hit.buttons.iter().find(|(r, _, _)| r.contains(pos)).cloned() {
@@ -3580,6 +3581,7 @@ impl App {
         let total = d.sizes[i] + d.sizes[i + 1];
         let min = 3.min(total / 2);
         let a = (p.saturating_sub(origin) + 1).saturating_sub(start).clamp(min, total - min);
+        d.moved |= d.sizes[i] != a;
         d.sizes[i] = a;
         d.sizes[i + 1] = total - a;
         self.overrides.insert(d.div.path.clone(), d.sizes.clone());
@@ -3587,12 +3589,26 @@ impl App {
 
     fn end_drag(&mut self) {
         let Some(d) = self.drag.take() else { return };
+        if !d.moved {
+            self.overrides.remove(&d.div.path);
+            return; // a press/release must not persist a temporarily shrunken requested width
+        }
         let Some((name, mut root)) = self.active_layout() else { return };
         let Some(node) = node_at_mut(&mut root, &d.div.path) else { return };
-        node["sizes"] = json!(d.sizes);
+        let old_sizes = node["sizes"].as_array().cloned().unwrap_or_default();
+        let sizes = crate::ui_model::split::resized(&old_sizes, &d.sizes, d.div.index);
+        let command = node["resize"]["command"].as_str().map(String::from)
+            .filter(|name| self.ws.commands.get(name).is_some_and(|c| c["available"] == true));
         let key = format!("layout/{name}");
         let expect = self.ws.versions.get(&key).copied();
-        self.apply("resize", json!([{"op": "set", "key": key, "value": root, "expect": expect}]), crate::store::Durability::Durable);
+        if let Some(command) = command {
+            self.overrides.remove(&d.div.path); // a refused/uncertain callback must not strand preview geometry
+            self.invoke(&command, json!({"sizes": sizes, "divider_index": d.div.index,
+                "context": {"layout": name, "layout_version": expect, "path": d.div.path}}));
+        } else {
+            node["sizes"] = json!(sizes);
+            self.apply("resize", json!([{"op": "set", "key": key, "value": root, "expect": expect}]), crate::store::Durability::Durable);
+        }
     }
 
     // ---- actions (all through public primitives) ---------------------------------------------
@@ -4381,13 +4397,16 @@ fn walk(node: &Value, area: Rect, path: &mut Vec<usize>, overrides: &HashMap<Vec
         hit.leaves.push((v.to_string(), area, inner));
         hit.leaf_paths.push(path.clone());
     } else if let Some(children) = node["children"].as_array() {
-        let weights: Vec<u16> = match (overrides.get(path.as_slice()), node["sizes"].as_array()) {
-            (Some(o), _) if o.len() == children.len() => o.clone(),
-            (_, Some(s)) if s.len() == children.len() => s.iter().map(|x| x.as_u64().unwrap_or(1).clamp(1, 10_000) as u16).collect(),
-            _ => vec![1; children.len()],
-        };
-        let constraints: Vec<Constraint> = weights.iter().map(|w| Constraint::Fill(*w)).collect();
         let side_by_side = node["split"] != "v";
+        let sizes = node["sizes"].as_array().filter(|s| s.len() == children.len()).cloned().unwrap_or_else(|| vec![json!(1); children.len()]);
+        let constraints: Vec<Constraint> = if let Some(o) = overrides.get(path.as_slice()).filter(|o| o.len() == children.len()) {
+            o.iter().map(|n| Constraint::Length(*n)).collect()
+        } else if sizes.iter().any(|s| crate::ui_model::split::cells(s).is_some()) {
+            crate::ui_model::split::lengths(&sizes, if side_by_side { area.width } else { area.height })
+                .into_iter().map(Constraint::Length).collect()
+        } else {
+            sizes.iter().map(|s| Constraint::Fill(s.as_u64().unwrap_or(1).clamp(1, 10_000) as u16)).collect()
+        };
         let rects = if side_by_side { Layout::horizontal(constraints).split(area) } else { Layout::vertical(constraints).split(area) };
         for i in 0..children.len().saturating_sub(1) {
             hit.dividers.push(Divider { path: path.clone(), index: i, side_by_side, parent: area, children: rects.to_vec() });
@@ -4618,6 +4637,56 @@ mod tests {
             app.on_event_record(&json!({"epoch":"e","seq":seq,"type":"entries",
                 "data":{"author":author,"actor":actor,"txn":1827,"changes":[{"key":key,"value":{},"version":seq}]}}));
             assert_eq!(app.message, expected, "author={author} actor={actor} key={key}");
+        }
+    }
+
+    #[test]
+    fn fixed_cell_walk_honors_wide_narrow_and_vertical_splits() {
+        for (axis, span, want) in [("h", 120, [30, 90]), ("h", 20, [17, 3]), ("h", 6, [3, 3]), ("h", 2, [1, 1]), ("v", 50, [30, 20])] {
+            let node = json!({"split": axis, "sizes": [{"cells": 30}, 1], "children": [{"view":"side"}, {"view":"body"}]});
+            let area = if axis == "h" { Rect::new(0, 0, span, 10) } else { Rect::new(0, 0, 10, span) };
+            let mut hit = Hit::default();
+            walk(&node, area, &mut vec![], &HashMap::new(), &[], &crate::ui_model::tabbar::Style::from_setting(None),
+                &mut hit, &mut Buffer::empty(area), &Palette::default(), &Icons::new(None, false));
+            let lengths: Vec<_> = hit.leaves.iter().map(|(_, r, _)| if axis == "h" { r.width } else { r.height }).collect();
+            assert_eq!(lengths, want, "{axis} {span}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_cell_walk_honors_wide_narrow_and_vertical_splits_drag_commits_cells() {
+        for delegated in [false, true] {
+            let (a, b) = tokio::io::duplex(8192);
+            let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+            let (peer, _) = Peer::spawn(ar, aw); let (_server, mut incoming) = Peer::spawn(br, bw);
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let mut app = App::new(peer, tx);
+            app.ws.entries.insert("layout/main".into(), json!({"split":"h", "children":[{"view":"side"},{"view":"body"}],
+                "sizes":[{"cells":30}, 1], "resize":{"command":"example.resize"}}));
+            app.ws.versions.insert("layout/main".into(), 7);
+            if delegated { app.ws.commands.insert("example.resize".into(), json!({"available":true})); }
+            let div = Divider { path:vec![], index:0, side_by_side:true, parent:Rect::new(0,0,120,10),
+                children:vec![Rect::new(0,0,30,10), Rect::new(30,0,90,10)] };
+            app.drag = Some(Drag { div:div.clone(), sizes:vec![30,90], moved:false });
+            app.drag_to(Position::new(29, 0));
+            app.end_drag();
+            assert!(incoming.try_recv().is_err(), "an unmoved divider writes nothing");
+            assert!(app.overrides.is_empty());
+            app.drag = Some(Drag { div, sizes:vec![30,90], moved:false });
+            app.drag_to(Position::new(36, 0));
+            app.end_drag();
+            let request = tokio::time::timeout(std::time::Duration::from_secs(2), incoming.recv()).await.unwrap().unwrap();
+            let Incoming::Request { method, params, .. } = request else { panic!("resize request") };
+            if delegated {
+                assert_eq!(method, "command.invoke");
+                assert_eq!(params["name"], "example.resize");
+                assert_eq!(params["args"]["sizes"], json!([{"cells":37},83]));
+                assert_eq!(params["args"]["context"]["path"], json!([]));
+                assert_eq!(params["args"]["context"]["layout_version"], 7);
+            } else {
+                assert_eq!(method, "workspace.apply");
+                assert_eq!(params["ops"][0]["value"]["sizes"], json!([{"cells":37},83]));
+            }
         }
     }
 

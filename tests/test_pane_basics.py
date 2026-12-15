@@ -128,6 +128,28 @@ class PaneBasics(unittest.TestCase):
 
     # ---- resize ----
 
+    def test_resize_fixed_child_keeps_cells_and_routes_to_the_split_command(self):
+        self.root()["sizes"] = [{"cells": 30}, 4]
+        self.run_("panes.resize", {"dir": "right"}, path=[0], view="side", tab_path=None, tab_index=None)
+        self.assertEqual(self.root()["sizes"], [{"cells": 35}, 4])
+        self.root()["resize"] = {"command": "fixture.resize"}
+        seen = []
+        self.core.handlers["fixture.resize"] = lambda args: seen.append(args)
+        self.run_("panes.resize", {"dir": "left", "by": 7}, path=[0], view="side", tab_path=None, tab_index=None)
+        self.assertEqual(self.root()["sizes"], [{"cells": 35}, 4], "the handler, not panes.resize, owns the write")
+        self.assertEqual(seen[0]["sizes"], [{"cells": 28}, 4])
+        self.assertEqual(seen[0]["context"]["path"], [])
+        from vqro_ext import VqroError
+        def refused(_):
+            raise VqroError("handler refused", "unavailable")
+        self.core.handlers["fixture.resize"] = refused
+        with self.assertRaises(VqroError):
+            self.run_("panes.resize", {"dir": "right"}, path=[0], view="side", tab_path=None, tab_index=None)
+        self.assertEqual(self.root()["sizes"], [{"cells": 35}, 4], "a handler refusal must not fall back to a raw write")
+        del self.core.handlers["fixture.resize"]
+        self.run_("panes.resize", {"dir": "right"}, path=[0], view="side", tab_path=None, tab_index=None)
+        self.assertEqual(self.root()["sizes"], [{"cells": 40}, 4], "a missing handler uses raw resize")
+
     def test_resize_moves_the_nearest_divider_on_that_axis(self):
         self.run_("panes.resize", {"dir": "right"}, path=[1, 0, 0], view="a")
         self.assertEqual(self.tabs()["tabs"][0]["node"]["sizes"], [800, 200], "small weights rescale; 5% of the total moves")

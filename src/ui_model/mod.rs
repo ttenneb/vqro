@@ -23,6 +23,7 @@ pub mod markdown;
 pub mod panel;
 pub mod recovery;
 pub mod spinner;
+pub mod split;
 pub mod tabbar;
 pub mod view;
 pub mod window;

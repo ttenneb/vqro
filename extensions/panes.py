@@ -348,7 +348,7 @@ def move(args):
 RESIZE_AXIS = {"left": "h", "right": "h", "up": "v", "down": "v"}
 
 
-@ext.command("panes.resize", "Move a pane's edge (args: dir = left | right | up | down, by = percent, default 5)")
+@ext.command("panes.resize", "Move a pane's edge (args: dir = left | right | up | down, by = percent or fixed cells, default 5)")
 def resize(args):
     """Like tmux resize-pane: the pane's right (bottom) divider moves that way, its left (top) one if it has none.
 
@@ -366,7 +366,9 @@ def resize(args):
     key, path, scope = f"layout/{ctx['layout']}", ctx["path"], scope_of(ctx)
 
     def attempt():  # from the extension's cache; a conflict reloads it (ext.retrying)
-        root = copy.deepcopy(ext.value(key))
+        with ext.cache_lock:
+            root = copy.deepcopy(ext.value(key))
+            version = ext.version(key)
         here = node_at(root, path) if root is not None else None
         if here is None or (ctx.get("view") and here.get("view") != ctx["view"]):
             raise VqroError("that pane moved; nothing resized", "conflict")
@@ -379,20 +381,38 @@ def resize(args):
         n, c = len(split["children"]), path[depth]
         d = c if c + 1 < n else c - 1  # the divider between children d and d + 1
         sizes = split.get("sizes") if len(split.get("sizes") or []) == n else [1] * n
-        total = sum(sizes)
-        if total < 100:  # small weights such as [1, 1]: rescale so a step can be a few percent
-            sizes = [max(1, round(x * 1000 / total)) for x in sizes]
-            total = sum(sizes)
-        step = max(1, total * by // 100)
-        least = max(1, total // 20)
         grow, shrink = (d, d + 1) if args["dir"] in ("right", "down") else (d + 1, d)
-        step = min(step, sizes[shrink] - least)
-        if step <= 0:
-            return None  # already as small as it goes
-        sizes[grow] += step
-        sizes[shrink] -= step
+        fixed = [isinstance(s, dict) and type(s.get("cells")) is int for s in sizes]
+        if fixed[grow] or fixed[shrink]:
+            # Fixed geometry is a cell count, not a percentage of a ratio. The renderer reserves the
+            # other children even if the requested width exceeds the current window.
+            step = min(by, 65535 - sizes[grow]["cells"] if fixed[grow] else by,
+                       max(0, sizes[shrink]["cells"] - 3) if fixed[shrink] else by)
+            if step <= 0:
+                return None
+            if fixed[grow]:
+                sizes[grow] = {"cells": sizes[grow]["cells"] + step}
+            if fixed[shrink]:
+                sizes[shrink] = {"cells": sizes[shrink]["cells"] - step}
+        else:
+            total = sum(s for s, f in zip(sizes, fixed) if not f)
+            if total < 100:  # small weights such as [1, 1]: rescale so a step can be a few percent
+                sizes = [s if f else max(1, round(s * 1000 / max(1, total))) for s, f in zip(sizes, fixed)]
+                total = sum(s for s, f in zip(sizes, fixed) if not f)
+            step = min(max(1, total * by // 100), sizes[shrink] - max(1, total // 20))
+            if step <= 0:
+                return None
+            sizes[grow] += step
+            sizes[shrink] -= step
+        command = (split.get("resize") or {}).get("command")
+        if command:
+            available = ext.vqro.call("command.list")["commands"]
+            if any(c.get("name") == command and c.get("available") for c in available):
+                # Once invoked, no handler error (including timeout/unavailable) permits a raw replay.
+                return ext.invoke(command, {"sizes": sizes, "divider_index": d,
+                                            "context": dict(ctx, path=path[:depth], layout_version=version)})
         split["sizes"] = sizes
-        ext.apply([{"op": "set", "key": key, "value": root, "expect": ext.version(key)}], "panes: resize")
+        return ext.apply([{"op": "set", "key": key, "value": root, "expect": version}], "panes: resize")
     return ext.retrying(attempt)
 
 
