@@ -324,7 +324,9 @@ with note `resize` may adopt a changed width. Extension-created frames instead c
 setting and cannot roll it back. Listener conflicts retain a guarded raw-resize intent through `missed`
 retries; resync and initial activation snapshots without known intent converge fixed sidebar layouts
 to the setting, never guessing a lost raw resize from history. Ratio Undo state stays untouched. This older-client
-two-transaction fallback cannot promise modern single-Undo behaviour.
+two-transaction fallback cannot promise modern single-Undo behaviour. Every nonempty width transaction
+also fences the saved preference version at commit, using an equal-value set when needed; a consistent
+reconciliation remains entirely write-free.
 
 A successful **durable** apply or revert has persisted the candidate through a unique temporary file in the same directory,
 then the platform's **durable replace**: on Unix file sync, rename, then directory sync (implemented); on Windows file

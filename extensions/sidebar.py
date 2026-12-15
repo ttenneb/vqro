@@ -959,6 +959,10 @@ def width_ops(width, source=None, *, convert=False, expected_prefs=None):
         if root != before or source and key == source[0]:
             # Even an unchanged source must fence the proposal at commit, not only during preparation.
             ops.append({"op": "set", "key": key, "value": root, "expect": ver})
+    if ops and not any(op["key"] == PREFS for op in ops):
+        # Every nonempty width transaction depends on this preference snapshot. Keep its CAS even
+        # when only a layout changes; leave a genuinely consistent retry completely write-free.
+        ops.insert(0, {"op": "set", "key": PREFS, "value": prefs, "expect": version})
     return ops
 
 

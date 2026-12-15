@@ -30,6 +30,8 @@ an explicit conversion action when the saved choice is ratios.
 
 - Absolute resize proposals require the exact source `layout_version`; stale drags receive conflict.
   Relative keys let that conflict reach `panes.resize`, which refreshes and recomputes the next step.
+  Every nonempty width transaction retains commit-time CAS for its preference and proposal source,
+  even when their values are unchanged. An already-consistent retry emits no transaction.
 - Observer conflicts keep the raw client intent with its preference version until the real SDK's
   `missed` retry. A newer preference supersedes it; an unknown gap or cold activation snapshot converges
   fixed layouts to settings. Startup does not infer/replay a lost raw intent from history.

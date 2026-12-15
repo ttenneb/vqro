@@ -27,6 +27,42 @@ class WidthReview(unittest.TestCase):
             core.apply(ops, "stale proposal")
         self.assertEqual(core.value("layout/a")["sizes"][0], {"cells": 44})
 
+    def test_unchanged_setting_fences_repairs_and_explicit_proposals_at_adoption(self):
+        for explicit in (False, True):
+            with self.subTest(explicit=explicit):
+                core = self.core({"cells": 30}, 30)
+                module = load(core, "sidebar")["sidebar"]
+                module["width_cmd"]({"text": "30"})
+                core.value("layout/a")["sizes"][0] = {"cells": 39}
+                source = ("layout/a", [{"cells": 30}, 3], core.version("layout/a")) if explicit else None
+                repair = module["width_ops"](30, source, expected_prefs=core.version(PREFS))
+                resized = module["resize_cmd"]({"sizes": [{"cells": 39}, 3], "context": {
+                    "layout": "b", "path": [], "layout_version": core.version("layout/b")}})
+                self.assertNotIn("layout/a", {c["key"] for c in resized["changes"]}, "A was already39; its version stays unchanged")
+                with self.assertRaises(vqro_ext.VqroError):
+                    core.apply(repair, "stale repair")
+                version, count = core.version(PREFS), len(core.transactions)
+                module["reconcile_width"]()
+                self.assertEqual((core.version(PREFS), len(core.transactions)), (version, count), "consistent retries must not write a no-op guard")
+                self.assertTrue(all(core.value("layout/"+name)["sizes"][0] == {"cells": 39} for name in ("a", "b")))
+
+    def test_preference_conflict_retries_without_a_following_noop_transaction(self):
+        core = self.core({"cells": 30}, 30)
+        module = load(core, "sidebar")["sidebar"]
+        module["width_cmd"]({"text": "30"})
+        core.value("layout/a")["sizes"][0] = {"cells": 39}
+        apply, after_user = core.apply, []
+        def race(ops, note, **kwargs):
+            core.apply = apply
+            module["resize_cmd"]({"sizes": [{"cells": 39}, 3], "context": {
+                "layout": "b", "path": [], "layout_version": core.version("layout/b")}})
+            after_user.append((core.version(PREFS), len(core.transactions)))
+            return apply(ops, note, **kwargs)
+        core.apply = race
+        module["reconcile_width"]()
+        self.assertTrue(all(core.value("layout/"+name)["sizes"][0] == {"cells": 39} for name in ("a", "b")))
+        self.assertEqual((core.version(PREFS), len(core.transactions)), after_user[0])
+
     def test_absolute_resize_requires_current_source_version(self):
         core = self.core({"cells": 30}, 30)
         module = load(core, "sidebar")["sidebar"]
