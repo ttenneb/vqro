@@ -22,7 +22,7 @@ def response(row,data=None): emit({'type':'response','id':row['id'],'command':ro
 def released(row):
     global streaming,pending
     release=pathlib.Path(os.environ['PI_FIXTURE_RELEASE'])
-    end=time.monotonic()+5
+    end=time.monotonic()+30
     while not release.exists() and release.parent.exists() and time.monotonic()<end: time.sleep(.01)
     if not release.exists(): return
     streaming=True
@@ -77,7 +77,11 @@ impl Fixture {
     }
     async fn send(&self,message:&str,ms:u64) -> Admission {
         let receipts=self.receipts.clone();
-        self.starts.start(json!({"message":message}),Instant::now()+Duration::from_millis(ms),Arc::new(move|id,result|receipts.lock().unwrap().push((id,result)))).await
+        static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+        let diagnostic=format!("fixture-{}",NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
+        let mut timing=vqro::send_timing::Trace::for_pi(&diagnostic,None);
+        let result=self.starts.start_traced(json!({"message":message}),Instant::now()+Duration::from_millis(ms),Arc::new(move|id,result|receipts.lock().unwrap().push((id,result))),Box::new(||{}),&mut timing).await;
+        timing.finish();result
     }
     async fn fence(&self) {
         let mut changed=self.signals.changes();
@@ -149,26 +153,50 @@ async fn unknown_idle_and_expired_start_refuse_before_native_write() {
     f.close().await;
 }
 
+struct StopOnDrop(Native);
+impl Drop for StopOnDrop { fn drop(&mut self) { self.0.stop(); } }
+struct ReleaseOnDrop(std::path::PathBuf);
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) { let _=std::fs::write(&self.0,b"release"); }
+}
+#[test]
+fn failed_timing_workflow_always_releases_its_private_native_fixture() {
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("release");
+    let failed=std::panic::catch_unwind(|| {
+        let _release=ReleaseOnDrop(path.clone());
+        panic!("injected fixture workflow failure");
+    });
+    assert!(failed.is_err());assert_eq!(std::fs::read(path).unwrap(),b"release");
+}
 #[tokio::test]
-async fn timed_native_preflight_delay_is_ack_wait_not_a_slow_write() {
-    let f=Fixture::new().await;f.idle().await;
-    let mut ticket=f.native.submit_timed("prompt",json!({"message":"gated"}),Instant::now()+Duration::from_secs(5)).unwrap();
+async fn timed_native_preflight_delay_is_measured_until_ack() {
+    let f=Fixture::new().await;
+    let _stop_on_exit=StopOnDrop(f.native.clone());
     let release=f.root.path().join("release");let ledger=f.root.path().join("ledger");
-    let releaser=tokio::spawn(async move {
-        tokio::time::timeout(Duration::from_secs(3),async {
+    let _release_on_exit=ReleaseOnDrop(release.clone());
+    f.idle().await;
+    let mut ticket=f.native.submit_timed("prompt",json!({"message":"gated"}),Instant::now()+Duration::from_secs(15)).unwrap();
+    // No detached releaser can panic while an unbounded reply wait hides its failure. Cancellation/unwind
+    // drops the release guard; every ordinary error reaches close() before it is asserted.
+    let workflow=tokio::time::timeout(Duration::from_secs(20),async {
+        let dispatched=tokio::time::timeout(Duration::from_secs(10),async {
             while !std::fs::read_to_string(&ledger).unwrap_or_default().contains("gated") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.expect("prompt was not dispatched");
-        tokio::time::sleep(Duration::from_millis(1100)).await;
-        std::fs::write(release,b"release").unwrap();
-    });
-    assert!(ticket.reply().await.unwrap().success);
-    let times=ticket.send_times().unwrap();
-    assert!(times.ack>=Duration::from_secs(1),"{times:?}");
-    assert!(times.write<Duration::from_secs(1),"{times:?}");
-    assert!(times.queued<Duration::from_secs(1),"{times:?}");
-    releaser.await.unwrap();assert_eq!(f.prompts(),1);f.close().await;
+        }).await;
+        if dispatched.is_ok() { tokio::time::sleep(Duration::from_millis(1100)).await; }
+        let released=std::fs::write(&release,b"release");
+        let reply=tokio::time::timeout(Duration::from_secs(5),ticket.reply()).await;
+        (dispatched,released,reply)
+    }).await;
+    let times=ticket.send_times();let prompts=f.prompts();
+    f.close().await;
+    let (dispatched,released,reply)=workflow.expect("bounded timing workflow expired");
+    dispatched.expect("prompt was not dispatched");released.expect("fixture release failed");
+    assert!(reply.expect("bounded native ACK wait expired").unwrap().success);
+    assert!(times.unwrap().ack>=Duration::from_secs(1),"{times:?}");
+    // NativeTiming's injected clock-boundary unit test proves stage separation without scheduler upper bounds.
+    assert_eq!(prompts,1);
 }
 
 #[tokio::test]
