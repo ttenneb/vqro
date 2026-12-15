@@ -484,6 +484,11 @@ impl Store {
         }
         validate_references(&next)?;
         crate::extension_names::Index::validate_transition(&self.entries,&next)?;
+        // Both lanes validate the same candidate, but identity/lifecycle state must
+        // never be acknowledged with only an expendable view-state persistence promise.
+        if !persist && touched.keys().any(|key|key==crate::extension_names::KEY||key.starts_with("extension/")) {
+            return Err(RpcError::invalid("deferred durability is only for view state; extension declarations and names are always durable"));
+        }
         // Old oversized state remains loadable and shrinkable. Limits reject growth, never
         // block deletion/revert that reduces a legacy violation.
         for (key, entry) in &next {

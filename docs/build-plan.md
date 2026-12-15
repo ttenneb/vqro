@@ -1024,3 +1024,7 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   custody, removal/recovery and controlled adoption/action/reply interleavings. Details and qualification boundaries:
   `extension-name-migration.md`, `spec/core-protocol.md`. Gate receipts accompany the owning stream's report.
   Actual bundled naming policy, UI and folder moves remain deferred; no live sessions, install or backend effects.
+- Deferred view-state durability composes with the same alias/precondition/resulting-index checks. Index and
+  declaration writes explicitly reject deferred durability instead of silently upgrading. Private RED/green,
+  gated-flush/undo and killed-child regressions preserve the exact durable index snapshot while only pending
+  navigation is lost; reply projection and requested durability share the adoption cut.

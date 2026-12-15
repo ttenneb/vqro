@@ -6,6 +6,10 @@ use serde_json::{json,Value};
 use vqro::{client,core::Shared,rpc::Peer,server::{self,Backend},store};
 
 const DEADLINE:Duration=Duration::from_secs(10);
+const INDEX:&str="doc/vqro/extension-names";
+fn names()->Value {json!({"version":1,"entries":[{"id":"public-agent","backing":"old-agent","aliases":["old-agent"]}]})}
+fn declaration(extra:i64)->Value {json!({"argv":["never-run-fixture"],"enabled":false,"extra":extra})}
+fn set(key:&str,value:Value)->Value {json!({"op":"set","key":key,"value":value})}
 struct Gate {entered:tokio::sync::Notify,released:Mutex<bool>,wake:Condvar,armed:AtomicBool}
 impl Gate {
     fn new()->Arc<Self> {Arc::new(Self {entered:tokio::sync::Notify::new(),released:Mutex::new(false),wake:Condvar::new(),armed:AtomicBool::new(true)})}
@@ -38,6 +42,14 @@ impl Fixture {
 }
 impl Drop for Fixture {fn drop(&mut self) {self.gate.release();}}
 fn change(key:&str,value:i64,durability:&str)->Value {json!({"durability":durability,"ops":[{"op":"set","key":key,"value":value}],"note":"private durability regression"})}
+async fn indexed_fixture()->Fixture {
+    let f=Fixture::new().await;f.gate.armed.store(false,Ordering::SeqCst);
+    f.peer.call("workspace.apply",json!({"ops":[set("extension/old-agent",declaration(0)),set(INDEX,names())]})).await.unwrap();
+    f.gate.armed.store(true,Ordering::SeqCst);f
+}
+async fn canonical_peer(f:&Fixture)->Peer {
+    client::connect_with(&f._root.path().join("s"),json!({"client":"canonical-durability-test","identity":vqro::principal::Identity::Principal {principal:"owner".into()},"features":["extension-names@1"]})).await.unwrap().0
+}
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn deferred_returns_and_publishes_while_fsync_blocks_but_durable_waits() {
@@ -165,7 +177,12 @@ async fn crash_fixture_child() {
         file.sync_all()
     })})).unwrap();
     let(peer,_incoming,_)=client::connect_as(&socket,"crash-test","owner").await.unwrap();
-    peer.call("workspace.apply",change("doc/durable",1,"durable")).await.unwrap();armed.store(true,Ordering::SeqCst);
+    if std::env::var("VQRO_DEFERRED_CRASH_NAMES").as_deref()==Ok("1") {
+        peer.call("workspace.apply",json!({"ops":[set("extension/old-agent",declaration(0)),set(INDEX,names())]})).await.unwrap();
+    }
+    peer.call("workspace.apply",change("doc/durable",1,"durable")).await.unwrap();
+    std::fs::write(root.join("before-deferred"),std::fs::read(root.join("state/workspace.json")).unwrap()).unwrap();
+    armed.store(true,Ordering::SeqCst);
     let reply=peer.call("workspace.apply",change("doc/deferred",2,"deferred")).await.unwrap();assert_eq!(reply["durability"],"deferred");
     tokio::time::timeout(DEADLINE,async {while !root.join("in-sync").exists() {tokio::task::yield_now().await;}}).await.unwrap();
     std::fs::write(root.join("ack"),b"deferred transaction acknowledged while fsync blocked").unwrap();
@@ -173,10 +190,13 @@ async fn crash_fixture_child() {
 }
 
 #[test]
-fn crash_before_flush_loses_only_deferred_changes() {
+fn crash_before_flush_loses_only_deferred_changes() {check_crash_before_flush(false);}
+#[test]
+fn crash_before_flush_preserves_durable_name_index_and_declaration() {check_crash_before_flush(true);}
+fn check_crash_before_flush(indexed:bool) {
     let root=tempfile::Builder::new().prefix("vdc").tempdir().unwrap();
     let mut child=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact","crash_fixture_child","--nocapture"])
-        .env("VQRO_DEFERRED_CRASH_ROOT",root.path()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        .env("VQRO_DEFERRED_CRASH_ROOT",root.path()).env("VQRO_DEFERRED_CRASH_NAMES",if indexed {"1"}else{"0"}).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
     struct Kill<'a> {process:&'a mut std::process::Child,reaped:bool}
     impl Drop for Kill<'_> {fn drop(&mut self) {if !self.reaped {let _=self.process.kill();let _=self.process.wait();}}}
     let mut child=Kill {process:&mut child,reaped:false};let until=std::time::Instant::now()+DEADLINE;
@@ -188,4 +208,97 @@ fn crash_before_flush_loses_only_deferred_changes() {
     let state=store::Store::open(root.path().join("state/workspace.json")).unwrap();
     assert_eq!(state.entries()["doc/durable"].value,1);assert!(!state.entries().contains_key("doc/deferred"));
     assert_eq!(state.history(10).iter().filter(|txn|txn.note.as_deref()==Some("private durability regression")).count(),1);
+    assert_eq!(std::fs::read(root.path().join("state/workspace.json")).unwrap(),std::fs::read(root.path().join("before-deferred")).unwrap(),"crash must retain the exact last durable snapshot, including index versions/history");
+    if indexed {
+        assert_eq!(state.entries()[INDEX].value,names());
+        assert_eq!(state.entries()["extension/old-agent"].value,declaration(0));
+        assert!(!state.entries().contains_key("extension/public-agent"));
+        assert_eq!(vqro::extension_names::Index::read(state.entries()).unwrap().key("extension/public-agent"),"extension/old-agent");
+    }
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn deferred_rejects_identity_writes_atomically_without_upgrading() {
+    let f=indexed_fixture().await;f.gate.release();let canonical=canonical_peer(&f).await;
+    let before=f.peer.call("workspace.snapshot",json!({})).await.unwrap()["entries"].clone();
+    let history=f.peer.call("workspace.history",json!({"limit":20})).await.unwrap();
+    let disk=std::fs::read(&f.path).unwrap();let mut renamed=names();renamed["entries"][0]["id"]=json!("renamed-agent");
+    for peer in [&f.peer,&canonical] {
+        for ops in [
+            vec![set(INDEX,renamed.clone())],vec![json!({"op":"delete","key":INDEX})],
+            vec![set("extension/public-agent",declaration(1))],vec![json!({"op":"delete","key":"extension/old-agent"})],
+            vec![set("extension/new-agent",declaration(2))],
+            vec![set("doc/navigation/active",json!(1)),set("extension/public-agent",declaration(3))],
+        ] {
+            let error=peer.call("workspace.apply",json!({"durability":"deferred","ops":ops})).await.unwrap_err();
+            assert_eq!(error.kind(),"invalid");assert!(error.message.contains("extension declarations and names are always durable"),"{error:?}");
+            assert_eq!(f.peer.call("workspace.snapshot",json!({})).await.unwrap()["entries"],before);
+            assert_eq!(f.peer.call("workspace.history",json!({"limit":20})).await.unwrap(),history);
+            assert_eq!(std::fs::read(&f.path).unwrap(),disk,"rejection must not silently persist or adopt");
+        }
+    }
+    f.stop().await;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn alias_preconditions_cas_and_result_validation_are_shared_by_both_lanes() {
+    let f=indexed_fixture().await;f.gate.release();let canonical=canonical_peer(&f).await;
+    let entry=canonical.call("workspace.get",json!({"key":"extension/public-agent"})).await.unwrap();
+    for durability in ["durable","deferred"] {
+        let mut request=change("doc/navigation/active",1,durability);
+        request["preconditions"]=json!([{"key":"extension/public-agent","expect":0}]);
+        assert_eq!(canonical.call("workspace.apply",request.clone()).await.unwrap_err().kind(),"conflict");
+        request["preconditions"]=json!([{"key":"extension/public-agent","expect":entry["version"]},{"key":"extension/old-agent","expect":0}]);
+        assert_eq!(canonical.call("workspace.apply",request.clone()).await.unwrap_err().kind(),"invalid");
+        assert!(canonical.call("workspace.get",json!({"key":"doc/navigation/active"})).await.unwrap().is_null());
+        // Duplicated aliases and invalid resulting indexes reject before adoption in either lane.
+        assert_eq!(canonical.call("workspace.apply",json!({"durability":durability,"ops":[set("extension/old-agent",declaration(2)),set("extension/public-agent",declaration(3))]})).await.unwrap_err().kind(),"invalid");
+        assert_eq!(canonical.call("workspace.apply",json!({"durability":durability,"ops":[set(INDEX,json!({"version":99,"entries":[]}))]})).await.unwrap_err().kind(),"invalid");
+        request["preconditions"]=json!([{"key":"extension/public-agent","expect":entry["version"]}]);
+        let reply=canonical.call("workspace.apply",request.clone()).await.unwrap();
+        assert_eq!(reply["durability"],durability);assert_eq!(reply["changes"][0]["key"],"doc/navigation/active");
+        let snapshot=canonical.call("workspace.snapshot",json!({})).await.unwrap();
+        assert_eq!(snapshot["entries"]["extension/public-agent"],entry);assert!(snapshot["entries"].get("extension/old-agent").is_none());
+        let current=canonical.call("workspace.get",json!({"key":"doc/navigation/active"})).await.unwrap();
+        request["ops"][0]["expect"]=json!(0);
+        assert_eq!(canonical.call("workspace.apply",request).await.unwrap_err().kind(),"conflict");
+        assert_eq!(canonical.call("workspace.get",json!({"key":"doc/navigation/active"})).await.unwrap(),current);
+        canonical.call("workspace.revert",json!({"txn":reply["txn"]})).await.unwrap();
+    }
+    // The durable lane also reports the canonical key for a real identity mutation.
+    let reply=canonical.call("workspace.apply",json!({"ops":[set("extension/public-agent",declaration(4))]})).await.unwrap();
+    assert_eq!(reply["durability"],"durable");assert_eq!(reply["changes"][0]["key"],"extension/public-agent");
+    let undo=canonical.call("workspace.revert",json!({"txn":reply["txn"]})).await.unwrap();
+    assert_eq!(undo["changes"][0]["key"],"extension/public-agent");
+    assert_eq!(f.reload().entries()["extension/old-agent"].value,declaration(0));assert_eq!(f.reload().entries()[INDEX].value,names());
+    f.stop().await;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn durable_index_is_in_deferred_snapshot_and_durable_undo_beats_pending_flush() {
+    let f=indexed_fixture().await;let canonical=canonical_peer(&f).await;
+    let reply=canonical.call("workspace.apply",change("doc/navigation/active",1,"deferred")).await.unwrap();
+    assert_eq!(reply["durability"],"deferred");assert_eq!(reply["changes"][0]["key"],"doc/navigation/active");
+    tokio::time::timeout(DEADLINE,f.gate.entered.notified()).await.unwrap();
+    assert_eq!(f.reload().entries()[INDEX].value,names());assert!(!f.reload().entries().contains_key("doc/navigation/active"));
+    let snapshot=canonical.call("workspace.snapshot",json!({})).await.unwrap();
+    assert_eq!(snapshot["entries"][INDEX]["value"],names());assert_eq!(snapshot["entries"]["extension/public-agent"]["value"],declaration(0));
+    assert_eq!(snapshot["entries"]["doc/navigation/active"]["value"],1);
+    let undo=tokio::spawn(async move {canonical.call("workspace.revert",json!({"txn":reply["txn"]})).await});
+    tokio::time::timeout(DEADLINE,async {while f.core.lock().unwrap().workspace_pending_commits()!=1 {tokio::task::yield_now().await;}}).await.unwrap();
+    assert!(!undo.is_finished(),"undo must wait for the shared durable writer gate");f.gate.release();
+    let reverted=tokio::time::timeout(DEADLINE,undo).await.unwrap().unwrap().unwrap();assert_eq!(reverted["changes"][0]["key"],"doc/navigation/active");
+    let state=f.reload();assert_eq!(state.entries()[INDEX].value,names());assert_eq!(state.entries()["extension/old-agent"].value,declaration(0));
+    assert!(!state.entries().contains_key("doc/navigation/active"));assert!(!state.entries().contains_key("extension/public-agent"));
+    f.stop().await;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn deferred_flush_contains_the_preceding_durable_index_without_undo_repair() {
+    let f=indexed_fixture().await;let canonical=canonical_peer(&f).await;
+    let reply=canonical.call("workspace.apply",change("doc/navigation/active",1,"deferred")).await.unwrap();
+    assert_eq!(reply["durability"],"deferred");assert_eq!(reply["changes"][0]["key"],"doc/navigation/active");
+    tokio::time::timeout(DEADLINE,f.gate.entered.notified()).await.unwrap();f.gate.release();f.stop().await;
+    let state=f.reload();assert_eq!(state.entries()[INDEX].value,names());assert_eq!(state.entries()["extension/old-agent"].value,declaration(0));
+    assert_eq!(state.entries()["doc/navigation/active"].value,1);assert!(!state.entries().contains_key("extension/public-agent"));
 }

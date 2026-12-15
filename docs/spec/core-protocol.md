@@ -262,7 +262,10 @@ it the default, and the client that ran it shows it (other windows keep theirs).
 never silently substituted. The apply receipt reports the requested `durability`, not a promise about a future
 flush. `"deferred"` is a generic opt-in for expendable view state (where the user is looking), not a different
 transaction model: validation, all-or-nothing application, attribution, versions, history, undo and ordered
-entries publication are unchanged. The transaction is adopted and published without waiting for storage.
+entries publication are unchanged. Both lanes run the same alias normalization, no-write preconditions and
+resulting-index validation before adoption. Writes to `doc/vqro/extension-names` or any `extension/*` declaration
+are always durable: requesting `"deferred"` for these writes (including mixed transactions) is `invalid`, never
+silently upgraded to durable. A valid deferred transaction is adopted and published without waiting for storage.
 Bundled callers opt in only for active workspace/tab selection, never creation, removal, resizing or mixed
 structural/content writes. Focus and panel selection that are client-local remain client-local.
 
