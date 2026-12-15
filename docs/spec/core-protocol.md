@@ -2088,7 +2088,8 @@ hidden; worktree limits), stored in `doc/settings/sidebar`.
 
 The core advertises `ability/vqro.extension-names@1`. A client explicitly selects canonical public names with
 `hello.features:["extension-names@1"]`; hello reports `extension_names:"canonical"|"legacy"`. Omission is legacy.
-Projection is fixed after the first successful hello; changing it requires a new connection. This is identifier
+Projection is fixed by the first hello or non-hello work (omitted hello selects legacy). A pre-hello subscription
+therefore rejects a later canonical opt-in; changing projection requires a new connection. This is identifier
 routing, not authority or display-label policy. Rust `client::extension_names_hello` and Python
 `extension_names_hello` opt in explicitly. Python `Extension(public_names=True)` exposes `public_name` separately
 from `name`, which remains its authenticated backing identity. Unaware SDKs keep legacy facts.

@@ -69,6 +69,12 @@ impl Conn {
         }else{self.observation_mode.store(1,Ordering::Release);}
         Ok(())
     }
+    fn bind_name_projection(&self,projection:u8)->Result<(),RpcError> {
+        match self.name_projection.compare_exchange(0,projection,Ordering::AcqRel,Ordering::Acquire) {
+            Ok(_)=>Ok(()),Err(bound) if bound==projection=>Ok(()),
+            Err(_)=>Err(RpcError::new("conflict","extension-name projection is fixed per connection")),
+        }
+    }
     fn author(&self) -> String {self.author.lock().unwrap().clone()}
     fn actor(&self)->String {self.principal.lock().unwrap().clone().unwrap_or_else(||principal::UNDECLARED.into())}
     fn bind_actor(&self,actor:String)->Result<(),RpcError> {
@@ -633,6 +639,9 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
     if core.lock().unwrap().shutdown.is_requested() && method != "core.shutdown" && !(method == "command.invoke" && p["name"] == "vqro.shutdown") {
         return Err(provider::rejected("unavailable", "core is shutting down; not dispatched"));
     }
+    // Omitted hello is an implicit legacy selection, including subscriptions. A racing
+    // canonical hello must not retag work whose projection has already been captured.
+    if method!="hello" {let _=conn.name_projection.compare_exchange(0,1,Ordering::AcqRel,Ordering::Acquire);}
     let mut caller=conn.caller();
     caller.diagnostic=crate::commit_timing::Identity::rpc(conn.id,request_id);
     if method != "hello" { caller.check(&core.lock().unwrap())?; }
@@ -691,13 +700,13 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
                     }
                 }
             };
+            conn.bind_name_projection(projection)?;
             conn.bind_actor(actor)?;
             if conn.supervised.lock().unwrap().is_some() && supervised.is_none(){return Err(RpcError::new("conflict","a supervised connection cannot drop its lifetime identity"));}
             *conn.supervised.lock().unwrap()=supervised.clone();
             *conn.host_context.lock().unwrap()=host_context;
             *conn.observation.lock().unwrap()=observation.clone();
             conn.wire.hello()?;
-            conn.name_projection.store(projection,Ordering::Release);
             if let Some(owner)=supervised {
                 *conn.author.lock().unwrap()=format!("ext:{}",owner.name);
                 *conn.extension.lock().unwrap()=Some(owner.name);
