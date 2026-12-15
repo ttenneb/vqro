@@ -18,6 +18,7 @@ from vqro_items import ItemView
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
 import agent_work
+import vqro_send_timing
 
 EFFECTS = {"prompt": "Prompt", "steer": "Steer", "follow_up": "Follow-up", "abort": "Abort",
            "clear_queue": "Clear queue", "answer": "Answer pending request"}
@@ -528,6 +529,7 @@ def selected_panel(content):
 class Agents:
     def __init__(self, ext):
         self.ext, self.lock = ext, threading.RLock()
+        self.send_timing = vqro_send_timing.Reporter.extension(ext)
         # strict: a render failure raises instead of becoming that pane's error row (tests set it, so a masked render
         # bug still fails them); logged: the last failure logged per (agent, step), to log each distinct one once.
         self.strict, self.logged, self.log_lock = bool(getattr(ext, "strict_render", False)), {}, threading.Lock()
@@ -1677,13 +1679,18 @@ class Agents:
         rev = caps(r).get("rev")
         return {"v": 0, **({"caps_rev": rev} if type(rev) is int else {})}
 
-    def send_mode(self, r, mode, text):
+    def send_mode(self, r, mode, text, _timing=None):
         """One agent.send in exactly the chosen, declared mode (agent v0 section 3.2), fenced by the caps revision
         it was chosen on."""
+        with self.send_timing.trace(inherited=_timing) as timing:
+            return self._send_mode(r, mode, text, timing)
+
+    def _send_mode(self, r, mode, text, timing):
         if mode not in self.modes(r):
             raise VqroError("this agent does not declare that delivery mode; nothing sent", "unsupported")
+        timing.delivery = "d:"+uuid.uuid4().hex
         native = {**self.v0_args(r), "mode": mode, "content": [{"type": "text", "text": text}],
-                  "delivery": "d:"+uuid.uuid4().hex,
+                  "delivery": timing.delivery, "correlation": timing.correlation,
                   # Identity (principal, actor, initiator) is the core's record of this call (C2); the adapter binds it
                   # and refuses any supplied value that differs (agent-v0 3.2). Only the classification is ours: a
                   # claim that a person typed this, rendered as claimed.
@@ -1691,14 +1698,16 @@ class Agents:
                   # The human's own words as the user (plain), when the core proves the sender is the owner; otherwise the
                   # adapter frames them with their attribution. Without this, adapters default to a framed rendering.
                   "render": ["user", "attributed_user"]}
-        result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.send", "args": native})
+        with timing.stage("invoke"):
+            result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.send", "args": native})
         outcome = result.get("outcome", "unknown")
         receipt = (result.get("data") or {}).get("receipt") if isinstance(result.get("data"), dict) else None
         stage = receipt.get("stage") if isinstance(receipt, dict) else None
         detail = RECEIPT_TEXT.get(stage, "acceptance is not settlement: watch agent status" if outcome == "accepted" else
                                   "no runtime acknowledgement" if outcome == "dispatched" else "")
-        self.ext.notify(label(MODE_SHORT.get(mode, mode)+": "+outcome+("; "+detail if detail else "")),
-                        "ok" if outcome in ("accepted", "observed") else "warn")
+        with timing.stage("notify"):
+            self.ext.notify(label(MODE_SHORT.get(mode, mode)+": "+outcome+("; "+detail if detail else "")),
+                            "ok" if outcome in ("accepted", "observed") else "warn")
         return {**result, "client": {"close": True}}
 
     def choose_mode(self, r, text=None):
@@ -1739,21 +1748,27 @@ class Agents:
         stamp = hashlib.sha256(json.dumps([epoch, resource_epoch, ready, rev, commands], sort_keys=True).encode()).hexdigest()
         return stamp, commands, startup if isinstance(startup, dict) else {}, epoch, ready
 
-    def refuse_pi_terminal(self, r, name, stamp):
+    def refuse_pi_terminal(self, r, name, stamp, _timing=None):
         """Use the normal error path (keeps the draft), with a derived, inert-until-clicked Accounts action."""
-        with self.lock:
+        with (_timing.held(self.lock) if _timing is not None else self.lock):
             self.compose_refusals[r["id"]] = {"command": name, "inventory": stamp, "caps_rev": caps(r).get("rev")}
             self.publish_panel(r)
         raise VqroError(pi_terminal_message(name), "unsupported")
 
     def compose(self, args):
         """Explicit message-box intent, distinct from the public literal-data send command."""
-        self.ext.fresh()
-        r = self.agent(args, "send")
-        stamp, commands, startup, epoch, ready = self.invocation_inventory(r)
-        if args.get("caps_rev") != caps(r).get("rev") or args.get("inventory_rev") != stamp or args.get("inventory_epoch") != epoch:
-            raise VqroError("agent capabilities or customization inventory changed; review the message box again. Nothing sent.", "stale")
-        with self.lock:
+        with self.send_timing.trace(args) as timing:
+            return self._compose(args, timing)
+
+    def _compose(self, args, timing):
+        with timing.stage("snapshot"):
+            self.ext.fresh()
+        with timing.stage("inventory"):
+            r = self.agent(args, "send")
+            stamp, commands, startup, epoch, ready = self.invocation_inventory(r)
+            if args.get("caps_rev") != caps(r).get("rev") or args.get("inventory_rev") != stamp or args.get("inventory_epoch") != epoch:
+                raise VqroError("agent capabilities or customization inventory changed; review the message box again. Nothing sent.", "stale")
+        with timing.held(self.lock):
             if self.compose_refusals.pop(r["id"], None) is not None:
                 self.publish_panel(r)
         text, mode = args.get("text"), args.get("mode")
@@ -1779,22 +1794,31 @@ class Agents:
                 native = {**self.v0_args(r), "epoch": args["inventory_epoch"], "name": name}
                 if separator:
                     native["args"] = arguments
-                if self.invocation_inventory(r)[0] != stamp or args.get("caps_rev") != caps(r).get("rev"):
-                    raise VqroError("customization inventory or capabilities changed; review the message box again. Nothing sent.", "stale")
-                result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.command", "args": native})
-                self.ext.notify(label("/" + name + ": " + str(result.get("outcome", "unknown"))), "dim")
+                with timing.stage("inventory"):
+                    if self.invocation_inventory(r)[0] != stamp or args.get("caps_rev") != caps(r).get("rev"):
+                        raise VqroError("customization inventory or capabilities changed; review the message box again. Nothing sent.", "stale")
+                with timing.stage("invoke"):
+                    result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.command", "args": native})
+                with timing.stage("notify"):
+                    self.ext.notify(label("/" + name + ": " + str(result.get("outcome", "unknown"))), "dim")
                 return {**result, "client": {"close": True}}
             runtime = startup.get("runtime")
             if (ready and isinstance(runtime, dict) and runtime.get("name") == "Pi"
                     and isinstance(runtime.get("version"), str) and runtime["version"] in PI_TERMINAL_COMMAND_VERSIONS
                     and name in PI_TERMINAL_COMMANDS):
-                self.refuse_pi_terminal(r, name, stamp)
-        return self.send(args)
+                self.refuse_pi_terminal(r, name, stamp, _timing=timing)
+        return self.send(args, _timing=timing)
 
-    def send(self, args):
+    def send(self, args, _timing=None):
         """Literal data only; an explicit composer invocation never changes this public command's semantics."""
-        self.ext.fresh()
-        r = self.agent(args, "send")
+        with self.send_timing.trace(args, inherited=_timing) as timing:
+            return self._send(args, timing, _timing is not None)
+
+    def _send(self, args, timing, nested):
+        with timing.stage("second_snapshot" if nested else "snapshot"):
+            self.ext.fresh()
+        with timing.stage("inventory"):
+            r = self.agent(args, "send")
         text, mode = args.get("text"), args.get("mode")
         if mode is None:
             return self.choose_mode(r, text if isinstance(text, str) and text.strip() else None)
@@ -1808,7 +1832,7 @@ class Agents:
             # Chosen from a popup whose declaration has changed: show the current choice, never rebind consent.
             self.choose_mode(r, text)
             raise VqroError("this agent's delivery modes changed since they were shown; choose again. Nothing sent.", "stale")
-        return self.send_mode(r, mode, text)
+        return self.send_mode(r, mode, text, _timing=timing)
 
     def report_status(self, args):
         """agents.status {terminal, app, state, seq, facts?}: a tier-1 plugin's report for its own terminal.
