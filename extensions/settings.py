@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError  # noqa: E402
 from vqro_display import label, key_labels
 from settings_catalogue import CATEGORIES, CATEGORY, PURPOSE, WHEN_OFF
+from vqro_extension_names import projected_extension_key
 
 PAGE_PREFIX = "settings.page."  # other extensions' own Settings pages (live content)
 ext = Extension("settings", public_names=True, event_types=["entries", "view.content", "extension", "provider", "safe_mode", "command"],
@@ -685,7 +686,16 @@ def switch(args):
     if choice == "cancel":
         return {"cancelled": True}
     states = ext.vqro.call("extension.list")["extensions"]
-    safe = bool((states.get(name) or {}).get("safe_mode"))
+    requested = name
+    with ext.cache_lock:
+        name = projected_extension_key("extension/" + name, {"entries": ext.entries}, canonical=True).split("/", 1)[1]
+    # Facts are a later core cut than the SDK cache: handle an index transition without guessing admission.
+    if name not in states:
+        name = next((public for public, state in states.items()
+                     if requested in (public, state.get("backing"), *(state.get("aliases") or []))), None)
+    if name not in states:
+        raise VqroError("that extension is no longer declared", "not_found")
+    safe = bool(states[name].get("safe_mode"))
     names = (to_enable(states, (states.get(name) or {}).get("dependencies")) if on and choice == "with" else []) + [name]
     done = []
     for n in names:

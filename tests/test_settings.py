@@ -79,6 +79,23 @@ class SettingsTests(unittest.TestCase):
             self.assertNotIn("pages",detail)
             self.assertEqual(detail["title_right"],row["badges"][0]["text"])
 
+    def test_legacy_switch_uses_canonical_facts_and_never_persists_safe_mode_choices(self):
+        module=load(); ext=module["ext"]
+        ext.entries["doc/vqro/extension-names"]={"value":{"version":1,"entries":[{"id":"coordination","backing":"coord","aliases":["coord"]}]}}
+        ext.entries["extension/coordination"]={"value":{"enabled":False,"custom":"retain"}}
+        need={"cap":"ability/example","status":"off","suggest":"tabs","providers":[{"name":"tabs","display_status":"off"}]}
+        ext.states={"coordination":{"backing":"coord","aliases":["coord"],"safe_mode":True,"enabled":False,
+                                     "dependencies":{"needs":[need]}},"tabs":{"display_status":"off"}}
+        before=copy.deepcopy(ext.entries)
+        for spelling in ("coord","coordination"):
+            for choice in ("only","with"):
+                ext.invoked=[]
+                result=module["switch"]({"name":spelling,"on":True,"value":choice})
+                targets=(["tabs"] if choice=="with" else [])+["coordination"]
+                self.assertEqual(ext.invoked,[("vqro.safe_mode.allow",{"name":name,"on":True}) for name in targets])
+                self.assertEqual(result["switched"],targets)
+                self.assertEqual(ext.entries,before,"saved enablement and custom fields remain byte-identical")
+
     def test_core_projected_alias_is_searchable_but_only_visible_under_more(self):
         module=load(); ext=module["ext"]
         ext.entries["extension/coordination"]={"value":{"enabled":True}}
