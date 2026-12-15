@@ -59,12 +59,37 @@ async fn deferred_returns_and_publishes_while_fsync_blocks_but_durable_waits() {
     assert!(!f.reload().entries().contains_key("doc/a"),"unflushed state is not durable");
     // Another deferred transaction must not queue behind an in-flight background fsync.
     f.apply("doc/c",3,"deferred").await;
-    let peer=f.peer.clone();let mut durable=tokio::spawn(async move {peer.call("workspace.apply",change("doc/b",2,"durable")).await});
+    let peer=f.peer.clone();let durable=tokio::spawn(async move {peer.call("workspace.apply",change("doc/b",2,"durable")).await});
     tokio::time::timeout(DEADLINE,async {while f.core.lock().unwrap().workspace_pending_commits()!=1 {tokio::task::yield_now().await;}}).await.unwrap();
-    assert!(tokio::time::timeout(Duration::from_millis(50),&mut durable).await.is_err(),"durable reply preceded fsync");
+    assert!(!durable.is_finished(),"queued durable reply preceded release of the earlier fsync");
     f.gate.release();let reply=durable.await.unwrap().unwrap();assert_eq!(reply["durability"],"durable");
     f.stop().await;
     let state=f.reload();for(key,value)in [("doc/a",1),("doc/b",2),("doc/c",3)] {assert_eq!(state.entries()[key].value,value);}
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn default_durable_receipt_waits_at_the_injected_file_sync_barrier() {
+    let f=Fixture::new().await;let peer=f.peer.clone();
+    let durable=tokio::spawn(async move {
+        let mut p=change("doc/default",1,"durable");p.as_object_mut().unwrap().remove("durability");
+        peer.call("workspace.apply",p).await
+    });
+    // Unlike a negative timeout, this rendezvous proves the durable request actually entered
+    // the blocked file-sync stage before inspecting its receipt and unpublished candidate.
+    tokio::time::timeout(DEADLINE,f.gate.entered.notified()).await.unwrap();
+    assert!(!durable.is_finished());
+    assert!(f.peer.call("workspace.get",json!({"key":"doc/default"})).await.unwrap().is_null());
+    f.gate.release();assert_eq!(durable.await.unwrap().unwrap()["durability"],"durable");f.stop().await;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn undo_of_a_pending_deferred_transaction_cannot_be_overwritten_by_its_flush() {
+    let f=Fixture::new().await;let a=f.apply("doc/a",1,"deferred").await;
+    tokio::time::timeout(DEADLINE,f.gate.entered.notified()).await.unwrap();
+    let peer=f.peer.clone();let undo=tokio::spawn(async move {peer.call("workspace.revert",json!({"txn":a["txn"]})).await});
+    tokio::time::timeout(DEADLINE,async {while f.core.lock().unwrap().workspace_pending_commits()!=1 {tokio::task::yield_now().await;}}).await.unwrap();
+    f.gate.release();undo.await.unwrap().unwrap();f.stop().await;
+    assert!(!f.reload().entries().contains_key("doc/a"));
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
@@ -85,8 +110,10 @@ async fn shutdown_flushes_latest_coalesced_deferred_state() {
     f.apply("doc/a",1,"deferred").await;
     tokio::time::timeout(DEADLINE,f.gate.entered.notified()).await.unwrap();
     f.apply("doc/a",2,"deferred").await;
-    let core=f.core.clone();let mut stopping=tokio::spawn(async move {server::shutdown(&core).await});
-    assert!(tokio::time::timeout(Duration::from_millis(50),&mut stopping).await.is_err(),"shutdown omitted deferred fsync");
+    let lifetime=f.core.lock().unwrap().shutdown.clone();
+    let core=f.core.clone();let stopping=tokio::spawn(async move {server::shutdown(&core).await});
+    tokio::time::timeout(DEADLINE,lifetime.requested()).await.unwrap();
+    assert!(!stopping.is_finished(),"shutdown finished with a blocked deferred fsync");
     f.gate.release();tokio::time::timeout(DEADLINE,stopping).await.unwrap().unwrap();
     assert_eq!(f.reload().entries()["doc/a"].value,2);
 }

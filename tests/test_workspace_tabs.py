@@ -163,6 +163,40 @@ class WorkspaceTabs(unittest.TestCase):
             self.core.invoke("sidebar.toggle", {})
             self.assertNotEqual(apply.call_args.kwargs.get("durability"), "deferred")
 
+    def test_sidebar_selection_cannot_pair_an_old_tree_with_a_new_version(self):
+        key = "layout/main"
+        root = self.core.value(key)
+        first_tabs = vqro_ext.first_tabs
+        first_tabs(root)["tabs"].append({"title": "second", "node": {"view": "term-side"}})
+        self.core.apply([{"op": "set", "key": key, "value": root, "expect": self.core.version(key)}], "setup second tab")
+        sidebar = self.mods["sidebar"]
+        original = sidebar["first_tabs_path"]
+        inserted = False
+
+        def add_tab_after_selection_snapshot(copied_root, path=()):
+            nonlocal inserted
+            if not inserted:
+                inserted = True
+                concurrent = self.core.value(key)
+                first_tabs(concurrent)["tabs"].append({"title": "concurrent", "node": {"view": "new-tab"}})
+                self.core.apply([
+                    {"op": "set", "key": "view/new-tab", "value": {"kind": "panel"}},
+                    {"op": "set", "key": key, "value": concurrent, "expect": self.core.version(key)},
+                ], "durable concurrent tab creation")
+            return original(copied_root, path)
+
+        # This hook is after root capture but before operation construction, outside the snapshot
+        # lock. A pre-existing race paired the old tree with the just-created tab's new version.
+        with mock.patch.dict(sidebar["select_ops"].__globals__, {"first_tabs_path": add_tab_after_selection_snapshot}):
+            try:
+                sidebar["switch"]("select second", "main", [1], 1)
+            except VqroError as error:
+                self.assertEqual(error.kind, "conflict")
+        self.assertTrue(inserted)
+        tabs = first_tabs(self.core.value(key))["tabs"]
+        self.assertEqual([tab["title"] for tab in tabs], ["sh", "second", "concurrent"],
+                         "navigation must not remove a durably-created concurrent tab")
+
     def test_required_text_commands_hint_but_optional_and_picker_commands_do_not(self):
         self.assertEqual(self.core.inputs["workspaces.add"], "Folder path, or a new folder name")
         self.assertIn("Branch name", self.core.inputs["workspaces.worktree"])

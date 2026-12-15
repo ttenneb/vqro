@@ -937,7 +937,11 @@ def select_ops(layout, path=None, tab=None):
     tabs path and index, select that tab. Only changed entries. The invoking window itself is told to
     show `layout` by the reply (`switch`)."""
     key = f"layout/{layout}"
-    root = copy.deepcopy(ext.value(key))  # the cache's own value is never mutated
+    # Notifications replace cache entries concurrently with command handlers. Keep the copied
+    # tree and its CAS version together; never let navigation overwrite newer tab structure.
+    with ext.cache_lock:
+        root = copy.deepcopy(ext.value(key))  # the cache's own value is never mutated
+        version = ext.version(key)
     if root is None:
         raise VqroError("that layout is gone", "conflict")
     ops = []
@@ -949,7 +953,7 @@ def select_ops(layout, path=None, tab=None):
             raise VqroError("that tab moved", "conflict")
         if found[1].get("active", 0) != tab:
             found[1]["active"] = tab
-            ops.append({"op": "set", "key": key, "value": root, "expect": ext.version(key)})
+            ops.append({"op": "set", "key": key, "value": root, "expect": version})
     return ops
 
 

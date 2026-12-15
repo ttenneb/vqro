@@ -578,6 +578,32 @@ mod tests {
         assert!(replacement.is_ok(),"late adoption must not re-pin the stopped core's fence: {:?}",replacement.as_ref().err());
         assert_eq!(crate::store::Store::open(root.path().join("workspace.json")).unwrap().history(10).len(),1,"queued work must never be replayed");
     }
+    #[tokio::test]
+    async fn shutdown_waits_for_deferred_io_even_with_zero_pending_requests() {
+        let root=tempfile::tempdir().unwrap();let path=root.path().join("workspace.json");
+        let mut store=crate::store::Store::open(path.clone()).unwrap();
+        let gate=Arc::new((Mutex::new(false),std::sync::Condvar::new()));let entered=Arc::new(tokio::sync::Notify::new());
+        struct Release(Arc<(Mutex<bool>,std::sync::Condvar)>);impl Drop for Release {fn drop(&mut self) {*self.0.0.lock().unwrap()=true;self.0.1.notify_all();}}
+        let _release=Release(gate.clone());
+        store.set_writer(Arc::new({let gate=gate.clone();let entered=entered.clone();move|path,bytes| {
+            entered.notify_one();let mut open=gate.0.lock().unwrap();while !*open {open=gate.1.wait(open).unwrap();}
+            crate::store::write_atomic(path,bytes)
+        }}));
+        let core=Arc::new(Mutex::new(Core::new(store,None,"unused".into(),false).unwrap()));
+        submit(&core,256,Identity::default(),|_|Ok(Plan {owner:None,after_adopt:None,action:Action::Apply {
+            durability:Durability::Deferred,author:"fixture".into(),attribution:Default::default(),on_behalf_of:None,note:None,
+            ops:vec![Op::Set {key:"doc/flush".into(),value:serde_json::json!(1),expect:None}],
+        }})).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3),entered.notified()).await.unwrap();
+        assert_eq!(core.lock().unwrap().committer.pending(),0);
+        // Await the shutdown future itself, not a spawned task that might never be scheduled.
+        // With no admitted requests left, only the deferred persistence barrier can time out.
+        assert!(!shutdown(&core,std::time::Duration::from_millis(20)).await.completed);
+        *gate.0.lock().unwrap()=true;gate.1.notify_all();
+        assert!(shutdown(&core,std::time::Duration::from_secs(3)).await.completed);
+        assert_eq!(crate::store::Store::open(path).unwrap().entries()["doc/flush"].value,serde_json::json!(1));
+    }
+
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
     async fn late_deferred_flush_keeps_its_fence_after_shutdown_deadline() {
         static HOOK:std::sync::OnceLock<(tokio::sync::Notify,Mutex<bool>,std::sync::Condvar)>=std::sync::OnceLock::new();

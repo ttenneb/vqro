@@ -120,6 +120,19 @@ mod tests {
         assert_eq!(Store::open(path).unwrap().entries()["doc/selection"].value,2);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_background_post_rename_failure_fences_older_snapshots_without_claiming_confirmation() {
+        let root=tempfile::tempdir().unwrap();let path=root.path().join("workspace.json");let mut store=Store::open(path.clone()).unwrap();
+        store.apply("fixture",None,set(1)).unwrap();let older=store.snapshot_to_flush().unwrap();
+        store.set_writer(Arc::new(|path,bytes|super::super::write_atomic_with_sync(path,bytes,|_|Err(std::io::Error::other("injected final directory sync failure")))));
+        defer(&mut store,2);
+        assert_eq!(store.snapshot_to_flush().unwrap().persist(&store.persistence).unwrap_err().kind(),"durability_unconfirmed");
+        {let order=store.persistence.writer.lock().unwrap();assert_eq!(order.published,2);assert_eq!(order.confirmed,1);}
+        older.persist(&store.persistence).unwrap();
+        assert_eq!(Store::open(path).unwrap().entries()["doc/selection"].value,2,"an uncertain newer replacement must not be overwritten by an older snapshot");
+    }
+
     #[test]
     fn coalesces_in_flight_mutations_and_retains_the_state_fence_until_idle() {
         let root=tempfile::tempdir().unwrap();let path=root.path().join("workspace.json");let mut store=Store::open_locked(path.clone()).unwrap();
