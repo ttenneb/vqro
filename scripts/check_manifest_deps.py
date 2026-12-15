@@ -19,6 +19,8 @@ import os
 import re
 import sys
 
+from install_extensions import inventory
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXT = os.path.join(ROOT, "extensions")
 CAP = re.compile(r"^[A-Za-z0-9._*-]+/[A-Za-z0-9._/*-]+(@[1-9][0-9]*)?$")
@@ -48,24 +50,38 @@ def entries(manifest, field):
     return out
 
 
-def sources(name, argv):
-    files = [os.path.join(EXT, a) for a in argv if a.endswith(".py")]
+def checkout_inputs():
+    """The install map resolves checkout shims to real source; installed fixtures stay flat.
+
+    No extension is imported. Only the repository's own extensions root has this
+    source-to-installed mapping; arbitrary --extensions roots do not borrow it.
+    """
+    if os.path.realpath(EXT) != os.path.realpath(os.path.join(ROOT, "extensions")):
+        return {}
+    return {row["destination"]: os.path.join(ROOT, row["source"])
+            for row in inventory(ROOT) if "source" in row}
+
+
+def sources(name, argv, mapped=None):
+    mapped = mapped or {}
+    files = [mapped.get(a, os.path.join(EXT, a)) for a in argv if a.endswith(".py")]
     for extra in EXTRA_SOURCES.get(name, []):
         path = os.path.join(EXT, extra)
         files += sorted(os.path.join(path, f) for f in os.listdir(path) if f.endswith(".py"))
     return files
 
 
-def helper_functions(tree):
+def helper_functions(tree, mapped):
     """Functions imported from local helper modules (not the SDK), as (module file, names)."""
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module and node.module not in ("vqro_ext", "vqro_provider"):
-            path = os.path.join(EXT, node.module.replace(".", "/") + ".py")
+            relative = node.module.replace(".", "/") + ".py"
+            path = mapped.get(relative, os.path.join(EXT, relative))
             if os.path.isfile(path):
                 yield path, {a.name for a in node.names}
 
 
-def scan(files):
+def scan(files, mapped=None):
     """(strings, live reads, registrations, publications, registration prefixes, command references) found in the
     files and the helper functions they use. A command reference is a string in command position: a `"command"`
     value in a dict literal or the first argument of `invoke`."""
@@ -73,6 +89,7 @@ def scan(files):
     kinds = set()  # (view key, kind) of contributed views with a non-base kind and no fallback (D29)
     prefixes = set()  # ext.command("agents." + name): registered names known only by prefix
     seen = set()
+    mapped = mapped or {}
 
     def visit(tree):
         for node in ast.walk(tree):
@@ -118,7 +135,7 @@ def scan(files):
             for node in tree.body:
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in only:
                     visit(node)
-        for helper, names in helper_functions(tree):
+        for helper, names in helper_functions(tree, mapped):
             load(helper, names)
 
     for f in files:
@@ -134,9 +151,14 @@ def main(argv=None):
         EXT = argv[argv.index("--extensions") + 1]
     problems = []
     defaults = {e["name"]: e for e in json.loads(read(os.path.join(EXT, "defaults.json")))["extensions"]}
+    mapped = checkout_inputs()
     manifests = {}
-    for f in sorted(os.listdir(os.path.join(EXT, "manifests"))):
-        m = json.loads(read(os.path.join(EXT, "manifests", f)))
+    paths = ([path for destination, path in sorted(mapped.items())
+              if destination.startswith("manifests/") and destination.endswith(".json")]
+             if mapped else [os.path.join(EXT, "manifests", f)
+                             for f in sorted(os.listdir(os.path.join(EXT, "manifests")))])
+    for path in paths:
+        m = json.loads(read(path))
         manifests[m["name"]] = m
     for name in sorted(set(defaults) - set(manifests)):
         problems.append(f"{name}: bundled default has no manifest")
@@ -162,9 +184,9 @@ def main(argv=None):
 
     scans = {}
     for name in sorted(manifests):
-        files = sources(name, (defaults.get(name) or {}).get("argv") or [])
+        files = sources(name, (defaults.get(name) or {}).get("argv") or [], mapped)
         if files:  # native programs (providers): manifest syntax only
-            scans[name] = scan(files)
+            scans[name] = scan(files, mapped)
     # Commands registered as `ext.command("agents." + name)` are known only by prefix: a reference inside such a
     # family is a use of that extension's command, which its manifest must provide.
     families = {prefix: owner for owner, sc in scans.items() for prefix in sc[4] if prefix.endswith(".")}

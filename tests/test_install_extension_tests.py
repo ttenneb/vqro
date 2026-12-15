@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("install_extension_tests", ROOT / "scripts/install_extension_tests.py")
 installer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(installer)
+CODE_SPEC = importlib.util.spec_from_file_location('install_extensions', ROOT / 'scripts/install_extensions.py')
+code_installer = importlib.util.module_from_spec(CODE_SPEC)
+CODE_SPEC.loader.exec_module(code_installer)
 
 
 def symlink_or_skip(test_case, link, target, *, target_is_directory=False):
@@ -94,14 +97,20 @@ class InstallExtensionTests(unittest.TestCase):
             self.assertEqual(failed['status'], 'fail', failed)
             self.assertIn('installed restore test control', failed['evidence'])
 
-    def assert_installed_mocked_unit_suite(self, name, modules, minimum_count, *, timeout=30):
-        """Exercise installed bytes only, with every external effect refused."""
+    def assert_installed_mocked_unit_suite(self, name, modules, minimum_count, *, timeout=30, source_tree=False):
+        """Exercise mapped installed bytes (or an explicit source copy), refusing effects."""
         self.assertIn(name, installer.test_files(ROOT))
         with tempfile.TemporaryDirectory(prefix='vqro-mocked-unit-') as temporary:
             home = Path(temporary)
             destination = home / 'extensions'
-            shutil.copytree(ROOT / 'extensions', destination,
-                            ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+            if source_tree:
+                shutil.copytree(ROOT / 'extensions', destination,
+                                ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+            else:
+                code_installer.install(ROOT, destination)
+                self.assertFalse((destination / 'icons').exists())
+                self.assertEqual((destination / 'icons.py').read_bytes(),
+                                 (ROOT / 'extensions/icons/main.py').read_bytes())
             installer.install_tests(ROOT, destination)
             control = '''
 import os, pathlib, socket, subprocess, sys, unittest
@@ -146,7 +155,7 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             self.assertEqual(passed['status'], 'pass', passed)
             self.assertNotIn('Ran 0 tests', passed['evidence'])
             # Fail only installed product bytes, then only an installed test.
-            product = destination / (modules[0] + '.py')
+            product = destination / ('icons/main.py' if source_tree and name == 'icons' else modules[0] + '.py')
             original = product.read_text()
             product.write_text("raise RuntimeError('installed product control')\n" + original)
             failed = run_unit()
@@ -162,6 +171,9 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
 
     def test_icons_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('icons', ['icons'], 12)
+
+    def test_icons_moved_source_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite('icons', ['icons'], 12, source_tree=True)
 
     def test_gestures_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('gestures', ['gestures'], 7)

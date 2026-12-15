@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+from pathlib import Path
 import sys
 import tempfile
 import unittest
@@ -55,6 +56,64 @@ class ManifestDepsLint(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             rc = check_manifest_deps.main(["--extensions", os.path.join(check_manifest_deps.ROOT, "extensions")])
         self.assertEqual(rc, 0, out.getvalue())
+
+    def test_checkout_map_scans_owner_code_metadata_and_helpers_not_shims(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ext = root / 'extensions'
+            (ext / 'icons').mkdir(parents=True)
+            (ext / 'manifests').mkdir()
+            (root / 'scripts').mkdir()
+            (ext / 'defaults.json').write_text(json.dumps({'extensions': [
+                {'name': 'icons', 'argv': ['python3', 'icons.py']},
+                {'name': 'tabs', 'argv': ['python3', 'tabs.py']}]}))
+            (ext / 'icons.py').write_text('raise AssertionError("shim must not execute or hide source")\n')
+            owner = ext / 'icons/main.py'
+            owner.write_text('from helpers import open_it\n'
+                             '@ext.command("icons.apply", "Apply")\ndef apply(args): return open_it(ext)\n')
+            (ext / 'icons/helper.py').write_text(HELPERS)
+            (ext / 'tabs.py').write_text(TABS)
+            metadata = {'name': 'icons', 'provides': ['command/icons.apply'], 'works_with': ['command/tabs.show']}
+            (ext / 'icons/manifest.json').write_text(json.dumps(metadata))
+            # Stale compatibility metadata must not become the authoritative scan input.
+            (ext / 'manifests/icons.json').write_text(json.dumps({'name': 'icons'}))
+            (ext / 'manifests/tabs.json').write_text(json.dumps(
+                {'name': 'tabs', 'provides': ['command/tabs.show', 'data/tab-data']}))
+            (root / 'scripts/extension-install-map.json').write_text(json.dumps({
+                'version': 1, 'files': [
+                    {'source': 'extensions/icons/main.py', 'destination': 'icons.py'},
+                    {'source': 'extensions/icons/helper.py', 'destination': 'helpers.py'},
+                    {'source': 'extensions/icons/manifest.json', 'destination': 'manifests/icons.json'},
+                    {'source': 'extensions/tabs.py', 'destination': 'tabs.py'},
+                    {'source': 'extensions/manifests/tabs.json', 'destination': 'manifests/tabs.json'}],
+                'replace_directories': []}))
+
+            def lint():
+                output = io.StringIO()
+                with patch.object(check_manifest_deps, 'ROOT', str(root)), contextlib.redirect_stdout(output):
+                    rc = check_manifest_deps.main(['--extensions', str(ext)])
+                return rc, output.getvalue()
+
+            rc, output = lint()
+            self.assertEqual(rc, 0, output)
+            self.assertNotIn('tabs.secret', output)
+            metadata['works_with'] = []
+            (ext / 'icons/manifest.json').write_text(json.dumps(metadata))
+            rc, output = lint()
+            self.assertEqual(rc, 1)
+            self.assertIn('icons: uses command/tabs.show', output)
+            metadata['works_with'] = ['command/tabs.show']
+            (ext / 'icons/manifest.json').write_text(json.dumps(metadata))
+            with owner.open('a') as stream:
+                stream.write('\next.command("icons.undeclared", "No")\n')
+            rc, output = lint()
+            self.assertEqual(rc, 1)
+            self.assertIn('icons: registers command icons.undeclared', output)
+
+    def test_non_checkout_root_does_not_use_repository_source_map(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(check_manifest_deps, 'EXT', temporary):
+                self.assertEqual(check_manifest_deps.checkout_inputs(), {})
 
     def test_undeclared_uses_and_provides_fail(self):
         rc, out = self.run_lint({"tabs": {"provides": ["command/tabs.show", "command/tabs.gone"]},

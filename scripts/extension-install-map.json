@@ -174,7 +174,7 @@
       "destination": "gestures.py"
     },
     {
-      "source": "extensions/icons.py",
+      "source": "extensions/icons/main.py",
       "destination": "icons.py"
     },
     {
@@ -246,7 +246,7 @@
       "destination": "manifests/herdr.json"
     },
     {
-      "source": "extensions/manifests/icons.json",
+      "source": "extensions/icons/manifest.json",
       "destination": "manifests/icons.json"
     },
     {

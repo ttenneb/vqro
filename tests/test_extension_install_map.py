@@ -12,6 +12,9 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+# Independent approved source moves, NOT read from the production installer map.
+# Reconstruct the former flat inputs for the unchanged legacy shell oracle.
+SOURCE_MOVES = {'icons.py': 'icons/main.py', 'manifests/icons.json': 'icons/manifest.json'}
 
 
 def load_installer():
@@ -25,6 +28,9 @@ def legacy_files(platform):
     files = {p.relative_to(ROOT).as_posix(): p.relative_to(ROOT / 'extensions').as_posix()
              for pattern in ('*.py', 'manifests/*.json', 'clients/*.py')
              for p in (ROOT / 'extensions').glob(pattern)}
+    for destination, source in SOURCE_MOVES.items():
+        del files['extensions/' + destination]
+        files['extensions/' + source] = destination
     for relative in ('defaults.json', 'clients/text.json', 'optional/rex/rex.json', 'optional/rex/README.md'):
         files['extensions/' + relative] = relative
     spec = importlib.util.spec_from_file_location('packages', ROOT / 'extensions/vqro_packages.py')
@@ -49,6 +55,43 @@ def tree_with_modes(root):
 
 
 class ExtensionInstallMap(unittest.TestCase):
+    def assert_checkout_compatibility(self, root):
+        # Regenerate into a disposable tree, rather than trusting checked-in copies.
+        # This runs in quick via unittest discovery, without changing the checkout.
+        installer = load_installer()
+        with tempfile.TemporaryDirectory() as temporary:
+            generated = Path(temporary)
+            for destination, source in SOURCE_MOVES.items():
+                target = generated / destination
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if source.endswith('/main.py'):
+                    target.write_text(installer.launcher(source), encoding='utf-8', newline='\n')
+                else:
+                    shutil.copyfile(root / 'extensions' / source, target)
+                actual = root / 'extensions' / destination
+                self.assertTrue(actual.is_file(), 'missing generated checkout artifact: ' + destination)
+                self.assertEqual(actual.read_bytes(), target.read_bytes(),
+                    'generated checkout artifact drift: ' + destination + '; regenerate from ' + source)
+
+    def test_checkout_compatibility_artifacts_are_regenerated_and_checked(self):
+        self.assert_checkout_compatibility(ROOT)
+
+    def test_checkout_compatibility_check_rejects_hand_edited_copies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for relative in set(SOURCE_MOVES) | set(SOURCE_MOVES.values()):
+                target = root / 'extensions' / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / 'extensions' / relative, target)
+            self.assert_checkout_compatibility(root)
+            for destination in SOURCE_MOVES:
+                target = root / 'extensions' / destination
+                original = target.read_bytes()
+                target.write_bytes(original + b'\nhand-edited control\n')
+                with self.subTest(destination=destination), self.assertRaisesRegex(AssertionError, 'artifact drift'):
+                    self.assert_checkout_compatibility(root)
+                target.write_bytes(original)
+
     def test_current_outputs_are_byte_identical_to_legacy_selection_on_both_platforms(self):
         installer = load_installer()
         for platform in ('unix', 'windows'):
@@ -61,7 +104,9 @@ class ExtensionInstallMap(unittest.TestCase):
                     output.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(ROOT / source, output)
                 installer.install(ROOT, after, platform=platform)
-                self.assertEqual(tree(before), tree(after))
+                self.assertEqual(tree_with_modes(before), tree_with_modes(after))
+                self.assertNotEqual((after / 'icons.py').read_bytes(), (ROOT / 'extensions/icons.py').read_bytes())
+                self.assertFalse((after / 'icons').exists())
                 rows = installer.inventory(ROOT, platform=platform)
                 self.assertEqual([(r['destination'], r['source']) for r in rows],
                                  sorted((destination, source) for source, destination in expected.items()))
@@ -76,6 +121,10 @@ class ExtensionInstallMap(unittest.TestCase):
             for directory in ('extensions', 'integrations', 'scripts', 'tests', 'docs/spec'):
                 shutil.copytree(ROOT / directory, checkout / directory,
                     ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+            # Restore exactly the old flat inputs before running the unchanged
+            # old installer. The new installer still selects the owner sources.
+            for destination, source in SOURCE_MOVES.items():
+                shutil.copy2(checkout / 'extensions' / source, checkout / 'extensions' / destination)
             tools = arena / 'tools'
             tools.mkdir()
             (tools / 'cargo').write_text('#!/bin/sh\nexit 0\n')
@@ -115,6 +164,19 @@ class ExtensionInstallMap(unittest.TestCase):
                         differences = [name for name in outputs[0].keys() | outputs[1].keys()
                                        if outputs[0].get(name) != outputs[1].get(name)]
                         self.assertEqual(differences, [], differences[:10])
+
+    def test_installing_checkout_shim_instead_of_owner_source_breaks_equivalence(self):
+        installer = load_installer()
+        rows, replacements = installer.plan(ROOT)
+        wrong = [dict(row, source='extensions/icons.py') if row['destination'] == 'icons.py' else row
+                 for row in rows]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            installer.install(ROOT, root / 'correct')
+            with mock.patch.object(installer, 'plan', return_value=(wrong, replacements)):
+                installer.install(ROOT, root / 'wrong')
+            self.assertNotEqual(tree(root / 'correct'), tree(root / 'wrong'))
+            self.assertEqual((root / 'wrong/icons.py').read_bytes(), (ROOT / 'extensions/icons.py').read_bytes())
 
     def test_check_is_read_only_and_unknown_files_do_not_ship(self):
         installer = load_installer()

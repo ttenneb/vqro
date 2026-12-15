@@ -56,3 +56,36 @@ Native Windows/macOS execution remains unverified. No symlink migration, shell c
 credential/keychain/profile-path move, sealed-asset census revision, receipt restamping or native-effect replay
 belongs to this slice. Core recovery never reads the install map or Python launcher. Gate receipts are reported
 separately against the clean final commit.
+
+## Slice 5, first owner: icons source only (2026-12-15)
+
+`extensions/icons/{main.py,manifest.json}` now owns the unchanged implementation and metadata.
+The flat `icons.py` is a generated **checkout-only** launcher from the existing installer bootstrap;
+`manifests/icons.json` is a generated checkout compatibility copy. Regeneration commands are in
+`extensions/icons/README.md`. Quick's discovered `test_extension_install_map.py` regenerates both in a private
+root and compares exact bytes, with hand-edit negative controls for each artifact. Do not edit the copies.
+
+Only the two install-map **source** paths change. Installed code remains the original flat `icons.py` and
+`manifests/icons.json`, not a launcher or new folder; copy classes, modes, platform filters and all declaration
+fields/default versions remain unchanged. Updated test bytes invalidate evidence normally; this is not receipt
+restamping. The independent legacy-installer oracle reconstructs its two original flat inputs from the approved
+move pairs (not the production map), then runs the unchanged old shell installer. Complete tree bytes/path/mode
+comparisons retain fresh/existing and umask 022/077 cases. A wrong-source control installs the checkout shim and
+proves it breaks equivalence. Unix and Windows file-selection comparisons remain private simulations, not native
+Windows ACL/runtime qualification.
+
+The static dependency scanner resolves this repository's installed program/manifest/helper destinations through
+the explicit map to real source ASTs. It never imports an extension or scans only a generated `exec` shim.
+External `--extensions` fixtures retain flat behavior and cannot borrow repository source. Positive/negative
+fixtures cover moved code, mapped helpers, authoritative metadata and undeclared registrations/uses.
+
+The icons suite runs both through checkout compatibility against moved `main.py` and through actual mapped
+installed `icons.py`, including offline Unit discovery and installed-product/test poison controls. Both preserve
+suite ID `icons`; `tests.json` needs no changes. Built-in recovery remains Rust-only; the existing
+`extension_folder_manifests` fixture covers absent owner program plus missing metadata in safe mode without
+Python/bootstrap/map dependency. SDK and shared helpers stay at their current paths. No sealed or native input
+is touched. In particular `testing_unit.py`, testing helpers and runner/custody/identity files can participate in
+conditional tier1 seals: a later move intersecting those inputs is a stop/report, not an ordinary source rename.
+
+Targeted private checks passed for the first owner. Final quick/full gate receipts and review remain separate
+clean-pin evidence; no live installation or declaration migration is part of this source-only pin.

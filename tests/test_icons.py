@@ -21,7 +21,10 @@ class IconsTests(unittest.TestCase):
         sys.modules.pop('icons', None)
         with patch.object(sdk, 'Extension', return_value=self.ext):
             self.mod = importlib.import_module('icons')
-        self.assertEqual(Path(self.mod.__file__).resolve(), (EXT / 'icons.py').resolve())
+        # Checkout compatibility executes owner source; mapped installs retain the
+        # original flat implementation. Neither may fall back to repository code.
+        source = EXT / 'icons/main.py' if (EXT / 'icons/main.py').is_file() else EXT / 'icons.py'
+        self.assertEqual(Path(self.mod.__file__).resolve(), source.resolve())
         self.ext.run.assert_called_once()
 
     def test_startup_publishes_catalogue_without_workspace_changes(self):
