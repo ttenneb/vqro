@@ -160,6 +160,9 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             self.assertEqual(failed['status'], 'fail', failed)
             self.assertIn('installed test control', failed['evidence'])
 
+    def test_gestures_installed_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite('gestures', ['gestures'], 7)
+
     def test_keys_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('keys', ['keys'], 15)
 
