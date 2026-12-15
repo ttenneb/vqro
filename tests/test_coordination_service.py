@@ -1,12 +1,13 @@
 """Default extension glue over fake public RPC, not a real-core conformance claim."""
 import copy
+import os
 from pathlib import Path
 import sys
 import threading
 import types
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "extensions"))
+sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))))
 from coordination import CoordinationService, callback_context, COMMANDS
 from coordination_store import MemoryStore, StoreError
 from coordination_policy import PolicyError

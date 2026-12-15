@@ -94,7 +94,7 @@ class InstallExtensionTests(unittest.TestCase):
             self.assertEqual(failed['status'], 'fail', failed)
             self.assertIn('installed restore test control', failed['evidence'])
 
-    def assert_installed_mocked_unit_suite(self, name, modules, minimum_count):
+    def assert_installed_mocked_unit_suite(self, name, modules, minimum_count, *, timeout=30):
         """Exercise installed bytes only, with every external effect refused."""
         self.assertIn(name, installer.test_files(ROOT))
         with tempfile.TemporaryDirectory(prefix='vqro-mocked-unit-') as temporary:
@@ -124,7 +124,7 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
                            'VQRO_TEST_EXTENSIONS_DIR': str(destination)}
             checked = subprocess.run([sys.executable, '-B', '-c', control, name,
                                       ','.join(modules), str(minimum_count)], cwd=home,
-                                     env=environment, capture_output=True, text=True, timeout=30)
+                                     env=environment, capture_output=True, text=True, timeout=timeout)
             self.assertEqual(checked.returncode, 0, (checked.stdout, checked.stderr))
             self.assertNotIn('skipped=', checked.stderr)
             state = home / 'state'
@@ -138,7 +138,7 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
 
             def run_unit():
                 completed = subprocess.run(command, env=environment, cwd=home,
-                                           capture_output=True, text=True, timeout=30)
+                                           capture_output=True, text=True, timeout=timeout)
                 result = json.loads(completed.stdout)
                 return next(row for row in result['rows'] if row['id'] == 'tests/' + name)
 
@@ -159,6 +159,12 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             failed = run_unit()
             self.assertEqual(failed['status'], 'fail', failed)
             self.assertIn('installed test control', failed['evidence'])
+
+    def test_coordination_installed_suite_uses_backing_name_and_mocked_unit(self):
+        # Unit iterates extension/<backing>, not the canonical display-name catalogue.
+        self.assert_installed_mocked_unit_suite(
+            'coord', ['coordination', 'coordination_engine', 'coordination_policy',
+                      'coordination_store', 'coordination_receipts', 'coordination_requests'], 120, timeout=120)
 
     def test_session_observer_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite(

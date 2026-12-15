@@ -1,12 +1,13 @@
 """State-machine evidence against a fake native ledger, not runtime certification."""
 import copy
+import os
 from pathlib import Path
 import sys
 import threading
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "extensions"))
+sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))))
 from coordination_engine import Coordinator, CoordinationError
 from coordination_policy import PolicyError
 from coordination_store import MemoryStore, StoreError

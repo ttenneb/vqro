@@ -1,11 +1,12 @@
 """Canonical receipt stream reducer; in-memory only, no core/runtime/network."""
 import json
+import os
 import random
 from pathlib import Path
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "extensions"))
+sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))))
 from coordination_receipts import ReceiptCollector, ReceiptError
 
 

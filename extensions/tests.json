@@ -5,6 +5,14 @@
     "vqro_provider": "Shared SDK, not a bundled extension declaration; also imports a repository fixture."
   },
   "suites": {
+    "coord": [
+      "tests/test_coordination_policy.py",
+      "tests/test_coordination_store.py",
+      "tests/test_coordination_receipts.py",
+      "tests/test_coordination_engine.py",
+      "tests/test_coordination_service.py",
+      "tests/test_coordination_requests.py"
+    ],
     "session-observer": ["tests/test_session_observer_policy.py", "tests/test_session_observer_consumer.py", "tests/agent_fixture.py"],
     "agents": ["tests/test_agents.py", "tests/agent_fixture.py"],
     "agent-restore": ["tests/test_agent_restore.py", "tests/test_agent_restore_handback.py", "tests/agent_fixture.py"],

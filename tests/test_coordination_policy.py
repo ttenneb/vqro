@@ -1,10 +1,11 @@
 """Pure policy regressions: no core, provider, model or real user state."""
 import copy
+import os
 import pathlib
 import sys
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "extensions"))
+sys.path.insert(0, str(pathlib.Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', pathlib.Path(__file__).resolve().parents[1] / 'extensions'))))
 from coordination_policy import (Policy, PolicyError, QuotaLimits, NAMES, MEMBERS,
                                  GRANTS, OWNER, FairQueue, check_admission,
                                  bounded_page, encoded, record_charge, MEMBERSHIP_REVISION)
