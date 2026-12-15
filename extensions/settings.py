@@ -438,7 +438,7 @@ def migration_notice():
 
 def extensions_page(states, commands):
     """One core-projected name per row; optional compact chrome, ordinary list/tree fallback."""
-    return {"toolbar": migration_notice(),"title": "Extensions", "compact_header": {"title": "Extensions"}, "compact_facets": True, "list_footer": False,
+    return {"title": "Extensions", "compact_header": {"title": "Extensions"}, "compact_facets": True, "list_footer": False,
             "list_detail": {"requires": ["list_detail"]}, "items": ext_rows(states, commands),
             "facets": [{"key": "show", "label": "Show", "values": [{"value": s} for s in ("On", "Off", "Problems")]},
                        {"key": "kind", "label": "Kind", "values": [{"value": k} for k in ("provider", "runtime", "interface", "management", "Other")]},
@@ -615,7 +615,7 @@ def refresh(*_):
     extra = [{"title": label(str(page.get("title") or name[len(PAGE_PREFIX):]), 40), "items": page.get("items") or []}
              for name, page in sorted(ext.live.items()) if name.startswith(PAGE_PREFIX) and isinstance(page, dict)
              and isinstance(page.get("items"), list)]
-    ext.publish("settings", {"title": "Settings", "requires": ["pages", "menu", "input", "tree"], "pages": [
+    ext.publish("settings", {"title": "Settings", "toolbar": migration_notice(), "requires": ["pages", "menu", "input", "tree"], "pages": [
         extensions_page(states, commands),
         {"title": "Interface", "items": interface}, *extra,
         {"title": "Theme", "items": theme_rows()},

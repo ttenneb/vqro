@@ -79,6 +79,25 @@ class SettingsTests(unittest.TestCase):
             self.assertNotIn("pages",detail)
             self.assertEqual(detail["title_right"],row["badges"][0]["text"])
 
+    def test_upgrade_notice_is_in_the_actual_visible_settings_rows_even_when_filtered(self):
+        module=load(); ext=module["ext"]
+        ext.entries["extension/coord"]={"value":{"enabled":False}}
+        ext.states["coord"]={"display_status":"off"}
+        ext.info["socket"]="approved-endpoint"
+        module["refresh"]()
+        sys.path.insert(0,str(EXT/"clients"))
+        import vqro_client_model as model
+        panel=ext.published["settings"]
+        for query in ("","no-matching-extension"):
+            visible=model.rows(panel,filter=query,features=model.BASE_FEATURES+["list_detail","filter"])
+            notices=[r for r in visible if "1 extensions have new names" in r["item"].get("text","")]
+            self.assertEqual(len(notices),1,"the actual outer panel must render upgrade guidance, not an ignored page toolbar")
+            self.assertTrue(notices[0]["pinned"])
+            self.assertIn("--bundled",notices[0]["item"]["text"])
+        del ext.entries["extension/coord"]
+        module["refresh"]()
+        self.assertFalse(ext.published["settings"].get("toolbar"))
+
     def test_legacy_switch_uses_canonical_facts_and_never_persists_safe_mode_choices(self):
         module=load(); ext=module["ext"]
         ext.entries["doc/vqro/extension-names"]={"value":{"version":1,"entries":[{"id":"coordination","backing":"coord","aliases":["coord"]}]}}
