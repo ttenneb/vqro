@@ -7,7 +7,7 @@ pub(crate) const LOG_BYTES:u64=1024*1024;
 // keeps them on the current file, and makes rotation/size admission atomic across generations.
 // This lock is taken ONLY on a blocking worker, never under the core lock or on an async worker.
 static APPEND:Mutex<()>=Mutex::new(());
-fn append(path:&Path,bytes:&[u8])->io::Result<()> {
+pub(crate) fn append(path:&Path,bytes:&[u8])->io::Result<()> {
     let _guard=APPEND.lock().unwrap_or_else(|e|e.into_inner());
     let mut file=std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     let mut len=file.metadata()?.len();

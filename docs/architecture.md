@@ -113,7 +113,10 @@ diagnostics add no workspace locks, awaits or changes to durability/order/result
 ### Slow send diagnostics
 
 Composer submit-to-command-reply spans above one second offer a bounded, payload-free line to a detached
-writer. The TUI uses the existing `serve.log` (the client startup log), not its interactive stderr:
+writer. The TUI uses `client-timing.log` next to the existing state-directory logs, not interactive stderr or
+`serve.log` (the core holds that file open). It reuses `ext_log`'s existing 1 MiB rotation: the current file and
+one `.log.1` backup retain at most 2 MiB in total. A stable, empty `.log.lock` file applies the existing portable
+file-lock convention across TUI processes, so rotation/size admission is serialized even across processes:
 
 ```text
 vqro: slow_send_client send=h:<16 hex> total_ms=N reply_ms=N other_ms=N slow=reply|other suppressed=N

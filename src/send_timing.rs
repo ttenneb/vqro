@@ -58,18 +58,25 @@ impl Sink {
         Self(spawned.ok().map(|_| sender))
     }
     fn for_layer(layer: Layer) -> Self {
-        // The TUI has no log of its own. Use the core's established client startup log (client.rs).
-        // Opening and writing happen only on this detached thread, never on UI/native progress.
-        let path = match layer { Layer::Client=>crate::paths::state_dir().ok().map(|p|p.join("serve.log")), Layer::Pi=>None };
+        // The core keeps serve.log open: never rotate that handle out from under it. Reuse the existing
+        // extension-log rotation for a separately owned client diagnostic destination (authorized by review).
+        // Opening, interprocess locking and rotation happen only on this detached thread.
+        let path = match layer { Layer::Client=>crate::paths::state_dir().ok().map(|p|p.join("client-timing.log")), Layer::Pi=>None };
         Self::spawn(move |line| match layer {
             Layer::Client=>{
                 let Some(path) = &path else { return Ok(()); };
-                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-                writeln!(file, "{line}")
+                write_client(path,line)
             },
             Layer::Pi=>writeln!(std::io::stderr(), "{line}"),
         })
     }
+}
+fn write_client(path:&std::path::Path,line:&str)->std::io::Result<()> {
+    // Like the existing hook/store file-lock convention, a stable lock file fences separate processes even
+    // when the data file is rotated. ext_log's existing process mutex still serializes in-process appends.
+    let lock=std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("log.lock"))?;
+    lock.lock()?;
+    crate::ext_log::append(path,format!("{line}\n").as_bytes())
 }
 struct Reporter { last: Option<Instant>, suppressed: u64, sink: Sink }
 impl Reporter {

@@ -87,6 +87,26 @@ fn durations_saturate_without_truncating_fields() {
 }
 
 #[test]
+fn client_log_reuses_existing_rotation_without_renaming_the_core_log() {
+    let root = tempfile::tempdir().unwrap();
+    let serve = root.path().join("serve.log");
+    std::fs::write(&serve, b"core output").unwrap();
+    let core_handle = std::fs::OpenOptions::new().append(true).open(&serve).unwrap();
+    let path = root.path().join("client-timing.log");
+    std::fs::write(&path, vec![b'x'; 2 * crate::ext_log::LOG_BYTES as usize]).unwrap();
+    write_client(&path, "vqro: slow_send_client fixture").unwrap();
+    assert_eq!(std::fs::read(&serve).unwrap(), b"core output");
+    assert_eq!(core_handle.metadata().unwrap().len(), 11);
+    assert_eq!(std::fs::read(&path).unwrap(), b"vqro: slow_send_client fixture\n");
+    assert_eq!(std::fs::metadata(path.with_extension("log.1")).unwrap().len(), crate::ext_log::LOG_BYTES);
+    std::fs::write(&path, vec![b'x'; crate::ext_log::LOG_BYTES as usize-8]).unwrap();
+    write_client(&path, "next complete diagnostic line").unwrap();
+    for file in [&path, &path.with_extension("log.1")] {
+        assert!(std::fs::metadata(file).unwrap().len() <= crate::ext_log::LOG_BYTES);
+    }
+}
+
+#[test]
 fn blocked_writer_does_not_block_producer() {
     let (entered, ready) = mpsc::channel();
     let (release, wait) = mpsc::channel();
