@@ -47,6 +47,19 @@ def load():
         return runpy.run_path(str(EXT / "settings.py"))
 
 
+def text_client(panel):
+    """Use installed client modules directly; no dependency on another repository-only test suite."""
+    sys.path.insert(0,str(EXT/"clients"))
+    import text
+    import vqro_client_model as model
+    c=text.TextClient.__new__(text.TextClient)
+    c.out,c.lock,c.state,c.popup,c.focus=None,threading.RLock(),{},None,0
+    c.ws,c.window,c.shown,c.listed,c.menu=model.Workspace(),model.Window(),None,[],[]
+    c.ws.entries["view/p"]=dict(panel,kind="panel")
+    c.composers={}
+    return c
+
+
 def sections(detail):
     more=next(r for r in detail["items"] if r.get("id")=="more")
     return [{"title":r["text"],"items":r["children"]} for r in more["children"]]
@@ -105,9 +118,7 @@ class SettingsTests(unittest.TestCase):
         ext.states["off"].update(safe_mode=True,allowed_in_safe_mode=False)
         with mock.patch.object(sys,"platform","win32"):
             module["refresh"]()
-        sys.path.insert(0,str(Path(__file__).parent))
-        from test_text_client_panels import client
-        c=client(ext.published["settings"])
+        c=text_client(ext.published["settings"])
         visible="\n".join(c.handle("view p"))
         for warning in ("Failed: fixture failure","When off:","Experimental","irreversible",
                         "ends all its terminals and programs","Not supported on native Windows",
