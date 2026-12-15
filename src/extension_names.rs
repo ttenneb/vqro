@@ -12,7 +12,7 @@ pub struct Row {pub id:String,pub backing:String,pub aliases:Vec<String>}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {version:u64,entries:Vec<Row>}
-#[derive(Clone,Debug,Default)]
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
 pub struct Index {rows:BTreeMap<String,Row>,lookup:BTreeMap<String,String>}
 fn invalid(why:impl Into<String>)->RpcError {RpcError::invalid(format!("extension names: {}",why.into()))}
 fn identifier(name:&str)->bool {!name.is_empty()&&name.len()<=128&&name.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-".contains(&c))}
@@ -36,7 +36,14 @@ impl Index {
         }
         Ok(result)
     }
-    pub fn read(entries:&Entries)->Result<Self,RpcError> {entries.get(KEY).map(|e|Self::parse(&e.value)).unwrap_or_else(||Ok(Self::default()))}
+    pub fn read(entries:&Entries)->Result<Self,RpcError> {
+        let index=entries.get(KEY).map(|e|Self::parse(&e.value)).unwrap_or_else(||Ok(Self::default()))?;
+        index.validate_namespace(entries)?;Ok(index)
+    }
+    fn validate_namespace(&self,entries:&Entries)->Result<(),RpcError> {
+        for key in entries.keys() {if let Some(name)=key.strip_prefix("extension/") {if self.backing(name)!=name {return Err(invalid("public name collides with a backing declaration"));}}}
+        Ok(())
+    }
     pub fn backing<'a>(&'a self,name:&'a str)->&'a str {self.lookup.get(name).map(String::as_str).unwrap_or(name)}
     pub fn public<'a>(&'a self,name:&'a str)->&'a str {self.rows.get(name).map(|r|r.id.as_str()).unwrap_or(name)}
     pub fn key(&self,key:&str)->String {key.strip_prefix("extension/").map(|n|format!("extension/{}",self.backing(n))).unwrap_or_else(||key.to_string())}
@@ -63,7 +70,6 @@ impl Index {
             let installed=next.contains_key(&format!("extension/{backing}"));
             if !installed&&previous.rows.get(backing)!=Some(row){return Err(invalid("new mapping needs a declared backing in the resulting transaction"));}
         }
-        for key in next.keys() {if let Some(name)=key.strip_prefix("extension/") {if index.backing(name)!=name {return Err(invalid("public name collides with a backing declaration"));}}}
         Ok(())
     }
     fn name_field(&self,value:&mut Value,key:&str,canonical:bool) {

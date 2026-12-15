@@ -158,7 +158,7 @@ pub struct Core {
     recovering_identities: bool,
     log: VecDeque<(u64, crate::extension_names::Event, usize)>,
     pub(crate) extension_names:Arc<crate::extension_names::Index>,
-    extension_names_version:u64,
+    emitted_names:Arc<crate::extension_names::Index>,
     log_bytes: usize,
     pub seq: u64,
     /// Opaque identity of this event log; sequence numbers are meaningful only within it.
@@ -204,7 +204,6 @@ impl Core {
         }
         let operational=crate::operational::Registry::open(state_dir.as_deref(),&store);
         let extension_names=Arc::new(crate::extension_names::Index::read(store.entries()).unwrap_or_default());
-        let extension_names_version=store.get(crate::extension_names::KEY).map(|e|e.version).unwrap_or(0);
         Ok(Core {
             store,
             operational,
@@ -218,7 +217,7 @@ impl Core {
             providers: BTreeMap::new(),provider_metadata_bytes:0,
             adapter_state: BTreeMap::new(),
             manifest_catalog:crate::manifest::Catalog::new(crate::paths::extensions_dir()?),
-            extension_names,extension_names_version,
+            emitted_names:extension_names.clone(),extension_names,
             default_adapter: None,
             embedder_backend: None,
             next_provider_source: 1,
@@ -304,7 +303,11 @@ impl Core {
         }
         self.seq += 1;
         let ev = json!({"epoch": self.epoch, "seq": self.seq, "type": ty, "data": data});
-        let transition=ty=="entries" && ev["data"]["changes"].as_array().is_some_and(|changes|changes.iter().any(|c|c["key"]==crate::extension_names::KEY));
+        // Repairing an invalid persisted namespace can restore routing without editing the
+        // index entry itself. Canonical caches must resnapshot on that cut as well.
+        let routing_changed=!Arc::ptr_eq(&self.emitted_names,&self.extension_names)&&self.emitted_names!=self.extension_names;
+        self.emitted_names=self.extension_names.clone();
+        let transition=routing_changed || (ty=="entries" && ev["data"]["changes"].as_array().is_some_and(|changes|changes.iter().any(|c|c["key"]==crate::extension_names::KEY)));
         let ev=crate::extension_names::Event{raw:ev,index:self.extension_names.clone(),transition};
         let bytes = crate::limits::encoded_bytes(&ev.raw).max(64).saturating_add(ev.index.retained_bytes());
         // An oversized record creates a cursor gap, not an oversized retained allocation. Keep
@@ -368,11 +371,7 @@ impl Core {
     /// failed. Clean persistence errors do not change state and never produce an entries event.
     pub fn finish_txn(&mut self, result: Result<Arc<Txn>, RpcError>) -> Result<Arc<Txn>, RpcError> {
         if result.is_ok() || result.as_ref().is_err_and(|e|e.kind()=="durability_unconfirmed") {
-            let version=self.store.get(crate::extension_names::KEY).map(|e|e.version).unwrap_or(0);
-            if version!=self.extension_names_version {
-                self.extension_names=Arc::new(crate::extension_names::Index::read(self.store.entries()).unwrap_or_default());
-                self.extension_names_version=version;
-            }
+            self.extension_names=Arc::new(crate::extension_names::Index::read(self.store.entries()).unwrap_or_default());
         }
         match &result {
             Ok(txn) => self.emit_txn(txn),
