@@ -286,6 +286,60 @@ function mockRenderer() {
   }));
 }
 
+test("declared sort default initializes once per shown page without resetting Given", async () => {
+  mockRenderer();const {App,drawValue}=await import("./app");
+  const a=new App({requestRender(){}} as any,{} as any,"unused");
+  const value={kind:"panel",pages:[{title:"One",sorts:[{key:"a",default:"future"},{key:"b",default:true},{key:"c",default:true}],items:[]},
+    {title:"Two",sorts:[{key:"a",default:true}],items:[]}]};
+  a.ws.entries.set("view/test",value);
+  const buf={drawText(){},fillRect(){}},draw=()=>drawValue(a,buf as any,{x:0,y:0,w:80,h:24},"test",value,true);
+  draw();expect(a.state("test").sort).toBe(1);
+  a.clientCommand("client.panel",{action:"sort"},{panel:"test",panel_view:"test"});
+  draw();expect(a.state("test").sort).toBe(null);
+  a.state("test").page=1;draw();expect(a.state("test").sort).toBe(0);
+});
+
+test("compact renderer keeps tabs above header, wraps controls, paints detail badge and no footer", async () => {
+  mockRenderer();
+  const { App, drawValue } = await import("./app");
+  const value={pages:[{title:"Extensions",compact_header:{title:"Catalogue"},compact_facets:true,list_footer:false,
+    list_detail:{requires:["list_detail"]},facets:[{key:"show",label:"Show"},{key:"kind",label:"Kind"},{key:"category",label:"Category"}],sorts:[{key:"name",label:"Name ↑"}],
+    items:[{id:"a",text:"alpha",facets:{show:"On",kind:"runtime",category:"Agents"},detail_panel:{title:"alpha",title_right:"running",title_right_style:"ok",items:[{text:"purpose"}]}}]},
+    {title:"Interface",items:[{text:"plain"}]}]};
+  for(const w of [80,184]) {
+    const a=new App({requestRender(){}} as any,{} as any,"unused");
+    const writes:{s:string,x:number,y:number}[]=[];
+    const buf={drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}};
+    drawValue(a,buf as any,{x:0,y:0,w,h:24},"p",value,true);
+    expect(writes.some(v=>v.y===0&&v.s.includes("Extensions"))).toBe(true);
+    expect(writes.some(v=>v.y===2&&v.s==="Catalogue")).toBe(true);
+    expect(writes.some(v=>v.y===2&&v.s.includes("Search /"))).toBe(true);
+    expect(writes.some(v=>v.y===(w<96?4:3)&&v.s.includes("Category: All ▾"))).toBe(true);
+    expect(writes.some(v=>v.s==="running")).toBe(true);
+    expect(writes.some(v=>v.s.includes("Tab: details"))).toBe(false);
+    expect(writes.filter(v=>v.y===2&&v.s==="1").length).toBe(1);
+  }
+});
+
+test("compact popup f reaches each facet without new shortcuts", async () => {
+  mockRenderer();
+  const {App}=await import("./app");
+  const a=new App({requestRender(){}} as any,{} as any,"unused");
+  a.ws.entries.set("view/test",{kind:"panel",compact_facets:true,facets:[{key:"show",label:"Show"},{key:"kind",label:"Kind"},{key:"category",label:"Category"}],
+    sorts:[{key:"name",label:"Name ↑"}],items:[{id:"b",text:"beta",facets:{show:"On",kind:"runtime",category:"Agents"},sort:{name:"beta"}},
+      {id:"a",text:"alpha",facets:{show:"Off",kind:"runtime",category:"Agents"},sort:{name:"alpha"}}]});
+  const ctx={panel:"@popup",panel_view:"test"};a.overlay={kind:"popup",view:"test",width:80,ctx};
+  a.panelKey("@popup","test","f",ctx);
+  expect(a.overlay?.kind).toBe("menu");if(a.overlay?.kind!=="menu") throw Error("missing chooser");
+  expect(a.overlay.items.map(it=>it.label)).toEqual(["Show: All ▾","Kind: All ▾","Category: All ▾"]);
+  const entry=a.overlay.items[2], context=a.overlay.ctx;a.closeOverlay();a.clientCommand(entry.command,entry.args,context);
+  if(a.overlay?.kind!=="menu") throw Error("missing Category menu");
+  expect(a.overlay.items.map(it=>it.label)).toEqual(["All","Agents"]);
+  const pick=a.overlay.items[1];a.closeOverlay();a.clientCommand(pick.command,pick.args,context);
+  expect(a.state("@popup").facets.category).toBe("Agents");
+  a.panelKey("@popup","test","s",ctx);expect(a.state("@popup").sel).toBe(1);
+});
+
 test("split renderer applies fixed-cell geometry on both axes", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");

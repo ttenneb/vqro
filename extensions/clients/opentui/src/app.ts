@@ -2,18 +2,19 @@
 // (layout, panels, menus, prompts, recovery, safe-mode chooser) and `keys`; terminal views come from terminal.ts.
 import { Renderable, RGBA, TextAttributes, type CliRenderer, type KeyEvent, type MouseEvent, type OptimizedBuffer, type PasteEvent } from "@opentui/core";
 import * as m from "./model";
+import * as compact from "./compact";
 import { Peer, RpcError, type Json } from "./rpc";
 import { Palette } from "./theme";
 import { Terminals } from "./terminal";
 import { Spinner, labels as spinnerLabels, requested as spinnerRequested } from "./spinner";
 
-export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card", "spinner"];
+export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card", "spinner", "compact_header", "compact_facets", "list_footer"];
 export const PROFILES = ["base", "keys", "terminal"];
 const KINDS = ["panel", "terminal"];
 
 export interface Rect { x: number; y: number; w: number; h: number }
 interface Leaf { view: string; rect: Rect; inner: Rect; path: number[] }
-interface PState { sel: number; top: number; page: number; filter: string; open: Record<string, boolean>; chip: number; followEnd: number | null; manual: boolean; detailFocus: boolean; detailFor: string; detailComposers: Map<string, Map<string, m.Composer>>; composers: Map<string, m.Composer>; editing: string | null; search: string; searchHit: number; seenPages: string[]; facets: Record<string, string>; sort: number | null; columnSort: m.ColumnSort }
+interface PState { sel: number; top: number; page: number; filter: string; open: Record<string, boolean>; chip: number; followEnd: number | null; manual: boolean; detailFocus: boolean; detailFor: string; detailComposers: Map<string, Map<string, m.Composer>>; composers: Map<string, m.Composer>; editing: string | null; search: string; searchHit: number; seenPages: string[]; facets: Record<string, string>; sort: number | null; sortInitialized: Set<string>; columnSort: m.ColumnSort }
 type Overlay =
   | { kind: "prefix"; sel: number }
   | { kind: "palette"; query: string; sel: number }
@@ -439,7 +440,8 @@ export class App {
         const outer = this.state(outerKey);
         // `pane`: "list" or "detail"; by default the focused one.
         let value = this.panelValue(view), key = outerKey, st = outer;
-        const wantDetail = args.pane === "detail" || (args.pane !== "list" && outer.detailFocus);
+        const pane = args.pane ?? ctx.panel_pane;
+        const wantDetail = pane === "detail" || (pane !== "list" && outer.detailFocus);
         const det = wantDetail && listDetailOn(value, outer.page) ? this.selectedDetail(outerKey, value) : null;
         if (det) { key = `${outerKey}#detail`; st = this.state(key); value = det.value; }
         if (args.action === "reveal") {
@@ -458,7 +460,8 @@ export class App {
         else if (args.action === "search_next" || args.action === "search_prev") this.searchStep(key, ctx.panel_view ?? key, args.action === "search_next" ? 1 : -1);
         else if (args.action === "clear_filter") st.filter = "";
         else if (args.action === "facet") { if (typeof args.key === "string") chooseFacet(value, st, args.key, typeof args.value === "string" ? args.value : null); }
-        else if (args.action === "sort") { const i = (m.declared(value, st.page, "sorts") ?? []).findIndex((s: Json) => s?.key === args.key); st.sort = i >= 0 ? i : null; st.columnSort = null; }
+        else if (args.action === "sort") { st.sortInitialized.add(sortPage(value,st)); const selected = rowsOf(value,st)[st.sel]?.id; const i = (m.declared(value, st.page, "sorts") ?? []).findIndex((s: Json) => s?.key === args.key); st.sort = i >= 0 ? i : null; st.columnSort = null; retainSelection(value,st,selected); }
+        else if (args.action === "compact_menu") { const menu = compact.menus(value,st.page,st.filter,st.facets,st.sort,FEATURES)[args.index ?? 0]; if (menu) this.openOver({kind:"menu",title:menu.text,items:menu.menu,ctx:{...ctx,panel_pane:det?"detail":"list"},sel:0}); }
         else if (args.action === "expand_all" || args.action === "collapse_all") {
           for (const r of m.rows(value, st.page, "", {}, FEATURES)) if (r.has_children) st.open[r.id] = args.action === "expand_all";
         } else if (args.action === "activate") this.panelKey(outerKey, ctx.panel_view ?? outerKey, "Enter", ctx);
@@ -647,10 +650,16 @@ export class App {
           this.searchStep(o.key, o.search, 0);
           return;
         }
+        const root = o.key.replace(/#detail$/,"");
+        const popup = this.under?.kind === "popup" ? this.under : null;
+        const base = this.panelValue(root === "@popup" ? popup?.view ?? root : root);
+        const value = o.key.endsWith("#detail") ? this.selectedDetail(root,base)?.value ?? base : base;
+        const selected = rowsOf(value,st)[st.sel]?.id;
         if (name === "Esc") { st.filter = ""; this.overlay = this.under; this.under = null; }
         else if (name === "Enter") { this.overlay = this.under; this.under = null; }
         else if (name === "Backspace") st.filter = st.filter.slice(0, -1);
         else if ([...k.sequence].length === 1 && k.sequence >= " ") { st.filter += k.sequence; st.sel = 0; st.top = 0; }
+        retainSelection(value,st,selected);
         return;
       }
       case "popup": {
@@ -704,7 +713,7 @@ export class App {
 
   state(key: string): PState {
     let st = this.pstate.get(key);
-    if (!st) { st = { sel: 0, top: 0, page: 0, filter: "", open: {}, chip: 0, followEnd: null, manual: false, detailFocus: false, detailFor: "", detailComposers: new Map(), composers: new Map(), editing: null, search: "", searchHit: 0, seenPages: [], facets: {}, sort: null, columnSort: null }; this.pstate.set(key, st); }
+    if (!st) { st = { sel: 0, top: 0, page: 0, filter: "", open: {}, chip: 0, followEnd: null, manual: false, detailFocus: false, detailFor: "", detailComposers: new Map(), composers: new Map(), editing: null, search: "", searchHit: 0, seenPages: [], facets: {}, sort: null, sortInitialized: new Set(), columnSort: null }; this.pstate.set(key, st); }
     return st;
   }
 
@@ -843,6 +852,7 @@ export class App {
 
   valueKey(key: string, value: Json, name: string, ctx: Json) {
     const st = this.state(key);
+    initializeSort(value,st);
     const rows = rowsOf(value, st);
     const sel = (i: number) => rows.findIndex((r, j) => j >= i && m.selectable(r.item));
     const step = (delta: number) => {
@@ -919,8 +929,15 @@ export class App {
         if (value.search === true) { st.search = ""; st.searchHit = 0; this.openOver({ kind: "filter", key, search: ctx.panel_view ?? key }); }
         else this.openOver({ kind: "filter", key });
         break;
-      case "f": if (m.declared(value, st.page, "facets")?.length) cycleFacet(value, st); break;
-      case "s": if (m.declared(value, st.page, "sorts")?.length) st.sort = cycleSort(value, st); break;
+      case "f": {
+        if(compact.option(value,st.page,"compact_facets")===true) {
+          const count=m.facetCounts(value,st.page,st.filter,st.facets,FEATURES).length;
+          const choices=compact.menus(value,st.page,st.filter,st.facets,st.sort,FEATURES).slice(0,count);
+          if(choices.length) this.openOver({kind:"menu",title:"",items:choices.map((menu,index)=>({label:menu.text,command:"client.panel",args:{action:"compact_menu",index}})),ctx:{...ctx,panel_pane:key.endsWith("#detail")?"detail":"list"},sel:0});
+        } else if (m.declared(value, st.page, "facets")?.length) cycleFacet(value, st);
+        break;
+      }
+      case "s": if (m.declared(value, st.page, "sorts")?.length) { const selected=rowsOf(value,st)[st.sel]?.id; st.sort = cycleSort(value, st); retainSelection(value,st,selected); } break;
       case "m": if (row && Array.isArray(row.item.menu)) this.openOver({ kind: "menu", title: row.item.text ?? "", items: row.item.menu, ctx, sel: 0 }); break;
       case "Enter": case "Space": {
         if (!row || !m.selectable(row.item)) break;
@@ -1328,7 +1345,7 @@ const listDetailOn = (value: Json, page: number): boolean => {
 };
 
 /** A panel value: missing notice, page bar, filter line, then the list, or list and detail (list_detail). */
-function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
+export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
   const p = a.pal;
   const missing = m.missingFor(value, FEATURES);
   if (missing.length) {
@@ -1357,10 +1374,36 @@ function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string, value:
     });
     y += 2;
   }
-  if (st.filter) { text(buf, area.x, y, fit(`/${st.filter}`, area.w), p.color("prompt")); y += 1; }
+  initializeSort(value,st);
+  const root = key.replace(/#detail$/,"");
+  const popup = a.overlay?.kind === "popup" ? a.overlay : a.under?.kind === "popup" ? a.under : null;
+  const ctx = {...a.ctxLeaf(a.focus),panel:root,panel_view:root==="@popup" ? popup?.view ?? root : root,panel_pane:key.endsWith("#detail")?"detail":"list"};
+  const heading = compact.option(value,st.page,"compact_header");
+  const headerY = typeof heading?.title === "string" && y < area.y+area.h ? y : null;
+  if (headerY !== null) {
+    const tw=Math.min(width(clean(heading.title)),Math.max(0,area.w-12)), sx=area.x+tw+3, sw=Math.max(0,area.x+area.w-sx-12);
+    text(buf,area.x,y,fit(clean(heading.title),tw),p.color("heading"),undefined,TextAttributes.BOLD);
+    if(sw) {text(buf,sx,y,fit(st.filter?`/${st.filter}`:"Search /",sw).padEnd(sw),p.color(st.filter?"accent":"dim"),p.color("surface")); a.hits.push({rect:{x:sx,y,w:sw,h:1},act:()=>a.openOver({kind:"filter",key})});}
+    y++;
+  }
+  const controls=compact.layout(compact.menus(value,st.page,st.filter,st.facets,st.sort,FEATURES),area.w,width);
+  for(const c of controls) if(y+c.y<area.y+area.h) {
+    text(buf,area.x+c.x,y+c.y,fit(clean(c.menu.text),c.w),p.color("control"),p.color("surface"));
+    a.hits.push({rect:{x:area.x+c.x,y:y+c.y,w:c.w,h:1},act:()=>a.openOver({kind:"menu",title:c.menu.text,items:c.menu.menu,ctx,sel:0})});
+  }
+  y+=Math.min(area.y+area.h-y,controls.length?controls[controls.length-1].y+1:0);
+  if (st.filter && headerY === null) { text(buf, area.x, y, fit(`/${st.filter}`, area.w), p.color("prompt")); y += 1; }
+  const countHeader=()=>{
+    if(headerY===null) return;
+    const result=(r:m.Row)=>m.selectable(r.item)&&!r.pinned&&!r.bottom;
+    const rs=rowsOf(value,st), n=rs.filter(result).length,total=m.rows(value,st.page,"",st.open,FEATURES).filter(result).length;
+    const visible=[...new Set((a.listed.get(key)?.hits??[]).map(h=>h.i))].filter(i=>rs[i]&&result(rs[i]));
+    const count=visible.length && visible.length<n ? `${n} · ${rs.slice(0,visible[0]).filter(result).length+1}–${rs.slice(0,visible[visible.length-1]+1).filter(result).length}` : n<total?`${n}/${total}`:String(n);
+    text(buf,area.x+area.w-Math.min(area.w,width(count)),headerY,fit(count,area.w),p.color("muted"));
+  };
   const body: Rect = { x: area.x, y, w: area.w, h: area.y + area.h - y };
   if (body.h <= 0) return;
-  if (!listDetailOn(value, st.page)) { drawList(a, buf, body, key, value, focused, false); a.listed.delete(`${key}#detail`); return; }
+  if (!listDetailOn(value, st.page)) { drawList(a, buf, body, key, value, focused, false); countHeader(); a.listed.delete(`${key}#detail`); return; }
   const wide = body.w >= 96;
   const rows = rowsOf(value, st);
   // The list's chrome above its rows: the facet/sort line(s), a column header and the rule below them.
@@ -1372,12 +1415,15 @@ function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string, value:
   const list: Rect = wide ? { ...body, w: lw } : { ...body, h: listH };
   const detail: Rect = wide ? { x: body.x + lw + 1, y: body.y, w: body.w - lw - 1, h: body.h } : { x: body.x, y: body.y + listH + 1, w: body.w, h: body.h - listH - 1 };
   drawList(a, buf, list, key, value, focused && !st.detailFocus, true);
+  countHeader();
   if (wide) for (let yy = body.y; yy < body.y + body.h; yy++) text(buf, detail.x - 1, yy, "│", p.color("border"));
   else if (detail.h > 0) text(buf, body.x, detail.y - 1, "─".repeat(body.w), p.color("border"));
   if (detail.h < 2) return;
   const selected = a.selectedDetail(key, value);
   if (!selected) { st.detailFocus = false; a.listed.delete(`${key}#detail`); text(buf, detail.x, detail.y, "Select an item for details", p.color("dim")); return; }
-  text(buf, detail.x, detail.y, fit(clean(selected.value.title ?? "Details"), detail.w), p.color("heading"), undefined, TextAttributes.BOLD);
+  const right=clean(selected.value.title_right ?? ""), rw=Math.min(detail.w,width(right));
+  text(buf, detail.x, detail.y, fit(clean(selected.value.title ?? "Details"), Math.max(0,detail.w-(rw?rw+2:0))), p.color("heading"), undefined, TextAttributes.BOLD);
+  if(rw) text(buf,detail.x+detail.w-rw,detail.y,fit(right,rw),p.color("badge_text"),p.color(selected.value.title_right_style ?? "surface"));
   const dbody = { x: detail.x, y: detail.y + 1, w: detail.w, h: detail.h - 1 };
   drawValue(a, buf, dbody, `${key}#detail`, selected.value, focused && st.detailFocus);
   const dl = a.listed.get(`${key}#detail`);
@@ -1390,7 +1436,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   const st = a.state(key);
   let y = area.y;
   let bottom = area.y + area.h;
-  if (indicator && area.h > 1) {
+  if (indicator && compact.option(value,st.page,"list_footer") !== false && area.h > 1) {
     const rowsAll = rowsOf(value, st);
     const n = rowsAll.filter((r) => m.selectable(r.item) && !r.pinned).length;
     const total = st.filter || Object.keys(st.facets).length ? m.rows(value, st.page, "", st.open, FEATURES).filter((r) => m.selectable(r.item) && !r.pinned).length : n;
@@ -1522,10 +1568,24 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
 }
 
 /** `client.panel {action: "facet"}`: choose a declared facet's value (null: All). */
+function sortPage(value:Json,st:PState):string {
+  return Array.isArray(value.pages)&&value.pages.length ? `page:${value.pages[Math.min(st.page,value.pages.length-1)]?.title ?? "page"}` : "panel";
+}
+function initializeSort(value:Json,st:PState) {
+  const page=sortPage(value,st);
+  if(!st.sortInitialized.has(page)) {st.sortInitialized.add(page);const initial=compact.defaultSort(value,st.page);if(initial!==null) st.sort=initial;}
+}
+function retainSelection(value:Json,st:PState,id:string|undefined) {
+  if(compact.option(value,st.page,"compact_facets")!==true) return;
+  const rs=rowsOf(value,st), i=rs.findIndex(r=>r.id===id);
+  st.sel=i>=0?i:Math.max(0,rs.findIndex(r=>m.selectable(r.item)));
+}
 function chooseFacet(value: Json, st: PState, key: string, v: string | null) {
+  const selected=rowsOf(value,st)[st.sel]?.id;
   if (!(m.declared(value, st.page, "facets") ?? []).some((f: Json) => f?.key === key)) return;
   if (v === null) delete st.facets[key]; else st.facets[key] = v;
   st.sel = 0; st.top = 0;
+  retainSelection(value,st,selected);
 }
 
 /** `f`: the first facet cycles All -> each value -> All. */
@@ -1538,6 +1598,7 @@ function cycleFacet(value: Json, st: PState) {
 
 /** `s`: given order -> each sort -> given order. */
 function cycleSort(value: Json, st: PState): number | null {
+  st.sortInitialized.add(sortPage(value,st));
   const n = m.declared(value, st.page, "sorts")?.length ?? 0;
   st.columnSort = null;
   return st.sort === null ? (n > 0 ? 0 : null) : st.sort + 1 < n ? st.sort + 1 : null;
@@ -1546,6 +1607,7 @@ function cycleSort(value: Json, st: PState): number | null {
 /** The facet/sort line (features facets, sort): `Show: All n · value n …  Sort: label ▾`, clickable, wrapping onto
  *  at most three lines. Returns its height. */
 function facetLine(a: App, buf: OptimizedBuffer | null, area: Rect, y0: number, value: Json, st: PState): number {
+  if(compact.option(value,st.page,"compact_facets")===true) return 0;
   const p = a.pal;
   const counts = m.facetCounts(value, st.page, st.filter, st.facets, FEATURES);
   const label = m.sortLabel(value, st.page, st.sort);
