@@ -277,6 +277,8 @@ struct App {
     safe_selected: BTreeSet<String>,
     /// This connection resolved no owner at hello; cache refreshes cannot retag it.
     owner_unset: bool,
+    /// Exact connection attribution from hello, to suppress this window's own layout notice.
+    actual_author: Option<String>,
     terms: HashMap<String, Term>,
     stream_view: HashMap<u64, String>,
     early: HashMap<u64, Vec<Vec<u8>>>,
@@ -463,7 +465,11 @@ async fn snapshot_for_client(peer: &Peer, hello: &Value) -> Result<Value> {
         }
         Err(error) => Err(error.into()),
     };
-    result.map(|mut snap|{snap["client_owner_unset"]=json!(hello["owner_unset"].as_bool().unwrap_or(false));snap})
+    result.map(|mut snap|{
+        snap["client_owner_unset"]=json!(hello["owner_unset"].as_bool().unwrap_or(false));
+        snap["client_actual_author"]=hello["actual_author"].clone();
+        snap
+    })
 }
 
 /// This client's `hello`: name, build, profiles and the panel features it renders (D29).
@@ -673,7 +679,7 @@ async fn reconnect(socket: std::path::PathBuf, tx: mpsc::UnboundedSender<Msg>) -
 impl App {
     fn new(peer: Peer, tx: mpsc::UnboundedSender<Msg>) -> Self {
         Self {
-            peer, tx, ws: Workspace::default(), safe_selected: BTreeSet::new(), owner_unset:false,
+            peer, tx, ws: Workspace::default(), safe_selected: BTreeSet::new(), owner_unset:false, actual_author:None,
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
             leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
@@ -793,6 +799,7 @@ impl App {
 
     fn load(&mut self, snap: &Value) {
         if let Some(unset)=snap["client_owner_unset"].as_bool(){self.owner_unset=unset;}
+        if let Some(author)=snap["client_actual_author"].as_str(){self.actual_author=Some(author.into());}
         self.recovery_only = snap["recovery_only"].as_bool().unwrap_or(false);
         self.snapshot_retries = u32::from(snap["retry_snapshot"] == true);
         self.retry_snapshot = (self.snapshot_retries > 0).then(|| std::time::Instant::now() + snapshot_retry_delay(self.snapshot_retries));
@@ -928,9 +935,9 @@ impl App {
                 }
                 // The committed layout replaces any local drag preview.
                 Change::Layout => self.overrides.clear(),
-                Change::ChangedBy { author, txn } => {
-                    if !author.starts_with("tui:") && !author.starts_with("ext:") {
-                        self.message = format!("workspace changed by {author} (txn {txn})");
+                Change::ChangedBy { author, .. } => {
+                    if !author.starts_with("tui:") && !author.starts_with("ext:") && self.actual_author.as_deref() != Some(author.as_str()) {
+                        self.message = if author.starts_with("client:") { "Layout changed in another window" } else { "Layout changed" }.into();
                     }
                     self.settle_window();
                 }
@@ -4571,6 +4578,19 @@ mod tests {
         let request=tokio::time::timeout(std::time::Duration::from_secs(3),incoming.recv()).await.unwrap().unwrap();
         let Incoming::Request {id,params,..}=request else {panic!("expected durable resize");};
         assert_eq!(params["durability"],"durable");server.respond(id,Ok(json!({})));
+    }
+
+    #[tokio::test]
+    async fn layout_notice_uses_plain_words_and_skips_this_window_and_extensions() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":0,"entries":{},"client_actual_author":"client:self:12"}));
+        for (seq, author, expected) in [(1, "client:other:25", "Layout changed in another window"),
+            (2, "ext:layout", "keep"), (3, "tui:self", "keep"), (4, "client:self:12", "keep"), (5, "unknown-id", "Layout changed")] {
+            app.message = "keep".into();
+            app.on_event_record(&json!({"epoch":"e","seq":seq,"type":"entries",
+                "data":{"author":author,"txn":1827,"changes":[]}}));
+            assert_eq!(app.message, expected);
+        }
     }
 
     #[test]

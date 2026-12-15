@@ -3,6 +3,17 @@
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 
+## Steady Working indicator and client-local spinners (2026-12-14, candidate)
+
+The optional `spinner` row/badge hint animates in the Rust TUI and OpenTUI using each client's own
+100 ms tick, only while a painted glyph is visible; older clients retain the static text. No per-frame
+publication or transaction is sent. The agent transcript uses native foreground state for one steady
+`Working` turn header through thinking, tools and writing, removes empty reply placeholders, and drops
+the hint when the turn ends. Legacy status/final flags are fallbacks only when native state is absent.
+Layout notices use plain words without author/transaction ids and suppress this window's own connection.
+RED-first regressions cover animation, visibility/idle timers, static fallback, active/ended turns and notices.
+Protocol addition: `spec/core-protocol.md`; nothing installed, independent contract review remains separate.
+
 ## Restored Pi displayed extension messages (2026-12-14, candidate)
 
 Pi's bounded restored tail now includes parent-chain `custom_message` records only when `display` is
