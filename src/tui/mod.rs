@@ -362,6 +362,9 @@ struct App {
     message: String,
     #[cfg(test)]
     copied: Vec<u8>,
+    /// Synchronous submission barrier for tests: records even command tasks not yet polled by Tokio.
+    #[cfg(test)]
+    command_submissions: Vec<(String, Value)>,
     /// A native hint template; only its key ids are formatted, never arbitrary message text.
     key_hint: Option<(String, String, String)>,
     quit: bool,
@@ -670,6 +673,7 @@ impl App {
             terms: HashMap::new(), stream_view: HashMap::new(), early: HashMap::new(), early_closed: HashMap::new(), typed: None,
             leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
+            #[cfg(test)] command_submissions: Vec::new(),
             filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
             under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
@@ -1569,6 +1573,7 @@ impl App {
         }
         let selected=panel::selected_detail(&value,&container);
         let in_detail=container.detail_focus && selected.is_some();
+        let composer_owner = in_detail.then(|| selected.as_ref().unwrap().0.clone());
         let (value,mut st)=if in_detail {let(id,v)=selected.unwrap();panel::sync_detail(&mut container,&id);(Arc::new(v),*container.detail.take().unwrap_or_default())}else{(value,container.clone())};
         let was_scrolling=st.manual_scroll;st.manual_scroll=false;
         let save=|mut root:panel::State,state:panel::State|{if in_detail{root.detail=Some(Box::new(state));root}else{state}};
@@ -1607,7 +1612,7 @@ impl App {
                     }
                 }
                 self.pstate.insert(key.to_string(), save(container, st));
-                if let Some(args) = send { self.send_composer(key, &id, &item, args, ctx); }
+                if let Some(args) = send { self.send_composer(key, &id, &item, args, ctx, composer_owner); }
                 return true;
             }
             st.editing = None;
@@ -1637,7 +1642,7 @@ impl App {
                         let args = comp.submit_args(&item);
                         let empty = comp.editor.string().trim().is_empty();
                         self.pstate.insert(key.to_string(), save(container, st));
-                        if empty { self.message = "nothing to send".into(); } else { self.send_composer(key, &id, &item, args, ctx); }
+                        if empty { self.message = "nothing to send".into(); } else { self.send_composer(key, &id, &item, args, ctx, composer_owner); }
                         return true;
                     }
                     Button::Command(b) => {
@@ -1719,12 +1724,15 @@ impl App {
 
     /// Send a composer's draft: its command with args, control values and text; the draft is cleared only after
     /// a successful reply (on an error it stays, and the error is shown).
-    fn send_composer(&mut self, key: &str, id: &str, item: &Value, args: Value, ctx: Value) {
+    fn send_composer(&mut self, key: &str, id: &str, item: &Value, args: Value, ctx: Value, detail_for: Option<String>) {
         let Some(command) = item["command"].as_str().map(String::from) else { self.message = "composer has no command".into(); return };
         if !self.connected { self.message = "core disconnected; nothing sent".into(); return; }
         let Some(root) = self.pstate.get_mut(key) else { return };
-        let detail_for = root.detail_focus.then(|| root.detail_for.clone());
-        let st = if detail_for.is_some() { let Some(detail) = root.detail.as_deref_mut() else { return }; detail } else { root };
+        // The caller resolved the source pane. A stale focus flag must never choose another draft here.
+        let st = if let Some(owner) = detail_for.as_deref() {
+            if root.detail_for != owner { return; }
+            let Some(detail) = root.detail.as_deref_mut() else { return }; detail
+        } else { root };
         let c = st.composers.entry(id.into()).or_insert_with(|| Composer::new(item));
         if c.sending.is_some() { self.message = "still sending…".into(); return; }
         self.next_composer_send += 1;
@@ -1764,9 +1772,10 @@ impl App {
             "send" => { if comp.editor.string().trim().is_empty() { self.message = "nothing to send".into(); } else { send = Some(comp.submit_args(&item)); } }
             _ => { st.sel = at; st.editing = Some(id.clone()); st.chip = 0; }
         }
+        let owner = in_detail.then(|| root.detail_for.clone());
         if in_detail { root.detail = Some(Box::new(st)); } else { root = st; }
         self.pstate.insert(key.clone(), root);
-        if let Some(a) = send { self.send_composer(&key, &id, &item, a, ctx.clone()); }
+        if let Some(a) = send { self.send_composer(&key, &id, &item, a, ctx.clone(), owner); }
     }
 
     /// Composer `autofocus`: when a pane gains focus, typing goes straight into its composer.
@@ -3579,6 +3588,7 @@ impl App {
 
     /// Invoke asynchronously; the app applies a reply only on its originating connection.
     fn invoke_then(&mut self, name: &str, args: Value, composer: Option<ComposerSend>) {
+        #[cfg(test)] self.command_submissions.push((name.into(), args.clone()));
         let (peer, tx, name, connection) = (self.peer.clone(), self.tx.clone(), name.to_string(), self.connection);
         self.message = format!("running {name}…");
         tokio::spawn(async move {
@@ -5761,7 +5771,7 @@ mod tests {
 
     #[tokio::test]
     async fn clicking_a_composer_control_while_typing_chooses_it_and_never_sends() {
-        let (mut app, mut rx) = app();
+        let (mut app, _rx) = app();
         app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[{"text":"conversation"},
             {"type":"composer","id":"c","text":"Message","pin":"bottom","command":"agents.send",
              "controls":[{"type":"chips","arg":"mode","chips":[{"text":"auto","value":"auto","checked":true},{"text":"steer","value":"steer"}]}]}]}}}}));
@@ -5786,7 +5796,7 @@ mod tests {
         assert_eq!(st.composers["c"].values.get("mode"), Some(&json!("steer")), "the click chose steer");
         assert_eq!(st.composers["c"].editor.string(), "abc", "the draft is kept");
         assert_eq!(st.editing.as_deref(), Some("c"), "typing goes on");
-        while let Ok(m) = rx.try_recv() { assert!(!matches!(m, Msg::CommandReply { composer: Some(_), .. }), "nothing was sent"); }
+        assert!(app.command_submissions.is_empty(), "no async command was submitted");
         assert!(!app.message.starts_with("running "), "no command ran: {}", app.message);
         // A click on the draft's text while typing keeps typing and sends nothing.
         let text = find(&mut app, "abc");
@@ -6821,14 +6831,11 @@ mod tests {
         app.leaves = vec!["p".into()];
         app.focus = 0;
         let press = |app: &mut App, code: KeyCode, m: KeyModifiers| { app.on_event(Event::Key(KeyEvent::new(code, m))); };
-        // Expected events are awaited (bounded); "nothing sent" is checked after letting spawned calls run.
+        // Positive wire/reply events are awaited. Every synchronous UI handler returns past invoke_then's
+        // submission ledger, so negative assertions include even async tasks Tokio has not polled.
         const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
         async fn next(requests: &mut mpsc::UnboundedReceiver<(Value, String, Value)>) -> (Value, String, Value) {
             tokio::time::timeout(WAIT, requests.recv()).await.expect("a call reaches the peer").expect("peer open")
-        }
-        async fn quiet(requests: &mut mpsc::UnboundedReceiver<(Value, String, Value)>) {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            assert!(requests.try_recv().is_err(), "no call was sent");
         }
         /// Hand the app every message up to the command's reply.
         async fn outcome(app: &mut App, rx: &mut mpsc::UnboundedReceiver<Msg>) {
@@ -6854,7 +6861,7 @@ mod tests {
         press(&mut app, KeyCode::Backspace, none);
         press(&mut app, KeyCode::Left, none);
         press(&mut app, KeyCode::Right, none);
-        quiet(&mut requests).await;  // editing, newlines and paste send nothing
+        assert!(app.command_submissions.is_empty(), "editing, newlines and paste submit no command tasks");
         let text = draft(&app);
         assert!(text.starts_with("hi\n\nline1\nline2"), "{text:?}");
 
@@ -6883,7 +6890,7 @@ mod tests {
         press(&mut app, KeyCode::Char('!'), none);
         app.on_event(Event::Paste("must not enter pending draft".into()));
         assert_eq!(app.pstate["p"].composers["c"].values["mode"], "auto");
-        quiet(&mut requests).await;  // exactly one invoke across all submissions
+        assert_eq!(app.command_submissions.len(), 1, "all duplicate handlers returned without submitting another command task");
         assert_eq!(draft(&app), text, "the draft is read-only until the reply");
         // Another pane still accepts keys while the first command is pending.
         app.ws.entries.insert("view/other".into(), json!({"kind":"panel","items":[{"type":"composer","id":"other","command":"x"}]}));
@@ -6896,7 +6903,7 @@ mod tests {
         outcome(&mut app, &mut rx).await;
         assert_eq!(draft(&app), text, "an error keeps the draft");
         assert!(app.message.contains("agent busy"), "{}", app.message);
-        quiet(&mut requests).await;  // an error is not retried
+        assert_eq!(app.command_submissions.len(), 1, "an error submits no retry");
 
         // Errors restore editing unchanged; a deliberate resubmit clears only on an OK reply.
         press(&mut app, KeyCode::Char('!'), none);
@@ -6928,12 +6935,9 @@ mod tests {
         assert_eq!(draft(&app), "last", "a lost reply keeps the draft");
         let (a, b) = tokio::io::duplex(1 << 16);
         let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
-        let (client, _) = Peer::spawn(ar, aw); let (_server, mut incoming) = Peer::spawn(br, bw);
+        let (client, _) = Peer::spawn(ar, aw); let (_server, _incoming) = Peer::spawn(br, bw);
         app.reconnected(client, &json!({"epoch":"e2","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[{"text":"conversation"},composer]}}}}));
-        while let Ok(m) = rx.try_recv() { app.on_msg(m); }
-        while let Ok(Some(m)) = tokio::time::timeout(std::time::Duration::from_millis(100), incoming.recv()).await {
-            if let Incoming::Request { method, params, .. } = m { assert_ne!(method, "command.invoke", "reconnecting resent {params}"); }
-        }
+        assert_eq!(app.command_submissions.len(), 3, "only the three deliberate sends were submitted; reconnection cannot enqueue a replay");
         assert_eq!(draft(&app), "last", "the draft survives reconnecting");
     }
 
@@ -7011,7 +7015,7 @@ mod tests {
         let c = &app.pstate["p"].detail.as_ref().unwrap().composers["c"];
         assert_eq!(c.editor.string(), "typed A"); assert_eq!(c.editor.cursor, 6);
         assert!(c.sending.is_none()); assert!(c.notice.as_deref().unwrap().contains("A refused"));
-        assert!(incoming.try_recv().is_err(), "the only invocation has replied; no duplicate was submitted");
+        assert_eq!(app.command_submissions.len(), 1, "owner switches, duplicates and an offscreen error submit no second command task");
     }
 
     #[tokio::test]
@@ -7043,6 +7047,36 @@ mod tests {
             server.respond(new_id, Ok(json!({}))); composer_reply(&mut app, &mut rx).await;
             assert_eq!(app.pstate["p"].composers["c"].editor.string(), "");
         }
+    }
+
+    #[tokio::test]
+    async fn root_composer_after_detail_removal_owns_its_pending_guard() {
+        let (mut app, mut rx, server, mut incoming) = composer_peer();
+        let root = json!({"type":"composer","id":"root","text":"Root","command":"x","prefill":"root draft"});
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","list_detail":true,"items":[root,
+            {"id":"owner","text":"Owner","detail_panel":{"items":[{"type":"composer","id":"detail","command":"x"}]}}]}}}}));
+        app.leaves = vec!["p".into()];
+        { let st = app.pstate.entry("p".into()).or_default(); st.sel = 1; st.detail_focus = true; }
+        draw_test_panel(&mut app);
+        app.on_event_record(&json!({"epoch":"e","seq":2,"type":"view.content","data":{"view":"p","content":{"kind":"panel","list_detail":false,"items":[root]}}}));
+        assert!(app.pstate["p"].detail_focus, "exercise the stale focus flag");
+        app.composer_command(&json!({"panel":"p","action":"send"}), &json!({}));
+        assert!(app.pstate["p"].composers["root"].sending.is_some(), "the resolved root, not the vanished detail, owns this send");
+        let Some(Incoming::Request { id, .. }) = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap() else { panic!("invoke") };
+        draw_test_panel(&mut app);
+        let hit = app.hit.panels["p"].chips.iter().find(|(_, _, chip)| *chip == 1).unwrap().0;
+        app.panel_click("p", "p", Position::new(hit.x, hit.y), MouseButton::Left, json!({}));
+        assert_eq!(app.message, "still sending…");
+        app.panel_key("p", "p", KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), json!({}));
+        assert_eq!(app.message, "still sending…");
+        app.composer_command(&json!({"panel":"p","action":"send"}), &json!({}));
+        assert_eq!(app.message, "still sending…");
+        app.composer_command(&json!({"panel":"p"}), &json!({}));
+        app.panel_key("p", "p", KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE), json!({}));
+        assert_eq!(app.pstate["p"].composers["root"].editor.string(), "root draft");
+        assert_eq!(app.command_submissions.len(), 1, "all duplicate submit handlers have returned without creating a second task");
+        server.respond(id, Ok(json!({}))); composer_reply(&mut app, &mut rx).await;
+        assert_eq!(app.pstate["p"].composers["root"].editor.string(), "");
     }
 
     #[tokio::test]
