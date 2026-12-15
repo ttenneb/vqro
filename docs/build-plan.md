@@ -12,7 +12,9 @@ publication or transaction is sent. The agent transcript uses native foreground 
 the hint when the turn ends. User/operation waits (`requires_action`, blocked availability or pending
 requests) do not spin; scoped child transcripts use only their own confirmed activity, never the parent's.
 Legacy status/final flags are fallbacks only when native state is absent.
-Layout notices use plain words without author/transaction ids and suppress this window's own connection.
+Both clients' notices distinguish changed `layout/*` keys from other workspace writes, say “elsewhere”
+without guessing another window, and use an extension's manifest label only with explicit extension attribution.
+Author/transaction ids stay hidden; this window's exact own connection stays silent.
 RED-first regressions cover animation, visibility/idle timers, static fallback, active/ended turns and notices.
 Protocol addition: `spec/core-protocol.md`; nothing installed, independent contract review remains separate.
 

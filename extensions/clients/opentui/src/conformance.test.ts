@@ -725,6 +725,30 @@ test("text parents reserve a control marker in wrapping and toggle on its hit", 
   }
 });
 
+test("transaction notices name changed keys, not guessed windows or internal ids", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  (a as any).actualAuthor = "client:self:12";
+  a.ws.load({ epoch: "e", seq: 0, entries: {}, extensions: { workspaces: { manifest: { title: "Workspaces" } } } });
+  const cases = [
+    ["client:e:25", "p:owner", "layout/main", "Layout changed elsewhere"],
+    ["client:e:26", "p:owner", "doc/settings/theme", "Workspace changed elsewhere"],
+    ["client:e:27", "extension:workspaces", "layout/main", "Workspaces changed the layout"],
+    ["client:e:27", "extension:workspaces", "doc/folders", "Workspaces changed the workspace"],
+    ["ext:workspaces", "", "layout/main", "Workspaces changed the layout"],
+    ["client:self:12", "p:owner", "layout/main", "keep"],
+    ["client:self:12", "p:owner", "doc/settings/theme", "keep"],
+    ["tui:other", "", "doc/settings/theme", "Workspace changed elsewhere"],
+  ];
+  cases.forEach(([author, actor, key, expected], index) => {
+    a.message = "keep";
+    a.onNotify("event", { epoch: "e", seq: index + 1, type: "entries", data: { author, actor, txn: 1827,
+      changes: [{ key, value: {}, version: index + 1 }] } });
+    expect(a.message).toBe(expected);
+  });
+});
+
 test("spinner tick is client-local and armed only for painted, uncovered glyphs", async () => {
   const { Spinner, labels } = await import("./spinner");
   let callback: (() => void) | null = null, scheduled = 0, canceled = 0, redraws = 0;

@@ -71,6 +71,8 @@ export class App {
   pstate = new Map<string, PState>();
   safeSelected = new Set<string>();
   message = "";
+  /** Immutable connection attribution from hello, never a guessed UI/client name. */
+  actualAuthor = "";
   toast: { text: string; style: string | null; until: number } | null = null;
   leaves: Leaf[] = [];
   /** The focused view at the last draw and the one before it (`client.focus {dir: "last"}`). */
@@ -120,7 +122,8 @@ export class App {
   async start() {
     this.peer = await Peer.connect(this.socketPath, (method, params) => this.onNotify(method, params));
     this.peer.onClose = () => { this.disconnected(); this.terminals.reset(); this.redraw(); void this.reconnect(); };
-    await this.peer.call("hello", { client: "opentui", version: "0.1.0", profiles: PROFILES, features: FEATURES });
+    const hello = await this.peer.call("hello", { client: "opentui", version: "0.1.0", profiles: PROFILES, features: FEATURES });
+    this.actualAuthor = typeof hello.actual_author === "string" ? hello.actual_author : "";
     await this.resync();
   }
 
@@ -204,7 +207,16 @@ export class App {
           this.settlePendingPopup();
           const s = this.win.settle(this.ws);
           if (typeof s === "object" && "Closed" in s) this.message = `workspace ${s.Closed.was} was closed`;
-          if (!c.author.startsWith("ext:") && !c.author.startsWith("client:")) this.message = `workspace changed by ${c.author}`;
+          if (c.author !== this.actualAuthor) {
+            const data = params.data ?? {};
+            const layout = (data.changes ?? []).some((change: Json) => typeof change.key === "string" && change.key.startsWith("layout/"));
+            const actor = typeof data.actor === "string" ? data.actor : "";
+            const extension = actor.startsWith("extension:") ? actor.slice(10) : c.author.startsWith("ext:") ? c.author.slice(4) : "";
+            const title = this.ws.extensions.get(extension)?.manifest?.title;
+            const label = typeof title === "string" && title.trim() ? clean(title) : extension;
+            this.message = extension ? `${label} changed the ${layout ? "layout" : "workspace"}`
+              : `${layout ? "Layout" : "Workspace"} changed elsewhere`;
+          }
           break;
         }
         case "view":

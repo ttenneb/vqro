@@ -922,6 +922,7 @@ impl App {
 
     fn on_event_record(&mut self, ev: &Value) {
         let changes = self.ws.apply(ev);
+        let layout_changed = changes.contains(&Change::Layout);
         // Resolve after the whole transaction, once: fallback ancestors can change any leaf's target.
         if changes.iter().any(|change| matches!(change, Change::View(_))) { self.retire_stale_terminals(); }
         for change in changes {
@@ -936,8 +937,19 @@ impl App {
                 // The committed layout replaces any local drag preview.
                 Change::Layout => self.overrides.clear(),
                 Change::ChangedBy { author, .. } => {
-                    if !author.starts_with("tui:") && !author.starts_with("ext:") && self.actual_author.as_deref() != Some(author.as_str()) {
-                        self.message = if author.starts_with("client:") { "Layout changed in another window" } else { "Layout changed" }.into();
+                    if self.actual_author.as_deref() != Some(author.as_str()) {
+                        // Every connection (CLI and extensions too) has a client:* actual author. Only
+                        // explicit extension attribution supplies a label; never guess another window.
+                        let extension = ev["data"]["actor"].as_str().and_then(|actor| actor.strip_prefix("extension:"))
+                            .or_else(|| author.strip_prefix("ext:")).filter(|name| !name.is_empty());
+                        let subject = if layout_changed { "layout" } else { "workspace" };
+                        self.message = if let Some(name) = extension {
+                            let label = self.ws.extensions.get(name).and_then(|state| state["manifest"]["title"].as_str())
+                                .filter(|title| !title.trim().is_empty()).unwrap_or(name);
+                            format!("{label} changed the {subject}")
+                        } else {
+                            format!("{} changed elsewhere", if layout_changed { "Layout" } else { "Workspace" })
+                        };
                     }
                     self.settle_window();
                 }
@@ -4581,15 +4593,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn layout_notice_uses_plain_words_and_skips_this_window_and_extensions() {
+    async fn layout_notice_uses_changed_keys_and_evidenced_extension_labels() {
         let (mut app, _) = app();
-        app.load(&json!({"epoch":"e","seq":0,"entries":{},"client_actual_author":"client:self:12"}));
-        for (seq, author, expected) in [(1, "client:other:25", "Layout changed in another window"),
-            (2, "ext:layout", "keep"), (3, "tui:self", "keep"), (4, "client:self:12", "keep"), (5, "unknown-id", "Layout changed")] {
+        app.load(&json!({"epoch":"e","seq":0,"entries":{},"client_actual_author":"client:self:12",
+            "extensions":{"workspaces":{"manifest":{"title":"Workspaces"}}}}));
+        for (index, (author, actor, key, expected)) in [
+            ("client:e:25", "p:owner", "layout/main", "Layout changed elsewhere"),
+            ("client:e:26", "p:owner", "doc/settings/theme", "Workspace changed elsewhere"),
+            ("client:e:27", "extension:workspaces", "layout/main", "Workspaces changed the layout"),
+            ("client:e:27", "extension:workspaces", "doc/folders", "Workspaces changed the workspace"),
+            ("ext:workspaces", "", "layout/main", "Workspaces changed the layout"),
+            ("client:self:12", "p:owner", "layout/main", "keep"),
+            ("client:self:12", "p:owner", "doc/settings/theme", "keep"),
+            ("tui:other", "", "doc/settings/theme", "Workspace changed elsewhere"),
+        ].into_iter().enumerate() {
             app.message = "keep".into();
+            let seq = index + 1;
             app.on_event_record(&json!({"epoch":"e","seq":seq,"type":"entries",
-                "data":{"author":author,"txn":1827,"changes":[]}}));
-            assert_eq!(app.message, expected);
+                "data":{"author":author,"actor":actor,"txn":1827,"changes":[{"key":key,"value":{},"version":seq}]}}));
+            assert_eq!(app.message, expected, "author={author} actor={actor} key={key}");
         }
     }
 
