@@ -193,6 +193,8 @@ def frame(node, tabs):
     out = {"split": node["split"], "children": kids}
     if len(sizes) == len(kids):
         out["sizes"] = sizes
+    if node.get("resize"):
+        out["resize"] = copy.deepcopy(node["resize"])
     return out
 
 
@@ -202,7 +204,9 @@ def create(name, cwd, label, resource, args=None):
     active = ext.context_layout(args)  # the invoking window's layout lends its panels (the sidebar)
     tabs = {"tabs": [{"title": title(resource, {}), "node": {"view": view}}], "active": 0}
     ops = [] if ext.value(f"view/{view}") else [{"op": "set", "key": f"view/{view}", "value": {"kind": "terminal", "resource": resource["id"]}}]
-    ops += [{"op": "set", "key": f"layout/{name}", "value": frame(active[2] if active else None, tabs), "expect": 0}]
+    root = frame(active[2] if active else None, tabs)
+    fixed_sidebar(root)
+    ops += [{"op": "set", "key": f"layout/{name}", "value": root, "expect": 0}]
     settings = {k: v for k, v in (("cwd", cwd), ("title", label)) if v}
     if settings and ext.value(f"doc/layout/{name}") != settings:
         ops.append({"op": "set", "key": f"doc/layout/{name}", "value": settings, "expect": ext.version(f"doc/layout/{name}")})
@@ -306,16 +310,30 @@ def publish_settings():
          "command": "workspaces.startup", "args": {"value": not open_when_empty()}}]})
 
 
+def fixed_sidebar(root):
+    """Sidebar policy on newly created frames; never borrow a stale per-layout ratio/width."""
+    if root.get("split") == "h" and root.get("children") and root["children"][0].get("view") == "sidebar":
+        width = (ext.value("doc/settings/sidebar") or {}).get("width", 30)
+        if type(width) is not int or not 1 <= width <= 65535:
+            width = 30
+        sizes = root.get("sizes") or [1] * len(root["children"])
+        root["sizes"] = [{"cells": width}] + sizes[1:]
+        root["resize"] = {"command": "sidebar.resize"}
+    return root
+
+
 def decorate_scratch():
     if not decorate_pending[0] or ext.value("view/sidebar") is None:
         return
     def attempt():
-        root = ext.value("layout/main")
+        with ext.cache_lock:
+            root = copy.deepcopy(ext.value("layout/main"))
+            version = ext.version("layout/main")
         if root is None or scratch_empty(ext):
             return
         if "sidebar" not in views_in(root):
-            ext.apply([{"op": "set", "key": "layout/main", "value": {"split": "h", "children": [
-                {"view": "sidebar"}, root], "sizes": [1, 3]}, "expect": ext.version("layout/main")}], "Scratch: initial sidebar")
+            ext.apply([{"op": "set", "key": "layout/main", "value": fixed_sidebar({"split": "h", "children": [
+                {"view": "sidebar"}, root], "sizes": [1, 1]}), "expect": version}], "Scratch: initial sidebar")
         decorate_pending[0] = False
     ext.retrying(attempt, attempts=8)
 

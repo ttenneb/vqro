@@ -34,7 +34,7 @@ os.symlink(python(), os.path.join(R, "bin", "python3"))
 ENV = {"HOME": f"{R}/home", "PATH": f"{R}/bin", "TERM": "xterm-256color", "SHELL": "/bin/sh", "VQRO_STATE_DIR": f"{R}/st",
        "VQRO_SOCKET": f"{R}/p.sock", "VQRO_EXTENSIONS_DIR": f"{R}/ext", "XDG_STATE_HOME": f"{R}/xst",
        "XDG_RUNTIME_DIR": f"{R}/run", "XDG_CONFIG_HOME": f"{R}/cfg", "HC_SESSION": "tw", "HC_SOCKET": f"{R}/hc.sock",
-       "VQRO_HERDR": '["/bin/false"]', "LANG": "C.UTF-8"}
+       "VQRO_HERDR": '["/bin/false"]', "LANG": "C.UTF-8", "VQRO_PRINCIPAL": "sidebar-width-test"}
 HARNESS = ["/usr/bin/tmux", "-S", f"{R}/harness.sock", "-f", "/dev/null"]
 results = []
 
@@ -48,7 +48,7 @@ def call(method, params=None):
     s = socket.socket(socket.AF_UNIX)
     s.connect(ENV["VQRO_SOCKET"])
     f = s.makefile("rwb", buffering=0)
-    for i, (m, p) in enumerate([("hello", {"client": "e2e-tui-workspaces"}), (method, params or {})]):
+    for i, (m, p) in enumerate([("hello", {"client": "e2e-tui-workspaces", "identity": {"kind": "principal", "principal": "sidebar-width-test"}}), (method, params or {})]):
         f.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n").encode())
         while True:
             msg = json.loads(f.readline())
@@ -123,10 +123,28 @@ try:
     core = subprocess.Popen([VQRO, "serve", "--fake", "--safe"], env=ENV, stdout=open(f"{R}/serve.log", "w"), stderr=subprocess.STDOUT)
     wait(lambda: os.path.exists(ENV["VQRO_SOCKET"]), 10)
     # These windows use explicitly scripted tabs; seed policy before extensions start.
-    call("workspace.apply", {"ops": [{"op": "set", "key": "doc/settings/workspaces", "value": {"open_shell_when_empty": False}}]})
+    legacy = {"split": "h", "sizes": [1, 3], "children": [{"view": "sidebar"},
+              {"tabs": [{"title": "migration", "node": {"view": "migration"}}], "active": 0}]}
+    call("workspace.apply", {"ops": [
+        {"op": "set", "key": "doc/settings/workspaces", "value": {"open_shell_when_empty": False}},
+        {"op": "set", "key": "view/sidebar", "value": {"kind": "panel"}},
+        {"op": "set", "key": "view/migration", "value": {"kind": "panel"}},
+        {"op": "set", "key": "layout/main", "value": legacy},
+        {"op": "set", "key": "layout/legacy", "value": legacy},
+        {"op": "set", "key": "workspace/active", "value": {"layout": "main"}}]})
     call("command.invoke", {"name": "vqro.safe_mode", "args": {"on": False}})
-    ready = wait(lambda: {"tabs.open", "workspaces.open", "workspaces.switch"} <= {c["name"] for c in call("command.list")["commands"]}, 30)
+    ready = wait(lambda: {"tabs.open", "workspaces.open", "workspaces.switch", "sidebar.resize"} <= {c["name"] for c in call("command.list")["commands"]}, 30)
     check("extensions ready", bool(ready))
+    def layout(name):
+        return call("workspace.get", {"key": "layout/"+name})["value"]
+    migrations = [t for t in call("workspace.history", {"limit": 100})["txns"] if t.get("note") == "sidebar: fixed width"]
+    check("all sidebar ratios migrate in one transaction", len(migrations) == 1 and
+          all(layout(n)["sizes"][0] == {"cells": 30} for n in ("main", "legacy")))
+    call("workspace.revert", {"txn": migrations[0]["id"]})
+    time.sleep(.3)
+    check("migration Undo restores exact original trees and stays undone", all(layout(n) == legacy for n in ("main", "legacy")))
+    run("sidebar.width", text="30")
+    call("workspace.apply", {"ops": [{"op": "delete", "key": "layout/legacy"}]})
     a, b = f"{R}/a", f"{R}/b"
     run("tabs.open")
     run("workspaces.add", text=a)
@@ -179,6 +197,20 @@ try:
     wait(lambda: "Switch workspace" in screen("wb"), 8)
     keys("wb", "Down", "Down", "Enter")
     check("window B switches to b", bool(shows("wb", "b")), screen("wb"))
+    # A delegated resize is one human-principal transaction, not an autonomous propagation after a raw write.
+    before_width = {k: e["value"] for k, e in call("workspace.snapshot")["entries"].items()
+                    if k.startswith("layout/") or k == "doc/settings/sidebar"}
+    resized = run("sidebar.resize", sizes=[{"cells": 41}, 79], context={"layout": la, "path": []})
+    changed = {c["key"] for c in resized["changes"]}
+    check("one resize changes the setting and every sidebar layout", changed == set(before_width) and
+          all(e["value"]["sizes"][0] == {"cells": 41} for k, e in call("workspace.snapshot")["entries"].items() if k.startswith("layout/")))
+    run("vqro.revert")
+    time.sleep(.3)
+    after_undo = {k: e["value"] for k, e in call("workspace.snapshot")["entries"].items() if k in before_width}
+    check("one default Undo restores source, other layouts and setting exactly", after_undo == before_width)
+    run("sidebar.width", text="43")
+    check("typed sidebar width persists in both shown workspaces", all(layout(n)["sizes"][0] == {"cells": 43}
+          for n in (la, active())))
     keys("wa", "C-g", "R")
     check("prefix R shows main in window A", bool(shows("wa", "main")), screen("wa"))
     time.sleep(1)
@@ -186,6 +218,13 @@ try:
     for win in ("wa", "wb"):
         keys(win, "C-g", "q")
     check("both windows quit", bool(wait(lambda: subprocess.run([*HARNESS, "list-sessions"], capture_output=True).returncode != 0, 10)))
+    call("core.shutdown")
+    core.wait(timeout=10)
+    core = subprocess.Popen([VQRO, "serve", "--fake"], env=ENV, stdout=open(f"{R}/restart.log", "w"), stderr=subprocess.STDOUT)
+    wait(lambda: os.path.exists(ENV["VQRO_SOCKET"]), 10)
+    check("sidebar width survives a core restart", bool(wait(lambda:
+          call("workspace.get", {"key": "doc/settings/sidebar"})["value"].get("width") == 43 and
+          layout(la)["sizes"][0] == {"cells": 43}, 10)))
 finally:
     subprocess.run([*HARNESS, "kill-server"], capture_output=True)
     if core and core.poll() is None:

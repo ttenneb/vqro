@@ -58,6 +58,8 @@ class Core:
 
     def call(self, method, params=None):
         self.calls.append((method, copy.deepcopy(params)))
+        if method == "command.list":
+            return {"commands": [{"name": name, "available": True} for name in self.handlers]}
         if method == "resource.spawn":
             rid = f"r{self.next_id}"; self.next_id += 1
             self.resources[rid] = {"id": rid, "kind": "terminal", "argv": ["sh"], "state": "live", **params,
@@ -215,7 +217,7 @@ class WorkspaceTabs(unittest.TestCase):
         # The sidebar panel carries over; the main layout's terminal beside the tabs does not.
         root = self.core.value(f"layout/{la}")
         self.assertEqual(root["split"], "h"); self.assertEqual(root["children"][0], {"view": "sidebar"})
-        self.assertEqual(root["sizes"], [1, 3]); self.assertNotIn("term-side", vqro_ext.views_in(root))
+        self.assertEqual(root["sizes"], [{"cells": 30}, 3]); self.assertNotIn("term-side", vqro_ext.views_in(root))
         # A new tab (and a split) in this workspace starts in its folder; main keeps its own tabs.
         self.core.handlers["tabs.open"]({})
         self.core.handlers["panes.split"]({"context": {"layout": la, "layout_version": self.core.version(f"layout/{la}"), "path": [1, 0]}})

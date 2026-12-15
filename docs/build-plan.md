@@ -984,3 +984,18 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - RED-first core, SDK and TUI tests cover metadata propagation/bounds, inline staging, hint rendering and invocation.
   Additional regressions cover encoded metadata-budget pressure and bundled prompt/picker declarations.
   No live sessions, installation or backend effects changed.
+
+## One sidebar width across layouts (2026-12-15)
+
+- Generic split sizes accept exact bounded `{"cells": N}` entries. TUI and OpenTUI keep fixed sizes while
+  flexible children share remaining space, with documented narrow-window shrink order and physical limits.
+- Optional split resize commands let extensions commit related layout changes together under the invoking
+  principal. TUI drags preserve fixed cells; bundled resize keys use cells for fixed edges. Missing commands
+  retain raw resizing; invoked handlers never fall through to a second effect after refusal or uncertainty.
+- Sidebar Settings offers a typed column width (default 30). New workspace/Scratch frames use it; resizes
+  update source, setting and other layouts in one transaction and one default Undo. Startup ratio migration
+  is separately undoable. Parent approved default 30 instead of adding a viewport-report API for migration.
+- RED core/TUI/OpenTUI tests failed on the frozen predecessor as expected. Targeted native and shared-client
+  tests pass; the private workspace TUI integration passes 22 checks including migration/revert, default Undo
+  and restart persistence. Python policy suites pass; final clean-pin gates and rendered evidence are external
+  release receipts. Details: `research/sidebar-width.md`. No live core, backend, install, merge or push touched.

@@ -789,6 +789,8 @@ def option_rows():
              {"type": "toggle", "text": "Hide detached", "checked": bool(wt["hide_detached"]), "detail": "no branch checked out",
               "command": "sidebar.worktrees", "args": {"key": "hide_detached", "value": not wt["hide_detached"]}},
              {"type": "header", "text": "Size"},
+             {"text": "Width (columns)", "detail": str(sidebar_width()), "command": "sidebar.width",
+              "input": "Sidebar width in columns (1–65535)", "prefill": str(sidebar_width())},
              {"type": "toggle", "text": "Split into pages", "checked": bool((ext.value(PREFS) or {}).get("pages")),
               "detail": "off: one scrolling list (a very large tree ends with a row naming what is left)",
               "command": "sidebar.pages", "args": {"value": not (ext.value(PREFS) or {}).get("pages")}},
@@ -879,10 +881,114 @@ def refresh_worker():
 
 @ext.on_event
 def on_event(t, d):
+    if t == "entries":
+        # Older clients still commit raw resizes. Observe only changed fixed widths, never tab selections
+        # or workspace switches. Modern clients use sidebar.resize for a single attributed Undo.
+        changes = d["changes"]
+        with ext.cache_lock:
+            width = sidebar_width()
+            saved = (ext.value(PREFS) or {}).get("width")
+            requested = width if type(saved) is int and any(c["key"] == PREFS for c in changes) else None
+            if requested is None:
+                for c in changes:
+                    root = ext.value(c["key"]) if c["key"].startswith("layout/") else None
+                    sizes = root.get("sizes") if isinstance(root, dict) and has_sidebar(root) else None
+                    cell = sizes[0].get("cells") if sizes and isinstance(sizes[0], dict) else None
+                    if type(cell) is int and cell != width:
+                        requested = cell
+                        break
+        if requested is not None:
+            set_width(requested)
     if t in ("resource", "resource.removed", "provider", "missed") or (t == "view.content" and d.get("view") in ("workspaces", "agents.terminal_status")) \
             or (t == "entries" and any(c["key"] in (PREFS, "workspace/active") or c["key"].startswith(LAYOUT_KEYS)
                                        for c in d["changes"])):
         refresh_pending.set()
+
+
+def sidebar_width():
+    width = (ext.value(PREFS) or {}).get("width", 30)
+    return width if type(width) is int and 1 <= width <= 65535 else 30
+
+
+def width_ops(width, source=None):
+    """One coherent snapshot of every value and its CAS version; never hold the cache lock over RPC.
+
+    `source` is the client's proposed split sizes. The source and the global preference belong to the
+    same invocation/transaction, so default Undo restores all layouts, not a second autonomous write.
+    """
+    with ext.cache_lock:
+        prefs = copy.deepcopy(ext.value(PREFS) or {})
+        version = ext.version(PREFS)
+        layouts = [(k, e["version"], copy.deepcopy(e["value"])) for k, e in ext.entries.items() if k.startswith("layout/")]
+        if source:
+            root = next((root for key, _, root in layouts if key == source[0]), None)
+            if root is None or not has_sidebar(root) or len(source[1]) != len(root["children"]):
+                raise VqroError("the sidebar divider moved", "conflict")
+    ops = []
+    if prefs.get("width") != width:
+        prefs["width"] = width
+        ops.append({"op": "set", "key": PREFS, "value": prefs, "expect": version})
+    for key, ver, root in layouts:
+        if not has_sidebar(root):
+            continue
+        before = copy.deepcopy(root)
+        if source and key == source[0]:
+            root["sizes"] = copy.deepcopy(source[1])
+        sizes = root.get("sizes")
+        if not isinstance(sizes, list) or len(sizes) != len(root["children"]):
+            sizes = [1] * len(root["children"])
+        root["sizes"] = [{"cells": width}] + sizes[1:]
+        root["resize"] = {"command": "sidebar.resize"}
+        if root != before:
+            ops.append({"op": "set", "key": key, "value": root, "expect": ver})
+    return ops
+
+
+def set_width(width, note="sidebar: width", source=None):
+    def attempt():
+        ops = width_ops(width, source)
+        return ext.apply(ops, note) if ops else {}
+    return ext.retrying(attempt, attempts=8)
+
+
+def migrate_width():
+    # Startup only: Undo of this transaction must leave the original ratios alone, even after entries events.
+    with ext.cache_lock:
+        migrate = any(has_sidebar(e["value"]) and not isinstance((e["value"].get("sizes") or [None])[0], dict)
+                      for k, e in ext.entries.items() if k.startswith("layout/"))
+        width = sidebar_width()
+    if migrate:
+        return set_width(width, "sidebar: fixed width")
+
+
+def parse_width(value):
+    if type(value) is int and 1 <= value <= 65535:
+        return value
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdecimal():
+        width = int(value.strip())
+        if 1 <= width <= 65535:
+            return width
+    raise VqroError("width must be a whole number of columns from 1 to 65535", "invalid")
+
+
+@ext.command("sidebar.width", "Set the sidebar width in every workspace", input="Sidebar width in columns")
+def width_cmd(args):
+    return set_width(parse_width(args.get("text", args.get("value"))))
+
+
+@ext.command("sidebar.resize", "Resize the sidebar in every workspace")
+def resize_cmd(args):
+    ctx = args.get("context") or {}
+    sizes = args.get("sizes")
+    if ctx.get("path") != [] or not isinstance(sizes, list) or not sizes or not isinstance(sizes[0], dict):
+        raise VqroError("the sidebar divider moved", "conflict")
+    width = parse_width(sizes[0].get("cells"))
+    key = "layout/" + str(ctx.get("layout", ""))
+
+    def attempt():
+        ops = width_ops(width, (key, sizes))
+        return ext.apply(ops, "sidebar: resize") if ops else {}
+    return ext.retrying(attempt, attempts=8)
 
 
 def has_sidebar(root):
@@ -895,6 +1001,8 @@ def without_sidebar(root):
     if len(rest) == 1:
         return rest[0]
     out = dict(root, children=rest)
+    if (out.get("resize") or {}).get("command") == "sidebar.resize":
+        out.pop("resize")
     if isinstance(root.get("sizes"), list) and len(root["sizes"]) == len(root["children"]):
         out["sizes"] = root["sizes"][1:]
     return out
@@ -921,11 +1029,13 @@ def toggle(args):
         want = recovering or not has_sidebar(lay[2])
         ops = select_ops("main") if recovering else []
         with ext.cache_lock:
+            width = sidebar_width()
             layouts = [(k, e["version"], e["value"]) for k, e in ext.entries.items() if k.startswith("layout/")]
         for key, ver, root in layouts:
             if not isinstance(root, dict) or has_sidebar(root) == want:
                 continue
-            new = {"split": "h", "children": [{"view": "sidebar"}, root], "sizes": [1, 3]} if want else without_sidebar(root)
+            new = {"split": "h", "children": [{"view": "sidebar"}, root], "sizes": [{"cells": width}, 1],
+                   "resize": {"command": "sidebar.resize"}} if want else without_sidebar(root)
             ops.append({"op": "set", "key": key, "value": new, "expect": ver})
         return ext.apply(ops, "sidebar: toggle") if ops else {}
     result = ext.retrying(attempt, attempts=8)
@@ -942,11 +1052,12 @@ def select_ops(layout, path=None, tab=None):
     with ext.cache_lock:
         root = copy.deepcopy(ext.value(key))  # the cache's own value is never mutated
         version = ext.version(key)
+        active, active_version = active_layout_name(), ext.version("workspace/active")
     if root is None:
         raise VqroError("that layout is gone", "conflict")
     ops = []
-    if active_layout_name() != layout:
-        ops.append({"op": "set", "key": "workspace/active", "value": {"layout": layout}, "expect": ext.version("workspace/active")})
+    if active != layout:
+        ops.append({"op": "set", "key": "workspace/active", "value": {"layout": layout}, "expect": active_version})
     if tab is not None:
         found = first_tabs_path(root)
         if not found or found[0] != list(path or []) or not 0 <= tab < len(found[1]["tabs"]):
@@ -1167,6 +1278,7 @@ ext.contribute({
     "menu/sidebar.toggle": {"where": "status", "label": "sidebar", "icon": ICON["sidebar"], "command": "sidebar.toggle", "order": 10},
     "menu/sidebar.blocked": {"where": "status", "label": "", "view": "sidebar.status", "command": "sidebar.toggle", "order": 5},
 })
+migrate_width()
 refresh()
 threading.Thread(target=refresh_worker, daemon=True, name="sidebar-publish").start()
 ext.run()
