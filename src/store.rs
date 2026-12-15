@@ -797,9 +797,18 @@ fn validate_node(key: &str, n: &Value, depth: usize) -> Result<(), RpcError> {
             return Err(invalid(key, "a split needs at least one child"));
         }
         if let Some(sizes) = n.get("sizes") {
-            let ok = sizes.as_array().map(|s| s.len() == children.len() && s.iter().all(|x| x.as_u64().is_some())).unwrap_or(false);
+            let ok = sizes.as_array().map(|s| s.len() == children.len() && s.iter().all(|x| {
+                x.as_u64().is_some() || x.as_object().is_some_and(|o| {
+                    o.len() == 1 && o.get("cells").and_then(Value::as_u64).is_some_and(|n| (1..=65535).contains(&n))
+                })
+            })).unwrap_or(false);
             if !ok {
-                return Err(invalid(key, "`sizes` must hold one integer weight per child"));
+                return Err(invalid(key, "`sizes` needs one integer weight or exact {cells: 1..65535} per child"));
+            }
+        }
+        if let Some(resize) = n.get("resize") {
+            if !resize.as_object().is_some_and(|o| o.len() == 1 && o.get("command").and_then(Value::as_str).is_some_and(|s| !s.is_empty())) {
+                return Err(invalid(key, "`resize` must be exactly {command: nonempty string}"));
             }
         }
         return children.iter().try_for_each(|c| validate_node(key, c, depth + 1));
@@ -1187,6 +1196,31 @@ mod tests {
         let s2 = Store::open(path).unwrap();
         assert_eq!(s2.get("doc/a/b").unwrap().value, json!({"n": 1}));
         assert_eq!(s2.history(10).len(), 1);
+    }
+
+    #[test]
+    fn split_sizes_accept_exact_bounded_cells_and_keep_ratio_weights() {
+        let node = |size: Value| json!({"split": "h", "children": [{"view": "a"}, {"view": "b"}], "sizes": [size, 1]});
+        for size in [json!({"cells": 1}), json!({"cells": 65535}), json!(0), json!(100_000)] {
+            assert!(validate_node("layout/x", &node(size.clone()), 0).is_ok(), "{size}");
+        }
+        for size in [json!({"cells": 0}), json!({"cells": 65536}), json!({"cells": -1}),
+            json!({"cells": 1.5}), json!({"cells": "30"}), json!({"cells": true}),
+            json!({"cells": 30, "extra": 1}), json!({}), json!({"weight": 1}), json!(null)] {
+            assert!(validate_node("layout/x", &node(size.clone()), 0).is_err(), "{size}");
+        }
+        assert!(validate_node("layout/x", &json!({"split": "v", "children": [{"view": "a"}], "sizes": [{"cells": 12}]}), 0).is_ok());
+        assert!(validate_node("layout/x", &json!({"split": "h", "children": [{"view": "a"}], "sizes": [{"cells": 12}, 1]}), 0).is_err());
+    }
+
+    #[test]
+    fn split_resize_delegation_has_one_nonempty_command() {
+        let mut node = json!({"split":"h", "children":[{"view":"a"}], "resize":{"command":"example.resize"}});
+        assert!(validate_node("layout/x", &node, 0).is_ok());
+        for resize in [json!({}), json!({"command":""}), json!({"command":1}), json!({"command":"x", "extra":true}), json!("x")] {
+            node["resize"] = resize;
+            assert!(validate_node("layout/x", &node, 0).is_err(), "{node}");
+        }
     }
 
     #[test]

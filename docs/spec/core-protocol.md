@@ -278,6 +278,43 @@ Shutdown drains admitted transactions and flushes the latest adopted deferred st
 deadline; a failure/deadline is reported as unconfirmed, not as a successful flush. An active late writer retains
 the state-lock fence until it finishes. Revert stays durable, including undo of a deferred transaction.
 
+**Split sizes and resize delegation.** A layout split is
+`{"split":"h"|"v", "children":[...], "sizes":[weight|{"cells":N},...], "resize":{"command":"name"}?}`.
+`h` divides columns; `v` divides rows. `sizes`, when present, has exactly one entry per child. Integer
+weights retain their existing ratio meaning (clients clamp to 1–10000). A fixed entry is exactly
+`{"cells":N}`: a whole integer from 1 through 65535, no extra fields. A client that does not understand a
+size representation treats it as weight 1. Omitted sizes mean equal weights.
+
+Fixed children receive their requested terminal cells, including their borders. Flexible children share
+the remaining span by ratio, with a three-cell minimum each (pin any below-minimum share to three and
+redistribute the rest by ratio). If space runs out, fixed children shrink first toward
+`min(requested, 3)` cells, sharing the shortage in proportion to their shrinkable cells. Only after those
+minima exhaust the span do all children shrink below their minima; each keeps at least one cell whenever
+there are at least as many cells as children. Below that physical limit children later in order may be
+zero-sized. Integer rounding uses cumulative floors in child order. If every child is fixed, unused cells
+go to the last child. A smaller window changes drawn geometry, not saved requested sizes. Pure ratio
+splits retain existing client allocation/rounding.
+
+A split may optionally delegate user resizing with exactly `resize: {"command":"name"}` (a nonempty
+command name). Clients invoke the available command instead of committing the layout, with
+`args.sizes` (the proposed complete sizes array), `args.context.{layout,layout_version,path}` (the split
+path, not a pane path), and `args.divider_index`. The command owns the transaction, under the ordinary
+invocation proof/principal; this lets extensions update related layouts and settings in one Undo.
+Absent or unavailable commands use the normal raw layout write. Never fall back after a handler's
+conflict, refusal, timeout or indeterminate result. Dragging preserves fixed entries as `{"cells":N}`;
+ratio entries stay ratios. Bundled resize keys move fixed edges in cells (`by`, default 5), and ratio-only
+edges by the existing percentage step. This is generic mechanism: clients have no knowledge of sidebar
+policy. Older clients ignore `resize` and use their existing raw resize behaviour.
+
+The bundled sidebar stores its width in `doc/settings/sidebar.width` (columns, default 30), offers typed
+editing in Settings → Sidebar, and uses this delegation to resize every visible-sidebar layout and the
+setting in one transaction. New workspace and Scratch layouts use the same width. Its one-time startup
+migration (`sidebar: fixed width`) converts sidebar ratios to 30 cells (or an already saved width) in one
+undoable transaction, preserving all other tree content; Undo restores the exact ratios. No connected
+viewport dimensions are currently published, so migration does not guess a window's width. Autonomous
+observation also propagates raw resizes from older clients, but their two-transaction fallback cannot
+promise the modern single-Undo behaviour.
+
 A successful **durable** apply or revert has persisted the candidate through a unique temporary file in the same directory,
 then the platform's **durable replace**: on Unix file sync, rename, then directory sync (implemented); on Windows file
 flush, then a write-through replace (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`;
