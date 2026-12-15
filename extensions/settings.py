@@ -404,9 +404,8 @@ def ext_rows(states, commands=None):
             "checked": on, "summary": summary, "tags": [name, kind, summary, status, purpose, *state.get("aliases", [])],
             "facets": {"show": show, "kind": kind if kind in ("provider", "runtime", "interface", "management") else "Other", "category": category},
             "sort": sort,
-            "badges": [{"text": status, "style": STATUS_STYLE.get(status, "dim")}] + [
-                {"text": f"needs {need_who(states, n)} ({NEED_TEXT.get(n.get('status'), 'unavailable')})", "style": "warn"}
-                for n in unmet(deps)[:1]],
+            "badges": [{"text": f"needs {need_who(states, n)} ({NEED_TEXT.get(n.get('status'), 'unavailable')})", "style": "warn"}
+                       for n in unmet(deps)[:1]] + [{"text": status, "style": STATUS_STYLE.get(status, "dim")}],
             **switch_row,
             "menu": [{"label": a["text"], "command": a["command"], "args": a.get("args", {})} for a in actions
                      if not a.get("disabled") and not a.get("options")],

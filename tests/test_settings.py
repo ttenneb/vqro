@@ -242,7 +242,8 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual([o["value"] for o in row["options"]],["with","only","cancel"])
         self.assertEqual(row["options"][0]["label"],"Turn on off and tabs")
         self.assertIn("still needs gpu (not installed)",row["options"][1]["label"])
-        self.assertIn({"text":"needs tabs (off)","style":"warn"},row["badges"])
+        self.assertEqual(row["badges"][0],{"text":"needs tabs (off)","style":"warn"})
+        self.assertEqual(row["badges"][-1],{"text":"off","style":"dim"},"status is always rightmost, independent of warning width")
         detail=str(row["detail_panel"])
         for text in ("'Needs 2'","tabs: command/tabs.show (off) · opens panels","gpu: ability/x.gpu (not installed)","Client features missing in: text"):
             self.assertIn(text,detail)
