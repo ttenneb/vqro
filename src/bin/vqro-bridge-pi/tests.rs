@@ -2,6 +2,96 @@
 use super::*;
 #[path="../../../tests/support/frame_metadata.rs"] mod frame_metadata;
 use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader,DuplexStream,ReadHalf,WriteHalf};
+fn saved_custom_history(rows:Vec<Value>)->(tempfile::TempDir,history::Tail){
+    let root=tempfile::tempdir().unwrap();let file=root.path().join("fixture.jsonl");
+    let header=json!({"type":"session","version":3,"id":"custom-fixture"});
+    let body=std::iter::once(header).chain(rows).map(|row|format!("{row}\n")).collect::<String>();
+    std::fs::write(&file,body).unwrap();
+    let tail=history::load(&json!({"sessionFile":file,"sessionId":"custom-fixture"})).unwrap();
+    (root,tail)
+}
+fn saved_message(id:&str,parent:Value,text:&str)->Value{
+    json!({"type":"message","id":id,"parentId":parent,"message":{"role":"user","content":text}})
+}
+fn saved_custom(id:&str,parent:Value,display:Value,content:Value)->Value{
+    json!({"type":"custom_message","id":id,"parentId":parent,"customType":"fixture","display":display,"content":content,"details":{"private":"never projected"}})
+}
+#[test]
+fn restored_custom_history_is_ordered_dim_notice_and_strictly_display_true(){
+    let mut rows=vec![saved_message("root",Value::Null,"first")];
+    let mut parent=json!("root");
+    for (n,display) in [json!(false),Value::Null,json!("true"),json!(1),json!({}),json!([])].into_iter().enumerate(){
+        let id=format!("hidden{n}");rows.push(saved_custom(&id,parent,display,json!("hidden")));parent=json!(id);
+    }
+    let mut absent=saved_custom("absent",parent,Value::Null,json!("hidden"));absent.as_object_mut().unwrap().remove("display");rows.push(absent);
+    rows.push(saved_custom("shown",json!("absent"),json!(true),json!("extension text")));
+    rows.push(saved_custom("abandoned",json!("shown"),json!(true),json!("off chain")));
+    rows.push(saved_message("last",json!("shown"),"last"));
+    let (_root,tail)=saved_custom_history(rows);
+    assert_eq!(tail.omitted,Some(0));assert_eq!(tail.messages["messages"].as_array().unwrap().len(),3);
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);
+    let (_,notice)=agent.journal.entity("notice","history2").expect("displayed custom becomes notice");
+    assert_eq!(notice["text"],"[fixture] extension text");assert_eq!(notice["position"],2);
+    assert_eq!(notice["historical"],true);assert!(notice.get("details").is_none());assert!(notice.get("native").is_none());
+    let transcript=agent.transcript();let visible:Vec<_>=transcript["items"].as_array().unwrap().iter().filter(|row|row["text"].as_str().unwrap().contains("> ")).collect();
+    assert_eq!(visible.iter().map(|row|row["text"].as_str().unwrap()).collect::<Vec<_>>(),vec!["user> first","system> [fixture] extension text","user> last"]);
+    assert_eq!(visible[1]["style"],"dim");
+}
+#[test]
+fn restored_custom_history_uses_native_default_text_blocks_only(){
+    let (_root,tail)=saved_custom_history(vec![saved_custom("blocks",Value::Null,json!(true),json!([
+        {"type":"text","text":"one"},{"type":"image","data":"not text"},{"type":"thinking","thinking":"private"},{"type":"text","text":"two"}
+    ]))]);
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);
+    let (_,notice)=agent.journal.entity("notice","history1").expect("custom text blocks shown");
+    assert_eq!(notice["text"],"[fixture] one\ntwo");
+    // Defense in depth: even direct projection of role custom requires boolean true.
+    for display in [json!(false),Value::Null,json!("true"),json!(1)]{
+        agent.historical_messages(&json!({"messages":[{"role":"custom","customType":"bad","display":display,"content":"must not show"}]}));
+    }
+    assert!(!agent.transcript().to_string().contains("must not show"));
+}
+#[test]
+fn restored_custom_history_shares_count_bound_without_counting_custom_omissions(){
+    for older_standard in [false,true]{
+        let mut rows=vec![if older_standard{saved_message("old",Value::Null,"old")}else{saved_custom("old",Value::Null,json!(true),json!("old"))}];
+        for n in 0..130{rows.push(saved_custom(&format!("c{n}"),if n==0{json!("old")}else{json!(format!("c{}",n-1))},json!(true),json!(format!("shown {n}"))));}
+        let (_root,tail)=saved_custom_history(rows);
+        let messages=tail.messages["messages"].as_array().unwrap();assert_eq!(messages.len(),128);
+        assert_eq!(messages[0]["content"],"shown 2");assert_eq!(messages[127]["content"],"shown 129");
+        assert_eq!(tail.omitted,Some(u64::from(older_standard)),"custom omissions are never earlier messages");
+        let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);
+        if older_standard{agent.historical_notice("1 earlier messages not shown");assert_eq!(agent.journal.entity("notice","history").unwrap().1["text"],"1 earlier messages not shown");assert_eq!(agent.journal.entity("notice","history").unwrap().1["position"],0);}
+        assert!(agent.journal.len()<=state::ENTITY_COUNT);
+    }
+}
+#[test]
+fn restored_custom_history_shares_byte_window_and_reports_unknown_ancestors(){
+    let mut rows=vec![saved_message("old",Value::Null,"outside window")];
+    for n in 0..100{rows.push(saved_custom(&format!("c{n}"),if n==0{json!("old")}else{json!(format!("c{}",n-1))},json!(true),json!("x".repeat(8192))));}
+    let (_root,tail)=saved_custom_history(rows);let messages=tail.messages["messages"].as_array().unwrap();
+    assert!(!messages.is_empty() && messages.len()<100);assert_eq!(tail.omitted,None);
+    assert!(!tail.messages.to_string().contains("outside window"));
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);agent.historical_notice("Earlier messages not shown (history limit)");
+    assert_eq!(agent.journal.entity("notice","history").unwrap().1["text"],"Earlier messages not shown (history limit)");
+    assert!(agent.journal.len()<=state::ENTITY_COUNT);
+    let transcript=agent.transcript();let items=transcript["items"].as_array().unwrap();
+    assert!(items.len()<=panel::ROWS+2);assert!(items.iter().filter_map(|row|row["text"].as_str()).map(str::len).sum::<usize>()<=panel::BYTES+512);
+}
+#[test]
+fn restored_custom_history_respects_compaction_without_inflating_omissions(){
+    let (_root,tail)=saved_custom_history(vec![saved_message("old",Value::Null,"old"),saved_custom("before",json!("old"),json!(true),json!("pre-compaction")),
+        json!({"type":"compaction","id":"cut","parentId":"before"}),saved_custom("after",json!("cut"),json!(true),json!("post-compaction"))]);
+    assert_eq!(tail.omitted,Some(1));let messages=tail.messages["messages"].as_array().unwrap();assert_eq!(messages.len(),1);assert_eq!(messages[0]["content"],"post-compaction");
+}
+#[test]
+fn restored_custom_history_entity_and_label_are_bounded(){
+    let mut row=saved_custom("huge",Value::Null,json!(true),json!("界\"".repeat(state::ENTITY_BYTES)));row["customType"]=json!("界".repeat(1000));
+    let (_root,tail)=saved_custom_history(vec![row]);let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);
+    let (_,notice)=agent.journal.entity("notice","history1").expect("oversized custom retains bounded notice");
+    assert!(vqro::limits::encoded_bytes(notice)<=state::ENTITY_BYTES);assert!(notice["text"].as_str().unwrap().len()<1024);
+    assert_eq!(notice["incomplete"],json!(["content"]));assert!(agent.incomplete.contains("items"));
+}
 #[test]
 fn configured_account_is_launch_metadata_not_native_auth_state(){
     let mut agent=Agent::new("fixture".into(),admission::Signals::new());

@@ -5,7 +5,7 @@ use serde_json::{json,Value};
 pub const TAIL_BYTES:u64=512*1024;
 const HEADER_BYTES:u64=4096;
 const MAX_ENTRIES:usize=4096;
-const MAX_MESSAGES:usize=128;
+const MAX_MESSAGES:usize=128; // Shared by standard messages and displayed custom notices.
 
 // Some(n) counts omitted standard messages on a fully observed parent chain.
 // None means an ancestor fell outside the bounded window; native messageCount is
@@ -62,6 +62,11 @@ pub fn load(metadata:&Value)->Option<Tail> {
                     messages.push(message.clone());
                 }
             }
+        } else if row["type"]=="custom_message" && row["display"].as_bool()==Some(true)
+            && !before_compaction && messages.len()<MAX_MESSAGES {
+            // Pi's context shape, but only displayable entries. Do not retain arbitrary
+            // details/metadata or count omitted custom records as earlier messages.
+            messages.push(json!({"role":"custom","display":true,"customType":row["customType"],"content":row["content"]}));
         }
         cursor=row["parentId"].as_str().map(str::to_owned);
     }

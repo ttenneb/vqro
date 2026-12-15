@@ -3,6 +3,15 @@
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 
+## Restored Pi displayed extension messages (2026-12-14, candidate)
+
+Pi's bounded restored tail now includes parent-chain `custom_message` records only when `display` is
+boolean true. They share existing count/byte/entity bounds, render as dim notices with Pi's default
+`[customType]` label and text-only content, and never inflate the earlier-standard-message omission count.
+Fixtures cover strict filtering, abandoned branches, order, compaction and bounds. Native extension renderers
+and live custom-message filtering remain outside this restore-only change. See `research/pi-resume-history-tail.md`.
+Nothing installed; risky-bridge review and the parent's merge gate remain separate.
+
 ## Herdr spawn-size wire fix (2026-12-08, candidate)
 
 The adapter sends native `terminal.run.size` instead of ignored flat cols/rows. An actual private

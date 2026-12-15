@@ -334,6 +334,25 @@ impl Agent {
         self.store("notice","history",json!({"position":0,"text":text,"severity":"info"}),true);
     }
 
+    /// Pi's default custom-message renderer: [customType] plus text blocks only.
+    /// Native extension renderers cannot be reconstructed here; details and media stay out.
+    fn historical_custom(&mut self,message:&Value) {
+        if message["display"].as_bool()!=Some(true){return;}
+        let label:String=message["customType"].as_str().unwrap_or("custom").chars().filter(|c|!c.is_control()).take(64).collect();
+        let content=if let Some(text)=message["content"].as_str(){text.to_owned()}else{
+            message["content"].as_array().into_iter().flatten().filter(|block|block["type"]=="text")
+                .filter_map(|block|block["text"].as_str()).collect::<Vec<_>>().join("\n")
+        };
+        self.position+=1;let id=self.next("history");
+        let mut value=json!({"position":self.position,"text":format!("[{label}] {content}"),"historical":true});
+        // Same omission policy as oversized historical messages; never store a large native mirror.
+        if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES {
+            self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);
+            value=json!({"position":self.position,"text":format!("[{label}] [Native custom message exceeds the declared entity bound; content omitted]"),"historical":true,"incomplete":["content"]});
+        }
+        self.store("notice",&id,value,true);
+    }
+
     /// Project only the bounded tail selected by the read-only session-file loader.
     pub fn historical_messages(&mut self,data:&Value) {
         let Some(messages)=data["messages"].as_array() else {self.incomplete.insert("history".into());return;};
@@ -353,6 +372,7 @@ impl Agent {
             }
         }
         for (index,message) in messages.iter().enumerate() {
+            if message["role"]=="custom" {self.historical_custom(message);continue;}
             if !matches!(message["role"].as_str(),Some("user"|"assistant"|"system"|"toolResult")){continue;}
             self.position+=1;
             let id=self.next("history");
