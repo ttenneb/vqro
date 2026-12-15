@@ -22,6 +22,7 @@ type Overlay =
   | { kind: "popup"; view: string; width: number; ctx: Json }
   | { kind: "filter"; key: string; search?: string };  // search: typing a search in that view (feature search)
 type Hit = { rect: Rect; act: (e: MouseEvent) => void };
+type RowHit = { y: number; x: number; w: number; i: number; chip?: number; column?: number; visual?: number };
 
 /** How long a popup waits for its view's entries event (see App.openPopup). */
 const POPUP_WAIT_MS = 2000;
@@ -92,7 +93,7 @@ export class App {
   }
   focusLast: string | null = null;
   hits: Hit[] = [];
-  listed = new Map<string, { rows: m.Row[]; hits: { y: number; x: number; w: number; i: number; chip?: number; column?: number }[]; area?: Rect }>();
+  listed = new Map<string, { rows: m.Row[]; hits: RowHit[]; area?: Rect }>();
   terminals: Terminals;
   quit = false;
   private resyncing = false;
@@ -754,7 +755,8 @@ export class App {
       if (r) {
         const c = this.composerOf(st, r);
         if (name === "Tab") { st.editing = null; st.chip = 1; return; }
-        const outcome = c.editor.key(name === "Space" ? " " : name);
+        const draft = this.listed.get(key)?.hits.find(h => h.visual !== undefined && rows[h.i]?.id === r.id);
+        const outcome = draft ? c.editor.keyWrapped(name, draft.w) : c.editor.key(name);
         if (outcome === "submit") this.sendComposer(key, r, c, ctx);
         else if (outcome === "leave") st.editing = null;
         else if (outcome === "refused") this.message = "too long: the composer's size limit";
@@ -1004,6 +1006,7 @@ export class Screen extends Renderable {
       const st = a.state(`${key}#detail`);
       st.sel = hit.i;
       const row = detail.rows[hit.i];
+      if (this.draftClick(`${key}#detail`, row, hit, e)) return;
       if (e.button === 0 && hit.column === undefined && hit.chip === undefined && m.kind(row.item) === "text" && row.has_children && e.x >= hit.x + row.depth * 2 && e.x < hit.x + row.depth * 2 + 2) { st.open[row.id] = !row.expanded; return; }
       if (hit.column !== undefined && e.button === 0) { st.manual = false; a.columnAction(detail.rows[hit.i].item.column_actions[hit.column], ctx, e); return; }
       if (hit.chip !== undefined) st.chip = hit.chip;
@@ -1017,6 +1020,7 @@ export class Screen extends Renderable {
     const st = a.state(key);
     st.sel = hit.i;
     const row = listed!.rows[hit.i];
+    if (this.draftClick(key, row, hit, e)) return;
     if (e.button === 0 && hit.column === undefined && hit.chip === undefined && m.kind(row.item) === "text" && row.has_children && e.x >= hit.x + row.depth * 2 && e.x < hit.x + row.depth * 2 + 2) { st.open[row.id] = !row.expanded; return; }
     if (hit.column !== undefined && e.button === 0) { st.manual = false; a.columnAction(row.item.column_actions[hit.column], ctx, e); return; }
     if (hit.chip !== undefined) st.chip = hit.chip;
@@ -1036,6 +1040,14 @@ export class Screen extends Renderable {
       if (e.button === 2 && Array.isArray(row.item.menu)) a.openOver({ kind: "menu", title: row.item.text ?? "", items: row.item.menu, ctx, sel: 0 });
       else if (e.button === 0) a.panelKey(key, _view, "Enter", ctx);
     }
+  }
+
+  private draftClick(key: string, row: m.Row, hit: RowHit, e: MouseEvent): boolean {
+    if (e.button !== 0 || hit.visual === undefined) return false;
+    const a = this.app, st = a.state(key), c = a.composerOf(st, row);
+    c.editor.cursor = c.editor.layout(hit.w).offset(hit.visual, Math.max(0, e.x - hit.x));
+    st.editing = row.id; st.chip = 0;
+    return true;
   }
 
   private status(buf: OptimizedBuffer, r: Rect) {
@@ -1240,7 +1252,7 @@ function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string, value:
   const facetH = facetLine(a, null, { ...body, h: 3 }, body.y, value, st);
   const headerH = (m.declared(value, st.page, "columns") ?? []).some((c: Json) => typeof c?.label === "string") ? 1 : 0;
   const chrome = facetH + headerH + (facetH + headerH > 0 ? 1 : 0);
-  const listH = Math.max(1, Math.min(Math.floor(body.h / 2), rows.reduce((h, r) => h + rowHeight(r, body.w), 1) + chrome));
+  const listH = Math.max(1, Math.min(Math.floor(body.h / 2), rows.reduce((h, r) => h + rowHeight(r, body.w, st.composers.get(r.id)), 1) + chrome));
   const lw = Math.max(36, Math.floor((body.w * 2) / 5));
   const list: Rect = wide ? { ...body, w: lw } : { ...body, h: listH };
   const detail: Rect = wide ? { x: body.x + lw + 1, y: body.y, w: body.w - lw - 1, h: body.h } : { x: body.x, y: body.y + listH + 1, w: body.w, h: body.h - listH - 1 };
@@ -1272,7 +1284,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     text(buf, area.x, bottom, fit(`${n} of ${total} · PgUp/PgDn${extra} · Tab: details`, area.w), p.color("dim"));
   }
   const rows = rowsOf(value, st);
-  const listed = { rows, hits: [] as { y: number; x: number; w: number; i: number; chip?: number; column?: number }[], area };
+  const listed = { rows, hits: [] as RowHit[], area };
   a.listed.set(key, listed);
   if (!rows.length) {
     // The facet line stays, so a choice that leaves nothing (a facet with 0 items) can be undone with the mouse.
@@ -1300,10 +1312,10 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   st.sel = Math.min(st.sel, rows.length - 1);
   if (!m.selectable(rows[st.sel].item)) { const j = rows.findIndex((r, i) => i >= st.sel && m.selectable(r.item)); st.sel = j >= 0 ? j : rows.findIndex((r) => m.selectable(r.item)); if (st.sel < 0) st.sel = 0; }
   const pinned = rows.filter((r) => r.pinned).length;
-  const line = (i: number, yy: number, limit: number) => {
+  const line = (i: number, yy: number, limit: number, width = area.w) => {
     const r = rows[i];
     const comp: [m.Composer, boolean] | null = m.kind(r.item) === "composer" ? [a.composerOf(st, r), focused && st.editing === r.id] : null;
-    return drawRow(a, buf, { x: area.x, y: yy, w: area.w, h: limit - yy }, r, focused && i === st.sel, st.chip, (x, w, chip, hy, column) => listed.hits.push({ y: hy ?? yy, x, w, i, chip, column }), comp);
+    return drawRow(a, buf, { x: area.x, y: yy, w: width, h: limit - yy }, r, focused && i === st.sel, st.chip, (x, w, chip, hy, column, visual) => listed.hits.push({ y: hy ?? yy, x, w, i, chip, column, visual }), comp);
   };
   for (let i = 0; i < pinned && y < bottom; i++) y += line(i, y, bottom);
   const lineH = y < bottom ? facetLine(a, buf, area, y, value, st) : 0;
@@ -1359,18 +1371,22 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     }
   }
   if ((pinned || lineH || header) && y < bottom) { text(buf, area.x, y, "─".repeat(area.w), p.color("border")); y += 1; }
-  const heights = rows.map((r) => rowHeight(r, area.w));
+  const heights = rows.map((r) => rowHeight(r, area.w, st.composers.get(r.id)));
   // pin: "bottom" rows (feature pin): below the list, never scrolled, at most half of what is left.
   let end = rows.findIndex((r) => r.bottom);
   if (end < 0) end = rows.length;
   if (end < rows.length && bottom - y > 2) {
-    const wanted = heights.slice(end).reduce((n, h) => n + h, 1);
-    const by = bottom - Math.min(wanted, Math.max(2, Math.floor((bottom - y) / 2)));
-    text(buf, area.x, by, "─".repeat(area.w), p.color("border"));
-    for (let i = end, yy = by + 1; i < rows.length && yy < bottom; i++) yy += line(i, yy, bottom);
+    const boxed = m.kind(rows[end].item) === "composer";
+    const wanted = heights.slice(end).reduce((n, h) => n + h, boxed ? 0 : 1);
+    const by = bottom - Math.min(bottom - y, wanted, Math.max(boxed ? 4 : 2, Math.floor((bottom - y) / 2)));
+    if (!boxed) text(buf, area.x, by, "─".repeat(area.w), p.color("border"));
+    for (let i = end, yy = by + (boxed ? 0 : 1); i < rows.length && yy < bottom; i++) yy += line(i, yy, bottom);
     bottom = by;
   }
   const visible = bottom - y;
+  const scrollbar = heights.slice(pinned, end).reduce((n, h) => n + h, 0) > visible && area.w > 1;
+  const listWidth = area.w - (scrollbar ? 1 : 0);
+  if (scrollbar) for (let i = pinned; i < end; i++) heights[i] = rowHeight(rows[i], listWidth, st.composers.get(rows[i].id));
   if (following) {  // selection on a pinned row: keep the list at its end
     let top = end - pinned, used = 0;
     while (top > 0 && used + heights[pinned + top - 1] <= visible) { top--; used += heights[pinned + top]; }
@@ -1382,8 +1398,8 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     while (st.sel >= pinned && used > visible && st.top + pinned < st.sel) { used -= heights[st.top + pinned]; st.top++; }
   }
   st.top = Math.max(0, Math.min(st.top, end - pinned - 1));
-  for (let i = pinned + st.top; i < end && y < bottom; i++) y += line(i, y, bottom);
-  if (end - pinned > visible) {
+  for (let i = pinned + st.top; i < end && y < bottom; i++) y += line(i, y, bottom, listWidth);
+  if (scrollbar) {
     const n = end - pinned;
     const thumb = Math.floor((st.top / Math.max(1, n)) * visible);
     for (let yy = 0; yy < visible; yy++) text(buf, area.x + area.w - 1, bottom - visible + yy, yy === thumb ? "┃" : "│", yy === thumb ? p.color("accent") : p.color("border"));
@@ -1504,8 +1520,8 @@ const textLayout = (r: m.Row, w: number) => {
   return { indent, marker, width: Math.max(0, w - indent - marker) };
 };
 
-const rowHeight = (r: m.Row, w: number) =>
-  m.kind(r.item) === "composer" ? composerHeight(r.item)
+const rowHeight = (r: m.Row, w: number, c?: m.Composer) =>
+  m.kind(r.item) === "composer" ? composerHeight(r.item, w, c)
     : m.kind(r.item) === "message" ? messageLines(r.item, w - r.depth * 2).length
     : m.kind(r.item) === "text" && r.item.format === "markdown" ? Math.max(1, m.markdownLines(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length)
     : m.kind(r.item) === "text" && r.item.wrap === true ? wrapText(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length
@@ -1529,31 +1545,40 @@ function composerButtons(row: Json): { arg: string; value?: Json; send?: boolean
   return out;
 }
 
-const composerHeight = (it: Json) => Math.min(12, Math.max(1, Number.isInteger(it.rows) ? it.rows : 3)) + 1;
+const composerHeight = (it: Json, width: number, c = new m.Composer(it)) =>
+  Math.min(Math.min(12, Math.max(1, Number.isInteger(it.rows) ? it.rows : 3)), c.editor.layout(Math.max(1, width - 2)).rows.length) + 3;
 
-/** A composer: the draft (or placeholder) with a ▌ margin and the cursor, then controls, Send and a key hint. */
-function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected: boolean, chipSel: number, comp: [m.Composer, boolean] | null, hit: (x: number, w: number, chip?: number, y?: number) => void): number {
+/** A composer: rules around a growing, cursor-following soft-wrapped draft, then the existing controls. */
+function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected: boolean, chipSel: number, comp: [m.Composer, boolean] | null, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number) => void): number {
   const p = a.pal;
   const [c, editing] = comp ?? [new m.Composer(it), false];
-  const rowsN = Math.max(1, Math.min(r.h, composerHeight(it)) - 1);
-  const [lines, [cl, cc]] = c.editor.lines();
-  const first = Math.max(0, cl - (rowsN - 1));
+  if (r.w < 2 || r.h <= 0) return 0;
+  const height = Math.min(r.h, composerHeight(it, r.w, c));
+  const rowsN = Math.min(Math.max(1, height - 3), Math.max(0, height - 1));
+  const layout = c.editor.layout(Math.max(1, r.w - 2)), [cl, cc] = layout.cursor;
+  const first = layout.firstVisible(rowsN);
+  text(buf, r.x, r.y, "─".repeat(r.w), p.color(editing ? "accent" : "border"));
   const empty = c.editor.text.length === 0;
   for (let dy = 0; dy < rowsN; dy++) {
-    const y = r.y + dy;
-    text(buf, r.x, y, "▌", editing ? p.color("prompt") : selected ? p.color("border_focus") : p.color("border"));
+    const y = r.y + 1 + dy;
     if (empty && dy === 0) text(buf, r.x + 1, y, fit(clean(it.placeholder ?? "Message"), r.w - 2), p.color("dim"));
-    else if (lines[first + dy] !== undefined) text(buf, r.x + 1, y, fit(lines[first + dy], r.w - 2), p.color("text"));
+    else if (layout.rows[first + dy]) text(buf, r.x + 1, y, draftFit(layout.rows[first + dy].text, r.w - 1), p.color("text"));
     if (editing && first + dy === cl) {
-      const before = [...(lines[cl] ?? "")].slice(0, cc).join("");
       // On an empty draft the cursor sits on the placeholder's first letter, which stays readable.
-      const under = empty ? [...String(it.placeholder ?? "Message")][0] ?? " " : [...(lines[cl] ?? "")][cc] ?? " ";
-      text(buf, r.x + 1 + Math.min(width(before), r.w - 2), y, under, empty ? p.color("dim") : p.color("text"), undefined, TextAttributes.INVERSE);
+      const shown = empty ? String(it.placeholder ?? "Message") : layout.rows[cl].text;
+      let used = 0;
+      const under = [...draftSegmenter.segment(shown)].find(({ segment }) => {
+        const at = used; used += m.markdownWidth(segment); return at === (empty ? 0 : cc);
+      })?.segment ?? " ";
+      const x = r.x + 1 + Math.min(cc, r.w - 2);
+      text(buf, x, y, draftFit(under, r.x + r.w - x), empty ? p.color("dim") : p.color("text"), undefined, TextAttributes.INVERSE);
     }
-    hit(r.x, r.w, undefined, y);
+    hit(r.x + 1, Math.max(1, r.w - 2), undefined, y, undefined, first + dy);
   }
-  if (rowsN >= r.h) return rowsN;
-  const y = r.y + rowsN;
+  const bottom = r.y + 1 + rowsN;
+  if (bottom < r.y + height) text(buf, r.x, bottom, "─".repeat(r.w), p.color(editing ? "accent" : "border"));
+  const y = bottom + 1;
+  if (y >= r.y + height) return height;
   let x = r.x + 1;
   composerButtons(it).forEach((b, j) => {
     const sel = c.values[b.arg];
@@ -1566,10 +1591,22 @@ function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected:
     hit(x, width(label), j + 1, y);
     x += width(label) + 1;
   });
-  const n = lines.length;
+  const n = layout.rows.length;
   const hint = `${n} line${n === 1 ? "" : "s"} · ${it.submit === "C-Enter" ? "Ctrl-Enter send · Enter new line" : "Enter send · Alt-Enter new line"}`;
   if (x + width(hint) < r.x + r.w) text(buf, r.x + r.w - width(hint), y, hint, p.color("dim"));
-  return rowsN + 1;
+  return height;
+}
+
+const draftSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+/** Draft clipping is only for impossibly narrow panes: never add an ellipsis or split a grapheme. */
+function draftFit(s: string, width: number): string {
+  let out = "", used = 0;
+  for (const { segment } of draftSegmenter.segment(s)) {
+    const w = m.markdownWidth(segment);
+    if (used + w > width) break;
+    out += segment; used += w;
+  }
+  return out;
 }
 
 // Current-label styling must precede either label renderer's early return; selection is applied afterwards.
@@ -1581,7 +1618,7 @@ function labelStyle(p: Palette, item: Json, fallback: string | null): [RGBA, num
 }
 
 /** `hit(x, w, chip?, y?)` records a click target; `y` defaults to the row's first line (multi-line rows pass it). */
-export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number) => void, comp: [m.Composer, boolean] | null = null): number {
+export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number) => void, comp: [m.Composer, boolean] | null = null): number {
   const p = a.pal;
   const it = row.item;
   const k = m.kind(it);

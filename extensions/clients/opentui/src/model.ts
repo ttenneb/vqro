@@ -1155,6 +1155,59 @@ export function markdownLines(text: string, width: number): Span[][] {
 
 // ---- composer and multi-line prompts (features composer, multiline) ---------------------------------------------
 
+export interface VisualRow { text: string; start: number; end: number; hard_break: boolean }
+/** Scalar offsets and display cells, shared with ui_model/composer.rs and composer.json. */
+export class ComposerLayout {
+  constructor(public rows: VisualRow[], public cursor: [number, number]) {}
+  firstVisible(height: number) { return Math.max(0, this.cursor[0] - Math.max(0, height - 1)); }
+  offset(row: number, column: number) {
+    row = Math.max(0, Math.min(row, this.rows.length - 1));
+    const line = this.rows[row];
+    let at = line.start, used = 0, last = at;
+    for (const { segment: g } of mdSegmenter.segment(line.text)) {
+      const w = markdownWidth(g);
+      if (column < used + w) return at;
+      last = at; at += [...g].length; used += w;
+    }
+    return this.rows[row + 1] && !this.rows[row + 1].hard_break ? last : line.end;
+  }
+}
+
+/** Word-wrap without normalising spaces; oversized words break only at grapheme boundaries. */
+export function composerLayout(text: string, cursor: number, width: number): ComposerLayout {
+  width = Math.max(1, width);
+  const rows: VisualRow[] = [];
+  let offset = 0;
+  for (const [p, paragraph] of text.split("\n").entries()) {
+    let start = offset, line = "", used = 0, hard_break = p > 0;
+    const gs = [...mdSegmenter.segment(paragraph)].map(g => g.segment);
+    const flush = () => { rows.push({ text: line, start, end: offset, hard_break }); start = offset; line = ""; used = 0; hard_break = false; };
+    for (let i = 0; i < gs.length;) {
+      const whitespace = /^\p{White_Space}+$/u.test(gs[i]);
+      let end = i + 1;
+      if (!whitespace) while (end < gs.length && !/^\p{White_Space}+$/u.test(gs[end])) end++;
+      const wordWidth = gs.slice(i, end).reduce((n, g) => n + markdownWidth(g), 0);
+      if (!whitespace && wordWidth <= width && used > 0 && used + wordWidth > width) flush();
+      for (const g of gs.slice(i, end)) {
+        const w = markdownWidth(g);
+        if (used + w > width && line) flush();
+        line += g; used += w; offset += [...g].length;
+      }
+      i = end;
+    }
+    rows.push({ text: line, start, end: offset, hard_break });
+    offset++;
+  }
+  const at = Math.min(cursor, [...text].length);
+  const row = Math.max(0, rows.findLastIndex(r => r.start <= at));
+  let chars = rows[row].start, column = 0;
+  for (const { segment: g } of mdSegmenter.segment(rows[row].text)) {
+    if (chars + [...g].length > at) break;
+    chars += [...g].length; column += markdownWidth(g);
+  }
+  return new ComposerLayout(rows, [row, column]);
+}
+
 export const DEFAULT_MAX_BYTES = 16 * 1024, MAX_BYTES = 64 * 1024;
 export type Outcome = "edit" | "submit" | "leave" | "refused" | "ignored";
 const utf8 = (s: string) => new TextEncoder().encode(s).length;
@@ -1204,6 +1257,19 @@ export class Editor {
       case "Space": return this.insert(" ");
     }
     return [...key].length === 1 ? this.insert(key) : "ignored";
+  }
+  layout(width: number) { return composerLayout(this.string(), this.cursor, width); }
+  keyWrapped(key: string, width: number): Outcome {
+    if (key === "Up" || key === "Down") {
+      const layout = this.layout(width);
+      if (layout.rows.length > this.text.filter(c => c === "\n").length + 1) {
+        const [row, col] = layout.cursor, target = row + (key === "Up" ? -1 : 1);
+        if (target < 0 || target >= layout.rows.length) return "ignored";
+        this.cursor = layout.offset(target, col);
+        return "edit";
+      }
+    }
+    return this.key(key);
   }
   /** Lines and the cursor's [line, column], for drawing. */
   lines(): [string[], [number, number]] {

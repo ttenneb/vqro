@@ -257,6 +257,16 @@ test("composer", async () => {
   }
 });
 
+test("composer layout uses shared visual rows, scalar click offsets and visual arrows", async () => {
+  for (const c of (await fixture("composer.json")).layout_cases) {
+    const e = new m.Editor(c.text); e.cursor = c.cursor;
+    const outcomes = (c.keys ?? []).map((k: string) => e.keyWrapped(k, c.width));
+    const layout = e.layout(c.width);
+    expect({ rows: layout.rows, cursor: layout.cursor, offset: e.cursor, outcomes,
+      clicks: (c.clicks ?? []).map(([r, col]: number[]) => layout.offset(r, col)), first: layout.firstVisible(c.height ?? 3) }, c.name).toEqual(c.expect);
+  }
+});
+
 // Exercise real drawRow and Palette without installing/starting the optional native renderer.
 // Opaque stand-in colours/bits check symbolic palette roles and attribute forwarding only.
 const attributes = { NONE: 0, BOLD: 1, INVERSE: 2, UNDERLINE: 4, ITALIC: 8 };
@@ -269,6 +279,45 @@ function mockRenderer() {
     },
   }));
 }
+
+test("composer renderer grows, scrolls, draws graphemes and maps wrapped clicks without sending", async () => {
+  mockRenderer();
+  const { App, Screen, drawRow } = await import("./app");
+  const { Palette } = await import("./theme");
+  for (const source of ["abcdefghijklmnopqrstuvwx", "界界 é 👩‍💻 #️ fin", ""]) {
+    const screen = new Screen({} as any, {});
+    const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;
+    a.pal = new Palette({}, false);
+    const it = { type: "composer", id: "c", rows: 3, prefill: source, placeholder: "Message Pi…" };
+    const row = m.rows({ items: [it] })[0], c = new m.Composer(it);
+    const writes: { s: string; x: number; y: number; attr: number }[] = [], hits: any[] = [];
+    const buf = { drawText: (s: string, x: number, y: number, _fg: any, _bg: any, attr: number) => writes.push({ s, x, y, attr }), fillRect() {} };
+    const draw = () => {
+      writes.length = 0; hits.length = 0;
+      return drawRow(a, buf as any, { x: 0, y: 0, w: 10, h: 20 }, row, true, 0,
+        (x, w, chip, y = 0, column, visual) => hits.push({ x, w, chip, y, column, visual, i: 0 }), [c, true]);
+    };
+    const layout = c.editor.layout(8), height = draw();
+    expect(height).toBe(Math.min(3, layout.rows.length) + 3);
+    expect(writes.filter(w => w.s === "─".repeat(10)).length).toBe(2);
+    if (source) expect(writes.some(w => w.s.includes("…"))).toBe(false);
+    else expect(writes.some(w => w.s.includes("Message"))).toBe(true);
+    expect(writes.some(w => w.attr === attributes.INVERSE && w.y === Math.min(3, layout.rows.length))).toBe(true);
+    const st = a.state("p"); st.composers.set("c", c); st.editing = "c";
+    a.ws.entries.set("view/p", { kind: "panel", items: [it] });
+    a.listed.set("p", { rows: [row], hits, area: { x: 0, y: 0, w: 10, h: 20 } });
+    const hit = hits.find(h => h.visual !== undefined);
+    const expected = layout.offset(hit.visual, 2);
+    (screen as any).click("p", "p", { button: 0, x: hit.x + 2, y: hit.y }, {});
+    expect(c.editor.cursor).toBe(expected);
+    expect(st.editing).toBe("c"); expect(a.message).not.toContain("running");
+    c.editor.cursor = 0; draw();
+    expect(hits.find(h => h.visual !== undefined).visual).toBe(0);
+    c.editor.cursor = c.editor.text.length; c.editor.insert(" more more more more more"); draw();
+    const bottom = c.editor.layout(8).cursor[0];
+    expect(hits.filter(h => h.visual !== undefined).at(-1).visual).toBe(bottom);
+  }
+});
 
 test("reveal opens nested rows, switches pages and reports hidden or unknown targets", async () => {
   mockRenderer();
