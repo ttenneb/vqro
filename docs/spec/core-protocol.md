@@ -298,7 +298,9 @@ splits retain existing client allocation/rounding.
 A split may optionally delegate user resizing with exactly `resize: {"command":"name"}` (a nonempty
 command name). Clients invoke the available command instead of committing the layout, with
 `args.sizes` (the proposed complete sizes array), `args.context.{layout,layout_version,path}` (the split
-path, not a pane path), and `args.divider_index`. The command owns the transaction, under the ordinary
+path, not a pane path), and `args.divider_index`. A handler must validate the source version: reject a
+stale absolute proposal with a visible conflict, or re-resolve a relative operation against current state;
+never stamp stale sizes with a newer version. The command owns the transaction, under the ordinary
 invocation proof/principal; this lets extensions update related layouts and settings in one Undo.
 Absent or unavailable commands use the normal raw layout write. Never fall back after a handler's
 conflict, refusal, timeout or indeterminate result. Dragging preserves fixed entries as `{"cells":N}`;
@@ -310,10 +312,18 @@ The bundled sidebar stores its width in `doc/settings/sidebar.width` (columns, d
 editing in Settings → Sidebar, and uses this delegation to resize every visible-sidebar layout and the
 setting in one transaction. New workspace and Scratch layouts use the same width. Its one-time startup
 migration (`sidebar: fixed width`) converts sidebar ratios to 30 cells (or an already saved width) in one
-undoable transaction, preserving all other tree content; Undo restores the exact ratios. No connected
-viewport dimensions are currently published, so migration does not guess a window's width. Autonomous
-observation also propagates raw resizes from older clients, but their two-transaction fallback cannot
-promise the modern single-Undo behaviour.
+undoable conversion transaction, preserving all other tree content. A durable marker at
+`doc/sidebar/fixed-width-migration` is written in its own preceding transaction. Undo restores the exact
+ratios but retains that marker, so restart cannot silently convert again. Settings reports "using
+per-workspace sizes" and offers an explicit "Convert to one width" action; unrelated preference edits
+and reconciliation never convert ratio splits. No connected viewport dimensions are currently published,
+so migration does not guess a window's width.
+
+Autonomous observation also propagates old raw client drags: only core-attributed `client:*` transactions
+with note `resize` may adopt a changed width. Extension-created frames instead converge to the saved
+setting and cannot roll it back. Listener conflicts retain a guarded raw-resize intent through `missed`
+retries; resync without known intent converges fixed sidebar layouts to the setting. This older-client
+two-transaction fallback cannot promise modern single-Undo behaviour.
 
 A successful **durable** apply or revert has persisted the candidate through a unique temporary file in the same directory,
 then the platform's **durable replace**: on Unix file sync, rename, then directory sync (implemented); on Windows file

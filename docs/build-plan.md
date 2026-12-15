@@ -994,7 +994,11 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   retain raw resizing; invoked handlers never fall through to a second effect after refusal or uncertainty.
 - Sidebar Settings offers a typed column width (default 30). New workspace/Scratch frames use it; resizes
   update source, setting and other layouts in one transaction and one default Undo. Startup ratio migration
-  is separately undoable. Parent approved default 30 instead of adding a viewport-report API for migration.
+  is separately undoable, with a preceding durable marker that survives Undo/restart and an explicit
+  Settings conversion action for restored ratios. Parent approved default 30 instead of a viewport API.
+- Review regressions require current source versions (relative keys refresh/recompute), retain guarded raw
+  resize intent through real listener conflict/missed retries, and repair stale extension-created frames
+  toward the setting instead of allowing those frames to roll back the global width.
 - RED core/TUI/OpenTUI tests failed on the frozen predecessor as expected. Targeted native and shared-client
   tests pass; the private workspace TUI integration passes 22 checks including migration/revert, default Undo
   and restart persistence. Python policy suites pass; final clean-pin gates and rendered evidence are external

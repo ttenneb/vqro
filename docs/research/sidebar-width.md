@@ -20,8 +20,26 @@ cannot promise modern single-Undo behaviour. No sidebar identifiers are interpre
 
 The proposal suggested measuring the currently connected window. `client.list` has no viewport dimensions.
 Rather than add a new reporting API for a one-time migration, ui-owner approved 30 columns (or an already
-stored width). Startup migration is one transaction, `sidebar: fixed width`; it changes only sidebar split
-sizes/resize declarations and the width preference. It is not rerun in reaction to Undo events.
+stored width). Startup conversion is one undoable transaction, `sidebar: fixed width`; it changes only
+sidebar split sizes/resize declarations and the width preference. A durable migration marker is committed
+separately FIRST (parent correction after review), so Undo of conversion leaves it intact. Restart, resync
+and unrelated preference edits never re-convert ratios. Settings reports per-workspace sizes and offers
+an explicit conversion action when the saved choice is ratios.
+
+## Review recovery fixes
+
+- Absolute resize proposals require the exact source `layout_version`; stale drags receive conflict.
+  Relative keys let that conflict reach `panes.resize`, which refreshes and recomputes the next step.
+- Observer conflicts keep the raw client intent with its preference version until the real SDK's
+  `missed` retry. A newer preference supersedes it; an unknown gap converges fixed layouts to settings.
+- Only core-attributed `client:*` writes with explicit note `resize` can change the global preference.
+  A stale extension-created workspace frame is repaired to the setting, never adopted as a user resize.
+- Ratio layouts are excluded from ordinary reconciliation. Only first conversion or the explicit
+  Settings action converts them. No autonomous write fights migration Undo, including after restart.
+
+`tests/test_sidebar_width_review.py` reproduces all four review findings RED on the original pin;
+its independent panes/sidebar caches and real `Extension._listen` path cover production retry semantics.
+The private TUI integration uses sidebar publication transitions as Undo-observer fences, not fixed sleeps.
 
 ## Geometry
 

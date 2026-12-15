@@ -19,13 +19,13 @@ class WidthCore(Core):
         self.transactions = []
         self.conflict_once = False
 
-    def apply(self, ops, note):
+    def apply(self, ops, note, **kwargs):
         if self.conflict_once:
             self.conflict_once = False
             self.entries["layout/b"]["version"] += 1
             raise vqro_ext.VqroError("changed", "conflict")
         before = copy.deepcopy(self.entries)
-        result = super().apply(ops, note)
+        result = super().apply(ops, note, **kwargs)
         self.transactions.append((note, copy.deepcopy(ops), before))
         return result
 
@@ -87,7 +87,7 @@ class SidebarWidth(unittest.TestCase):
         module["width_cmd"]({"text": "30"})  # install the generic resize hook, as migration does
         before = copy.deepcopy(core.entries)
         core.transactions.clear()
-        module["resize_cmd"]({"sizes": [{"cells": 46}, 70], "context": {"layout": "a", "path": []}})
+        module["resize_cmd"]({"sizes": [{"cells": 46}, 70], "context": {"layout": "a", "path": [], "layout_version": core.version("layout/a")}})
         self.assertEqual(len(core.transactions), 1)
         self.assertEqual({op["key"] for op in core.transactions[0][1]}, {PREFS, "layout/a", "layout/b"})
         self.assertEqual(core.value("layout/a")["sizes"], [{"cells": 46}, 70])
@@ -103,7 +103,7 @@ class SidebarWidth(unittest.TestCase):
         module["width_cmd"]({"text": "30"})
         core.value("layout/a")["sizes"][0] = {"cells": 39}
         core.transactions.clear()
-        module["on_event"]("entries", {"changes": [{"key": "layout/a"}]})
+        module["on_event"]("entries", {"author": "client:123", "note": "resize", "changes": [{"key": "layout/a"}]})
         self.assertEqual(len(core.transactions), 1)
         self.assertEqual(core.value(PREFS)["width"], 39)
         self.assertEqual(core.value("layout/b")["sizes"][0], {"cells": 39})

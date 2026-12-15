@@ -137,13 +137,26 @@ try:
     check("extensions ready", bool(ready))
     def layout(name):
         return call("workspace.get", {"key": "layout/"+name})["value"]
+    def width_rows():
+        return call("workspace.snapshot").get("live", {}).get("settings.page.sidebar", {}).get("items", [])
+    def using_ratios():
+        return any("using per-workspace sizes" in row.get("text", "") for row in width_rows())
+    def shown_width(width):
+        return any(row.get("command") == "sidebar.width" and row.get("prefill") == str(width) for row in width_rows())
+    wait(lambda: width_rows() and not using_ratios())
     migrations = [t for t in call("workspace.history", {"limit": 100})["txns"] if t.get("note") == "sidebar: fixed width"]
     check("all sidebar ratios migrate in one transaction", len(migrations) == 1 and
           all(layout(n)["sizes"][0] == {"cells": 30} for n in ("main", "legacy")))
     call("workspace.revert", {"txn": migrations[0]["id"]})
-    time.sleep(.3)
-    check("migration Undo restores exact original trees and stays undone", all(layout(n) == legacy for n in ("main", "legacy")))
-    run("sidebar.width", text="30")
+    check("migration Undo restores exact original trees after observer publication", bool(wait(using_ratios)) and
+          all(layout(n) == legacy for n in ("main", "legacy")))
+    call("core.shutdown"); core.wait(timeout=10)
+    core = subprocess.Popen([VQRO, "serve", "--fake"], env=ENV, stdout=open(f"{R}/migration-restart.log", "w"), stderr=subprocess.STDOUT)
+    wait(lambda: os.path.exists(ENV["VQRO_SOCKET"]), 10)
+    wait(lambda: "sidebar.convert_width" in {c["name"] for c in call("command.list")["commands"]}, 30)
+    check("migration Undo remains respected after restart", bool(wait(using_ratios)) and
+          all(layout(n) == legacy for n in ("main", "legacy")))
+    run("sidebar.convert_width")
     call("workspace.apply", {"ops": [{"op": "delete", "key": "layout/legacy"}]})
     a, b = f"{R}/a", f"{R}/b"
     run("tabs.open")
@@ -200,12 +213,13 @@ try:
     # A delegated resize is one human-principal transaction, not an autonomous propagation after a raw write.
     before_width = {k: e["value"] for k, e in call("workspace.snapshot")["entries"].items()
                     if k.startswith("layout/") or k == "doc/settings/sidebar"}
-    resized = run("sidebar.resize", sizes=[{"cells": 41}, 79], context={"layout": la, "path": []})
+    resized = run("sidebar.resize", sizes=[{"cells": 41}, 79], context={"layout": la, "path": [], "layout_version": call("workspace.get", {"key": "layout/"+la})["version"]})
     changed = {c["key"] for c in resized["changes"]}
     check("one resize changes the setting and every sidebar layout", changed == set(before_width) and
           all(e["value"]["sizes"][0] == {"cells": 41} for k, e in call("workspace.snapshot")["entries"].items() if k.startswith("layout/")))
+    wait(lambda: shown_width(41))  # publication transition fences the sidebar observer, not just a snapshot
     run("vqro.revert")
-    time.sleep(.3)
+    wait(lambda: shown_width(30))
     after_undo = {k: e["value"] for k, e in call("workspace.snapshot")["entries"].items() if k in before_width}
     check("one default Undo restores source, other layouts and setting exactly", after_undo == before_width)
     run("sidebar.width", text="43")

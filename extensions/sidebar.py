@@ -52,6 +52,8 @@ from vqro_views import ended, title, unknown_since, view_resource
 ext = Extension("sidebar", event_types=["entries", "resource", "resource.removed", "provider", "view.content"],
                 view_content={"names": ["workspaces", "agents.terminal_status"]})
 PREFS = "doc/settings/sidebar"
+WIDTH_MIGRATION = "doc/sidebar/fixed-width-migration"
+pending_width = [None]  # raw client resize intent retained across the SDK listener's missed/conflict retry
 LAYOUT_KEYS = ("layout/", "doc/layout/")  # tabs and their layouts' titles
 # One tree: workspace → worktree → tab → pane (+ "Not in a tab"). Each level can be hidden; its children
 # then move up. `stray`: terminals in no workspace folder and no tab.
@@ -789,6 +791,8 @@ def option_rows():
              {"type": "toggle", "text": "Hide detached", "checked": bool(wt["hide_detached"]), "detail": "no branch checked out",
               "command": "sidebar.worktrees", "args": {"key": "hide_detached", "value": not wt["hide_detached"]}},
              {"type": "header", "text": "Size"},
+             *([{"type": "text", "text": "Sidebar width: using per-workspace sizes", "style": "dim"},
+                {"text": "Convert to one width", "command": "sidebar.convert_width"}] if ratio_layouts() else []),
              {"text": "Width (columns)", "detail": str(sidebar_width()), "command": "sidebar.width",
               "input": "Sidebar width in columns (1–65535)", "prefill": str(sidebar_width())},
              {"type": "toggle", "text": "Split into pages", "checked": bool((ext.value(PREFS) or {}).get("pages")),
@@ -881,24 +885,21 @@ def refresh_worker():
 
 @ext.on_event
 def on_event(t, d):
-    if t == "entries":
-        # Older clients still commit raw resizes. Observe only changed fixed widths, never tab selections
-        # or workspace switches. Modern clients use sidebar.resize for a single attributed Undo.
-        changes = d["changes"]
-        with ext.cache_lock:
-            width = sidebar_width()
-            saved = (ext.value(PREFS) or {}).get("width")
-            requested = width if type(saved) is int and any(c["key"] == PREFS for c in changes) else None
-            if requested is None:
-                for c in changes:
-                    root = ext.value(c["key"]) if c["key"].startswith("layout/") else None
-                    sizes = root.get("sizes") if isinstance(root, dict) and has_sidebar(root) else None
-                    cell = sizes[0].get("cells") if sizes and isinstance(sizes[0], dict) else None
-                    if type(cell) is int and cell != width:
-                        requested = cell
+    if t == "entries" and any(c["key"] == PREFS or c["key"].startswith("layout/") for c in d["changes"]):
+        # Core attribution and the client's explicit resize note distinguish old raw drags from stale
+        # extension-created frames. Only the former may adopt a new global width.
+        if d.get("author", "").startswith("client:") and d.get("note") == "resize" and not d.get("reverts"):
+            with ext.cache_lock:
+                for c in d["changes"]:
+                    width = fixed_width(ext.value(c["key"])) if c["key"].startswith("layout/") else None
+                    if width is not None and width != sidebar_width():
+                        pending_width[0] = {"key": c["key"], "width": width, "prefs_version": ext.version(PREFS)}
                         break
-        if requested is not None:
-            set_width(requested)
+        reconcile_width()
+    elif t == "missed":
+        # The SDK retries listener conflicts as missed, after its cache has caught up. Unknown lost
+        # intent converges to the saved setting; a known raw drag keeps its guarded intent.
+        reconcile_width()
     if t in ("resource", "resource.removed", "provider", "missed") or (t == "view.content" and d.get("view") in ("workspaces", "agents.terminal_status")) \
             or (t == "entries" and any(c["key"] in (PREFS, "workspace/active") or c["key"].startswith(LAYOUT_KEYS)
                                        for c in d["changes"])):
@@ -910,7 +911,18 @@ def sidebar_width():
     return width if type(width) is int and 1 <= width <= 65535 else 30
 
 
-def width_ops(width, source=None):
+def fixed_width(root):
+    sizes = root.get("sizes") if isinstance(root, dict) and has_sidebar(root) else None
+    width = sizes[0].get("cells") if sizes and isinstance(sizes[0], dict) else None
+    return width if type(width) is int and 1 <= width <= 65535 else None
+
+
+def ratio_layouts():
+    with ext.cache_lock:
+        return [key for key, e in ext.entries.items() if key.startswith("layout/") and has_sidebar(e["value"]) and fixed_width(e["value"]) is None]
+
+
+def width_ops(width, source=None, *, convert=False, expected_prefs=None):
     """One coherent snapshot of every value and its CAS version; never hold the cache lock over RPC.
 
     `source` is the client's proposed split sizes. The source and the global preference belong to the
@@ -919,18 +931,23 @@ def width_ops(width, source=None):
     with ext.cache_lock:
         prefs = copy.deepcopy(ext.value(PREFS) or {})
         version = ext.version(PREFS)
+        if expected_prefs is not None and version != expected_prefs:
+            raise VqroError("sidebar width changed", "conflict")
         layouts = [(k, e["version"], copy.deepcopy(e["value"])) for k, e in ext.entries.items() if k.startswith("layout/")]
         if source:
-            root = next((root for key, _, root in layouts if key == source[0]), None)
-            if root is None or not has_sidebar(root) or len(source[1]) != len(root["children"]):
+            entry = next(((ver, root) for key, ver, root in layouts if key == source[0]), None)
+            if entry is None or entry[0] != source[2]:
+                raise VqroError("sidebar layout changed; resize again", "conflict")
+            root = entry[1]
+            if not has_sidebar(root) or len(source[1]) != len(root["children"]):
                 raise VqroError("the sidebar divider moved", "conflict")
     ops = []
     if prefs.get("width") != width:
         prefs["width"] = width
         ops.append({"op": "set", "key": PREFS, "value": prefs, "expect": version})
     for key, ver, root in layouts:
-        if not has_sidebar(root):
-            continue
+        if not has_sidebar(root) or not convert and fixed_width(root) is None:
+            continue  # an undone migration is a saved choice, not an inconsistency to repair
         before = copy.deepcopy(root)
         if source and key == source[0]:
             root["sizes"] = copy.deepcopy(source[1])
@@ -944,21 +961,58 @@ def width_ops(width, source=None):
     return ops
 
 
-def set_width(width, note="sidebar: width", source=None):
+def set_width(width, note="sidebar: width", *, convert=False):
     def attempt():
-        ops = width_ops(width, source)
+        with ext.cache_lock:
+            wanted = sidebar_width() if width is None else width
+            expected = ext.version(PREFS) if width is None else None
+        ops = width_ops(wanted, convert=convert, expected_prefs=expected)
         return ext.apply(ops, note) if ops else {}
     return ext.retrying(attempt, attempts=8)
 
 
-def migrate_width():
-    # Startup only: Undo of this transaction must leave the original ratios alone, even after entries events.
+def reconcile_width():
     with ext.cache_lock:
-        migrate = any(has_sidebar(e["value"]) and not isinstance((e["value"].get("sizes") or [None])[0], dict)
-                      for k, e in ext.entries.items() if k.startswith("layout/"))
-        width = sidebar_width()
-    if migrate:
-        return set_width(width, "sidebar: fixed width")
+        wanted = sidebar_width()
+        if not pending_width[0] and not any(k.startswith("layout/") and fixed_width(e["value"]) not in (None, wanted) for k, e in ext.entries.items()):
+            return {}  # ordinary tab/setting edits and an all-ratio Undo need no policy write or clone
+    def attempt():
+        with ext.cache_lock:
+            version, wanted = ext.version(PREFS), sidebar_width()
+            intent = pending_width[0]
+            if not intent and not any(k.startswith("layout/") and fixed_width(e["value"]) is not None for k, e in ext.entries.items()):
+                return {}  # do not recreate a preference removed by Undo of an all-ratio migration
+            if intent and version == intent["prefs_version"] and fixed_width(ext.value(intent["key"])) == intent["width"]:
+                wanted = intent["width"]
+        ops = width_ops(wanted, expected_prefs=version)
+        result = ext.apply(ops, "sidebar: width") if ops else {}
+        with ext.cache_lock:
+            if pending_width[0] == intent:
+                pending_width[0] = None
+        return result
+    return ext.retrying(attempt, attempts=8)
+
+
+def migrate_width(force=False):
+    if not ratio_layouts():
+        return {}
+    def mark():
+        with ext.cache_lock:
+            if not ratio_layouts() or ext.value(WIDTH_MIGRATION) is not None:
+                return False
+            version = ext.version(WIDTH_MIGRATION)
+        # Deliberately BEFORE and separate from conversion: Undo of conversion must leave evidence
+        # that it already ran, including after restart. A failed conversion stays explicitly recoverable.
+        ext.apply([{"op": "set", "key": WIDTH_MIGRATION, "value": {"version": 1}, "expect": version}], "sidebar: width migration marker")
+        return True
+    first = ext.retrying(mark, attempts=8)
+    if first or force:
+        return set_width(None, "sidebar: fixed width", convert=True)
+
+
+@ext.command("sidebar.convert_width", "Convert per-workspace sidebar sizes to one fixed width")
+def convert_width_cmd(_args):
+    return migrate_width(force=True)
 
 
 def parse_width(value):
@@ -984,11 +1038,13 @@ def resize_cmd(args):
         raise VqroError("the sidebar divider moved", "conflict")
     width = parse_width(sizes[0].get("cells"))
     key = "layout/" + str(ctx.get("layout", ""))
-
-    def attempt():
-        ops = width_ops(width, (key, sizes))
-        return ext.apply(ops, "sidebar: resize") if ops else {}
-    return ext.retrying(attempt, attempts=8)
+    version = ctx.get("layout_version")
+    if type(version) is not int or version <= 0:
+        raise VqroError("sidebar resize needs its source layout_version", "invalid")
+    # An absolute proposal is never replayed against a newer source. Relative keys receive conflict
+    # and re-resolve via panes.resize's existing fresh/retry loop; a drag displays the conflict.
+    ops = width_ops(width, (key, sizes, version))
+    return ext.apply(ops, "sidebar: resize") if ops else {}
 
 
 def has_sidebar(root):

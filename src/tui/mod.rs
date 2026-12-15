@@ -233,6 +233,7 @@ enum Msg {
 /// Where things were drawn last frame, for mouse hit-testing.
 #[derive(Default)]
 struct Hit {
+    source: (Option<String>, Option<u64>),
     leaves: Vec<(String, Rect, Rect)>,
     /// Layout path of each leaf, aligned with `leaves`.
     leaf_paths: Vec<Vec<usize>>,
@@ -264,6 +265,7 @@ struct Drag {
     div: Divider,
     sizes: Vec<u16>,
     moved: bool,
+    source: (Option<String>, Option<u64>), // the layout/version whose geometry was captured at press
 }
 
 /// A left press on a tab chip, for the `mouse.drag` tab gesture: (tab group path, tab index).
@@ -3175,7 +3177,7 @@ impl App {
                 if button == MouseButton::Left {
                     if let Some(div) = self.hit.dividers.iter().find(|d| on_divider(d, pos)).cloned() {
                         let sizes = div.children.iter().map(|r| if div.side_by_side { r.width } else { r.height }).collect();
-                        self.drag = Some(Drag { div, sizes, moved: false });
+                        self.drag = Some(Drag { div, sizes, moved: false, source: self.hit.source.clone() });
                         return true;
                     }
                     if let Some((_, item, ctx)) = self.hit.buttons.iter().find(|(r, _, _)| r.contains(pos)).cloned() {
@@ -3594,13 +3596,18 @@ impl App {
             return; // a press/release must not persist a temporarily shrunken requested width
         }
         let Some((name, mut root)) = self.active_layout() else { return };
+        if d.source.0.as_deref() != Some(name.as_str()) {
+            self.overrides.remove(&d.div.path);
+            self.message = "layout changed; resize again".into();
+            return;
+        }
         let Some(node) = node_at_mut(&mut root, &d.div.path) else { return };
         let old_sizes = node["sizes"].as_array().cloned().unwrap_or_default();
         let sizes = crate::ui_model::split::resized(&old_sizes, &d.sizes, d.div.index);
         let command = node["resize"]["command"].as_str().map(String::from)
             .filter(|name| self.ws.commands.get(name).is_some_and(|c| c["available"] == true));
         let key = format!("layout/{name}");
-        let expect = self.ws.versions.get(&key).copied();
+        let expect = d.source.1;
         if let Some(command) = command {
             self.overrides.remove(&d.div.path); // a refused/uncertain callback must not strand preview geometry
             self.invoke(&command, json!({"sizes": sizes, "divider_index": d.div.index,
@@ -3709,7 +3716,7 @@ impl App {
         let pal = if self.ws.safe_mode { Palette::default() } else { Palette::from_theme(self.ws.entries.get(theme::ENTRY)) };
         let icons = Icons::new(if self.ws.safe_mode { None } else { self.ws.entries.get(icons::ENTRY) }, self.nerd_icons());
         let [main, status] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
-        let mut hit = Hit::default();
+        let mut hit = Hit { source: self.active_layout_key(), ..Hit::default() };
         // Only a focused terminal's cursor carries its program's shape; anything else gets the user's default.
         self.cursor_style = CursorShape::Default;
         match self.active_layout() {
@@ -4667,13 +4674,19 @@ mod tests {
             if delegated { app.ws.commands.insert("example.resize".into(), json!({"available":true})); }
             let div = Divider { path:vec![], index:0, side_by_side:true, parent:Rect::new(0,0,120,10),
                 children:vec![Rect::new(0,0,30,10), Rect::new(30,0,90,10)] };
-            app.drag = Some(Drag { div:div.clone(), sizes:vec![30,90], moved:false });
+            app.hit.source = (Some("main".into()), Some(7));
+            app.hit.dividers = vec![div];
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 29, 0);
             app.drag_to(Position::new(29, 0));
             app.end_drag();
             assert!(incoming.try_recv().is_err(), "an unmoved divider writes nothing");
             assert!(app.overrides.is_empty());
-            app.drag = Some(Drag { div, sizes:vec![30,90], moved:false });
+            // The hit geometry still names version 7, even if an event precedes the next draw.
+            app.ws.versions.insert("layout/main".into(), 8);
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 29, 0);
             app.drag_to(Position::new(36, 0));
+            // Events during a drag must not stamp old geometry with a newer version either.
+            app.ws.entries.get_mut("layout/main").unwrap()["sizes"][1] = json!(99);
             app.end_drag();
             let request = tokio::time::timeout(std::time::Duration::from_secs(2), incoming.recv()).await.unwrap().unwrap();
             let Incoming::Request { method, params, .. } = request else { panic!("resize request") };
@@ -4686,6 +4699,7 @@ mod tests {
             } else {
                 assert_eq!(method, "workspace.apply");
                 assert_eq!(params["ops"][0]["value"]["sizes"], json!([{"cells":37},83]));
+                assert_eq!(params["ops"][0]["expect"], 7);
             }
         }
     }
