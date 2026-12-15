@@ -26,7 +26,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError  # noqa: E402
-from vqro_display import label, key_labels
+from vqro_display import label, key_labels, plain
 from settings_catalogue import CATEGORIES, CATEGORY, PURPOSE, WHEN_OFF
 from vqro_extension_names import projected_extension_key
 
@@ -111,6 +111,20 @@ def manifest_text(manifest, key, fallback=""):
 
 def info_row(text, style=None):
     return {"type": "text", "text": label(text, 8192), "wrap": True, "focusable": True, "style": style}
+
+
+def manifest_chunks(text):
+    """Bound control-safe UTF-8 bytes before the 8 KiB row clamp; never split a character."""
+    chunk, width = [], 0
+    for char in plain(text):
+        size = len(char.encode("utf-8"))
+        if width + size > 4096:
+            yield "".join(chunk)
+            chunk, width = [], 0
+        chunk.append(char)
+        width += size
+    if chunk:
+        yield "".join(chunk)
 
 
 def time_text(at_ms):
@@ -407,7 +421,7 @@ def ext_rows(states, commands=None, *, only=None, include_technical=False):
             metadata["items"] += [kv("Legacy alias", alias) for alias in state.get("aliases") or [] if alias != name]
             declaration = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
             metadata["items"].append({"id": "manifest", "text": "Manifest declarations", "expanded": False,
-                                      "children": [info_row(declaration[i:i+4096]) for i in range(0, len(declaration), 4096)]})
+                                      "children": [info_row(chunk) for chunk in manifest_chunks(declaration)]})
             sections = [needs_page(states, deps), used_by_page(states, deps), provides_page(manifest), runtime_page(state, status), metadata]
             technical = [{"id": "technical/" + p["title"].split()[0].lower(), "text": p["title"], "expanded": False,
                           "children": p["items"]} for p in sections]

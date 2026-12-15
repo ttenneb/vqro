@@ -133,12 +133,25 @@ class SettingsTests(unittest.TestCase):
 
     def test_requested_manifest_is_chunked_without_truncating_fields(self):
         import json
-        module=load();ext=module["ext"]
-        ext.states["broken"]["manifest"]["long-field"]="x"*12000
-        popup=module["more"]({"name":"broken","popup":True})["client"]["popup"]["view"]
-        metadata=next(r for r in ext.published[popup]["items"] if r.get("text")=="Compatibility & metadata")
-        declaration=next(r for r in metadata["children"] if r["text"]=="Manifest declarations")
-        self.assertEqual("".join(r["text"] for r in declaration["children"]),json.dumps(ext.states["broken"]["manifest"],ensure_ascii=False,sort_keys=True))
+        vectors=[("ASCII","x"*12000),("CJK","漢"*6000),("ZWJ","👩‍💻"*1200),
+                 ("combining","e\u0301"*6000),("mixed","漢👩‍💻e\u0301"*650)]
+        for case,value in vectors:
+            with self.subTest(case=case):
+                module=load();ext=module["ext"]
+                ext.states["broken"]["manifest"]["long-field"]=value
+                source=json.dumps(ext.states["broken"]["manifest"],ensure_ascii=False,sort_keys=True).encode()
+                self.assertLess(len(source),32768,"the Unicode vector is a valid-size manifest")
+                popup=module["more"]({"name":"broken","popup":True})["client"]["popup"]["view"]
+                metadata=next(r for r in ext.published[popup]["items"] if r.get("text")=="Compatibility & metadata")
+                module["more"]({"name":"broken","section":"compatibility","open":True})
+                row=next(r for r in ext.published["settings"]["pages"][0]["items"] if r["text"]=="broken")
+                more=next(r for r in row["detail_panel"]["items"] if r.get("id")=="more")
+                inline=next(r for r in more["children"] if r["id"]=="technical/compatibility")
+                for path in (metadata,inline):
+                    declaration=next(r for r in path["children"] if r["text"]=="Manifest declarations")
+                    chunks=[r["text"].encode() for r in declaration["children"]]
+                    self.assertEqual(b"".join(chunks),source,"both popup and inline paths retain exact UTF-8")
+                    self.assertTrue(all(len(chunk)<=4096 for chunk in chunks))
 
     def test_lazy_section_capacity_refusal_is_published_and_has_complete_popup_alternative(self):
         module=load();ext=module["ext"]
