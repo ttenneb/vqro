@@ -122,6 +122,12 @@ class Root:
                                                               "kind": "provider", "default": herdr}},
             {"op": "set", "key": "extension/tmux", "value": {"argv": ["/usr/bin/env", "PATH=", PTMUX, "--tmux", "/usr/bin/tmux", "--name", "tmux"],
                                                              "kind": "provider", "enabled": True, "default": not herdr}}]})
+        if os.environ.get("VQRO_E2E_DELAY_AGENTS") == "1":
+            # Reproduce a slow UI provider without slowing or changing production code.
+            agents = self.call("workspace.snapshot")["entries"]["extension/agents"]["value"]
+            self.call("workspace.apply", {"ops": [{"op": "set", "key": "extension/agents", "value": dict(agents,
+                argv=[python(), "-c", "import runpy,sys,time; time.sleep(4); runpy.run_path(sys.argv[1], run_name='__main__')",
+                      f"{self.r}/ext/agents.py"])}]})
         self.call("command.invoke", {"name": "vqro.safe_mode", "args": {"on": False}})
         return self.wait(lambda: all(self.call("workspace.snapshot")["providers"].get(n, {}).get("state") == "connected"
                                      for n in ("herdr", "tmux")), 40)
@@ -222,7 +228,8 @@ def scenario(root):
     """The same workspace, built only through public commands. Returns a note of anything that could not be done."""
     c = root.call
     snap = lambda: c("workspace.snapshot")
-    commands = ("tabs.open", "tabs.rename", "panes.split", "sidebar.toggle", "pi.new", "tabs.set")
+    # The fixture asks for the native agent panel, not the launcher's legitimate terminal fallback.
+    commands = ("tabs.open", "tabs.rename", "panes.split", "sidebar.toggle", "pi.new", "tabs.set", "agents.show")
     if not root.wait(lambda: set(commands) <= {x["name"] for x in c("command.list")["commands"] if x.get("available")}, 40):
         return "extension commands never became available"
     native = [python(), os.path.join(REPO, "tests/fixtures/fake_pi.py"), "--bridge-e2e"]
@@ -258,7 +265,17 @@ def scenario(root):
         return "the sidebar never published rows"
     if not root.wait(lambda: any((((r.get("data") or {}).get("agent") or {}).get("caps")) for r in snap()["resources"] if r["kind"] == "agent"), 20):
         return "the agent never declared its capabilities"
-    time.sleep(2)  # nothing to observe: let late facts (titles, cwd, agent metadata) land before the capture
+    def client_ready():
+        observed = snap()
+        agents = [r for r in observed["resources"] if r["kind"] == "agent" and r.get("available")]
+        displayed = {node.get("view") for node in walk(observed["entries"]["layout/main"]["value"])}
+        sidebar = (observed.get("live", {}).get("sidebar") or {}).get("items", [])
+        return bool(agents and sidebar and all(
+            "agents-" + r["id"] in displayed
+            and observed["entries"].get("view/agents-" + r["id"], {}).get("value", {}).get("resource") == r["id"]
+            for r in agents) and not any(row.get("text") == "Other terminals" for row in sidebar))
+    if not root.wait(client_ready, 20):
+        return "the public agent panel/layout/sidebar never became ready for capture"
     return None
 
 
