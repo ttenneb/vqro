@@ -31,7 +31,8 @@ an explicit conversion action when the saved choice is ratios.
 - Absolute resize proposals require the exact source `layout_version`; stale drags receive conflict.
   Relative keys let that conflict reach `panes.resize`, which refreshes and recomputes the next step.
 - Observer conflicts keep the raw client intent with its preference version until the real SDK's
-  `missed` retry. A newer preference supersedes it; an unknown gap converges fixed layouts to settings.
+  `missed` retry. A newer preference supersedes it; an unknown gap or cold activation snapshot converges
+  fixed layouts to settings. Startup does not infer/replay a lost raw intent from history.
 - Only core-attributed `client:*` writes with explicit note `resize` can change the global preference.
   A stale extension-created workspace frame is repaired to the setting, never adopted as a user resize.
 - Ratio layouts are excluded from ordinary reconciliation. Only first conversion or the explicit

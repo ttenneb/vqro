@@ -322,7 +322,8 @@ so migration does not guess a window's width.
 Autonomous observation also propagates old raw client drags: only core-attributed `client:*` transactions
 with note `resize` may adopt a changed width. Extension-created frames instead converge to the saved
 setting and cannot roll it back. Listener conflicts retain a guarded raw-resize intent through `missed`
-retries; resync without known intent converges fixed sidebar layouts to the setting. This older-client
+retries; resync and initial activation snapshots without known intent converge fixed sidebar layouts
+to the setting, never guessing a lost raw resize from history. Ratio Undo state stays untouched. This older-client
 two-transaction fallback cannot promise modern single-Undo behaviour.
 
 A successful **durable** apply or revert has persisted the candidate through a unique temporary file in the same directory,

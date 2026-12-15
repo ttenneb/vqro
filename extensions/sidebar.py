@@ -1339,6 +1339,9 @@ ext.contribute({
     "menu/sidebar.blocked": {"where": "status", "label": "", "view": "sidebar.status", "command": "sidebar.toggle", "order": 5},
 })
 migrate_width()
+# The initial SDK snapshot emits no missed event. Unknown cold-start intent uses the saved setting;
+# this repairs interrupted raw propagation/re-enable without ever converting restored ratio layouts.
+reconcile_width()
 refresh()
 threading.Thread(target=refresh_worker, daemon=True, name="sidebar-publish").start()
 ext.run()

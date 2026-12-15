@@ -998,8 +998,9 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   Settings conversion action for restored ratios. Parent approved default 30 instead of a viewport API.
 - Review regressions require current source versions (relative keys refresh/recompute), retain guarded raw
   resize intent through real listener conflict/missed retries, and repair stale extension-created frames
-  toward the setting instead of allowing those frames to roll back the global width.
+  toward the setting instead of allowing those frames to roll back the global width. Cold activation also
+  reconciles fixed layouts to the setting when raw intent is unknown, leaving ratio Undo choices intact.
 - RED core/TUI/OpenTUI tests failed on the frozen predecessor as expected. Targeted native and shared-client
-  tests pass; the private workspace TUI integration passes 22 checks including migration/revert, default Undo
+  tests pass; the private workspace TUI integration covers migration/revert, default Undo
   and restart persistence. Python policy suites pass; final clean-pin gates and rendered evidence are external
   release receipts. Details: `research/sidebar-width.md`. No live core, backend, install, merge or push touched.
