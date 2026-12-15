@@ -20,6 +20,7 @@ import json
 import os
 import shlex
 import sys
+import threading
 import time
 import unicodedata
 
@@ -206,6 +207,11 @@ def switch_options(states, name, on, deps):
 # Extensions page: canonical ID and runtime badge once, purpose/impact/actions with technical tree rows
 # closed under More. Filters and sort are generic per-window client state; nothing here is saved.
 STATUS_ORDER = {"failed": 0, "provider-not-connected": 1, "starting": 2, "stopped-by-safe-mode": 3, "off": 4, "running": 5}
+DETAILS = set()  # stable backings whose complete fallback popup has been requested
+OPEN_SECTIONS = set()  # (backing, "more" or technical section id); derived, never persisted
+MORE_LOCK = threading.RLock()
+MAX_OPEN_SECTIONS = 8
+CATALOGUE_BYTES = 512 * 1024
 
 
 def kv(key, value, style=None):
@@ -340,22 +346,29 @@ def ordinary_detail(items, owner, facets, tags):
     for index, item in enumerate(items):
         # Plain rows already carry readable text. Repeating columns/sort data would both waste
         # the live-view byte budget and let the parent's one-column schema hide technical values.
+        # The ordinary client uses the explicit action, not an unopened lazy subtree's heavy children.
+        if "lazy_children" in (item.get("requires") or []) and isinstance(item.get("fallback"), dict):
+            item = item["fallback"]
         row = {key: value for key, value in item.items() if key not in ("columns", "sort", "column_styles", "facets", "tags")}
         row["id"] = owner + "/" + str(index)
         row["facets"] = facets
         row["tags"] = [*tags, *item.get("tags", [])]
         if isinstance(item.get("children"), list):
             row["children"] = ordinary_detail(item["children"], row["id"], facets, tags)
+        if isinstance(item.get("fallback"), dict):
+            row["fallback"] = ordinary_detail([item["fallback"]], row["id"] + "/fallback", facets, tags)[0]
         rows.append(row)
     return rows
 
 
-def ext_rows(states, commands=None):
+def ext_rows(states, commands=None, *, only=None, include_technical=False):
     """All declarations follow the same manifest-driven list/detail contract, including this extension."""
     commands = commands or set()
     rows = []
     for key in sorted(k for k in ext.entries if k.startswith("extension/")):
         name = key.split("/", 1)[1]
+        if only is not None and name != only:
+            continue
         value = ext.value(key) or {}
         state = states.get(name, {})
         safe = bool(state.get("safe_mode"))
@@ -384,16 +397,37 @@ def ext_rows(states, commands=None):
                             "disabled": status not in ("running", "provider-not-connected") or settings_command not in commands})
         if "logs.open" in commands:  # the logs extension's viewer, when it runs
             actions.append({"text": "Log", "command": "logs.open", "args": {"name": backing}})
-        metadata = about_page(name, state, manifest, value, kind, commands, safe)
-        metadata["title"] = "Compatibility & metadata"
-        metadata["items"] += [kv("Stable backing", "extension/" + backing), kv("Authenticated principal", "extension:" + backing),
-                              kv("Saved enabled", value.get("enabled", True))]
-        metadata["items"] += [kv("Legacy alias", alias) for alias in state.get("aliases") or [] if alias != name]
-        metadata["items"].append({"id": "manifest", "text": "Manifest declarations", "expanded": False,
-                                  "children": [info_row(json.dumps(manifest, ensure_ascii=False, sort_keys=True))]})
-        sections = [needs_page(states, deps), used_by_page(states, deps), provides_page(manifest), runtime_page(state, status), metadata]
-        technical = [{"id": "technical/" + p["title"].split()[0].lower(), "text": p["title"], "expanded": False,
-                      "children": p["items"]} for p in sections]
+        technical = []
+        if include_technical or (backing, "more") in OPEN_SECTIONS:
+            metadata = about_page(name, state, manifest, value, kind, commands, safe)
+            metadata["title"] = "Compatibility & metadata"
+            metadata["items"] += [kv("Stable backing", "extension/" + backing), kv("Authenticated principal", "extension:" + backing),
+                                  kv("Saved enabled", value.get("enabled", True))]
+            metadata["items"] += [kv("Legacy alias", alias) for alias in state.get("aliases") or [] if alias != name]
+            declaration = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
+            metadata["items"].append({"id": "manifest", "text": "Manifest declarations", "expanded": False,
+                                      "children": [info_row(declaration[i:i+4096]) for i in range(0, len(declaration), 4096)]})
+            sections = [needs_page(states, deps), used_by_page(states, deps), provides_page(manifest), runtime_page(state, status), metadata]
+            technical = [{"id": "technical/" + p["title"].split()[0].lower(), "text": p["title"], "expanded": False,
+                          "children": p["items"]} for p in sections]
+        if include_technical:
+            more_row = {"id": "more", "text": "More", "expanded": False, "children": technical}
+        else:
+            headers = []
+            for section in technical:
+                sid = section["id"].split("/", 1)[1]
+                opened = (backing, sid) in OPEN_SECTIONS
+                headers.append({"id": section["id"], "text": section["text"], "has_children": True,
+                    "expanded": opened, "requires": ["lazy_children"],
+                    "on_toggle": {"command": "settings.more", "args": {"name": name, "section": sid}},
+                    "children": section["children"] if opened else [],
+                    "fallback": {"text": section["text"], "command": "settings.more", "args": {"name": name, "popup": True}}})
+            more_row = {"id": "more", "text": "More", "has_children": True, "requires": ["lazy_children"],
+                "expanded": (backing, "more") in OPEN_SECTIONS,
+                "on_toggle": {"command": "settings.more", "args": {"name": name, "section": "more"}},
+                "children": headers,
+                "menu": [{"label": "Open complete details", "command": "settings.more", "args": {"name": name, "popup": True}}],
+                "fallback": {"text": "More", "command": "settings.more", "args": {"name": name, "popup": True}}}
         warnings = []
         if status == "failed":
             reason = (state.get("failure") or {}).get("reason") or state.get("last_exit") or "unknown reason"
@@ -430,7 +464,7 @@ def ext_rows(states, commands=None):
                              "requires": ["items", "chips", "wrap", "tree"], "list_footer": False,
                              "items": [info_row(purpose), info_row("When off: " + when_off, "dim"), *warnings,
                                        {"type": "chips", "chips": actions},
-                                       {"id": "more", "text": "More", "expanded": False, "children": technical}]}})
+                                       more_row]}})
         row = rows[-1]
         fallback = {key: value for key, value in row.items() if key != "detail_panel"}
         fallback["expanded"] = True
@@ -609,7 +643,14 @@ def key_rows():
 
 
 def refresh(*_):
+    with MORE_LOCK:
+        return refresh_content()
+
+
+def refresh_content(*, preview=False):
     states = ext.vqro.call("extension.list")["extensions"]
+    installed = {state.get("backing") or name for name, state in states.items()}
+    OPEN_SECTIONS.intersection_update(key for key in list(OPEN_SECTIONS) if key[0] in installed)
     commands = {c["name"] for c in ext.vqro.call("command.list")["commands"] if c.get("available")}
     t = tui()
     interface = [{"type": "toggle", "text": label, "description": desc, "checked": bool(t[k]),
@@ -639,7 +680,7 @@ def refresh(*_):
     extra = [{"title": label(str(page.get("title") or name[len(PAGE_PREFIX):]), 40), "items": page.get("items") or []}
              for name, page in sorted(ext.live.items()) if name.startswith(PAGE_PREFIX) and isinstance(page, dict)
              and isinstance(page.get("items"), list)]
-    ext.publish("settings", {"title": "Settings", "toolbar": migration_notice(), "requires": ["pages", "menu", "input", "tree"], "pages": [
+    content = {"title": "Settings", "toolbar": migration_notice(), "requires": ["pages", "menu", "input", "tree"], "pages": [
         extensions_page(states, commands),
         {"title": "Interface", "items": interface}, *extra,
         {"title": "Theme", "items": theme_rows()},
@@ -647,7 +688,22 @@ def refresh(*_):
         {"title": "Keys", "items": key_rows()},
         {"title": "About", "items": about},
         backends_page(states),
-    ]})
+    ]}
+    if preview:
+        return content
+    if OPEN_SECTIONS and encoded_bytes(content) > CATALOGUE_BYTES:
+        OPEN_SECTIONS.clear()
+        content = refresh_content(preview=True)
+        ext.vqro.call("ui.notify", {"text": "Advanced sections closed to keep Settings within its view budget. Open complete details from More's menu.", "style": "warn"})
+    ext.publish("settings", content)
+    for backing in list(DETAILS):
+        name = next((n for n, state in states.items() if (state.get("backing") or n) == backing), None)
+        if name is None:
+            ext.publish("settings.details." + backing, None)
+            DETAILS.discard(backing)
+        else:
+            publish_detail(name, states, commands)
+    return content
 
 
 @ext.on_event
@@ -700,6 +756,75 @@ def set_option(args):
     ext.apply([{"op": "set", "key": TUI, "value": t, "expect": ext.version(TUI)}], f"settings: {key}")
 
 
+def canonical_name(states, name):
+    if not isinstance(name, str) or not name:
+        raise VqroError("needs an extension name", "invalid")
+    requested = name
+    with ext.cache_lock:
+        name = projected_extension_key("extension/" + name, {"entries": ext.entries}, canonical=True).split("/", 1)[1]
+    if name not in states:
+        name = next((public for public, state in states.items()
+                     if requested in (public, state.get("backing"), *(state.get("aliases") or []))), None)
+    if name not in states:
+        raise VqroError("that extension is no longer declared", "not_found")
+    return name
+
+
+def encoded_bytes(value):
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def publish_detail(name, states, commands):
+    row = ext_rows(states, commands, only=name, include_technical=True)[0]
+    detail = row["detail_panel"]
+    backing = states[name].get("backing") or name
+    view = "settings.details." + backing
+    technical = detail["items"][-1]["children"]
+    key = "view/" + view
+    existing = ext.value(key)
+    if existing and existing.get("owner") != ext.name:
+        raise VqroError("that detail view belongs to another contributor", "conflict")
+    ext.contribute({key: {"kind": "panel", "title": "Extension details", "items": [info_row("Details unavailable: Settings is stopped.")]}}, exclusive=False)
+    content = {key: value for key, value in detail.items() if key != "items"}
+    content["items"] = ordinary_detail(detail["items"][:-1] + technical, view, {}, [name])
+    ext.publish(view, content)
+    DETAILS.add(backing)
+    return view
+
+
+@ext.command("settings.more", "Read an extension's advanced details (args: name)")
+def more(args):
+    with MORE_LOCK:
+        ext.fresh()
+        states = ext.vqro.call("extension.list")["extensions"]
+        name = canonical_name(states, args.get("name"))
+        if args.get("popup"):
+            commands = {c["name"] for c in ext.vqro.call("command.list")["commands"] if c.get("available")}
+            view = publish_detail(name, states, commands)
+            return {"client": {"popup": {"view": view, "width": 120}}}
+        section = args.get("section", "more")
+        if section not in ("more", "needs", "used", "provides", "runtime", "compatibility"):
+            raise VqroError("unknown technical section", "invalid")
+        backing = states[name].get("backing") or name
+        before = set(OPEN_SECTIONS)
+        if args.get("open"):
+            OPEN_SECTIONS.update(((backing, "more"), (backing, section)))
+        elif section == "more":
+            OPEN_SECTIONS.difference_update(key for key in list(OPEN_SECTIONS) if key[0] == backing)
+        else:
+            OPEN_SECTIONS.discard((backing, section))
+        refused = len(OPEN_SECTIONS) > MAX_OPEN_SECTIONS
+        content = None if refused else refresh_content(preview=True)
+        refused = refused or encoded_bytes(content) > CATALOGUE_BYTES
+        if refused:
+            OPEN_SECTIONS.clear()
+            OPEN_SECTIONS.update(before)
+            content = refresh_content(preview=True)
+            ext.vqro.call("ui.notify", {"text": "Close another advanced section, or use More's menu to open complete details.", "style": "warn"})
+        ext.publish("settings", content)
+        return {"open": bool(args.get("open")) and not refused, "section": section, "refused": refused}
+
+
 @ext.command("settings.switch", "Turn an extension on or off after its dependency confirmation (args: name, on, value)")
 def switch(args):
     """`value` is the confirmed choice: `with` also turns on needed providers, `only`/`off` switches just this one,
@@ -710,15 +835,7 @@ def switch(args):
     if choice == "cancel":
         return {"cancelled": True}
     states = ext.vqro.call("extension.list")["extensions"]
-    requested = name
-    with ext.cache_lock:
-        name = projected_extension_key("extension/" + name, {"entries": ext.entries}, canonical=True).split("/", 1)[1]
-    # Facts are a later core cut than the SDK cache: handle an index transition without guessing admission.
-    if name not in states:
-        name = next((public for public, state in states.items()
-                     if requested in (public, state.get("backing"), *(state.get("aliases") or []))), None)
-    if name not in states:
-        raise VqroError("that extension is no longer declared", "not_found")
+    name = canonical_name(states, name)
     safe = bool(states[name].get("safe_mode"))
     names = (to_enable(states, (states.get(name) or {}).get("dependencies")) if on and choice == "with" else []) + [name]
     done = []

@@ -11,6 +11,9 @@ and current warnings, with technical sections initially closed under More. Exist
 `s` cycles sorts and `/` filters; no function-key shortcuts or popup binding policy is added. Generic TUI and
 OpenTUI hints, nested detail badges and first-show `sorts[].default` are documented in the protocol; text/older
 clients retain ordinary controls and readable rows. RED-first layout tests include tabs and narrow stacking.
+More and its technical sections demand-load through the existing lazy-children primitive, with eight loaded
+sections and a 512 KiB catalogue budget; older/text clients open complete selected-extension detail popups.
+Capacity refusals publish explicit closed state. No nested composition or core limit changes are required.
 The defaults index chooses only `tier1` → `terminal-agents`, `coord` → `coordination`, and `restore` →
 `shell-restore`, over unchanged backings. Fresh defaults apply atomically; upgrades show guidance and use the
 existing explicit migration CLI with `--bundled`, preview digest, backup and one undoable transaction.

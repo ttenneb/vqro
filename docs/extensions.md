@@ -65,8 +65,15 @@ panel enhancement and optional compact chrome in `spec/core-protocol.md`; other 
 same primitives. Clients without `list_detail` receive an expanded ordinary extension tree with purpose,
 impact, warnings and action chips; More retains the technical sections with owner-scoped row identities.
 The ordinary parent row also carries the safety summary so filters cannot hide an important warning.
-Fallback children retain readable facts rather than duplicating column/sort schemas and long catalogue search
-summaries on every technical row; the existing live-view byte limit is unchanged.
+Closed More sections do not publish technical trees up front. A `lazy_children` client requests More's section
+headers, then a section's children, through `settings.more`; closing a fold removes that derived data. At most
+eight More/technical sections are loaded at once and the catalogue has a 512 KiB presentation budget. A refused
+open is explicitly republished closed with a transient explanation; More's menu still opens complete details.
+Clients without lazy children use that complete selected-extension popup as their ordinary More action.
+Purpose, impact, warnings and actions always remain in the ordinary catalogue fallback. Requested popups stay
+current. Loading choices are in-memory presentation data, never enabled-state or workspace transactions.
+Fallback children retain readable facts, not duplicated column/sort/search metadata. The core's existing live-view
+limit is unchanged; the bundled initial catalogue targets at most half that limit.
 Older clients keep their ordinary chrome/list fallback. Name-aware Settings opts into the core's
 public-name index; older clients retain backing names. See [the naming migration](extension-name-migration.md)
 for the three bundled renames, first-install/upgrade behavior and one-transaction undo.

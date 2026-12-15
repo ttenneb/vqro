@@ -31,12 +31,14 @@ class Extension:
     def call(self, method, *_):
         if method == "extension.list": return {"extensions":self.states}
         if method == "command.list": return {"commands":[{"name":"demo.configure","available":True}]}
+        if method == "ui.notify": self.notices=getattr(self,"notices",[])+list(_); return {}
         raise AssertionError(method)
     def value(self,key): return self.entries.get(key,{}).get("value")
     def command(self,*_, **kwargs): return lambda f:f
     def invoke(self,name,args): self.invoked=getattr(self,"invoked",[])+[(name,args)]; return {}
     def on_event(self,f): return f
-    def contribute(self,*_): pass
+    def contribute(self,*_,**kwargs): pass
+    def fresh(self): pass
     def publish(self,name,value): self.published[name] = copy.deepcopy(value)
     def run(self): pass
 
@@ -88,9 +90,74 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(detail["title"],name)
             self.assertTrue(detail["items"][1]["text"].startswith("When off: "))
             more=next(r for r in detail["items"] if r.get("id")=="more")
-            self.assertFalse(more["expanded"])
+            self.assertFalse(more.get("expanded",False))
             self.assertNotIn("pages",detail)
             self.assertEqual(detail["title_right"],row["badges"][0]["text"])
+
+    def test_more_is_demand_loaded_and_selected_text_detail_stays_complete(self):
+        import json
+        module=load();ext=module["ext"]
+        page=ext.published["settings"]["pages"][0]
+        own=next(r for r in page["items"] if r["id"]=="extension/settings")
+        more=next(r for r in own["detail_panel"]["items"] if r.get("id")=="more")
+        self.assertEqual(more["on_toggle"]["command"],"settings.more")
+        self.assertNotIn("Manifest declarations",json.dumps(ext.published["settings"]))
+        self.assertNotIn("Crashes (",json.dumps(ext.published["settings"]))
+        ext.fresh=lambda:None
+        module["more"]({"name":"broken","open":True})
+        self.assertNotIn("Crashes (",json.dumps(ext.published["settings"]),"opening More loads headers only")
+        module["more"]({"name":"broken","section":"runtime","open":True})
+        self.assertIn("Crashes (",json.dumps(ext.published["settings"]))
+        module["more"]({"name":"broken","open":False})
+        self.assertNotIn("Crashes (",json.dumps(ext.published["settings"]))
+        popup=module["more"]({"name":"broken","popup":True})["client"]["popup"]["view"]
+        self.assertIn("Failed: fixture failure",json.dumps(ext.published[popup]))
+        self.assertIn("When off:",json.dumps(ext.published[popup]))
+        self.assertIn("Manifest declarations",json.dumps(ext.published[popup]))
+        self.assertLess(len(json.dumps(ext.published["settings"]).encode()),512*1024)
+
+    def test_lazy_byte_budget_refuses_a_section_without_losing_headers_or_technical_popup(self):
+        module=load();ext=module["ext"]
+        module["more"]({"name":"broken","open":True})
+        header_bytes=module["encoded_bytes"](ext.published["settings"])
+        with mock.patch.dict(module["more"].__globals__,{"CATALOGUE_BYTES":header_bytes+1}):
+            result=module["more"]({"name":"broken","section":"runtime","open":True})
+            self.assertTrue(result["refused"])
+            row=next(r for r in ext.published["settings"]["pages"][0]["items"] if r["text"]=="broken")
+            more=next(r for r in row["detail_panel"]["items"] if r.get("id")=="more")
+            runtime=next(r for r in more["children"] if r["id"]=="technical/runtime")
+            self.assertFalse(runtime["expanded"])
+            self.assertEqual(runtime["children"],[])
+            popup=module["more"]({"name":"broken","popup":True})["client"]["popup"]["view"]
+            self.assertIn("Crashes (",str(ext.published[popup]))
+
+    def test_requested_manifest_is_chunked_without_truncating_fields(self):
+        import json
+        module=load();ext=module["ext"]
+        ext.states["broken"]["manifest"]["long-field"]="x"*12000
+        popup=module["more"]({"name":"broken","popup":True})["client"]["popup"]["view"]
+        metadata=next(r for r in ext.published[popup]["items"] if r.get("text")=="Compatibility & metadata")
+        declaration=next(r for r in metadata["children"] if r["text"]=="Manifest declarations")
+        self.assertEqual("".join(r["text"] for r in declaration["children"]),json.dumps(ext.states["broken"]["manifest"],ensure_ascii=False,sort_keys=True))
+
+    def test_lazy_section_capacity_refusal_is_published_and_has_complete_popup_alternative(self):
+        module=load();ext=module["ext"]
+        names=list(ext.states)
+        for i in range(5):
+            name="extra-"+str(i);names.append(name)
+            ext.entries["extension/"+name]={"value":{"enabled":True}}
+            ext.states[name]={"display_status":"running"}
+        for name in names[:8]:
+            self.assertFalse(module["more"]({"name":name,"open":True})["refused"])
+        refused=module["more"]({"name":names[8],"open":True})
+        self.assertTrue(refused["refused"])
+        row=next(r for r in ext.published["settings"]["pages"][0]["items"] if r["text"]==names[8])
+        more=next(r for r in row["detail_panel"]["items"] if r.get("id")=="more")
+        self.assertFalse(more["expanded"],"clear the optimistic opening on refusal")
+        self.assertEqual(more["menu"][0]["command"],"settings.more")
+        self.assertTrue(ext.notices)
+        module["more"]({"name":names[0],"open":False})
+        self.assertFalse(module["more"]({"name":names[8],"open":True})["refused"])
 
     def test_plain_fallback_does_not_multiply_catalogue_search_and_layout_metadata(self):
         import json
@@ -127,7 +194,11 @@ class SettingsTests(unittest.TestCase):
         more=[(i,r) for i,r in enumerate(c.listed,1) if r["item"].get("text")=="More"]
         self.assertTrue(more)
         self.assertEqual(len({r["id"] for _,r in more}),len(more),"fallback detail ids are owner scoped")
-        c.handle("expand "+str(more[0][0]))
+        target=more[0][1]["item"]
+        self.assertEqual(target["command"],"settings.more")
+        view=module["more"](target["args"])["client"]["popup"]["view"]
+        c=text_client(ext.published[view])
+        c.handle("view p")
         compatibility=next(i for i,r in enumerate(c.listed,1) if r["item"].get("text")=="Compatibility & metadata")
         visible="\n".join(c.handle("expand "+str(compatibility)))
         self.assertIn("Manifest declarations",visible)
@@ -177,7 +248,7 @@ class SettingsTests(unittest.TestCase):
         module=load(); ext=module["ext"]
         ext.entries["extension/coordination"]={"value":{"enabled":True}}
         ext.states["coordination"]={"backing":"coord","aliases":["coord"],"display_status":"running","manifest":{"title":"not a second name","kind":"management"}}
-        row=next(r for r in module["ext_rows"](ext.states,set()) if r["id"]=="extension/coordination")
+        row=next(r for r in module["ext_rows"](ext.states,set(),include_technical=True) if r["id"]=="extension/coordination")
         self.assertEqual(row["text"],"coordination")
         self.assertEqual(row["facets"]["category"],"Coordination & tasks")
         self.assertIn("coord",row["tags"])
@@ -192,7 +263,8 @@ class SettingsTests(unittest.TestCase):
         module=load();ext=module["ext"]
         page=ext.published["settings"]["pages"][0]
         self.assertEqual(page["list_detail"]["requires"],["list_detail"])
-        rows=page["items"]
+        rows=module["ext_rows"](ext.states,{"demo.configure"},include_technical=True)
+        self.assertEqual(len(page["items"]),4)
         self.assertEqual(len(rows),4)
         for row in rows:
             self.assertEqual(row["type"],"toggle")
@@ -236,7 +308,7 @@ class SettingsTests(unittest.TestCase):
     def test_recent_crashes_and_total_have_distinct_explicit_labels(self):
         module=load();ext=module["ext"]
         ext.states["broken"].update(crashes=0,crashes_total=7,crash_window_seconds=300)
-        groups=module["ext_rows"](ext.states,{"demo.configure"})
+        groups=module["ext_rows"](ext.states,{"demo.configure"},include_technical=True)
         broken=next(row for row in groups if row["id"]=="extension/broken")
         text=str(broken["detail_panel"])
         self.assertIn("Crashes (300 s): 0",text)
@@ -260,7 +332,8 @@ class SettingsTests(unittest.TestCase):
         rows=ext.published["settings"]["pages"][0]["items"]
         row=next(row for row in rows if row["id"]=="extension/third-party")
         self.assertEqual(row["badges"],[{"text":"provider-not-connected","style":"warn"}])
-        self.assertIn("Process: running",str(row["detail_panel"]))
+        popup=module["more"]({"name":"third-party","popup":True})["client"]["popup"]["view"]
+        self.assertIn("Process: running",str(ext.published[popup]))
         self.assertFalse(actions(row["detail_panel"])[-1]["disabled"],"configuration can repair an unreachable backend")
 
     def test_key_label_option_and_keys_page_keep_configured_ids_unchanged(self):
@@ -302,7 +375,7 @@ class SettingsTests(unittest.TestCase):
         ext.states["broken"].update(status="failed",crashes=0,crashes_total=3,crash_window_seconds=300,
             failure={"kind":"crash_budget","at_ms":at,"reason":"3 exits in 300 seconds","crashes":3,"window_seconds":300},
             last_exits=[{"at_ms":at-i*1000,"reason":f"exit-{i}"} for i in range(3)])
-        groups=module["ext_rows"](ext.states,set())
+        groups=module["ext_rows"](ext.states,set(),include_technical=True)
         row=next(r for r in groups if r["id"]=="extension/broken")
         details=str(row["detail_panel"])
         for text in ("Crashes (300 s): 0","Total crashes: 3","At failure: 3 exits",
@@ -326,7 +399,7 @@ class SettingsTests(unittest.TestCase):
         for user in ("third-party","settings"):
             ext.states[user]["dependencies"]={"status":"ok","needs":[],"works_with":[],"used_by":[]}
             ext.states[user]["dependencies"]["needs" if user=="third-party" else "works_with"]=[dict(need,status="satisfied")]
-        rows={r["id"]:r for r in module["ext_rows"](ext.states,set())}
+        rows={r["id"]:r for r in module["ext_rows"](ext.states,set(),include_technical=True)}
         return module,ext,rows
 
     def test_turning_on_offers_needed_providers_in_one_confirmation(self):
@@ -358,7 +431,7 @@ class SettingsTests(unittest.TestCase):
     def test_turning_off_warns_what_breaks_and_extensions_without_dependencies_switch_directly(self):
         module,ext,rows=self.dependency_fixture()
         ext.states["tabs"]["display_status"]="running";ext.entries["extension/tabs"]["value"]["enabled"]=True
-        rows={r["id"]:r for r in module["ext_rows"](ext.states,set())}
+        rows={r["id"]:r for r in module["ext_rows"](ext.states,set(),include_technical=True)}
         row=rows["extension/tabs"]
         self.assertEqual(row["options"],[{"label":"Turn off tabs: breaks third-party; limits settings","value":"off"},{"label":"Cancel","value":"cancel"}])
         self.assertIn("third-party needs command/tabs.show (running)",str(row["detail_panel"]))
@@ -376,7 +449,7 @@ class SettingsTests(unittest.TestCase):
     def test_sections_are_lists_with_facets_sorts_and_columns(self):
         module,ext,rows=self.dependency_fixture()
         ext.states["tabs"]["manifest"]["provides"]=["command/tabs.show","data/tabs","view/tab-*"]
-        rows={r["id"]:r for r in module["ext_rows"](ext.states,set())}
+        rows={r["id"]:r for r in module["ext_rows"](ext.states,set(),include_technical=True)}
         pages={p["title"].rsplit(" ",1)[0] if p["title"][-1].isdigit() else p["title"]:p for p in sections(rows["extension/tabs"]["detail_panel"])}
         provides=pages["Provides"]
         self.assertEqual(provides["title"],"Provides 3")
