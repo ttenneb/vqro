@@ -1,7 +1,6 @@
 {
   "not_shipped": {
     "agent-integrations": "Private-home installer controls invoke a generated bounded version-query executable; exercised by the private development gate, not the installed offline unit suite.",
-    "links": "Invokes a generated opener executable; not a mocked unit suite.",
     "vqro_ext": "Shared SDK, not a bundled extension declaration.",
     "vqro_provider": "Shared SDK, not a bundled extension declaration; also imports a repository fixture."
   },
@@ -17,6 +16,7 @@
       "tests/test_codex_cutover.py",
       "tests/agent_fixture.py"
     ],
+    "links": ["tests/test_links_unit.py", "tests/agent_fixture.py"],
     "sidebar": ["tests/test_sidebar.py"],
     "settings": ["tests/test_settings.py"],
     "themes": ["tests/test_themes.py"],

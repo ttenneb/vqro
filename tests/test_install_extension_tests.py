@@ -163,6 +163,9 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
     def test_codex_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('codex', ['codex', 'codex_restore', 'codex_cutover'], 80)
 
+    def test_links_installed_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite('links', ['links'], 21)
+
     def test_accounts_installed_suite_is_offline_and_reads_installed_modules(self):
         self.assertIn('accounts', installer.test_files(ROOT))
         with tempfile.TemporaryDirectory(prefix='vqro-accounts-suite-') as temporary:
