@@ -365,6 +365,9 @@ test("composer sending is immediate, read-only, single-flight and reply-driven",
   a.valueKey("p", a.panelValue("p"), "Enter", {});
   expect(screen()).toContain("Sending…");
   expect(screen()).toContain("draft"); expect(screen()).toContain("Pi");
+  const cursor = c.editor.cursor;
+  (ui as any).draftClick("p", { id: "c", item }, { visual: 0, x: 1, y: 1, w: 98, i: 0 }, { button: 0, x: 1 });
+  expect(c.editor.cursor).toBe(cursor);
   a.valueKey("p", a.panelValue("p"), "Enter", {});
   expect(a.message).toContain("still sending");
   a.composerCommand({ action: "send", panel: "p", set: { target: "wrong" } }, {});

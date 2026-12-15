@@ -1137,7 +1137,7 @@ export class Screen extends Renderable {
   private draftClick(key: string, row: m.Row, hit: RowHit, e: MouseEvent): boolean {
     if (e.button !== 0 || hit.visual === undefined) return false;
     const a = this.app, st = a.state(key), c = a.composerOf(st, row);
-    c.editor.cursor = c.editor.layout(hit.w).offset(hit.visual, Math.max(0, e.x - hit.x));
+    if (!c.sending) c.editor.cursor = c.editor.layout(hit.w).offset(hit.visual, Math.max(0, e.x - hit.x));
     st.editing = row.id; st.chip = 0;
     return true;
   }
