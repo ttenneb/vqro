@@ -22,8 +22,7 @@ cp "$SOURCE_P" "$P"
 for program in vqro-herdr vqro-tmux; do
   [ ! -x "$(dirname "$SOURCE_P")/$program" ] || ln -s "$(dirname "$SOURCE_P")/$program" "$R/bin/$program"
 done
-cp "$REPO"/extensions/*.py "$REPO"/extensions/defaults.json "$R/ext/"
-cp -R "$REPO"/extensions/pi_bridge "$R/ext/"
+python3 -I -B "$REPO/scripts/install_extensions.py" "$R/ext"
 for t in python3 sh cat ls env head yes; do ln -sf "$(command -v $t)" "$R/bin/$t"; done
 HC_ARGV=$(python3 -c 'import json, shlex, sys; print(shlex.quote(json.dumps([sys.argv[1], "connect"])))' "$HC")
 cat > "$R/env.sh" <<EOF

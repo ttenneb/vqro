@@ -23,7 +23,7 @@ import json
 import os
 from pathlib import Path
 import shutil
-from extension_layout import copy_packages
+from extension_layout import install_extensions
 import signal
 import socket
 import subprocess
@@ -179,13 +179,7 @@ check("private tmux server started", out.returncode == 0, out.stderr)
 tmux("set-option", "-g", "remain-on-exit", "on")  # a runtime that exits stays readable for the checks
 
 # --- private core: coord (K2) + tier1, then the tmux provider -------------------------------------------------------
-for name in os.listdir(os.path.join(REPO, "extensions")):
-    if name.endswith(".py"):
-        shutil.copy(os.path.join(REPO, "extensions", name), P["ext"])
-shutil.copytree(os.path.join(REPO, "extensions", "manifests"), os.path.join(P["ext"], "manifests"))
-copy_packages(os.path.join(REPO,'extensions'),P['ext'])
-os.makedirs(os.path.join(P["ext"], "tier1"))
-shutil.copy(os.path.join(REPO, "integrations", "pi", "vqro-pull.ts"), os.path.join(P["ext"], "tier1"))  # as dev-install does
+install_extensions(os.path.join(REPO, 'extensions'), P['ext'])  # as dev-install does
 defaults = read_json(os.path.join(REPO, "extensions", "defaults.json"))
 defaults["extensions"] = [e for e in defaults["extensions"] if e["name"] in ("coord", "tier1")]
 write_json(os.path.join(P["ext"], "defaults.json"), defaults)

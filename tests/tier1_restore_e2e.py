@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from extension_layout import copy_packages
+from extension_layout import install_extensions
 
 
 def main():
@@ -41,12 +41,7 @@ def main():
            'XDG_STATE_HOME': str(root / 'home' / 'state'), 'XDG_CONFIG_HOME': str(root / 'home' / 'config'),
            'VQRO_HERDR': '["/bin/false"]', 'VQRO_CLAUDE_STATE': str(root / 'hook-state'), 'TERM': 'xterm-256color'}
     ext = root / 'ext'
-    for source in (repo / 'extensions').glob('*.py'):
-        shutil.copy(source, ext)
-    shutil.copytree(repo / 'extensions' / 'manifests', ext / 'manifests')
-    copy_packages(str(repo / 'extensions'), str(ext))
-    (ext / 'tier1').mkdir()
-    shutil.copy(repo / 'integrations/pi/vqro-pull.ts', ext / 'tier1')
+    install_extensions(repo / 'extensions', ext)
     defaults = json.loads((repo / 'extensions/defaults.json').read_text())
     defaults['extensions'] = [row for row in defaults['extensions']
                               if row['name'] in ('coord', 'tier1', 'tabs', 'restore', 'agent-restore')]

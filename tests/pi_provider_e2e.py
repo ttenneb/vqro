@@ -13,7 +13,7 @@ if __name__ == "__main__" and sys.platform != "linux":
     raise SystemExit(77)
 
 from python_interpreter import python
-from extension_layout import copy_packages
+from extension_layout import install_extensions
 import argparse
 import hashlib
 import json
@@ -700,9 +700,7 @@ class E2E:
         assert self.hc_process and not self.hc('ls', '--all')['terminals']
         # Both direct and extension launches use the installed-directory layout, not source-path
         # imports. Private defaults still enable only herdr until UI extensions are requested.
-        for helper in (REPO/'extensions').glob('*.py'):
-            shutil.copy2(helper, self.root/'ext'/helper.name)
-        copy_packages(REPO/'extensions', self.root/'ext')
+        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False)
         if self.args.bridge_program:
             shutil.copy2(self.args.bridge_program, self.root/'ext/pi_bridge/program.py')
         self.start()

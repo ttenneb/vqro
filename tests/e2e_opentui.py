@@ -28,7 +28,13 @@ R = tempfile.mkdtemp(prefix="pott", dir="/tmp")
 for d in ("home", "st", "run", "bin"):
     os.makedirs(os.path.join(R, d))
 os.chmod(os.path.join(R, "run"), 0o700)
-shutil.copytree(os.path.join(REPO, "extensions"), os.path.join(R, "ext"), ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+from extension_layout import install_extensions
+install_extensions(os.path.join(REPO, 'extensions'), os.path.join(R, 'ext'))
+# OpenTUI is a development-only optional client, outside the bundled install map.
+shutil.copytree(CLIENT, os.path.join(R, 'ext', 'clients', 'opentui'),
+                ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+shutil.copyfile(os.path.join(REPO, 'extensions', 'clients', 'opentui.json'),
+                os.path.join(R, 'ext', 'clients', 'opentui.json'))
 os.symlink(os.path.join(CLIENT, "node_modules"), os.path.join(R, "ext", "clients", "opentui", "node_modules"))  # 85 MB: share, don't copy
 for name, target in (("python3", python()), ("bun", BUN)):
     os.symlink(target, os.path.join(R, "bin", name))

@@ -158,14 +158,10 @@ class Harness:
 
     def k2_extensions(self, coord_ext):
         """A private extension directory with only `coord` (K2) and `agents` (K3) declared, copied from the given tree."""
-        import json, shutil
+        import json
+        from extension_layout import install_extensions
         dest = os.path.join(self.root, "extensions")
-        os.makedirs(os.path.join(dest, "manifests"), mode=0o700, exist_ok=True)
-        for name in os.listdir(coord_ext):
-            if name.endswith(".py"):
-                shutil.copy(os.path.join(coord_ext, name), dest)
-        for name in ("coord", "agents"):
-            shutil.copy(os.path.join(coord_ext, "manifests", name + ".json"), os.path.join(dest, "manifests"))
+        install_extensions(coord_ext, dest)
         with open(os.path.join(coord_ext, "defaults.json")) as file:
             defaults = json.load(file)
         # coord (K2) and agents (K3: agents.status, the tier-1 status table); nothing else

@@ -22,7 +22,8 @@ R = tempfile.mkdtemp(prefix="ptxt", dir="/tmp")
 for d in ("home", "st", "run", "bin"):
     os.makedirs(os.path.join(R, d))
 os.chmod(os.path.join(R, "run"), 0o700)
-shutil.copytree(os.path.join(REPO, "extensions"), os.path.join(R, "ext"), ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+from extension_layout import install_extensions
+install_extensions(os.path.join(REPO, 'extensions'), os.path.join(R, 'ext'))
 os.symlink(python(), os.path.join(R, "bin", "python3"))
 ENV = {"HOME": f"{R}/home", "PATH": f"{R}/bin", "VQRO_STATE_DIR": f"{R}/st", "VQRO_SOCKET": f"{R}/p.sock",
        "VQRO_EXTENSIONS_DIR": f"{R}/ext", "XDG_RUNTIME_DIR": f"{R}/run", "HC_SOCKET": f"{R}/hc.sock", "HC_SESSION": "txt",

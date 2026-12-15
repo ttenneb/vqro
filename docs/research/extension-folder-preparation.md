@@ -87,5 +87,9 @@ Python/bootstrap/map dependency. SDK and shared helpers stay at their current pa
 is touched. In particular `testing_unit.py`, testing helpers and runner/custody/identity files can participate in
 conditional tier1 seals: a later move intersecting those inputs is a stop/report, not an ordinary source rename.
 
-Targeted private checks passed for the first owner. Final quick/full gate receipts and review remain separate
-clean-pin evidence; no live installation or declaration migration is part of this source-only pin.
+Targeted private checks passed for the first owner. Source review then caught full-gate fixtures copying only
+flat checkout launchers without their targets. Complete installed-layout fixtures now use the existing mapped
+installer; exact changed-fixture and deliberate source/evidence exclusions are recorded in
+`extension-fixture-layout-audit.md`. No package/closure contract was expanded to hide that fixture error.
+Final quick/full gate receipts and review remain separate clean-pin evidence; no live installation or declaration
+migration is part of this source-only pin.

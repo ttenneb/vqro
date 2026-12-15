@@ -13,7 +13,7 @@ if __name__ == "__main__" and sys.platform != "linux":
     raise SystemExit(77)
 
 from python_interpreter import python
-from extension_layout import copy_packages
+from extension_layout import install_extensions
 import argparse
 import json
 import os
@@ -59,9 +59,7 @@ class StopE2E(base.E2E):
     def run(self):
         started = self.hc('server', 'start')
         self.hc_process = base.identity(started['pid'])
-        for helper in (REPO/'extensions').glob('*.py'):
-            shutil.copy2(helper, self.root/'ext'/helper.name)
-        copy_packages(REPO/'extensions', self.root/'ext')
+        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False)
         self.start()
         native = [python(), str(REPO/'tests/fixtures/fake_pi.py'), '--bridge-e2e',
                   '--trace-file', str(self.root/'native.jsonl'), '--timing-file', str(self.root/'timing.jsonl')]

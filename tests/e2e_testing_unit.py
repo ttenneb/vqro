@@ -152,7 +152,8 @@ class PrivateCore:
         self.root.mkdir()
         self.binary = binary
         self.ext = self.root / "ext"
-        shutil.copytree(REPO / "extensions", self.ext, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules"))
+        from extension_layout import install_extensions
+        install_extensions(REPO / 'extensions', self.ext)
         # Disable defaults BEFORE launch, including providers; fake alone is not isolation.
         defaults = json.loads((self.ext / "defaults.json").read_text())
         for spec in defaults["extensions"]:

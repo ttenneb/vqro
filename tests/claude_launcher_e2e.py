@@ -15,17 +15,14 @@ import sys
 import tempfile
 import traceback
 from pi_provider_e2e import E2E, REPO, identity, live
-from extension_layout import copy_packages
+from extension_layout import install_extensions
 
 
 class ClaudeLaunch(E2E):
     def run(self):
         self.env['VQRO_PRINCIPAL'] = 'owner'
         (self.root / 'empty/vqro-bridge-claude').symlink_to(self.args.bridge)
-        for source in (REPO / 'extensions').glob('*.py'):
-            shutil.copy2(source, self.root / 'ext' / source.name)
-        shutil.copytree(REPO / 'extensions/manifests', self.root / 'ext/manifests')
-        copy_packages(REPO/'extensions',self.root/'ext')
+        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False)
         if self.args.restart_fixture:
             shutil.copy2(REPO/'tests/fixtures/fake_claude_restart_helper.py',self.root/'ext/accounts_keychain_helper.py')
         peer = self.root / 'native-peer'

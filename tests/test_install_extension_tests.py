@@ -14,9 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("install_extension_tests", ROOT / "scripts/install_extension_tests.py")
 installer = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(installer)
-CODE_SPEC = importlib.util.spec_from_file_location('install_extensions', ROOT / 'scripts/install_extensions.py')
-code_installer = importlib.util.module_from_spec(CODE_SPEC)
-CODE_SPEC.loader.exec_module(code_installer)
+from extension_layout import install_extensions as fixture_install
 
 
 def symlink_or_skip(test_case, link, target, *, target_is_directory=False):
@@ -59,8 +57,7 @@ class InstallExtensionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='vqro-agent-restore-unit-') as temporary:
             home = Path(temporary)
             destination = home / 'extensions'
-            shutil.copytree(ROOT / 'extensions', destination,
-                            ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+            fixture_install(ROOT / 'extensions', destination)
             installer.install_tests(ROOT, destination)
             state = home / 'state'
             state.mkdir()
@@ -107,7 +104,7 @@ class InstallExtensionTests(unittest.TestCase):
                 shutil.copytree(ROOT / 'extensions', destination,
                                 ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
             else:
-                code_installer.install(ROOT, destination)
+                fixture_install(ROOT / 'extensions', destination)
                 self.assertFalse((destination / 'icons').exists())
                 self.assertEqual((destination / 'icons.py').read_bytes(),
                                  (ROOT / 'extensions/icons/main.py').read_bytes())
@@ -211,8 +208,7 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
         with tempfile.TemporaryDirectory(prefix='vqro-accounts-suite-') as temporary:
             home = Path(temporary)
             destination = home / 'extensions'
-            shutil.copytree(ROOT / 'extensions', destination,
-                            ignore=shutil.ignore_patterns('__pycache__', 'node_modules'))
+            fixture_install(ROOT / 'extensions', destination)
             installer.install_tests(ROOT, destination)
             # Only installed files are on the child import path; no repository fixtures.
             # Any forgotten real effect fails rather than touching a native runtime/keychain/core.
@@ -250,11 +246,7 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
         with tempfile.TemporaryDirectory(prefix='vqro-testing-suites-') as temporary:
             home = Path(temporary)
             destination = home/'extensions'
-            destination.mkdir()
-            for path in (ROOT/'extensions').glob('*.py'):
-                shutil.copyfile(path, destination/path.name)
-            shutil.copytree(ROOT/'extensions/manifests', destination/'manifests')
-            shutil.copyfile(ROOT/'extensions/defaults.json', destination/'defaults.json')
+            fixture_install(ROOT / 'extensions', destination)
             installer.install_tests(ROOT, destination)
             for name in ('test-unit', 'test-integration', 'test-perf'):
                 result = subprocess.run([sys.executable, '-B', '-m', 'unittest', 'discover',
@@ -450,11 +442,7 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
         with tempfile.TemporaryDirectory(prefix="vqro-test-install-") as temporary:
             home = Path(temporary)
             destination = home / ".local/share/vqro/extensions"
-            shutil.copytree(ROOT / "extensions", destination, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))  # dev packages are never installed
-            (destination / "tier1").mkdir(exist_ok=True)
-            shutil.copyfile(ROOT / "integrations/pi/vqro-pull.ts", destination / "tier1/vqro-pull.ts")
-            shutil.copyfile(ROOT / "integrations/pi/vqro-testing.ts", destination / "tier1/vqro-testing.ts")
-            shutil.copytree(ROOT / "integrations/pi/skills", destination / "tier1/skills")
+            fixture_install(ROOT / 'extensions', destination)
             env = {"HOME": str(home), "PATH": os.environ.get("PATH", os.defpath), "PYTHONIOENCODING": "utf-8"}
             copied = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/install_extension_tests.py"), str(destination)],
                                     env=env, cwd=home, capture_output=True, text=True, encoding="utf-8", timeout=10)

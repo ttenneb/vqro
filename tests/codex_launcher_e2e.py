@@ -7,7 +7,7 @@ if __name__ == "__main__" and sys.platform != "linux":
     raise SystemExit(77)
 
 from python_interpreter import python
-from extension_layout import copy_packages
+from extension_layout import install_extensions
 import argparse
 import hashlib
 import json
@@ -27,10 +27,7 @@ class CodexLaunch(E2E):
     def run(self):
         self.env['VQRO_PRINCIPAL'] = 'owner'  # configured human caller; launcher must not inherit it
         (self.root / 'empty/vqro-bridge-codex').symlink_to(self.args.bridge)
-        for source in (REPO / 'extensions').glob('*.py'):
-            shutil.copy2(source, self.root / 'ext' / source.name)
-        shutil.copytree(REPO / 'extensions/manifests', self.root / 'ext/manifests')
-        copy_packages(REPO/'extensions',self.root/'ext')
+        install_extensions(REPO / 'extensions', self.root / 'ext', defaults=False)
         started = self.hc('server', 'start'); self.hc_process = identity(started['pid'])
         assert not self.hc('ls', '--all')['terminals']
         self.start()

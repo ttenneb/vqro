@@ -20,7 +20,7 @@ if sys.platform != "linux":
     raise SystemExit(77)
 
 from python_interpreter import python
-from extension_layout import copy_packages
+from extension_layout import install_extensions
 import argparse
 import glob
 import hashlib
@@ -193,13 +193,7 @@ before = sha(guarded)
 # --- private tmux server, core with coord + tier1, tmux provider ---------------------------------------------------
 tmux("new-session", "-d", "-s", "work", "-x", "140", "-y", "40", "-c", P["work"], "/bin/sh")
 tmux("set-option", "-g", "remain-on-exit", "on")
-for name in os.listdir(os.path.join(REPO, "extensions")):
-    if name.endswith(".py"):
-        shutil.copy(os.path.join(REPO, "extensions", name), P["ext"])
-shutil.copytree(os.path.join(REPO, "extensions", "manifests"), os.path.join(P["ext"], "manifests"))
-copy_packages(os.path.join(REPO,'extensions'),P['ext'])
-os.makedirs(os.path.join(P["ext"], "tier1"))
-shutil.copy(os.path.join(REPO, "integrations", "pi", "vqro-pull.ts"), os.path.join(P["ext"], "tier1"))
+install_extensions(os.path.join(REPO, 'extensions'), P['ext'])
 defaults = read_json(os.path.join(REPO, "extensions", "defaults.json"))
 defaults["extensions"] = [e for e in defaults["extensions"] if e["name"] in ("coord", "tier1")]
 write_json(os.path.join(P["ext"], "defaults.json"), defaults)

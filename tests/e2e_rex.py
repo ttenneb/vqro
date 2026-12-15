@@ -13,6 +13,7 @@ if sys.platform != "linux":
     raise SystemExit(77)
 
 import base64, json, os, queue, shutil, socket, subprocess, sys, tempfile, threading, time
+from extension_layout import install_extensions
 
 TARGET = sys.argv[1]
 VQRO, PREX = (os.path.join(TARGET, "debug", b) for b in ("vqro", "vqro-rex"))
@@ -24,6 +25,8 @@ R = tempfile.mkdtemp(prefix="prex", dir="/tmp")
 for d in ("home", "st", "xst", "run", "cfg", "ext"):
     os.makedirs(os.path.join(R, d))
 os.chmod(os.path.join(R, "run"), 0o700)
+install_extensions(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'extensions'),
+                   os.path.join(R, 'ext'), defaults=False)
 ENV = {"HOME": f"{R}/home", "PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "SHELL": "/bin/sh",
        "VQRO_STATE_DIR": f"{R}/st", "VQRO_SOCKET": f"{R}/p.sock", "VQRO_EXTENSIONS_DIR": f"{R}/ext",
        "XDG_STATE_HOME": f"{R}/xst", "XDG_RUNTIME_DIR": f"{R}/run", "XDG_CONFIG_HOME": f"{R}/cfg",
@@ -149,8 +152,6 @@ try:
     c = Client()
     c.call("events.subscribe", {"partial_resources": False})
     # The declaration the optional extension's README gives (manifest by path, relative to the extensions dir).
-    os.makedirs(f"{R}/ext/optional/rex")
-    shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "extensions", "optional", "rex", "rex.json"), f"{R}/ext/optional/rex/")
     c.call("workspace.apply", {"ops": [{"op": "set", "key": "extension/rex",
         "value": {"argv": [PREX, "--rex", REX, "--name", "rex"], "kind": "provider", "manifest": "optional/rex/rex.json"}}], "note": "e2e rex"})
     pv = wait(lambda: (lambda p: p if p.get("rex", {}).get("state") == "connected" and p["rex"].get("synced") else None)(providers(c)), 40)

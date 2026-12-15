@@ -12,6 +12,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'extensions'))
 from vqro_packages import package_files, copy_packages
+from extension_layout import install_extensions
 
 
 class AccountInstallAssets(unittest.TestCase):
@@ -27,8 +28,7 @@ class AccountInstallAssets(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='vq-account-install-') as temporary:
             layout=Path(temporary)/'extensions';layout.mkdir()
             home=Path(temporary)/'home';home.mkdir()
-            for source in (ROOT/'extensions').glob('*.py'):shutil.copyfile(source,layout/source.name)
-            copy_packages(ROOT/'extensions',layout)
+            install_extensions(ROOT / 'extensions', layout)
             for name in assets:self.assertTrue((layout/'pi_accounts'/name).is_file())
             result=subprocess.run([sys.executable,'-c','import accounts, pi'],cwd=layout,
                 env={'HOME':str(home),'PATH':os.environ.get('PATH',''),'PYTHONPATH':str(layout),'PYTHONDONTWRITEBYTECODE':'1'},
@@ -36,15 +36,16 @@ class AccountInstallAssets(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stderr)
 
     def test_private_harness_copy_matches_installer_inventory_and_imports(self):
-        from extension_layout import copy_packages as fixture_copy
         with tempfile.TemporaryDirectory(prefix='vq-package-layout-') as temporary:
             layout=Path(temporary)/'extensions';layout.mkdir()
-            for source in (ROOT/'extensions').glob('*.py'):shutil.copy2(source,layout/source.name)
-            copied=fixture_copy(ROOT/'extensions',layout)
+            copied=install_extensions(ROOT/'extensions',layout)
             listed=subprocess.run([sys.executable,str(ROOT/'extensions/vqro_packages.py'),
                 str(ROOT/'extensions')],capture_output=True,text=True,check=True,timeout=10)
-            self.assertEqual(set(copied),{Path(p) for p in json.loads(listed.stdout)})
-            for relative in copied:
+            packages = {Path(p) for p in json.loads(listed.stdout)}
+            self.assertTrue(packages <= set(copied))
+            self.assertEqual((layout / 'icons.py').read_bytes(), (ROOT / 'extensions/icons/main.py').read_bytes())
+            self.assertFalse((layout / 'icons').exists())
+            for relative in packages:
                 self.assertEqual((layout/relative).read_bytes(),(ROOT/'extensions'/relative).read_bytes())
             home=Path(temporary)/'home';home.mkdir()
             result=subprocess.run([sys.executable,'-I','-c',
@@ -52,6 +53,46 @@ class AccountInstallAssets(unittest.TestCase):
                 cwd=home,env={'HOME':str(home),'PATH':os.environ.get('PATH',''),'PYTHONDONTWRITEBYTECODE':'1'},
                 capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_fixture_layout_starts_icons_without_checkout_or_owner_folder(self):
+        with tempfile.TemporaryDirectory(prefix='vq-icons-fixture-') as temporary:
+            home = Path(temporary)
+            destination = home / 'extensions'
+            install_extensions(ROOT / 'extensions', destination)
+            self.assertFalse((destination / 'icons').exists())
+            control = '''
+import pathlib, runpy, socket, subprocess, sys
+from unittest.mock import Mock, patch
+root = pathlib.Path(sys.argv[1])
+sys.path.insert(0, str(root))
+import vqro_ext
+fake = Mock()
+with patch.object(vqro_ext, 'Extension', return_value=fake) as constructor, \\
+     patch.object(socket.socket, 'connect', side_effect=AssertionError('real core effect')), \\
+     patch.object(subprocess, 'Popen', side_effect=AssertionError('real process effect')):
+    module = runpy.run_path(str(root / 'icons.py'), run_name='__main__')
+constructor.assert_called_once_with('icons', event_types=['entries'])
+fake.run.assert_called_once_with()
+fake.apply.assert_not_called()
+assert fake.publish.call_args.args[0] == 'icons'
+assert pathlib.Path(module['__file__']).resolve() == (root / 'icons.py').resolve()
+'''
+            result = subprocess.run([sys.executable, '-I', '-S', '-B', '-c', control, str(destination)],
+                cwd=home, env={'HOME': str(home), 'PATH': os.defpath},
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+
+    def test_fixture_map_preserves_explicit_defaults_policy_when_requested(self):
+        for existing in (None, b'{"version":1,"extensions":[]}\n'):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as temporary:
+                destination = Path(temporary) / 'extensions'
+                destination.mkdir()
+                preset = destination / 'defaults.json'
+                if existing is not None:
+                    preset.write_bytes(existing)
+                install_extensions(ROOT / 'extensions', destination, defaults=False)
+                self.assertEqual(preset.read_bytes() if preset.exists() else None, existing)
+                self.assertEqual((destination / 'icons.py').read_bytes(), (ROOT / 'extensions/icons/main.py').read_bytes())
 
     def test_incomplete_package_refuses_before_copying_any_file(self):
         with tempfile.TemporaryDirectory(prefix='vq-package-missing-') as temporary:
@@ -64,20 +105,31 @@ class AccountInstallAssets(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'limit_messages.json'):copy_packages(root,destination)
             self.assertFalse(destination.exists())
 
-    def test_private_code_copy_harnesses_use_shared_package_inventory(self):
+    def test_private_code_copy_harnesses_use_mapped_installer(self):
         names=('pi_provider_e2e.py','e2e_agent_stop.py','e2e_tui_providers.py',
             'e2e_sidebar_scale.py','agent_popup_latency.py','agent_panel_bandwidth.py',
             'e2e_workspace_tabs.py','codex_launcher_e2e.py','claude_launcher_e2e.py',
             'e2e_agent_origin.py','e2e_tui_scale.py','tier1_smoke.py','tier1_e2e.py',
             'e2e_tui_workspaces.py','e2e_tui_sidebar_tree.py','e2e_tui_keys.py',
-            'e2e_tui_paste_dropdown.py','e2e_tui_pane_basics.py')
+            'e2e_tui_paste_dropdown.py','e2e_tui_pane_basics.py', 'tier1_restore_e2e.py',
+            'e2e_same_setup.py', 'e2e_text_client.py', 'e2e_opentui.py', 'e2e_testing_unit.py',
+            'e2e_testing_rpc.py', 'e2e_testing_policy.py', 'coord_harness.py', 'e2e_rex.py')
         for name in names:
             with self.subTest(harness=name):
                 tree=ast.parse((ROOT/'tests'/name).read_text(encoding='utf-8'))
                 self.assertTrue(any(isinstance(node,ast.ImportFrom) and node.module=='extension_layout'
-                    and any(alias.name=='copy_packages' for alias in node.names) for node in ast.walk(tree)))
+                    and any(alias.name=='install_extensions' for alias in node.names) for node in ast.walk(tree)))
                 self.assertTrue(any(isinstance(node,ast.Call) and isinstance(node.func,ast.Name)
-                    and node.func.id=='copy_packages' for node in ast.walk(tree)))
+                    and node.func.id=='install_extensions' for node in ast.walk(tree)))
+                self.assertFalse(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == 'glob' and node.args and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == '*.py' for node in ast.walk(tree)), 'flat Python copy can omit owner sources')
+        shell = (ROOT / 'tests/e2e_tui_smoke.sh').read_text()
+        self.assertIn('scripts/install_extensions.py', shell)
+        self.assertNotIn('extensions/*.py', shell)
+        rust = (ROOT / 'tests/upgrade_defaults.rs').read_text()
+        self.assertIn('scripts/install_extensions.py', rust)
+        self.assertNotIn('std::fs::read_dir', rust)
 
     def test_windows_inventory_bootstrap_precedes_first_preflight_call(self):
         script=(ROOT/'scripts/dev-install.ps1').read_text(encoding='utf-8')

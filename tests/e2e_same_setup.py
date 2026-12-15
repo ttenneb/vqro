@@ -19,6 +19,7 @@ if sys.platform != "linux":
     raise SystemExit(77)
 
 from python_interpreter import python
+from extension_layout import install_extensions
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 TARGET = sys.argv[1]
@@ -54,8 +55,7 @@ class Root:
         for d in ("home", "st", "xst", "run", "cfg", "bin", "work"):
             os.makedirs(os.path.join(self.r, d))
         os.chmod(os.path.join(self.r, "run"), 0o700)
-        shutil.copytree(os.path.join(REPO, "extensions"), os.path.join(self.r, "ext"),
-                        ignore=shutil.ignore_patterns("node_modules", "opentui", "__pycache__"))
+        install_extensions(os.path.join(REPO, 'extensions'), os.path.join(self.r, 'ext'))
         os.symlink(python(), os.path.join(self.r, "bin", "python3"))
         os.symlink(os.path.join(TARGET, "debug", "vqro-bridge-pi"), os.path.join(self.r, "bin", "vqro-bridge-pi"))
         # The tmux-server extension's status helper, as an install provides it. Without it every status call failed

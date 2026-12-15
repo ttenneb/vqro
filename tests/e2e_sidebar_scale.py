@@ -5,7 +5,7 @@ One synthetic backend publishes facts, not processes/models; this isolates exten
 execution and the separately tested runtime registry. No live vqro/hc/tmux or inherited HERDR environment.
 """
 from python_interpreter import python
-from extension_layout import copy_packages
+from extension_layout import install_extensions
 import argparse
 from collections import Counter
 import json
@@ -147,9 +147,7 @@ def sidebar_fence(control, observer, workspaces, purpose):
 def run(args, root):
     for name in ('home', 'state', 'config', 'run', 'ext'):
         (root/name).mkdir()
-    for source in (REPO/'extensions').glob('*.py'):
-        shutil.copy2(source, root/'ext'/source.name)
-    copy_packages(REPO/'extensions',root/'ext')
+    install_extensions(REPO / 'extensions', root / 'ext')
     if args.baseline_sidebar:
         shutil.copy2(args.baseline_sidebar, root/'ext/sidebar.py')
     names = ('sidebar', 'agents', 'settings', 'tabs')
