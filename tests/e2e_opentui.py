@@ -77,7 +77,8 @@ def wait(pred, timeout=20):
     return None
 
 
-COUNT = re.compile(r"\d+ of \d+ · ")  # a list's "n of m · " footer, whatever the catalogue's size
+COUNT = re.compile(r"Extensions\s+[^\n]*?\s(\d+(?:/\d+)?)(?: · \d+–\d+)?(?=[│\s]*$)", re.M)
+LEGACY_COUNT = re.compile(r"\d+ of \d+ · ")
 
 
 def screen():
@@ -246,19 +247,25 @@ try:
     keys("C-g")
     check("prefix menu lists recovery actions", bool(wait(lambda: "undo last change" in screen() and "safe mode / recovery choices" in screen())), screen())
     keys(",")
-    check("a command's popup reply shows Settings over the terminal", bool(wait(lambda: "Settings" in screen() and "Extensions" in screen() and COUNT.search(screen()))), screen())
-    # Find Tabs by search (the list's order is its own: flat, sortable), then switch it.
+    check("Settings popup has one compact header count and no legacy footer", bool(wait(lambda: "Settings" in screen()
+        and len(COUNT.findall(screen())) == 1 and not LEGACY_COUNT.search(screen()))), screen())
+    # Purpose/dependency text can also match: choose the exact canonical row before activating it.
     keys("/"); time.sleep(0.2); keys("tabs", literal=True); keys("Enter"); time.sleep(0.3)
+    names = re.findall(r"(?m)^[│┃\s]*\[[x ]\]\s+([a-z0-9-]+)\b", screen())
+    assert names.count("tabs") == 1, names
+    keys("Home", *["Down"] * names.index("tabs"))
+    assert wait(lambda: "Open, rename, move and close tabs" in screen()), screen()
     keys("Space")
-    check("dependency warning as a pick-one menu over the popup", bool(wait(lambda: "Turn off Tabs: breaks" in screen())), screen())
+    check("dependency warning as a pick-one menu over the popup", bool(wait(lambda: "Turn off tabs: breaks" in screen())), screen())
     # Escape followed at once by another key reads as Alt+key: pause like a person would.
     keys("Escape"); time.sleep(0.5)
     # list_detail: the selected extension's details beside the list; Tab moves into them.
     # The window is 90 columns now: the detail sits below the list (narrow layout).
-    check("list_detail shows the selected row's details with its actions", bool(wait(lambda: COUNT.search(screen()) and "Restart" in screen() and "View log" in screen()
-        and any("[x] Tabs" in line for line in screen().splitlines()))), screen())
-    keys("Tab"); time.sleep(0.3); keys("Enter")
-    check("Tab focuses the detail; its first action runs from there", bool(wait(lambda: "Turn off Tabs: breaks" in screen())), screen())
+    check("list_detail shows the selected canonical row's purpose and actions", bool(wait(lambda: len(COUNT.findall(screen())) == 1
+        and "Restart" in screen() and "Log" in screen() and "Open, rename, move and close tabs" in screen()
+        and any("[x] tabs" in line for line in screen().splitlines()))), screen())
+    keys("Tab", "End", "Up"); time.sleep(0.3); keys("Enter")
+    check("Tab reaches detail actions and the first action opens its confirmation", bool(wait(lambda: "Turn off tabs: breaks" in screen())), screen())
     keys("Escape"); time.sleep(0.5); keys("Escape"); time.sleep(0.5)
     keys("C-g", "!")
     check("safe-mode chooser is the shared recovery content", bool(wait(lambda: "Safe mode recovery" in screen() and "Providers / backends" in screen(), 15)), screen())

@@ -12,7 +12,7 @@ if sys.platform != "linux":
     raise SystemExit(77)
 
 from python_interpreter import python
-import json, os, shutil, subprocess, sys, tempfile, time
+import json, os, re, shutil, subprocess, sys, tempfile, time
 from e2e_barriers import initial_layout
 
 TARGET = sys.argv[1]
@@ -47,6 +47,18 @@ def call(method, params=None):
 def text(commands):
     out = vqro("ui", "text", "--", "--once", commands)
     return out.stdout + out.stderr
+
+
+def settings_row(name, choice=None):
+    """Select the exact canonical parent, not the first purpose/dependency search hit."""
+    commands = "run settings.open; filter " + name
+    out = text(commands)
+    panel = out.rsplit("== Settings", 1)[-1]
+    row = re.search(r"(?m)^\s*(\d+)\.\s*[-+] \[[x ]\] " + re.escape(name) + r"\b", panel)
+    assert row, out
+    if choice is not None:
+        return text(commands + "; do " + row[1] + (" " + choice if choice else ""))
+    return out
 
 
 def wait(pred, timeout=20):
@@ -89,20 +101,19 @@ try:
     out = text("menu tab")
     check("contributed menus resolve for the focused pane", "Close tab" in out and "Move tab left" in out, out)
     # Settings through its own command, then the dependency warning as pick-one options (D29).
-    out = text("run settings.open; filter tabs")
-    # One dense row per extension: title, id and kind as columns (feature columns).
-    check("a popup reply shows the panel", "== Settings" in out and any("Tabs" in l and " tabs " in l for l in out.splitlines()), out)
-    check("turning off a needed extension is offered as one confirmation", "Turn off Tabs: breaks" in out, out)
-    out = text("run settings.open; filter tabs; do 1 2")
+    out = settings_row("tabs")
+    check("a popup reply shows canonical extension rows", "== Settings" in out and any("[x] tabs" in line for line in out.splitlines()), out)
+    check("turning off a needed extension is offered as one confirmation", "Turn off tabs: breaks" in out, out)
+    out = settings_row("tabs", "2")
     check("cancel switches nothing", call("extension.list")["extensions"]["tabs"]["display_status"] == "running", out)
-    text("run settings.open; filter tabs; do 1 1")
+    settings_row("tabs", "1")
     check("confirmed choice turns it off", wait(lambda: call("extension.list")["extensions"]["tabs"]["display_status"] == "off"))
     # The sidebar needs tabs.show and nothing needs the sidebar: off directly, then on with the offer.
-    out = text("run settings.open; filter sidebar; do 1")
+    out = settings_row("sidebar", "")
     check("an extension nobody needs turns off directly", wait(lambda: call("extension.list")["extensions"]["sidebar"]["display_status"] == "off"), out)
-    out = text("run settings.open; filter sidebar")
-    check("turning on offers the needed extension", "Turn on Sidebar and Tabs" in out, out)
-    text("run settings.open; filter sidebar; do 1 1")
+    out = settings_row("sidebar")
+    check("turning on offers the needed extension", "Turn on sidebar and tabs" in out, out)
+    settings_row("sidebar", "1")
     check("offer turns both on", wait(lambda: all(call("extension.list")["extensions"][n]["display_status"] == "running" for n in ("tabs", "sidebar"))))
     # A view of an unknown kind (the logs extension's logs.tail) is shown through its fallback panel.
     with open(f"{R}/st/ext-tabs.log", "a") as log:

@@ -14,7 +14,7 @@ if sys.platform != "linux":
 
 from python_interpreter import python
 from extension_layout import copy_packages
-import json, os, shlex, shutil, socket, subprocess, sys, tempfile, time
+import json, os, re, shlex, shutil, socket, subprocess, sys, tempfile, time
 
 TARGET = sys.argv[1]
 VQRO, PHERDR, PTMUX = (os.path.join(TARGET, "debug", b) for b in ("vqro", "vqro-herdr", "vqro-tmux"))
@@ -84,6 +84,58 @@ def keys(*k, literal=False):
 POPUPS = ("╭ Settings", "╭ Log:", "╭ Pi runtime")
 
 
+def catalogue_count():
+    matches = re.findall(r"Extensions[^\n]*?\s(\d+)(?:/(\d+))?(?: · \d+–\d+)?\s*│", screen())
+    if len(matches) != 1 or re.search(r"\d+ of \d+ · ", screen()):
+        return None
+    count, total = matches[0]
+    return int(count), int(total or count)
+
+
+def catalogue_row(name):
+    for i, line in enumerate(screen().splitlines()):
+        match = re.search(r"\[[x ]\]\s+(" + re.escape(name) + r")\b", line)
+        if match:
+            return i, line, match
+    return None
+
+
+def select_extension(name):
+    keys("/"); keys(name, literal=True); keys("Enter")
+    assert wait(lambda: catalogue_row(name) and catalogue_count()
+        and any(re.search(r"Extensions\s+/" + re.escape(name) + r"\s", line) for line in screen().splitlines())), screen()
+    names = re.findall(r"\[[x ]\]\s+([a-z0-9-]+)\b", screen())
+    assert names.count(name) == 1, names
+    keys("Home", *["Down"] * names.index(name))
+
+
+def detail_items(name):
+    page = call("workspace.snapshot")["live"]["settings"]["pages"][0]
+    return next(row for row in page["items"] if row["text"] == name)["detail_panel"]["items"]
+
+
+def activate_action(name, label, *, in_detail=False):
+    items = detail_items(name)
+    position = next(i for i, item in enumerate(items) if item.get("type") == "chips")
+    chips = items[position]["chips"]
+    chip = next(i for i, item in enumerate(chips) if item["text"] == label)
+    if not in_detail:
+        keys("Tab")
+    keys("Home", *["Down"] * sum(item.get("focusable", True) for item in items[:position]),
+         *["Right"] * chip, "Enter")
+
+
+def technical_section(name, section):
+    # Reset only the read-only loaded fold; then exercise real lazy on_toggle through the keyboard.
+    call("command.invoke", {"name": "settings.more", "args": {"name": name, "open": False}})
+    keys("Tab", "End", "Right")
+    assert wait(lambda: any(item.get("children") for item in detail_items(name) if item.get("id") == "more")), screen()
+    more = next(item for item in detail_items(name) if item.get("id") == "more")
+    assert wait(lambda: all(item["text"] in screen() for item in more["children"])), screen()
+    position = next(i for i, item in enumerate(more["children"]) if item["id"] == "technical/" + section)
+    keys(*["Down"] * (position + 1), "Right")
+
+
 def open_settings():
     """Open Settings from a known state. The popup appears when the reply to `settings.open` is applied, and that
     resets the popup's state (filter, selection). A popup still open (Escape only cleared its filter) would look
@@ -94,7 +146,7 @@ def open_settings():
         keys("Escape"); wait(lambda: not any(p in screen() for p in POPUPS), 2)
     assert not any(p in screen() for p in POPUPS), screen()
     keys("C-g", ",")
-    return wait(lambda: "╭ Settings" in screen() and f"{BUILTIN_COUNT} of {BUILTIN_COUNT}" in screen())
+    return wait(lambda: "╭ Settings" in screen() and catalogue_count() == (BUILTIN_COUNT, BUILTIN_COUNT))
 
 
 core = None
@@ -228,10 +280,9 @@ try:
     check("unreachable default notice is visible despite alternative backends", bool(wait(lambda:
         "No default backend is ready" in screen() and
         call("extension.list")["extensions"]["herdr"]["display_status"] == "provider-not-connected")))
-    check("catalogue opens before typing its search", bool(open_settings()) and "Agent controls" in screen(), screen())
-    keys("/"); keys("herdr", literal=True); keys("Enter")
-    # The detail's Runtime section (`[` from About wraps to the last section) shows the process separately.
-    keys("Tab", "[")
+    check("catalogue opens with one count before typing its search", bool(open_settings()) and bool(catalogue_row("agents")), screen())
+    select_extension("herdr")
+    technical_section("herdr", "runtime")
     check("catalogue separates disconnected provider from running process", bool(wait(lambda:
         "provider-not-connected" in screen() and "Process" in screen() and "running" in screen().split("Process", 1)[1][:40])), screen())
     keys("BTab")
@@ -240,21 +291,25 @@ try:
         call("extension.list")["extensions"]["herdr"]["display_status"] == "running" and
         "provider-not-connected" not in screen() and "No default backend is ready" not in screen())))
     # Settings is an extension using the same list/detail primitives available to every panel.
-    check("Extensions page opens with static manifests", bool(open_settings()) and "Agent controls" in screen(), screen())
+    check("Extensions page opens with canonical identities and static purpose", bool(open_settings()) and bool(catalogue_row("agents"))
+        and "Choose named runtime accounts" in screen(), screen())
     wide = screen()
     print("CAPTURE extensions-wide\n" + wide, flush=True)
-    keys("/"); keys("pi launcher", literal=True); keys("Enter")  # "pi" alone also matches tier1's New Pi agent
-    check("manifest list search and count", bool(wait(lambda: f"1 of {BUILTIN_COUNT}" in screen() and "Pi launcher" in screen())))
-    # Clicking a row selects details; only its checkbox or explicit keyboard activation changes state.
-    row = next((i, line) for i, line in enumerate(screen().splitlines()) if "[x]" in line and "Pi launcher" in line)
+    select_extension("pi")
+    check("manifest search has a filtered count and selects exact pi", bool(wait(lambda: catalogue_count()
+        and 0 < catalogue_count()[0] < BUILTIN_COUNT and catalogue_count()[1] == BUILTIN_COUNT
+        and "Launch Pi in the agent panel" in screen())))
+    # Clicking the exact canonical name selects details; only checkbox/activation changes state.
+    row = catalogue_row("pi")
     before = call("extension.list")["extensions"]["pi"]["generation"]
-    x = row[1].index("Pi launcher") + 2; y = row[0] + 1
+    x = row[2].start(1) + 2; y = row[0] + 1
     keys(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m", literal=True); time.sleep(.2)
     check("mouse row selection has no toggle effect", call("extension.list")["extensions"]["pi"]["generation"] == before)
     # Tab enters detail actions; restart is generic and keeps the list selection/filter.
-    keys("Tab", "Right", "Enter")
+    activate_action("pi", "Restart")
     check("detail restart action", bool(wait(lambda: call("extension.list")["extensions"]["pi"]["generation"] > before)))
-    check("detail restart preserves list search", bool(wait(lambda: f"1 of {BUILTIN_COUNT}" in screen())))
+    check("detail restart preserves list search", bool(wait(lambda: catalogue_count()
+        and catalogue_count()[0] < BUILTIN_COUNT and "/pi" in screen() and catalogue_row("pi"))))
     # A restart stops the old process (its commands are fenced) and starts a new one, which registers its
     # settings command a moment later. The open popup still shows the chips drawn before the restart, so
     # acting on them now invokes a command that is gone. Wait for the new process's command, then reopen
@@ -263,49 +318,46 @@ try:
     check("restarted extension registered its settings command again", bool(wait(lambda: call("extension.list")["extensions"]["pi"]["generation"] >= before + 2
         and call("command.invoke", {"name": "pi.settings", "args": {}}))))
     open_settings()
-    keys("/"); keys("pi launcher", literal=True); keys("Enter")  # "pi" alone also matches tier1's New Pi agent
-    wait(lambda: f"1 of {BUILTIN_COUNT}" in screen() and "Extension settings" in screen())
-    keys("Tab", "Right", "Right", "Enter")  # Turn off, Restart, Extension settings
+    select_extension("pi")
+    assert wait(lambda: "Settings" in screen() and "Launch Pi in the agent panel" in screen()), screen()
+    activate_action("pi", "Settings")
     check("manifest settings_command opens its own settings", bool(wait(lambda: "Pi runtime argv" in screen())), screen())
     open_settings()
     keys("End", "PageUp", "Home")
-    check("Home End and paging retain catalogue", bool(wait(lambda: f"{BUILTIN_COUNT} of {BUILTIN_COUNT}" in screen())))
+    check("Home End and paging retain catalogue", bool(wait(lambda: catalogue_count() == (BUILTIN_COUNT, BUILTIN_COUNT))))
     # Dependencies: turning off a needed extension warns once; turning on one with an off need offers it too.
-    keys("/"); keys("tabs", literal=True); keys("Enter")
-    wait(lambda: f"1 of {BUILTIN_COUNT}" in screen() and "[x] Tabs" in screen())  # one dense row: title, id and kind columns
+    select_extension("tabs")
     keys("Space")
-    check("turning off a needed extension warns what breaks", bool(wait(lambda: "Turn off Tabs: breaks" in screen() and "Sidebar" in screen())), screen())
+    check("turning off a needed extension warns what breaks", bool(wait(lambda: "Turn off tabs: breaks" in screen() and "sidebar" in screen())), screen())
     print("CAPTURE dependency-warning\n" + screen(), flush=True)
     check("the warning does not switch anything by itself", call("extension.list")["extensions"]["tabs"]["enabled"] is True)
     keys("Enter")
     check("confirmed warning turns it off", bool(wait(lambda: call("extension.list")["extensions"]["tabs"]["display_status"] == "off")))
-    check("turn-off confirmation closes before changing the list filter", bool(wait(lambda: "Turn off Tabs: breaks" not in screen())))
+    check("turn-off confirmation closes before changing the list filter", bool(wait(lambda: "Turn off tabs: breaks" not in screen())))
     # The sidebar needs tabs.show (workspaces only works with tabs.open since each workspace has its own tabs).
     check("core reports the dependent's missing need", bool(wait(lambda: call("extension.list")["extensions"]["sidebar"]["dependencies"]["status"] == "missing")))
     # A fresh popup has no filter or search under way: keys typed into it act on a known state.
-    open_settings(); keys("/"); keys("sidebar", literal=True); keys("Enter")
-    # The detail's Needs section lists each need as a row: provider, capability, relation, and its status chip.
-    keys("Tab", "]")
-    check("dependents show a needs badge and the need in detail", bool(wait(lambda: f"1 of {BUILTIN_COUNT}" in screen() and "needs Tabs (off)" in screen()
-        and any("Tabs" in line and "command/tabs.show" in line and " off " in line for line in screen().splitlines()))), screen())
+    open_settings(); select_extension("sidebar")
+    technical_section("sidebar", "needs")
+    check("dependents show their badge and hard need under More", bool(wait(lambda: catalogue_count() and "needs tabs (off)" in screen()
+        and any("Hard:" in line and "tabs" in line and "command/tabs.show" in line and "(off)" in line for line in screen().splitlines()))), screen())
     print("CAPTURE extension-needs\n" + screen(), flush=True)
-    keys("Enter")  # still in the detail: the Turn off chip is first; turn the sidebar off directly (nothing needs it)
+    activate_action("sidebar", "Turn off", in_detail=True)
     check("an extension nobody needs turns off without a warning", bool(wait(lambda: call("extension.list")["extensions"]["sidebar"]["display_status"] == "off")))
-    check("Sidebar off state is rendered before toggling it back on", bool(wait(lambda: "[ ] Sidebar" in screen())))
+    check("sidebar off state is rendered before toggling it back on", bool(wait(lambda: "[ ] sidebar" in screen())))
     keys("BTab"); time.sleep(.3); keys("Space")
-    check("turning on offers the needed extension in one confirmation", bool(wait(lambda: "Turn on Sidebar and Tabs" in screen())), screen())
+    check("turning on offers the needed extension in one confirmation", bool(wait(lambda: "Turn on sidebar and tabs" in screen())), screen())
     print("CAPTURE dependency-offer\n" + screen(), flush=True)
     keys("Enter")
     check("confirmed offer turns both on", bool(wait(lambda: all(call("extension.list")["extensions"][n]["display_status"] == "running" for n in ("tabs", "sidebar")))))
     # Another RPC can observe running before the TUI receives/applies its confirmation result.
-    check("confirmation closes before the next catalogue action", bool(wait(lambda: "Turn on Sidebar and Tabs" not in screen())))
+    check("confirmation closes before the next catalogue action", bool(wait(lambda: "Turn on sidebar and tabs" not in screen())))
     open_settings()
     # Extension logs (review P2): a view of its own kind drawn through its fallback panel, following new lines.
     with open(f"{R}/st/ext-tabs.log", "a") as log:
         log.write("".join(f"e2e-tail-{n}\n" for n in range(5)))
-    keys("/"); keys("tabs", literal=True); keys("Enter")
-    wait(lambda: f"1 of {BUILTIN_COUNT}" in screen() and "View log" in screen())
-    keys("Tab", "Right", "Right", "Right", "Enter")  # Turn off, Restart, Extension settings, View log
+    select_extension("tabs")
+    activate_action("tabs", "Log")
     check("View log opens the log viewer through its fallback panel", bool(wait(lambda: "Log: tabs" in screen() and "e2e-tail-4" in screen())), screen())
     with open(f"{R}/st/ext-tabs.log", "a") as log:
         log.write("".join(f"e2e-tail-{n}\n" for n in range(5, 80)))
@@ -317,22 +369,30 @@ try:
     time.sleep(2.5)
     check("reading earlier lines stops following", "e2e-tail-80" not in screen() and "e2e-tail-76" in screen(), screen())
     check("Settings reopens after the log viewer", bool(open_settings()), screen())
-    keys("/"); keys("icons", literal=True); keys("Enter")
-    check("Icons search and details are ready before keyboard activation", bool(wait(lambda: "/icons" in screen() and "[x] Icons" in screen() and "Publishes icon sets" in screen())), screen())
+    select_extension("icons")
+    check("icons search and static purpose are ready before keyboard activation", bool(wait(lambda: "/icons" in screen()
+        and "[x] icons" in screen() and "Choose the icons shown in workspace controls" in screen())), screen())
     keys("Space")
     check("keyboard turns extension off", bool(wait(lambda: call("extension.list")["extensions"]["icons"]["display_status"] == "off")))
-    check("disabled extension keeps static description", bool(wait(lambda: "saved icon set remains" in screen())))
-    wait(lambda: "[ ] Icons" in screen())
-    icon_row = next((i, line) for i, line in enumerate(screen().splitlines()) if "[ ] Icons" in line)
+    check("disabled extension keeps static purpose and effect", bool(wait(lambda: "Choose the icons shown in workspace controls" in screen()
+        and "applied icon set remains" in screen())))
+    wait(lambda: "[ ] icons" in screen())
+    icon_row = catalogue_row("icons")
     x = icon_row[1].index("[ ]") + 2; y = icon_row[0] + 1
     keys(f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m", literal=True)
     check("mouse checkbox turns extension on", bool(wait(lambda: call("extension.list")["extensions"]["icons"]["display_status"] == "running")))
     broken = dict(call("workspace.snapshot")["entries"]["extension/icons"]["value"], argv=["vqro-extension-page-test-missing"])
     call("workspace.apply", {"ops":[{"op":"set","key":"extension/icons","value":broken}]})
-    check("failed extension retains manifest and visible reason", bool(wait(lambda: "failed" in screen() and "extension program" in screen() and "vqro-extension-page-test-missing" in screen() and "Publishes icon sets" in screen())))
+    check("failed extension keeps visible reason and quiet purpose", bool(wait(lambda: "failed" in screen() and "extension program" in screen()
+        and "vqro-extension-page-test-missing" in screen() and "Choose the icons shown in workspace controls" in screen())))
+    technical_section("icons", "compatibility")
+    check("failed extension retains the complete static manifest under More", bool(wait(lambda: "Publishes icon sets" in screen())), screen())
+    call("command.invoke", {"name": "settings.more", "args": {"name": "icons", "open": False}})
     subprocess.run([*HARNESS, "resize-window", "-x", "72", "-y", "36"], capture_output=True)
     time.sleep(.3)
-    check("narrow list detail stacks below", bool(wait(lambda: "Icons (icons)" in screen() and f"1 of {BUILTIN_COUNT}" in screen())))
+    check("narrow list detail stacks below", bool(wait(lambda: catalogue_count() and catalogue_row("icons")
+        and any(i > catalogue_row("icons")[0] and re.search(r"│\s*icons\s+failed\s*│", line)
+                for i, line in enumerate(screen().splitlines())))))
     narrow = screen(); print("CAPTURE extensions-narrow\n" + narrow, flush=True)
     if len(sys.argv) > 2:
         os.makedirs(sys.argv[2], exist_ok=True)
