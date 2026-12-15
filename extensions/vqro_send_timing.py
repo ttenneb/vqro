@@ -68,7 +68,10 @@ class Reporter:
             fields = {stage: stages.get(stage, 0.0) for stage in STAGES}
             fields['other'] = max(0.0, total - sum(fields.values()))
             slow = max(fields, key=fields.get)
-            identity = hashlib.sha256(send_id.encode(errors='replace')).hexdigest()[:16]
+            correlation = 'vqro-send:' + hashlib.sha256(send_id.encode(errors='replace')).hexdigest()
+            # Every logging boundary hashes wire-shaped material again: a valid-looking caller value is not
+            # proof that its producer actually hashed it. Match the client's and bridge's short hash.
+            identity = hashlib.sha256(correlation.encode()).hexdigest()[:16]
             native = 'h:' + hashlib.sha256(delivery.encode()).hexdigest()[:16] if delivery else 'none'
             line = f'slow_send_agents send=h:{identity} delivery={native} total_ms={ms(total)}'
             line += ''.join(f' {stage}_ms={ms(value)}' for stage, value in fields.items())

@@ -122,9 +122,12 @@ file-lock convention across TUI processes, so rotation/size admission is seriali
 vqro: slow_send_client send=h:<16 hex> total_ms=N reply_ms=N other_ms=N slow=reply|other suppressed=N
 ```
 
-`send` is the first eight SHA256 bytes of the random per-submit `context.send_id`, never a hash of message
-text. Agents carries its full hash in the existing optional causal `correlation` envelope (`vqro-send:<64 hex>`),
-not in the semantic delivery id. Delivery allocation, deduplication, receipts and no-replay fences are unchanged.
+Agents carries a hash of the opaque per-submit `context.send_id` in the existing optional causal
+`correlation` envelope (`vqro-send:<64 lowercase SHA256 hex>`), not in the semantic delivery id. Every logging
+boundary independently hashes that complete correlation string again; `send=h:<16 hex>` is the first eight
+bytes of this additional SHA256 digest in Client, Agents and Pi. A valid-looking wire value is never trusted
+as evidence of prior hashing, and none of its hex characters are copied to a log. No digest is derived from
+message text. Delivery allocation, deduplication, receipts and no-replay fences are unchanged.
 Raw ids, command args, errors, output and session paths are absent.
 Durations saturate at u32::MAX milliseconds; lines are at most 512 bytes including newline. A one-second
 per-layer limit advances only on records accepted by a nonblocking one-record handoff (plus one in flight).
@@ -151,11 +154,12 @@ command outcomes.
 Pi uses its existing bridge stderr:
 
 ```text
-vqro: slow_send_pi send=h:<16 hex> delivery=h:<16 hex> total_ms=N owner_ms=N preflight_ms=N write_ms=N ack_ms=N other_ms=N slow=<stage> suppressed=N
+vqro: slow_send_pi send=h:<16 hex>|invalid delivery=h:<16 hex> total_ms=N owner_ms=N preflight_ms=N write_ms=N ack_ms=N other_ms=N slow=<stage> suppressed=N
 ```
 
-`send` uses the verified-shape diagnostic correlation hash when present, otherwise the existing delivery hash;
-`delivery` always hashes that independent existing native delivery id. Neither is an authority or an idempotency
+Pi validates a present diagnostic correlation's prefix, exact 64-character length and lowercase hex charset,
+then hashes the complete string before logging. Malformed/unrecognized present values log `send=invalid`;
+absence falls back to hashing the existing delivery id. `delivery` always hashes that independent existing id. Neither is an authority or an idempotency
 input. Owner is the owner-row read. Preflight covers bridge validation/admission and the native write-queue wait;
 the start gate still refuses overlap immediately. Write is native stdin write plus flush, not acceptance. ACK
 measures waiting after that write, including Pi's own input hooks/auth/compaction/before-agent-start preflight

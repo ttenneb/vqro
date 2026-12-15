@@ -62,13 +62,30 @@ fn pi_correlation_is_diagnostic_only_and_delivery_remains_separate() {
     trace.add(Stage::Ack, Duration::from_secs(2));
     let mut record = trace.record_at(Instant::now()); record.total = Duration::from_secs(2);
     let line = record.line();
-    let expected: String = hash[..8].iter().map(|b|format!("{b:02x}")).collect();
+    let wire_hash = Sha256::digest(correlation.as_bytes());
+    let expected: String = wire_hash[..8].iter().map(|b|format!("{b:02x}")).collect();
+    assert_eq!(trace.record.id, Trace::new(Layer::Client, diagnostic).record.id);
     assert!(line.contains(&format!("send=h:{expected}")), "{line}");
     assert!(line.contains(" delivery=h:"), "{line}");
     assert!(!line.contains(diagnostic)); assert!(!line.contains("semantic-native"));
     for untrusted in ["PRIVATE /session", "vqro-send:bad", "vqro-send:zzzzzzzzzzzzzzzz"] {
         let trace = Trace::for_pi("native", Some(untrusted));
-        assert_eq!(trace.record.id, Trace::new(Layer::Pi, "native").record.id);
+        assert!(trace.record_at(Instant::now()).line().contains("send=invalid"));
+    }
+}
+
+#[test]
+fn valid_shape_sensitive_wire_correlation_is_hashed_not_copied() {
+    let private = "0123456789abcdef".repeat(4);
+    let correlation = format!("vqro-send:{private}");
+    let trace = Trace::for_pi("native", Some(&correlation));
+    let line = trace.record_at(Instant::now()).line();
+    let digest = Sha256::digest(correlation.as_bytes());
+    let expected: String = digest[..8].iter().map(|b|format!("{b:02x}")).collect();
+    assert!(line.contains(&format!("send=h:{expected}")), "{line}");
+    assert!(!line.contains("0123456789abcdef"), "caller material must never be copied: {line}");
+    for bad in [format!("vqro-send:{}", "A".repeat(64)), format!("vqro-send:{}", "0".repeat(63)), format!("vqro-send:{}", "0".repeat(65))] {
+        assert!(Trace::for_pi("native", Some(&bad)).record_at(Instant::now()).line().contains("send=invalid"));
     }
 }
 

@@ -60,7 +60,8 @@ class SendTiming(unittest.TestCase):
                 line = lines[0]
                 self.assertIn(f'{stage}_ms=1500', line)
                 self.assertIn(f'slow={stage}', line)
-                expected = hashlib.sha256(args['context']['send_id'].encode()).hexdigest()[:16]
+                correlation = 'vqro-send:' + hashlib.sha256(args['context']['send_id'].encode()).hexdigest()
+                expected = hashlib.sha256(correlation.encode()).hexdigest()[:16]
                 self.assertIn(f'send=h:{expected}', line)
                 for secret in ('PRIVATE', '/private/session', 'SECRET', 'aaaaaaaa'):
                     self.assertNotIn(secret, line)
