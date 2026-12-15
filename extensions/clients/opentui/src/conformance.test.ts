@@ -8,6 +8,12 @@ const dir = join(import.meta.dir, "../../../../tests/fixtures/client");
 const fixture = async (name: string) => JSON.parse(await Bun.file(join(dir, name)).text());
 const workspace = (snap: any) => { const ws = new m.Workspace(); ws.load(snap); return ws; };
 
+test("fixed-cell split sizes use the shared wide/narrow allocation contract", async () => {
+  for (const c of (await fixture("split-sizes.json")).cases) {
+    expect(m.splitSizes(c.sizes, c.span), c.name).toEqual(c.want);
+  }
+});
+
 test("panels", async () => {
   const doc = await fixture("panels.json");
   expect(doc.base_features).toEqual(m.BASE_FEATURES);
@@ -279,6 +285,21 @@ function mockRenderer() {
     },
   }));
 }
+
+test("split renderer applies fixed-cell geometry on both axes", async () => {
+  mockRenderer();
+  const { App, Screen } = await import("./app");
+  const screen = new Screen({} as any, {});
+  screen.app = new App({ requestRender() {} } as any, screen, "unused");
+  for (const c of (await fixture("split-sizes.json")).cases) {
+    for (const axis of ["h", "v"]) {
+      const node = { split: axis, sizes: c.sizes, children: c.sizes.map((_: any, i: number) => ({ view: "v"+i })) };
+      const out: any[] = [], r = { x: 5, y: 7, w: axis === "h" ? c.span : 10, h: axis === "v" ? c.span : 10 };
+      (screen as any).walk({} as any, node, r, [], out);
+      expect(out.map(l => axis === "h" ? l.rect.w : l.rect.h), c.name).toEqual(c.want.filter((n: number) => n > 0));
+    }
+  }
+});
 
 test("composer renderer grows, scrolls, draws graphemes and maps wrapped clicks without sending", async () => {
   mockRenderer();

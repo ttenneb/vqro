@@ -15,6 +15,44 @@ const isStr = (v: Json): v is string => typeof v === "string";
 const isInt = (v: Json): v is number => typeof v === "number" && Number.isInteger(v);
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+// ---- split-axis geometry (core-protocol.md, Split sizes) ----------------------------------------------------------
+
+export function fixedCells(size: Json): number | null {
+  return isObj(size) && Object.keys(size).length === 1 && isInt(size.cells) && size.cells >= 1 && size.cells <= 65535 ? size.cells : null;
+}
+
+/** Cumulative floors keep the integer sum exact and match the Rust client model. */
+function shares(weights: number[], budget: number): number[] {
+  const total = weights.reduce((a, b) => a + b, 0);
+  let cumulative = 0, used = 0;
+  return weights.map(w => { cumulative += w; const end = total ? Math.floor(budget * cumulative / total) : 0; const n = end - used; used = end; return n; });
+}
+
+export function splitSizes(sizes: Json[], span: number): number[] {
+  if (!sizes.length) return [];
+  const fixed = sizes.map(fixedCells), base = fixed.map(n => Math.min(n ?? 3, 3));
+  const minimum = base.reduce((a, b) => a + b, 0);
+  if (span < minimum) {
+    if (span < sizes.length) return sizes.map((_, i) => i < span ? 1 : 0);
+    return shares(base.map(n => n - 1), span - sizes.length).map(n => n + 1);
+  }
+  const capacity = fixed.map((n, i) => n === null ? 0 : n - base[i]);
+  const available = span - minimum, fixedBudget = Math.min(available, capacity.reduce((a, b) => a + b, 0));
+  const out = shares(capacity, fixedBudget).map((n, i) => n + base[i]);
+  const flexible = sizes.map((s, i) => fixed[i] !== null ? 0 : Math.max(1, Math.min(10000, isInt(s) && s >= 0 ? s : 1)));
+  if (flexible.some(n => n > 0)) {
+    let budget = available - fixedBudget + base.reduce((sum, n, i) => sum + (fixed[i] === null ? n : 0), 0);
+    const weights = [...flexible];
+    while (true) {
+      const allotted = shares(weights, budget);
+      const small = weights.flatMap((w, i) => w > 0 && allotted[i] < 3 ? [i] : []);
+      if (!small.length) { allotted.forEach((n, i) => { if (weights[i] > 0) out[i] = n; }); break; }
+      for (const i of small) { out[i] = 3; budget -= 3; weights[i] = 0; }
+    }
+  } else out[out.length - 1] += available - fixedBudget;
+  return out;
+}
+
 // ---- key names --------------------------------------------------------------------------------------------------
 
 /** Canonical key name (`C-space` -> `C-Space`, `Ctrl-a` -> `C-a`), or null if it isn't one. */

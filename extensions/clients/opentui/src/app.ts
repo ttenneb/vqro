@@ -1020,13 +1020,15 @@ export class Screen extends Renderable {
     if (typeof node.view === "string") { out.push({ view: node.view, rect: r, inner: inset(r), path }); return; }
     if (Array.isArray(node.children) && node.children.length) {
       const n = node.children.length;
-      const weights: number[] = Array.isArray(node.sizes) && node.sizes.length === n ? node.sizes.map((s: Json) => Math.max(1, Number(s) || 1)) : Array(n).fill(1);
+      const sizes = Array.isArray(node.sizes) && node.sizes.length === n ? node.sizes : Array(n).fill(1);
+      const weights: number[] = sizes.map((s: Json) => Math.max(1, Number(s) || 1));
       const total = weights.reduce((x, y) => x + y, 0);
       const side = node.split !== "v";
       const span = side ? r.w : r.h;
+      const fixed = sizes.some((s: Json) => m.fixedCells(s) !== null) ? m.splitSizes(sizes, span) : null;
       let at = 0;
       node.children.forEach((c: Json, i: number) => {
-        const len = i === n - 1 ? span - at : Math.round((span * weights[i]) / total);
+        const len = fixed ? fixed[i] : i === n - 1 ? span - at : Math.round((span * weights[i]) / total);
         const sub = side ? { x: r.x + at, y: r.y, w: len, h: r.h } : { x: r.x, y: r.y + at, w: r.w, h: len };
         at += len;
         this.walk(buf, c, sub, [...path, i], out);
