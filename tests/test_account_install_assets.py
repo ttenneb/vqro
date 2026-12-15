@@ -108,6 +108,30 @@ class AccountInstallAssets(unittest.TestCase):
                 install_extensions(source, destination, include=include)
                 self.assertEqual({path.relative_to(destination) for path in destination.rglob('*') if path.is_file()}, expected)
 
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'Unix shell fixture requires Bash')
+    def test_shell_fixture_copy_block_retains_exact_recursive_bridge_inputs(self):
+        source = ROOT / 'extensions'
+        expected = ({Path(path.name) for path in source.glob('*.py')}
+                    | {Path('defaults.json')} | set(package_files(source, 'pi_bridge'))
+                    | {Path('pi_bridge/README.md'), Path('pi_bridge/PROGRAM.md')})
+        script = (ROOT / 'tests/e2e_tui_smoke.sh').read_text()
+        start, end = '# BEGIN extension fixture copy\n', '# END extension fixture copy\n'
+        self.assertEqual(script.count(start), 1)
+        self.assertEqual(script.count(end), 1)
+        stage = script.split(start, 1)[1].split(end, 1)[0]
+        with tempfile.TemporaryDirectory(prefix='vq-shell-layout-') as temporary:
+            root = Path(temporary)
+            (root / 'ext').mkdir()
+            result = subprocess.run(['bash', '-c', stage],
+                env={'HOME': str(root), 'PATH': os.environ.get('PATH', os.defpath),
+                     'REPO': str(ROOT), 'R': str(root)}, cwd=root,
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            actual = {path.relative_to(root / 'ext') for path in (root / 'ext').rglob('*') if path.is_file()}
+            self.assertEqual(actual, expected)
+            for name in ('README.md', 'PROGRAM.md'):
+                self.assertEqual((root / 'ext/pi_bridge' / name).read_bytes(), (source / 'pi_bridge' / name).read_bytes())
+
     def test_fixture_layout_starts_icons_without_checkout_or_owner_folder(self):
         with tempfile.TemporaryDirectory(prefix='vq-icons-fixture-') as temporary:
             home = Path(temporary)

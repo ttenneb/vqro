@@ -16,7 +16,7 @@ Paths are relative to `tests/`. “Python” means root installed `*.py` outputs
 | Python + all flat manifests + packages + **only** `tier1/vqro-pull.ts` | `tier1_smoke.py`, `tier1_e2e.py`, `tier1_restore_e2e.py` |
 | Python + **only** `manifests/coord.json` and `manifests/agents.json`; no packages or native assets | `coord_harness.py` |
 | **Only** `optional/rex/rex.json` | `e2e_rex.py` |
-| Python + original preset + **only** the `pi_bridge` package; no manifests | `e2e_tui_smoke.sh` (shared helper CLI) |
+| Python + original preset + **only** the `pi_bridge` package plus its former `README.md` and `PROGRAM.md`; no manifests | `e2e_tui_smoke.sh` (shared helper CLI, then fixture-only document copy) |
 | Python + original preset + **only** the `pi_accounts` package; no manifests | `upgrade_defaults.rs` (shared helper CLI). Its pre-existing ancillary non-Python root-data snapshot remains unchanged; Python always uses the map. |
 | Previously whole-tree fixtures: complete product map | `e2e_same_setup.py`, `e2e_text_client.py`, `e2e_opentui.py`, `e2e_testing_unit.py`, `e2e_testing_rpc.py`, `e2e_testing_policy.py` |
 
@@ -26,11 +26,11 @@ The shared helper and `test_account_install_assets.py` / `test_install_extension
 
 ## Input-set and startup controls
 
-`test_account_install_assets.py` parses every subset fixture's literal selectors and stages it privately. Its expected file sets come independently from the old root-Python/manifest/package inventories and explicit asset names, not from the selectors or production map. It checks **exact file-set equality**, including the one-file Rex fixture, coordination's two manifests/no packages, all previously manifest-free fixtures, and the shell/Rust/testing-suite subsets. It also checks the fixture call routes and rejects returning to root Python globs.
+`test_account_install_assets.py` parses every subset fixture's literal selectors and stages it privately. Its expected file sets come independently from the old root-Python/manifest/package inventories and explicit asset names, not from the selectors or production map. It checks **exact file-set equality**, including the one-file Rex fixture, coordination's two manifests/no packages, all previously manifest-free fixtures, and the shell/Rust/testing-suite subsets. It also checks the fixture call routes and rejects returning to root Python globs. The shell control executes the actual marked copy block from `e2e_tui_smoke.sh`, not just the map helper: its exact set includes the two formerly recursively copied bridge documents (107 files with the current source). Those documents remain fixture-only; the production map is not widened.
 
 A private isolated startup control executes mapped icons without a checkout or owner folder, with SDK/process/network effects mocked; the actual implementation constructs the expected extension, publishes the catalogue and reaches its run loop. Offline Unit separately exercises moved source and the real mapped install, including product/test poison controls. Defaults preservation (including deliberate absence) has its own control.
 
-The generated checkout launcher deliberately owns process import precedence. Importing it into the shared unittest process exposed a lazy `pi_session_tui` import failure in quick. The icons mocked-import fixture now restores its caller's `sys.path` in `finally`, without weakening launcher isolation or editing the SDK/bootstrap contract. A focused icons-then-session-observer sequence was RED before this fix and GREEN after it; the icons suite also checks later fixture imports remain discoverable.
+The generated checkout launcher deliberately owns process import precedence. Importing it into the shared unittest process exposed a lazy `pi_session_tui` import failure in quick. The icons mocked-import fixture now restores its caller's `sys.path` in `finally`, without weakening launcher isolation or editing the SDK/bootstrap contract. A focused icons-then-session-observer sequence was RED before this fix and GREEN after it. The ordinary shared quick suite also exercises the formerly failing lazy import; no cached-module `find_spec` check is claimed as independent path-discovery evidence.
 
 ## Deliberate source/evidence exclusions
 

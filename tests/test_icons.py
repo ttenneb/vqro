@@ -33,12 +33,6 @@ class IconsTests(unittest.TestCase):
         self.assertEqual(Path(self.mod.__file__).resolve(), source.resolve())
         self.ext.run.assert_called_once()
 
-    def test_source_bootstrap_does_not_contaminate_the_test_runner_path(self):
-        # This lazy import failed in the shared quick suite after icons replaced
-        # sys.path; it must work in both source and installed suite discovery.
-        import importlib.util
-        self.assertIsNotNone(importlib.util.find_spec('agent_fixture'))
-
     def test_startup_publishes_catalogue_without_workspace_changes(self):
         self.assertEqual(self.ext.transactions, [])
         self.assertEqual(self.ext.calls, [])

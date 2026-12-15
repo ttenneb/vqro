@@ -22,8 +22,12 @@ cp "$SOURCE_P" "$P"
 for program in vqro-herdr vqro-tmux; do
   [ ! -x "$(dirname "$SOURCE_P")/$program" ] || ln -s "$(dirname "$SOURCE_P")/$program" "$R/bin/$program"
 done
+# BEGIN extension fixture copy
 python3 -I -B "$REPO/tests/extension_layout.py" "$REPO/extensions" "$R/ext" \
   --include '*.py' --include defaults.json --include 'pi_bridge/**'
+# The former recursive bridge fixture also carried these non-product documents.
+cp "$REPO/extensions/pi_bridge/README.md" "$REPO/extensions/pi_bridge/PROGRAM.md" "$R/ext/pi_bridge/"
+# END extension fixture copy
 for t in python3 sh cat ls env head yes; do ln -sf "$(command -v $t)" "$R/bin/$t"; done
 HC_ARGV=$(python3 -c 'import json, shlex, sys; print(shlex.quote(json.dumps([sys.argv[1], "connect"])))' "$HC")
 cat > "$R/env.sh" <<EOF
