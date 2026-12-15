@@ -1285,12 +1285,18 @@ export const composerControls = (row: Json): Json[] =>
 export class Composer {
   values: Record<string, Json> = {};
   editor: Editor;
+  label: string;
+  closedNotice(): string | null {
+    const outcome = this.sending ? "send outcome unknown" : this.editor.text.length ? "unsent draft discarded" : null;
+    return outcome ? `${this.label}: ${outcome} (its input box closed)` : null;
+  }
   /** Frozen row while its command awaits a reply. No edits or control changes during this interval. */
   sending: Json | null = null;
   sendId = 0;
   notice: string | null = null;
   status(): string | null { return this.sending ? "Sending…" : this.notice; }
   constructor(row: Json) {
+    this.label = isStr(row.text) ? row.text : isStr(row.id) ? row.id : "composer";
     for (const c of composerControls(row)) {
       this.values[c.arg] = c.type === "chips" ? ((c.chips ?? []).find((x: Json) => isObj(x) && x.checked === true)?.value ?? null) : c.value ?? null;
     }
@@ -1302,6 +1308,23 @@ export class Composer {
     args.text = this.editor.string();
     return args;
   }
+}
+
+/** Declaration lifetime, independent of filtering, expansion, active page and selected detail owner. */
+export function declaredComposers(value: Json, features: string[]): { rows: Set<string>; owners: Map<string, Set<string>> } {
+  const rows = new Set<string>(), owners = new Map<string, Set<string>>();
+  const item = (row: Json, id: string) => {
+    if (kind(row) === "composer") rows.add(id);
+    if (isObj(row.detail_panel)) owners.set(id, declaredComposers(row.detail_panel, features).rows);
+    walk(row.children, `${id}/`);
+  };
+  const walk = (items: Json, prefix: string) => {
+    for (const [row, id] of shownRows(Array.isArray(items) ? items : [], prefix, features)) item(row, id);
+  };
+  shownRows(Array.isArray(value?.toolbar) ? value.toolbar : [], "toolbar/", features).forEach(([row], i) => item(row, `toolbar/${i}`));
+  if (Array.isArray(value?.pages)) for (const page of value.pages) walk(page.items, "");
+  else walk(value?.items, "");
+  return { rows, owners };
 }
 
 /** Display only text actually supplied by a command, never infer delivery from an OK reply. */

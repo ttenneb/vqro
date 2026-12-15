@@ -410,6 +410,77 @@ test("detail composer scoped sends share one pending draft", async () => {
   expect(calls).toBe(1); expect(a.message).toBe("still sending…");
 });
 
+test("pending detail draft survives A to B to A and an offscreen failure", async () => {
+  mockRenderer();
+  const { App, Screen } = await import("./app");
+  const screen = new Screen({} as any, {});
+  const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;
+  a.ws.entries.set("view/p", { kind: "panel", list_detail: true, items: ["a", "b"].map(id => ({ id, text: id,
+    detail_panel: { items: [{ type: "composer", id: "c", command: "x" }] } })) });
+  const leaf = { view: "p", rect: { x: 0, y: 0, w: 100, h: 24 }, inner: { x: 1, y: 1, w: 98, h: 22 }, path: [] };
+  const draw = () => (screen as any).pane({ drawText() {}, fillRect() {} }, leaf, 0);
+  draw(); a.state("p").detailFocus = true; a.composerCommand({ panel: "p" }, {});
+  const c = a.state("p#detail").composers.get("c")!; c.editor.insert("typed A"); c.editor.key("Left");
+  let reject!: (e: Error) => void, calls = 0;
+  a.peer = { call: () => { calls++; return new Promise((_ok, no) => { reject = no; }); } } as any;
+  a.composerCommand({ panel: "p", action: "send" }, {});
+  for (const sel of [1, 0]) { a.state("p").sel = sel; a.state("p").detailFocus = false; draw(); }
+  const restored = a.state("p#detail").composers.get("c")!;
+  expect(restored.editor.string()).toBe("typed A"); expect(restored.editor.cursor).toBe(6); expect(restored.sending).not.toBeNull();
+  a.state("p").detailFocus = true; a.composerCommand({ panel: "p", action: "send" }, {});
+  expect(calls).toBe(1); expect(a.message).toBe("still sending…");
+  a.state("p").sel = 1; a.state("p").detailFocus = false; draw();
+  reject(new Error("A refused")); await Bun.sleep(0);
+  a.state("p").sel = 0; draw();
+  const failed = a.state("p#detail").composers.get("c")!;
+  expect(failed.editor.string()).toBe("typed A"); expect(failed.editor.cursor).toBe(6);
+  expect(failed.sending).toBeNull(); expect(failed.notice).toContain("A refused");
+});
+
+test("row and view removal retire old composer tokens before same-id replacement", async () => {
+  mockRenderer();
+  const { App, Screen } = await import("./app");
+  for (const removeView of [false, true]) {
+    const screen = new Screen({} as any, {});
+    const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;
+    const panel = (target: string) => ({ kind: "panel", items: [{ type: "composer", id: "c", command: "x", args: { target }, prefill: `${target} draft` }] });
+    a.ws.load({ epoch: "e", seq: 1, entries: { "view/p": { value: panel("old") } } });
+    const leaf = { view: "p", rect: { x: 0, y: 0, w: 100, h: 24 }, inner: { x: 1, y: 1, w: 98, h: 22 }, path: [] };
+    const draw = () => (screen as any).pane({ drawText() {}, fillRect() {} }, leaf, 0);
+    const calls: { resolve: (v: any) => void }[] = [];
+    a.peer = { call: () => new Promise(resolve => calls.push({ resolve })) } as any;
+    a.composerCommand({ panel: "p", action: "send" }, {});
+    a.onNotify("event", { epoch: "e", seq: 2, type: removeView ? "entries" : "view.content", data: removeView
+      ? { changes: [{ key: "view/p", value: null }] } : { view: "p", content: { items: [] } } });
+    expect(a.message).toContain("send outcome unknown (its input box closed)");
+    draw();
+    a.onNotify("event", { epoch: "e", seq: 3, type: removeView ? "entries" : "view.content", data: removeView
+      ? { changes: [{ key: "view/p", value: panel("new"), version: 2 }] } : { view: "p", content: panel("new") } });
+    draw();
+    const c = a.state("p").composers.get("c")!;
+    expect(c.editor.string()).toBe("new draft"); expect(c.sending).toBeNull();
+    a.composerCommand({ panel: "p", action: "send" }, {});
+    expect(calls.length).toBe(2);
+    calls[0].resolve({ client: { popup: { view: "old-popup" }, focus: { view: "old" }, close: true } }); await Bun.sleep(0);
+    expect(c.editor.string()).toBe("new draft"); expect(c.sending).not.toBeNull(); expect(a.pendingPopup).toBeNull();
+    calls[1].resolve({}); await Bun.sleep(0); expect(c.editor.string()).toBe("");
+  }
+});
+
+test("composer declarations ignore visibility and discarded drafts are reported once", async () => {
+  mockRenderer();
+  const { App, FEATURES } = await import("./app");
+  const row = { type: "composer", id: "c", text: "Target", command: "x", args: { rev: 1 } };
+  expect(m.declaredComposers({ pages: [{ items: [] }, { items: [{ id: "collapsed", children: [row] }] }] }, FEATURES).rows.has("c")).toBe(true);
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  a.ws.entries.set("view/p", { kind: "panel", items: [row] });
+  a.composerCommand({ panel: "p" }, {});
+  a.state("p").composers.get("c")!.editor.insert("unsent");
+  a.ws.entries.set("view/p", { kind: "panel", items: [] });
+  expect(a.reconcileComposers()).toBe("Target: unsent draft discarded (its input box closed)");
+  expect(a.reconcileComposers()).toBeNull();
+});
+
 test("composer reply status uses supplied text without inferring delivery", () => {
   for (const [reply, expected] of [
     [{ outcome: "dispatched" }, "dispatched"], [{ outcome: "unknown" }, "unknown"],

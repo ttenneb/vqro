@@ -12,7 +12,7 @@ const KINDS = ["panel", "terminal"];
 
 export interface Rect { x: number; y: number; w: number; h: number }
 interface Leaf { view: string; rect: Rect; inner: Rect; path: number[] }
-interface PState { sel: number; top: number; page: number; filter: string; open: Record<string, boolean>; chip: number; followEnd: number | null; manual: boolean; detailFocus: boolean; detailFor: string; composers: Map<string, m.Composer>; editing: string | null; search: string; searchHit: number; seenPages: string[]; facets: Record<string, string>; sort: number | null; columnSort: m.ColumnSort }
+interface PState { sel: number; top: number; page: number; filter: string; open: Record<string, boolean>; chip: number; followEnd: number | null; manual: boolean; detailFocus: boolean; detailFor: string; detailComposers: Map<string, Map<string, m.Composer>>; composers: Map<string, m.Composer>; editing: string | null; search: string; searchHit: number; seenPages: string[]; facets: Record<string, string>; sort: number | null; columnSort: m.ColumnSort }
 type Overlay =
   | { kind: "prefix"; sel: number }
   | { kind: "palette"; query: string; sel: number }
@@ -103,7 +103,7 @@ export class App {
   disconnected() {
     this.connection++;
     let pending = false;
-    for (const st of this.pstate.values()) for (const c of st.composers.values()) {
+    for (const st of this.pstate.values()) for (const composers of [st.composers, ...st.detailComposers.values()]) for (const c of composers.values()) {
       if (c.sending) { c.sending = null; c.notice = "Outcome unknown — not resent"; pending = true; }
     }
     this.message = "core disconnected, reconnecting…" + (pending ? "; Outcome unknown — not resent" : "");
@@ -127,7 +127,7 @@ export class App {
     for (;;) {
       await Bun.sleep(1000);
       if (this.quit) return;
-      try { await this.start(); this.message = "reconnected"; this.redraw(); return; } catch { /* the core is not back yet */ }
+      try { this.message = "reconnected"; await this.start(); this.redraw(); return; } catch { /* the core is not back yet */ }
     }
   }
 
@@ -137,10 +137,12 @@ export class App {
     try {
       const snap = await this.peer.call("workspace.snapshot", {}, 10_000);
       const was = this.ws.load(snap);
+      const closed = this.reconcileComposers();
       this.settlePendingPopup();
       this.settlePopupReveal();
       this.win.settle(this.ws);
       this.safeModeChanged(this.ws.safeMode, was);
+      if (closed) this.message = closed;
       try { await this.peer.call("events.subscribe", { from: snap.seq, epoch: snap.epoch, partial_resources: true }); }
       catch (e) { if (!(e instanceof RpcError && e.kind === "conflict")) throw e; }
     } catch (e) { this.message = `snapshot failed: ${(e as Error).message}`; }
@@ -218,6 +220,8 @@ export class App {
         case "backend": this.message = `backend ${c.name} disconnected: ${c.error}`; break;
       }
     }
+    const closed = this.reconcileComposers();
+    if (closed) this.message = closed;
     this.redraw();
   }
 
@@ -318,11 +322,11 @@ export class App {
 
   closeOverlay() { this.overlay = this.under; this.under = null; }
 
-  async run(name: string, args: Json, ctx: Json, send?: { composer: m.Composer; key: string; row: string; id: number; text: string }): Promise<boolean> {
+  async run(name: string, args: Json, ctx: Json, send?: { composer: m.Composer; key: string; row: string; owner?: string; id: number; text: string }): Promise<boolean> {
     if (!name) return false;
     if (name.startsWith("client.") && !send) { this.clientCommand(name, args ?? {}, ctx); this.redraw(); return true; }
     const connection = this.connection;
-    const current = () => connection === this.connection && (!send || (this.pstate.get(send.key)?.composers.get(send.row) === send.composer && send.composer.sending && send.composer.sendId === send.id));
+    const current = () => connection === this.connection && (!send || (this.currentComposer(send.key, send.row, send.owner) === send.composer && send.composer.sending && send.composer.sendId === send.id));
     this.message = `running ${name}…`;
     this.redraw();
     try {
@@ -417,7 +421,7 @@ export class App {
         if (!outerKey) break;
         if (args.action === "reveal" && outerKey === "@popup") this.dropPopupReveal();
         const previous = this.pstate.get(outerKey), previousDetail = this.pstate.get(`${outerKey}#detail`);
-        const previousOwner = previous?.detailFor;
+        const previousOwner = previous?.detailFor, previousComposers = previous && new Map(previous.detailComposers);
         const outer = this.state(outerKey);
         // `pane`: "list" or "detail"; by default the focused one.
         let value = this.panelValue(view), key = outerKey, st = outer;
@@ -427,7 +431,7 @@ export class App {
         if (args.action === "reveal") {
           if (!this.revealRow(value, st, typeof args.row === "string" ? args.row : "")) {
             // selectedDetail may have reset its owner; an unknown id changes only the message.
-            if (previous) previous.detailFor = previousOwner!; else this.pstate.delete(outerKey);
+            if (previous) { previous.detailFor = previousOwner!; previous.detailComposers = previousComposers!; } else this.pstate.delete(outerKey);
             if (previousDetail) this.pstate.set(`${outerKey}#detail`, previousDetail); else this.pstate.delete(`${outerKey}#detail`);
             if (popupReply && outerKey === "@popup") {
               this.pendingPopupReveal = { view, args };
@@ -686,7 +690,7 @@ export class App {
 
   state(key: string): PState {
     let st = this.pstate.get(key);
-    if (!st) { st = { sel: 0, top: 0, page: 0, filter: "", open: {}, chip: 0, followEnd: null, manual: false, detailFocus: false, detailFor: "", composers: new Map(), editing: null, search: "", searchHit: 0, seenPages: [], facets: {}, sort: null, columnSort: null }; this.pstate.set(key, st); }
+    if (!st) { st = { sel: 0, top: 0, page: 0, filter: "", open: {}, chip: 0, followEnd: null, manual: false, detailFocus: false, detailFor: "", detailComposers: new Map(), composers: new Map(), editing: null, search: "", searchHit: 0, seenPages: [], facets: {}, sort: null, columnSort: null }; this.pstate.set(key, st); }
     return st;
   }
 
@@ -724,8 +728,52 @@ export class App {
     const at = rows[st.sel] && m.selectable(rows[st.sel].item) ? st.sel : rows.findIndex((r) => m.selectable(r.item));
     const row = rows[at];
     if (!row || !isObj(row.item.detail_panel)) return null;
-    if (st.detailFor !== row.id) { st.detailFor = row.id; this.pstate.delete(`${key}#detail`); }
+    if (st.detailFor !== row.id) {
+      const old = this.pstate.get(`${key}#detail`);
+      if (old?.composers.size) st.detailComposers.set(st.detailFor, old.composers);
+      this.pstate.delete(`${key}#detail`);
+      st.detailFor = row.id;
+      const composers = st.detailComposers.get(row.id);
+      if (composers) { this.state(`${key}#detail`).composers = composers; st.detailComposers.delete(row.id); }
+    }
     return { id: row.id, value: row.item.detail_panel };
+  }
+
+  /** An offscreen detail's pending token belongs to its owner, not the reusable #detail presentation. */
+  currentComposer(key: string, row: string, owner?: string): m.Composer | undefined {
+    const st = this.pstate.get(key);
+    if (owner === undefined) return st?.composers.get(row);
+    return st?.detailFor === owner ? this.pstate.get(`${key}#detail`)?.composers.get(row) : st?.detailComposers.get(owner)?.get(row);
+  }
+
+  /** Only an observed declaration removal retires a draft/token. Nothing is archived or replayed. */
+  reconcileComposers(): string | null {
+    let notice: string | null = null;
+    const retire = (composers: Map<string, m.Composer>, ids: Set<string>) => {
+      for (const [id, c] of composers) if (!ids.has(id)) {
+        notice = c.closedNotice() ?? notice; c.sending = null; composers.delete(id);
+      }
+    };
+    for (const [key, st] of this.pstate) {
+      if (key.endsWith("#detail")) continue;
+      const active = this.pstate.get(`${key}#detail`);
+      if (!st.composers.size && !st.detailComposers.size && !active?.composers.size) continue;
+      const popup = [this.overlay, this.under].find(o => o?.kind === "popup");
+      const view = key === "@popup" ? popup?.kind === "popup" ? popup.view : null : key;
+      if (!view) continue;
+      const declared = m.declaredComposers(this.panelValue(view), FEATURES), empty = new Set<string>();
+      retire(st.composers, declared.rows);
+      if (st.editing && !st.composers.has(st.editing)) st.editing = null;
+      if (active) {
+        retire(active.composers, declared.owners.get(st.detailFor) ?? empty);
+        if (active.editing && !active.composers.has(active.editing)) active.editing = null;
+      }
+      for (const [owner, composers] of st.detailComposers) {
+        retire(composers, declared.owners.get(owner) ?? empty);
+        if (!composers.size) st.detailComposers.delete(owner);
+      }
+    }
+    return notice;
   }
 
   composerOf(st: PState, row: m.Row): m.Composer {
@@ -740,7 +788,9 @@ export class App {
     if (typeof row.item.command !== "string") { this.message = "composer has no command"; return; }
     if (this.peer.closed) { this.message = "core disconnected; nothing sent"; return; }
     c.sending = structuredClone(row.item); c.sendId++; c.notice = null;
-    void this.run(row.item.command, c.submitArgs(row.item), ctx, { composer: c, key, row: row.id, id: c.sendId, text: c.editor.string() });
+    const detail = key.endsWith("#detail"), root = detail ? key.slice(0, -"#detail".length) : key;
+    void this.run(row.item.command, c.submitArgs(row.item), ctx, { composer: c, key: root, row: row.id,
+      owner: detail ? this.state(root).detailFor : undefined, id: c.sendId, text: c.editor.string() });
   }
 
   /** `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local). */
