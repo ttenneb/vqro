@@ -62,7 +62,10 @@ environment for GUI/launchd startup; see [setup](setup.md#macos-runtime-python).
 
 Wide windows put details beside the list; narrow windows put them below. Settings uses the generic `list_detail`
 panel enhancement and optional compact chrome in `spec/core-protocol.md`; other extensions can use exactly the
-same primitives. Older clients keep their ordinary chrome/list fallback. Name-aware Settings opts into the core's
+same primitives. Clients without `list_detail` receive an expanded ordinary extension tree with purpose,
+impact, warnings and action chips; More retains the technical sections with owner-scoped row identities.
+The ordinary parent row also carries the safety summary so filters cannot hide an important warning.
+Older clients keep their ordinary chrome/list fallback. Name-aware Settings opts into the core's
 public-name index; older clients retain backing names. See [the naming migration](extension-name-migration.md)
 for the three bundled renames, first-install/upgrade behavior and one-transaction undo.
 

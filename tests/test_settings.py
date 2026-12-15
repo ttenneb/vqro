@@ -79,6 +79,35 @@ class SettingsTests(unittest.TestCase):
             self.assertNotIn("pages",detail)
             self.assertEqual(detail["title_right"],row["badges"][0]["text"])
 
+    def test_actual_settings_text_fallback_keeps_warnings_impact_actions_and_more(self):
+        module=load(); ext=module["ext"]
+        for name in ("tasking","tmux-server","retention","tmux"):
+            ext.entries["extension/"+name]={"value":{"enabled":True}}
+            ext.states[name]={"display_status":"running","manifest":{"kind":"management"}}
+        ext.states["off"].update(safe_mode=True,allowed_in_safe_mode=False)
+        with mock.patch.object(sys,"platform","win32"):
+            module["refresh"]()
+        sys.path.insert(0,str(Path(__file__).parent))
+        from test_text_client_panels import client
+        c=client(ext.published["settings"])
+        visible="\n".join(c.handle("view p"))
+        for warning in ("Failed: fixture failure","When off:","Experimental","irreversible",
+                        "ends all its terminals and programs","Not supported on native Windows",
+                        "Safe-mode session choice only","Restart"):
+            self.assertIn(warning,visible)
+        more=[(i,r) for i,r in enumerate(c.listed,1) if r["item"].get("text")=="More"]
+        self.assertTrue(more)
+        self.assertEqual(len({r["id"] for _,r in more}),len(more),"fallback detail ids are owner scoped")
+        c.handle("expand "+str(more[0][0]))
+        compatibility=next(i for i,r in enumerate(c.listed,1) if r["item"].get("text")=="Compatibility & metadata")
+        visible="\n".join(c.handle("expand "+str(compatibility)))
+        self.assertIn("Manifest declarations",visible)
+        # Enhanced clients still get exactly the original dense top-level rows, not fallback children.
+        import vqro_client_model as model
+        dense=model.rows(ext.published["settings"],features=model.BASE_FEATURES+["list_detail"])
+        self.assertEqual(len(dense),len(ext.entries))
+        self.assertTrue(all(not r["has_children"] for r in dense))
+
     def test_upgrade_notice_is_in_the_actual_visible_settings_rows_even_when_filtered(self):
         module=load(); ext=module["ext"]
         ext.entries["extension/coord"]={"value":{"enabled":False}}

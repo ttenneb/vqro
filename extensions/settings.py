@@ -334,6 +334,20 @@ def about_page(name, state, manifest, value, kind, commands, safe):
     return section("About", rows, columns=KV_COLUMNS)
 
 
+def ordinary_detail(items, owner, facets, tags):
+    """A complete readable/actionable tree for clients without the optional list/detail enhancement."""
+    rows = []
+    for index, item in enumerate(items):
+        row = dict(item)
+        row["id"] = owner + "/" + str(item.get("id", index))
+        row["facets"] = facets
+        row["tags"] = [*tags, *item.get("tags", [])]
+        if isinstance(item.get("children"), list):
+            row["children"] = ordinary_detail(item["children"], row["id"], facets, tags)
+        rows.append(row)
+    return rows
+
+
 def ext_rows(states, commands=None):
     """All declarations follow the same manifest-driven list/detail contract, including this extension."""
     commands = commands or set()
@@ -415,6 +429,14 @@ def ext_rows(states, commands=None):
                              "items": [info_row(purpose), info_row("When off: " + when_off, "dim"), *warnings,
                                        {"type": "chips", "chips": actions},
                                        {"id": "more", "text": "More", "expanded": False, "children": technical}]}})
+        row = rows[-1]
+        fallback = {key: value for key, value in row.items() if key != "detail_panel"}
+        fallback["expanded"] = True
+        fallback["children"] = ordinary_detail(row["detail_panel"]["items"], row["id"] + "/fallback", row["facets"], row["tags"])
+        # Important warnings also remain on the row while a text/facet filter narrows its children.
+        fallback["description"] = " · ".join([r["text"] for r in warnings] + [purpose, "When off: " + when_off])
+        row["requires"] = ["list_detail"]
+        row["fallback"] = fallback
     return rows
 
 
