@@ -475,7 +475,9 @@ impl Core {
                     return format!("connecting to {name}…");
                 }
             }
-            format!("No default backend is ready: {}. Use recovery choices.",error.message)
+            // Provider route errors usually end with their own "open recovery choices" advice: say it once.
+            let advice = if error.message.contains("recovery choices") { "" } else { " Use recovery choices." };
+            format!("No default backend is ready: {}.{advice}", error.message)
         })
     }
 
@@ -860,6 +862,14 @@ pub fn add_adapter(core: &Shared, handle: AdapterHandle, events: mpsc::Unbounded
 
 #[cfg(test)] mod hygiene_tests {
     use super::*;
+    #[test]
+    fn backend_notice_names_the_recovery_choices_once() {
+        // Provider errors already end with "open recovery choices"; the notice must not repeat the advice.
+        let c=Core::new(Store::in_memory(),None,PathBuf::from("unused"),false).unwrap();
+        let notice=c.backend_notice().unwrap();
+        assert_eq!(notice.matches("recovery choices").count(),1,"{notice}");
+        assert_eq!(notice,"No default backend is ready: no backend provider configured; open recovery choices.");
+    }
     #[test]
     fn reaped_runtime_names_keep_old_routes_fenced_and_generations_monotonic(){
         let mut c=Core::new(Store::in_memory(),None,PathBuf::from("unused"),false).unwrap();
