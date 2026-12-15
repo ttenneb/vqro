@@ -446,6 +446,15 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(rows["extension/tabs"]["command"],"vqro.extension.disable")
         self.assertNotIn("options",rows["extension/tabs"])
 
+    def test_readable_need_rows_distinguish_hard_and_optional_without_columns(self):
+        module=load();ext=module["ext"]
+        page=module["needs_page"](ext.states,{"needs":[{"cap":"ability/hard","status":"missing"}],
+            "works_with":[{"cap":"ability/extra","status":"missing","without":"extra controls unavailable"}]})
+        text=[row["text"] for row in page["items"]]
+        self.assertTrue(text[0].startswith("Hard: "))
+        self.assertTrue(text[1].startswith("Optional: "))
+        self.assertIn("extra controls unavailable",text[1])
+
     def test_sections_are_lists_with_facets_sorts_and_columns(self):
         module,ext,rows=self.dependency_fixture()
         ext.states["tabs"]["manifest"]["provides"]=["command/tabs.show","data/tabs","view/tab-*"]

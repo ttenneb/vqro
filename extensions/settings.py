@@ -247,7 +247,8 @@ def needs_page(states, deps):
                 status = NEED_TEXT.get(n.get("status"), label(n.get("status") or "?"))
                 who, cap = need_who(states, n), label(n.get("cap", "?"))
                 note = n.get("why") or (n.get("without") and "without it: " + n["without"]) or ""
-                rows.append({"text": f"{who}: {cap} ({status})" + (" · " + label(note, 512) if note else ""),
+                relation_label = "Hard" if field == "needs" else "Optional"
+                rows.append({"text": f"{relation_label}: {who}: {cap} ({status})" + (" · " + label(note, 512) if note else ""),
                              "columns": [who, cap, relation, label(note, 512)],
                              "badges": [{"text": status, "style": NEED_STYLE.get(n.get("status"), "dim")}],
                              "facets": {"relation": relation, "status": status},
