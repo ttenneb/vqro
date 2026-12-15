@@ -158,7 +158,7 @@ async fn main()->Result<()> {
             agent.historical_messages(&tail.messages);
             match tail.omitted {
                 Some(n) if n>0=>agent.historical_notice(&format!("{n} earlier messages not shown")),
-                None=>agent.historical_notice("earlier messages not shown"),
+                None=>agent.historical_notice("Earlier messages not shown (history limit)"),
                 _=>{}
             }
         } else {

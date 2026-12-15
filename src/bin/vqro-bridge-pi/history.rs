@@ -7,6 +7,9 @@ const HEADER_BYTES:u64=4096;
 const MAX_ENTRIES:usize=4096;
 const MAX_MESSAGES:usize=128;
 
+// Some(n) counts omitted standard messages on a fully observed parent chain.
+// None means an ancestor fell outside the bounded window; native messageCount is
+// not compatible (it also includes custom messages and compaction summaries).
 pub struct Tail {pub messages:Value,pub omitted:Option<u64>}
 
 pub fn load(metadata:&Value)->Option<Tail> {
@@ -35,28 +38,34 @@ pub fn load(metadata:&Value)->Option<Tail> {
         if rows.len()==MAX_ENTRIES {rows.pop_front();}
         rows.push_back(row);
     }
+    // An oversized final record can leave no complete rows in the tail.
+    if rows.is_empty() && start>0 {return None;}
     let mut cursor=rows.back().and_then(|row|row["id"].as_str()).map(str::to_owned);
     let index:HashMap<&str,&Value>=rows.iter().map(|r|(r["id"].as_str().unwrap(),r)).collect();
     if index.len()!=rows.len(){return None;}
     let mut visited=HashSet::new();
     let mut messages=Vec::new();
+    let mut omitted=Some(0u64);
+    let mut before_compaction=false;
     while let Some(id)=cursor {
         if !visited.insert(id.clone()){return None;}
-        let Some(row)=index.get(id.as_str()) else {break;};
-        // Do not cross a compaction boundary and misrepresent pre-compaction context.
-        if row["type"]=="compaction" {break;}
+        let Some(row)=index.get(id.as_str()) else {omitted=None;break;};
+        // Count older standard messages already in the bounded window, but never
+        // project pre-compaction context as if it were current conversation.
+        if row["type"]=="compaction" {before_compaction=true;}
         if row["type"]=="message" {
             let message=&row["message"];
             if matches!(message["role"].as_str(),Some("user"|"assistant"|"system"|"toolResult")) {
-                messages.push(message.clone());
-                if messages.len()==MAX_MESSAGES {break;}
+                if before_compaction || messages.len()==MAX_MESSAGES {
+                    *omitted.as_mut().unwrap()+=1;
+                } else {
+                    messages.push(message.clone());
+                }
             }
         }
         cursor=row["parentId"].as_str().map(str::to_owned);
     }
     messages.reverse();
-    let total=metadata["messageCount"].as_u64();
-    if messages.is_empty() && total!=Some(0){return None;}
-    let omitted=total.map(|n|n.saturating_sub(messages.len() as u64));
+    if messages.is_empty() && omitted.is_none(){return None;}
     Some(Tail {messages:json!({"messages":messages}),omitted})
 }

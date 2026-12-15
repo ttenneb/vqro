@@ -33,6 +33,28 @@ fn bounded_tail_follows_only_the_last_parent_chain() {
 }
 
 #[test]
+fn relay63_custom_messages_are_not_missing_earlier_conversation() {
+    let mut rows=vec![header()];
+    for n in 0..48 {rows.push(message(&format!("m{n}"),if n==0{Value::Null}else{json!(format!("m{}",n-1))},"saved"));}
+    for n in 0..4 {rows.push(json!({"type":"custom_message","id":format!("c{n}"),"parentId":if n==0{json!("m47")}else{json!(format!("c{}",n-1))},"content":"custom"}));}
+    let (_root,state)=saved(&rows,52);
+    let tail=history::load(&state).unwrap();
+    assert_eq!(tail.messages["messages"].as_array().unwrap().len(),48);
+    assert_eq!(tail.omitted,Some(0),"native custom records are not truncated standard messages");
+}
+
+#[test]
+fn relay63_count_limit_counts_only_observed_standard_messages() {
+    let mut rows=vec![header()];
+    for n in 0..130 {rows.push(message(&format!("m{n}"),if n==0{Value::Null}else{json!(format!("m{}",n-1))},"saved"));}
+    rows.push(json!({"type":"custom_message","id":"custom","parentId":"m129"}));
+    let (_root,state)=saved(&rows,131);
+    let tail=history::load(&state).unwrap();
+    assert_eq!(tail.messages["messages"].as_array().unwrap().len(),128);
+    assert_eq!(tail.omitted,Some(2));
+}
+
+#[test]
 fn unknown_unreadable_or_single_oversized_record_skips_history() {
     let mut unknown=header();unknown["version"]=json!(99);
     let (_root,state)=saved(&[unknown],1);assert!(history::load(&state).is_none());
@@ -42,11 +64,11 @@ fn unknown_unreadable_or_single_oversized_record_skips_history() {
 }
 
 #[test]
-fn compaction_boundary_does_not_show_old_context_and_unknown_count_is_not_invented() {
+fn compaction_boundary_counts_only_observed_standard_messages_without_native_total() {
     let (_root,mut state)=saved(&[header(),message("old",Value::Null,"old"),json!({"type":"compaction","id":"cut","parentId":"old"}),message("new",json!("cut"),"new")],2);
     let tail=history::load(&state).unwrap();assert_eq!(tail.omitted,Some(1));
     assert_eq!(tail.messages["messages"].as_array().unwrap().len(),1);
-    state.as_object_mut().unwrap().remove("messageCount");assert_eq!(history::load(&state).unwrap().omitted,None);
+    state.as_object_mut().unwrap().remove("messageCount");assert_eq!(history::load(&state).unwrap().omitted,Some(1));
 }
 
 #[tokio::test]
@@ -62,7 +84,7 @@ async fn long_resumed_history_never_closes_native_rpc() {
     let state=process.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap();
     let tail=history::load(&state.data).expect("bounded native tail");
     assert_eq!(tail.messages["messages"].as_array().unwrap().len(),128);
-    assert_eq!(tail.omitted,Some(896));
+    assert_eq!(tail.omitted,None,"unseen ancestors cannot be counted using native totals");
     let survived=process.call("get_state",json!({}),Duration::from_secs(2)).await;
     let alive=process.alive();
     process.stop();let _=tokio::time::timeout(Duration::from_secs(2),process.exited()).await;

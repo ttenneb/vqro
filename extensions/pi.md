@@ -43,10 +43,12 @@ The account-cutover claim admission is unchanged and cannot authorize this path.
 On native resume, the bridge reads Pi's published `sessionFile` read-only on the execution host:
 a header of at most4KiB and a tail of at most512KiB, retaining at most4096 entries and128 historical
 message/tool items (`historical:true`). Session-v3 header/id validation and parent-id traversal exclude
-abandoned branches within the window; traversal stops at a compaction boundary. It never opens an
+abandoned branches within the window; projection stops at a compaction boundary. It never opens an
 unbounded `get_messages` RPC (Pi provides no paging/limit), so large history cannot overflow and close
-the native transport. Native `messageCount` supplies the visible “N earlier messages not shown” note;
-unknown counts are not invented. Unreadable/unknown format or an unrepresentable tail shows
+the native transport. A top-of-history notice counts omitted standard messages only when the bounded
+window contains the complete parent chain; otherwise it says “Earlier messages not shown (history limit)”.
+Native `messageCount` is not compatible because it includes custom records: skipped custom records alone
+never produce an earlier-messages notice. Ancestors before compaction are counted, never projected. Unreadable/unknown format or an unrepresentable tail shows
 “earlier conversation too large to show here”. Omissions mark `incomplete:history`; coverage stays
 `tail`, not a claim of complete reconstruction. Historical items never create an input receipt or a
 live turn; the runtime remains running and its delivery gate stays closed.

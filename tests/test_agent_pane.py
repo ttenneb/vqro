@@ -1172,6 +1172,18 @@ class AgentPane(unittest.TestCase):
         self.assertIn("Message from vqro-lead (agent r7)", self.texts())
         self.assertNotIn("follow", self.core.live["agents-r7"])
 
+    def test_relay63_positioned_history_notice_is_above_restored_conversation(self):
+        self.feed(snapshot({
+            ("message", "old"): {"position": 1, "role": "user", "content": text("restored message"),
+                                   "final": True, "historical": True},
+            ("notice", "history"): {"position": 0, "text": "Earlier messages not shown (history limit)",
+                                      "severity": "info"},
+        }, coverage="tail"))
+        shown = self.texts()
+        notice = next(i for i, value in enumerate(shown) if value and "Earlier messages not shown" in value)
+        message = next(i for i, value in enumerate(shown) if value and "restored message" in value)
+        self.assertLess(notice, message)
+
     def test_streamed_text_updates_the_pane_and_lost_records_reattach_from_the_cursor(self):
         self.feed(snapshot(CONVERSATION, seq=4))
         self.feed(line({"op": "append", "seq": 5, "kind": "message", "id": "m5", "base": 1, "rev": 2,

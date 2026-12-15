@@ -101,7 +101,9 @@ async fn resumed_bridge_with_over_cap_session_registers_projects_tail_and_contro
     assert!(bridge.try_wait().unwrap().is_none());
     let opened=core.peer.call_with_timeout("stream.open",json!({"generation":1,"stream":1,"ref":"agent","incarnation":"","channel":"items","after":null,"window_bytes":262144}),Duration::from_secs(3)).await.unwrap();
     assert_eq!(opened["initial"],"reset");core.wait(|c|c.view().snapshots>=1).await;
-    let view=core.view();assert_eq!(view.entity("notice","history").unwrap().1["text"],"896 earlier messages not shown");
+    let view=core.view();let notice=&view.entity("notice","history").unwrap().1;
+    assert_eq!(notice["text"],"Earlier messages not shown (history limit)");
+    assert_eq!(notice["position"],0);
     let bytes=core.bytes.lock().unwrap().clone();
     let historical:Vec<Value>=bytes.split(|b|*b==b'\n').filter(|line|!line.is_empty()).map(|line|serde_json::from_slice::<Value>(line).unwrap())
         .filter(|row|row["op"]=="put" && row["kind"]=="message" && row["value"]["historical"]==true).collect();
