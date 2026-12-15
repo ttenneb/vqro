@@ -133,23 +133,25 @@ async fn startup_operational_reads_queue_behind_slow_workspace_encodes_without_b
  assert_eq!(slots.available_permits(),0,"cancelling a receipt cannot release its still-running blocking encode");
  let mut startup=Vec::new();
  for name in ["restore","agent-restore"] {
-  let(core,conn)=(core.clone(),ordinary.clone());startup.push(tokio::spawn(async move {dispatch(&core,&conn,"operational.snapshot",json!({"domain":name})).await}));
+  startup.push(Box::pin(dispatch(&core,&ordinary,"operational.snapshot",json!({"domain":name}))));
  }
- let(core_list,conn_list)=(core.clone(),ordinary.clone());
- let list=tokio::spawn(async move {dispatch(&core_list,&conn_list,"operational.list",json!({"domain":"restore"})).await});
+ let mut list=Box::pin(dispatch(&core,&ordinary,"operational.list",json!({"domain":"restore"})));
  let mut resyncs=Vec::new();
- for _ in 0..8 {
-  let(core,conn)=(core.clone(),ordinary.clone());resyncs.push(tokio::spawn(async move {dispatch(&core,&conn,"workspace.snapshot",json!({})).await}));
+ for _ in 0..8 {resyncs.push(Box::pin(dispatch(&core,&ordinary,"workspace.snapshot",json!({}))));}
+ // Each dispatch's first suspension is construction admission. Polling every future
+ // to Pending is an explicit per-request queue barrier, not a scheduler-progress guess.
+ for call in startup.iter_mut().chain([&mut list]).chain(resyncs.iter_mut()) {
+  assert!(poll_once(call.as_mut()).await.is_pending(),"every reader must enter construction admission before clock advance");
  }
- tokio::task::yield_now().await; // all callers reach their semaphore wait before advancing the clock
- tokio::time::pause();tokio::time::advance(std::time::Duration::from_millis(300)).await;tokio::task::yield_now().await;
- for call in &startup {assert!(!call.is_finished(),"startup operational.snapshot must wait its turn, not throw construction busy after 250 ms");}
- assert!(!list.is_finished(),"operational pages share the same admission contract");
- for call in &resyncs {assert!(!call.is_finished(),"client/extension resyncs must queue rather than amplify the startup burst");}
+ tokio::time::pause();tokio::time::advance(std::time::Duration::from_millis(300)).await;
+ for call in &mut startup {assert!(poll_once(call.as_mut()).await.is_pending(),"startup operational.snapshot must wait its turn, not throw construction busy after 250 ms");}
+ assert!(poll_once(list.as_mut()).await.is_pending(),"operational pages share the same admission contract");
+ for call in &mut resyncs {assert!(poll_once(call.as_mut()).await.is_pending(),"client/extension resyncs must queue rather than amplify the startup burst");}
  assert_eq!(slots.available_permits(),0,"slow encode workers retain both construction permits");
  tokio::time::resume();release.release();
- for call in workers.into_iter().chain(startup).chain(resyncs).chain([list]) {
-  assert!(tokio::time::timeout(std::time::Duration::from_secs(5),call).await.unwrap().unwrap().is_ok());
+ for call in workers {assert!(tokio::time::timeout(std::time::Duration::from_secs(5),call).await.unwrap().unwrap().is_ok());}
+ for call in startup.into_iter().chain([list]).chain(resyncs) {
+  assert!(tokio::time::timeout(std::time::Duration::from_secs(5),call).await.unwrap().is_ok());
  }
  assert_eq!(slots.available_permits(),2);peer.close();
 }
