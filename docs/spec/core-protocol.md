@@ -1775,6 +1775,10 @@ Rust TUI and OpenTUI support them; the text client ignores the chrome and keeps 
 - Nested detail headers honor existing `title_right` and semantic `title_right_style`, reserving room for the
   badge without painting over the title. Unknown style names use the ordinary palette fallback.
 
+Row badges retain declared left-to-right order. Width-constrained packing reserves the final badge first;
+leading badges and label/detail text may truncate or drop before later badges. Producers can place an essential
+status last without teaching the renderer lifecycle policy. Text clients retain their ordinary readable badge text.
+
 Collapsible “More” sections need no new widget: use ordinary tree rows with `expanded:false` and readable
 children. Every action and warning must remain available in the ordinary fallback. None of these hints changes
 selection activation, explicit toggles, confirmations, safe mode, extension naming or lifecycle policy.

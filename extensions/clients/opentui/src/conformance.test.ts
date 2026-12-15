@@ -286,6 +286,20 @@ function mockRenderer() {
   }));
 }
 
+test("constrained badge rows reserve the final badge before long warning prefixes", async () => {
+  mockRenderer();const {App,drawRow}=await import("./app");
+  const a=new App({requestRender(){}} as any,{} as any,"unused");
+  for(const w of [12,24,36]) for(const warning of ["needs "+"dependency".repeat(20),"needs x"]) {
+    const item={text:"terminal-agents",badges:[{text:warning,style:"warn"},{text:"running",style:"ok"}]};
+    const row=m.rows({items:[item]})[0], writes:{s:string,x:number,y:number}[]=[];
+    const buf={drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}};
+    drawRow(a,buf as any,{x:0,y:0,w,h:1},row,false,0,()=>{});
+    const status=writes.find(w=>w.s===" running ");
+    expect(status).toBeDefined();expect(status!.x+Bun.stringWidth(status!.s)).toBe(w);
+    expect(writes.every(v=>v.x>=0&&v.x+Bun.stringWidth(v.s)<=w)).toBe(true);
+  }
+});
+
 test("declared sort default initializes once per shown page without resetting Given", async () => {
   mockRenderer();const {App,drawValue}=await import("./app");
   const a=new App({requestRender(){}} as any,{} as any,"unused");

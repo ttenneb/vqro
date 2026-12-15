@@ -1909,8 +1909,19 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   else if (Array.isArray(it.options)) label += " ▾";
   const badges: Json[] = Array.isArray(it.badges) ? it.badges : [];
   const detail = typeof it.detail === "string" ? clean(it.detail) : "";
-  const badgeWidth = badges.reduce((n, b) => n + width(clean(b.text)) + 3, 0);
-  const room = Math.max(4, end - x - badgeWidth - (detail ? width(detail) + 2 : 0));
+  // The final badge is reserved first, matching the Rust renderer's declared-order priority.
+  // Prefix badges may shrink; label/detail must never consume a reserved badge cell.
+  let right = end;
+  const placed: { badge: Json; text: string; x: number }[] = [];
+  const keep = Math.min(width(label), 12) + 1;
+  for (const badge of [...badges].reverse()) {
+    const available = right - x - (placed.length ? keep : 1);
+    if (available < 3) break;
+    const t = fit(` ${clean(badge.text)} `, available);
+    right -= width(t); placed.push({badge,text:t,x:right}); right = Math.max(x,right-1);
+  }
+  const detailWidth = detail && width(detail) + 6 <= right - x ? width(detail) + 2 : 0;
+  const room = Math.max(0, right - x - detailWidth);
   text(buf, x, r.y, fit(label, room), fg, bg, attr);
   for (const [off, cells, column] of it._cell_actions ?? []) {
     const w = Math.min(cells, Math.max(0, Math.min(room, end - x) - textOffset - off));
@@ -1918,13 +1929,10 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
   }
   hit(r.x, r.w);
   const extent = typeof it._column_extent === "number" ? Math.min(room, textOffset + it._column_extent) : 0;
-  let bx = Math.min(end, x + Math.max(width(fit(label, room)), extent) + 2);
-  if (detail && bx + width(detail) <= end) { text(buf, bx, r.y, detail, p.style(it.detail_style ?? "dim")[0], bg); bx += width(detail) + 2; }
-  for (const b of badges) {
-    const t = ` ${clean(b.text)} `;
-    if (bx + width(t) > end) break;
-    text(buf, bx, r.y, t, p.color("badge_text"), b.style && b.style !== "dim" ? p.color(b.style) : p.color("badge"));
-    bx += width(t) + 1;
+  const bx = Math.min(right, x + Math.max(width(fit(label, room)), extent) + 2);
+  if (detailWidth && bx + width(detail) <= right) text(buf, bx, r.y, detail, p.style(it.detail_style ?? "dim")[0], bg);
+  for (const {badge:b,text:t,x:at} of placed) {
+    text(buf, at, r.y, t, p.color("badge_text"), b.style && b.style !== "dim" ? p.color(b.style) : p.color("badge"));
   }
   if (typeof it.description === "string" && it.description && r.h > 1) {
     text(buf, r.x + indent + 2, r.y + 1, fit(clean(it.description), r.w - indent - 2), p.color("dim"));
