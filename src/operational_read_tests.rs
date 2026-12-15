@@ -22,12 +22,134 @@ async fn provider_operational_list_and_snapshot_preserve_ordinary_recovery_pool(
   assert!(result.is_ok(),"{method} must route provider reads away from occupied ordinary slots: {result:?}");
  }
  drop(held);
- let held=provider_slots.acquire_many_owned(2).await.unwrap();
- for method in ["operational.list","operational.snapshot"] {
-  assert_eq!(dispatch(&core,&provider,method,json!({"domain":"state","generation":registration["generation"]})).await.unwrap_err().kind(),"overloaded");
+ for method in ["workspace.snapshot","operational.list","operational.snapshot"] {
+  let held=provider_slots.clone().acquire_many_owned(2).await.unwrap();
+  let mut waiting=Box::pin(dispatch(&core,&provider,method,json!({"domain":"state","generation":registration["generation"]})));
+  assert!(poll_once(waiting.as_mut()).await.is_pending());
   assert_eq!(ordinary_slots.available_permits(),2,"provider wait must not hold an ordinary recovery slot");
   assert!(dispatch(&core,&ordinary,method,json!({"domain":"state"})).await.is_ok(),"ordinary recovery must remain available");
+  drop(held);assert!(waiting.await.is_ok());
  }
- assert!(dispatch(&core,&ordinary,"workspace.snapshot",json!({})).await.is_ok());
- drop(held);peer.close();
+ peer.close();
+}
+
+async fn poll_once<F:std::future::Future+?Sized>(mut future:std::pin::Pin<&mut F>)->std::task::Poll<F::Output> {
+ std::future::poll_fn(|cx|std::task::Poll::Ready(future.as_mut().poll(cx))).await
+}
+
+#[tokio::test]
+async fn cancelled_snapshot_waiters_leave_fifo_without_leaking_a_permit() {
+ let root=tempfile::tempdir().unwrap();let store=crate::store::Store::open_locked(root.path().join("workspace.json")).unwrap();
+ let core=Arc::new(Mutex::new(Core::new(store,Some(root.path().into()),root.path().join("p"),false).unwrap()));
+ {let mut c=core.lock().unwrap();let mut domain=c.operational.prepare("state","owner",None).unwrap();domain.register(crate::operational::Attribution {author:"ext:owner".into(),on_behalf_of:None,context:crate::principal::Attribution::default(),epoch:c.epoch.clone(),generation:1}).unwrap();c.operational.adopt(domain);}
+ let(socket,_remote)=tokio::io::duplex(65536);let(reader,writer)=tokio::io::split(socket);let(peer,_incoming)=Peer::spawn(reader,writer);
+ let ordinary=connection(18,peer.clone(),crate::provider_wire::Connection::new(18,peer.clone()));
+ let slots=core.lock().unwrap().snapshot_slots.clone();
+ for method in ["workspace.snapshot","operational.snapshot","operational.list"] {
+  let held_one=slots.clone().acquire_owned().await.unwrap();let held_two=slots.clone().acquire_owned().await.unwrap();
+  let(socket,_closed_remote)=tokio::io::duplex(65536);let(reader,writer)=tokio::io::split(socket);let(closed_peer,_closed_incoming)=Peer::spawn(reader,writer);
+  let closing=connection(19,closed_peer.clone(),crate::provider_wire::Connection::new(19,closed_peer.clone()));
+  let mut first=Box::pin(dispatch(&core,&ordinary,method,json!({"domain":"state"})));
+  let mut cancelled=Box::pin(dispatch(&core,&ordinary,method,json!({"domain":"state"})));
+  let mut disconnected=Box::pin(dispatch(&core,&closing,method,json!({"domain":"state"})));
+  let mut last=Box::pin(dispatch(&core,&ordinary,method,json!({"domain":"state"})));
+  // Explicit polling establishes the exact FIFO order without timing or scheduler assumptions.
+  for call in [&mut first,&mut cancelled,&mut disconnected,&mut last] {assert!(poll_once(call.as_mut()).await.is_pending());}
+  tokio::time::pause();tokio::time::advance(std::time::Duration::from_millis(1100)).await;
+  // Crossing the slow-diagnostic threshold must not requeue anyone at the tail.
+  for call in [&mut first,&mut cancelled,&mut disconnected,&mut last] {assert!(poll_once(call.as_mut()).await.is_pending());}
+  tokio::time::resume();
+  drop(cancelled);closed_peer.close();
+  let result=poll_once(disconnected.as_mut()).await;
+  assert!(matches!(result,std::task::Poll::Ready(Err(ref error)) if error.kind()=="disconnected"),"closed connection must cancel its queued {method}: {result:?}");
+  drop(disconnected);drop(held_one);
+  assert!(poll_once(last.as_mut()).await.is_pending(),"a later caller cannot bypass the first queued waiter");
+  assert!(first.await.is_ok());assert!(last.await.is_ok());
+  assert_eq!(slots.available_permits(),1,"cancelled middle waiters must neither consume nor leak a permit");
+  drop(held_two);assert_eq!(slots.available_permits(),2);
+ }
+ peer.close();
+}
+
+#[tokio::test]
+async fn queued_operational_reads_validate_revision_and_capture_only_after_admission() {
+ let root=tempfile::tempdir().unwrap();let store=crate::store::Store::open_locked(root.path().join("workspace.json")).unwrap();
+ let core=Arc::new(Mutex::new(Core::new(store,Some(root.path().into()),root.path().join("p"),false).unwrap()));
+ let register=|c:&mut Core| {
+  let mut domain=c.operational.prepare("state","owner",None).unwrap();
+  domain.register(crate::operational::Attribution {author:"ext:owner".into(),on_behalf_of:None,context:crate::principal::Attribution::default(),epoch:c.epoch.clone(),generation:1}).unwrap();c.operational.adopt(domain);
+ };
+ register(&mut core.lock().unwrap());
+ let(socket,_remote)=tokio::io::duplex(65536);let(reader,writer)=tokio::io::split(socket);let(peer,_incoming)=Peer::spawn(reader,writer);
+ let ordinary=connection(18,peer.clone(),crate::provider_wire::Connection::new(18,peer.clone()));
+ let slots=core.lock().unwrap().snapshot_slots.clone();let held=slots.acquire_many_owned(2).await.unwrap();
+ let mut snapshot=Box::pin(dispatch(&core,&ordinary,"operational.snapshot",json!({"domain":"state","revision":0})));
+ let mut page=Box::pin(dispatch(&core,&ordinary,"operational.list",json!({"domain":"state","revision":0})));
+ let mut latest=Box::pin(dispatch(&core,&ordinary,"operational.snapshot",json!({"domain":"state"})));
+ for call in [&mut snapshot,&mut page,&mut latest] {assert!(poll_once(call.as_mut()).await.is_pending());}
+ let seq={let mut c=core.lock().unwrap();register(&mut c);c.emit("fixture",Value::Null);c.seq};
+ drop(held);
+ assert_eq!(snapshot.await.unwrap_err().kind(),"conflict");assert_eq!(page.await.unwrap_err().kind(),"conflict");
+ let DispatchReply::Snapshot(snapshot)=latest.await.unwrap() else {panic!("snapshot reply")};
+ let value=serde_json::to_value(snapshot).unwrap();assert_eq!(value["revision"],1);assert_eq!(value["seq"],seq);
+ peer.close();
+}
+
+/// Unblocks workers even if an assertion fails; no sleeping worker can hang runtime teardown.
+struct EncodeRelease(Arc<(Mutex<bool>,std::sync::Condvar)>);
+impl EncodeRelease {
+ fn release(&self) {let(lock,wake)=&*self.0;*lock.lock().unwrap()=true;wake.notify_all();}
+}
+impl Drop for EncodeRelease {fn drop(&mut self){self.release();}}
+
+#[tokio::test]
+async fn startup_operational_reads_queue_behind_slow_workspace_encodes_without_busy_crashes() {
+ let root=tempfile::tempdir().unwrap();let store=crate::store::Store::open_locked(root.path().join("workspace.json")).unwrap();
+ let core=Arc::new(Mutex::new(Core::new(store,Some(root.path().into()),root.path().join("p"),false).unwrap()));
+ let entered=Arc::new(tokio::sync::Semaphore::new(0));
+ let release=EncodeRelease(Arc::new((Mutex::new(false),std::sync::Condvar::new())));
+ {
+  let mut c=core.lock().unwrap();
+  for name in ["restore","agent-restore"] {
+   let mut domain=c.operational.prepare(name,name,None).unwrap();
+   domain.register(crate::operational::Attribution {author:format!("ext:{name}"),on_behalf_of:None,context:crate::principal::Attribution::default(),epoch:c.epoch.clone(),generation:1}).unwrap();c.operational.adopt(domain);
+  }
+  let(entered,gate)=(entered.clone(),release.0.clone());
+  c.snapshot_encode_hook=Some(Arc::new(move|| {
+   entered.add_permits(1);
+   let(lock,wake)=&*gate;let mut ready=lock.lock().unwrap();while !*ready {ready=wake.wait(ready).unwrap();}
+  }));
+ }
+ let(socket,_remote)=tokio::io::duplex(65536);let(reader,writer)=tokio::io::split(socket);let(peer,_incoming)=Peer::spawn(reader,writer);
+ let ordinary=connection(18,peer.clone(),crate::provider_wire::Connection::new(18,peer.clone()));
+ let mut workers=Vec::new();
+ for _ in 0..2 {
+  let(core,conn)=(core.clone(),ordinary.clone());workers.push(tokio::spawn(async move {dispatch(&core,&conn,"workspace.snapshot",json!({})).await}));
+ }
+ // Both real dispatch workers own a permit and are inside their injected slow encode.
+ tokio::time::timeout(std::time::Duration::from_secs(5),entered.acquire_many(2)).await.unwrap().unwrap().forget();
+ let slots=core.lock().unwrap().snapshot_slots.clone();assert_eq!(slots.available_permits(),0);
+ let cancelled_worker=workers.remove(0);cancelled_worker.abort();assert!(cancelled_worker.await.unwrap_err().is_cancelled());
+ assert_eq!(slots.available_permits(),0,"cancelling a receipt cannot release its still-running blocking encode");
+ let mut startup=Vec::new();
+ for name in ["restore","agent-restore"] {
+  let(core,conn)=(core.clone(),ordinary.clone());startup.push(tokio::spawn(async move {dispatch(&core,&conn,"operational.snapshot",json!({"domain":name})).await}));
+ }
+ let(core_list,conn_list)=(core.clone(),ordinary.clone());
+ let list=tokio::spawn(async move {dispatch(&core_list,&conn_list,"operational.list",json!({"domain":"restore"})).await});
+ let mut resyncs=Vec::new();
+ for _ in 0..8 {
+  let(core,conn)=(core.clone(),ordinary.clone());resyncs.push(tokio::spawn(async move {dispatch(&core,&conn,"workspace.snapshot",json!({})).await}));
+ }
+ tokio::task::yield_now().await; // all callers reach their semaphore wait before advancing the clock
+ tokio::time::pause();tokio::time::advance(std::time::Duration::from_millis(300)).await;tokio::task::yield_now().await;
+ for call in &startup {assert!(!call.is_finished(),"startup operational.snapshot must wait its turn, not throw construction busy after 250 ms");}
+ assert!(!list.is_finished(),"operational pages share the same admission contract");
+ for call in &resyncs {assert!(!call.is_finished(),"client/extension resyncs must queue rather than amplify the startup burst");}
+ assert_eq!(slots.available_permits(),0,"slow encode workers retain both construction permits");
+ tokio::time::resume();release.release();
+ for call in workers.into_iter().chain(startup).chain(resyncs).chain([list]) {
+  assert!(tokio::time::timeout(std::time::Duration::from_secs(5),call).await.unwrap().unwrap().is_ok());
+ }
+ assert_eq!(slots.available_permits(),2);peer.close();
 }

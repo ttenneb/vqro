@@ -1068,3 +1068,14 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   unchanged legacy shell installer and current installer (stub Cargo/products) under 022/077, fresh/existing,
   comparing complete bytes and modes. Bootstrap documentation now distinguishes post-startup precedence
   from isolation; activation fixtures use literal `-I -S -B`, with a startup-hook negative control for old argv.
+
+## Startup snapshot admission (2026-12-15)
+
+- A private all-bundled startup with synthetic 8 MiB workspace data reproduced restore and agent-restore crashes:
+  workspace encodes occupied both ordinary construction slots beyond the unrelated 250 ms admission timeout.
+- Workspace and operational list/snapshot now queue FIFO until construction admission or cancellation, preserving
+  independent provider/recovery pools, byte limits and blocking-worker permit ownership. Queued operational reads
+  capture their fence only after admission. One-second, bounded slow diagnostics expose stalls without requeueing.
+- Deterministic RED/green tests cover slow actual encodes, both startup reads, concurrent resyncs, mid-queue request
+  and connection cancellation, FIFO/no permit leaks, pool isolation and admitted-cut revision checks. Diagnostics
+  reuse the existing bounded sink/rate limiter. Evidence and limits: `research/snapshot-startup-admission.md`.

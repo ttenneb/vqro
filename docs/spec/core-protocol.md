@@ -396,8 +396,9 @@ extension preserves state. A stale connection never revives when the author/name
 - `operational.get {domain,key,revision?}` returns metadata/fence and entry (`{version,value}` or null).
 - `operational.list {domain,after?,limit?:64,revision?}` returns ≤64 `{key,entry}` items/256KiB and `next` cursor.
   A changed requested revision returns conflict; discard partial pages. Without domain it returns a bounded catalogue.
-- `operational.snapshot {domain}` captures immutable entries/audit plus global epoch/seq and independent domain
-  revision under the core mutex, then materializes off-lock. Its reply is bounded by declared capacity +64KiB
+- `operational.snapshot {domain}` queues for its construction pool, then captures immutable entries/audit plus
+  global epoch/seq and independent domain revision under the core mutex and materializes off-lock. Queued
+  operational list/snapshot reads validate a requested revision at admission, without pinning an earlier cut. Its reply is bounded by declared capacity +64KiB
   metadata and the independent connection framing limit. The existing snapshot-slot pools and one-large-reply
   in-flight bound remain; providers keep their lower1MiB record envelope and must use pages for larger domains.
   Growing a domain never increases mutation/batch/page/record or connection limits.
@@ -447,10 +448,21 @@ The D24 global selection rule still applies within this finite horizon; autonomo
 Workspace snapshots capture immutable entry/resource/provider/live references and their epoch/sequence fence
 under the core mutex, then construct and preflight JSON on a blocking worker outside it. Two construction slots
 are reserved for ordinary recovery clients and two for the smaller provider envelopes; a provider snapshot storm
-cannot consume the ordinary pool. Waiting for a construction slot is bounded to 250 ms, then `overloaded` is
-returned without state changes. Oversized snapshots stop limited encoding before allocating a full JSON copy.
-Cancelling a receipt does not free a slot while its blocking construction still runs. No cursor is fabricated:
-clients use the captured sequence and replay subsequent events normally.
+cannot consume the ordinary pool. Workspace snapshots and operational list/snapshot reads wait **FIFO within
+that pool**, without a separate fixed admission deadline. Request-future cancellation or known transport closure
+removes a queued waiter without consuming a permit; clean request-input EOF still drains replies as documented
+above. Caller deadlines remain local: no new wire cancellation message is implied. Existing connection/request
+admission bounds remain, and other `overloaded` sources (including the large outbound reply slot) still apply.
+Queued reads capture their immutable epoch/sequence cut only after construction admission. Oversized snapshots
+stop limited encoding before allocating a full JSON copy. Cancelling a receipt does not free a slot while its
+blocking construction still runs. No cursor is fabricated: clients use the captured sequence and replay subsequent
+events normally.
+
+At one second of admission wait, the core best-effort reports `slow_snapshot_admission` with wait duration,
+method, ordinary/provider pool, state, timestamp and bounded request identity (string ids are hashed). Completion
+or cancellation can also report a slow wait. These observations share the existing bounded asynchronous diagnostic
+sink and a one-second rate limiter with suppressed counts; they neither reset FIFO position nor impose a deadline.
+No workspace payload, domain name or supervision credential is logged.
 
 The TUI treats snapshot `overloaded`, `unavailable`, and `timeout` as temporary, including startup, reconnect and
 post-install re-exec. Each snapshot attempt has a 5 s local deadline. On refusal, startup opens the built-in recovery

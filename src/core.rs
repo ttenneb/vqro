@@ -186,6 +186,9 @@ pub struct Core {
     pub live: BTreeMap<String, (Arc<Value>, String, u64, usize)>,
     pub(crate) snapshot_slots:Arc<tokio::sync::Semaphore>,
     pub(crate) provider_snapshot_slots:Arc<tokio::sync::Semaphore>,
+    /// Per-core test injection: stall actual workspace encoding while its permit is owned.
+    #[cfg(test)]
+    pub(crate) snapshot_encode_hook:Option<Arc<dyn Fn()+Send+Sync>>,
     pub(crate) registration_slots:Arc<tokio::sync::Semaphore>,
     pub live_bytes:usize,
     /// Connected clients by connection id: what they said in `hello` (author, client, version, build).
@@ -250,6 +253,7 @@ impl Core {
             live: BTreeMap::new(),live_bytes:0,
             snapshot_slots:Arc::new(tokio::sync::Semaphore::new(2)),
             provider_snapshot_slots:Arc::new(tokio::sync::Semaphore::new(2)),
+            #[cfg(test)] snapshot_encode_hook:None,
             registration_slots:Arc::new(tokio::sync::Semaphore::new(8)),
             clients: BTreeMap::new(),
             socket,

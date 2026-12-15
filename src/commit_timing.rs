@@ -1,4 +1,4 @@
-//! Bounded, best-effort slow-commit diagnostics. No payloads or workspace locks.
+//! Bounded, best-effort slow-commit and snapshot-admission diagnostics. No payloads or workspace locks.
 use std::{cell::Cell, fmt, io::Write, sync::{mpsc, OnceLock}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use sha2::{Digest,Sha256};
 
@@ -127,11 +127,29 @@ impl Times {
 
 /// Fixed-size handoff: no formatting or sink access on committer progress.
 #[derive(Clone, Copy)]
-struct Record { total: Duration, times: Times, suppressed: u64, context:Context }
+struct Record { total: Duration, times: Times, suppressed: u64, context:Context, snapshot:Option<SnapshotRecord> }
+#[derive(Clone,Copy)]
+pub(crate) enum SnapshotMethod {Workspace,Operational,Page}
+impl SnapshotMethod {
+    fn name(self)->&'static str {match self {Self::Workspace=>"workspace.snapshot",Self::Operational=>"operational.snapshot",Self::Page=>"operational.list"}}
+}
+#[derive(Clone,Copy)]
+enum SnapshotState {Waiting,Granted,Cancelled,Stopped}
+impl SnapshotState {
+    fn name(self)->&'static str {match self {Self::Waiting=>"waiting",Self::Granted=>"granted",Self::Cancelled=>"cancelled",Self::Stopped=>"stopped"}}
+}
+#[derive(Clone,Copy)]
+struct SnapshotRecord {method:SnapshotMethod,provider:bool,state:SnapshotState}
 impl Record {
     fn line(&self) -> String {
         let (total, times) = (self.total, &self.times);
         let ms = |time: Duration| time.as_millis().min(u32::MAX as u128) as u32;
+        if let Some(snapshot)=self.snapshot {
+            let line=format!("vqro: slow_snapshot_admission wait_ms={} method={} pool={} state={} suppressed={} ts_unix_ms={} conn={} req={}",
+                ms(total),snapshot.method.name(),if snapshot.provider {"provider"}else{"ordinary"},snapshot.state.name(),self.suppressed,
+                self.context.submitted_unix_ms,self.context.identity.connection.map(|id|id.to_string()).unwrap_or_else(||"none".into()),self.context.identity.request);
+            debug_assert!(line.len()+1<=MAX_LINE_BYTES);return line;
+        }
         let line=format!("vqro: slow_commit total_ms={} queue_ms={} persist_ms={} temp_sync_ms={} rename_ms={} dir_sync_ms={} adopt_ms={} hook_ms={} receipt_ms={} other_ms={} active={} slow={} suppressed={} ts_unix_ms={} conn={} req={}",
             ms(total), ms(times.queue), ms(times.persist), ms(times.io.temp_sync), ms(times.io.rename),
             ms(times.io.dir_sync), ms(times.adopt), ms(times.hook), ms(times.receipt), ms(times.other(total)),
@@ -187,11 +205,19 @@ impl Reporter {
     }
     fn record_context(&mut self, now: Instant, total: Duration, times: Times, context:Context) -> bool {
         if total <= THRESHOLD { return false; }
+        self.send(now,Record {total,times,suppressed:0,context,snapshot:None})
+    }
+    fn record_snapshot(&mut self,now:Instant,total:Duration,context:Context,snapshot:SnapshotRecord)->bool {
+        if total < THRESHOLD {return false;}
+        self.send(now,Record {total,times:Times::default(),suppressed:0,context,snapshot:Some(snapshot)})
+    }
+    fn send(&mut self,now:Instant,mut record:Record)->bool {
         if self.last.is_some_and(|last| now.saturating_duration_since(last) < INTERVAL) {
             self.suppressed = self.suppressed.saturating_add(1);
             return false;
         }
-        if !self.sink.try_send(Record { total, times, suppressed: self.suppressed, context }) {
+        record.suppressed=self.suppressed;
+        if !self.sink.try_send(record) {
             self.suppressed = self.suppressed.saturating_add(1);
             return false;
         }
@@ -200,6 +226,28 @@ impl Reporter {
         true
     }
 }
+
+/// One threshold observation while queued, then its actual result (including future
+/// cancellation). Shared bounded sink/rate limiter: never blocks admission on logging.
+pub(crate) struct SnapshotWait {started:tokio::time::Instant,context:Context,record:SnapshotRecord}
+impl SnapshotWait {
+    pub(crate) fn new(identity:Identity,method:SnapshotMethod,provider:bool)->Self {
+        Self {started:tokio::time::Instant::now(),context:Context::submit(identity),record:SnapshotRecord {method,provider,state:SnapshotState::Cancelled}}
+    }
+    fn report(&self,state:SnapshotState) {
+        let elapsed=self.started.elapsed();if elapsed<THRESHOLD {return;}
+        static REPORTER:OnceLock<std::sync::Mutex<Reporter>>=OnceLock::new();
+        let reporter=REPORTER.get_or_init(||std::sync::Mutex::new(Reporter::new(Sink::global())));
+        if let Ok(mut reporter)=reporter.try_lock() {
+            reporter.record_snapshot(Instant::now(),elapsed,self.context,SnapshotRecord {state,..self.record});
+        }
+    }
+    pub(crate) fn waiting(&self) {self.report(SnapshotState::Waiting);}
+    pub(crate) fn finish(&mut self,result:&Result<tokio::sync::OwnedSemaphorePermit,crate::rpc::RpcError>) {
+        self.record.state=match result {Ok(_)=>SnapshotState::Granted,Err(error) if error.kind()=="disconnected"=>SnapshotState::Cancelled,Err(_)=>SnapshotState::Stopped};
+    }
+}
+impl Drop for SnapshotWait {fn drop(&mut self){self.report(self.record.state);}}
 
 /// Completion owner explicitly finishes this only after receipt and permit release.
 pub(crate) struct Trace<'a> {
@@ -258,7 +306,7 @@ mod tests {
                               (serde_json::json!(1.5),"1.5e0"),
                               (serde_json::json!("abc"),"h:ba7816bf")] {
             let context=Context {submitted_unix_ms:1709251199123,identity:Identity::rpc(42,&id)};
-            let line=Record {total:Duration::from_secs(2),times:Times::default(),suppressed:0,context}.line();
+            let line=Record {total:Duration::from_secs(2),times:Times::default(),suppressed:0,context,snapshot:None}.line();
             assert!(line.contains(&format!("conn=42 req={expected}")),"{line}");
             assert!(line.contains("ts_unix_ms=1709251199123"),"{line}");
             assert!(!line.contains("abc"));
@@ -327,7 +375,7 @@ mod tests {
         let huge = Duration::from_millis(u32::MAX as u64);
         let times = Times { queue: huge, persist: huge, adopt: huge, hook: huge, receipt: huge, active:Some(Stage::Receipt),
                             io: IoTimes { temp_sync: huge, rename: huge, dir_sync: huge } };
-        let line = Record {total:Duration::MAX,times,suppressed:u64::MAX,context:Context {submitted_unix_ms:u64::MAX,identity:Identity {connection:Some(u64::MAX),request:RequestId::Float(-f64::MIN_POSITIVE)}}}.line();
+        let line = Record {total:Duration::MAX,times,suppressed:u64::MAX,context:Context {submitted_unix_ms:u64::MAX,identity:Identity {connection:Some(u64::MAX),request:RequestId::Float(-f64::MIN_POSITIVE)}},snapshot:None}.line();
         assert!(line.len() + 1 <= MAX_LINE_BYTES, "{} bytes: {line}", line.len() + 1);
         assert!(!line.contains('\n'));
         assert_eq!(line.split_whitespace().count(), 18);
@@ -441,6 +489,30 @@ mod tests {
         assert_eq!(log.suppressed,2);
         assert!(matches!(waiting.try_recv(),Err(mpsc::TryRecvError::Empty)));
         drop(release); // Unblock the test-only sink only after all assertions.
+    }
+
+    #[test]
+    fn snapshot_wait_diagnostics_share_bounded_sink_rate_limit_and_fixed_fields() {
+        let (mut log,receiver)=reporter();let clock=Instant::now();
+        let context=Context {submitted_unix_ms:1709251199123,identity:Identity::rpc(42,&serde_json::json!("private-request"))};
+        let waiting=SnapshotRecord {method:SnapshotMethod::Operational,provider:false,state:SnapshotState::Waiting};
+        assert!(!log.record_snapshot(clock,THRESHOLD-Duration::from_nanos(1),context,waiting));
+        assert!(log.record_snapshot(clock,THRESHOLD,context,waiting));
+        let line=receiver.try_recv().unwrap().line();
+        assert!(line.contains("slow_snapshot_admission wait_ms=1000 method=operational.snapshot pool=ordinary state=waiting suppressed=0 ts_unix_ms=1709251199123 conn=42 req=h:"),"{line}");
+        assert!(!line.contains("private-request"));assert!(line.len()+1<=MAX_LINE_BYTES);
+        let cancelled=SnapshotRecord {state:SnapshotState::Cancelled,..waiting};
+        assert!(!log.record_snapshot(clock,THRESHOLD,context,cancelled));
+        assert!(log.record_snapshot(clock+INTERVAL,THRESHOLD,context,cancelled));
+        assert!(receiver.try_recv().unwrap().line().contains("state=cancelled suppressed=1"));
+        // A busy or broken sink cannot block snapshot admission, and loss is counted.
+        assert!(log.record_snapshot(clock+INTERVAL*2,THRESHOLD,context,waiting));
+        assert!(!log.record_snapshot(clock+INTERVAL*3,THRESHOLD,context,waiting));
+        receiver.try_recv().unwrap();
+        for (n,method,state) in [(4,SnapshotMethod::Workspace,SnapshotState::Granted),(5,SnapshotMethod::Page,SnapshotState::Stopped)] {
+            assert!(log.record_snapshot(clock+INTERVAL*n,Duration::MAX,context,SnapshotRecord {method,provider:true,state}));
+            let line=receiver.try_recv().unwrap().line();assert!(line.contains("pool=provider"));assert!(line.len()+1<=MAX_LINE_BYTES);
+        }
     }
 
     #[test]

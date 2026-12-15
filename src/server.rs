@@ -646,7 +646,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
     caller.diagnostic=crate::commit_timing::Identity::rpc(conn.id,request_id);
     if method != "hello" { caller.check(&core.lock().unwrap())?; }
     if method != "provider.register" && conn.wire.is_provider() { conn.wire.validate(core, &p)?; }
-    if method=="operational.snapshot" {return operational_snapshot(core,conn,p).await.map(DispatchReply::Snapshot);}
+    if method=="operational.snapshot" {return operational_snapshot(core,conn,p,caller.diagnostic).await.map(DispatchReply::Snapshot);}
     let result:RpcResult=match method {
         "terminal.observe"=>{
             let claim=conn.observation.lock().unwrap().clone().ok_or_else(||RpcError::new("forbidden","verified observation context required"))?;
@@ -728,15 +728,13 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
         }
         "workspace.snapshot" => {
             let limited=conn.wire.is_provider();
-            // Limited provider envelopes cannot consume the ordinary recovery construction pool.
-            let gate={let c=core.lock().unwrap();if limited {c.provider_snapshot_slots.clone()} else {c.snapshot_slots.clone()}};
-            let slot=tokio::time::timeout(std::time::Duration::from_millis(250),gate.acquire_owned()).await
-                .map_err(|_|provider::rejected("overloaded","snapshot construction busy; retry recovery later"))?
-                .map_err(|_|provider::rejected("unavailable","snapshot construction stopped"))?;
+            let slot=snapshot_slot(core,conn,crate::commit_timing::SnapshotMethod::Workspace,caller.diagnostic).await?;
             let snapshot=core.lock().unwrap().capture_snapshot();
             let canonical=caller.canonical;
+            #[cfg(test)] let encode_hook=core.lock().unwrap().snapshot_encode_hook.clone();
             tokio::task::spawn_blocking(move || {
                 let _slot=slot;
+                #[cfg(test)] if let Some(hook)=encode_hook {hook();}
                 snapshot.into_value_projected(if limited {crate::provider_wire::MAX_RECORD_BYTES} else {crate::rpc::LARGE_REPLY_BYTES},canonical)
             }).await.map_err(|_|provider::rejected("unavailable","snapshot construction stopped"))?
         },
@@ -1314,18 +1312,43 @@ fn operational_query(p:Value)->Result<OperationalQuery,RpcError> {
     Ok(q)
 }
 
-async fn operational_snapshot(core:&Shared,conn:&Arc<Conn>,p:Value)->Result<crate::operational::Snapshot,RpcError> {
+/// FIFO construction admission, not a second request deadline. Dropping this future
+/// removes its waiter; known transport closure also cancels it. Clean input EOF is
+/// deliberately not cancellation: half-closed clients may still be reading replies.
+async fn snapshot_slot(core:&Shared,conn:&Conn,method:crate::commit_timing::SnapshotMethod,identity:crate::commit_timing::Identity)->Result<tokio::sync::OwnedSemaphorePermit,RpcError> {
+    let provider=conn.wire.is_provider();
+    // Limited provider envelopes never borrow the ordinary recovery construction pool.
+    let slots={let c=core.lock().unwrap();if provider {c.provider_snapshot_slots.clone()}else{c.snapshot_slots.clone()}};
+    let mut trace=crate::commit_timing::SnapshotWait::new(identity,method,provider);
+    let acquire=slots.acquire_owned();tokio::pin!(acquire);
+    let result=tokio::select! {
+        biased;
+        _=conn.peer.closed()=>Err(RpcError::new("disconnected","snapshot caller disconnected")),
+        slot=&mut acquire=>slot.map_err(|_|provider::rejected("unavailable","snapshot construction stopped")),
+        _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{
+            trace.waiting();
+            // Poll the SAME acquisition future after the diagnostic, preserving FIFO position.
+            tokio::select! {
+                biased;
+                _=conn.peer.closed()=>Err(RpcError::new("disconnected","snapshot caller disconnected")),
+                slot=&mut acquire=>slot.map_err(|_|provider::rejected("unavailable","snapshot construction stopped")),
+            }
+        }
+    };
+    trace.finish(&result);result
+}
+
+async fn operational_snapshot(core:&Shared,conn:&Arc<Conn>,p:Value,identity:crate::commit_timing::Identity)->Result<crate::operational::Snapshot,RpcError> {
     let q=operational_query(p)?;
-    let (snapshot,slots,reply_limit)={
+    let name=q.domain.ok_or_else(||RpcError::invalid("needs domain"))?;
+    let slot=snapshot_slot(core,conn,crate::commit_timing::SnapshotMethod::Operational,identity).await?;
+    let (snapshot,reply_limit)={
         let c=core.lock().unwrap();
-        let name=q.domain.ok_or_else(||RpcError::invalid("needs domain"))?;
         let domain=c.operational.get(&name)?;
         if q.revision.is_some_and(|revision|revision!=domain.revision) {return Err(provider::rejected("conflict","operational read fence changed; discard partial pages"));}
-        // Capture BEFORE waiting for the same recovery-pool slot, preserving the exact cut.
-        let slots=if conn.wire.is_provider(){c.provider_snapshot_slots.clone()}else{c.snapshot_slots.clone()};
-        (domain.snapshot(&c.epoch,c.seq),slots,domain.max_bytes+crate::operational::METADATA_BYTES)
+        // Capture one immutable cut AFTER admission, without pinning old generations in the queue.
+        (domain.snapshot(&c.epoch,c.seq),domain.max_bytes+crate::operational::METADATA_BYTES)
     };
-    let slot=tokio::time::timeout(std::time::Duration::from_millis(250),slots.acquire_owned()).await.map_err(|_|provider::rejected("overloaded","operational snapshot construction busy"))?.map_err(|_|provider::rejected("unavailable","snapshot construction stopped"))?;
     tokio::task::spawn_blocking(move|| {
         let _slot=slot;
         let bytes=crate::limits::encoded_bytes(&snapshot);
@@ -1353,7 +1376,9 @@ async fn operational(core:&Shared,conn:&Arc<Conn>,caller:&Caller,method:&str,p:V
         return crate::commit::submit_operational(core,bytes,control,caller.diagnostic,prepare).await;
     }
     let q=operational_query(p)?;
-    let(mut metadata,entries,slots)={
+    // Exact-key reads and the bounded domain catalogue need no construction worker.
+    let slot=if method=="operational.list"&&q.domain.is_some(){Some(snapshot_slot(core,conn,crate::commit_timing::SnapshotMethod::Page,caller.diagnostic).await?)}else{None};
+    let(mut metadata,entries)={
     let c=core.lock().unwrap();
     if method=="operational.list"&&q.domain.is_none() {let mut reply=c.operational.summaries();reply["epoch"]=json!(c.epoch);reply["seq"]=json!(c.seq);return Ok(reply);}
     let name=q.domain.ok_or_else(||RpcError::invalid("needs domain"))?;let domain=c.operational.get(&name)?;
@@ -1364,11 +1389,8 @@ async fn operational(core:&Shared,conn:&Arc<Conn>,caller:&Caller,method:&str,p:V
         if !key.starts_with(&op::prefix(&name)) {return Err(provider::rejected("forbidden","key is outside the operational domain"));}
         let entry=domain.entries.get(&key).cloned();drop(c);metadata["key"]=json!(key);metadata["entry"]=json!(entry);return Ok(metadata);
     }
-    // Public operational reads preserve the same reserved recovery-pool boundary as workspace snapshots.
-    let slots=if conn.wire.is_provider(){c.provider_snapshot_slots.clone()}else{c.snapshot_slots.clone()};
-    (metadata,domain.entries.clone(),slots)
+    (metadata,domain.entries.clone())
     };
-    let slot=tokio::time::timeout(std::time::Duration::from_millis(250),slots.acquire_owned()).await.map_err(|_|provider::rejected("overloaded","operational snapshot construction busy"))?.map_err(|_|provider::rejected("unavailable","snapshot construction stopped"))?;
     tokio::task::spawn_blocking(move|| {
         let _slot=slot;
         let limit=q.limit.unwrap_or(op::PAGE_ITEMS);
