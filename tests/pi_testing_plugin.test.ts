@@ -18,7 +18,7 @@ function fixture(initial: any = status()) {
   const tools = new Map<string, any>(), commands = new Map<string, any>();
   const statuses: string[] = [], stderr: string[] = [], calls: string[] = [];
   let value = initial, units = 0, providerRequests = 0;
-  let unit: () => Promise<void> = async () => {
+  let unit: (signal?: AbortSignal) => Promise<void> = async () => {
     value = status(value.setup_id[0], value.generation);
   };
   let read: (timeout?: number, signal?: AbortSignal) => Promise<unknown> = async () => value;
@@ -36,14 +36,14 @@ function fixture(initial: any = status()) {
   const ctx: any = { hasUI: true, ui: { setStatus: (_key: string, message: string) => statuses.push(message) } };
   installTesting(pi, {
     status: async (timeout, signal) => { calls.push("status"); return read(timeout, signal); },
-    unit: async () => { calls.push("unit"); units++; await unit(); },
+    unit: async (signal) => { calls.push("unit"); units++; await unit(signal); },
     stderr: (message) => stderr.push(message),
   });
   return {
     ctx, statuses, stderr, calls, handlers, commands,
     get units() { return units; }, get providerRequests() { return providerRequests; },
     set: (next: any) => { value = next; },
-    unit: (next: () => Promise<void>) => { unit = next; },
+    unit: (next: (signal?: AbortSignal) => Promise<void>) => { unit = next; },
     read: (next: (timeout?: number, signal?: AbortSignal) => Promise<unknown>) => { read = next; },
     emit: (event: string, data: any = {}) => handlers.get(event)!(data, ctx),
     finish: (args: any = {}, signal?: AbortSignal) => tools.get("vqro_setup_finish").execute("call", args, signal, undefined, ctx),
@@ -236,6 +236,64 @@ else:
     await expect(f.finish()).rejects.toThrow("Unit policy UNKNOWN");
   });
 
+  for (const phase of ["status", "unit"]) test(`owned background ${phase} closes on shutdown, session replacement and aborted settlement`, async () => {
+    for (const boundary of ["shutdown", "restart", "abort"]) {
+      const root = mkdtempSync(join(tmpdir(), "pi-testing-lifetime-"));
+      const ready = join(root, "entered"), script = join(root, "held.py");
+      writeFileSync(script, `import os, pathlib, signal\np=pathlib.Path(${JSON.stringify(ready)})\nt=p.with_suffix('.tmp')\nt.write_text(str(os.getpid()))\nos.replace(t,p)\nsignal.pause()\n`);
+      let watcher: ReturnType<typeof watch> | undefined;
+      const entered = new Promise<void>(resolve => { watcher = watch(root, () => { if (existsSync(ready)) resolve(); }); });
+      const emergency = new AbortController();
+      let owned: Promise<any> | undefined;
+      const held = (signal?: AbortSignal) => owned = executeTestingHelper(script, [], 30000, signal || emergency.signal);
+      const f = fixture(); await f.emit("session_start");
+      f.set(status("b", 1, { finish_ok: false }));
+      if (phase === "status") f.read(async (_timeout, signal) => { await held(signal); return status("b", 1); });
+      else f.unit(async signal => { await held(signal); });
+      try {
+        await f.emit("before_agent_start", { systemPrompt: "base" });
+        await entered;
+        const pid = Number(readFileSync(ready, "utf8"));
+        f.read(async () => status("b", 1)); // A replacement session's baseline is independently available.
+        const before = f.calls.length;
+        if (boundary === "shutdown") await f.emit("session_shutdown", { reason: "reload" });
+        else if (boundary === "restart") await f.emit("session_start");
+        else await f.emit("agent_before_settle", { outcome: "aborted", entries: [] });
+        await owned!.catch(() => {});
+        expect(() => process.kill(pid, 0)).toThrow();
+        expect(f.calls.length - before).toBe(boundary === "restart" ? 1 : 0);
+      } finally {
+        emergency.abort(); await owned?.catch(() => {}); watcher?.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("shutdown of an adopted external run neither cancels it nor publishes late checks", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-testing-external-"));
+    const ready = join(root, "entered"), script = join(root, "held.py");
+    writeFileSync(script, `import os, pathlib, signal\np=pathlib.Path(${JSON.stringify(ready)})\nt=p.with_suffix('.tmp')\nt.write_text(str(os.getpid()))\nos.replace(t,p)\nsignal.pause()\n`);
+    const controller = new AbortController();
+    let watcher: ReturnType<typeof watch> | undefined;
+    const entered = new Promise<void>(resolve => { watcher = watch(root, () => { if (existsSync(ready)) resolve(); }); });
+    const external = executeTestingHelper(script, [], 30000, controller.signal).catch(() => {});
+    try {
+      await entered;
+      const pid = Number(readFileSync(ready, "utf8"));
+      const f = fixture(status("a", 0, { finish_ok: false, unit: { state: "pending", receipt: "/private/external.json", run_id: "/private/external.json",
+        started_at: null, elapsed_ms: null, verdict: null, exception: null } }));
+      await f.emit("session_start");
+      await f.emit("before_agent_start", { systemPrompt: "base" });
+      await f.emit("session_shutdown", { reason: "quit" });
+      expect(process.kill(pid, 0)).toBe(true);
+      const calls = [...f.calls], published = f.statuses.length;
+      await f.emit("before_agent_start", { systemPrompt: "late" });
+      expect(f.calls).toEqual(calls);
+      expect(f.statuses.length).toBe(published);
+      expect(f.units).toBe(0);
+    } finally { controller.abort(); await external; watcher?.close(); rmSync(root, { recursive: true, force: true }); }
+  });
+
   test("prompt acknowledgment does not wait for status or Unit, and finish joins the one pending run", async () => {
     const f = fixture(); await f.emit("session_start");
     f.set(status("b", 1, { finish_ok: false, unit: { ...status().unit, state: "stale", current: false } }));
@@ -333,8 +391,9 @@ else:
       const rejected = finish.then(() => "unexpected success", error => String(error));
       await entered;
       const pid = Number(readFileSync(ready, "utf8"));
-      expect(observedSignal).toBe(controller.signal);
+      expect(observedSignal).toBeInstanceOf(AbortSignal);
       controller.abort();
+      expect(observedSignal!.aborted).toBe(true);
       expect(await rejected).toContain("cancelled");
       await owned!.catch(() => {}); // Owned helper promise settles only after child close.
       expect(() => process.kill(pid, 0)).toThrow();

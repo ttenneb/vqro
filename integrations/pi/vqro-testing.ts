@@ -197,6 +197,21 @@ export function installTesting(pi: any, deps: Dependencies) {
   let serial: Promise<void> = Promise.resolve();
   let promptCheck: Promise<void> | undefined;
   let sessionGeneration = 0;
+  const newLifetime = () => ({ controller: new AbortController(), jobs: new Set<Promise<unknown>>() });
+  let lifetime = newLifetime();
+  type Lifetime = typeof lifetime;
+  const active = (scope: Lifetime) => scope === lifetime && !scope.controller.signal.aborted;
+  function owned<T>(promise: Promise<T>, scope: Lifetime): Promise<T> {
+    scope.jobs.add(promise);
+    void promise.then(() => scope.jobs.delete(promise), () => scope.jobs.delete(promise));
+    return promise;
+  }
+  async function stopLifetime() {
+    const scope = lifetime;
+    scope.controller.abort();
+    await Promise.allSettled([...scope.jobs, serial]); // execute settles only after owned child close.
+    promptCheck = undefined;
+  }
   let waitResult: { outcome: string; waited_ms: number; runs: { suite: "unit" | "integration"; run_id: string }[] } | undefined;
   const stderr = deps.stderr || ((message: string) => process.stderr.write(message + "\n"));
 
@@ -210,21 +225,22 @@ export function installTesting(pi: any, deps: Dependencies) {
     if (signal?.aborted) throw new Error("setup finish cancelled");
   }
 
-  async function assessment(timeoutMs?: number, signal?: AbortSignal): Promise<Status> {
+  async function assessment(timeoutMs?: number, signal?: AbortSignal, scope = lifetime): Promise<Status> {
     checkCancellation(signal); // Do not spawn a helper for an already-cancelled invocation.
     let value: unknown;
     try {
-      const request = deps.status(timeoutMs, signal);
+      const request = owned(deps.status(timeoutMs, signal), scope);
       value = await (timeoutMs === undefined && !signal ? request : bounded(request, timeoutMs ?? 30_000, signal));
       checkCancellation(signal);
     }
-    catch (error) { policy = undefined; throw error; }
+    catch (error) { if (active(scope)) policy = undefined; throw error; }
+    if (!active(scope)) throw new Error("testing session stopped");
     policy = policyEnvelope(value); // Receipt/identity errors do not make a known ON policy optional.
     if (isErrorStatus(value)) throw new Error(`setup evidence unavailable (exit 2): ${(value as any).error}`);
     return parseStatus(value);
   }
 
-  async function waitPending(ctx: any, initial: Status, waitMs: number, signal?: AbortSignal): Promise<Status> {
+  async function waitPending(ctx: any, initial: Status, waitMs: number, signal?: AbortSignal, scope = lifetime): Promise<Status> {
     const suites = ["unit", "integration"] as const;
     const runs = suites.filter(suite => initial[suite].state === "pending").map(suite => {
       const run_id = initial[suite].run_id || (waitMs === 0 ? initial[suite].receipt : undefined);
@@ -234,7 +250,7 @@ export function installTesting(pi: any, deps: Dependencies) {
     if (!runs.length) return initial;
     const started = performance.now(), deadline = started + waitMs;
     let latest = initial;
-    waitResult = { outcome: "timeout", waited_ms: 0, runs };
+    const result = waitResult = { outcome: "timeout", waited_ms: 0, runs };
     try {
       while (true) {
         if (signal?.aborted) throw new Error("pending wait cancelled");
@@ -242,8 +258,12 @@ export function installTesting(pi: any, deps: Dependencies) {
         if (remaining <= 0) return latest;
         show(ctx, `Setup testing: waiting for existing evidence; ${summary(latest)}`);
         let next: Status;
-        try { next = await assessment(remaining, signal); }
-        catch (error) { if (error instanceof PendingTimeout || performance.now() >= deadline) return latest; throw error; }
+        try { next = await assessment(remaining, signal, scope); }
+        catch (error) {
+          if (!active(scope) || signal?.aborted) throw error;
+          if (error instanceof PendingTimeout || performance.now() >= deadline) return latest;
+          throw error;
+        }
         if (token(next) !== token(initial)) throw new Error("setup changed while waiting; fresh evidence required");
         for (const { suite, run_id } of runs) {
           const result = next[suite];
@@ -252,7 +272,7 @@ export function installTesting(pi: any, deps: Dependencies) {
         if (suites.some(suite => next[suite].state === "pending" && !runs.some(run => run.suite === suite))) throw new Error("pending run changed while waiting; inspect status");
         latest = next;
         if (runs.every(({ suite }) => latest[suite].state !== "pending")) {
-          waitResult.outcome = "completed";
+          result.outcome = "completed";
           return latest;
         }
         // One bounded delay per read, only while this finish invocation owns its deadline.
@@ -265,16 +285,17 @@ export function installTesting(pi: any, deps: Dependencies) {
           if (signal?.aborted) abort();
         });
       }
-    } finally { waitResult.waited_ms = Math.round(performance.now() - started); }
+    } finally { result.waited_ms = Math.round(performance.now() - started); }
   }
 
-  async function inspect(ctx: any, at: string, waitMs = 0, signal?: AbortSignal) {
+  async function inspect(ctx: any, at: string, waitMs = 0, signal?: AbortSignal, scope = lifetime) {
+    if (!active(scope)) return;
     if (at === "finish") waitResult = undefined;
     const priorPolicy = policyState(policy);
     show(ctx, "Setup testing: Unit NOT VERIFIED (checking evidence)");
     try {
       checkCancellation(signal);
-      const status = await assessment(undefined, signal);
+      const status = await assessment(undefined, signal, scope);
       const identity = token(status);
       // Publish newly observed policy before any slow Unit work; natural context reads never wait for it.
       if (policyState(policy) !== priorPolicy) livePolicyContext = policyRule(policy);
@@ -298,22 +319,28 @@ export function installTesting(pi: any, deps: Dependencies) {
           const generation = sessionGeneration;
           // Do not hold the serialized status/finish lane while our owned Unit helper runs.
           // Its recorder supplies the exact pending run; a finish can inspect/join that run now.
-          const refresh = () => { if (generation === sessionGeneration) return check(ctx, "background"); };
-          void deps.unit().then(refresh, refresh);
+          const refresh = () => { if (generation === sessionGeneration && active(scope)) return check(ctx, "background"); };
+          void owned(deps.unit(signal), scope).then(refresh, refresh);
           previous = identity;
           show(ctx, `Setup change: Unit NOT VERIFIED (Unit running in background for setup ${status.setup_id} generation ${status.generation}); explicit finish still required while policy is ON`);
           return;
         }
-        await deps.unit(signal);
-        current = await assessment(undefined, signal);
+        await owned(deps.unit(signal), scope);
+        current = await assessment(undefined, signal, scope);
         if (token(current) !== identity) throw new Error("setup changed during Unit; fresh evidence required");
         failedAttempt = undefined;
       }
-      if (at === "finish") current = await waitPending(ctx, current, waitMs, signal);
+      if (at === "finish") {
+        const refreshed = await waitPending(ctx, current, waitMs, signal, scope);
+        if (!active(scope)) return;
+        checkCancellation(signal);
+        current = refreshed;
+      }
       previous = identity;
       if (policyState(policy) !== priorPolicy) livePolicyContext = policyRule(policy);
       show(ctx, reporting ? summary(current) : summary(current).replace("Setup change:", "Setup testing:"));
     } catch (error) {
+      if (!active(scope)) return;
       current = undefined;
       failure = String(error);
       if (policyState(policy) !== priorPolicy) livePolicyContext = policyRule(policy);
@@ -322,22 +349,25 @@ export function installTesting(pi: any, deps: Dependencies) {
   }
 
   function check(ctx: any, at: string, waitMs = 0, signal?: AbortSignal) {
-    serial = serial.then(() => inspect(ctx, at, waitMs, signal)).catch((error) => {
+    const scope = lifetime;
+    const linked = signal ? AbortSignal.any([scope.controller.signal, signal]) : scope.controller.signal;
+    serial = serial.then(() => inspect(ctx, at, waitMs, linked, scope)).catch((error) => {
+      if (!active(scope)) return;
       current = undefined;
       policy = undefined;
       failure = String(error);
       // A broken UI transport must not turn a rejected finish into success.
       notice = summary(undefined, failure);
       livePolicyContext = policyRule(undefined);
-      stderr(notice);
+      try { stderr(notice); } catch {} // A diagnostic sink cannot orphan a background rejection.
     });
     return serial;
   }
 
   pi.on("session_start", async (_event: any, ctx: any) => {
     sessionGeneration++;
-    await serial;
-    promptCheck = undefined;
+    await stopLifetime();
+    lifetime = newLifetime();
     previous = attempted = undefined;
     reporting = false;
     livePolicyContext = undefined;
@@ -346,7 +376,9 @@ export function installTesting(pi: any, deps: Dependencies) {
     failedAttempt = undefined;
     await check(ctx, "baseline");
   });
+  pi.on("session_shutdown", async () => { await stopLifetime(); });
   pi.on("before_agent_start", (event: any, ctx: any) => {
+    if (!active(lifetime)) return;
     livePolicyContext = undefined;
     if (!promptCheck) {
       const job = check(ctx, "prompt");
@@ -358,7 +390,7 @@ export function installTesting(pi: any, deps: Dependencies) {
     return { systemPrompt: `${event.systemPrompt}\n\n${policyRule(policy)}\nSetup observation is refreshing in the background; this prompt acknowledgment is not test completion.` };
   });
   pi.on("context", async (event: any) => {
-    if (!livePolicyContext) return;
+    if (!active(lifetime) || !livePolicyContext) return;
     // Public per-request context, not a queued steer/follow-up or a provider turn.
     // Keep it across retries; replace only our own earlier ephemeral context.
     return { messages: [...event.messages.filter((message: any) => !(message.role === "custom" && message.customType === "vqro-testing-policy")),
@@ -370,7 +402,14 @@ export function installTesting(pi: any, deps: Dependencies) {
     if (["bash", "edit", "write", "vqro_call", "vqro_run"].includes(event.toolName?.split(".").pop())) await check(ctx, "tool");
   });
   pi.on("agent_before_settle", async (event: any, ctx: any) => {
-    await check(ctx, "settle");
+    if (event.outcome === "aborted") {
+      await stopLifetime();
+      lifetime = newLifetime();
+      current = undefined;
+      failure = "owned setup testing cancelled with the aborted turn; external runs were not stopped";
+      notice = summary(undefined, failure);
+      reporting = true;
+    } else await check(ctx, "settle");
     if (!reporting && !failure) return;
     reporting = false;
     const content = notice || summary(undefined, failure);
@@ -385,9 +424,13 @@ export function installTesting(pi: any, deps: Dependencies) {
     parameters: { type: "object", properties: { wait_ms: { type: "integer", minimum: 0, maximum: 30000,
       description: "Wait at most this long for exact already-pending evidence; default 0. Never starts Integration or retries a run." } }, additionalProperties: false },
     async execute(_id: string, args: { wait_ms?: number }, signal: AbortSignal | undefined, _update: unknown, ctx: any) {
+      const scope = lifetime;
+      if (!active(scope)) throw new Error("testing session stopped");
       const waitMs = args.wait_ms ?? 0;
       if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 30000) throw new Error("wait_ms must be an integer from 0 to 30000");
       await check(ctx, "finish", waitMs, signal);
+      if (!active(scope)) throw new Error("testing session stopped");
+      checkCancellation(signal);
       const details = { finish_ok: current?.finish_ok === true, status: current || null, error: failure || null,
         summary: summary(current, failure), wait: waitResult || null };
       // Throw for an unambiguous failed tool result; do not rely on version-specific return flags.

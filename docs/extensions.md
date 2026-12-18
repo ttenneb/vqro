@@ -200,7 +200,10 @@ checker's already-pending run instead of duplicating it. The helper does not occ
 lane: explicit finish can inspect/join its recorded pending run without waiting for the suite outside `wait_ms`.
 A newly observed ON/OFF/unknown policy reaches public context before any slow Unit work; completed helpers cause
 fresh status reads, never publication of an old receipt as current. Completion callbacks from an earlier Pi
-session are ignored. None of this acknowledges test completion or relaxes the explicit fresh finish check.
+session are ignored. `session_shutdown`, session replacement and aborted settlement cancel the session's owned
+status/Unit helpers, await child closure and fence queued reads/publication; adopted external test runs are not
+cancelled. This uses public lifecycle events and one session AbortController, not a new timer. None of this
+acknowledges test completion or relaxes the explicit fresh finish check.
 
 A restored tier-1 Pi launch seals only its checker runtime/plugin/skill, not the installed setup's manifests
 or Unit suites. The checker still receives the explicitly selected installed extensions directory, so new suites
