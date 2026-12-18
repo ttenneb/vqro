@@ -27,6 +27,9 @@ const MUTATION_SLOTS:usize=crate::rpc::MAX_PENDING_CALLS+crate::commit::CONTROL_
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 #[cfg(test)]
+#[path="event_log_server_tests.rs"]
+mod event_log_server_tests;
+#[cfg(test)]
 #[path="operational_read_tests.rs"]
 mod operational_read_tests;
 #[cfg(test)]
@@ -55,6 +58,7 @@ struct Conn {
     control_requests:Arc<tokio::sync::Semaphore>,
     mutations:Arc<tokio::sync::Semaphore>,
     wire: crate::provider_wire::Connection,
+    diagnostics: crate::event_log::Ingress,
 }
 
 impl Conn {
@@ -346,6 +350,7 @@ pub async fn serve(core: Shared, mut listener: Listener) -> anyhow::Result<()> {
             requests: Arc::new(tokio::sync::Semaphore::new(crate::rpc::MAX_PENDING_CALLS)),
             control_requests:Arc::new(tokio::sync::Semaphore::new(crate::commit::CONTROL_REQUESTS)),
             mutations,
+            diagnostics:crate::event_log::Ingress::new(core.lock().unwrap().recorder.clone()),
         });
         let c = core.clone();
         connections.spawn(async move { connection(c, conn, incoming).await; id });
@@ -381,7 +386,7 @@ pub async fn serve(core: Shared, mut listener: Listener) -> anyhow::Result<()> {
     let socket = core.lock().unwrap().socket.clone();
     transport::unlink(&socket);
     drop(listener);
-    { let mut c=core.lock().unwrap();c.operational.release_state();c.store.release_state();shutdown.finish(); }
+    { let mut c=core.lock().unwrap();c.recorder.offer(crate::event_log::Event::new(crate::event_log::Kind::CoreStop).outcome("unconfirmed"),"core","system");c.operational.release_state();c.store.release_state();shutdown.finish(); }
     Ok(())
 }
 
@@ -421,6 +426,11 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
             Incoming::Request { id, method, params } if matches!(method.as_str(), "hello" | "provider.register" | "provider.sync") => {
                 let result = dispatch_identified(&core, &conn, &method, params,&id).await;
                 DispatchReply::respond(&conn.peer,id,result);
+            }
+            Incoming::Notification { method, params } if method=="logs.emit" => {
+                let caller=conn.caller();let live={let c=core.lock().unwrap();caller.check(&c).is_ok()};
+                let category=if caller.owner.is_some(){"extension"}else{"client"};
+                conn.diagnostics.emit(&params,&conn.actual_author,&conn.actor(),category,live);
             }
             Incoming::Notification { method, params } if conn.wire.is_provider() || matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") => {
                 let result = if matches!(method.as_str(), "resource.upsert" | "resource.gone" | "stream.data" | "stream.closed" | "stream.gap" | "stream.error") {
@@ -724,7 +734,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             c.clients.insert(conn.id, me);
             let mut reply=json!({
                 "server": "vqro", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "you": conn.author(),
-                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1",crate::extension_names::ABILITY],
+                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1",crate::extension_names::ABILITY,crate::event_log::ABILITY],
                 "extension_names":if projection==2{"canonical"}else{"legacy"},
                 "epoch": c.epoch, "seq": c.seq, "machine":c.machine, "actual_author":conn.actual_author,"actor":conn.actor(),"principal":conn.actor(),"owner_unset":conn.actor()==principal::OWNER_UNSET,"owner_notice":(conn.actor()==principal::OWNER_UNSET).then_some(principal::OWNER_NOTICE),"backend_notice":c.backend_notice(), "safe_mode": c.safe_mode, "socket": c.socket, "state_dir": c.state_dir,
             });
@@ -1042,7 +1052,11 @@ where F: std::future::Future<Output = Result<T, RpcError>> + Send + 'static {
     };
     let mut audit=json!({"effect": id, "provider": route.handle.name, "generation": route.generation, "method": method, "author": author,"actor":attribution.actor,"principal":attribution.principal,"initiator":attribution.initiator,"label":attribution.label, "resource":detail["resource"], "op":detail["op"], "target":route.target.as_ref().map(|(reference,incarnation)|json!({"ref":reference,"incarnation":incarnation})), "outcome": outcome, "error": result.as_ref().err()});
     attribution.causality.annotate(&mut audit);
-    core.lock().unwrap().emit("effect",audit);
+    {let mut c=core.lock().unwrap();
+        let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::EffectResult).id(crate::event_log::Id::Effect,&id).id(crate::event_log::Id::Provider,&route.handle.name).attributed(&author,&attribution).outcome(outcome);
+        diagnostic.provider_generation=Some(route.generation);if let Some(resource)=detail["resource"].as_str(){diagnostic=diagnostic.id(crate::event_log::Id::Resource,resource);}if let Some(op)=detail["op"].as_str(){diagnostic=diagnostic.id(crate::event_log::Id::Operation,op);}
+        if let Err(error)=&result {diagnostic=diagnostic.error(error.kind());}c.recorder.offer(diagnostic,&author,attribution.actor.as_deref().unwrap_or(""));c.emit("effect",audit);
+    }
     result.map(|value| (id.clone(), value)).map_err(|mut error| {
         if let Some(data) = error.data.as_mut() { data["effect"] = json!(id); }
         error
@@ -1144,7 +1158,9 @@ fn forget_cached(core:&Shared,author:&Caller,p:Value,attribution:Attribution)->R
     let mut c=core.lock().unwrap();author.check(&c)?;let effect=c.effect_id();let result=c.forget_cached_resource(id);
     let outcome=if result.is_ok(){"observed"}else{result.as_ref().err().and_then(|e|e.data.as_ref()).and_then(|d|d["outcome"].as_str()).unwrap_or("indeterminate")};
     let mut audit=json!({"effect":effect,"provider":null,"generation":null,"method":"resource.forget_cached","resource":id,"op":"resource.forget_cached","author":author,"actor":attribution.actor,"principal":attribution.principal,"initiator":attribution.initiator,"label":attribution.label,"scope":"cached_facts","outcome":outcome,"error":result.as_ref().err()});
-    attribution.causality.annotate(&mut audit);c.emit("effect",audit);
+    attribution.causality.annotate(&mut audit);
+    let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::EffectResult).id(crate::event_log::Id::Effect,&effect).id(crate::event_log::Id::Resource,&id).id(crate::event_log::Id::Operation,"resource.forget_cached").attributed(&author,&attribution).outcome(outcome);
+    if let Err(error)=&result {diagnostic=diagnostic.error(error.kind());}c.recorder.offer(diagnostic,&author,attribution.actor.as_deref().unwrap_or(""));c.emit("effect",audit);
     result.map_err(|mut error| {if let Some(data)=error.data.as_mut(){data["effect"]=json!(effect);data["scope"]=json!("cached_facts");}error})?;
     Ok(json!({"outcome":"observed","effect":effect,"data":{"scope":"cached_facts","backend_effect":"none"}}))
 }

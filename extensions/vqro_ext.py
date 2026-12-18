@@ -29,6 +29,7 @@ import traceback
 import unicodedata
 
 from vqro_transport import connect_endpoint
+from vqro_logs import Emitter as LogEmitter
 
 
 def _watch_lifetime():

@@ -5,6 +5,8 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use crate::transport;
+/// Best-effort metadata diagnostics on an independent worker/connection (explicit supervision opt-in).
+pub use crate::event_log::client::Emitter as LogEmitter;
 
 use crate::rpc::{IncomingReceiver, Peer};
 

@@ -14,6 +14,7 @@ pub mod events;
 pub mod ext;
 pub mod extension_names;
 mod ext_log;
+pub mod event_log;
 pub mod paths;
 pub mod principal;
 pub mod causality;

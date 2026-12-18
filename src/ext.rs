@@ -247,6 +247,8 @@ pub fn reconcile(core: &Shared) {
                 rt.startup_deadline = rt.crashes.is_empty().then(|| Instant::now() + PROVIDER_STARTUP_WINDOW);
                 let startup_deadline = rt.startup_deadline;
                 let j = rt.to_json();
+                let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ExtensionStart).id(crate::event_log::Id::Extension,&name).outcome("observed");diagnostic.generation=Some(generation);
+                c.recorder.offer(diagnostic,"core","system");
                 c.emit("extension", json!({"name": name, "state": j}));
                 let core = core.clone();
                 let name = name.clone();
@@ -273,8 +275,11 @@ pub fn reconcile(core: &Shared) {
                             // Cooperative extensions see EOF and can close owned private backends.
                             // An uncooperative extension is still bounded and reaped.
                             drop(lifetime.take());
-                            if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_err() { let _ = child.kill().await; }
+                            let waited=tokio::time::timeout(STOP_GRACE, child.wait()).await;
+                            let mut exit_outcome=if matches!(&waited,Ok(Ok(_))){"observed"}else{"unconfirmed"};
+                            if waited.is_err() {if child.kill().await.is_ok(){exit_outcome="observed";}}
                             let mut c = core.lock().unwrap();
+                            let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ExtensionExit).id(crate::event_log::Id::Extension,&name).outcome(exit_outcome);diagnostic.generation=Some(generation);c.recorder.offer(diagnostic,"core","system");
                             if let Some(rt) = c.exts.get_mut(&name) {
                                 if rt.generation == generation + 1 && !rt.running { rt.pid = None; rt.status = "stopped".into(); }
                             }
@@ -328,6 +333,8 @@ fn on_exit(core: &Shared, name: &str, generation: u64, why: String) -> bool {
     else if rt.crashes.len()>=BUDGET {rt.fail("crash_budget",format!("{} exits in {} seconds; stopped until explicit restart",rt.crashes.len(),CRASH_WINDOW.as_secs()));}
     else {rt.fail("shutdown","core stopping; exit was not retried".into());}
     let j = rt.to_json();
+    let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ExtensionExit).id(crate::event_log::Id::Extension,name).outcome("observed");diagnostic.generation=Some(generation);c.recorder.offer(diagnostic,"core","system");
+    if restart {let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ExtensionRestart).id(crate::event_log::Id::Extension,name).stage("restart").outcome("requested");diagnostic.generation=Some(generation);c.recorder.offer(diagnostic,"core","system");}
     c.emit("extension", json!({"name": name, "state": j}));
     c.fence_retired_extensions();
     restart
@@ -352,6 +359,7 @@ pub(crate) fn restart_owned(core:&Shared,name:&str,owner:Option<&Owner>)->Result
         rt.running = false;
         rt.generation += 1;
         rt.status = "stopped".into();
+        let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ExtensionRestart).id(crate::event_log::Id::Extension,&name).stage("restart").outcome("requested");diagnostic.generation=Some(rt.generation);c.recorder.offer(diagnostic,"core","system");
         c.fence_retired_extensions();
         (name,public)
     };

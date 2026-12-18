@@ -127,14 +127,14 @@ pub fn parse_cap(text:&str)->Option<(String,u64)> {
 }
 /// A family need (`prefix*`) met by the core: it owns every `command/vqro.*` command, and the listed built-ins.
 fn core_family(prefix:&str,major:u64)->bool {
-    const MEMBERS:[&str;7]=["doc/settings/tui","doc/settings/theme","doc/settings/icons","ability/vqro.operational-domains","ability/vqro.principals","ability/vqro.terminal-observation","ability/vqro.extension-names"];
+    const MEMBERS:[&str;8]=["doc/settings/tui","doc/settings/theme","doc/settings/icons","ability/vqro.operational-domains","ability/vqro.principals","ability/vqro.terminal-observation","ability/vqro.extension-names","ability/vqro.logs.emit"];
     prefix.starts_with("command/vqro.") || "command/vqro.".starts_with(prefix)
         || MEMBERS.iter().any(|c|c.starts_with(prefix) && core_provides(c,major))
 }
 /// Built-in capabilities: core commands and the spec-defined shared settings, whose readers always have a fallback.
 fn core_provides(cap:&str,major:u64)->bool {
     // Abilities the core itself implements unconditionally (core-protocol.md): only their known major is claimed.
-    if matches!(cap,"ability/vqro.operational-domains"|"ability/vqro.principals"|"ability/vqro.terminal-observation"|"ability/vqro.extension-names") {return major==1;}
+    if matches!(cap,"ability/vqro.operational-domains"|"ability/vqro.principals"|"ability/vqro.terminal-observation"|"ability/vqro.extension-names"|"ability/vqro.logs.emit") {return major==1;}
     cap.starts_with("command/vqro.") || matches!(cap,"doc/settings/tui"|"doc/settings/theme"|"doc/settings/icons")
 }
 /// Declared entries of `needs`/`works_with` as objects; `requires.client_features` are UI needs (`ui/vqro.<feature>`).
@@ -166,6 +166,8 @@ fn ui_status(row:&mut Value,want:&(String,u64),clients:&[Value]) {
         // Connection-known principals (AS6): core-resolved callback attribution on every command.invoke.
         assert!(super::core_provides("ability/vqro.principals",1));
         assert!(!super::core_provides("ability/vqro.principals",2));
+        assert!(super::core_provides("ability/vqro.logs.emit",1));
+        assert!(!super::core_provides("ability/vqro.logs.emit",2));
     }
     use super::*;
     #[test]fn a_family_need_is_met_by_a_provider_of_any_member(){

@@ -194,6 +194,8 @@ pub struct Core {
     pub seq: u64,
     /// Opaque identity of this event log; sequence numbers are meaningful only within it.
     pub epoch: String,
+    /// Independent metadata-only recorder; never the workspace event/history retention budget.
+    pub recorder: crate::event_log::Recorder,
     pub machine: crate::machine::Machine,
     pub events: broadcast::Sender<(u64, crate::extension_names::BroadcastEvent)>,
     pub commands: BTreeMap<String, CommandInfo>,
@@ -245,7 +247,8 @@ impl Core {
         let identities = IdentityMap::open(state_dir.as_ref().map(|d| d.join("resources.json")))?;
         let mut boot = [0u8; 16];
         getrandom::fill(&mut boot).map_err(|e| anyhow::anyhow!("event epoch: {e}"))?;
-        let epoch = boot.iter().map(|b| format!("{b:02x}")).collect();
+        let epoch: String = boot.iter().map(|b| format!("{b:02x}")).collect();
+        let recorder=crate::event_log::Recorder::open(state_dir.as_deref(),&epoch,std::env::var_os("VQRO_EVENT_LOG").is_none_or(|v|v!="0"));
         let (events, _) = broadcast::channel(4096);
         let mut commands = BTreeMap::new();
         for (name, title) in BUILTINS {
@@ -279,6 +282,7 @@ impl Core {
             log_bytes: 0,
             seq: 0,
             epoch,
+            recorder,
             machine: crate::machine::detect(),
             events,
             commands, command_metadata_bytes: BTreeMap::new(),
@@ -409,6 +413,17 @@ impl Core {
 
     /// Record a committed transaction as an event.
     pub fn emit_txn(&mut self, txn: &Txn) {
+        self.record_txn(txn,"observed");
+        self.emit_txn_body(txn);
+    }
+
+    fn record_txn(&self,txn:&Txn,outcome:&str) {
+        let mut event=crate::event_log::Event::new(crate::event_log::Kind::TransactionCommit).outcome(outcome).attributed(&txn.author,&txn.attribution);
+        event.txn=Some(txn.id);event.reverts=txn.reverts;event.changes=Some(txn.changes.len() as u64);
+        self.recorder.offer(event,&txn.author,txn.attribution.actor.as_deref().unwrap_or(""));
+    }
+
+    fn emit_txn_body(&mut self,txn:&Txn) {
         let changes: Vec<Value> = txn
             .changes
             .iter()
@@ -432,13 +447,13 @@ impl Core {
             session_changed=before!=(self.safe_mode_allow.len(),self.provider_extensions.len());
         }
         match &result {
-            Ok(txn) => self.emit_txn(txn),
+            Ok(txn) => {self.record_txn(txn,"observed");self.emit_txn_body(txn);},
             Err(err) if err.kind() == "durability_unconfirmed" => {
                 if let Some(txn) = self.store.history(1).first() {
-                    self.emit_txn(txn);
+                    self.record_txn(txn,"durability_unconfirmed");self.emit_txn_body(txn);
                 }
             }
-            Err(_) => {}
+            Err(error) => {self.recorder.offer(crate::event_log::Event::new(crate::event_log::Kind::TransactionReject).outcome("rejected").error(error.kind()),"core","");}
         }
         if session_changed {self.emit("safe_mode",json!({"on":self.safe_mode,"allow":self.safe_mode_allow,"provider_extensions":self.provider_extensions}));}
         result
@@ -446,8 +461,11 @@ impl Core {
 
     pub(crate) fn finish_operational(&mut self,domain:crate::operational::Domain,mut result:Result<Arc<crate::operational::Transaction>,RpcError>,registration:bool)->(crate::rpc::RpcResult,Option<crate::operational::Domain>) {
         let adopted=result.is_ok()||result.as_ref().is_err_and(|error|error.kind()=="durability_unconfirmed");
-        if !adopted {return (result.map(|_|Value::Null),None);}
+        if !adopted {self.recorder.offer(crate::event_log::Event::new(crate::event_log::Kind::TransactionReject).id(crate::event_log::Id::Workspace,&domain.name).outcome("rejected").error(result.as_ref().err().map(|e|e.kind()).unwrap_or("unknown")),"core","");return (result.map(|_|Value::Null),None);}
         let transaction=domain.last.as_ref().expect("adopted operational audit").clone();
+        let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::TransactionCommit).id(crate::event_log::Id::Workspace,&domain.name).attributed(&transaction.attribution.author,&transaction.attribution.context).outcome(if result.is_err(){"durability_unconfirmed"}else{"observed"});
+        diagnostic.txn=Some(transaction.id);diagnostic.changes=Some(transaction.changes.len() as u64);diagnostic.generation=Some(transaction.attribution.generation);
+        self.recorder.offer(diagnostic,&transaction.attribution.author,transaction.attribution.context.actor.as_deref().unwrap_or(""));
         let changes=transaction.changes.iter().map(|change|json!({"key":change.key,"version":change.version,"value":domain.entries.get(&change.key).map(|entry|&entry.value)})).collect::<Vec<_>>();
         let mut audit=json!({"domain":domain.name,"owner":domain.owner,"txn":transaction.id,"author":transaction.attribution.author,"actor":transaction.attribution.context.actor,"principal":transaction.attribution.context.principal,"initiator":transaction.attribution.context.initiator,"label":transaction.attribution.context.label,"on_behalf_of":transaction.attribution.on_behalf_of,"writer_epoch":transaction.attribution.epoch,"generation":transaction.attribution.generation,"operation":if registration {"register"}else{"apply"},"bytes":domain.max_bytes,"records_limit":domain.max_records,"capacity_request":domain.metadata()["capacity_request"],"undoable":false,"durability_unconfirmed":result.is_err(),"changes":changes});
         transaction.attribution.context.causality.annotate(&mut audit);self.emit("operational",audit);
@@ -811,6 +829,14 @@ impl Core {
                 let principal=self.resources.get(id).and_then(|resource|resource.principal.clone());
                 let bridge=self.resources.get(id).is_some_and(|resource|resource.bridge) || self.bridge_tokens.has_host(id);
                 let observation=if self.identities.has_observation(id){"bound"}else if facts.kind!="terminal"||self.providers[name].handle.capabilities["terminal.spawn"]["env"]==false{"unsupported"}else{"unknown"};
+                if facts.kind=="agent" {
+                    let observed=facts.data["agent"]["epoch"].as_str();
+                    let previous=self.resources.get(id).and_then(|r|r.facts.data["agent"]["epoch"].as_str());
+                    if let Some(epoch)=observed.filter(|epoch|Some(*epoch)!=previous) {
+                        let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::AgentEpoch).id(crate::event_log::Id::Agent,id).id(crate::event_log::Id::Resource,id).id(crate::event_log::Id::Provider,name).id(crate::event_log::Id::AgentEpoch,epoch).outcome("observed");diagnostic.provider_generation=Some(provider_generation);
+                        self.recorder.offer(diagnostic,"core","system");
+                    }
+                }
                 let resource=Resource{id:id.clone(),adapter:name.into(),instance:instance.clone(),provider_generation,available:true,host,principal,bridge,observation,life,facts:Arc::new(facts)};self.emit("resource",resource.to_json());self.resources.insert(id.clone(),resource);
             }
         }
@@ -844,6 +870,8 @@ impl Core {
                 let generation=self.next_provider_source;self.next_provider_source+=1;
                 self.providers.get_mut(name).unwrap().generation=generation-1;
                 self.providers.get_mut(name).unwrap().register(info.clone());
+                let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ProviderConnect).id(crate::event_log::Id::Provider,name).outcome("connected");diagnostic.provider_generation=Some(self.providers[name].generation);
+                self.recorder.offer(diagnostic,"core","system");
                 if let Some(pending) = self.pending_facts.get_mut(name) { pending.retain(|_, (instance, _)| instance == &info.instance); }
                 self.refresh_pending_admission();
                 match self.identities.retire_provider_except(name,&info.instance) {
@@ -857,6 +885,8 @@ impl Core {
                     if let Some(info) = self.providers[name].info.clone() { self.on_adapter_event(name, AdapterEvent::Registered(info)); }
                     return;
                 }
+                let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ProviderDisconnect).id(crate::event_log::Id::Provider,name).outcome("disconnected");diagnostic.provider_generation=Some(self.providers[name].generation);
+                self.recorder.offer(diagnostic,"core","system");
                 self.providers.get_mut(name).unwrap().disconnect(error);
                 self.mark_unavailable(name);
                 self.provider_event(name);
