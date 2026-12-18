@@ -123,7 +123,8 @@ pub enum StreamInput {
     Data(Vec<u8>),
     Resize(u16, u16),
     Close,
-    /// Bytes handed to the connection's bounded writer queue, not merely enqueued by the adapter.
+    /// Charge handed to the connection's bounded writer queue, after releasing ingress.
+    /// Native adapters count decoded bytes; wire providers use their negotiated credit unit.
     Consumed(u32),
 }
 

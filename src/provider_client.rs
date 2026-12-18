@@ -382,6 +382,7 @@ struct StreamState {
     // Core close cancels output, but queued commands and the provider's final marker survive.
     close_requested: bool,
     credit: u64,
+    credit_minimum: u64,
     outstanding: u64,
     offset: u64,
     queued: usize,
@@ -446,7 +447,8 @@ impl ProviderStream {
         self.inner.state.lock().unwrap().offset
     }
 
-    /// Send output, waiting for credit. Chunks at 64 KiB and at the available credit.
+    /// Send output, waiting for credit. Chunks at 64 KiB and at the available
+    /// credit; each frame costs at least the receiver's negotiated minimum.
     /// Fails with `unavailable` if the stream or connection ended.
     pub async fn send(&self, mut data: &[u8]) -> Result<(), ProviderError> {
         while !data.is_empty() {
@@ -460,12 +462,13 @@ impl ProviderStream {
                     if s.closed || s.close_requested || self.shared.is_closed() {
                         return Err(ProviderError::new("unavailable", "stream ended"));
                     }
-                    if s.ready && s.credit > 0 {
+                    if s.ready && s.credit >= s.credit_minimum {
                         let n = (data.len() as u64).min(s.credit).min(MAX_DATA as u64) as usize;
                         let offset = s.offset;
                         s.offset += n as u64;
-                        s.credit -= n as u64;
-                        s.outstanding += n as u64;
+                        let charge = (n as u64).max(s.credit_minimum);
+                        s.credit -= charge;
+                        s.outstanding += charge;
                         break (offset, n);
                     }
                 }
@@ -715,7 +718,7 @@ impl Provider {
             "name": self.config.name, "role": self.config.role, "instance": self.config.instance,
             "software": self.config.software, "provider_version": self.config.provider_version,
             "capabilities": self.config.capabilities,"host_context":self.config.host_context,
-            "limits": {"max_streams": self.config.max_streams, "max_item_streams": self.config.max_item_streams, "stream_window_bytes": self.window},
+            "limits": {"max_streams": self.config.max_streams, "max_item_streams": self.config.max_item_streams, "stream_window_bytes": self.window, "stream_credit_min_bytes": 64},
         });
         if let Some(t) = &self.config.token {
             params["token"] = json!(t);
@@ -1091,6 +1094,11 @@ fn open_request(id: &Value, p: &Value, shared: &Arc<Shared>, config: &Arc<Config
     let (cols, rows) = if items.is_some() { (0, 0) } else { (dim("cols")?, dim("rows")?) };
     let history_lines = if items.is_some() { 0 } else { p["history_lines"].as_u64().ok_or_else(|| ProviderError::new("invalid", "history_lines required"))? };
     let window = p["window_bytes"].as_u64().filter(|w| *w >= 1).ok_or_else(|| ProviderError::new("invalid", "window_bytes required"))?.min(MAX_WINDOW);
+    let credit_minimum = match p.get("stream_credit_min_bytes") {
+        None => 1, // Older cores count decoded bytes only.
+        Some(value) => value.as_u64().filter(|n| matches!(n, 1 | 64) && *n <= window)
+            .ok_or_else(|| ProviderError::new("invalid", "unsupported stream credit minimum"))?,
+    };
     let (Some(r), Some(inc)) = (p["ref"].as_str(), p["incarnation"].as_str()) else {
         return Err(ProviderError::new("invalid", "ref and incarnation required"));
     };
@@ -1106,7 +1114,7 @@ fn open_request(id: &Value, p: &Value, shared: &Arc<Shared>, config: &Arc<Config
     let (tx, rx) = mpsc::unbounded_channel();
     let inner = Arc::new(StreamInner {
         items: items.is_some(),
-        state: Mutex::new(StreamState { ready: false, closed: false, close_requested: false, credit: window, outstanding: 0, offset: 0, queued: 0 }),
+        state: Mutex::new(StreamState { ready: false, closed: false, close_requested: false, credit: window, credit_minimum, outstanding: 0, offset: 0, queued: 0 }),
         changed: Notify::new(),
         wire: tokio::sync::Mutex::new(()),
         commands: Mutex::new(Some(tx)),

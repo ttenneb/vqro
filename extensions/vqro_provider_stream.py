@@ -14,7 +14,12 @@ class Stream:
         self.incarnation = params["incarnation"]
         self.offset = 0
         self.credit = params["window_bytes"]
+        self.credit_minimum = params.get("stream_credit_min_bytes", 1)
         self.outstanding = 0
+        # Only floor-credit mode needs a bounded charge-to-payload translation.
+        # At most window/64 whole frames plus one partial-credit frame are
+        # outstanding; callbacks remain decoded bytes.
+        self._credit_frames = deque()
         self.on_input = self.on_resize = self.on_close = self.on_credit = self.on_end = None
         self.closed = False
         self._ready, self._wake = asyncio.Event(), asyncio.Event()
@@ -100,7 +105,23 @@ class Stream:
         count = min(count, self.outstanding)  # pinned v0: ignore excess
         self.credit += count
         self.outstanding -= count
-        self._pending_credit += count
+        payload = count
+        if self.credit_minimum != 1:
+            payload = 0
+            remaining = count
+            while remaining:
+                charge, size = self._credit_frames[0]
+                used = min(remaining, charge)
+                decoded = min(used, size)
+                payload += decoded
+                remaining -= used
+                charge -= used
+                size -= decoded
+                if charge:
+                    self._credit_frames[0] = (charge, size)
+                else:
+                    self._credit_frames.popleft()
+        self._pending_credit += payload
         self._wake.set()
         if count and self.on_credit is not None and self._credit_task is None:
             self._credit_task = self.provider._work(self._return_credit())
@@ -119,7 +140,7 @@ class Stream:
         try:
             await self._ready.wait()
             while not self.closed:
-                if not self._output or self.credit == 0:
+                if not self._output or self.credit < self.credit_minimum:
                     self._wake.clear()
                     await self._wake.wait()
                     continue
@@ -128,8 +149,11 @@ class Stream:
                     count = min(len(data), self.credit, MAX_DATA)
                     start = self.offset
                     self.offset += count
-                    self.credit -= count
-                    self.outstanding += count
+                    charge = max(count, self.credit_minimum)
+                    self.credit -= charge
+                    self.outstanding += charge
+                    if self.credit_minimum != 1:
+                        self._credit_frames.append((charge, count))
                     try:
                         await self.provider.notify("stream.data", {"stream": self.id, "offset": start,
                             "data": base64.b64encode(data[:count]).decode("ascii")})
@@ -137,8 +161,10 @@ class Stream:
                         if error.kind in ("overloaded", "invalid"):
                             # These failures are before the socket write.
                             self.offset -= count
-                            self.credit += count
-                            self.outstanding -= count
+                            self.credit += charge
+                            self.outstanding -= charge
+                            if self.credit_minimum != 1:
+                                self._credit_frames.pop()
                         raise
                     self._output_bytes -= count
                     if count == len(data):

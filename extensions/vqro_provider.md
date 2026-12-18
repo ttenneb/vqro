@@ -67,6 +67,9 @@ helper does not launch runtimes or turn vqro into a workspace-process host.
 ## Stream API and credit
 
 - `stream.params`, `id`, `ref`, `incarnation`, `offset`, `credit`, `outstanding`, `closed` expose current mechanism.
+  The SDK advertises `stream_credit_min_bytes:64`; a supporting core grants that minimum in `stream.open`.
+  Each frame then costs `max(decoded_length,64)` credit units, while offsets and `on_credit` callbacks remain
+  decoded bytes. Missing negotiation uses legacy decoded-byte credit; no payload padding is sent.
 - `await stream.send(data)` accepts at most 64 KiB bytes and waits until the chunk is written under credit. It
   returns false if closed before completion. `stream.offer(data)` is bounded nonblocking enqueue and returns a
   receipt Future. An input callback that echoes should **offer and return None**, not await output credit; input,

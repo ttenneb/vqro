@@ -23,17 +23,18 @@ pub(crate) struct Charge {
     budget: Arc<Semaphore>,
     cap: usize,
     bytes: usize,
+    minimum: usize,
 }
 impl Charge {
     pub(crate) fn reserve(budget:Arc<Semaphore>,cap:usize,bytes:usize)->Result<Self,QueueError> {
         let wanted=bytes.max(MIN_CHARGE);if wanted>cap {return Err(QueueError::Oversized);}
         let permit=budget.clone().try_acquire_many_owned(wanted as u32).map_err(|error|match error {tokio::sync::TryAcquireError::Closed=>QueueError::Closed,tokio::sync::TryAcquireError::NoPermits=>QueueError::Full})?;
-        Ok(Self {permit,budget,cap,bytes})
+        Ok(Self {permit,budget,cap,bytes,minimum:MIN_CHARGE})
     }
     /// Re-account expanded work before copying/dispatch. Never wait behind queued work that
     /// this consumer itself must drain: rejection is definite and leaves the old lease intact.
     pub(crate) fn try_resize(&mut self, bytes:usize)->Result<(),QueueError> {
-        let wanted=bytes.max(MIN_CHARGE);
+        let wanted=bytes.max(self.minimum);
         if wanted>self.cap {return Err(QueueError::Oversized);}
         let held=self.permit.num_permits();
         if wanted>held {
@@ -55,10 +56,11 @@ pub struct Sender<T> {
     tx: mpsc::Sender<Item<T>>,
     budget: Arc<Semaphore>,
     cap: usize,
+    minimum: usize,
 }
 
 impl<T> Clone for Sender<T> {
-    fn clone(&self) -> Self { Self { tx: self.tx.clone(), budget: self.budget.clone(), cap: self.cap } }
+    fn clone(&self) -> Self { Self { tx: self.tx.clone(), budget: self.budget.clone(), cap: self.cap, minimum: self.minimum } }
 }
 
 pub struct Receiver<T> {
@@ -68,15 +70,25 @@ pub struct Receiver<T> {
 }
 
 pub fn channel<T>(cap: usize) -> (Sender<T>, Receiver<T>) {
+    channel_with_minimum(cap, MIN_CHARGE)
+}
+
+/// Legacy decoded-byte credit has no per-frame floor. Keep the same independent
+/// frame-count bound as a floor-charged queue, but account its payload exactly.
+pub(crate) fn payload_channel<T>(cap: usize) -> (Sender<T>, Receiver<T>) {
+    channel_with_minimum(cap, 1)
+}
+
+fn channel_with_minimum<T>(cap: usize, minimum: usize) -> (Sender<T>, Receiver<T>) {
     assert!(cap >= MIN_CHARGE && cap <= u32::MAX as usize);
     let budget = Arc::new(Semaphore::new(cap));
     let (tx, rx) = mpsc::channel(cap / MIN_CHARGE);
-    (Sender { tx, budget: budget.clone(), cap }, Receiver { rx, budget, cap })
+    (Sender { tx, budget: budget.clone(), cap, minimum }, Receiver { rx, budget, cap })
 }
 
 impl<T> Sender<T> {
     fn charge(&self, bytes: usize) -> Result<u32, QueueError> {
-        let charge = bytes.max(MIN_CHARGE);
+        let charge = bytes.max(self.minimum);
         if charge > self.cap { Err(QueueError::Oversized) } else { Ok(charge as u32) }
     }
 
@@ -86,7 +98,7 @@ impl<T> Sender<T> {
             tokio::sync::TryAcquireError::Closed => QueueError::Closed,
             tokio::sync::TryAcquireError::NoPermits => QueueError::Full,
         })?;
-        self.tx.try_send(Item { value, charge:Charge {permit,budget:self.budget.clone(),cap:self.cap,bytes} }).map_err(|e| match e {
+        self.tx.try_send(Item { value, charge:Charge {permit,budget:self.budget.clone(),cap:self.cap,bytes,minimum:self.minimum} }).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => QueueError::Full,
             mpsc::error::TrySendError::Closed(_) => QueueError::Closed,
         })
@@ -95,7 +107,7 @@ impl<T> Sender<T> {
     pub async fn send(&self, value: T, bytes: usize) -> Result<(), QueueError> {
         let charge = self.charge(bytes)?;
         let permit = self.budget.clone().acquire_many_owned(charge).await.map_err(|_| QueueError::Closed)?;
-        self.tx.send(Item { value, charge:Charge {permit,budget:self.budget.clone(),cap:self.cap,bytes} }).await.map_err(|_| QueueError::Closed)
+        self.tx.send(Item { value, charge:Charge {permit,budget:self.budget.clone(),cap:self.cap,bytes,minimum:self.minimum} }).await.map_err(|_| QueueError::Closed)
     }
 
     pub fn is_closed(&self) -> bool { self.tx.is_closed() }
@@ -120,6 +132,18 @@ impl<T> Drop for Receiver<T> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn payload_credit_counts_exact_bytes_but_keeps_the_frame_bound() {
+        let (tx, mut rx) = payload_channel(256);
+        for n in 0..4 { tx.try_send(n, 1).unwrap(); }
+        assert_eq!(tx.used_bytes(), 4);
+        assert_eq!(tx.try_send(5, 1), Err(QueueError::Full), "metadata has an independent frame cap");
+        let held = rx.recv().await.unwrap();
+        tx.try_send(5, 252).unwrap();
+        assert_eq!(tx.used_bytes(), 256, "a full decoded window fits exactly, short tails included");
+        drop(held);
+        assert_eq!(tx.used_bytes(), 255);
+    }
     #[tokio::test]
     async fn expansion_is_charged_atomically_without_waiting_and_shrink_releases_bytes() {
         let (tx,mut rx)=channel(256);

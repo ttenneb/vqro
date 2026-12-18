@@ -197,6 +197,41 @@ async fn wire_registration_chunks_and_generation_fences() {
 }
 
 #[tokio::test]
+async fn negotiated_credit_returns_queue_charge_while_viewer_receives_only_payload() {
+    for minimum in [1, 64] {
+        let e = env().await;
+        let (backend, mut requests) = peer(&e).await;
+        let (viewer, mut output) = peer(&e).await;
+        let mut register = registration("credit-floor");
+        register["limits"]["stream_window_bytes"] = json!(128);
+        if minimum == 64 { register["limits"]["stream_credit_min_bytes"] = json!(64); }
+        let granted = backend.call("provider.register", register).await.unwrap();
+        assert_eq!(granted["limits"]["stream_credit_min_bytes"], minimum);
+        let generation = granted["generation"].clone();
+        backend.call("provider.sync", json!({"generation":generation,"resources":[facts("one")],"final":true})).await.unwrap();
+        let resource = e.core.lock().unwrap().resources.values().find(|r| r.adapter == "credit-floor").unwrap().id.clone();
+        let attach = tokio::spawn({ let viewer = viewer.clone(); async move {
+            viewer.call("resource.attach", json!({"resource":resource,"cols":80,"rows":24})).await.unwrap()
+        }});
+        let Some(Incoming::Request { id, method, params }) = tokio::time::timeout(Duration::from_secs(2), requests.recv()).await.unwrap() else { panic!("open") };
+        assert_eq!(method, "stream.open");
+        assert_eq!(params["stream_credit_min_bytes"], minimum);
+        let stream = params["stream"].clone();
+        backend.respond(id, Ok(json!({"initial":"none"})));
+        attach.await.unwrap();
+        backend.notify("stream.data", json!({"generation":generation,"stream":stream,"offset":0,"data":"eA=="}));
+        let Some(Incoming::Notification { method, params }) = tokio::time::timeout(Duration::from_secs(2), requests.recv()).await.unwrap() else { panic!("credit") };
+        assert_eq!(method, "stream.credit");
+        assert_eq!(params["bytes"], minimum, "credit follows ingress charge, not just decoded length");
+        let Some(Incoming::Notification { method, params }) = tokio::time::timeout(Duration::from_secs(2), output.recv()).await.unwrap() else { panic!("viewer data") };
+        assert_eq!(method, "stream.data");
+        assert_eq!(params["data"], "eA==", "no wire padding is added to the viewer's bytes");
+        viewer.close();
+        backend.close();
+    }
+}
+
+#[tokio::test]
 async fn effects_credit_offsets_gaps_and_dispatched_are_forwarded() {
     let e = env().await;
     let (provider, mut incoming) = peer(&e).await;

@@ -47,6 +47,10 @@ async fn registered() -> (Provider, UnboundedReceiver<Request>, Core) {
 }
 
 async fn registered_with_stream_limit(limit: Option<usize>) -> (Provider, UnboundedReceiver<Request>, Core) {
+    registered_with_window(limit, 10).await
+}
+
+async fn registered_with_window(limit: Option<usize>, window: u64) -> (Provider, UnboundedReceiver<Request>, Core) {
     let (a, b) = tokio::io::duplex(1 << 20);
     let (r, w) = tokio::io::split(b);
     let mut core = Core { r: BufReader::new(r), w };
@@ -66,10 +70,11 @@ async fn registered_with_stream_limit(limit: Option<usize>) -> (Provider, Unboun
     assert_eq!(reg["params"]["role"], "backend");
     assert_eq!(reg["params"]["capabilities"]["terminal.output"], json!({"raw": true}));
     assert_eq!(reg["params"]["limits"]["stream_window_bytes"], 262144);
-    core.reply(&reg, json!({"provider": "tmux@test", "generation": 7, "limits": {"stream_window_bytes": 10, "max_record_bytes": 1048576}})).await;
+    assert_eq!(reg["params"]["limits"]["stream_credit_min_bytes"], 64);
+    core.reply(&reg, json!({"provider": "tmux@test", "generation": 7, "limits": {"stream_window_bytes": window, "max_record_bytes": 1048576}})).await;
     let (p, rx) = connect.await.unwrap().unwrap();
     assert_eq!(p.generation(), 7);
-    assert_eq!(p.window(), 10);
+    assert_eq!(p.window(), window);
     assert_eq!(p.registration()["generation"], 7);
     assert_eq!(p.resume_token(), None);
     (p, rx, core)
@@ -287,6 +292,33 @@ async fn streams_wait_for_open_reply_and_credit_with_contiguous_offsets() {
     assert_eq!(s.next().await, Some(StreamCommand::Input(b"crossed".to_vec())), "input that crossed the gap still arrives");
     assert_eq!(s.next().await, Some(StreamCommand::Close));
     core.nothing().await;
+}
+
+#[tokio::test]
+async fn short_frames_use_negotiated_credit_but_offsets_still_count_payload() {
+    let (_provider, mut requests, mut core) = registered_with_window(None, 128).await;
+    core.send(json!({"jsonrpc":"2.0", "id":1, "method":"stream.open", "params":{
+        "generation":7, "stream":1, "ref":"%1", "incarnation":"", "cols":80, "rows":24,
+        "history_lines":0, "window_bytes":128, "stream_credit_min_bytes":64}})).await;
+    let Some(Request::Open(open)) = requests.recv().await else { panic!("open") };
+    let stream = open.respond(Ok(Initial::None)).unwrap();
+    assert_eq!(core.recv().await["result"]["initial"], "none");
+    let sending = tokio::spawn(async move {
+        for _ in 0..3 { stream.send(b"x").await.unwrap(); }
+    });
+    for offset in 0..2 {
+        let data = core.recv().await;
+        assert_eq!(data["params"]["offset"], offset);
+        assert_eq!(B64.decode(data["params"]["data"].as_str().unwrap()).unwrap(), b"x");
+    }
+    core.nothing().await;
+    core.send(json!({"jsonrpc":"2.0", "method":"stream.credit", "params":{
+        "generation":7, "stream":1, "bytes":32}})).await;
+    core.nothing().await; // Less than a frame's minimum charge is not usable yet.
+    core.send(json!({"jsonrpc":"2.0", "method":"stream.credit", "params":{
+        "generation":7, "stream":1, "bytes":32}})).await;
+    assert_eq!(core.recv().await["params"]["offset"], 2);
+    sending.await.unwrap();
 }
 
 #[tokio::test]

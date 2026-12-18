@@ -1039,6 +1039,17 @@ from its own task, so a long paste never stops it draining the pane's output.
 Terminal input/output buffers are byte-bounded (256 KiB per direction per stream). Each connection has separate
 outbound byte budgets: 1 MiB for stream data, 4 MiB for replies, events and other control messages. Small messages
 have a 64-byte accounting floor to bound queue metadata too. Permits stay charged through the socket write.
+Provider ingress credit and queue admission must use the same negotiated unit: a full legal credit window must fit
+in the receiver's charged byte capacity, independently of payload fragmentation. Providers advertise support with
+`limits.stream_credit_min_bytes:64` at registration; the core returns the selected minimum (1 or 64) in granted
+limits and `stream.open`. In floor mode each nonempty frame costs `max(decoded_bytes,64)` credit units; offsets
+still count decoded bytes, and `stream.credit.bytes` returns those charged units only after releasing the ingress
+queue lease and accepting data downstream. Windows smaller than 64 select minimum 1. Older cores omit this field;
+new SDKs then use decoded-byte credit. Older providers omit it; the new core then charges their ingress queue in
+exact decoded bytes (no per-frame byte floor), retaining an independent **4096 queued-frame cap** (256 KiB / 64),
+plus at most one dequeued frame. Pathological tiny-frame legacy traffic may still reach that metadata bound and
+close `slow_consumer`; an ordinary short snapshot tail does not spuriously exceed the byte budget. No buffer,
+window or timeout is raised. These rules apply equally to terminal and item streams.
 Control has priority over queued stream data; an in-flight JSON line must finish before control can overtake it.
 These are payload/queue bounds, not a promise about allocator overhead, operating-system socket buffers or latency.
 The herdr adapter also bounds its frame queues (1 MiB outbound, 32 MiB inbound; individual frames at most 16 MiB).
@@ -1076,8 +1087,9 @@ drains are batched to keep key handling reachable under sustained traffic.
 After a gap, discard the old VT parser state and attach again with backend history for a fresh repaint; do not
 concatenate partial escape sequences across streams. The TUI retries closed live views after a paced one-second
 retry, without requiring a new resource event. It also handles `stream.gap {stream, reason}` from future producers
-by closing the old stream and reattaching. Provider-side `stream.credit` counts decoded bytes accepted into the
-bounded core writer queue, not an unbounded enqueue or a claim that the viewer parsed bytes. Data precedes ordered
+by closing the old stream and reattaching. Provider-side `stream.credit` counts negotiated ingress charge units
+for decoded bytes accepted into the bounded core writer queue, not an unbounded enqueue or a claim that the viewer
+parsed bytes. SDK backend-consumption callbacks still report decoded payload bytes, not the metadata floor. Data precedes ordered
 gap/closed markers; wrong offsets or exceeded credit close that stream. `stream.error` reports asynchronous input
 rejection and does not close output. Native herdr CREDIT follows the same consumption boundary. Viewer credit is
 still not negotiated; slow viewers use explicit closure/repaint rather than simulated end-to-end acknowledgement.

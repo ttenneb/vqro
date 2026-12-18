@@ -60,11 +60,14 @@ struct Limits {
     #[serde(default = "default_streams")] max_streams: usize,
     #[serde(default = "default_item_streams")] max_item_streams: usize,
     #[serde(default = "default_window")] stream_window_bytes: usize,
+    /// Sender supports the receiver's per-frame credit accounting floor.
+    #[serde(default = "legacy_credit_minimum")] stream_credit_min_bytes: usize,
 }
 fn default_streams() -> usize { 512 }
 fn default_item_streams() -> usize { 1024 }
 fn default_window() -> usize { adapter::STREAM_BUFFER_BYTES }
-impl Default for Limits { fn default() -> Self { Self { max_streams: default_streams(), max_item_streams: default_item_streams(), stream_window_bytes: default_window() } } }
+fn legacy_credit_minimum() -> usize { 1 }
+impl Default for Limits { fn default() -> Self { Self { max_streams: default_streams(), max_item_streams: default_item_streams(), stream_window_bytes: default_window(), stream_credit_min_bytes: 1 } } }
 
 #[derive(Deserialize)]
 struct WireFacts {
@@ -142,6 +145,7 @@ pub struct WireProvider {
     peer: Peer,
     core: Weak<Mutex<Core>>,
     window: usize,
+    credit_minimum: usize,
     streams: Mutex<HashMap<u64, WireStream>>,
     stream_slots: Arc<Semaphore>,
     /// Item streams: their own budget, so agents × viewers never competes with terminal streams.
@@ -185,7 +189,7 @@ impl Connection {
         let r: Registration = params(p)?;
         if r.name.is_empty() || r.name.len() > 128 || r.instance.is_empty() || r.instance.len() > 256
             || !matches!(r.role.as_str(), "backend" | "runtime") || r.software.name.is_empty() || r.provider_version.is_empty()
-            || !r.capabilities.values().all(Value::is_object) || r.limits.max_streams == 0 || r.limits.stream_window_bytes == 0 {
+            || !r.capabilities.values().all(Value::is_object) || r.limits.max_streams == 0 || r.limits.stream_window_bytes == 0 || !matches!(r.limits.stream_credit_min_bytes, 1 | 64) {
             return Err(invalid("invalid provider registration, capabilities or limits"));
         }
         if r.host_context && r.role!="runtime"{return Err(invalid("host_context requires a registered runtime host"));}
@@ -213,7 +217,9 @@ impl Connection {
             return Err(RpcError::new("conflict", "provider name already has a live connection"));
         }
         let window=r.limits.stream_window_bytes.min(default_window());
-        let metadata=json!({"provider_version":r.provider_version,"limits":{"max_streams":r.limits.max_streams.min(512),"max_item_streams":r.limits.max_item_streams.min(MAX_ITEM_STREAMS),"stream_window_bytes":window,"max_record_bytes":MAX_RECORD_BYTES},"host":host,"owner_extension":owner.as_ref().map(|o|&o.name)});
+        // Tiny legacy/test windows cannot grant even one floor-charged frame.
+        let credit_minimum = if window >= 64 { r.limits.stream_credit_min_bytes } else { 1 };
+        let metadata=json!({"provider_version":r.provider_version,"limits":{"max_streams":r.limits.max_streams.min(512),"max_item_streams":r.limits.max_item_streams.min(MAX_ITEM_STREAMS),"stream_window_bytes":window,"stream_credit_min_bytes":credit_minimum,"max_record_bytes":MAX_RECORD_BYTES},"host":host,"owner_extension":owner.as_ref().map(|o|&o.name)});
         let info=ProviderInfo{connection:self.id,instance:r.instance.clone(),role:r.role.clone(),software:json!(r.software)};
         let charge=provider::registration_charge(&r.name,&json!(r.capabilities),Some(&info),&metadata);c.admit_provider_registration(&r.name,charge)?;
         let resume_token = if let Some(claim) = &claim {
@@ -236,7 +242,7 @@ impl Connection {
         let health = c.providers[&r.name].health.subscribe();
         let (stopped, _) = watch::channel(false);
         let provider = Arc::new(WireProvider { name: r.name, generation, source, connection: self.id,
-            peer: self.peer.clone(), core: Arc::downgrade(core), window, streams: Mutex::new(HashMap::new()),
+            peer: self.peer.clone(), core: Arc::downgrade(core), window, credit_minimum, streams: Mutex::new(HashMap::new()),
             stream_slots: Arc::new(Semaphore::new(r.limits.max_streams.min(512))),
             item_slots: Arc::new(Semaphore::new(r.limits.max_item_streams.min(MAX_ITEM_STREAMS))),
             opens: Arc::new(Semaphore::new(MAX_OPENS)), control: Arc::new(Semaphore::new(CONTROL_BYTES)),
@@ -244,7 +250,7 @@ impl Connection {
             inventory: Mutex::new(Inventory { started: false, syncing: false, seen: BTreeMap::new(), current: BTreeMap::new(), effects: BTreeSet::new(), recent_effects:VecDeque::new(),creations:Default::default() }), stopped, health });
         *self.provider.lock().unwrap() = Some(provider.clone());
         tokio::spawn(provider.clone().run(inbox));
-        let mut result = json!({"provider": provider.name, "generation": generation, "limits": {"stream_window_bytes": window, "max_record_bytes": MAX_RECORD_BYTES,
+        let mut result = json!({"provider": provider.name, "generation": generation, "limits": {"stream_window_bytes": window, "stream_credit_min_bytes": credit_minimum, "max_record_bytes": MAX_RECORD_BYTES,
             "max_streams": r.limits.max_streams.min(512), "max_item_streams": r.limits.max_item_streams.min(MAX_ITEM_STREAMS)}});
         if let Some(token) = resume_token { result["resume_token"] = json!(token); }
         if let Some(host)=host {result["host"]=json!(host);}
@@ -381,18 +387,20 @@ impl WireProvider {
                 let encoded = p["data"].as_str().ok_or_else(|| invalid("stream data must be base64"))?;
                 if encoded.len() > (adapter::MAX_STREAM_CHUNK + 2) / 3 * 4 { self.end(id, false, json!({"reason": "invalid", "message": "data chunk exceeds 64 KiB"}), true); return Ok(()); }
                 let data = B64.decode(encoded).map_err(|_| invalid("invalid base64 stream data"))?;
+                let charge = if data.is_empty() { 0 } else { data.len().max(self.credit_minimum) };
                 let streams = self.streams.lock().unwrap();
                 let Some(stream) = streams.get(&id) else { return Ok(()) };
                 let mut credit = stream.credit.lock().unwrap();
-                if data.len() > adapter::MAX_STREAM_CHUNK || p["offset"].as_u64() != Some(credit.offset) || credit.outstanding.saturating_add(data.len()) > self.window {
+                if data.len() > adapter::MAX_STREAM_CHUNK || p["offset"].as_u64() != Some(credit.offset) || credit.outstanding.saturating_add(charge) > self.window {
                     drop(credit); drop(streams);
                     self.end(id, false, json!({"reason": "invalid", "message": "noncontiguous offset or exceeded credit"}), true);
                     return Ok(());
                 }
+                // Empty frames still validate offsets, but occupy no queue space.
+                if data.is_empty() { return Ok(()); }
                 credit.offset = credit.offset.checked_add(data.len() as u64).ok_or_else(|| invalid("stream offset overflow"))?;
-                credit.outstanding += data.len();
-                let n = data.len();
-                let failed = stream.output.try_send(StreamOutput::Data(data), n).is_err();
+                credit.outstanding += charge;
+                let failed = stream.output.try_send(StreamOutput::Data(data), charge).is_err();
                 drop(credit); drop(streams);
                 if failed { self.end(id, false, json!({"reason": "slow_consumer"}), true); }
             }
@@ -542,13 +550,20 @@ impl WireProvider {
         }
         Ok(())
     }
+    fn output_channel(&self) -> (crate::queue::Sender<StreamOutput>, crate::queue::Receiver<StreamOutput>) {
+        if self.credit_minimum == 1 {
+            crate::queue::payload_channel(adapter::STREAM_BUFFER_BYTES)
+        } else {
+            crate::queue::channel(adapter::STREAM_BUFFER_BYTES)
+        }
+    }
     async fn open(self: &Arc<Self>, context: &EffectContext, reference: String, cols: u16, rows: u16, history: u32, items: Option<Value>) -> Result<Stream, AdapterError> {
         let slot = match &items {
             Some(_) => self.item_slots.clone().try_acquire_owned().map_err(|_| AdapterError::RejectedKind { kind: "overloaded".into(), message: "provider max_item_streams reached".into() })?,
             None => self.stream_slots.clone().try_acquire_owned().map_err(|_| AdapterError::RejectedKind { kind: "overloaded".into(), message: "provider max_streams reached".into() })?,
         };
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed);
-        let (output, receiver) = crate::queue::channel(adapter::STREAM_BUFFER_BYTES);
+        let (output, receiver) = self.output_channel();
         let (input, mut incoming) = crate::queue::channel(adapter::STREAM_BUFFER_BYTES);
         let (terminal, end) = oneshot::channel();
         let credit = Arc::new(Mutex::new(Credit { offset: 0, outstanding: 0 }));
@@ -560,11 +575,11 @@ impl WireProvider {
         // Item streams carry no dimensions; the provider answers `continue`/`reset` and its epoch.
         let mut open = match &items {
             Some(items) => {
-                let mut open = json!({"generation": self.generation, "stream": id, "ref": reference, "incarnation": incarnation, "channel": "items", "window_bytes": self.window});
+                let mut open = json!({"generation": self.generation, "stream": id, "ref": reference, "incarnation": incarnation, "channel": "items", "window_bytes": self.window, "stream_credit_min_bytes": self.credit_minimum});
                 if let Some(after) = items.get("after").filter(|a| !a.is_null()) { open["after"] = after.clone(); }
                 open
             }
-            None => json!({"generation": self.generation, "stream": id, "ref": reference, "incarnation": incarnation, "cols": cols, "rows": rows, "history_lines": history, "window_bytes": self.window}),
+            None => json!({"generation": self.generation, "stream": id, "ref": reference, "incarnation": incarnation, "cols": cols, "rows": rows, "history_lines": history, "window_bytes": self.window, "stream_credit_min_bytes": self.credit_minimum}),
         };
         open["principal"]=json!(context.author.effective().unwrap_or(crate::principal::UNDECLARED));
         open["author"]=json!(context.author.author);open["actor"]=json!(context.author.attribution.actor);
@@ -639,15 +654,91 @@ mod qa2_tests {
         fixture_at(None).await
     }
     async fn fixture_at(state:Option<std::path::PathBuf>) -> (Shared,Arc<WireProvider>,Peer,crate::rpc::IncomingReceiver) {
+        fixture_accounting(state, 1).await
+    }
+    async fn fixture_accounting(state:Option<std::path::PathBuf>, minimum:usize) -> (Shared,Arc<WireProvider>,Peer,crate::rpc::IncomingReceiver) {
         let core=Arc::new(Mutex::new(Core::new(crate::store::Store::in_memory(),state,"unused".into(),false).unwrap()));
         let (a,b)=tokio::io::duplex(4096);
         let (r,w)=tokio::io::split(a); let (local,_incoming)=Peer::spawn(r,w);
         let (r,w)=tokio::io::split(b); let (remote,incoming)=Peer::spawn(r,w);
         let connection=Connection::new(1,local);
         connection.hello().unwrap();
-        connection.register(&core,json!({"name":"qa2","role":"backend","instance":"i","software":{"name":"fixture","version":"1"},"provider_version":"0","capabilities":{"terminal.output":{"raw":true}}}),None).await.unwrap();
+        connection.register(&core,json!({"name":"qa2","role":"backend","instance":"i","software":{"name":"fixture","version":"1"},"provider_version":"0","capabilities":{"terminal.output":{"raw":true}},"limits":{"stream_credit_min_bytes":minimum}}),None).await.unwrap();
         let provider=connection.provider.lock().unwrap().clone().unwrap();
         (core,provider,remote,incoming)
+    }
+    #[tokio::test]
+    async fn credited_snapshot_fragments_fit_each_viewers_window() {
+        for minimum in [1, 64] { snapshot_credit_case(minimum).await; }
+    }
+    async fn snapshot_credit_case(minimum: usize) {
+        // A private core and four independent viewers. Pause forwarding until each
+        // provider has filled exactly its advertised window in the negotiated unit.
+        let (_core, provider, remote, _incoming) = fixture_accounting(None, minimum).await;
+        assert_eq!(provider.credit_minimum, minimum);
+        use crate::provider_client::items::{ItemJournal, ItemView, JournalConfig, Next};
+        let mut journal = ItemJournal::new("snapshot-epoch", JournalConfig::default());
+        for n in 0..8 {
+            journal.put("message", &format!("m{n}"), json!({"text": "x".repeat(60000)})).unwrap();
+        }
+        let mut cursor = journal.open(None);
+        let mut snapshot = Vec::new();
+        while let Next::Data(piece) = cursor.next(&mut journal, 65536) { snapshot.extend(piece); }
+        assert!(snapshot.len() > provider.window, "exercise a snapshot larger than credit");
+        let mut viewers = Vec::new();
+        for id in 1..=4 {
+            let (output, receiver) = provider.output_channel();
+            let (terminal, end) = oneshot::channel();
+            let slot = provider.item_slots.clone().try_acquire_owned().unwrap();
+            provider.streams.lock().unwrap().insert(id, WireStream {
+                output, terminal: Some(terminal),
+                credit: Arc::new(Mutex::new(Credit { offset: 0, outstanding: 0 })), _slot: slot,
+            });
+            viewers.push((id, receiver, end, 0));
+        }
+        for (id, _, _, filled) in &mut viewers {
+            let mut offset = 0;
+            // Whole-line snapshot pieces can have short final chunks: send() does
+            // not pad them. Fill precisely 256 KiB in the negotiated unit.
+            let overhead = 3 * (minimum - 1);
+            for n in [65536, 1, 65536, 1, 65536, 1, 65533 - overhead] {
+                provider.stream_message("stream.data", json!({
+                    "stream": id, "offset": offset, "data": B64.encode(&snapshot[offset..offset+n]),
+                })).unwrap();
+                offset += n;
+            }
+            assert_eq!(offset + overhead, provider.window);
+            assert!(provider.streams.lock().unwrap().contains_key(id),
+                "a compliant full window must fit even with short snapshot tails (viewer {id})");
+            *filled = offset;
+        }
+        // All four queues are full together, before any consumer drains.
+        for (_, receiver, _, _) in &viewers { assert_eq!(receiver.used_bytes(), provider.window); }
+        for (id, receiver, _, filled) in &mut viewers {
+            let mut offset = *filled;
+            let mut view = ItemView::new();
+            while let Ok(item) = receiver.try_recv() {
+                let StreamOutput::Data(data) = item.value else { panic!("data expected") };
+                view.feed(&data);
+            }
+            assert_eq!(view.snapshots, 0, "the full window is still only a partial snapshot");
+            provider.streams.lock().unwrap()[id].credit.lock().unwrap().outstanding = 0;
+            for data in snapshot[offset..].chunks(adapter::MAX_STREAM_CHUNK) {
+                provider.stream_message("stream.data", json!({
+                    "stream": id, "offset": offset, "data": B64.encode(data),
+                })).unwrap();
+                offset += data.len();
+            }
+            assert!(provider.streams.lock().unwrap().contains_key(id));
+            while let Ok(item) = receiver.try_recv() {
+                let StreamOutput::Data(data) = item.value else { panic!("data expected") };
+                view.feed(&data);
+            }
+            assert_eq!(view.snapshots, 1);
+            assert_eq!(view.errors.total(), 0);
+            assert_eq!(view.digest(), journal.digest());
+        }
+        remote.close();
     }
     #[tokio::test]
     async fn disappearance_fences_wire_creation_before_failed_retirement_write(){

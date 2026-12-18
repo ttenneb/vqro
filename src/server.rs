@@ -1227,6 +1227,9 @@ async fn attach(core: &Shared, conn: &Arc<Conn>, a: Attach, attribution:Attribut
                 }
                 break;
             };
+            // Wire providers store their negotiated credit charge here; native
+            // adapters continue to acknowledge decoded payload bytes.
+            let consumed = out.payload_bytes() as u32;
             match out.value {
                 StreamOutput::Error(error) => peer.notify("stream.error", json!({"stream": sid, "error": error, "outcome": "rejected"})),
                 StreamOutput::Data(d) => {
@@ -1235,7 +1238,9 @@ async fn attach(core: &Shared, conn: &Arc<Conn>, a: Attach, attribution:Attribut
                     }
                     // Credit follows acceptance by a bounded downstream buffer, never an
                     // unbounded adapter enqueue. The backend still owns its native history.
-                    if StreamInput::Consumed(d.len() as u32).send(&stream.input).is_err() { break; }
+                    // Release ingress capacity BEFORE making that credit reusable.
+                    drop(out.charge);
+                    if StreamInput::Consumed(consumed).send(&stream.input).is_err() { break; }
                 }
                 StreamOutput::Closed(why) => {
                     reason = if why.get("reason").and_then(Value::as_str).is_some() { why } else { json!({"reason": "closed", "backend": why}) };

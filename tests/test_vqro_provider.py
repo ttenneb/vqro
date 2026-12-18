@@ -208,6 +208,42 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(stream.credit + stream.outstanding, 4)
         self.assertEqual(sum(returned), 6)
 
+    async def test_floor_credit_paces_short_frames_and_backend_callbacks_stay_decoded(self):
+        self.assertEqual(self.core.notes("provider.register")[0]["params"]["limits"]["stream_credit_min_bytes"], 64)
+        ref = await self.spawn()
+        reply = await self.core.call("stream.open", {"stream": 1, "ref": ref, "incarnation": "",
+            "cols": 80, "rows": 24, "history_lines": 0, "window_bytes": 128, "stream_credit_min_bytes": 64})
+        self.assertIn("result", reply)
+        await self.core.wait(lambda: len(self.core.notes("stream.data", 1)) == 1)
+        stream = self.provider.streams[1]
+        returned = []
+        backend_credit = asyncio.Event()
+        def consumed(count):
+            returned.append(count)
+            backend_credit.set()
+        stream.on_credit = consumed
+        await stream.send(b"x")
+        sending = asyncio.create_task(stream.send(b"y"))
+        try:
+            await self.core.wait(lambda: len(self.core.notes("stream.data", 1)) == 2)
+            self.assertEqual((stream.credit, stream.outstanding), (0, 128))
+            await self.core.note("stream.credit", {"stream": 1, "bytes": 32})
+            await asyncio.wait_for(backend_credit.wait(), 2)
+            self.assertEqual((stream.credit, sum(returned)), (32, 9))
+            self.assertFalse(sending.done(), "a half-minimum credit cannot send a short frame")
+            await self.core.note("stream.credit", {"stream": 1, "bytes": 32})
+            await self.core.wait(lambda: len(self.core.notes("stream.data", 1)) == 3)
+            await sending
+            rows = self.core.notes("stream.data", 1)
+            self.assertEqual([row["params"]["offset"] for row in rows], [0, 9, 10])
+            backend_credit.clear()
+            await self.core.note("stream.credit", {"stream": 1, "bytes": 64})
+            await asyncio.wait_for(backend_credit.wait(), 2)
+            self.assertEqual(sum(returned), 10)
+        finally:
+            sending.cancel()
+            await asyncio.gather(sending, return_exceptions=True)
+
     async def test_slow_stream_isolated_and_input_resize_close_ordered(self):
         ref = await self.spawn()
         await self.attach(ref, stream=1, window=1)

@@ -306,7 +306,8 @@ class Provider:
             params = {"name": self.name, "instance": self.instance, "role": self.role,
                       "software": self.software, "provider_version": self.provider_version,
                       "capabilities": self.capabilities, "host_context": self.host_context,
-                      "limits": {"max_streams": self.limits.max_streams, "stream_window_bytes": self.window}}
+                      "limits": {"max_streams": self.limits.max_streams, "stream_window_bytes": self.window,
+                                 "stream_credit_min_bytes": 64}}
             if self.token is not None:
                 params["token"] = self.token
             result = await self.call("provider.register", params)
@@ -602,7 +603,10 @@ class Provider:
         integer(params.get("cols"), 1, 9999)
         integer(params.get("rows"), 1, 9999)
         integer(params.get("history_lines"), 0, 2**32 - 1)
-        integer(params.get("window_bytes"), 1, self.window)
+        window = integer(params.get("window_bytes"), 1, self.window)
+        minimum = integer(params.get("stream_credit_min_bytes", 1), 1, window)
+        if minimum not in (1, 64):
+            raise ProviderError("invalid", "unsupported stream credit minimum")
         if not isinstance(params.get("ref"), str) or not isinstance(params.get("incarnation"), str):
             raise ProviderError("invalid", "ref/incarnation required")
         context = _request_context(params)

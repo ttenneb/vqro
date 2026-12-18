@@ -357,7 +357,7 @@ This section is the implementable contract; where sections 1–6 differ, this wi
 
 | Method | Dir | Kind | Params | Result |
 |---|---|---|---|---|
-| `provider.register` | P→C | request | `name`, `role` (`backend`\|`runtime`), `instance` (string), `software {name, version}`, `provider_version`, `capabilities` (object), `limits? {max_streams?, max_item_streams?, stream_window_bytes?}`, `token?` (required for `runtime`), `host_context?` (boolean, default false, runtime only) | `{provider, generation, host_context?: <private opaque tool token>, limits: {stream_window_bytes, max_record_bytes, max_streams, max_item_streams}}` (the granted values) |
+| `provider.register` | P→C | request | `name`, `role` (`backend`\|`runtime`), `instance` (string), `software {name, version}`, `provider_version`, `capabilities` (object), `limits? {max_streams?, max_item_streams?, stream_window_bytes?, stream_credit_min_bytes?}`, `token?` (required for `runtime`), `host_context?` (boolean, default false, runtime only) | `{provider, generation, host_context?: <private opaque tool token>, limits: {stream_window_bytes, stream_credit_min_bytes, max_record_bytes, max_streams, max_item_streams}}` (the granted values) |
 | `provider.sync` | P→C | request | `generation`, `resources: [Facts]`, `final` (bool) | `{}` once applied |
 | `resource.upsert` | P→C | notification | `generation`, `facts: Facts` | — |
 | `resource.gone` | P→C | notification | `generation`, `ref`, `incarnation`, `reason` | — |
@@ -558,7 +558,7 @@ parameters remain ignorable; this adds no core sizing arbitration.
 
 | Method | Dir | Kind | Params | Result |
 |---|---|---|---|---|
-| `stream.open` | C→P | request | `generation`, `stream` (u64), `ref`, `incarnation`, `cols`, `rows`, `history_lines` (0 = none), `window_bytes`, `author`, `actor`, `principal`, `initiator?`, `label?`, `cause?`, `correlation?`; item streams instead: `channel: "items"`, `after?` `{epoch, seq}`, `window_bytes` (no dimensions) | `{initial: "history"\|"repaint"\|"none"}`; item streams `{initial: "continue"\|"reset", epoch}` |
+| `stream.open` | C→P | request | `generation`, `stream` (u64), `ref`, `incarnation`, `cols`, `rows`, `history_lines` (0 = none), `window_bytes`, `stream_credit_min_bytes` (1 or 64; absent means 1), `author`, `actor`, `principal`, `initiator?`, `label?`, `cause?`, `correlation?`; item streams instead: `channel: "items"`, `after?` `{epoch, seq}`, `window_bytes` (no dimensions) | `{initial: "history"\|"repaint"\|"none"}`; item streams `{initial: "continue"\|"reset", epoch}` |
 | `stream.data` | P→C | notification | `generation`, `stream`, `offset` (u64), `data` (base64) | — |
 | `stream.gap` | P→C | notification | `generation`, `stream`, `offset`, `reason` (`{reason: "gap", gap: "backend_dropped"\|"paused"\|"viewer_slow"\|"retention"}`) | — |
 | `stream.closed` | P→C | notification | `generation`, `stream`, `reason` | — |
@@ -594,11 +594,22 @@ parameters remain ignorable; this adds no core sizing arbitration.
 - **Stream ids** are chosen by the core, unique for the life of the provider connection, never reused. Messages for
   a stream that is closed or unknown are ignored by the provider (`stream.credit`, `stream.input` after close) and
   dropped by the core; neither is an error.
-- **Units.** All byte counts are **decoded** bytes. `stream.data` carries at most 64 KiB decoded.
+- **Units.** Payload lengths and offsets are **decoded** bytes. `stream.data` carries at most 64 KiB decoded.
+- **Credit accounting negotiation.** New senders advertise `limits.stream_credit_min_bytes:64` in registration.
+  The receiver selects 64 if supported and the granted window is at least 64, otherwise 1, and returns it in the
+  granted limits and every `stream.open.stream_credit_min_bytes`. Omission by either side means legacy minimum 1.
+  Supported values are 1 and 64. A nonempty frame costs `max(decoded_length, minimum)` units; empty frames carry no
+  charge and are not queued. `stream.credit.bytes` returns those units, not necessarily payload bytes. Offsets and
+  native backend-consumption callbacks remain decoded-byte counts. SDKs translate floor credit back to payload
+  consumption for those callbacks, including partial credit grants.
+  **Receiver invariant:** the full granted credit window must fit its ingress byte budget in the negotiated unit.
+  Floor-mode ingress has the same 64-byte per-frame charge as credit. Legacy ingress instead counts payload bytes
+  exactly and separately bounds queued metadata to 4096 frames (256 KiB / 64), plus at most one frame in handling;
+  exceeding that frame bound remains `slow_consumer`. No 64-times capacity reservation is made for legacy senders.
 - **Credit.** The initial credit is `window_bytes` (the effective window from 9.2). The provider never has more than
-  that many unacknowledged decoded bytes of `stream.data` outstanding. The core sends `stream.credit` when its
-  bounded per-connection writer has accepted those bytes for the viewer (the rule `main` uses internally; it is not
-  a claim that the viewer parsed them). The core never returns more than is outstanding; a provider ignores the
+  that many unacknowledged charge units of `stream.data` outstanding. The core releases its ingress queue lease
+  before returning credit, after its bounded per-connection writer has accepted the bytes for the viewer (not a
+  claim that the viewer parsed them). The core never returns more than is outstanding; a provider ignores the
   excess. There is no input-side credit: input is bounded by the core's 256 KiB queue (`overloaded` to the client)
   and a provider refusing new input while its input receiver is active sends `stream.error` with
   `outcome: "rejected"`. This is not acknowledgement of bytes already dispatched before a later native close/gap.
