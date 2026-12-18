@@ -359,6 +359,31 @@ def status_segment(status):
     return {"label": "tests !", "style": "warn"} if current_failure else {"label": ""}
 
 
+def setup_details(status):
+    """Human-readable diagnostics shared by the CLI and settings page; JSON retains every changed key."""
+    lines = [f"Generation {status['generation']} · setup {status['setup_id'] or 'unknown'}"]
+    change = status.get("invalidation") or {}
+    if change:
+        lines.append("Last invalidation: " + str(change.get("reason")) + " · keys: "
+                     + (", ".join(change.get("changed_keys", [])) or "none observed")
+                     + " · fingerprint fields: " + (", ".join(change.get("changed_fields", [])) or "none observed"))
+    transition = status.get("epoch_transition")
+    if transition:
+        lines.append(f"Core epoch {transition['from']} → {transition['to']}: {transition['reason']}")
+    for suite in ("unit", "integration"):
+        result = status[suite]
+        if result.get("state") == "pending":
+            elapsed = result.get("elapsed_ms")
+            lines.append(f"{suite.title()} pending: run {result.get('run_id') or 'unknown'} · started {result.get('started_at') or 'unknown'}"
+                         + (f" · elapsed {elapsed} ms" if elapsed is not None else " · elapsed unknown") + " · completion time unknown")
+        if result.get("tested_at"):
+            lines.append(f"{suite.title()} tested at {result['tested_at']} for setup {result.get('tested_setup_id')}"
+                         + f" generation {result.get('tested_generation')}; "
+                         + ("currently applicable" if result.get("current") is True else "not currently applicable")
+                         + (" across unchanged core restart" if result.get("carried_across_restart") else ""))
+    return lines
+
+
 def setup_page(status):
     segment = notice(status)
     policy = status.get("policy_state")
@@ -377,7 +402,7 @@ def setup_page(status):
              {"type": "text", "text": f"Unit policy: {policy} · finish evidence: {'accepted' if status['finish_ok'] else 'not verified'}"},
              switch,
              {"type": "text", "text": "ON asks for fresh Unit evidence before finishing; Integration needs a receipt or a stated skip.", "style": "dim"},
-             {"type": "text", "text": f"Generation {status['generation']} · setup {status['setup_id'] or 'unknown'}", "style": "dim"}]
+             *[{"type": "text", "text": text(line), "style": "dim"} for line in setup_details(status)]]
     for suite in ("unit", "integration", "performance"):
         result = status[suite]
         items.append({"type": "text", "text": f"{suite.title()}: {result['state']} · {result.get('receipt') or 'no receipt'}",
@@ -601,6 +626,8 @@ def main(argv=None):
                 print(json.dumps(status, ensure_ascii=False))
             else:
                 print(notice(status)["label"])
+                for line in setup_details(status):
+                    print(line)
                 for reason in status["not_verified_reasons"]:
                     print(reason)
             return 2 if status.get("error") else 0

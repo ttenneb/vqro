@@ -138,7 +138,7 @@ class FinishCore(PrivateCore):
         return status, live
 
 
-def check_gate(core, oracle):
+def check_gate(core, oracle, *, layout_only=False):
     core.start()
     # Known, minimal setup: absent optional providers get a separate explicit test.
     snapshot = core.call("workspace.snapshot")
@@ -183,8 +183,21 @@ def check_gate(core, oracle):
     _, live = core.notice(oracle, "coverage gap notice", segment="")
     page = live.get("settings.page.testing", {})
     oracle.check("Testing page shows coverage gap", "ctl-gap" in json.dumps(page), page)
+    # Layout state is outside the installed-setup fingerprint and event invalidation scope.
+    before_layout = core.stable_status()
+    core.set_value("layout/private-control", {"tabs": [{"title": "Layout-only control", "node": {"view": "test-unit.report"}}], "active": 0})
+    after_layout = core.stable_status()
+    oracle.check("pure layout transaction keeps setup identity and generation", all(after_layout.get(key) == before_layout.get(key)
+                 for key in ("setup_id", "generation", "invalidation")), {"before": before_layout, "after": after_layout})
+    oracle.check("pure layout transaction keeps Unit and Integration skip applicable", after_layout.get("finish_ok") is True
+                 and after_layout["unit"].get("receipt") == before_layout["unit"].get("receipt"), after_layout)
     core.set_value("doc/settings/control", {"edit": 1})
     status = core.stable_status()
+    invalidation = status.get("invalidation", {})
+    oracle.check("real setup change exposes invalidation reason and changed key", bool(invalidation.get("reason"))
+                 and "doc/settings/control" in invalidation.get("changed_keys", []), status)
+    if layout_only:
+        return
     oracle.check("change after receipt makes Unit stale", status.get("unit", {}).get("state") == "stale"
                  and status.get("finish_ok") is False, status)
     core.notice(oracle, "stale Unit")
@@ -430,6 +443,7 @@ def check_policy_off_lifecycle(core, oracle):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vqro", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR") or REPO / "target") / "debug/vqro")
+    parser.add_argument("--layout-only", action="store_true", help="Only the private layout/setup invalidation regression")
     args = parser.parse_args()
     oracle = Oracle()
     root = scratch_root("fg-")
@@ -438,10 +452,11 @@ def main():
     started = time.monotonic()
     try:
         core = FinishCore(root, args.vqro.resolve(), "g")
-        check_gate(core, oracle)
-        core.stop()
-        core = FinishCore(root, args.vqro.resolve(), "off")
-        check_policy_off_lifecycle(core, oracle)
+        check_gate(core, oracle, layout_only=args.layout_only)
+        if not args.layout_only:
+            core.stop()
+            core = FinishCore(root, args.vqro.resolve(), "off")
+            check_policy_off_lifecycle(core, oracle)
     except Exception as failure:
         oracle.check("harness execution", False, repr(failure))
     finally:

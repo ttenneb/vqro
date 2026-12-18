@@ -1,0 +1,48 @@
+# Testing evidence: layout and bounded pending finish (relay-78)
+
+## Diagnosis and scope
+
+No pure-layout invalidation defect was reproduced. `vqro_testing.is_setup_key` already restricts setup entries to
+`extension/*` and `doc/settings/*`; the fingerprint uses that same scope. Keep it. A real launch can also change
+settings/declarations, and missed events or a testing-observer restart within the same epoch remain conservative
+invalidation reasons. This change adds diagnostics, not an exclusion that could accept stale evidence.
+
+`test.setup.status` now exposes the last invalidation's reason, observed/version-changed keys, changed fingerprint
+fields and time. File-only edits truthfully report fingerprint fields without inventing workspace keys. Epoch
+transitions explain unchanged-restart receipt carry-over. Receipt tested-at/setup/generation describe the original
+check separately from current applicability; no receipt is rewritten. Legacy missing diagnostics remain unknown.
+Plain CLI, Testing page and Pi summaries expose these facts.
+
+## Bounded pending finish
+
+`vqro_setup_finish` accepts optional integer `wait_ms` from 0 through 30000; default 0 remains an immediate assessment.
+A pending run's checker-owned receipt path is its exact `run_id`; start and elapsed times come from the recorder,
+not the setup-change timestamp. Legacy absent times stay unknown. The optional wait pins the setup, generation,
+selected instance/epoch and every initially pending Unit/Integration run. It accepts only completion of those exact
+receipt references, not an old pass, replacement run or unrelated receipt. A changed setup/epoch, cancellation or
+checker failure refuses finish. A timeout preserves pending status plus run/start/elapsed details, with no ETA.
+
+Only this invocation polls (at most once per second); status subprocesses share its bounded deadline. No background
+timer, model request, instruction delivery, Integration start or automatic retry is added. Observing an already
+pending Unit also prevents a duplicate automatic Unit action and later automatic retry of its unknown outcome.
+The existing automatic Unit check when a setup first changes without pending evidence remains distinct from the
+optional pending-wait budget. Integration stays explicit or explained by a current skip. This is cooperative
+completion evidence, not a native/prose completion veto. The existing Unix `fcntl` recording limitation remains.
+
+## Private RED/GREEN evidence
+
+- New Python controls first failed on absent invalidation/run/tested-at metadata. All **183** testing Python
+  controls then passed, including layout stability, settings/file-only reasons, pending identity/times and
+  unchanged-restart disclosure.
+- New model-free Pi hook/tool controls first failed on duplicate Unit invocation, absent bounded wait and missing
+  diagnostics. **34** plugin tests then passed: exact Unit and Integration completion, timeout, cancellation,
+  stuck status reads, changed generation/epoch/run/receipt, legacy metadata and no retry after external uncertainty.
+- `tests/e2e_testing_finish_gate.py --layout-only` runs a real private fake core and copied extensions with all
+  providers disabled, isolated HOME/runtime/socket/state and allowlisted child environments. It records Unit,
+  explicitly skips Integration, applies one transaction changing **only a layout key**, and verifies the same
+  setup/generation, applicable receipt and accepted finish. A subsequent settings change must expose its reason
+  and actual changed key. Before this patch, layout stability already passed; the diagnostic assertion failed.
+  With the patch, **30/30** assertions passed in about 10 seconds; no owned children or socket survived.
+- The complete existing private finish-policy scenario, through the quick admission pool (not a FULL gate), passed
+  **124/124** assertions in about 65 seconds, including restart, OFF-policy and owner-exception controls; no owned
+  survivors. Source/build qualification only: no live core, real Pi session or installed-image claim.

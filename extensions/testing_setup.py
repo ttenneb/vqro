@@ -175,7 +175,8 @@ class SetupStore:
 
     @staticmethod
     def _invalidate_state(state, reason, keys=()):
-        state.update(generation=state["generation"] + 1, dirty=True, changed_at=utc_now(), reason=text(reason))
+        state.update(generation=state["generation"] + 1, dirty=True, changed_at=utc_now(), reason=text(reason),
+                     changed_keys=sorted(set(keys)), changed_fields=[])
         state["changed_extensions"] = sorted(set(state.get("changed_extensions", [])) |
                                              {key.removeprefix("extension/") for key in keys if key.startswith("extension/")})
         state["exception"] = state["skip"] = None
@@ -220,8 +221,19 @@ class SetupStore:
         changed = not unchanged_restart and (signature != state.get("signature") or versions != state.get("versions"))
         if restarted:
             state["startup_generation"] = state["generation"] if unchanged_restart else None
+            state["epoch_transition"] = {"from": previous_instance["epoch"], "to": value["instance"]["epoch"],
+                                         "reason": "unchanged setup; prior receipts remain applicable" if unchanged_restart
+                                         else "setup changed or observation was incomplete; fresh evidence required"}
+        if changed:
+            old = state.get("fingerprint", {})
+            changed_keys = {key for key in set(versions) | set(state.get("versions", {}))
+                            if versions.get(key) != state.get("versions", {}).get(key)}
+            state["changed_keys"] = sorted(changed_keys | (set(state.get("changed_keys", [])) if state.get("dirty") else set()))
+            state["changed_fields"] = [key for key in ("setup_id", "declarations", "settings", "extensions", "executables", "instance", "unknown")
+                                       if old.get(key) != value.get(key)]
         if changed and not state.get("dirty"):
-            state.update(generation=state["generation"] + 1, changed_at=utc_now())
+            state.update(generation=state["generation"] + 1, changed_at=utc_now(),
+                         reason="setup fingerprint or entry versions changed" if state.get("signature") else "initial setup observation")
             state["exception"] = state["skip"] = None
             old = state.get("fingerprint", {})
             names = {key.removeprefix("extension/") for key, entry in entries.items()
@@ -253,7 +265,7 @@ class SetupStore:
         with self.locked():
             current = self.read()
             if all(current.get(key) == context.get(key) for key in ("setup_id", "generation")) and current["observer"] == context["setup_observer"]:
-                current.setdefault("pending", {})["unit"] = {**context, "pid": os.getpid(), "process_identity": process_identity(os.getpid())}
+                current.setdefault("pending", {})["unit"] = {**context, "started_at": utc_now(), "pid": os.getpid(), "process_identity": process_identity(os.getpid())}
                 write_receipt(current, self.path)
         return context
 
@@ -262,7 +274,7 @@ class SetupStore:
             state = self.read()
             if any(state.get(key) != context.get(key) for key in ("setup_id", "generation")) or state["observer"] != context.get("setup_observer"):
                 return False
-            state.setdefault("pending", {})[suite] = {**context, "receipt": str(destination), "pid": pid,
+            state.setdefault("pending", {})[suite] = {**context, "receipt": str(destination), "started_at": utc_now(), "pid": pid,
                                                      "process_identity": process_identity(pid)}
             write_receipt(state, self.path)
             return True
@@ -291,8 +303,14 @@ class SetupStore:
                 identity = process_identity(pending["pid"])
                 recorded_identity = pending.get("process_identity")
                 running = identity and recorded_identity and identity[0] == recorded_identity[0] and identity[1] != "Z"
+                started_at = pending.get("started_at")
+                try:
+                    elapsed = max(0, int((_date(utc_now()) - _date(started_at)).total_seconds() * 1000))
+                except (ValueError, TypeError, AttributeError):
+                    elapsed = None  # Legacy pending records have no measured start; never substitute changed_at.
                 return {"state": "pending" if running else "error" if suite == "unit" else "unverified", "receipt": str(pending_path), "verdict": None,
-                        "why": "run has not completed" if running else "run ended without a complete receipt; never automatically replayed"}
+                        "run_id": str(pending_path), "started_at": started_at, "elapsed_ms": elapsed,
+                        "why": "run has not completed; completion time unknown" if running else "run ended without a complete receipt; never automatically replayed"}
             paths = [pending_path] + [path for path in paths if path != pending_path]
         stale = None
         for path in paths:
@@ -347,7 +365,9 @@ class SetupStore:
                 except (KeyError, TypeError, ValueError):
                     matched = False
                 if not matched:
-                    stale = stale or {"state": "stale", "receipt": str(path), "verdict": result.get("verdict"), "why": "receipt is not for this setup and observed generation"}
+                    stale = stale or {"state": "stale", "receipt": str(path), "verdict": result.get("verdict"), "why": "receipt is not for this setup and observed generation",
+                                      "tested_at": result.get("started_at"), "tested_setup_id": result.get("setup_id"),
+                                      "tested_generation": result.get("generation"), "current": False}
                     if current_pending and path == Path(pending["receipt"]):
                         return stale
                     continue
@@ -355,7 +375,9 @@ class SetupStore:
                 if verdict not in ("pass", "fail", "error", "unverified"):
                     raise ValueError("invalid receipt verdict")
                 assessed = {"state": verdict, "receipt": str(path), "verdict": verdict,
-                            "receipt_sha256": hashlib.sha256(data).hexdigest(), "why": None, "current": True}
+                            "receipt_sha256": hashlib.sha256(data).hexdigest(), "why": None, "current": True,
+                            "tested_at": result.get("started_at"), "tested_setup_id": result.get("setup_id"),
+                            "tested_generation": result.get("generation"), "carried_across_restart": carried_instance}
                 if suite == "unit" and result.get("tests_enabled") is not True:
                     assessed.update(state="unverified", why="installed tests were disabled or not attested; not completion evidence")
                     return assessed
@@ -446,7 +468,11 @@ class SetupStore:
                 "rpc_testing": {"principal": rpc_principal, "launches": rpc_launches(snapshot), "lookup_error": snapshot.get("rpc_lookup_error"),
                                 "verified": rpc_principal is not None and scope_notice is None},
                 "finish_ok": bool(finish), "not_verified_reasons": list(dict.fromkeys(reasons)), "coverage_gaps": unit.get("coverage_gaps", []),
-                "coverage_gaps_total": unit.get("coverage_gaps_total")}
+                "coverage_gaps_total": unit.get("coverage_gaps_total"),
+                "invalidation": {"reason": state.get("reason", "legacy observation; reason unavailable"),
+                                 "changed_at": state.get("changed_at"), "changed_keys": state.get("changed_keys", []),
+                                 "changed_fields": state.get("changed_fields", [])},
+                "epoch_transition": state.get("epoch_transition")}
 
     def skip(self, value, snapshot, suite, reason):
         if suite != "integration" or not isinstance(reason, str) or not reason.strip() or len(reason) > 300:

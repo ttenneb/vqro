@@ -11,22 +11,26 @@ const GUIDANCE = "When providing evidence, include receipts with their actual ve
 const UNIT_STATES = new Set(["pass", "fail", "error", "unverified", "missing", "stale", "pending"]);
 const INTEGRATION_STATES = new Set(["pass", "fail", "skipped", "unverified", "missing", "pending", "stale"]);
 
+type RunEvidence = { run_id?: string; started_at?: string | null; elapsed_ms?: number | null;
+  tested_at?: string; tested_setup_id?: string; tested_generation?: number; carried_across_restart?: boolean };
 type Status = {
   setup_id: string; generation: number; require_unit: boolean; finish_ok: boolean;
   policy_state?: "on" | "off" | "unknown";
   instance: { socket: string | null; state_dir: string | null; extensions_dir: string; epoch: string | null };
   coverage_gaps: string[];
   coverage_gaps_total?: string[] | null; // Absent in older checker responses: unknown, not zero.
-  unit: { state: string; receipt: string | null; verdict: unknown; current?: boolean; exception: null | {
+  invalidation?: { reason: string; changed_keys: string[]; changed_fields?: string[] };
+  epoch_transition?: { from: string; to: string; reason: string } | null;
+  unit: RunEvidence & { state: string; receipt: string | null; verdict: unknown; current?: boolean; exception: null | {
     reason: string; setup_id: string; generation: number; accepted_by: string;
   } };
-  integration: { state: string; receipt: string | null; skip_reason: string | null; current?: boolean };
+  integration: RunEvidence & { state: string; receipt: string | null; skip_reason: string | null; current?: boolean };
   performance: { recommended: boolean; why: string; state: string };
   not_verified_reasons: string[];
 };
 type Result = { code: number | null; stdout: string; stderr: string };
 type Dependencies = {
-  status: () => Promise<unknown>;
+  status: (timeoutMs?: number, signal?: AbortSignal) => Promise<unknown>;
   unit: () => Promise<void>;
   stderr?: (message: string) => void;
 };
@@ -121,6 +125,38 @@ function token(status: Status): string {
   return JSON.stringify([socket, state_dir, extensions_dir, epoch, status.setup_id, status.generation]);
 }
 
+function evidenceDetails(status: Status): string {
+  const details: string[] = [`Current setup ${status.setup_id} generation ${status.generation}`];
+  const change = status.invalidation;
+  if (change) details.push(`Last invalidation: ${change.reason}; keys: ${change.changed_keys.join(", ") || "none observed"}; fingerprint fields: ${change.changed_fields?.join(", ") || "none observed"}`);
+  const epoch = status.epoch_transition;
+  if (epoch) details.push(`Core epoch ${epoch.from} → ${epoch.to}: ${epoch.reason}`);
+  for (const suite of ["unit", "integration"] as const) {
+    const result = status[suite];
+    if (result.state === "pending") details.push(`${suite} pending: run ${result.run_id || "unknown"}; started ${result.started_at || "unknown"}; elapsed ${result.elapsed_ms == null ? "unknown" : `${result.elapsed_ms} ms`}; completion time unknown`);
+    if (result.tested_at) details.push(`${suite} tested at ${result.tested_at} for setup ${result.tested_setup_id} generation ${result.tested_generation}; ${result.current === true ? "currently applicable" : "not currently applicable"}${result.carried_across_restart ? " across unchanged core restart" : ""}`);
+  }
+  return details.length ? "; " + details.join("; ") : "";
+}
+
+class PendingTimeout extends Error {}
+// Invocation-local deadlines only: no background polling, model continuation or replay.
+async function bounded<T>(operation: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
+  try {
+    return await Promise.race([operation, new Promise<never>((_resolve, reject) => {
+      abort = () => reject(new Error("pending wait cancelled"));
+      if (signal?.aborted) { abort(); return; }
+      signal?.addEventListener("abort", abort, { once: true });
+      timer = setTimeout(() => reject(new PendingTimeout("pending wait deadline")), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+    if (abort) signal?.removeEventListener("abort", abort);
+  }
+}
+
 function summary(status?: Status, error?: string): string {
   if (!status) return `Setup change: Unit NOT VERIFIED (${error || "checker unavailable"}); changed-extension no-tests gaps: unknown; installed extensions with no tests in total: unknown`;
   const verdict = status.unit.state === "pass" && status.unit.current === true ? "PASS" : status.unit.state === "fail" ? "FAIL" : "NOT VERIFIED";
@@ -144,7 +180,7 @@ function summary(status?: Status, error?: string): string {
     (policyState(status) === "OFF" ? "; Unit requirement OFF" : policyState(status) === "UNKNOWN" ? "; Unit policy UNKNOWN" : "") +
     (["fail", "error", "unverified", "stale", "pending"].includes(status.performance.state) ?
       `; Performance ${status.performance.state.toUpperCase()}${status.performance.state === "stale" ? ` (${older})` : ""} (never blocking)` : "") +
-    (status.performance.recommended ? `; Performance recommended: ${status.performance.why} (never blocking)` : "");
+    (status.performance.recommended ? `; Performance recommended: ${status.performance.why} (never blocking)` : "") + evidenceDetails(status);
 }
 
 // Exported dependency seam: model-free tests exercise the actual hooks, not a reimplementation.
@@ -159,6 +195,7 @@ export function installTesting(pi: any, deps: Dependencies) {
   let reporting = false;
   let livePolicyContext: string | undefined;
   let serial: Promise<void> = Promise.resolve();
+  let waitResult: { outcome: string; waited_ms: number; runs: { suite: "unit" | "integration"; run_id: string }[] } | undefined;
   const stderr = deps.stderr || ((message: string) => process.stderr.write(message + "\n"));
 
   function show(ctx: any, message: string) {
@@ -167,29 +204,76 @@ export function installTesting(pi: any, deps: Dependencies) {
     else stderr(message); // Never corrupt RPC/JSON stdout or rely on no-op print-mode UI.
   }
 
-  async function assessment(): Promise<Status> {
+  async function assessment(timeoutMs?: number, signal?: AbortSignal): Promise<Status> {
     let value: unknown;
-    try { value = await deps.status(); }
+    try { value = await (timeoutMs === undefined ? deps.status() : bounded(deps.status(timeoutMs, signal), timeoutMs, signal)); }
     catch (error) { policy = undefined; throw error; }
     policy = policyEnvelope(value); // Receipt/identity errors do not make a known ON policy optional.
     if (isErrorStatus(value)) throw new Error(`setup evidence unavailable (exit 2): ${(value as any).error}`);
     return parseStatus(value);
   }
 
-  async function inspect(ctx: any, at: string) {
+  async function waitPending(ctx: any, initial: Status, waitMs: number, signal?: AbortSignal): Promise<Status> {
+    const suites = ["unit", "integration"] as const;
+    const runs = suites.filter(suite => initial[suite].state === "pending").map(suite => {
+      const run_id = initial[suite].run_id || (waitMs === 0 ? initial[suite].receipt : undefined);
+      if (typeof run_id !== "string" || !run_id || run_id !== initial[suite].receipt) throw new Error("pending run identity unavailable; inspect status, never restart it");
+      return { suite, run_id };
+    });
+    if (!runs.length) return initial;
+    const started = performance.now(), deadline = started + waitMs;
+    let latest = initial;
+    waitResult = { outcome: "timeout", waited_ms: 0, runs };
+    try {
+      while (true) {
+        if (signal?.aborted) throw new Error("pending wait cancelled");
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining <= 0) return latest;
+        show(ctx, `Setup testing: waiting for existing evidence; ${summary(latest)}`);
+        let next: Status;
+        try { next = await assessment(remaining, signal); }
+        catch (error) { if (error instanceof PendingTimeout || performance.now() >= deadline) return latest; throw error; }
+        if (token(next) !== token(initial)) throw new Error("setup changed while waiting; fresh evidence required");
+        for (const { suite, run_id } of runs) {
+          const result = next[suite];
+          if ((result.state === "pending" ? result.run_id : result.receipt) !== run_id) throw new Error("pending run changed while waiting; inspect status");
+        }
+        if (suites.some(suite => next[suite].state === "pending" && !runs.some(run => run.suite === suite))) throw new Error("pending run changed while waiting; inspect status");
+        latest = next;
+        if (runs.every(({ suite }) => latest[suite].state !== "pending")) {
+          waitResult.outcome = "completed";
+          return latest;
+        }
+        // One bounded delay per read, only while this finish invocation owns its deadline.
+        const delay = Math.min(1000, Math.max(0, deadline - performance.now()));
+        await new Promise<void>((resolve, reject) => {
+          const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); };
+          const abort = () => { cleanup(); reject(new Error("pending wait cancelled")); };
+          const timer = setTimeout(() => { cleanup(); resolve(); }, delay);
+          signal?.addEventListener("abort", abort, { once: true });
+          if (signal?.aborted) abort();
+        });
+      }
+    } finally { waitResult.waited_ms = Math.round(performance.now() - started); }
+  }
+
+  async function inspect(ctx: any, at: string, waitMs = 0, signal?: AbortSignal) {
+    if (at === "finish") waitResult = undefined;
     const priorPolicy = policyState(policy);
     show(ctx, "Setup testing: Unit NOT VERIFIED (checking evidence)");
     try {
       const status = await assessment();
       const identity = token(status);
-      if (failedAttempt && (identity !== failedAttempt.identity ||
+      if (failedAttempt && (identity !== failedAttempt.identity || status.unit.state === "pending" ||
           status.unit.current === true && status.unit.receipt !== failedAttempt.receipt)) failedAttempt = undefined;
       if (failedAttempt && status.require_unit) throw new Error("latest Unit attempt is NOT VERIFIED; an older receipt cannot authorize finish");
       const changed = at !== "baseline" && identity !== previous;
       reporting ||= changed || at === "finish";
       current = status;
       failure = undefined;
-      if (at !== "baseline" && attempted !== identity &&
+      // An observed external attempt is still an attempt: never automatically retry its unknown outcome.
+      if (status.unit.state === "pending") attempted = identity;
+      if (at !== "baseline" && status.unit.state !== "pending" && attempted !== identity &&
           (changed || (at === "finish" && status.require_unit && ["missing", "stale", "unverified"].includes(status.unit.state)))) {
         // Record the attempt before invocation: timeout/EOF never causes an automatic replay.
         attempted = identity;
@@ -200,6 +284,7 @@ export function installTesting(pi: any, deps: Dependencies) {
         if (token(current) !== identity) throw new Error("setup changed during Unit; fresh evidence required");
         failedAttempt = undefined;
       }
+      if (at === "finish") current = await waitPending(ctx, current, waitMs, signal);
       previous = identity;
       if (policyState(policy) !== priorPolicy) livePolicyContext = policyRule(policy);
       show(ctx, reporting ? summary(current) : summary(current).replace("Setup change:", "Setup testing:"));
@@ -211,8 +296,8 @@ export function installTesting(pi: any, deps: Dependencies) {
     }
   }
 
-  function check(ctx: any, at: string) {
-    serial = serial.then(() => inspect(ctx, at)).catch((error) => {
+  function check(ctx: any, at: string, waitMs = 0, signal?: AbortSignal) {
+    serial = serial.then(() => inspect(ctx, at, waitMs, signal)).catch((error) => {
       current = undefined;
       policy = undefined;
       failure = String(error);
@@ -263,12 +348,15 @@ export function installTesting(pi: any, deps: Dependencies) {
   });
   pi.registerTool({
     name: "vqro_setup_finish", label: "Finish vqro setup change",
-    description: "Inspect current setup policy/evidence. ON requires the finish step even with stale evidence; OFF recommends evidence; unknown policy is not OFF or a pass. Follow later policy context updates. No prose veto.",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
-    async execute(_id: string, _args: unknown, _signal: unknown, _update: unknown, ctx: any) {
-      await check(ctx, "finish");
+    description: "Inspect current setup policy/evidence; optional wait_ms joins exact already-pending runs for at most 30 seconds (default 0). ON requires this step even with stale evidence; OFF recommends evidence; unknown policy is not OFF or a pass. Follow later policy context updates. No prose veto.",
+    parameters: { type: "object", properties: { wait_ms: { type: "integer", minimum: 0, maximum: 30000,
+      description: "Wait at most this long for exact already-pending evidence; default 0. Never starts Integration or retries a run." } }, additionalProperties: false },
+    async execute(_id: string, args: { wait_ms?: number }, signal: AbortSignal | undefined, _update: unknown, ctx: any) {
+      const waitMs = args.wait_ms ?? 0;
+      if (!Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 30000) throw new Error("wait_ms must be an integer from 0 to 30000");
+      await check(ctx, "finish", waitMs, signal);
       const details = { finish_ok: current?.finish_ok === true, status: current || null, error: failure || null,
-        summary: summary(current, failure) };
+        summary: summary(current, failure), wait: waitResult || null };
       // Throw for an unambiguous failed tool result; do not rely on version-specific return flags.
       if (!details.finish_ok) throw new Error(JSON.stringify(details));
       return { content: [{ type: "text", text: JSON.stringify(details) }], details };
@@ -281,7 +369,7 @@ export function installTesting(pi: any, deps: Dependencies) {
   });
 }
 
-function execute(script: string, args: string[], timeout: number): Promise<Result> {
+function execute(script: string, args: string[], timeout: number, signal?: AbortSignal): Promise<Result> {
   return new Promise((done, reject) => {
     // No shell and no inherited Herdr identity. Keep only the explicit setup selectors and tool PATH.
     const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME };
@@ -297,13 +385,17 @@ function execute(script: string, args: string[], timeout: number): Promise<Resul
     };
     let stdout = "", stderr = "", failed = false;
     const timer = setTimeout(() => { failed = true; stop(); reject(new Error("testing helper timed out; outcome unknown, not retried")); }, timeout);
-    child.on("error", (error) => { clearTimeout(timer); reject(error); });
+    const abort = () => { failed = true; stop(); reject(new Error("pending wait cancelled")); };
+    const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); };
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    child.on("error", (error) => { cleanup(); reject(error); });
     child.stdout.on("data", (chunk) => {
       stdout += chunk;
       if (Buffer.byteLength(stdout) > 1024 * 1024) { failed = true; stop(); reject(new Error("testing helper output exceeds bound")); }
     });
     child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
-    child.on("close", (code) => { clearTimeout(timer); if (!failed) done({ code, stdout, stderr }); });
+    child.on("close", (code) => { cleanup(); if (!failed) done({ code, stdout, stderr }); });
   });
 }
 
@@ -339,9 +431,9 @@ export default function (pi: any, selectedContext?: SelectedTestingContext) {
     if (!socket || !state) throw new Error("explicit vqro socket and state directory required; refusing default-install fallback");
   };
   installTesting(pi, {
-    async status() {
+    async status(timeoutMs = 30_000, signal?: AbortSignal) {
       selected();
-      const result = await execute(script, ["--setup-status", "--json", ...selectors, ...scope], 30_000);
+      const result = await execute(script, ["--setup-status", "--json", ...selectors, ...scope], Math.min(timeoutMs, 30_000), signal);
       if (result.code !== 0 && result.code !== 2) throw new Error(`setup status unavailable: exit ${result.code}: ${result.stderr}`);
       const value = JSON.parse(result.stdout);
       if (result.code === 2 && !isErrorStatus(value)) throw new Error("invalid setup error-status document on exit 2");

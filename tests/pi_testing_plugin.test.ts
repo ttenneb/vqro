@@ -46,7 +46,7 @@ function fixture(initial: any = status()) {
     unit: (next: () => Promise<void>) => { unit = next; },
     read: (next: () => Promise<unknown>) => { read = next; },
     emit: (event: string, data: any = {}) => handlers.get(event)!(data, ctx),
-    finish: () => tools.get("vqro_setup_finish").execute("call", {}, undefined, undefined, ctx),
+    finish: (args: any = {}, signal?: AbortSignal) => tools.get("vqro_setup_finish").execute("call", args, signal, undefined, ctx),
   };
 }
 
@@ -251,6 +251,112 @@ else:
     expect(await f.emit("agent_before_settle", { entries: [], continue: false })).toBeUndefined();
     expect(f.units).toBe(0);
     expect(f.providerRequests).toBe(0);
+  });
+
+  test("pending finish waits only for the existing run without starting another Unit", async () => {
+    const pending = status("b", 1, { finish_ok: false, unit: { state: "pending", receipt: "/private/run.json", run_id: "/private/run.json",
+      started_at: "2026-12-18T00:00:00Z", elapsed_ms: 100, verdict: null, exception: null } });
+    const f = fixture();
+    await f.emit("session_start");
+    f.set(pending); // Even a newly observed setup must not duplicate the already-running Unit.
+    let reads = 0;
+    f.read(async () => ++reads < 3 ? pending : status("b", 1, { unit: { ...status().unit, receipt: "/private/run.json" } }));
+    const result = await f.finish({ wait_ms: 3000 });
+    expect(result.details.finish_ok).toBe(true);
+    expect(result.details.wait.outcome).toBe("completed");
+    expect(f.units).toBe(0);
+    expect(f.providerRequests).toBe(0);
+  });
+
+  test("pending timeout exposes exact run, start, elapsed and never guesses an ETA", async () => {
+    const f = fixture(status("a", 0, { finish_ok: false, unit: { state: "pending", receipt: "/private/run.json", run_id: "/private/run.json",
+      started_at: "2026-12-18T00:00:00Z", elapsed_ms: 100, verdict: null, exception: null } }));
+    await f.emit("session_start");
+    await expect(f.finish({ wait_ms: 10 })).rejects.toThrow('"outcome":"timeout"');
+    expect(f.statuses.at(-1)).toContain("/private/run.json");
+    expect(f.statuses.at(-1)).toContain("elapsed 100 ms");
+    expect(f.units).toBe(0);
+    await expect(f.finish({ wait_ms: 0 })).rejects.toThrow('"run_id":"/private/run.json"');
+  });
+
+  test("wait refuses changed generation, epoch, replacement run and unrelated completed receipt", async () => {
+    for (const change of ["generation", "epoch", "run", "receipt"]) {
+      const pending = status("a", 0, { finish_ok: false, unit: { state: "pending", receipt: "/private/run.json", run_id: "/private/run.json",
+        started_at: null, elapsed_ms: null, verdict: null, exception: null } });
+      const f = fixture(pending);
+      await f.emit("session_start");
+      let reads = 0;
+      const next = structuredClone(pending);
+      if (change === "generation") next.generation++;
+      if (change === "epoch") next.instance.epoch = "epoch-2";
+      if (change === "run") next.unit.run_id = next.unit.receipt = "/private/replacement.json";
+      if (change === "receipt") { next.unit = status().unit; next.finish_ok = true; }
+      f.read(async () => ++reads === 1 ? pending : next);
+      await expect(f.finish({ wait_ms: 1000 })).rejects.toThrow(change === "generation" || change === "epoch" ? "setup changed while waiting" : "pending run changed while waiting");
+      expect(f.units).toBe(0);
+    }
+  });
+
+  test("bounded pending wait cancels, rejects invalid budgets and bounds a stuck status read", async () => {
+    const pending = status("a", 0, { finish_ok: false, unit: { state: "pending", receipt: "/private/run.json", run_id: "/private/run.json",
+      started_at: null, elapsed_ms: null, verdict: null, exception: null } });
+    const f = fixture(pending);
+    await f.emit("session_start");
+    for (const wait_ms of [-1, 30001, 1.5, "5"]) await expect(f.finish({ wait_ms })).rejects.toThrow("wait_ms");
+    const abort = new AbortController(); abort.abort();
+    await expect(f.finish({ wait_ms: 1000 }, abort.signal)).rejects.toThrow("cancelled");
+    const during = new AbortController();
+    const cancel = setTimeout(() => during.abort(), 5);
+    const cancelStart = performance.now();
+    try { await expect(f.finish({ wait_ms: 1000 }, during.signal)).rejects.toThrow("cancelled"); }
+    finally { clearTimeout(cancel); }
+    expect(performance.now() - cancelStart).toBeLessThan(500);
+    let reads = 0;
+    f.read(async () => ++reads === 1 ? pending : new Promise(() => {}));
+    const start = performance.now();
+    await expect(f.finish({ wait_ms: 20 })).rejects.toThrow('"outcome":"timeout"');
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(f.units).toBe(0);
+  });
+
+  test("Integration remains explicit, and only its exact pending receipt is awaited", async () => {
+    const pending = status("a", 0, { finish_ok: false, integration: { state: "pending", receipt: "/private/integration-run.json",
+      run_id: "/private/integration-run.json", started_at: null, elapsed_ms: null, skip_reason: null } });
+    const f = fixture(pending);
+    await f.emit("session_start");
+    let reads = 0;
+    f.read(async () => ++reads === 1 ? pending : status("a", 0, { integration: { ...status().integration, receipt: "/private/integration-run.json" } }));
+    expect((await f.finish({ wait_ms: 1000 })).details.finish_ok).toBe(true);
+    expect(f.units).toBe(0);
+    expect(f.providerRequests).toBe(0);
+  });
+
+  test("observing an external pending Unit prevents automatic retry after its unknown outcome", async () => {
+    const f = fixture(status("a", 0, { finish_ok: false, unit: { state: "pending", receipt: "/private/run.json", run_id: "/private/run.json",
+      started_at: null, elapsed_ms: null, verdict: null, exception: null } }));
+    await f.emit("session_start");
+    await expect(f.finish()).rejects.toThrow('"outcome":"timeout"');
+    f.set(status("a", 0, { finish_ok: false, unit: { state: "unverified", receipt: "/private/run.json", verdict: null, exception: null } }));
+    await expect(f.finish({ wait_ms: 100 })).rejects.toThrow('"finish_ok":false');
+    expect(f.units).toBe(0);
+  });
+
+  test("legacy pending evidence can be inspected without waiting but cannot be joined without run identity", async () => {
+    const f = fixture(status("a", 0, { finish_ok: false, unit: { state: "pending", receipt: "/private/legacy-run.json", verdict: null, exception: null } }));
+    await f.emit("session_start");
+    await expect(f.finish()).rejects.toThrow("elapsed unknown");
+    await expect(f.finish({ wait_ms: 100 })).rejects.toThrow("pending run identity unavailable");
+    expect(f.units).toBe(0);
+  });
+
+  test("epoch and invalidation diagnostics reach the plugin summary", async () => {
+    const f = fixture(status("a", 0, { invalidation: { reason: "observed setup entries changed", changed_keys: ["doc/settings/control"], changed_fields: ["settings"] },
+      epoch_transition: { from: "epoch-0", to: "epoch-1", reason: "unchanged setup; receipts remain applicable" } }));
+    await f.emit("session_start");
+    const result = await f.finish();
+    expect(result.details.summary).toContain("Core epoch epoch-0 → epoch-1");
+    expect(result.details.summary).toContain("observed setup entries changed");
+    expect(result.details.summary).toContain("doc/settings/control");
   });
 
   test("instance epoch changes are observed even if identity and generation were reused", async () => {

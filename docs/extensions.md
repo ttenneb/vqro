@@ -224,6 +224,29 @@ python3 extensions/testing_unit.py --setup-status --json --socket SOCKET --state
 python3 extensions/testing_unit.py --record --json --socket SOCKET --state-dir STATE --extensions-dir EXTENSIONS
 ```
 
+Setup status also reports `invalidation` (`reason`, `changed_at`, `changed_keys`, `changed_fields`) for the current
+observed generation. Keys describe observed/versioned setup-entry changes; fingerprint fields identify detected
+byte/instance changes. Empty keys mean none observed, not proof that no inputs changed. Only `extension/*` and
+`doc/settings/*` are setup entries: pure layout/view/resource transactions do **not** invalidate setup evidence.
+Missed events and same-core testing-observer restarts still conservatively invalidate; no exclusions were widened.
+`epoch_transition` names the observed old/new core epochs and whether an unchanged setup allowed receipt carry-over.
+A receipt's `tested_at`, `tested_setup_id` and `tested_generation` describe its original check, while `current`
+reports applicability now; `carried_across_restart` explains unchanged-restart reuse. Original receipts are never rewritten.
+These diagnostics appear in JSON, the plain CLI, the Testing page and the Pi summary; older checker responses
+without them remain usable with unknown details.
+
+`vqro_setup_finish {"wait_ms": 1000}` optionally waits for **already pending** Unit/Integration evidence, pinned to
+its existing setup, generation, instance/epoch and run receipt. `wait_ms` is an integer 0–30000 (default 0: inspect
+without waiting). A timeout returns/refuses with the pending `run_id` (the checker-owned receipt reference),
+`started_at` and measured `elapsed_ms`; legacy missing times remain unknown. There is no estimated completion time.
+The tool's `wait` detail records completion/timeout, elapsed wait and the exact joined runs. Setup/epoch changes,
+replacement runs, unrelated receipts, cancellation and checker errors stop the wait, never grant stale evidence.
+It never starts Integration or retries an observed pending attempt after an unknown outcome. The existing automatic
+Unit action for a newly changed setup without a pending attempt is unchanged, and is separate from the pending-wait
+budget. Only the explicit finish invocation polls, at most once per second with deadline-bounded read-only status
+calls; there is no new background timer, model continuation or lifecycle veto. Integration remains an explicit
+command (or an explained skip), and the existing observer's five-second pending refresh is unchanged.
+
 The CLI `--setup-status` is assessment-only even while Unit is required: it does not create or write recorder
 state/locks. The managed testing observer still persists its observations; explicit run/record paths still persist
 receipt context. A reader or recorder that connects early after a core restart cannot advance the managed observer's

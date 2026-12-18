@@ -1088,3 +1088,13 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   exact live-item/global limits, atomic one-byte-over rejection and clearing. Existing truncation tests overflow
   the current budget instead of relying on the former size. Limits and accepted trade-offs:
   `research/agent-pane-budget.md`.
+
+## Relay-78 display/setup qualification (2026-12-18)
+
+- Qualify the existing relay-74 Pi part fitter through an actual private bridge fixture and production Activity/
+  transcript rendering; keep the 95 KiB thinking prefix and plain cut note without losing or duplicating the tool.
+- A pure-layout transaction already preserves setup identity, generation and current evidence: retain that scope.
+  Expose actual invalidation reason/keys/fingerprint fields, epoch transitions and original receipt applicability.
+- Add an invocation-bounded finish wait for the exact existing pending runs; no Integration auto-start, duplicate
+  Unit, unknown-outcome retry or background timer. Private RED/GREEN and limitations:
+  `research/testing-layout-and-pending.md`, `research/pi-content-previews.md`.

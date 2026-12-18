@@ -660,6 +660,68 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(status["finish_ok"])
         self.assertTrue(status["not_verified_reasons"])
 
+    def test_layout_only_observation_preserves_setup_generation_and_receipts(self):
+        self.record()
+        self.record(suite="integration")
+        before = self.status()
+        self.snapshot["seq"] += 1
+        self.snapshot["entries"]["layout/private"] = {"version": 1, "value": {"type": "empty"}}
+        after = self.status()
+        for key in ("setup_id", "generation", "invalidation"):
+            self.assertEqual(after[key], before[key], key)
+        self.assertTrue(after["finish_ok"], after)
+        self.assertEqual(after["unit"]["receipt"], before["unit"]["receipt"])
+
+    def test_invalidation_exposes_reason_keys_and_changed_fingerprint_fields(self):
+        self.record()
+        before = self.status()
+        key = "doc/settings/private-control"
+        self.snapshot["entries"][key] = {"version": 1, "value": True}
+        after = self.status()
+        self.assertGreater(after["generation"], before["generation"])
+        self.assertEqual(after["invalidation"]["reason"], "setup fingerprint or entry versions changed")
+        self.assertEqual(after["invalidation"]["changed_keys"], [key])
+        self.assertIn("settings", after["invalidation"]["changed_fields"])
+        self.assertIn(key, json.dumps(unit.setup_page(after)))
+        self.store.invalidate("missed setup events")
+        missed = self.status()
+        self.assertEqual(missed["invalidation"]["reason"], "missed setup events")
+        self.assertEqual(missed["invalidation"]["changed_keys"], [])
+        self.store.invalidate("observed setup entries changed", [key])
+        self.assertEqual(self.status()["invalidation"]["changed_keys"], [key])
+
+    def test_file_only_change_reports_fingerprint_fields_not_invented_entry_keys(self):
+        self.record()
+        before = self.status()
+        (self.ext / "sample.py").write_text("# changed installed bytes\n")
+        after = self.status()
+        self.assertGreater(after["generation"], before["generation"])
+        self.assertEqual(after["invalidation"]["changed_keys"], [])
+        self.assertIn("extensions", after["invalidation"]["changed_fields"])
+        self.assertIn("not currently applicable", " ".join(unit.setup_details(after)))
+
+    def test_pending_status_identifies_exact_run_start_and_elapsed_time(self):
+        state = self.store.observe(self.value(), self.snapshot)
+        context = self.store.begin(state)
+        pending = self.status()["unit"]
+        self.assertEqual(pending["run_id"], context["receipt"])
+        self.assertIsNotNone(pending["started_at"])
+        self.assertGreaterEqual(pending["elapsed_ms"], 0)
+        self.assertIn(context["receipt"], json.dumps(unit.setup_page(self.status())))
+
+    def test_carried_receipt_discloses_tested_at_and_restart_reason(self):
+        _, receipt = self.record()
+        self.record(suite="integration")
+        before = self.status()
+        after = self.restart()
+        self.assertEqual(after["generation"], before["generation"])
+        self.assertEqual(after["unit"]["tested_at"], receipt["started_at"])
+        self.assertTrue(after["unit"]["carried_across_restart"])
+        self.assertEqual(after["epoch_transition"]["from"], before["instance"]["epoch"])
+        self.assertEqual(after["epoch_transition"]["to"], after["instance"]["epoch"])
+        self.assertIn("unchanged", after["epoch_transition"]["reason"])
+        self.assertIn("Core epoch", json.dumps(unit.setup_page(after)))
+
     def test_generation_catches_entry_change_revert_and_observer_restart(self):
         path, _ = self.record()
         before = self.status()
