@@ -1067,6 +1067,18 @@ fn session_cwd_is_native_or_the_known_controlled_launch_directory(){
     event(&mut a,json!({"type":"response","command":"get_state","success":true,"data":{"sessionId":"s1","cwd":"/native/reported"}}));assert_eq!(a.session.as_ref().unwrap()["cwd"],"/native/reported");
 }
 #[test]
+fn usage_samples_carry_observation_time_and_native_source_without_refresh_on_work(){
+    let mut a=make();native_session(&mut a,"s1",json!(0));
+    let before=vqro::store::now_ms();usage(&mut a,Some(&stats()));let after=vqro::store::now_ms();
+    let sample=a.facts("pi","private")["data"]["agent"]["usage"].clone();
+    assert_eq!(sample["source"],"pi.get_session_stats");
+    let at=sample["at_ms"].as_u64().expect("adapter observation time");assert!((before..=after).contains(&at));
+    event(&mut a,json!({"type":"agent_start"}));
+    event(&mut a,json!({"type":"tool_execution_start","toolCallId":"t-provenance","toolName":"read","args":{}}));
+    assert_eq!(a.facts("pi","private")["data"]["agent"]["usage"],sample,"activity must not refresh a usage sample");
+    usage(&mut a,None);assert!(a.facts("pi","private")["data"]["agent"]["usage"].is_null());
+}
+#[test]
 fn native_usage_preserves_unknown_occupancy_and_unknown_cost_denominations(){
     let mut a=make();native_session(&mut a,"s1",json!(0));usage(&mut a,Some(&stats()));
     let facts=a.facts("pi","private");let value=&facts["data"]["agent"]["usage"];

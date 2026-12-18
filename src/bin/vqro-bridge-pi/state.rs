@@ -106,7 +106,12 @@ impl Agent {
         if self.configuration.pending || self.session_pending{return;}
         if let Some(data)=data.filter(|data|self.session.as_ref().is_some_and(|s|data["sessionId"].is_string() && s["id"]==data["sessionId"])){
             self.usage=project_usage(data,&self.signals.current().metadata);
-            if self.usage.is_some(){self.incomplete.remove("usage");}
+            if let Some(usage)=self.usage.as_mut(){
+                // Adapter observation time, not native token-generation time. Working/tool events never refresh it.
+                usage["at_ms"]=json!(vqro::store::now_ms());
+                usage["source"]=json!("pi.get_session_stats");
+                self.incomplete.remove("usage");
+            }
             self.incomplete.insert("usage.cost".into());
         }
     }

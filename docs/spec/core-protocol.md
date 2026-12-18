@@ -924,6 +924,11 @@ changes the provider revision before native admission; ordinary operations witho
 available. This adds no core guard field, quota policy, retry or persistence. Codex's native included-usage
 condition and bounded lifetime are specified in agent-v0; other providers do not emulate it.
 
+Session usage in `data.agent.usage` (agent-v0 §2.3) may carry `at_ms` and `source`: the sample's observation
+clock and native path, not live progress. The bundled generic agent pane renders “last observed” time/age at render,
+source (unknown when absent), and “may update after the turn”, separately from observed Working/tool activity.
+Zero token counts never establish inactivity; core does not synthesize counts or poll native stats.
+
 Agent resources may also carry read-only `data.agent.usage_limits` observations (agent-v0 §2.3): native-scoped
 limits with provenance and millisecond observation/reset times, not session token totals or inferred availability.
 The core transports these provider facts unchanged; grouping and usage panels are extension/live-view policy.

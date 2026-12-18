@@ -320,10 +320,15 @@ Adapters publish only what the runtime reports, including estimates labelled as 
   table, labelled as inference in the pane; common policy must not classify error text. These experimental native
   metadata fields do not authorize effects or promise native restart/resume.
 - `usage? {context?: {used?, window, limit?}, tokens?: {input, output, cache_read?, cache_write?},
-  cost?: {amount, currency, basis: "reported" | "estimated", plan?}, at_ms?}`. Unavailable sections are omitted;
+  cost?: {amount, currency, basis: "reported" | "estimated", plan?}, at_ms?, source?}`. Unavailable sections are omitted;
   consumers preserve the currency and basis and never invent cost from token counts or pricing tables. A runtime
   reporting only the context window publishes `context: {window}` with `used` absent: occupancy stays unknown,
-  never derived from last-turn token totals.
+  never derived from last-turn token totals. `at_ms` is the sample observation time (Unix milliseconds), not
+  proof that counts are live; optional `source` names the native observation path. Missing source/time means
+  unknown. Pi stamps successful, session/revision-fenced `get_session_stats` observations with adapter receipt
+  time and `source:"pi.get_session_stats"`; running/tools do not refresh that stamp or invent counts. The generic
+  agent pane shows absolute observation time, age **at render**, source and “may update after the turn” separately
+  from native Working/tool activity. Zero tokens never establishes inactivity. No busy refresh timer is added.
 - `usage_limits? [{scope: {kind, account?, native_account_id?, bucket?, unit?},
   window?: {id, duration_ms?}, used_percent?, resets_at_ms?, remaining?, source, observed_at_ms}]`:
   read-only runtime/provider limit observations, separate from session token/cost usage. `scope.kind` is an open

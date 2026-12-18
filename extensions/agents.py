@@ -85,7 +85,7 @@ def tier1_facts(value):
                                        ("input", "output")),
         "cost": lambda x, n: section(x, n, {"amount": amount, "currency": lambda y, m: text(y, 16, m), "basis": basis,
                                             "plan": lambda y, m: text(y, 64, m)}, ("amount", "currency", "basis")),
-        "at_ms": count})
+        "at_ms": count, "source": lambda x, n: text(x, 256, n)})
     facts = section(value, "facts", {"session": session, "usage": usage})
     if len(json.dumps(facts, ensure_ascii=False, separators=(",", ":")).encode()) > TIER1_FACTS_BYTES:
         raise VqroError(f"facts exceed {TIER1_FACTS_BYTES} encoded bytes; nothing recorded", "invalid")
@@ -2267,6 +2267,9 @@ class Agents:
             items.append({"type": "text", "text": "Pending requests: "+(str(len(requests)) if isinstance(requests, list) else "unknown")})
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
+        usage_note = agent_transcript.usage_note(agent_facts(r))
+        if usage_note:
+            content['items'].append(usage_note)
         if conversation is None:
             # Waiting is agent state, not a transcript feature; keep it visible
             # for runtimes without an item stream or with an embedded view too.

@@ -1203,6 +1203,26 @@ def facts_footer(facts, name):
     return {"type": "text", "pin": "bottom", "style": "dim", "text": clip(plain(" · ".join(parts)), 1024)}
 
 
+def usage_note(facts):
+    """Sample provenance, separate from activity and counts. Age is only as of this render, not a live clock."""
+    usage = facts.get('usage')
+    if not isinstance(usage, dict) or not usage:
+        return None
+    stamp, now = usage.get('at_ms'), int(time.time() * 1000)
+    observed = 'unknown (age unknown)'
+    if type(stamp) is int and 0 <= stamp <= now:
+        try:
+            absolute = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(stamp / 1000))
+            observed = f'{absolute} ({(now - stamp) // 1000}s ago at render)'
+        except (OverflowError, ValueError, OSError):
+            pass  # An unrepresentable timestamp never becomes a guessed age.
+    source = usage.get('source')
+    source = clip(plain(source), 256) if isinstance(source, str) and source else 'unknown'
+    return {'id': 'usage-sample', 'type': 'text', 'pin': 'bottom', 'style': 'dim', 'wrap': True,
+            'text': f'Usage last observed {observed} · source {source}; may update after the turn. '
+                    'Usage is not an activity indicator.'}
+
+
 def tokens_of(value):
     tokens = (value.get("usage") or {}).get("tokens") if isinstance(value.get("usage"), dict) else None
     total = sum(n for n in (tokens or {}).values() if type(n) is int) if isinstance(tokens, dict) else 0
