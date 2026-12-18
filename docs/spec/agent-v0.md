@@ -717,7 +717,9 @@ Native partial JSON argument fragments remain unknown argument objects until the
 current assistant's native working draft is independently bounded to 512 KiB encoded /4096 native slots; large
 text/argument sources retain prefixes plus byte counts, never generated display notes. Thus live minimum-form
 overflow does not change subsequent native indices or cumulative omission counts. Capacity refusal freezes the
-draft with an explicit plain note; end, a new assistant start, epoch change or process exit clears it. The journal
+draft with an explicit plain note; end, observed terminal settlement/abort, a new assistant start, epoch change
+or process exit clears it. A late typed delta after terminal settlement is dropped and reported once visibly.
+A core-link reconnect intentionally keeps the draft: Pi and its native stream have not restarted. The journal
 bounds are unchanged. These are observed-output normalization/diagnostics, not model input or sender evidence.
 
 **Pi display previews.** An oversized message keeps one entity and its content order. Tool calls and text reserve

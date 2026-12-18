@@ -34,8 +34,14 @@ content and finally thinking. Allocation priority never changes the published na
   It retains native order/indices and prefix plus byte-count records, never generated display notes. Prefixes can
   shrink further under draft byte pressure; native identities/slots are never silently flattened. Beyond either
   cap, the draft freezes and the projection explicitly says `This message is too large to keep updating here;
-  see Pi.` The refusal note is reserved before other display parts. End, a new assistant start, epoch change or
-  native exit clears the draft. A full native end still projects its own observed message, not the frozen draft.
+  see Pi.` The refusal note is reserved before other display parts. End, observed terminal settlement (including
+  abort), a new assistant start, epoch change or native exit clears the draft. Late typed deltas after settlement
+  are dropped, counted diagnostically and reported once in a plain visible notice until the next native start.
+  A full native end still projects its own observed message, not the frozen draft.
+- A **core reconnect deliberately keeps the draft**: Pi's process and continuously observed message stream have
+  not restarted. The actual core re-registration hook cancels unverifiable dialogs, not the native assistant
+  witness. A delta after that hook continues the same entity and epoch. Only native lifecycle/session boundaries
+  revoke it; a core-link reconnect alone never loses an otherwise live message.
 
 `extensions/agent_transcript.py` renders only preview **notes**, outside independently bounded thinking/text folds.
 Tool calls still render through their separate tool entities in Activity, never duplicated in the message body.
@@ -59,7 +65,8 @@ or full-tool-output retention promise. Existing tool execution-result omission h
 - `tests/pi_content_parts.rs`: live and file-restored reproduction, text/thinking priority without reordering,
   200 large tool calls, a single huge call, exact counted pathological overflow, multi-byte/combining/ZWJ and
   escaped prefixes, exact escaped notice budgets after metadata removal, custom/notify notes, repeated-message
-  journal limits, old-jargon absence, deltas after clipping, live cumulative call overflow, and native draft caps/clear.
+  journal limits, old-jargon absence, deltas after clipping, live cumulative call overflow, native draft caps/clear,
+  terminal settled/aborted messages without an end, late-delta refusal once, and core-reconnect continuity.
 - `tests/test_pi_content_previews.py`: thinking/text/tool-argument cut notes outside folds without duplicating
   Activity, exactly-once text/thinking/notice rendering, custom/notify cut notes outside the notice line limit,
   generated overflow/capacity notes outside folds, and invalid UTF-8 byte offsets ignored.

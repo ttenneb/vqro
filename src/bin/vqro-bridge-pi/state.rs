@@ -71,7 +71,10 @@ pub struct Agent {
     // message never writes into another's entity, and an interleaved stray record does not lose an open message.
     open:Vec<(Value,Value,String)>,starting:bool,
     // Identity-free RPC deltas belong only to the current native start, never an older retained open row.
+    // A core-link reconnect does not restart Pi: keep this draft until a native terminal/session boundary.
     current_assistant:Option<String>,native_draft:Option<(String,draft::Draft)>,ignored_message_updates:u64,
+    // Some(false): observed terminal settlement; Some(true): its late-delta notice was already published.
+    settled_deltas:Option<bool>,
     position:u64,serial:u64,epoch_number:u64,instance:String,boot:String,
     pub session:Option<Value>,pub session_pending:bool,pub run:Option<String>,pub completion:Option<Value>,
     reason:String,error:Option<String>,native_error:Option<Value>,exit:Option<Exit>,caps:Value,
@@ -89,7 +92,7 @@ impl Agent {
         let mut journal=ItemJournal::new(format!("{boot}.e1"),JournalConfig {max_entities:ENTITY_COUNT,max_entity_bytes:ENTITY_TOTAL,snapshot_buffer_bytes:1024*1024,..Default::default()});
         journal.set_coverage(Coverage::Tail);
         let mut agent=Self {journal,signals,incomplete:BTreeSet::new(),receipts:BTreeMap::new(),queue:None,queue_version:0,account:None,testing_plugin:None,tool_principal_env:false,view:None,view_error:None,configuration:Default::default(),commands:Default::default(),availability:None,origins:Default::default(),start_origin:None,current_origin:None,requests:Default::default(),ui_cancels:Vec::new(),ui_unconfirmed:BTreeSet::new(),ui_overflow:false,receipt_order:VecDeque::new(),history:VecDeque::new(),tools:HashMap::new(),open:Vec::new(),starting:false,
-            current_assistant:None,native_draft:None,ignored_message_updates:0,position:0,serial:0,epoch_number:1,instance,boot,session:None,session_pending:false,run:None,completion:None,reason:"unknown".into(),error:None,native_error:None,exit:None,caps:Value::Null,launch_cwd:None,startup:Default::default(),expanders_on:true,usage:None,usage_revision:0};
+            current_assistant:None,native_draft:None,ignored_message_updates:0,settled_deltas:None,position:0,serial:0,epoch_number:1,instance,boot,session:None,session_pending:false,run:None,completion:None,reason:"unknown".into(),error:None,native_error:None,exit:None,caps:Value::Null,launch_cwd:None,startup:Default::default(),expanders_on:true,usage:None,usage_revision:0};
         agent.refresh();agent
     }
     pub fn with_cwd(instance:String,signals:Arc<Signals>,cwd:String)->Self{let mut agent=Self::new(instance,signals);agent.startup.cwd(&cwd);agent.publish_startup();if cwd.len()<=4096{agent.launch_cwd=Some(cwd);}else{agent.incomplete.insert("session.cwd".into());}agent}
@@ -194,7 +197,7 @@ impl Agent {
     pub fn startup_failed(&mut self,fields:&[&str]){self.startup.failed(fields);self.publish_startup();}
     pub fn new_session_epoch(&mut self){
         self.invalidate_usage();
-        self.cancel_requests("epoch_changed");self.epoch_number+=1;self.journal.new_epoch(format!("{}.e{}",self.boot,self.epoch_number));self.journal.set_coverage(Coverage::Tail);self.history.clear();self.tools.clear();self.availability=None;self.open.clear();self.current_assistant=None;self.native_draft=None;self.origins.reset();self.start_origin=None;self.current_origin=None;self.run=None;self.completion=None;self.native_error=None;
+        self.cancel_requests("epoch_changed");self.epoch_number+=1;self.journal.new_epoch(format!("{}.e{}",self.boot,self.epoch_number));self.journal.set_coverage(Coverage::Tail);self.history.clear();self.tools.clear();self.availability=None;self.open.clear();self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;self.origins.reset();self.start_origin=None;self.current_origin=None;self.run=None;self.completion=None;self.native_error=None;
         self.publish_startup(); // same process, same native reports: the new epoch carries them again
     }
     pub fn ensure_session_epoch(&mut self,prior:&str){if self.epoch()==prior{self.new_session_epoch();if let Some(session)=self.session.clone(){self.store("session","current",session,false);}self.refresh();}}
@@ -396,6 +399,14 @@ impl Agent {
     #[allow(dead_code)] // Used by the separately compiled fixture integration tests.
     pub fn native_draft_stats(&self)->Option<(usize,usize)>{self.native_draft.as_ref().map(|(_,draft)|draft.stats())}
     fn message_delta(&mut self,record:&Value) {
+        if let Some(reported)=self.settled_deltas{
+            self.ignored_message_update();
+            if !reported{
+                self.settled_deltas=Some(true);self.position+=1;let id=self.next("notice");
+                self.store("notice",&id,json!({"position":self.position,"severity":"info","text":"Late updates to a finished message are not shown here; see Pi."}),true);
+            }
+            return;
+        }
         let normalized=(||->Option<(String,Value,bool)> {
             let current=self.current_assistant.as_ref()?;
             let (_,timestamp,id)=self.open.iter().find(|(role,_,id)|role=="assistant" && id==current)?;
@@ -549,7 +560,7 @@ impl Agent {
     }
     pub fn observe(&mut self,event:&Event) {
         match event {
-            Event::Exited(exit)=>{self.exit=Some(exit.clone());self.run=None;self.current_assistant=None;self.native_draft=None;self.ui_unconfirmed.clear();
+            Event::Exited(exit)=>{self.exit=Some(exit.clone());self.run=None;self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;self.ui_unconfirmed.clear();
                 for id in self.requests.ids(){self.requests.finish(&id);if let Some((_,value))=self.journal.entity("request",&id){let mut value=value.clone();value["status"]=json!("expired");self.store("request",&id,value,false);self.make_prunable("request",&id);}}
             },
             Event::ProtocolError(_)=>{self.incomplete.insert("native".into());self.journal.set_coverage(Coverage::Tail);},
@@ -620,13 +631,15 @@ impl Agent {
                 }
                 Some("agent_start") if self.exit.is_none()=>{if self.run.is_none(){self.run=Some(self.next("run"));self.reason="unknown".into();self.error=None;self.native_error=None;}},
                 Some("agent_settled") if self.exit.is_none()=>{
+                    // Terminal settlement (including abort) revokes typed updates even if message_end was lost.
+                    self.current_assistant=None;self.native_draft=None;self.settled_deltas.get_or_insert(false);
                     // A successful completion is also a native clear.
                     if record["aborted"]!=true && self.reason=="end_turn" && self.availability.as_ref().is_some_and(|a|a["state"]=="blocked"){self.availability=Some(json!({"state":"available"}));}
                     if let Some(run)=self.run.take(){let reason=if record["aborted"]==true{"cancelled"}else{&self.reason};self.completion=Some(json!({"id":run,"reason":reason,"error":self.error.as_ref().map(|message|json!({"message":message})),
                         "native":if reason=="error"{self.native_error.as_ref()}else{None}}));}
                 }
                 Some("message_start")=>{
-                    if record["message"]["role"]=="assistant"{self.current_assistant=None;self.native_draft=None;}
+                    if record["message"]["role"]=="assistant"{self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;}
                     // An ignored toolResult start must not mark the next record as a start.
                     self.starting=record["message"]["role"]!="toolResult";
                     // Only a user message the bridge sent, under the evidence rules in origins.rs; never inferred.

@@ -198,6 +198,8 @@ async fn main()->Result<()> {
                     let evidenced=match provider.call("workspace.get",json!({"key":"doc/principals/owner"})).await{Ok(owner)=>agent_tool_principal(&principal,&owner),Err(_)=>false};
                     let mut agent=shared.agent.lock().unwrap();agent.tool_principal_env=evidenced;agent.refresh();
                 }
+                // This reconnect is to the core, not Pi. Its continuously observed native message/draft stays
+                // live; only unverifiable dialogs are cancelled. Native settlement/end/epoch changes fence drafts.
                 if registrations>0{shared.agent.lock().unwrap().cancel_requests("reconnect_not_verifiable");drive_ui_cancels(&shared);}
                 registrations+=1;
                 let setup=async{

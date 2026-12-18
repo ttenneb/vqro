@@ -143,13 +143,42 @@ fn relay74_native_draft_caps_are_visible_and_clear_on_end_and_epoch(){
     let (bytes,count)=agent.native_draft_stats().unwrap();assert!(bytes<=512*1024);assert_eq!(count,4096);
     observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":4096}}));
     let snapshot=rows(&agent,"message");assert!(snapshot[0]["content"].as_array().unwrap().iter().any(|b|b["text"]=="This message is too large to keep updating here; see Pi."));
-    assert!(agent.native_draft_stats().unwrap().0<=512*1024);bounded(&agent);
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":4096,"delta":"still refused"}}));
+    let (bytes,slots)=agent.native_draft_stats().unwrap();assert!(bytes<=512*1024);assert_eq!(slots,4096);bounded(&agent);
     observe(&mut agent,json!({"type":"message_end","message":message(json!([{"type":"text","text":"done"}]))}));assert!(agent.native_draft_stats().is_none());
     let mut source=message(json!([call(0,json!({}))]));source["content"][0]["id"]=json!("x".repeat(600*1024));
     observe(&mut agent,json!({"type":"message_start","message":source}));
     assert!(agent.native_draft_stats().unwrap().0<=512*1024);
     assert!(rows(&agent,"message").iter().any(|value|value["content"].as_array().unwrap().iter().any(|b|b["text"]=="This message is too large to keep updating here; see Pi.")));
     agent.new_session_epoch();assert!(agent.native_draft_stats().is_none());bounded(&agent);
+}
+#[test]
+fn relay74_settlement_and_abort_revoke_draft_and_report_late_deltas_once(){
+    for aborted in [false,true]{
+        let mut agent=make();observe(&mut agent,json!({"type":"agent_start"}));
+        observe(&mut agent,json!({"type":"message_start","message":message(json!([{"type":"text","text":"before"}]))}));
+        assert!(agent.native_draft_stats().is_some());
+        observe(&mut agent,json!({"type":"agent_settled","aborted":aborted}));assert!(agent.native_draft_stats().is_none());
+        for _ in 0..2{observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" late"}}));}
+        assert_eq!(rows(&agent,"message")[0]["content"][0]["text"],"before");
+        assert_eq!(agent.facts("fixture","fixture")["data"]["agent"]["diagnostics"]["ignored_message_updates"],2);
+        let notices=rows(&agent,"notice");assert_eq!(notices.iter().filter(|n|n["text"]=="Late updates to a finished message are not shown here; see Pi.").count(),1);
+        let mut next=message(json!([{"type":"text","text":"new"}]));next["timestamp"]=json!(2000);
+        observe(&mut agent,json!({"type":"message_start","message":next}));
+        observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" delta"}}));
+        assert!(rows(&agent,"message").iter().any(|v|v["content"][0]["text"]=="new delta"));bounded(&agent);
+    }
+}
+#[test]
+fn relay74_core_reconnect_preserves_the_same_native_message_draft(){
+    let mut agent=make();observe(&mut agent,json!({"type":"message_start","message":message(json!([{"type":"text","text":"before"}]))}));
+    let epoch=agent.epoch().to_owned();let position=rows(&agent,"message")[0]["position"].clone();
+    // Exact core re-registration hook in main.rs; the native Pi process/stream did not restart.
+    agent.cancel_requests("reconnect_not_verifiable");assert!(agent.native_draft_stats().is_some());
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" after reconnect"}}));
+    assert_eq!(agent.epoch(),epoch);let values=rows(&agent,"message");assert_eq!(values.len(),1);
+    assert_eq!(values[0]["position"],position);assert_eq!(values[0]["content"][0]["text"],"before after reconnect");
+    assert_eq!(agent.native_draft_stats().unwrap().1,1);bounded(&agent);
 }
 #[test]
 fn relay74_metadata_only_notice_suffix_reserves_exact_encoded_boundary(){
