@@ -22,7 +22,17 @@ for line in sys.stdin:
  elif kind=='get_commands':data={'commands':[]}
  elif kind=='get_available_models':data={'models':[{'id':'fake','provider':'offline','name':'Offline','input':['text']}]}
  elif kind=='get_available_thinking_levels':data={'levels':['off']}
- elif kind=='set_auto_compaction':auto=row['enabled'];data={}
+ elif kind=='set_auto_compaction':
+  auto=row['enabled'];data={}
+  # Synthetic runtime output only: no prompt, model, file tool or real Pi session.
+  thinking='Thinking prefix. '
+  thinking+='x'*(95*1024-len(thinking))
+  for event in [
+   {'type':'message_end','message':{'role':'assistant','timestamp':1000,'stopReason':'toolUse','content':[
+    {'type':'thinking','thinking':thinking},{'type':'toolCall','id':'call1','name':'read','arguments':{'path':'fixture.txt'}}]}},
+   {'type':'tool_execution_start','toolCallId':'call1','toolName':'read','args':{'path':'fixture.txt'}},
+   {'type':'tool_execution_end','toolCallId':'call1','toolName':'read','result':{'content':[{'type':'text','text':'fixture output'}]}}]:
+   print(json.dumps(event),flush=True)
  else:data={}
  print(json.dumps({'type':'response','id':row['id'],'command':kind,'success':True,'data':data}),flush=True)
 "#;
@@ -116,6 +126,20 @@ async fn resumed_bridge_with_over_cap_session_registers_projects_tail_and_contro
     assert_eq!(controlled["outcome"],"observed", "{controlled}");
     core.wait(|c|c.fact()["data"]["agent"]["config"].as_array().is_some_and(|rows|rows.iter().any(|r|r["id"]=="auto_compaction" && r["value"]==false))).await;
     assert_eq!(core.fact()["data"]["agent"]["state"],"idle");assert!(bridge.try_wait().unwrap().is_none());
+    core.wait(|c| c.bytes.lock().unwrap().split(|b|*b==b'\n').filter_map(|line|serde_json::from_slice::<Value>(line).ok())
+        .any(|row|row["op"]=="put" && row["kind"]=="tool" && row["value"]["status"]=="completed")).await;
+    // Use the production Python ItemView, transcript and Activity renderer on the actual bridge wire.
+    let bytes=core.bytes.lock().unwrap().clone();
+    let mut render=Command::new(test_python::python());
+    render.env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pi_content_parts_render.py"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut render=render.spawn().unwrap();
+    use tokio::io::AsyncWriteExt;
+    render.stdin.take().unwrap().write_all(&bytes).await.unwrap();
+    let rendered=tokio::time::timeout(Duration::from_secs(5),render.wait_with_output()).await.unwrap().unwrap();
+    assert!(rendered.status.success(),"{}\n{}",String::from_utf8_lossy(&rendered.stdout),String::from_utf8_lossy(&rendered.stderr));
+    println!("{}",String::from_utf8_lossy(&rendered.stdout));
     let after:Vec<Value>=std::fs::read_to_string(&ledger).unwrap().lines().map(|l|serde_json::from_str(l).unwrap()).collect();
     assert!(after.iter().any(|r|r["type"]=="set_auto_compaction" && r["pid"]==pid));
     assert!(after.iter().all(|r|r["pid"]==pid));

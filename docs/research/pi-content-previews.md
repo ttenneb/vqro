@@ -70,5 +70,17 @@ or full-tool-output retention promise. Existing tool execution-result omission h
 - `tests/test_pi_content_previews.py`: thinking/text/tool-argument cut notes outside folds without duplicating
   Activity, exactly-once text/thinking/notice rendering, custom/notify cut notes outside the notice line limit,
   generated overflow/capacity notes outside folds, and invalid UTF-8 byte offsets ignored.
+- `tests/pi_resumed_bridge_history.rs` additionally launches the actual production bridge against a private
+  provider-wire peer and a Python Pi fixture. A harmless native configuration response emits a synthetic message
+  with exactly 95 KiB of thinking and a read call/result; the actual item stream passes through Python ItemView,
+  transcript and Activity rendering. It asserts one completed Activity row with `fixture.txt`, the thinking prefix
+  (including folded content), and the exact plain preview note outside folds. No real core, runtime/session,
+  model, credentials or tool execution is involved; the child's environment is allowlisted without Herdr identity.
+- Relay-78 qualification: `main` at `45f92aa4` includes the original fitter `f771eed0` and settlement follow-up
+  `afcaf577` (the main equivalent of the offered `c7ab5373`, not that branch's literal commit id). The Pi bridge
+  sources and part tests match the offered pin. The private negative control restores the pre-fix whole-message
+  omission shape only in a scratch copy of the fitter: the bridge smoke fails on the missing transcript preview
+  note, while the independent Activity row still exists. Unmodified production passes the smoke and all 20
+  part-test cases. This is current-source/build evidence, **not installed-image qualification**.
 - Existing Pi state/history/custom-message suites guard correlation, native time witnesses, joined inputs and
   history-window behavior.

@@ -23,6 +23,7 @@ labels = [column["label"] for column in popup["columns"]]
 assert popup["items"][0]["columns"][labels.index("What")] == "fixture.txt", popup
 rows = transcript.rows(entities, transcript.Names({"r1": {"name": "Pi"}}, "r1"), "tail",
                        transcript.view_settings({"tools": "summary"}))
-assert any("Thinking too long to show in full" in row.get("text", "") for row in rows), rows
+assert any("Thinking too long to show in full (95 KB); first 48 KB shown. The full text is in Pi." == row.get("text") for row in rows), "plain thinking preview note absent"
+assert "Thinking prefix. " in json.dumps(rows), "thinking prefix absent from transcript/fold"
 assert "Tool arguments (preview)" not in json.dumps(rows), rows
-print("Pi oversized thinking -> ItemView -> one Activity tool and visible thinking-cut note PASS")
+print("Pi 95 KB thinking -> ItemView -> one Activity tool, transcript thinking prefix and visible plain cut note PASS")
