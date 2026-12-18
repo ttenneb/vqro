@@ -67,6 +67,7 @@ pub struct Receiver<T> {
     rx: mpsc::Receiver<Item<T>>,
     budget: Arc<Semaphore>,
     cap: usize,
+    owns_budget: bool,
 }
 
 pub fn channel<T>(cap: usize) -> (Sender<T>, Receiver<T>) {
@@ -79,11 +80,20 @@ pub(crate) fn payload_channel<T>(cap: usize) -> (Sender<T>, Receiver<T>) {
     channel_with_minimum(cap, 1)
 }
 
+/// Separate queues share one aggregate byte/metadata budget. Dropping one reader
+/// must not close that budget for the connection's other streams.
+pub(crate) fn shared_channel<T>(cap: usize, budget: Arc<Semaphore>) -> (Sender<T>, Receiver<T>) {
+    channel_from_budget(cap, MIN_CHARGE, budget, false)
+}
+
 fn channel_with_minimum<T>(cap: usize, minimum: usize) -> (Sender<T>, Receiver<T>) {
+    channel_from_budget(cap, minimum, Arc::new(Semaphore::new(cap)), true)
+}
+
+fn channel_from_budget<T>(cap: usize, minimum: usize, budget: Arc<Semaphore>, owns_budget: bool) -> (Sender<T>, Receiver<T>) {
     assert!(cap >= MIN_CHARGE && cap <= u32::MAX as usize);
-    let budget = Arc::new(Semaphore::new(cap));
     let (tx, rx) = mpsc::channel(cap / MIN_CHARGE);
-    (Sender { tx, budget: budget.clone(), cap, minimum }, Receiver { rx, budget, cap })
+    (Sender { tx, budget: budget.clone(), cap, minimum }, Receiver { rx, budget, cap, owns_budget })
 }
 
 impl<T> Sender<T> {
@@ -106,7 +116,11 @@ impl<T> Sender<T> {
 
     pub async fn send(&self, value: T, bytes: usize) -> Result<(), QueueError> {
         let charge = self.charge(bytes)?;
-        let permit = self.budget.clone().acquire_many_owned(charge).await.map_err(|_| QueueError::Closed)?;
+        let permit = tokio::select! {
+            biased;
+            _ = self.tx.closed() => return Err(QueueError::Closed),
+            permit = self.budget.clone().acquire_many_owned(charge) => permit.map_err(|_| QueueError::Closed)?,
+        };
         self.tx.send(Item { value, charge:Charge {permit,budget:self.budget.clone(),cap:self.cap,bytes,minimum:self.minimum} }).await.map_err(|_| QueueError::Closed)
     }
 
@@ -116,7 +130,7 @@ impl<T> Sender<T> {
 
 impl<T> Receiver<T> {
     /// Stop new sends while allowing the owner to drain/reject already accepted items.
-    pub fn close(&mut self) { self.rx.close(); self.budget.close(); }
+    pub fn close(&mut self) { self.rx.close(); if self.owns_budget { self.budget.close(); } }
     pub async fn recv(&mut self) -> Option<Item<T>> { self.rx.recv().await }
     pub fn try_recv(&mut self) -> Result<Item<T>, mpsc::error::TryRecvError> { self.rx.try_recv() }
     pub fn len(&self) -> usize { self.rx.len() }
@@ -125,13 +139,32 @@ impl<T> Receiver<T> {
 }
 
 impl<T> Drop for Receiver<T> {
-    fn drop(&mut self) { self.budget.close(); }
+    fn drop(&mut self) { if self.owns_budget { self.budget.close(); } }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn shared_headroom_is_aggregate_and_one_reader_close_does_not_poison_others() {
+        let budget = Arc::new(Semaphore::new(256));
+        let (first, first_rx) = shared_channel(256, budget.clone());
+        let (second, second_rx) = shared_channel(256, budget.clone());
+        first.try_send(1, 128).unwrap();
+        second.try_send(2, 128).unwrap();
+        assert_eq!(second.try_send(3, 1), Err(QueueError::Full));
+        drop(first_rx);
+        assert_eq!(budget.available_permits(), 128);
+        second.try_send(3, 128).unwrap();
+        assert_eq!(first.send(4, 1).await, Err(QueueError::Closed));
+        let waiting = tokio::spawn(async move { second.send(4, 1).await });
+        drop(second_rx);
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(2), waiting).await.unwrap().unwrap(), Err(QueueError::Closed));
+        assert_eq!(budget.available_permits(), 256);
+        let (third, _third_rx) = shared_channel(256, budget);
+        third.try_send(5, 256).unwrap();
+    }
     #[tokio::test]
     async fn payload_credit_counts_exact_bytes_but_keeps_the_frame_bound() {
         let (tx, mut rx) = payload_channel(256);

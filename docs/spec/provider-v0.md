@@ -603,6 +603,16 @@ parameters remain ignorable; this adds no core sizing arbitration.
   native backend-consumption callbacks remain decoded-byte counts. SDKs translate floor credit back to payload
   consumption for those callbacks, including partial credit grants.
   **Receiver invariant:** the full granted credit window must fit its ingress byte budget in the negotiated unit.
+  A full legal data window plus one maximum error and its one-shot terminal marker fit their independent budgets
+  when the corresponding control budgets are otherwise free. Repeatable nonterminal `stream.error` records do not
+  spend data credit: they use separate **1 MiB aggregate headroom per provider connection**, shared across all
+  live/draining streams, charged by `max(encoded_error_bytes,64)`. Exhaustion is genuine `slow_consumer` for the
+  stream whose error cannot fit. Gap/closed keep their one-shot slot and existing shared 4 MiB terminal budget.
+  The added admitted error storage is at most 1 MiB / 16384 queued-or-in-hand items **per connection, not per stream**;
+  one stream can consume all of it. Across P connections it is P MiB, P ≤1024. Input/data buffers remain 256 KiB each
+  per retained stream; all admitted stream charges are bounded by `N × 512 KiB + 1 MiB + 4 MiB` for N live/draining
+  buffers on one connection, excluding separate RPC budgets. These are encoded/payload and item bounds, not RSS;
+  decoded JSON allocation, framing copies and allocator overhead are additional (`core-protocol.md`, Resources).
   Floor-mode ingress has the same 64-byte per-frame charge as credit. Legacy ingress instead counts payload bytes
   exactly and separately bounds queued metadata to 4096 frames (256 KiB / 64), plus at most one frame in handling;
   exceeding that frame bound remains `slow_consumer`. No 64-times capacity reservation is made for legacy senders.

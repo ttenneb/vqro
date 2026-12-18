@@ -148,6 +148,9 @@ pub struct Stream {
     pub epoch: Option<String>,
     pub input: crate::queue::Sender<StreamInput>,
     pub output: crate::queue::Receiver<StreamOutput>,
+    /// Optional asynchronous nonterminal errors, bounded separately from credited data.
+    /// Wire providers share this budget across all streams of their connection.
+    pub control: Option<crate::queue::Receiver<StreamOutput>>,
     /// Wire termination is separate from data so a full data window cannot lose its end marker.
     /// Its permit belongs to the provider-wide control budget until handed downstream.
     pub terminal: Option<oneshot::Receiver<StreamEnd>>,

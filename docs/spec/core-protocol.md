@@ -1050,6 +1050,24 @@ exact decoded bytes (no per-frame byte floor), retaining an independent **4096 q
 plus at most one dequeued frame. Pathological tiny-frame legacy traffic may still reach that metadata bound and
 close `slow_consumer`; an ordinary short snapshot tail does not spuriously exceed the byte budget. No buffer,
 window or timeout is raised. These rules apply equally to terminal and item streams.
+
+Uncredited, repeatable nonterminal `stream.error` records use a **separate 1 MiB aggregate budget per provider
+connection**, shared by all its live and draining streams, charged by `max(encoded_error_bytes,64)`. They never
+occupy the credited data queue. One legal full data window and one maximum-sized error therefore fit independently
+when the error budget is otherwise free; other streams' pending errors can exhaust that shared headroom, which
+honestly closes the affected stream `slow_consumer`. Error traffic cannot borrow data capacity. Terminal gap/closed
+markers retain their separate one-shot slot and existing provider-wide **4 MiB terminal-control budget**.
+
+Memory bounds here are admitted encoded/payload bytes and item counts, **not RSS** (JSON trees, per-stream queue structures, allocator overhead
+and framing copies are additional). Per stream, input and credited output remain 256 KiB each; one stream may use
+up to the entire shared 1 MiB error allowance, but **all streams of one provider connection together still use at
+most 1 MiB and 16384 queued/in-hand error items**, not 1 MiB multiplied by stream count. The maximum individual error
+is bounded by the existing 1 MiB provider wire-record limit. Terminal marker charges across that connection remain
+at most 4 MiB. Thus for N retained live/draining stream buffers the stream payload/charge allowance is at most
+`N × 512 KiB + 1 MiB errors + 4 MiB terminal markers`; RPC framing/control/data budgets are separate. Configured
+live-stream maxima are 512 terminal plus 8192 item streams; this is not a claim that closing forwarders count as
+live slots or that a global RSS cap follows. Across P provider connections the **new error allowance alone** is
+at most P MiB / P × 16384 items (P ≤1024), independent of streams and stream churn.
 Control has priority over queued stream data; an in-flight JSON line must finish before control can overtake it.
 These are payload/queue bounds, not a promise about allocator overhead, operating-system socket buffers or latency.
 The herdr adapter also bounds its frame queues (1 MiB outbound, 32 MiB inbound; individual frames at most 16 MiB).

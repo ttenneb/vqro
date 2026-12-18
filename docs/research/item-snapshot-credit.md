@@ -51,6 +51,30 @@ legacy tiny-frame traffic can still hit that metadata bound and close explicitly
 allocation. New SDKs also retain legacy semantics when connecting to old cores. No timers, retries, raised
 windows, retention limits, viewer caps or timeouts are introduced.
 
+### Review follow-up: uncredited errors
+
+Source review found another inherited way to violate the new receiver invariant: asynchronous `stream.error`
+records spent no data credit but occupied that same ingress queue. One pending ordinary rejection plus a full
+legal window could therefore close `slow_consumer` even after correcting short-tail data accounting. Errors are
+**repeatable and nonterminal**, not a one-shot substitute for stream closure.
+
+Errors now have a separate queue with **one shared 1 MiB budget per provider connection**, equal to the existing
+maximum provider wire record. Its charge is `max(encoded_error_bytes,64)`, so all that connection's live/draining
+streams together retain at most **1 MiB / 16384 error items**, including items being handled. One stream may consume
+the entire allowance; increasing stream count does not multiply it. Exhausting error headroom remains an honest
+`slow_consumer` closure of the affected stream. Dropping one stream's reader releases its permits without closing
+the shared budget for other streams. The existing terminal gap/closed one-shot slot and shared 4 MiB terminal
+budget remain separate, so a legal data window, one maximum error, and a terminal marker cannot steal each other's
+capacity when their respective budgets are otherwise free.
+
+These are encoded/payload and item bounds, not allocator-exact RSS; queue structures also have bounded per-stream
+implementation overhead. Existing input/data queues remain 256 KiB each
+per stream. For N retained live/draining stream buffers, admitted stream charges on a provider connection are at
+most `N × 512 KiB + 1 MiB errors + 4 MiB terminal markers`, excluding independent RPC budgets, JSON allocations and
+framing copies. The live limits (512 terminal / 8192 item streams) do not count already-closing forwarders, so that
+formula deliberately uses retained buffers rather than claiming a global RSS cap. Across P provider connections,
+the **new error allowance** is at most P MiB / P × 16384 error items (P ≤1024), independent of stream churn.
+
 ## Regression evidence
 
 - `provider_wire::qa2_tests::credited_snapshot_fragments_fit_each_viewers_window`: private in-memory core,
@@ -59,6 +83,13 @@ windows, retention limits, viewer caps or timeouts are introduced.
   and legacy accounting complete all four snapshots with matching digests and zero viewer errors after the fix.
 - `queue::tests::payload_credit_counts_exact_bytes_but_keeps_the_frame_bound`: payload accounting does not
   remove metadata admission or release byte permits at dequeue.
+- Core `legacy_full_credit_window_and_uncredited_error_have_independent_capacity` and the equivalent floor-mode
+  test: paused consumer, ordinary rejection before/after a full legal window, repeated near-maximum error, and
+  independent terminal marker. Restoring the shared data/error queue reproduces `slow_consumer` in both modes.
+- Core `repeated_errors_share_one_connection_budget_and_exhaustion_is_slow_consumer`: shared aggregate headroom,
+  repeated nonterminal errors, honest overflow, unaffected other streams, and permit reclamation.
+- Queue `shared_headroom_is_aggregate_and_one_reader_close_does_not_poison_others`: shared admission and a
+  blocked sender waking when its own reader closes, without poisoning other streams' budget.
 - Rust SDK `short_frames_use_negotiated_credit_but_offsets_still_count_payload`: two 1-byte frames exhaust a
   128-unit window; 32 returned units cannot send another, 64 can; offsets remain 0, 1, 2.
 - Python SDK `test_floor_credit_paces_short_frames_and_backend_callbacks_stay_decoded`: equivalent floor pacing,

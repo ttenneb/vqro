@@ -425,7 +425,7 @@ async fn session(
                                     let close = frame(ch, CLOSE, &[]);
                                     let _ = ftx.send(close, 9).await;
                                 });
-                                let _ = reply.send(Ok(Stream { initial: if history > 0 { "history" } else { "none" }, epoch: None, input: inp_tx, output: out_rx, terminal: None }));
+                                let _ = reply.send(Ok(Stream { initial: if history > 0 { "history" } else { "none" }, epoch: None, input: inp_tx, output: out_rx, control: None, terminal: None }));
                             }
                         },
                     }

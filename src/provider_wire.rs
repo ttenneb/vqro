@@ -118,6 +118,7 @@ impl Drop for EffectLease<'_> {
 struct Credit { offset: u64, outstanding: usize }
 struct WireStream {
     output: crate::queue::Sender<StreamOutput>,
+    errors: crate::queue::Sender<StreamOutput>,
     terminal: Option<oneshot::Sender<StreamEnd>>,
     credit: Arc<Mutex<Credit>>,
     _slot: OwnedSemaphorePermit,
@@ -146,6 +147,7 @@ pub struct WireProvider {
     core: Weak<Mutex<Core>>,
     window: usize,
     credit_minimum: usize,
+    error_budget: Arc<Semaphore>,
     streams: Mutex<HashMap<u64, WireStream>>,
     stream_slots: Arc<Semaphore>,
     /// Item streams: their own budget, so agents × viewers never competes with terminal streams.
@@ -242,7 +244,7 @@ impl Connection {
         let health = c.providers[&r.name].health.subscribe();
         let (stopped, _) = watch::channel(false);
         let provider = Arc::new(WireProvider { name: r.name, generation, source, connection: self.id,
-            peer: self.peer.clone(), core: Arc::downgrade(core), window, credit_minimum, streams: Mutex::new(HashMap::new()),
+            peer: self.peer.clone(), core: Arc::downgrade(core), window, credit_minimum, error_budget: Arc::new(Semaphore::new(MAX_RECORD_BYTES)), streams: Mutex::new(HashMap::new()),
             stream_slots: Arc::new(Semaphore::new(r.limits.max_streams.min(512))),
             item_slots: Arc::new(Semaphore::new(r.limits.max_item_streams.min(MAX_ITEM_STREAMS))),
             opens: Arc::new(Semaphore::new(MAX_OPENS)), control: Arc::new(Semaphore::new(CONTROL_BYTES)),
@@ -427,7 +429,7 @@ impl WireProvider {
                 let streams = self.streams.lock().unwrap();
                 let Some(stream) = streams.get(&id) else { return Ok(()) };
                 let bytes = encoded_bytes(&p["error"]);
-                if stream.output.try_send(StreamOutput::Error(p["error"].clone()), bytes).is_err() { drop(streams); self.end(id, false, json!({"reason": "slow_consumer"}), true); }
+                if stream.errors.try_send(StreamOutput::Error(p["error"].clone()), bytes).is_err() { drop(streams); self.end(id, false, json!({"reason": "slow_consumer"}), true); }
             }
             _ => unreachable!(),
         }
@@ -453,6 +455,7 @@ impl WireProvider {
         self.item_slots.close();
         self.opens.close();
         self.inflight.close();
+        self.error_budget.close();
         self.streams.lock().unwrap().clear();
         let mut c = core.lock().unwrap();
         if c.providers.get(&self.name).is_some_and(|p| p.source == self.source && p.health.borrow().connected) {
@@ -564,10 +567,11 @@ impl WireProvider {
         };
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed);
         let (output, receiver) = self.output_channel();
+        let (errors, control) = crate::queue::shared_channel(MAX_RECORD_BYTES, self.error_budget.clone());
         let (input, mut incoming) = crate::queue::channel(adapter::STREAM_BUFFER_BYTES);
         let (terminal, end) = oneshot::channel();
         let credit = Arc::new(Mutex::new(Credit { offset: 0, outstanding: 0 }));
-        self.streams.lock().unwrap().insert(id, WireStream { output, terminal: Some(terminal), credit: credit.clone(), _slot: slot });
+        self.streams.lock().unwrap().insert(id, WireStream { output, errors, terminal: Some(terminal), credit: credit.clone(), _slot: slot });
         let mut opening = Opening { provider: Arc::downgrade(self), id, armed: true };
         let remaining = context.deadline.saturating_duration_since(Instant::now());
         self.check_dispatch(context)?;
@@ -624,7 +628,7 @@ impl WireProvider {
             }
         });
         opening.armed = false;
-        Ok(Stream { initial, epoch, input, output: receiver, terminal: Some(end) })
+        Ok(Stream { initial, epoch, input, output: receiver, control: Some(control), terminal: Some(end) })
     }
 }
 
@@ -667,6 +671,18 @@ mod qa2_tests {
         let provider=connection.provider.lock().unwrap().clone().unwrap();
         (core,provider,remote,incoming)
     }
+    type PausedStream = (crate::queue::Receiver<StreamOutput>, crate::queue::Receiver<StreamOutput>, oneshot::Receiver<StreamEnd>);
+    fn paused_stream(provider: &WireProvider, id: u64) -> PausedStream {
+        let (output, receiver) = provider.output_channel();
+        let (errors, control) = crate::queue::shared_channel(MAX_RECORD_BYTES, provider.error_budget.clone());
+        let (terminal, end) = oneshot::channel();
+        provider.streams.lock().unwrap().insert(id, WireStream {
+            output, errors, terminal: Some(terminal),
+            credit: Arc::new(Mutex::new(Credit { offset: 0, outstanding: 0 })),
+            _slot: provider.item_slots.clone().try_acquire_owned().unwrap(),
+        });
+        (receiver, control, end)
+    }
     #[tokio::test]
     async fn credited_snapshot_fragments_fit_each_viewers_window() {
         for minimum in [1, 64] { snapshot_credit_case(minimum).await; }
@@ -687,14 +703,8 @@ mod qa2_tests {
         assert!(snapshot.len() > provider.window, "exercise a snapshot larger than credit");
         let mut viewers = Vec::new();
         for id in 1..=4 {
-            let (output, receiver) = provider.output_channel();
-            let (terminal, end) = oneshot::channel();
-            let slot = provider.item_slots.clone().try_acquire_owned().unwrap();
-            provider.streams.lock().unwrap().insert(id, WireStream {
-                output, terminal: Some(terminal),
-                credit: Arc::new(Mutex::new(Credit { offset: 0, outstanding: 0 })), _slot: slot,
-            });
-            viewers.push((id, receiver, end, 0));
+            let (receiver, control, end) = paused_stream(&provider, id);
+            viewers.push((id, receiver, (end, control), 0));
         }
         for (id, _, _, filled) in &mut viewers {
             let mut offset = 0;
@@ -739,6 +749,67 @@ mod qa2_tests {
             assert_eq!(view.digest(), journal.digest());
         }
         remote.close();
+    }
+    #[tokio::test]
+    async fn legacy_full_credit_window_and_uncredited_error_have_independent_capacity() {
+        error_window_case(1).await;
+    }
+    #[tokio::test]
+    async fn floor_full_credit_window_and_uncredited_error_have_independent_capacity() {
+        error_window_case(64).await;
+    }
+    async fn error_window_case(minimum: usize) {
+        for error_first in [false, true] {
+            let (_core, provider, remote, _incoming) = fixture_accounting(None, minimum).await;
+            let (receiver, mut control, mut end) = paused_stream(&provider, 1);
+            let error = json!({"stream":1,"outcome":"rejected",
+                "error":{"kind":"overloaded","message":"ordinary input rejection"}});
+            if error_first { provider.stream_message("stream.error", error.clone()).unwrap(); }
+            for offset in (0..provider.window).step_by(adapter::MAX_STREAM_CHUNK) {
+                provider.stream_message("stream.data", json!({"stream":1,"offset":offset,
+                    "data":B64.encode(vec![b'x'; adapter::MAX_STREAM_CHUNK])})).unwrap();
+            }
+            if !error_first { provider.stream_message("stream.error", error).unwrap(); }
+            assert!(provider.streams.lock().unwrap().contains_key(&1),
+                "uncredited rejection must not steal data capacity (minimum {minimum}, error_first {error_first})");
+            // Also fit a near-maximum error, not just a few bytes of spare slack.
+            provider.stream_message("stream.error", json!({"stream":1,"outcome":"rejected",
+                "error":{"kind":"overloaded","message":"x".repeat(MAX_RECORD_BYTES - 256)}})).unwrap();
+            assert!(provider.streams.lock().unwrap().contains_key(&1));
+            assert_eq!(receiver.used_bytes(), provider.window);
+            assert_eq!(control.len(), 2, "errors are repeatable");
+            assert!(end.try_recv().is_err(), "errors are nonterminal");
+            // Normal end has its existing one-shot reserve even while both queues are full.
+            provider.stream_message("stream.closed", json!({"stream":1,"reason":{"reason":"closed"}})).unwrap();
+            assert_eq!(end.try_recv().unwrap().reason["reason"], "closed");
+            for _ in 0..2 { assert!(matches!(control.try_recv().unwrap().value, StreamOutput::Error(_))); }
+            remote.close();
+        }
+    }
+    #[tokio::test]
+    async fn repeated_errors_share_one_connection_budget_and_exhaustion_is_slow_consumer() {
+        for minimum in [1, 64] {
+            let (_core, provider, remote, _incoming) = fixture_accounting(None, minimum).await;
+            let (_data1, control1, mut end1) = paused_stream(&provider, 1);
+            let (_data2, _control2, mut end2) = paused_stream(&provider, 2);
+            let error = |stream| json!({"stream":stream,"outcome":"rejected",
+                "error":{"kind":"overloaded","message":"x".repeat(MAX_RECORD_BYTES / 2)}});
+            provider.stream_message("stream.error", error(1)).unwrap();
+            provider.stream_message("stream.error", json!({"stream":1,"outcome":"rejected",
+                "error":{"kind":"invalid","message":"another ordinary rejection"}})).unwrap();
+            assert_eq!(control1.len(), 2, "errors are repeatable, not one-shot end markers");
+            assert!(end1.try_recv().is_err());
+            provider.stream_message("stream.error", error(2)).unwrap();
+            assert_eq!(end2.try_recv().unwrap().reason["reason"], "slow_consumer");
+            assert!(provider.streams.lock().unwrap().contains_key(&1), "only the overflowing stream closes");
+            drop(control1);
+            assert_eq!(provider.error_budget.available_permits(), MAX_RECORD_BYTES);
+            let (_data3, control3, mut end3) = paused_stream(&provider, 3);
+            provider.stream_message("stream.error", error(3)).unwrap();
+            assert_eq!(control3.len(), 1, "closing one stream does not poison the shared budget");
+            assert!(end3.try_recv().is_err());
+            remote.close();
+        }
     }
     #[tokio::test]
     async fn disappearance_fences_wire_creation_before_failed_retirement_write(){

@@ -1216,6 +1216,15 @@ async fn attach(core: &Shared, conn: &Arc<Conn>, a: Attach, attribution:Attribut
                 biased;
                 _ = peer.closed() => { reason = json!({"reason": "viewer_disconnected"}); break; }
                 _ = route.ended() => { reason = json!({"reason": "provider_disconnected"}); break; }
+                control = async {
+                    match stream.control.as_mut() {
+                        Some(control) => control.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => match control {
+                    Some(control) => Some(control),
+                    None => { stream.control = None; continue; }
+                },
                 out = stream.output.recv() => out,
             };
             let Some(out) = out else {

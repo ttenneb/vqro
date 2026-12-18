@@ -219,13 +219,25 @@ async fn negotiated_credit_returns_queue_charge_while_viewer_receives_only_paylo
         let stream = params["stream"].clone();
         backend.respond(id, Ok(json!({"initial":"none"})));
         attach.await.unwrap();
+        backend.notify("stream.error", json!({"generation":generation,"stream":stream,"outcome":"rejected",
+            "error":{"kind":"overloaded","message":"ordinary input rejection"}}));
         backend.notify("stream.data", json!({"generation":generation,"stream":stream,"offset":0,"data":"eA=="}));
         let Some(Incoming::Notification { method, params }) = tokio::time::timeout(Duration::from_secs(2), requests.recv()).await.unwrap() else { panic!("credit") };
         assert_eq!(method, "stream.credit");
         assert_eq!(params["bytes"], minimum, "credit follows ingress charge, not just decoded length");
-        let Some(Incoming::Notification { method, params }) = tokio::time::timeout(Duration::from_secs(2), output.recv()).await.unwrap() else { panic!("viewer data") };
-        assert_eq!(method, "stream.data");
-        assert_eq!(params["data"], "eA==", "no wire padding is added to the viewer's bytes");
+        let mut received = (false, false);
+        for _ in 0..2 {
+            let Some(Incoming::Notification { method, params }) = tokio::time::timeout(Duration::from_secs(2), output.recv()).await.unwrap() else { panic!("viewer output") };
+            match method.as_str() {
+                "stream.data" => {
+                    assert_eq!(params["data"], "eA==", "no wire padding is added to the viewer's bytes");
+                    received.0 = true;
+                }
+                "stream.error" => { assert_eq!(params["error"]["kind"], "overloaded"); received.1 = true; }
+                _ => panic!("unexpected {method}"),
+            }
+        }
+        assert_eq!(received, (true, true));
         viewer.close();
         backend.close();
     }
