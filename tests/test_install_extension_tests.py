@@ -122,7 +122,7 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
     count = suite.countTestCases()
     result = unittest.TextTestRunner().run(suite)
     assert count >= minimum, count
-    for module in modules:
+    for module in filter(None, modules):
         assert pathlib.Path(sys.modules[module].__file__).resolve().is_relative_to(root), module
     sys.exit(not result.wasSuccessful())
 '''
@@ -153,7 +153,7 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             self.assertNotIn('Ran 0 tests', passed['evidence'])
             # Fail only installed product bytes, then only an installed test.
             owner = destination / name / 'main.py'
-            product = owner if source_tree and owner.is_file() else destination / (modules[0] + '.py')
+            product = owner if source_tree and owner.is_file() else destination / ((modules[0] if modules else name) + '.py')
             original = product.read_text()
             product.write_text("raise RuntimeError('installed product control')\n" + original)
             failed = run_unit()
@@ -178,6 +178,13 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
 
     def test_gestures_moved_source_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('gestures', ['gestures'], 7, source_tree=True)
+
+    def test_themes_installed_suite_is_mocked_and_discovered_by_unit(self):
+        # This suite uses runpy, with exact __file__ provenance asserted by its own loader test.
+        self.assert_installed_mocked_unit_suite('themes', [], 10)
+
+    def test_themes_moved_source_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite('themes', [], 10, source_tree=True)
 
     def test_keys_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('keys', ['keys'], 15)

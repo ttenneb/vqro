@@ -104,3 +104,12 @@ alongside icons. Source and mapped-installed offline Unit exercise the real seve
 poison controls; mocked checkout imports restore the caller's import path. Static scanning checks the mapped
 owner's actual binding command references. Existing fixture selectors and exact input sets remain unchanged;
 mapped-byte and isolated standalone-start controls now include gestures. Final clean-pin gates are separate.
+
+### themes
+
+`extensions/themes/{main.py,manifest.json}` repeats that pattern. All palette, accent and preview data is inline
+in the unchanged implementation: the map emits it at the original installed `themes.py`, with no separate asset
+paths. The existing runpy-based suite now asserts exact owner/installed provenance; both source and mapped-installed
+offline Unit have product/test poison controls. Mapped static scanning sees `themes.apply`, `themes.accent` and
+the `themes` publication. Compatibility drift, legacy bytes/modes and exact fixture-subset/start controls include
+themes without changing a selector, palette, saved setting or receipt identity. Final gates remain separate.

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_MOVES = {
     'icons.py': 'icons/main.py', 'manifests/icons.json': 'icons/manifest.json',
     'gestures.py': 'gestures/main.py', 'manifests/gestures.json': 'gestures/manifest.json',
+    'themes.py': 'themes/main.py', 'manifests/themes.json': 'themes/manifest.json',
 }
 
 

@@ -72,6 +72,9 @@ class ManifestDepsLint(unittest.TestCase):
     def test_gestures_owner_scan_sees_binding_command_references(self):
         self.assert_owner_scan('gestures', set(), set(), {'client.menu', 'tabs.close', 'tabs.move', 'links.open'})
 
+    def test_themes_owner_scan_sees_commands_and_palette_publication(self):
+        self.assert_owner_scan('themes', {'themes.apply', 'themes.accent'}, {'themes'}, set())
+
     def test_checkout_map_scans_owner_code_metadata_and_helpers_not_shims(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

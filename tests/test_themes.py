@@ -66,6 +66,10 @@ class ThemeTests(unittest.TestCase):
         cls.module = load()
         cls.themes = cls.module["BY_NAME"]
 
+    def test_loader_executes_selected_owner_or_installed_source(self):
+        source = EXT / 'themes/main.py' if (EXT / 'themes/main.py').is_file() else EXT / 'themes.py'
+        self.assertEqual(Path(self.module['__file__']).resolve(), source.resolve())
+
     def test_a_saved_bundled_theme_gains_new_tokens_and_keeps_its_own(self):
         # vqro-lead (after install): a theme chosen before the meaning roles saved an 18-token copy, so the roles
         # never reached that screen until it was applied again.

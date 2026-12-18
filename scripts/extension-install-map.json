@@ -318,7 +318,7 @@
       "destination": "manifests/test-unit.json"
     },
     {
-      "source": "extensions/manifests/themes.json",
+      "source": "extensions/themes/manifest.json",
       "destination": "manifests/themes.json"
     },
     {
@@ -539,7 +539,7 @@
       "destination": "testing_unit.py"
     },
     {
-      "source": "extensions/themes.py",
+      "source": "extensions/themes/main.py",
       "destination": "themes.py"
     },
     {
