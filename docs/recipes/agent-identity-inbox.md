@@ -1,0 +1,128 @@
+# Agent identity, delivery modes and inbox inspection
+
+Use only the endpoint and principal supplied by your approved launcher. Do not borrow
+an owner's principal, guess from a pane/PID/cwd, or set a principal merely to make a
+command succeed. These are cooperative attribution mechanisms, not authentication of
+personhood. **Stop new assignments if identity is unknown, inherited owner, or ambiguous.**
+
+## What proves who you are
+
+```sh
+vqro call hello '{}'
+vqro call resource.list '{"kind":"agent"}'
+vqro call workspace.snapshot '{}'
+```
+
+`hello.principal` / `actor` are the core's bound identity for **this connection**;
+`actual_author` is its boot-qualified connection, and `epoch` qualifies the observation.
+`you` is an author/display identifier, not an agent resource. The CLI opens a connection
+per invocation: later calls have different authors but should bind the same configured
+principal. For a persistent SDK connection retain its own hello reply instead. An
+environment variable alone, including `VQRO_PRINCIPAL` or `PI_SESSION_ID`, is not proof.
+Do not print host-context or supervision tokens.
+
+Join that principal to **all** matching agent resources using `resource.principal` or
+`resource.data.agent.principal`. Check the native session id and resource incarnation
+against the launcher receipt; a session id alone is insufficient. Zero matches means
+unknown; multiple matches mean ambiguous, not "pick the first". Record the observation's
+epoch/time and recheck after reconnect or session changes. Native per-endpoint tool
+binding must be qualified by the launcher; an owner-inheriting manually started agent
+is not independently identified.
+
+For location, inspect `workspace.snapshot.entries`: collect every `view/*` whose
+`value.resource` matches each candidate; traverse **every** `layout/*` tree for those
+view references (tabs use `tabs[].node`, splits use `children[]`). Keep all paths, not
+one preferred workspace. A resource can have several views, and a view several layout
+occurrences. `workspace/active` is shared navigation, not process ownership. Missing
+binding/location/age evidence stays unknown. This is a read-only inspection recipe,
+not an installed-image identity qualification or a new context-query command.
+
+Source: `src/server.rs` (`hello`, `resource.list`, command callback),
+`extensions/vqro_ext.py` (`Vqro._call`, `Extension.caller`),
+[core protocol AS6](../spec/core-protocol.md#connection-known-principals-as6).
+
+## Which origin kind is shown
+
+`agents.send` / the message composer use only core callback identity and resource facts:
+
+1. An undelegated principal uniquely bound to an agent is `agent` (with that resource).
+2. Otherwise, an exact callback `author` → `client.list.actual_author` match, consistent
+   with its actor, and hello `client` equal to `tui`, `opentui` or `text`, is `human`.
+   Here **human means sent from a declared interactive UI**, not attested personhood.
+   Client names are cooperative declarations. The owner principal alone is insufficient.
+3. Another matched, named CLI/SDK connection is `tool`.
+4. Missing, disconnected, shared, delegated or forwarded ambiguous evidence is `unknown`.
+
+Body fields, labels and `args.context` cannot select a kind. Core still binds principal,
+actor and initiator independently. Coordination inbox preserves the admission-time
+sender separately from the extension's later transport identity; inspect `from` and
+`origin.sender`, not just the transport actor. Its non-agent callback classification is
+`tool`, not a claim of human authorship.
+
+The public connection evidence is recorded by `src/server.rs` (hello/client.list), with
+interactive declarations in `src/tui/mod.rs:hello_params`,
+`extensions/clients/text.py:model_hello`, and `extensions/clients/opentui/src/app.ts`.
+Classification and timing regression: `tests/test_agent_send_evidence.py` (fake core;
+not a native runtime or installed-session certification).
+
+## Canonical modes and evidence
+
+Inspect the exact target's `data.agent.caps["agent.send"].modes`, not a provider-wide
+upper bound. The UI shows friendly labels **beside** canonical wire values:
+
+| Label | Mode | Meaning (only when declared) |
+|---|---|---|
+| Prompt | `start` | Start work; inspect `busy` (often `reject`). |
+| Steer | `boundary` | Join current work at declared `point`; long tools may delay it. |
+| Queue | `settle` | At declared `point`; Pi declares `would_stop`, **not** "after the whole run". |
+| Admit | `admit` | Runtime ordering; admission alone does not say when it is read. |
+| Interrupt and send | `preempt` | Native declaration only; never an automatic fallback. |
+
+The picker, composer, queue preview and send notification preserve canonical names.
+`agents.send` CLI/JSON results add `delivery_evidence` with `mode`, `label`, `trigger`
+(the declaration's `point`), `idle`, `busy`, `receipt_stage`. Missing fields are null
+(UI: unknown), not guessed policies. Native result/receipt fields remain unchanged.
+For Pi, declared `settle.idle=start` starts when idle; always check this target's caps.
+Auto is explicit composer selection, not a wire mode; an explicit mode never falls back.
+There is no boundary ETA without native evidence.
+
+`admitted` means placement unknown; `queued` means held by runtime; `inserted` means
+in conversation; `handled` means no model turn. `read` means a model request containing
+it completed normally, not attention, obedience or task completion. A send result is
+only the current sample; observe later typed receipts through the inbox record below.
+
+## Read your inbox without consuming it
+
+Replace `r2` with your uniquely qualified resource; replace delivery/op placeholders
+with the exact saved references. `coordination.*` is the public spelling (`coord.*` is
+also registered). Reading never starts a turn by itself.
+
+```sh
+vqro run coordination.inbox.list '{"target":"r2"}'
+vqro run coordination.inbox.get '{"delivery":"d:assignment"}'
+vqro run coordination.inbox.op '{"op":"WINDOW:assignment"}'
+```
+
+`list` returns `items` and `next`; pass `page: <next>` with the same filter. A stale-cut
+conflict means start that read again, not mutate/retry a send. `get` returns full record
+and `revision` while retained; compact/archived/unknown results may be incomplete.
+Inspect `from`, exact `to` (resource/incarnation/session), `state`, `reason`, `attempt`,
+`result.receipt.stage` and `ordering_predecessor`. Unknown or missing evidence never
+means "not delivered". `inbox.op` is principal-scoped lookup, not a replay or retry.
+
+Do not call `inbox.take` as a casual read: it is a durable consumer claim tied to a
+qualified native safe point and consumer incarnation. `inbox.report` reports that
+claim's **delivery stage**, not an investigator's work report. See
+[coordination §7](../spec/coordination-v0.md#7-pull-at-safe-points-p5) for consumer integration.
+For assigned work, use an explicit return message; neither idle nor `reports_to`
+sends a report. Exact grants and open inbox gates must be provisioned by the owner.
+
+## Qualification boundary
+
+`tests/test_agent_send_evidence.py` checks classification/mode output with a fake core;
+`tests/test_agent_inbox_recipe.py` checks these command examples against public extension
+handlers. Neither makes model calls. Before real work, an approved private/installed
+preflight must verify each tool's hello and session binding, reciprocal exact grants,
+idle/busy nonce → ACK in both directions, correct sender and typed receipts. Record
+op/submission/delivery ids and ACK times. Owner/unknown identity, uncertainty or missing
+return message blocks new assignments; never silently change mode or resend.

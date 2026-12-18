@@ -21,7 +21,7 @@ import agent_transcript
 import agent_work
 import vqro_send_timing
 
-EFFECTS = {"prompt": "Prompt", "steer": "Steer", "follow_up": "Follow-up", "abort": "Abort",
+EFFECTS = {"prompt": "Prompt (start)", "steer": "Steer (boundary)", "follow_up": "Queue (settle)", "abort": "Abort",
            "clear_queue": "Clear queue", "answer": "Answer pending request"}
 
 # Agent standard v0 (docs/spec/agent-v0.md): legacy pane actions map onto declared delivery modes and ops.
@@ -142,15 +142,18 @@ def caps(resource):
     return value if isinstance(value, dict) else {}
 
 
+def mode_evidence(mode, descriptor, stage=None):
+    """Presentation evidence, never an ETA or an inferred receipt. Missing declaration fields stay unknown."""
+    return {"mode": mode, "label": MODE_SHORT.get(mode, mode), "trigger": descriptor.get("point"),
+            "idle": descriptor.get("idle"), "busy": descriptor.get("busy"), "receipt_stage": stage}
+
+
 def mode_label(mode, descriptor):
-    """What a delivery mode does, in the words of its declaration (no runtime names)."""
-    point = descriptor.get("point")
-    where = " at "+label(str(point), 40) if isinstance(point, str) else ""
-    return {"start": "Prompt (start work)",
-            "boundary": "Steer: join current work"+where,
-            "settle": "Queue: when current work would stop" if point == "would_stop" else "Queue: after current work",
-            "admit": "Admit (runtime order; when it is read is not guaranteed)",
-            "preempt": "Interrupt and send (native)"}.get(mode, label(mode, 40))
+    """Friendly AND canonical vocabulary with the exact declared trigger/idle policy (no runtime guesses)."""
+    evidence = mode_evidence(mode, descriptor)
+    value = lambda key: label(str(evidence[key]), 40) if evidence[key] is not None else "unknown"
+    return (f"{evidence['label']} ({mode}) · trigger={value('trigger')} · idle={value('idle')}"
+            + (" · busy=" + value("busy") if evidence["busy"] is not None else ""))
 
 
 def busy(resource):
@@ -1056,7 +1059,7 @@ class Agents:
         if isinstance(queue, list) and queue:  # null: the runtime doesn't show its queue; nothing claimed
             held = [q for q in queue[:64] if isinstance(q, dict)]
             rows.append({"id": "queue", "pin": "bottom", "text": f"Messages · {len(queue)} held by {name}", "style": "dim",
-                         "children": [{"type": "text", "style": "muted", "text": head(plain(f"{q.get('mode') or 'queued'}: {q.get('preview') or ''}"), 300)}
+                         "children": [{"type": "text", "style": "muted", "text": head(plain(f"{mode_label(q['mode'], self.modes(r).get(q['mode'], {})) if q.get('mode') else 'queued (mode unknown)'}: {q.get('preview') or ''}"), 300)}
                                       for q in held], "expanded": False,
                          "menu": [{"label": "Clear queue", "command": "agents.clear_queue", "args": {"resource": rid}}]
                                  if self.supported(r, "clear_queue") else []})
@@ -1082,11 +1085,11 @@ class Agents:
         modes = self.modes(r)
         composing = bool(modes and r.get("available") and not ended(r))
         if composing:
-            names = {"start": "start", "boundary": "steer", "settle": "follow-up", "admit": "admit (weaker)",
-                     "preempt": "interrupt and send"}
             # admit stays available to agents and the API (agents.send mode admit), not as a chip for the human (mockup).
-            options = [{"label": "auto", "value": "auto"}] + [
-                {"label": names.get(m, m), "value": m} for m in modes if m not in ("start", "admit")]
+            options = [{"label": "auto (select declared mode)", "value": "auto"}] + [
+                {"label": mode_label(m, modes[m]), "value": m} for m in modes if m not in ("start", "admit")]
+            rows.append({"id": "delivery-modes", "type": "text", "pin": "bottom", "style": "dim",
+                         "text": "Delivery · " + " / ".join(mode_label(m, d) for m, d in modes.items())})
             rows.append({"type": "composer", "id": "compose", "pin": "bottom", "text": "Message " + name,
                          "command": "agents.compose", "args": {"resource": rid, "caps_rev": caps(r).get("rev"),
                                                                    "inventory_rev": self.invocation_inventory(r)[0],
@@ -1690,30 +1693,64 @@ class Agents:
         with self.send_timing.trace(inherited=_timing) as timing:
             return self._send_mode(r, mode, text, timing)
 
+    def send_origin(self):
+        """Classify the bound caller, not message args. UI means a declared interactive connection, not personhood.
+
+        Agent association uses the same resource principal facts as coordination policy. Missing, shared, delegated
+        or forwarded evidence is unknown; owner principal alone never implies a human. The core still binds all
+        identity fields on the actual effect. Client names are cooperative hello declarations (D8), not credentials.
+        """
+        caller = self.ext.caller() or {}
+        principal = caller.get("principal")
+        if (not isinstance(principal, str) or principal in ("", "undeclared", "owner-unset")
+                or caller.get("actor") != principal or caller.get("initiator") != principal):
+            return {"kind": "unknown"}
+        associated = [rid for rid, resource in self.ext.resources.items() if resource.get("kind") == "agent"
+                      and (resource.get("principal") or agent_facts(resource).get("principal")) == principal]
+        if len(associated) == 1:
+            return {"kind": "agent", "agent": associated[0]}
+        if associated:
+            return {"kind": "unknown"}
+        author = caller.get("author")
+        if not isinstance(author, str):
+            return {"kind": "unknown"}
+        try:
+            clients = self.ext.vqro.call("client.list", {})
+        except (VqroError, EOFError, OSError):
+            return {"kind": "unknown"}
+        rows = clients.get("clients") if isinstance(clients, dict) else None
+        matches = [row for row in rows if isinstance(row, dict) and row.get("actual_author") == author] if isinstance(rows, list) else []
+        if len(matches) != 1 or matches[0].get("actor") != caller.get("actor"):
+            return {"kind": "unknown"}
+        client = matches[0].get("client")
+        return {"kind": "human" if client in ("tui", "opentui", "text") else "tool" if isinstance(client, str) else "unknown"}
+
     def _send_mode(self, r, mode, text, timing):
         if mode not in self.modes(r):
             raise VqroError("this agent does not declare that delivery mode; nothing sent", "unsupported")
         timing.delivery = "d:"+uuid.uuid4().hex
         native = {**self.v0_args(r), "mode": mode, "content": [{"type": "text", "text": text}],
                   "delivery": timing.delivery, "correlation": timing.correlation,
-                  # Identity (principal, actor, initiator) is the core's record of this call (C2); the adapter binds it
-                  # and refuses any supplied value that differs (agent-v0 3.2). Only the classification is ours: a
-                  # claim that a person typed this, rendered as claimed.
-                  "origin": {"kind": "human"},
                   # The human's own words as the user (plain), when the core proves the sender is the owner; otherwise the
                   # adapter frames them with their attribution. Without this, adapters default to a framed rendering.
                   "render": ["user", "attributed_user"]}
         with timing.stage("invoke"):
+            # Include the attribution lookup in the measured send path, including failures before dispatch.
+            # Identity is core-bound; kind/agent are qualified extension classifications, never body claims.
+            native["origin"] = self.send_origin()
             result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.send", "args": native})
         outcome = result.get("outcome", "unknown")
         receipt = (result.get("data") or {}).get("receipt") if isinstance(result.get("data"), dict) else None
         stage = receipt.get("stage") if isinstance(receipt, dict) else None
         detail = RECEIPT_TEXT.get(stage, "acceptance is not settlement: watch agent status" if outcome == "accepted" else
                                   "no runtime acknowledgement" if outcome == "dispatched" else "")
+        evidence = mode_evidence(mode, self.modes(r)[mode], stage)
         with timing.stage("notify"):
-            self.ext.notify(label(MODE_SHORT.get(mode, mode)+": "+outcome+("; "+detail if detail else "")),
+            self.ext.notify(label(mode_label(mode, self.modes(r)[mode])+": "+outcome
+                                  +"; receipt="+(str(stage) if stage is not None else "unknown")
+                                  +("; "+detail if detail else ""), 600),
                             "ok" if outcome in ("accepted", "observed") else "warn")
-        return {**result, "client": {"close": True}}
+        return {**result, "delivery_evidence": evidence, "client": {"close": True}}
 
     def choose_mode(self, r, text=None):
         """Popup of the modes this agent declares; the human picks one. Nothing is sent until then."""
