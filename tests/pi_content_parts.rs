@@ -110,6 +110,48 @@ fn relay74_custom_and_notify_keep_prefix_and_plain_note(){
     let notices=rows(&agent,"notice");assert_eq!(notices.len(),2);assert!(notices.iter().all(|v|v["text"].as_str().unwrap().contains("The full text is in Pi.")));bounded(&agent);
 }
 #[test]
+fn relay74_live_overflow_keeps_native_indices_and_cumulative_call_count(){
+    let mut agent=make();observe(&mut agent,json!({"type":"message_start","message":{"role":"assistant","timestamp":1000,"content":[]}}));
+    let mut complete=Vec::new();
+    for n in 0..350{
+        observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":n,"id":format!("call{n}"),"toolName":"read"}}));
+        let call=call(n,json!({"path":"p".repeat(2048)}));complete.push(call.clone());
+        observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":n,"toolCall":call}}));
+    }
+    fn check(agent:&Agent,total:usize){
+        let value=&rows(agent,"message")[0];let content=value["content"].as_array().unwrap();
+        let ids=content.iter().filter(|b|b["type"]=="toolCall").map(|b|b["id"].as_str().unwrap().trim_start_matches("call").parse::<usize>().unwrap()).collect::<Vec<_>>();
+        assert!(ids.windows(2).all(|pair|pair[0]<pair[1]));assert!(ids.len()<total);
+        let expected=format!("{} more tool calls in this message are not shown here; see Pi.",total-ids.len());
+        let notes=content.iter().filter_map(|b|b["text"].as_str()).filter(|text|text.contains("more tool calls in this message")).collect::<Vec<_>>();
+        assert_eq!(notes,vec![expected.as_str()]);
+        assert!(agent.facts("fixture","fixture")["data"]["agent"]["diagnostics"]["ignored_message_updates"].is_null());bounded(agent);
+    }
+    check(&agent,350);let (bytes,slots)=agent.native_draft_stats().unwrap();assert!(bytes<=512*1024);assert_eq!(slots,350);
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":350}}));
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":350,"delta":"after overflow"}}));
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":350,"content":"after overflow"}}));
+    check(&agent,350);assert_eq!(agent.native_draft_stats().unwrap().1,351);complete.push(json!({"type":"text","text":"after overflow"}));
+    observe(&mut agent,json!({"type":"message_end","message":message(json!(complete))}));check(&agent,350);
+    assert_eq!(rows(&agent,"message")[0]["final"],true);
+}
+#[test]
+fn relay74_native_draft_caps_are_visible_and_clear_on_end_and_epoch(){
+    let mut agent=make();
+    let parts=vec![json!({"type":"text","text":""});4096];
+    observe(&mut agent,json!({"type":"message_start","message":message(json!(parts))}));
+    let (bytes,count)=agent.native_draft_stats().unwrap();assert!(bytes<=512*1024);assert_eq!(count,4096);
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":4096}}));
+    let snapshot=rows(&agent,"message");assert!(snapshot[0]["content"].as_array().unwrap().iter().any(|b|b["text"]=="This message is too large to keep updating here; see Pi."));
+    assert!(agent.native_draft_stats().unwrap().0<=512*1024);bounded(&agent);
+    observe(&mut agent,json!({"type":"message_end","message":message(json!([{"type":"text","text":"done"}]))}));assert!(agent.native_draft_stats().is_none());
+    let mut source=message(json!([call(0,json!({}))]));source["content"][0]["id"]=json!("x".repeat(600*1024));
+    observe(&mut agent,json!({"type":"message_start","message":source}));
+    assert!(agent.native_draft_stats().unwrap().0<=512*1024);
+    assert!(rows(&agent,"message").iter().any(|value|value["content"].as_array().unwrap().iter().any(|b|b["text"]=="This message is too large to keep updating here; see Pi.")));
+    agent.new_session_epoch();assert!(agent.native_draft_stats().is_none());bounded(&agent);
+}
+#[test]
 fn relay74_metadata_only_notice_suffix_reserves_exact_encoded_boundary(){
     for unit in ["x", "\u{0}", "\"", "\n"]{
         let mut agent=make();

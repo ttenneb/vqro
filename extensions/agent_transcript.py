@@ -242,6 +242,8 @@ def preview_parts(block):
     text = block.get("text", "")
     if not isinstance(text, str):
         return "", None
+    if block.get("_display_note") is True:
+        return "", text.strip() or None
     shown, wire = block.get("_preview_shown"), text.encode()
     if type(shown) is not int or not 0 <= shown <= len(wire):
         return text, None

@@ -4,7 +4,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use vqro::limits::encoded_bytes;
 const PREFIX_BYTES:usize=48*1024;
 const MIN_PART_BYTES:usize=256;
-const OMIT_NOTE_BYTES:usize=256;
+const OMIT_NOTE_BYTES:usize=384; // Both counted notes, including their display-only markers and worst-case counts.
 
 fn size(bytes:usize)->String{if bytes<1024{format!("{bytes} bytes")}else{format!("{} KB",bytes.div_ceil(1024))}}
 fn shown_size(bytes:usize)->String{if bytes<1024{format!("{bytes} bytes")}else{format!("{} KB",bytes/1024)}}
@@ -16,13 +16,13 @@ fn prefix(text:&str,budget:usize)->usize{
 }
 fn source(block:&Value)->(String,usize,&'static str){
     let tool=block["type"]=="toolCall";
-    let (text,label)=if tool && block.get("_preview_bytes").is_none(){
+    let (text,label)=if tool && block.get("_preview_bytes").is_none() && block.get("_source_bytes").is_none(){
         (serde_json::to_string(&block["arguments"]).unwrap_or_default(),"Tool arguments")
     }else if let Some(text)=block["text"].as_str(){
         let shown=block["_preview_shown"].as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|text.is_char_boundary(*n));
         (text[..shown.unwrap_or(text.len())].to_owned(),if tool{"Tool arguments"}else if block["type"]=="thought"{"Thinking"}else{"Text"})
     }else{(block.to_string(),"Content")};
-    let bytes=block["_preview_bytes"].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(text.len());
+    let bytes=block["_source_bytes"].as_u64().or_else(||block["_preview_bytes"].as_u64()).and_then(|n|usize::try_from(n).ok()).unwrap_or(text.len());
     (text,bytes,label)
 }
 fn fitted_end(text:&str,budget:usize,cost:impl Fn(usize)->usize)->usize{
@@ -33,7 +33,7 @@ fn fitted_end(text:&str,budget:usize,cost:impl Fn(usize)->usize)->usize{
 }
 /// Fit a single part, including JSON escaping and its explanatory note, not just its raw UTF-8.
 fn fit_part(block:&Value,budget:usize)->Value{
-    if encoded_bytes(block)<=budget && block.get("_preview_bytes").is_none(){return block.clone();}
+    if encoded_bytes(block)<=budget && block.get("_preview_bytes").is_none() && block.get("_source_bytes").is_none(){return block.clone();}
     let (text,bytes,label)=source(block);
     let tool=block["type"]=="toolCall";
     let base=if tool{
@@ -52,7 +52,7 @@ fn fit_part(block:&Value,budget:usize)->Value{
     // A caller reserves the minimum metadata/note size even for an unusually long name or id.
     candidate(fitted_end(&text,budget,|shown|encoded_bytes(&candidate(shown))))
 }
-fn priority(block:&Value)->u8{match block["type"].as_str(){Some("toolCall")=>0,Some("text")=>1,Some("thought")=>3,_=>2}}
+fn priority(block:&Value)->u8{if block["_stream_limit"]==true{return 0;}match block["type"].as_str(){Some("toolCall")=>1,Some("text")=>2,Some("thought")=>4,_=>3}}
 
 /// Content only; caller already reserved the envelope and small correlation/native witnesses.
 fn fit_parts(blocks:&[Value],budget:usize)->Vec<Value>{
@@ -74,8 +74,8 @@ fn fit_parts(blocks:&[Value],budget:usize)->Vec<Value>{
         }
     }
     let mut out:Vec<_>=selected.into_iter().flatten().collect();
-    if omitted_calls>0{out.push(json!({"type":"text","text":format!("{omitted_calls} more tool calls in this message are not shown here; see Pi.")}));}
-    if omitted_other>0{out.push(json!({"type":"text","text":format!("{omitted_other} more content parts in this message are not shown here; see Pi.")}));}
+    if omitted_calls>0{out.push(json!({"type":"text","_display_note":true,"text":format!("{omitted_calls} more tool calls in this message are not shown here; see Pi.")}));}
+    if omitted_other>0{out.push(json!({"type":"text","_display_note":true,"text":format!("{omitted_other} more content parts in this message are not shown here; see Pi.")}));}
     out
 }
 /// Same mechanism for custom notices and notify text, with their existing envelope/label intact.
@@ -100,7 +100,7 @@ pub fn fit_text(value:&mut Value,label:&str,budget:usize)->bool{
 }
 /// Preserve the entity's shape and correlations; only content parts compete for its remaining space.
 pub fn fit(value:&mut Value,budget:usize)->bool{
-    let preview=value["content"].as_array().is_some_and(|parts|parts.iter().any(|b|b.get("_preview_bytes").is_some()));
+    let preview=value["content"].as_array().is_some_and(|parts|parts.iter().any(|b|b.get("_preview_bytes").is_some() || b.get("_source_bytes").is_some()));
     if encoded_bytes(value)<=budget && !preview{return false;}
     let blocks=value["content"].as_array().cloned().unwrap_or_default();
     value["content"]=json!([]);value["incomplete"]=json!(["content"]);

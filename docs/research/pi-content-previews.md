@@ -8,8 +8,9 @@ was a display/storage limit, not filtering by the agent or model. The bridge mus
 parts even when one part is large.
 
 Keep **one message entity**, with its existing ordered `content` list. This preserves the message identity, origin,
-native timestamps, typed-delta indices and transcript model. Splitting every part into a new entity would change
-all of those concerns unnecessarily. The fitter reserves compact tool-call representations first, then text, other
+native timestamps and transcript model. Typed native indices belong to a separately bounded working draft, not
+its fitted display list (which can omit slots in the pathological case). Splitting every part into a new entity
+would change the item model unnecessarily. The fitter reserves compact tool-call representations first, then text, other
 content and finally thinking. Allocation priority never changes the published native order.
 
 - An oversized part keeps a grapheme-safe beginning and a plain note describing its original UTF-8 byte size,
@@ -29,6 +30,12 @@ content and finally thinking. Allocation priority never changes the published na
   always the ordinary-language note. Typed deltas count unseen bytes without
   appending that note to the content or retaining another unbounded native document. Native end content can replace
   the preview with a freshly fitted prefix.
+- Only the current started assistant has a native working draft: at most 512 KiB encoded and 4096 native slots.
+  It retains native order/indices and prefix plus byte-count records, never generated display notes. Prefixes can
+  shrink further under draft byte pressure; native identities/slots are never silently flattened. Beyond either
+  cap, the draft freezes and the projection explicitly says `This message is too large to keep updating here;
+  see Pi.` The refusal note is reserved before other display parts. End, a new assistant start, epoch change or
+  native exit clears the draft. A full native end still projects its own observed message, not the frozen draft.
 
 `extensions/agent_transcript.py` renders only preview **notes**, outside independently bounded thinking/text folds.
 Tool calls still render through their separate tool entities in Activity, never duplicated in the message body.
@@ -43,15 +50,18 @@ custom messages and native `notify` text use the same single-text fitter. A rest
 small, unambiguously joined tool input before refitting output. No native history/RPC replay is introduced.
 
 The 60 KiB entity envelope, `ENTITY_TOTAL`, entity count, journal record/log limits and history loader's byte/count
-window remain unchanged. Old history can still fall out of the normal bounded tail; this change is not a full-history
+window remain unchanged. The working draft has the independent finite cap above; it is not a retained history
+mirror, and generated counts/suffixes never re-enter native delta input. Old history can still fall out of the normal bounded tail; this change is not a full-history
 or full-tool-output retention promise. Existing tool execution-result omission handling is otherwise unchanged.
 
 ## Regression evidence
 
 - `tests/pi_content_parts.rs`: live and file-restored reproduction, text/thinking priority without reordering,
   200 large tool calls, a single huge call, exact counted pathological overflow, multi-byte/combining/ZWJ and
-  escaped prefixes, custom/notify notes, repeated-message journal limits, old-jargon absence and deltas after clipping.
+  escaped prefixes, exact escaped notice budgets after metadata removal, custom/notify notes, repeated-message
+  journal limits, old-jargon absence, deltas after clipping, live cumulative call overflow, and native draft caps/clear.
 - `tests/test_pi_content_previews.py`: thinking/text/tool-argument cut notes outside folds without duplicating
-  Activity, custom/notify cut notes outside the notice line limit, invalid UTF-8 byte offsets ignored.
+  Activity, exactly-once text/thinking/notice rendering, custom/notify cut notes outside the notice line limit,
+  generated overflow/capacity notes outside folds, and invalid UTF-8 byte offsets ignored.
 - Existing Pi state/history/custom-message suites guard correlation, native time witnesses, joined inputs and
   history-window behavior.

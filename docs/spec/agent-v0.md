@@ -713,15 +713,20 @@ current completion, nor adopts an unmatched legacy full update as a start. A leg
 an identity-free update unknown, not permission to guess another target. Full-message updates retain their normal identity path. An update without a retained open
 assistant (or with an unsupported/invalid delta) is ignored and marks item coverage incomplete; the optional
 `data.agent.diagnostics.ignored_message_updates` is a saturating bridge-lifetime refusal count, absent when zero.
-Native partial JSON argument fragments remain unknown argument objects until the final toolcall event. These
-are observed-output normalization/diagnostics, not a change to model input or inferred sender evidence.
+Native partial JSON argument fragments remain unknown argument objects until the final toolcall event. The
+current assistant's native working draft is independently bounded to 512 KiB encoded /4096 native slots; large
+text/argument sources retain prefixes plus byte counts, never generated display notes. Thus live minimum-form
+overflow does not change subsequent native indices or cumulative omission counts. Capacity refusal freezes the
+draft with an explicit plain note; end, a new assistant start, epoch change or process exit clears it. The journal
+bounds are unchanged. These are observed-output normalization/diagnostics, not model input or sender evidence.
 
 **Pi display previews.** An oversized message keeps one entity and its content order. Tool calls and text reserve
 space before thinking; shortened parts carry a grapheme-safe beginning (at most 48 KiB) and a plain size/open-in-Pi
 note. A tool-argument preview has `arguments: null`, never invented parsed arguments. Adapter-derived optional
 `_preview_bytes` and `_preview_shown` count original/prefix UTF-8 bytes, not native token usage; the note is also in
 `text` for viewers unaware of these fields. The bundled transcript shows these notes outside its independently
-bounded folds, but still renders tools only from their separate Activity entities. Hundreds of compact calls can
+bounded folds exactly once (stripping suffixes only in render-time copies), but still renders tools only from
+their separate Activity entities. Generated `_display_note` blocks similarly stay outside body folds. Hundreds of compact calls can
 share a message; if even minimum representations cannot fit, a visible counted note identifies the excess calls.
 Custom/notify text and restored messages use the same fitter. Entity/journal/history limits and explicit tail
 coverage remain in force; no full native-history retention is claimed. See `../research/pi-content-previews.md`.

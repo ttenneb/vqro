@@ -62,6 +62,14 @@ class ContentPreviews(unittest.TestCase):
                       "_preview_shown": len(prefix.encode())}
             self.assertEqual(sum(t.count(note) for t in texts(agent_transcript.entity_rows("notice", "n", notice))), 1)
 
+    def test_generated_overflow_and_capacity_notes_are_visible_once_outside_folds(self):
+        for note in ["123 more tool calls in this message are not shown here; see Pi.",
+                     "This message is too large to keep updating here; see Pi."]:
+            block = {"type": "text", "text": note, "_display_note": True}
+            rows = self.render([{"type": "text", "text": "body line\n" * 2000}, block])
+            self.assertEqual([row.get("text") for row in rows].count(note), 1)
+            self.assertEqual(agent_transcript.content_rows([block])[0]["text"], "")
+
     def test_invalid_byte_offsets_are_not_used(self):
         for shown in [-1, 1, 999, True, "0"]:
             self.assertEqual(agent_transcript.preview_notices({"content": [{"type": "thought", "text": "界", "_preview_shown": shown}]}), [])
