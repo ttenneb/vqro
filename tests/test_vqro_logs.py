@@ -14,15 +14,56 @@ import vqro_logs as logs
 
 class RecorderSDKTests(unittest.TestCase):
     def test_private_fields_rejected_and_identifiers_bounded(self):
-        emitter = logs.Emitter._test(lambda record: True)
+        records = queue.Queue()
+        emitter = logs.Emitter._test(lambda record: records.put(record) or True)
+        self.addCleanup(emitter.close)
         self.assertFalse(emitter.try_emit({"kind": "message.send", "text": "SECRET"}))
         self.assertFalse(emitter.try_emit({"kind": "message.send", "delivery": "x" * 257}))
         self.assertTrue(emitter.try_emit({"kind": "message.send", "delivery": "private"}))
-        with emitter._lock:
-            value = emitter._queue.popleft()
-        self.assertNotIn("private", value.values() if False else json.dumps(value["writer"] if "writer" in value else {}))
+        value = json.loads(records.get(timeout=1))
+        self.assertEqual(value["delivery"], "private")
         self.assertNotIn("writer", value)
         self.assertEqual(value["source_seq"], 3)
+
+    def test_mutation_after_offer_cannot_change_the_bounded_wire(self):
+        entered, release, delivered = threading.Event(), threading.Event(), threading.Event()
+        records = []
+        def write(record):
+            event = json.loads(record)
+            if event["source_seq"] == 1:
+                entered.set()
+                release.wait(2)
+            else:
+                records.append(record)
+                delivered.set()
+            return True
+        emitter = logs.Emitter._test(write)
+        self.addCleanup(emitter.close)
+        self.assertTrue(emitter.try_emit({"kind": "message.send"}))
+        self.assertTrue(entered.wait(1))
+        event = {"kind": "slow.step", "parent": {"kind": "request", "id": "id", "epoch": "epoch", "endpoint": "endpoint", "provenance": "asserted"}, "durations": {"write": 2}}
+        self.assertTrue(emitter.try_emit(event))
+        event["parent"]["text"] = "SECRET" * 4000
+        event["durations"]["argv"] = ["SECRET"] * 4000
+        release.set()
+        self.assertTrue(delivered.wait(1))
+        self.assertLessEqual(len(records[0]), logs.CAP)
+        self.assertNotIn(b"SECRET", records[0])
+
+    def test_queue_condition_contention_drops_and_advances_sequence(self):
+        emitter = logs.Emitter._test(lambda record: True)
+        self.addCleanup(emitter.close)
+        results = []
+        with emitter._wake:
+            thread = threading.Thread(target=lambda: results.append(emitter.try_emit({"kind": "message.send"})))
+            thread.start()
+            thread.join(.2)
+            immediate = not thread.is_alive()
+        thread.join(1)
+        self.assertTrue(immediate, "wake lock contention must not delay the caller")
+        self.assertEqual(results, [False])
+        self.assertEqual(emitter.dropped, 1)
+        self.assertTrue(emitter.try_emit({"kind": "message.send"}))
 
     def test_stalled_worker_does_not_block_offer(self):
         entered, release = threading.Event(), threading.Event()
@@ -43,7 +84,7 @@ class RecorderSDKTests(unittest.TestCase):
 
     def test_failed_send_is_not_replayed_on_new_event(self):
         seen = []
-        emitter = logs.Emitter._test(lambda record: seen.append(record["source_seq"]) or len(seen) > 1)
+        emitter = logs.Emitter._test(lambda record: seen.append(json.loads(record)["source_seq"]) or len(seen) > 1)
         self.assertTrue(emitter.try_emit({"kind": "message.send", "delivery": "lost"}))
         deadline = time.monotonic() + 1
         while emitter.dropped == 0 and time.monotonic() < deadline:

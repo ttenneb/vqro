@@ -1,6 +1,7 @@
 # Bounded nonblocking metadata-only logs.emit SDK.
 import collections
 import json
+import itertools
 import threading
 import time
 import uuid
@@ -18,6 +19,13 @@ DURATIONS = frozenset(("queue", "persist", "temp_sync", "rename", "dir_sync", "a
 
 def _text(value):
     return isinstance(value, str) and 1 <= len(value) <= 256 and len(value.encode("utf-8")) <= 256
+
+
+def _counter_value(counter):
+    # CPython count next/repr are single C operations under the GIL (supported SDK runtime).
+    # Snapshot the standard count representation, not pickle support (which some builds omit).
+    # Stats formatting is off the admission lock and never consults user-controlled objects.
+    return min(2 ** 64 - 1, int(repr(counter).removeprefix("count(").split(",")[0].removesuffix(")")))
 
 
 def _event(value):
@@ -54,6 +62,7 @@ def _event(value):
                 return False
             if any(type(n) is not int or not 0 <= n < 2 ** 32 for n in item.values()):
                 return False
+            result_durations = dict(item)
         elif key == "parent":
             if not isinstance(item, dict) or not item.keys() <= {"kind", "id", "epoch", "endpoint", "boot", "provenance"}:
                 return False
@@ -64,6 +73,7 @@ def _event(value):
                     return False
             if item.get("kind") == "effect" and "boot" not in item:
                 return False
+            result_parent = dict(item)
         else:
             return False
     result = dict(value)
@@ -78,11 +88,11 @@ class Emitter:
         self._hello = dict(hello or {"client": "vqro-diagnostics"})
         self._source = source
         self._instance = uuid.uuid4().hex
-        self._seq = 0
+        self._sequence = itertools.count(1)
+        self._losses = itertools.count(0)
         self._lock = threading.Lock()
         self._queue = collections.deque()
-        self._wake = threading.Condition()
-        self.dropped = 0
+        self._wake = threading.Condition(self._lock)
         self._closed = False
         self._writer = _writer
         self._worker = threading.Thread(target=self._run, name="vqro-log-client", daemon=True)
@@ -95,14 +105,23 @@ class Emitter:
     def _test(cls, writer):
         return cls(None, _writer=writer)
 
+    @property
+    def dropped(self):
+        return _counter_value(self._losses)
+
+    def _drop(self, count=1):
+        for _ in range(count):
+            next(self._losses)
+
     def try_emit(self, value):
+        sequence = min(2 ** 64 - 1, next(self._sequence))
         if not self._lock.acquire(blocking=False):
+            self._drop()
             return False
         try:
-            self._seq = min(2 ** 64 - 1, self._seq + 1)
             event = _event(value)
             if not isinstance(event, dict) or self._closed or len(self._queue) >= 4:
-                self.dropped = min(2 ** 64 - 1, self.dropped + 1)
+                self._drop()
                 return False
             for key in ("stage", "outcome", "error_kind"):
                 if key in event:
@@ -111,17 +130,16 @@ class Emitter:
                         event[key] = "unknown"
             if "provenance" in event and event["provenance"] not in {"asserted", "adapter", "native", "unknown"}:
                 event["provenance"] = "unknown"
-            event.update(source=self._source, source_instance=self._instance, source_seq=self._seq, ts_unix_ms=time.time_ns() // 1_000_000)
+            event.update(source=self._source, source_instance=self._instance, source_seq=sequence, ts_unix_ms=time.time_ns() // 1_000_000)
             raw = json.dumps(event, ensure_ascii=True, separators=(",", ":")).encode() + b"\n"
             if len(raw) > CAP:
-                self.dropped = min(2 ** 64 - 1, self.dropped + 1)
+                self._drop()
                 return False
-            self._queue.append(event)
+            self._queue.append(raw)
+            self._wake.notify()  # Already own the condition's lock; never acquire another caller lock.
+            return True
         finally:
             self._lock.release()
-        with self._wake:
-            self._wake.notify()
-        return True
 
     def _run(self):
         peer, next_attempt, unsupported = None, 0.0, False
@@ -131,10 +149,7 @@ class Emitter:
                     self._wake.wait()
                 if self._closed:
                     return
-            with self._lock:
-                event = self._queue.popleft() if self._queue else None
-            if event is None:
-                continue
+                event = self._queue.popleft()
             if self._writer is not None:
                 try:
                     okay = self._writer(event)
@@ -144,7 +159,7 @@ class Emitter:
                 okay, peer, next_attempt, unsupported = send_event(self._endpoint, self._hello, event, peer, next_attempt, unsupported)
             if not okay:
                 with self._lock:
-                    self.dropped = min(2 ** 64 - 1, self.dropped + 1 + len(self._queue))
+                    self._drop(1 + len(self._queue))
                     self._queue.clear()
 
     def close(self):

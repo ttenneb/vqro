@@ -25,8 +25,8 @@ def send_event(endpoint, hello, event, peer, next_attempt, unsupported):
             if "ability/vqro.logs.emit@1" not in info.get("provides", []):
                 peer.close()
                 return False, None, next_attempt, True
-        notification = {"jsonrpc": "2.0", "method": "logs.emit", "params": event}
-        peer.sendall(json.dumps(notification, separators=(",", ":")).encode() + b"\n")
+        # Immutable validated params; never reserialize a caller's nested containers on this worker.
+        peer.sendall(b'{"jsonrpc":"2.0","method":"logs.emit","params":' + event.rstrip(b"\n") + b"}\n")
         return True, peer, next_attempt, unsupported
     except Exception:
         if peer is not None:
