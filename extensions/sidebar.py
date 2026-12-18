@@ -1336,8 +1336,8 @@ if "binding/sidebar-toggle" in ext.entries:
     ext.apply([{"op": "delete", "key": "binding/sidebar-toggle"}], "sidebar: migrate binding")
 ext.contribute({
     "view/sidebar": {"kind": "panel", "title": "sidebar", "items": [{"type": "text", "text": "no content: the sidebar extension is starting or stopped"}]},
-    "view/sidebar.view": {"kind": "panel", "title": "Sidebar view", "items": [{"type": "text", "text": "no content: the sidebar extension is stopped"}]},
-    "view/sidebar.search": {"kind": "panel", "title": "Search the sidebar", "items": [{"type": "text", "text": "no content: the sidebar extension is stopped"}]},
+    "view/sidebar.view": {"kind": "panel", "title": "Sidebar view", "items": [{"type": "text", "text": "No live content available; inspect extension status."}]},
+    "view/sidebar.search": {"kind": "panel", "title": "Search the sidebar", "items": [{"type": "text", "text": "No live content available; inspect extension status."}]},
     "binding/sidebar.toggle": {"key": "s", "command": "sidebar.toggle", "label": "toggle sidebar"},
     "menu/sidebar.toggle": {"where": "status", "label": "sidebar", "icon": ICON["sidebar"], "command": "sidebar.toggle", "order": 10},
     "menu/sidebar.blocked": {"where": "status", "label": "", "view": "sidebar.status", "command": "sidebar.toggle", "order": 5},

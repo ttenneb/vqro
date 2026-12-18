@@ -90,15 +90,28 @@ def show_cmd(args):
     raise VqroError("needs `resource` or `view`", "invalid")
 
 
+TAB_CONTEXT = ("layout", "tab_path", "tab_index")
+
+
 def tab_target(args):
+    """The tab a tab command acts on, from its invocation context.
+
+    A missing argument and a stale selection are different mistakes: say which one it is."""
     ctx = args.get("context") or {}
-    if "tab_path" not in ctx:
-        raise VqroError("no tab here", "invalid")
+    missing = [name for name in TAB_CONTEXT if name not in ctx]
+    if missing:
+        names = ", ".join("context." + name for name in missing)
+        raise VqroError(f"missing {names}: run this from a tab (its menu or a key in it), or pass "
+                        "context {layout, tab_path, tab_index}", "invalid")
     key = f"layout/{ctx['layout']}"
     root = copy.deepcopy(ext.value(key))
-    tabs = node_at(root, ctx["tab_path"]) if root else None
+    if root is None:
+        raise VqroError(f"layout {ctx['layout']!r} does not exist", "conflict")
+    tabs = node_at(root, ctx["tab_path"])
     if not tabs or "tabs" not in tabs:
-        raise VqroError("that tab is gone", "conflict")
+        raise VqroError("that tab is gone: the layout changed since it was selected", "conflict")
+    if not isinstance(ctx["tab_index"], int) or not 0 <= ctx["tab_index"] < len(tabs["tabs"]):
+        raise VqroError("that tab is gone: the layout changed since it was selected", "conflict")
     return key, ctx.get("layout_version"), root, tabs, ctx["tab_index"]
 
 

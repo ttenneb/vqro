@@ -570,7 +570,7 @@ def timer():
 
 
 ext.contribute({
-    "view/workspaces.switch": {"kind": "panel", "title": "Switch workspace", "items": [{"type": "text", "text": "no content: the workspaces extension is stopped"}]},
+    "view/workspaces.switch": {"kind": "panel", "title": "Switch workspace", "items": [{"type": "text", "text": "No live content available; inspect extension status."}]},
     "binding/workspaces.switch": {"key": "w", "command": "workspaces.switch", "label": "switch workspace"},
     # Each window names the workspace it shows (its layout's title), from its own context.
     "menu/workspaces.current": {"where": "status", "label": "", "label_context": "layout_title",

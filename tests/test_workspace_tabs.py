@@ -156,6 +156,34 @@ class WorkspaceTabs(unittest.TestCase):
             self.mods["tabs"]["show"]("new", "new tab")
             self.assertNotEqual(apply.call_args.kwargs.get("durability"), "deferred", "tab creation must remain durable")
 
+    def test_tab_commands_name_a_missing_context_argument_and_separate_a_stale_selection(self):
+        target = self.mods["tabs"]["tab_target"]
+        with self.assertRaises(VqroError) as missing:
+            target({"context": {"layout": "main"}})
+        self.assertEqual(missing.exception.kind, "invalid")
+        self.assertIn("missing context.tab_path, context.tab_index", str(missing.exception))
+        self.assertNotIn("no tab here", str(missing.exception))
+        with self.assertRaises(VqroError) as none:
+            target({})
+        self.assertIn("missing context.layout, context.tab_path, context.tab_index", str(none.exception))
+        for stale in ({"layout": "main", "tab_path": [0], "tab_index": 0},      # not a tabs node
+                      {"layout": "main", "tab_path": [1], "tab_index": 7}):     # index past the tabs
+            with self.assertRaises(VqroError) as gone:
+                target({"context": stale})
+            self.assertEqual(gone.exception.kind, "conflict", stale)
+            self.assertIn("that tab is gone", str(gone.exception))
+        with self.assertRaises(VqroError) as layout:
+            target({"context": {"layout": "nope", "tab_path": [1], "tab_index": 0}})
+        self.assertEqual(layout.exception.kind, "conflict")
+        self.assertIn("layout 'nope' does not exist", str(layout.exception))
+        self.assertEqual(target({"context": {"layout": "main", "tab_path": [1], "tab_index": 0}})[4], 0)
+
+    def test_declared_placeholder_text_does_not_claim_the_extension_is_stopped(self):
+        for name in ("workspaces.switch", "sidebar.view", "sidebar.search"):
+            text = " ".join(i.get("text", "") for i in self.core.value("view/" + name)["items"])
+            self.assertNotIn("stopped", text, name)
+            self.assertIn("No live content available", text, name)
+
     def test_sidebar_switch_defers_but_sidebar_structure_stays_durable(self):
         self.core.apply([{"op": "set", "key": "layout/other", "value": {"view": "term-r0"}}], "setup")
         with mock.patch.object(self.core, "apply", wraps=self.core.apply) as apply:
