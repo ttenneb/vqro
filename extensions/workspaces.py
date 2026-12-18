@@ -31,6 +31,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, views_in, spawn_shell  # noqa: E402
+from vqro_command_args import required_string
 from vqro_views import title  # noqa: E402
 from vqro_process import background_kwargs  # noqa: E402
 from vqro_scratch import CLAIM, FirstShell, clear_moot_claim, empty as scratch_empty, new_shell_hint, shell_tree, unconfirmed_notice
@@ -416,7 +417,7 @@ def set_project_dir(args):
     return result
 
 
-@ext.command("workspaces.add", "Add a workspace folder, creating one level if missing (args: text = folder path or new name)",
+@ext.command("workspaces.add", 'Add a workspace folder, creating one level if missing (args: text or path). Example: {"path":"./project"}',
              input="Folder path, or a new folder name")
 def add(args):
     raw = (args.get("text") or args.get("path") or "").strip()
@@ -453,7 +454,7 @@ def add(args):
 
 @ext.command("workspaces.remove", "Remove a workspace and its tabs (args: path; files and running programs untouched)")
 def remove(args):
-    path = norm(args.get("path") or "")
+    path = norm(required_string(args, "path"))
 
     # The workspace's own layout and its worktrees' layouts.
     item = next((w for w in last_data[0] if norm(w["path"]) == path), {})
@@ -486,9 +487,9 @@ def remove(args):
     ext.retrying(attempt)
 
 
-@ext.command("workspaces.open", "Switch to a workspace's tabs, creating them with a shell there (args: path)")
+@ext.command("workspaces.open", 'Switch to a workspace folder, creating tabs with a shell there (args: path). Example: {"path":"./project"}')
 def open_workspace(args):
-    path = norm(args.get("path") or "")
+    path = norm(required_string(args, "path"))
     if not os.path.isdir(path):
         raise VqroError(f"not a folder: {path}", "invalid")
     result, _ = open_layout(layout_name(path), path, folder_title(path), args)
@@ -497,7 +498,7 @@ def open_workspace(args):
 
 @ext.command("workspaces.shell", "Open a new shell tab in a workspace, switching to it (args: path)")
 def shell(args):
-    path = norm(args.get("path") or "")
+    path = norm(required_string(args, "path"))
     if not os.path.isdir(path):
         raise VqroError(f"not a folder: {path}", "invalid")
     name = layout_name(path)
@@ -533,7 +534,7 @@ def switcher():
     return {"title": "Switch workspace", "items": items}
 
 
-@ext.command("workspaces.switch", "Choose a workspace to switch to (opens a popup)")
+@ext.command("workspaces.switch", 'Choose a workspace to switch to (opens a popup). Example: {}')
 def switch_cmd(args):
     ext.publish("workspaces.switch", switcher())
     return {"client": {"popup": {"view": "workspaces.switch", "width": 52}}}

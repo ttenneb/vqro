@@ -1,5 +1,6 @@
 """Default extension glue over fake public RPC, not a real-core conformance claim."""
 import copy
+import json
 import os
 from pathlib import Path
 import sys
@@ -69,13 +70,14 @@ class FakeExtension:
                                 'identity_reservations': {'max_entries': 4096, 'max_entry_bytes': 2048}}
         self.cache_lock = threading.RLock()
         self.vqro = FakeRPC(self, available=available)
-        self.handlers = {}
+        self.handlers, self.titles = {}, {}
         self.listeners = []
         self.logs = []
 
     def command(self, name, title):
         def register(function):
             self.handlers[name] = function
+            self.titles[name] = title
             return function
         return register
 
@@ -107,6 +109,43 @@ class ServiceTests(unittest.TestCase):
         registers = [params for method, params in self.ext.vqro.calls if method == "operational.register"]
         self.assertEqual(registers, [{"name": "coord", "bytes": 4 * 1024 * 1024}])
         self.assertFalse(any(method == "workspace.apply" for method, _ in self.ext.vqro.calls))
+
+    def example(self, name, **bindings):
+        title = self.ext.titles['coord.' + name]
+        self.assertEqual(title, self.ext.titles['coordination.' + name])
+        args = json.loads(title.split(' Example: ', 1)[1])
+        return {key: bindings.get(value[1:], value) if isinstance(value, str) and value.startswith('$') else value
+                for key, value in args.items()}
+
+    def test_registered_trial_examples_round_trip_without_native_execution(self):
+        window = self.callback('inbox.window', self.example('inbox.window'))
+        op = window['epoch'] + ':trial-send'
+        sent = self.callback('inbox.send', self.example('inbox.send', op=op, submission=op))
+        delivery = sent['delivery']
+        row = self.callback('inbox.get', self.example('inbox.get', delivery=delivery))
+        self.assertEqual(row['content'], [{'type': 'text', 'text': 'Finding: see NOTES.md'}])
+        edited = self.callback('inbox.edit', self.example('inbox.edit', op=window['epoch'] + ':trial-edit',
+                                                        delivery=delivery, revision=row['revision']))
+        self.assertEqual(edited['delivery'], delivery)
+        receipt = self.callback('inbox.op', self.example('inbox.op', op=op))
+        self.assertIsNotNone(receipt)
+        self.assertIsNotNone(self.callback('inbox.list', self.example('inbox.list')))
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
+        self.assertIn('not a work report', self.ext.titles['coord.inbox.report'])
+
+    def test_registered_report_example_releases_only_its_original_pull_claim(self):
+        native = self.ext.resources['r1']['data']['agent']
+        native['pull'] = {'points': {'idle': {'precision': 'exact'}}, 'insert': 'user', 'evidence': 'entry'}
+        epoch = self.callback('inbox.window', {})['epoch']
+        self.callback('inbox.reconcile', {'op': epoch + ':consumer', 'agent': 'r1', 'consumer': 'c1', 'records': []})
+        self.callback('scope', {'op': epoch + ':resume', 'scope': 'workspace', 'action': 'resume',
+                                'expect': self.service.engine.scope_preview('workspace')['expect']})
+        sent = self.callback('inbox.send', self.example('inbox.send', op=epoch + ':send', submission=epoch + ':send'))
+        claim = self.callback('inbox.take', {'op': epoch + ':take', 'agent': 'r1', 'consumer': 'c1', 'at': 'idle'})['records'][0]
+        report = self.example('inbox.report', op=epoch + ':report', delivery=sent['delivery'],
+                              claim=claim['claim'], consumer='c1')
+        self.assertEqual(self.callback('inbox.report', report)['state'], 'held')
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
 
     def test_core_callback_principal_not_body_or_label_is_authority(self):
         window = self.callback("inbox.window", {})

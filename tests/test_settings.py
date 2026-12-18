@@ -72,6 +72,13 @@ def actions(detail):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_toggle_names_missing_and_unknown_options(self):
+        module = load()
+        for args, message in (({}, 'missing extension or tui'), ({'tui': 'not-an-option'}, 'invalid tui')):
+            with self.assertRaises(Exception) as error:
+                module['toggle'](args)
+            self.assertIn(message, str(error.exception))
+
     def test_compact_canonical_page_keeps_tabs_and_closed_technical_detail(self):
         module=load(); ext=module["ext"]
         pages=ext.published["settings"]["pages"]

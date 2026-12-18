@@ -105,6 +105,16 @@ class TmuxServerTests(unittest.TestCase):
         self.assertEqual(row["args"], {"instance": "old-instance", "terminals": 3})
         self.assertFalse(self.ext.applied)
 
+    def test_supplied_stop_text_requires_confirmation_fields_and_string_shape(self):
+        for args, text in (({'text': 'STOP 3'}, 'missing instance, terminals'),
+                           ({'text': 3, 'instance': 'old-instance', 'terminals': 3}, 'invalid text')):
+            with self.assertRaises(m.VqroError) as error:
+                self.server.stop(args)
+            self.assertEqual(error.exception.kind, 'invalid')
+            self.assertIn(text, str(error.exception))
+        self.assertFalse(self.ext.applied)
+        self.assertFalse(any(action == 'stop' for action, _ in self.server.calls))
+
     def test_wrong_text_count_or_instance_rejects_before_mutation(self):
         for args in [{"text": "yes", "instance": "old-instance", "terminals": 3},
                      {"text": "STOP 3", "instance": "replacement", "terminals": 3},

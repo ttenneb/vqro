@@ -8,7 +8,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, first_tabs, node_at, views_in, spawn_shell  # noqa: E402
+from vqro_ext import Extension, VqroError, first_tabs, views_in, spawn_shell  # noqa: E402
+from vqro_command_args import context_fields, required_string, node_at
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
@@ -72,7 +73,7 @@ def open_tab(args):
     return show(f"term-{r['id']}", title_of(r), {"kind": "terminal", "resource": r["id"]}, args)
 
 
-@ext.command("tabs.show", "Show a resource (args: resource, or picked) or view (args: view, title) in a tab")
+@ext.command("tabs.show", 'Show a resource (args: resource, or picked) or view (args: view, title) in a tab. Example: {"view":"term-r0","context":{"layout":"main"}}')
 def show_cmd(args):
     rid = args.get("resource") or args.get("picked")  # `picked`: from a client's resource picker
     if rid:
@@ -83,11 +84,12 @@ def show_cmd(args):
         rid = resource["id"]
         return show(f"term-{rid}", title_of(resource), {"kind": "terminal", "resource": rid}, args)
     if "view" in args:
-        value = ext.value("view/" + args["view"]) or {}
+        view = required_string(args, "view")
+        value = ext.value("view/" + view) or {}  # live-only views need no persisted declaration
         if value.get("kind") == "terminal":
-            return show_cmd({"resource": value["resource"]})
-        return show(args["view"], args.get("title") or args["view"], None, args)
-    raise VqroError("needs `resource` or `view`", "invalid")
+            return show_cmd(dict(args, resource=value["resource"]))
+        return show(view, args.get("title") or view, None, args)
+    raise VqroError("missing resource or view (or picked from a resource chooser)", "invalid")
 
 
 TAB_CONTEXT = ("layout", "tab_path", "tab_index")
@@ -97,12 +99,7 @@ def tab_target(args):
     """The tab a tab command acts on, from its invocation context.
 
     A missing argument and a stale selection are different mistakes: say which one it is."""
-    ctx = args.get("context") or {}
-    missing = [name for name in TAB_CONTEXT if name not in ctx]
-    if missing:
-        names = ", ".join("context." + name for name in missing)
-        raise VqroError(f"missing {names}: run this from a tab (its menu or a key in it), or pass "
-                        "context {layout, tab_path, tab_index}", "invalid")
+    ctx = context_fields(args, *TAB_CONTEXT)
     key = f"layout/{ctx['layout']}"
     root = copy.deepcopy(ext.value(key))
     if root is None:
@@ -167,7 +164,7 @@ CLOSE_CONFIRM = "tabs.close-confirm"
 
 
 @ext.command("tabs.close", "Close a tab and stop its programs (asks first while something is running; args: keep = "
-             "close only, they keep running; closing the last tab opens a new shell)")
+             'close only, they keep running; closing the last tab opens a new shell). Example: {"keep":true,"context":{"layout":"main","tab_path":[1],"tab_index":0}}')
 def close_tab(args):
     """Close ends what it closes (human feedback batch 6), like panes.close: the tab's programs stop and the tab
     closes. One popup lists everything still running first. Programs another tab still shows, and ended ones, are

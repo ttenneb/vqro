@@ -11,21 +11,23 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, node_at, replace_at, views_in, spawn_shell  # noqa: E402
+from vqro_ext import Extension, VqroError, replace_at, views_in, spawn_shell  # noqa: E402
 
+from vqro_command_args import context_fields, required_string, node_at
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, graceful, guard_close_ops, stop, terminal_target, title, view_resource
 
 ext = Extension("panes", event_types=["entries", "resource", "resource.removed"])
 
 
 def target(args):
-    ctx = args.get("context") or {}
-    if "path" not in ctx or "layout" not in ctx:
-        raise VqroError("no pane here", "invalid")
+    ctx = context_fields(args, "layout", "path")
     key = f"layout/{ctx['layout']}"
     root = ext.value(key)
-    if root is None or node_at(root, ctx["path"]) is None:
-        raise VqroError("that pane is gone", "conflict")
+    if root is None:
+        raise VqroError(f"layout {ctx['layout']!r} does not exist", "conflict")
+    pane = node_at(root, ctx["path"])
+    if pane is None or (ctx.get("view") and pane.get("view") != ctx["view"]):
+        raise VqroError("that pane is gone or moved: the layout changed since it was selected", "conflict")
     return ctx, key, ctx.get("layout_version"), root
 
 
@@ -51,7 +53,9 @@ def split(args):
 @ext.command("panes.rename", "Rename a pane (args: text; empty resets)", input="Pane name")
 def rename(args):
     ctx, key, ver, root = target(args)
-    view = ctx.get("view")
+    view = ctx.get("view") or node_at(root, ctx["path"]).get("view")
+    if not view:
+        raise VqroError("selected node is not a view pane", "invalid")
     vkey = f"view/{view}"
     v = dict(ext.value(vkey) or {})
     text = (args.get("text") or "").strip()
@@ -223,6 +227,10 @@ def arrange(args):
     ctx, key, ver, root = target(args)
     root = copy.deepcopy(root)
     scope = scope_of(ctx)
+    if scope:
+        group = node_at(root, ctx["tab_path"])
+        if not group or not 0 <= ctx["tab_index"] < len(group.get("tabs", [])):
+            raise VqroError("that tab is gone: the layout changed since it was selected", "conflict")
     found = units(node_at(root, scope), scope)
     path = ctx["path"]
     here = next((i for i, p in enumerate(found) if path[:len(p)] == p), None)
@@ -294,7 +302,7 @@ def break_out(args):
     root, group, t = tab_group(root, ctx)
     # A terminal's tab gets the automatic name tabs.open would give, so it can show the program's title.
     resource = ext.resources.get(ctx.get("resource") or "")
-    name = title(resource, ext.resources) if resource and ctx.get("kind") == "terminal" and "title" not in (ext.value(f"view/{ctx['view']}") or {}) else None
+    name = title(resource, ext.resources) if resource and ctx.get("kind") == "terminal" and "title" not in (ext.value(f"view/{ctx.get('view')}") or {}) else None
     group["tabs"].insert(t + 1, {"title": name or ctx.get("title") or "pane", "node": node})
     group["active"] = t + 1
     ext.apply([{"op": "set", "key": key, "value": root, "expect": ver}], "panes: break out")
@@ -354,9 +362,7 @@ def resize(args):
 
     A step is relative, so it applies to the newest layout (retried on a concurrent change) as long as the same pane
     is still at that path: repeated keys (binding `repeat`) arrive faster than the client sees each result."""
-    ctx = args.get("context") or {}
-    if "path" not in ctx or "layout" not in ctx:
-        raise VqroError("no pane here", "invalid")
+    ctx = context_fields(args, "layout", "path")
     axis = RESIZE_AXIS.get(args.get("dir"))
     if axis is None:
         raise VqroError("resize left, right, up or down", "invalid")
@@ -454,22 +460,25 @@ def layout(args):
 
 @ext.command("panes.kill", "Kill the program in a pane")
 def kill(args):
-    ctx = args.get("context") or {}
+    ctx = context_fields(args, "resource", "kind")
     # Panels may name the resource they show (agent panels); only a terminal pane's program is killed.
-    if not ctx.get("resource") or ctx.get("kind") != "terminal":
+    if ctx.get("kind") != "terminal":
         raise VqroError("no program here", "invalid")
     return ext.vqro.call("resource.kill", {"resource": ctx["resource"]})
 
 
 @ext.command("panes.show", "Show another resource in a pane (args: picked)")
 def show(args):
-    ctx = args.get("context") or {}
-    vkey = f"view/{ctx.get('view')}"
-    v = dict(ext.value(vkey) or {})
-    if v.get("kind") != "terminal" or not args.get("picked"):
-        raise VqroError("pick a terminal for a terminal pane", "invalid")
+    picked = required_string(args, "picked")
+    ctx = context_fields(args, "view")
+    vkey = f"view/{ctx['view']}"
     ext.fresh()
-    resource, result = terminal_target(ext, args["picked"])
+    v = dict(ext.value(vkey) or {})
+    if not v:
+        raise VqroError("that pane is gone: the view no longer exists", "conflict")
+    if v.get("kind") != "terminal":
+        raise VqroError("pick a terminal for a terminal pane", "invalid")
+    resource, result = terminal_target(ext, picked)
     if resource is None:
         return result
     v["resource"] = resource["id"]

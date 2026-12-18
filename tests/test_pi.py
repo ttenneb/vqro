@@ -25,6 +25,14 @@ class PiTests(unittest.TestCase):
     def native(self):
         return [(m, p) for m, p in self.core.calls if m == "resource.spawn"]
 
+    def test_registered_trial_example_launches_only_the_fake_runtime(self):
+        args = json.loads(self.core.titles['pi.new'].split(' Example: ', 1)[1])
+        self.assertEqual(args, {'runtime': 'pi', 'cwd': './project'})
+        result = self.command('new', **args)
+        self.assertEqual(result['agent'], 'r2')
+        self.assertEqual(len(self.native()), 1)
+        self.assertEqual(self.native()[0][1]['cwd'], './project')
+
     def test_defaults_and_owned_launcher_only(self):
         self.assertEqual(self.core.value(SETTINGS), DEFAULTS)
         self.assertEqual(self.core.value("binding/pi.new")["key"], "a")

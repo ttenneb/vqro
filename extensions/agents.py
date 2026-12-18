@@ -11,6 +11,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from vqro_command_args import context_fields, required
 from vqro_ext import Extension, VqroError, views_in
 from vqro_display import label, plain
 from vqro_views import ended, unknown_since
@@ -555,13 +556,13 @@ class Agents:
         self.tier1_lock = threading.Lock()
         self.tier1_dirty = self.tier1_publishing = False
         ext.command("agents.status", "Report a tier-1 agent's state for its terminal (args: terminal, app, state, seq, facts?)")(self.report_status)
-        for name, fn, title in [("list", self.list_agents, "Show agents"), ("show", self.show, "Show an agent in a tab"),
+        for name, fn, title in [("list", self.list_agents, "Show agents"), ("show", self.show, 'Show an agent in a tab (resource or context.resource). Example: {"resource":"r2"}'),
                                 ("bind", self.bind, "Bind an agent to an existing agent view (args: view, resource)"),
                                 ("child_view", self.child_view, "Open an observed child's endpoint or read-only scoped view"),
                                 ("config", self.settings, "Agent settings and commands (popup)"),
-                                ("configure", self.configure, "Change an agent setting (args: id, value)"),
+                                ("configure", self.configure, 'Change a declared agent setting (args: resource, id, value; inspect agents.config first). Example: {"resource":"r2","id":"model","value":"p/b"}'),
                                 ("command", self.command, "Run an agent command (args: name, text?)"),
-                                ("send", self.send, "Send literal data in a declared delivery mode (args: mode?, text?)"),
+                                ("send", self.send, 'Send literal data in a declared delivery mode (args: resource, mode?, text?; omitted mode opens chooser; inspect caps first). Example: {"resource":"r2","mode":"start","text":"Hello"}'),
                                 ("compose", self.compose, "Submit the message box, including explicit slash invocation intent"),
                                 ("view", self.set_view, "Show, summarise or hide parts of an agent pane (args: set, value)"),
                                 ("stop", self.stop, "Stop an agent: kill its bridge terminal and the runtime in it (asks first)"),
@@ -1269,8 +1270,10 @@ class Agents:
         return command
 
     def agent(self, args, op=None, inspect=False):
-        context = args.get("context") or {}
+        context = context_fields(args)
         rid = args.get("resource") or context.get("resource")
+        if rid is not None and not isinstance(rid, str):
+            raise VqroError("invalid resource: expected an agent resource id", "invalid")
         target = context.get('view')
         # Only a producer's displayed-resource marker denotes an explicit selection.
         # Popup ids and origin ids can legally equal any publicly bound pane id.
@@ -1291,9 +1294,11 @@ class Agents:
                     raise VqroError('current agent view binding is unavailable; nothing sent', 'unavailable')
                 # Persisted CURRENT presentation wins over baked menu args and captured context.
                 rid = current['resource']
+        if not rid:
+            raise VqroError("missing resource or context.resource: choose an agent pane or pass its resource id", "invalid")
         resource = self.ext.resources.get(rid)
         if not resource or resource.get("kind") != "agent":
-            raise VqroError("choose an agent pane or an agent from Agents", "invalid")
+            raise VqroError(f"agent resource {rid!r} is no longer available; select an agent again", "conflict")
         if not inspect and (not resource.get("available", False) or resource.get("state") != "live"):
             raise VqroError("agent is unavailable; nothing sent", "unavailable")
         if op and not self.supported(resource, op):
@@ -1556,7 +1561,7 @@ class Agents:
                     self.stop_popup(r, declared, host, args.get('expect_identity'))
                 raise VqroError(f"{name} {rid}: what a graceful stop covers changed since you confirmed; confirm again. "
                                 "Nothing sent.", "stale")
-            native = {"v": 0, "covers": covers, **({"caps_rev": args["caps_rev"]} if type(args["caps_rev"]) is int else {})}
+            native = {"v": 0, "covers": covers, **({"caps_rev": args["caps_rev"]} if type(args.get("caps_rev")) is int else {})}
             result = self.stop_effect("resource.invoke", {"resource": rid, "op": "agent.stop", "args": native}, auto)
             outcome = result.get("outcome", "unknown")
             what = {"accepted": "stop accepted; it is ended only when the runtime reports its end",
@@ -1986,12 +1991,14 @@ class Agents:
 
     def answer_v0(self, r, args):
         """agent.respond with the request's epoch and revision: a stale answer is refused by the adapter."""
+        required(args, "request")
         request = next((q for q in self.requests_v0(r) or [] if q["request"] == args["request"]), None)
         if request is None:
             raise VqroError("that request is no longer pending; nothing sent", "not_found")
         epoch = agent_facts(r).get("epoch")
         if not isinstance(epoch, str) or type(request.get("revision")) is not int:
             raise VqroError("this request has no epoch or revision to answer against; nothing sent", "invalid")
+        required(args, "epoch", "revision")
         if (args.get("epoch"), args.get("revision")) != (epoch, request["revision"]):
             # An answer is consent to the question shown: a revised or re-issued request is shown again, never
             # answered with the old choice (agent v0 section 5).
@@ -2159,6 +2166,7 @@ class Agents:
         return {"client": {"popup": {"view": target, "width": 76}}}
 
     def configure(self, args):
+        required(args, "id", "value")
         self.ext.fresh()
         r = self.agent(args, "configure")
         entry = next((c for c in advertised(r, "config") if c["id"] == args.get("id")), None)

@@ -1211,7 +1211,11 @@ def pages_cmd(args):
 
 @ext.command("sidebar.kill", "Kill a terminal's program (args: resource)")
 def kill(args):
-    return ext.vqro.call("resource.kill", {"resource": args["resource"]})
+    from vqro_command_args import required_string
+    resource = required_string(args, "resource")
+    if resource not in ext.resources:
+        raise VqroError(f"resource {resource!r} no longer exists", "conflict")
+    return ext.vqro.call("resource.kill", {"resource": resource})
 
 
 @ext.command("sidebar.worktrees", "Worktree listing options (args: key = limit | changed_only | hide_detached, value)")

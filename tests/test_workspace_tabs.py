@@ -1,5 +1,6 @@
 """Workspaces own their tabs: one layout per workspace, layout settings, sidebar tabs. No sockets/processes."""
 import copy
+import json
 import os
 from pathlib import Path
 import runpy
@@ -21,7 +22,7 @@ class Core:
 
     def __init__(self, *_, **__):
         self.entries, self.live, self.resources, self.handlers = {}, {}, {}, {}
-        self.inputs = {}
+        self.inputs, self.titles = {}, {}
         self.cache_lock = threading.RLock()
         self.calls, self.notes, self.next_id = [], [], 1
         self.vqro, self.name = self, "fake"
@@ -38,7 +39,7 @@ class Core:
     def apply(self, ops, note, *, durability=None):
         candidate = copy.deepcopy(self.entries)
         for op in ops:
-            if "expect" in op and op["expect"] != candidate.get(op["key"], {}).get("version", 0):
+            if op.get("expect") is not None and op["expect"] != candidate.get(op["key"], {}).get("version", 0):
                 raise VqroError("changed", "conflict")
             if op["op"] == "delete":
                 candidate.pop(op["key"], None)
@@ -76,6 +77,7 @@ class Core:
     def fresh(self): pass
     def command(self, name, title=None, input=None):
         self.inputs[name] = input
+        self.titles[name] = title
         return lambda fn: self.handlers.setdefault(name, fn)
     def on_event(self, fn): return fn
     def publish(self, view, content): self.live[view] = copy.deepcopy(content)
@@ -177,6 +179,61 @@ class WorkspaceTabs(unittest.TestCase):
         self.assertEqual(layout.exception.kind, "conflict")
         self.assertIn("layout 'nope' does not exist", str(layout.exception))
         self.assertEqual(target({"context": {"layout": "main", "tab_path": [1], "tab_index": 0}})[4], 0)
+
+    def test_required_pane_context_is_invalid_but_a_stale_selection_is_conflict(self):
+        for name in ('split', 'rename', 'close', 'swap', 'rotate', 'break', 'move', 'resize', 'layout'):
+            with self.subTest(name=name):
+                with self.assertRaises(VqroError) as error:
+                    self.core.invoke('panes.' + name, {})
+                self.assertEqual(error.exception.kind, 'invalid')
+                self.assertIn('missing context.layout, context.path', str(error.exception))
+        for context, field in (({'layout': 1, 'path': []}, 'layout'),
+                               ({'layout': 'main', 'path': '1'}, 'path'),
+                               ({'layout': 'main', 'path': [True]}, 'path')):
+            with self.assertRaises(VqroError) as error:
+                self.mods['panes']['target']({'context': context})
+            self.assertEqual(error.exception.kind, 'invalid')
+            self.assertIn('invalid context.' + field, str(error.exception))
+        for context in ({'layout': 'missing', 'path': []}, {'layout': 'main', 'path': [99]},
+                        {'layout': 'main', 'path': [2], 'view': 'different'}):
+            with self.assertRaises(VqroError) as error:
+                self.mods['panes']['target']({'context': context})
+            self.assertEqual(error.exception.kind, 'conflict')
+        self.assertFalse(self.spawns())
+
+    def test_missing_command_arguments_are_named_before_effects(self):
+        for command, field in (('sidebar.kill', 'resource'), ('panes.show', 'picked'),
+                               ('panes.kill', 'context.resource'), ('workspaces.open', 'path'),
+                               ('workspaces.shell', 'path'), ('workspaces.remove', 'path')):
+            with self.subTest(command=command):
+                with self.assertRaises(VqroError) as error:
+                    self.core.invoke(command, {})
+                self.assertEqual(error.exception.kind, 'invalid')
+                self.assertIn('missing ' + field, str(error.exception))
+        self.assertFalse(self.spawns())
+
+    def test_tab_context_shape_errors_are_not_stale_selections(self):
+        for field, value in (('layout', 2), ('tab_path', '1'), ('tab_path', [-1]),
+                             ('tab_index', True), ('tab_index', '0')):
+            ctx = {'layout': 'main', 'tab_path': [1], 'tab_index': 0, field: value}
+            with self.assertRaises(VqroError) as error:
+                self.mods['tabs']['tab_target']({'context': ctx})
+            self.assertEqual(error.exception.kind, 'invalid')
+            self.assertIn('invalid context.' + field, str(error.exception))
+
+    def test_trial_registration_examples_execute_on_private_fixtures(self):
+        # These are the examples callers see in command.list, not a parallel recipe.
+        self.core.resources['r0'] = {'id': 'r0', 'kind': 'terminal', 'state': 'live', 'argv': ['sh']}
+        for name in ('workspaces.add', 'workspaces.open', 'workspaces.switch', 'tabs.show', 'tabs.close'):
+            with self.subTest(name=name):
+                title = self.core.titles[name]
+                args = json.loads(title.split(' Example: ', 1)[1])
+                if name in ('workspaces.add', 'workspaces.open'):
+                    # The documented path is an illustrative existing folder, never a live effect.
+                    self.assertEqual(args['path'], './project')
+                    args['path'] = self.a
+                self.core.invoke(name, args)
+        self.assertEqual(self.core.live['workspaces.switch']['title'], 'Switch workspace')
 
     def test_declared_placeholder_text_does_not_claim_the_extension_is_stopped(self):
         for name in ("workspaces.switch", "sidebar.view", "sidebar.search"):

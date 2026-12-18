@@ -172,6 +172,11 @@ class TmuxServer:
         if "text" not in args:
             # Palette invocation first opens the normal panel's explicit input action.
             return {"client": {"popup": {"view": "tmux-server", "width": 74}}}
+        missing = [key for key in ('instance', 'terminals') if key not in args]
+        if missing:
+            raise VqroError('missing ' + ', '.join(missing) + ': use the observed confirmation fields', 'invalid')
+        if not isinstance(args['text'], str):
+            raise VqroError('invalid text: expected the confirmation string', 'invalid')
         n = observed["terminals"]
         if args.get("instance") != observed["instance"] or args.get("terminals") != n:
             raise VqroError("Server instance or terminal count changed; confirm again. No stop submitted.", "conflict")

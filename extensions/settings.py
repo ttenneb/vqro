@@ -871,8 +871,12 @@ def toggle(args):
         return ext.invoke("vqro.extension.disable" if on else "vqro.extension.enable", {"name": name})
     if "tui" in args:
         t = tui()
-        t[args["tui"]] = not t[args["tui"]]
-        ext.apply([{"op": "set", "key": TUI, "value": t, "expect": ext.version(TUI)}], "settings: interface")
+        name = args["tui"]
+        if not isinstance(name, str) or name not in t or type(t[name]) is not bool:
+            raise VqroError("invalid tui: choose a declared boolean client option", "invalid")
+        t[name] = not t[name]
+        return ext.apply([{"op": "set", "key": TUI, "value": t, "expect": ext.version(TUI)}], "settings: interface")
+    raise VqroError("missing extension or tui", "invalid")
 
 
 @ext.command("settings.prefix", "Set the client prefix key (args: value or text)", input="Prefix key (e.g. C-g)")

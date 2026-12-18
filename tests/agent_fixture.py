@@ -12,7 +12,7 @@ class FakeCore:
         self.strict_render = True  # agents.Agents: a render bug raises in tests instead of becoming an error row
         self.cache_lock = threading.RLock()
         self.entries, self.resources, self.handlers, self.live = {}, {}, {}, {}
-        self.inputs = {}
+        self.inputs, self.titles = {}, {}
         self.providers = {"other": {"name": "other", "capabilities": {"agent."+op: {} for op in OPS}}}
         self.calls, self.notices, self.transactions = [], [], []
         self.vqro = self
@@ -72,6 +72,7 @@ class FakeCore:
         def register(fn):
             self.handlers[name] = fn
             self.inputs[name] = input
+            self.titles[name] = title
             return fn
         return register
 

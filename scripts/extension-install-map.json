@@ -633,6 +633,10 @@
       "destination": "vqro_transport.py"
     },
     {
+      "source": "extensions/vqro_command_args.py",
+      "destination": "vqro_command_args.py"
+    },
+    {
       "source": "extensions/vqro_views.py",
       "destination": "vqro_views.py"
     },

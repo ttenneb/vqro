@@ -28,6 +28,34 @@ COMMANDS = (
 )
 
 
+# Small checked onboarding recipes in the existing title field, not a competing wire schema.
+# Dollar values are observations to substitute, never literal reusable operation identifiers.
+TRIAL_HELP = {
+    'inbox.window': ('Read epoch for fresh unique op/submission ids', {}),
+    'inbox.send': ('Send a work report as content; replace $op/$submission with fresh window.epoch + unique suffix; '
+                   'to is an observed agent id; inspect declared modes and exact grants first',
+                   {'op': '$op', 'submission': '$submission', 'to': 'r1', 'mode': 'start',
+                    'content': [{'type': 'text', 'text': 'Finding: see NOTES.md'}]}),
+    'inbox.list': ('List visible pending records (bounded page)', {'limit': 10}),
+    'inbox.get': ('Inspect one observed delivery, including revision and stage', {'delivery': '$delivery'}),
+    'inbox.op': ('Inspect the original operation before considering recovery; never replay uncertainty', {'op': '$op'}),
+    'inbox.edit': ('Edit only a still-pending delivery; use fresh $op and observed $delivery/$revision',
+                   {'op': '$op', 'delivery': '$delivery', 'expect': '$revision',
+                    'content': [{'type': 'text', 'text': 'Updated finding: see NOTES.md'}]}),
+    'inbox.report': ('Consumer delivery evidence, not a work report; use inbox.send for findings. '
+                     'Only report an observed claim/stage; released returns an unsupplied claim',
+                     {'op': '$op', 'delivery': '$delivery', 'claim': '$claim', 'consumer': '$consumer', 'stage': 'released'}),
+}
+
+
+def command_title(name):
+    title = 'Coordination: ' + name
+    if name in TRIAL_HELP:
+        description, example = TRIAL_HELP[name]
+        title += '; ' + description + '. Example: ' + json.dumps(example, separators=(',', ':'))
+    return title
+
+
 def callback_context(params):
     """Only core callback attribution, never fields in params.args or a label."""
     principal, actor, author = params.get("principal"), params.get("actor"), params.get("author")
@@ -99,8 +127,8 @@ class CoordinationService:
         # production main defers until register() has received every public ACK.
         for name in COMMANDS:
             handler = lambda args: None  # handle() below serves both spellings with identical caller proof.
-            ext.command("coord." + name, "Coordination: " + name)(handler)
-            ext.command("coordination." + name, "Coordination: " + name)(handler)
+            ext.command("coord." + name, command_title(name))(handler)
+            ext.command("coordination." + name, command_title(name))(handler)
         ext.on_event(self.on_event)
         if not defer_bootstrap:
             self._bootstrap_started = True

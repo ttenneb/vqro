@@ -20,6 +20,32 @@ class AgentsTests(unittest.TestCase):
         self.core = FakeCore()
         self.agents = Agents(self.core)
 
+    def test_missing_agent_target_differs_from_a_stale_target(self):
+        for args, kind, text in (({}, 'invalid', 'missing resource or context.resource'),
+                                 ({'resource': 'gone'}, 'conflict', 'no longer available')):
+            with self.assertRaises(VqroError) as error:
+                self.agents.agent(args)
+            self.assertEqual(error.exception.kind, kind)
+            self.assertIn(text, str(error.exception))
+
+    def test_trial_registration_examples_execute(self):
+        self.declare_settings()
+        for name in ('agents.show', 'agents.configure'):
+            args = json.loads(self.core.titles[name].split(' Example: ', 1)[1])
+            if name == 'agents.configure':
+                self.assertEqual(args, {'resource': 'r2', 'id': 'model', 'value': 'p/b'})
+            self.core.handlers[name](args)
+        native = [p for m, p in self.core.calls if m == 'resource.invoke']
+        self.assertTrue(any(p['op'] == 'agent.configure' for p in native))
+
+    def test_missing_setting_fields_are_named(self):
+        self.declare_settings()
+        for args, field in (({'resource': 'r2'}, 'id'), ({'resource': 'r2', 'id': 'model'}, 'value')):
+            with self.assertRaises(VqroError) as error:
+                self.command('configure', **args)
+            self.assertEqual(error.exception.kind, 'invalid')
+            self.assertIn('missing ' + field, str(error.exception))
+
     def test_message_commands_hint_but_context_and_popup_commands_do_not(self):
         for op in ("prompt", "steer", "follow_up"):
             self.assertEqual(self.core.inputs["agents." + op], "Message")
@@ -746,6 +772,15 @@ class AgentV0Tests(unittest.TestCase):
     def native(self):
         return [(m, p) for m, p in self.core.calls if m.startswith("resource.")]
 
+    def test_registered_literal_send_example_uses_the_declared_mode(self):
+        args = json.loads(self.core.titles['agents.send'].split(' Example: ', 1)[1])
+        self.core.handlers['agents.send'](args)
+        sent = [p for m, p in self.native() if m == 'resource.invoke']
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['op'], 'agent.send')
+        self.assertEqual(sent[0]['args']['content'], [{'type': 'text', 'text': 'Hello'}])
+        self.assertEqual(sent[0]['args']['mode'], 'start')
+
     def test_idle_prompt_sends_start_with_typed_content_and_steer_is_absent_when_undeclared(self):
         self.command("prompt", context={"view": "agents-r2"}, text="go")
         (method, params), = self.native()
@@ -811,7 +846,7 @@ class AgentV0Tests(unittest.TestCase):
         self.command("answer", **shown[("q3", True)])
         with self.assertRaises(VqroError) as caught:
             self.command("answer", resource="r2", request="q1", value=True)
-        self.assertEqual(caught.exception.kind, "stale", "an answer without the shown epoch/revision is never sent")
+        self.assertEqual(caught.exception.kind, "invalid", "missing epoch/revision is malformed, not evidence of a stale selection")
         self.assertEqual([p["args"] for _, p in self.native()], [
             {"v": 0, "request": "q1", "response": {"value": True}, "revision": 2, "epoch": "e7"},
             {"v": 0, "request": "q2", "response": {"choice": "allow_once"}, "revision": 1, "epoch": "e7"},
