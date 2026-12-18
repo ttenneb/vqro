@@ -41,6 +41,8 @@ pub use crate::ui_model::panel::*;
 
 #[derive(Default)]
 pub struct Hits {
+    /// Last rendered viewport, also used to validate a selection before a deferred redraw.
+    pub area: Rect,
     pub rows: Vec<(Rect, usize)>,
     /// Only actually painted spinner cells; checked after overlays for visibility.
     pub spinners: Vec<(u16, u16)>,
@@ -273,7 +275,7 @@ fn badge_style(b: &Value, pal: &Palette) -> Style {
 
 /// Draw the panel into `area`. Keeps the selection visible and returns hit areas.
 pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>) -> Hits {
-    let mut hits = Hits { spinner_frame: st.spinner_frame, ..Default::default() };
+    let mut hits = Hits { area, spinner_frame: st.spinner_frame, ..Default::default() };
     if area.width < 6 || area.height == 0 {
         return hits;
     }
@@ -1060,7 +1062,10 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
             }
         }
     }
-    if kind == "message" || fold(item).is_some() || kind == "separator" || kind == "composer" { return; }
+    if kind == "message" || fold(item).is_some() || kind == "separator" || kind == "composer" {
+        hits.text.identify(row, &r.id, skip);
+        return;
+    }
     let joins = if kind == "text" && item["wrap"] == true && item["format"] != "markdown" {
         super::panel_selection::wrapped_joins(item["text"].as_str().unwrap_or(""), text.width)
     } else { Vec::new() };
@@ -1074,6 +1079,7 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
         let rect = Rect::new(x, row.y + dy, right.saturating_sub(x), 1);
         hits.text.capture(buf, rect, joins.get((dy + skip) as usize).copied().unwrap_or("\n"));
     }
+    hits.text.identify(row, &r.id, skip);
 }
 
 #[allow(clippy::too_many_arguments)]

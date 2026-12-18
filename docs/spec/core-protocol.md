@@ -1751,7 +1751,11 @@ OpenTUI parity is separate. A drag never activates the row it
 started on. Copy uses the rendered text, not source markdown or a row's `copy` override, omitting
 panel borders, scrollbars, message frames and ordinary row icons/buttons. Plain-text wraps join with spaces
 (or no space within a split word), paragraphs and rendered markdown lines with newlines. Selection is limited
-to the current visible pane and clears when its content or viewport changes; dragging does not autoscroll.
+to the current visible pane. Unrelated row updates and spinner animation preserve selections and in-progress
+presses/drags; a live tail does not scroll the selected text away. Rendered lines retain their panel row identity,
+so another row growing above them does not cancel selection. A change to a selected rendered row ends the
+selection with `selection ended: the text changed`. A cancelled press still consumes its
+release, without copying stale text or activating a replacement row. Dragging does not autoscroll.
 Other clients may ignore mouse text selection. Ctrl-C is not a copy binding; an outer terminal's own selection
 can usually be reached with Shift-drag when mouse capture is enabled.
 

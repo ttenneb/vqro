@@ -9,6 +9,9 @@ pub struct Text {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
+    /// Panel row identity and visual line within it; lets unrelated rows grow above a selection.
+    pub row: String,
+    pub part: u16,
     pub rect: Rect,
     pub cells: Vec<(u16, String)>,
     /// Separator from the preceding rendered line: newline, wrapping space, or a split word.
@@ -27,8 +30,15 @@ impl Text {
             x = x.saturating_add(width);
         }
         while cells.last().is_some_and(|(_, s)| s == " ") { cells.pop(); }
-        self.lines.push(Line { rect, cells, join });
+        self.lines.push(Line { row: String::new(), part: 0, rect, cells, join });
         self.lines.sort_by_key(|line| (line.rect.y, line.rect.x));
+    }
+
+    pub fn identify(&mut self, rect: Rect, row: &str, skip: u16) {
+        for line in self.lines.iter_mut().filter(|line| line.rect.y >= rect.y && line.rect.y < rect.bottom()) {
+            line.row = row.into();
+            line.part = skip.saturating_add(line.rect.y - rect.y);
+        }
     }
 
     /// A right-aligned live control covers the tail of a previously drawn row.
@@ -118,6 +128,40 @@ pub struct Selected {
     pub range: Selection,
     pub detail: bool,
     pub view: String,
+}
+
+impl Selected {
+    /// Validate only the rows touched by the gesture, then refresh its unselected surroundings so a drag
+    /// can extend into newly published text. Coordinates, cells and wrapping joins are the copy contract.
+    /// Animation is decoration: retain the captured spinner glyph instead of changing the selection.
+    pub fn refresh(&mut self, current: &Text, spinners: &[(u16, u16)]) -> bool {
+        // A scrollbar may consume previously blank trailing cells without moving any selected text.
+        let same_row = |a: &Line, b: &Line| a.rect.x == b.rect.x && if a.row.is_empty() || b.row.is_empty() {
+            a.rect.y == b.rect.y
+        } else { a.row == b.row && a.part == b.part };
+        let mut current = current.clone();
+        for line in &mut current.lines {
+            let old = self.text.lines.iter().find(|old| same_row(old, line));
+            for (x, symbol) in &mut line.cells {
+                if spinners.contains(&(*x, line.rect.y)) {
+                    if let Some(old) = old.and_then(|old| old.cells.iter().find(|(col, _)| col == x).map(|(_, s)| s))
+                        .filter(|old| crate::ui_model::spinner::FRAMES.contains(&old.as_str())) {
+                        *symbol = old.clone();
+                    }
+                }
+            }
+        }
+        let (a, b) = self.range.ordered();
+        let Some(old) = self.text.lines.get(a.row..=b.row) else { return false };
+        let Some(start) = current.lines.iter().position(|line| same_row(line, &old[0])) else { return false };
+        let Some(new) = current.lines.get(start..start + old.len()) else { return false };
+        if !old.iter().zip(new).enumerate().all(|(i, (old, new))|
+            same_row(old, new) && old.cells == new.cells && (i == 0 || old.join == new.join)) { return false; }
+        self.range.anchor.row = start + self.range.anchor.row - a.row;
+        self.range.head.row = start + self.range.head.row - a.row;
+        self.text = current;
+        true
+    }
 }
 
 /// Wrapping joins paragraphs with newlines, words with spaces, and split long words without added blanks.

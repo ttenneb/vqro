@@ -1483,8 +1483,21 @@ impl App {
             deps.retain(|view, _| values.contains_key(view));
             affected
         };
-        self.panel_selections.retain(|_, selected| !affected.contains(&selected.view));
         self.resync_lazy_panels(Some(&affected));
+        // Events can be followed by mouse release before the next frame. Validate against fresh rendered
+        // cells now, not stale hits, without discarding a gesture for an unrelated row's publication.
+        let selected: Vec<_> = self.panel_selections.iter().filter(|(_, s)| affected.contains(&s.view))
+            .filter_map(|(key, s)| self.hit.panels.get(key).map(|h| (key.clone(), s.view.clone(), h.area))).collect();
+        let icons = Icons::new(if self.ws.safe_mode { None } else { self.ws.entries.get(icons::ENTRY) }, self.nerd_icons());
+        for (key, view, area) in selected {
+            let value = self.panel_value(&view);
+            let mut state = self.pstate.get(&key).cloned().unwrap_or_default();
+            state.prepared = None;
+            self.hold_panel_selection(&key, &mut state);
+            let hits = panel::render(&mut Buffer::empty(area), area, &value, &mut state, false,
+                &Palette::default(), &icons, self.ws.entries.get("doc/settings/tui").and_then(|s| s["key_labels"].as_str()));
+            self.refresh_panel_selection(&key, &hits);
+        }
         affected
     }
 
@@ -3374,15 +3387,31 @@ impl App {
         });
     }
 
-    /// A changed viewport, layout or text must never leave a selection naming different cells.
-    fn highlight_panel(&mut self, key: &str, hits: &panel::Hits, buf: &mut Buffer) {
-        let Some(selected) = self.panel_selections.get(key) else { return };
-        let text = if selected.detail { hits.detail.as_deref().map(|h| &h.text) } else { Some(&hits.text) };
-        if text != Some(&selected.text) {
-            self.panel_selections.remove(key);
-        } else {
-            selected.text.highlight(buf, &selected.range);
+    /// A live tail must not scroll the text out from under a selection (including an unreleased press).
+    fn hold_panel_selection(&self, key: &str, state: &mut panel::State) {
+        if let Some(selected) = self.panel_selections.get(key) {
+            state.manual_scroll = true;
+            if selected.detail {
+                if let Some(detail) = state.detail.as_deref_mut() { detail.manual_scroll = true; }
+            }
         }
+    }
+
+    fn refresh_panel_selection(&mut self, key: &str, hits: &panel::Hits) {
+        let Some(selected) = self.panel_selections.get_mut(key) else { return };
+        let hits = if selected.detail { hits.detail.as_deref() } else { Some(hits) };
+        if !hits.is_some_and(|h| selected.refresh(&h.text, &h.spinners)) {
+            self.panel_selections.remove(key);
+            self.last_panel_press = None;
+            self.message = "selection ended: the text changed".into();
+            // Keep panel_press as a tombstone: release must neither copy stale text nor activate a row.
+        }
+    }
+
+    /// Unrelated rows and animation never invalidate the selected rendered cells.
+    fn highlight_panel(&mut self, key: &str, hits: &panel::Hits, buf: &mut Buffer) {
+        self.refresh_panel_selection(key, hits);
+        if let Some(selected) = self.panel_selections.get(key) { selected.text.highlight(buf, &selected.range); }
     }
 
     fn panel_scroll(&mut self,key:&str,view:&str,pos:Position,up:bool,ctx:Value) {
@@ -4034,6 +4063,7 @@ impl App {
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
                 let mut st = self.pstate.remove(view).unwrap_or_default();
+                self.hold_panel_selection(view, &mut st);
                 st.spinner_frame = self.spinner.frame;
                 let hits = panel::render(f.buffer_mut(), inner, &v, &mut st, focused, pal, icons, self.ws.entries.get("doc/settings/tui").and_then(|s|s["key_labels"].as_str()));
                 self.highlight_panel(view, &hits, f.buffer_mut());
@@ -4210,6 +4240,7 @@ impl App {
             let view = view.to_string();
             let v = self.panel_value(&view);
             let mut st = self.pstate.remove("@popup").unwrap_or_default();
+            self.hold_panel_selection("@popup", &mut st);
             let w = width.max(20).min(area.width);
             // Size to the largest page so switching pages doesn't jump.
             let tallest = (0..panel::page_titles(&v).len().max(1))
@@ -5328,6 +5359,144 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    fn live_selection_app() -> App {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":0,"entries":{
+            "layout/main":{"value":{"view":"p"}},
+            "view/p":{"value":{"kind":"panel","items":[
+                {"type":"text","text":"Working","spinner":true},
+                {"type":"text","text":"alpha beta"},
+                {"type":"text","text":"gamma delta"},
+                {"type":"text","text":"streaming 0"}
+            ]}}
+        }}));
+        draw_test_workspace(&mut app);
+        app
+    }
+
+    fn publish_selection_tail(app: &mut App, seq: u64, changed: bool) {
+        app.on_event_record(&json!({"epoch":"e","seq":seq,"type":"view.content","data":{
+            "view":"p","content":{"items":[
+                {"type":"text","text":"Working","spinner":true},
+                {"type":"text","text":if changed { "changed text" } else { "alpha beta" }},
+                {"type":"text","text":"gamma delta"},
+                {"type":"text","text":format!("streaming {seq}")}
+            ]}
+        }}));
+    }
+
+    #[tokio::test]
+    async fn live_selection_drag_survives_spinner_and_unrelated_publishes() {
+        let mut app = live_selection_app();
+        let line = app.hit.panels["p"].text.lines[1].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x, line.y);
+        // Updates must preserve even the press, before the first drag event arrives.
+        for seq in 1..=4 {
+            assert!(app.spinner.tick(app.spinner.deadline.unwrap()));
+            draw_test_workspace(&mut app);
+            publish_selection_tail(&mut app, seq, false);
+            draw_test_workspace(&mut app);
+            assert!(app.panel_selections.contains_key("p"), "live publish cancelled the press/drag");
+            panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), line.x + 3, line.y + 1);
+        }
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 3, line.y + 1);
+        assert_eq!(app.copied, b"\x1b]52;c;YWxwaGEgYmV0YQpnYW1t\x07");
+        let selected = &app.panel_selections["p"];
+        assert_eq!(selected.text.selected(&selected.range), "alpha beta\ngamm");
+    }
+
+    #[tokio::test]
+    async fn live_selection_survives_an_unrelated_row_growing_above_it() {
+        let mut app = live_selection_app();
+        let line = app.hit.panels["p"].text.lines[1].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x, line.y);
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), line.x + 3, line.y + 1);
+        app.on_event_record(&json!({"epoch":"e","seq":1,"type":"view.content","data":{
+            "view":"p","content":{"items":[
+                {"type":"text","text":"Working\nmore status","wrap":true,"spinner":true},
+                {"type":"text","text":"alpha beta"},
+                {"type":"text","text":"gamma delta"},
+                {"type":"text","text":"streaming 1"}
+            ]}
+        }}));
+        draw_test_workspace(&mut app);
+        let selected = app.panel_selections.get("p").expect("an unrelated row grew above the selection");
+        assert_eq!(selected.text.selected(&selected.range), "alpha beta\ngamm");
+        assert_eq!(selected.text.lines[selected.range.anchor.row].rect.y, line.y + 1);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 3, line.y + 1);
+        assert_eq!(app.copied, b"\x1b]52;c;YWxwaGEgYmV0YQpnYW1t\x07");
+    }
+
+    #[tokio::test]
+    async fn live_selection_drag_extends_into_fresh_text_without_waiting_for_redraw() {
+        let mut app = live_selection_app();
+        let line = app.hit.panels["p"].text.lines[1].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x, line.y);
+        publish_selection_tail(&mut app, 1, false);
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), line.x + 10, line.y + 2);
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 10, line.y + 2);
+        let text = "alpha beta\ngamma delta\nstreaming 1";
+        assert_eq!(app.copied, format!("\x1b]52;c;{}\x07", B64.encode(text)).as_bytes());
+    }
+
+    #[tokio::test]
+    async fn live_selection_multiclick_survives_updates_and_spinner_row_animation() {
+        for row in [0, 1] {
+            let mut app = live_selection_app();
+            let line = app.hit.panels["p"].text.lines[row].rect;
+            for count in 1..=3 {
+                panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x + 3, line.y);
+                panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 3, line.y);
+                if count == 1 { continue; }
+                let before = app.panel_selections["p"].clone();
+                assert!(app.spinner.tick(app.spinner.deadline.unwrap()));
+                draw_test_workspace(&mut app);
+                publish_selection_tail(&mut app, count, false);
+                draw_test_workspace(&mut app);
+                let selected = app.panel_selections.get("p").expect("word/line selection ended on an unrelated update");
+                assert_eq!(selected.range.unit, before.range.unit);
+                assert_eq!(selected.text.selected(&selected.range), before.text.selected(&before.range));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn live_selection_changed_row_ends_with_notice_even_before_redraw() {
+        for redraw in [false, true] {
+            let mut app = live_selection_app();
+            let line = app.hit.panels["p"].text.lines[1].rect;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x, line.y);
+            panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), line.x + 3, line.y + 1);
+            publish_selection_tail(&mut app, 1, true);
+            if redraw { draw_test_workspace(&mut app); }
+            assert!(!app.panel_selections.contains_key("p"));
+            assert_eq!(app.message, "selection ended: the text changed");
+            assert!(app.panel_press.is_some(), "release must not activate a replacement row");
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 3, line.y + 1);
+            assert!(app.copied.is_empty());
+            assert_eq!(app.message, "selection ended: the text changed");
+        }
+    }
+
+    #[tokio::test]
+    async fn live_selection_tail_growth_does_not_scroll_selected_text() {
+        let mut app = live_selection_app();
+        app.ws.entries.get_mut("view/p").unwrap()["follow"] = json!(true);
+        app.invalidate_panel("p");
+        draw_test_workspace(&mut app);
+        let line = app.hit.panels["p"].text.lines[1].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x, line.y);
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), line.x + 3, line.y + 1);
+        let mut items = app.ws.entries["view/p"]["items"].as_array().unwrap().clone();
+        items.extend((0..30).map(|n| json!({"type":"text","text":format!("new transcript row {n}")})));
+        app.on_event_record(&json!({"epoch":"e","seq":1,"type":"view.content","data":{"view":"p","content":{"items":items}}}));
+        assert!(app.panel_selections.contains_key("p"), "tail growth must not cancel the drag before redraw");
+        draw_test_workspace(&mut app);
+        assert!(app.panel_selections.contains_key("p"), "the following viewport must stay put");
+        panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), line.x + 3, line.y + 1);
+        assert_eq!(app.copied, b"\x1b]52;c;YWxwaGEgYmV0YQpnYW1t\x07");
     }
 
     #[tokio::test]
