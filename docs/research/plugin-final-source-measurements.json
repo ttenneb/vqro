@@ -1,7 +1,7 @@
 {
   "v": 1,
   "scope": "source bytes only; not native or release qualification",
-  "pi_testing_source": "remeasured source bytes for cancellable session-owned background testing, atomic expected-generation admission, generation rescheduling and bounded finish; exact identity in assets[].sha256; new content-derived package revision, no native qualification transfer",
+  "pi_testing_source": "remeasured source bytes for session-scoped background testing, fail-closed atomic expected-generation admission, bounded error/rescheduling and cancellable finish; exact identity in assets[].sha256; new content-derived package revision, no native qualification transfer",
   "producer": "scripts/install_observer_assets.py",
   "assets": [
     {
@@ -55,8 +55,8 @@
     },
     {
       "path": "integrations/pi/vqro-testing.ts",
-      "sha256": "a2fb70a5bcbfbd4a77cd46513dc52ad8e7253db4f8930caf56008e70a23e3ce6",
-      "size": 37250,
+      "sha256": "c378309e3c56368500e0641e920e676d85803240889acf35b15602b2d0ac2235",
+      "size": 38190,
       "staged_source_mode": 420,
       "native_asset_mode": 384
     }

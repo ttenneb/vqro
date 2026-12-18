@@ -40,7 +40,7 @@ completion evidence, not a native/prose completion veto. The existing Unix `fcnt
   controls then passed, including layout stability, settings/file-only reasons, pending identity/times and
   unchanged-restart disclosure.
 - New model-free Pi hook/tool controls first failed on duplicate Unit invocation, absent bounded wait and missing
-  diagnostics. **43** plugin tests then passed: exact Unit and Integration completion, timeout, cancellation,
+  diagnostics. **44** plugin tests then passed: exact Unit and Integration completion, timeout, cancellation,
   stuck status reads, changed generation/epoch/run/receipt, legacy metadata and no retry after external uncertainty.
 - Review caught an uncancellable first finish read before the pending-wait phase. Separate RED controls against
   the offered source failed on the missing signal and an already-aborted invocation's dispatch. The correction
@@ -76,11 +76,24 @@ completion evidence, not a native/prose completion veto. The existing Unix `fcnt
 - Recorder admission controls synchronize two observers after the same setup sample: one exact receipt reservation
   wins, the other adopts it under the existing lock. Manual pending/completed attempts are adopted without suite
   dispatch; a generation change between scan and admission supersedes the old request, and G1 claims cannot satisfy
-  or block G2. Interrupted attempts remain unknown barriers, not automatic retries. **60** setup tests pass; the
+  or block G2. Interrupted attempts remain unknown barriers, not automatic retries. **61** setup tests pass; the
   complete testing-Python suite now includes these controls. Explicit/manual Unit retains new-attempt semantics.
 - A held G1 Unit is followed by a G2 change before completion. RED consumed G2 without starting its check. GREEN
   completion refresh schedules/adopts G2 in the background exactly once, while explicit finish stays pending until
   the real G2 receipt is current. No timer or Integration launch is added.
+- Atomic admission lives in Python `extensions/testing_setup.py::SetupStore.admit_unit`, under the existing
+  `fcntl.flock` and process-local RLock; there is no Rust production admission change. The additional two-process
+  control gives each worker its own RLock and uses a real nonblocking kernel flock probe to establish contention
+  while the first worker is held at reservation. Exactly one process starts and one adopts the identical receipt;
+  the synthetic suite-dispatch ledger has one entry. G1 stays alive while G2 reserves separately, and a stale G1
+  process cannot overwrite G2. The negative control disables only flock in those private workers: it deterministically
+  reports `acquired` instead of `blocked` and fails, even though both per-process RLocks remain intact. No sleep or
+  timing threshold establishes success. Both process controls pass with real flock; owned children are reaped.
+- Fault injection makes unavailable locking and transient/recurring admission errors return an error admission
+  before any suite dispatch or generation mutation. Manual best-effort health fallback stays explicit. A held
+  rejected helper reports its recurring fault exactly once and never uses failure as a completion-rescheduling
+  trigger, even when a newer sampled identity is offered. RED previously dispatched unreserved suites and scheduled
+  a second helper; GREEN has zero suite calls and one report/helper.
 - `tests/e2e_testing_finish_gate.py --layout-only` runs a real private fake core and copied extensions with all
   providers disabled, isolated HOME/runtime/socket/state and allowlisted child environments. It records Unit,
   explicitly skips Integration, applies one transaction changing **only a layout key**, and verifies the same
