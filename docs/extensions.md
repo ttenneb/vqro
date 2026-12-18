@@ -201,9 +201,11 @@ checker's already-pending run instead of duplicating it. The helper does not occ
 lane: explicit finish can inspect/join its recorded pending run without waiting for the suite outside `wait_ms`.
 A newly observed ON/OFF/unknown policy reaches public context before any slow Unit work; completed helpers cause
 fresh status reads, never publication of an old receipt as current. Completion callbacks from an earlier Pi
-session are ignored. `session_shutdown`, session replacement and aborted settlement cancel the session's owned
+session are ignored. `session_shutdown` (quit/reload/replacement) and session replacement cancel the session's owned
 status/Unit helpers, await child closure and fence queued reads/publication; adopted external test runs are not
-cancelled. This uses public lifecycle events and one session AbortController, not a new timer. None of this
+cancelled. Background setup runs are session-scoped; turn aborts do not cancel them. Explicit finish reads/waits
+remain cancellable with their turn/tool signal. This uses public lifecycle events and one session AbortController,
+not a new timer. None of this
 acknowledges test completion or relaxes the explicit fresh finish check.
 
 The scheduler passes `--record --automatic EXPECTED_CONTEXT_JSON` to the Unit helper. Under the recorder's existing

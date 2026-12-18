@@ -245,7 +245,7 @@ else:
     await expect(f.finish()).rejects.toThrow("Unit policy UNKNOWN");
   });
 
-  for (const phase of ["status", "unit"]) test(`owned background ${phase} closes on shutdown, session replacement and aborted settlement`, async () => {
+  for (const phase of ["status", "unit"]) test(`owned background ${phase} closes with its session, not an aborted turn`, async () => {
     for (const boundary of ["shutdown", "restart", "abort"]) {
       const root = mkdtempSync(join(tmpdir(), "pi-testing-lifetime-"));
       const ready = join(root, "entered"), script = join(root, "held.py");
@@ -268,7 +268,11 @@ else:
         const queuedFinish = phase === "status" ? f.finish().then(() => "unexpected success", error => String(error)) : undefined;
         if (boundary === "shutdown") await f.emit("session_shutdown", { reason: "reload" });
         else if (boundary === "restart") await f.emit("session_start");
-        else await f.emit("agent_before_settle", { outcome: "aborted", entries: [] });
+        else {
+          await f.emit("agent_before_settle", { outcome: "aborted", entries: [] });
+          expect(process.kill(pid, 0)).toBe(true);
+          await f.emit("session_shutdown", { reason: "quit" });
+        }
         await owned!.catch(() => {});
         expect(() => process.kill(pid, 0)).toThrow();
         if (queuedFinish) expect(await queuedFinish).toContain("testing session stopped");

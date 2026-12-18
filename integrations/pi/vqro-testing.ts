@@ -418,20 +418,17 @@ export function installTesting(pi: any, deps: Dependencies) {
     if (["bash", "edit", "write", "vqro_call", "vqro_run"].includes(event.toolName?.split(".").pop())) await check(ctx, "tool");
   });
   pi.on("agent_before_settle", async (event: any, ctx: any) => {
-    if (event.outcome === "aborted") {
-      await stopLifetime();
-      lifetime = newLifetime();
-      current = undefined;
-      failure = "owned setup testing cancelled with the aborted turn; external runs were not stopped";
-      notice = summary(undefined, failure);
-      reporting = true;
-    } else await check(ctx, "settle");
+    const aborted = event.outcome === "aborted";
+    // Background setup runs are session-scoped; turn aborts do not cancel them.
+    // Native abort may skip this boundary entirely. Only explicit turn-bound reads/waits use ctx.signal.
+    if (!aborted) await check(ctx, "settle", 0, ctx?.signal);
     if (!reporting && !failure) return;
     reporting = false;
-    const content = notice || summary(undefined, failure);
+    const content = aborted ? "Turn aborted; background setup runs continue for this session. No fresh finish approval asserted."
+      : notice || summary(undefined, failure);
     notice = undefined;
     return { entries: [...event.entries, { type: "custom_message", customType: KEY, content, display: true,
-      details: { finish_ok: current?.finish_ok === true, status: current || null, error: failure || null } }] };
+      details: { finish_ok: !aborted && current?.finish_ok === true, status: current || null, error: failure || null } }] };
     // Deliberately no continue field: preserve other plugins' proposals without requesting inference.
   });
   pi.registerTool({

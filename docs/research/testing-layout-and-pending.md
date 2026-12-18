@@ -59,9 +59,20 @@ completion evidence, not a native/prose completion veto. The existing Unix `fcnt
   module's exact SHA-256/size; staging controls first reject the old census, then pass the new bytes. The existing
   content-derived `vqro-plugin-v0-*` producer generates a new package revision; no old receipt or installed/cached
   bytes are rewritten and no native qualification transfers.
-- Follow-up lifecycle barriers hold actual status and Unit children across shutdown/reload, session replacement
-  and aborted settlement. Session-owned cancellation waits for child closure, fences queued callbacks/publication,
-  and leaves an independently held external run alive. First-read cancellation still clears every deadline.
+- Follow-up lifecycle barriers hold actual status and Unit children across shutdown/reload and session replacement.
+  Session-owned cancellation waits for child closure, fences queued callbacks/publication, and leaves an independently
+  held external run alive. First-read cancellation still clears every deadline. **Background setup runs are
+  session-scoped; turn aborts do not cancel them.** The earlier synthetic aborted-settlement cleanup was removed
+  after the owner clarified that ownership: stopping a model turn is not stopping its background setup check.
+- `tests/pi_testing_native_lifecycle.ts` explicitly loads installed Pi 0.87.0 source methods with a controlled
+  low-level agent, without constructing native sessions/auth/model clients. Its six controls call the actual
+  `AgentSession._runAgentPrompt`/`abort`: emitted events are `agent_start`, `agent_end`, `agent_settled`, not a fabricated
+  before-settle event. Held setup children stay alive. Actual `AgentSession.reload`, `AgentSessionRuntime.teardownCurrent`
+  and `dispose` then emit/await `session_shutdown` before invalidation/disposal and prove owned child closure.
+  Source: installed `dist/core/agent-session.js:1078–1104,1608–1618,2603–2623`,
+  `dist/core/agent-session-runtime.js:102–113,296–304`; normal RPC/interactive exits call runtime-host disposal.
+  The public factory type has no separate dispose return hook. Uncatchable process death is not a qualified cleanup
+  guarantee; no watchdog or native abort contract was invented.
 - Recorder admission controls synchronize two observers after the same setup sample: one exact receipt reservation
   wins, the other adopts it under the existing lock. Manual pending/completed attempts are adopted without suite
   dispatch; a generation change between scan and admission supersedes the old request, and G1 claims cannot satisfy
