@@ -8,27 +8,39 @@ pub(crate) const LOG_BYTES:u64=1024*1024;
 // This lock is taken ONLY on a blocking worker, never under the core lock or on an async worker.
 static APPEND:Mutex<()>=Mutex::new(());
 pub(crate) fn append(path:&Path,bytes:&[u8])->io::Result<()> {
-    append_with_open(path,bytes,|path|std::fs::OpenOptions::new().create(true).append(true).open(path))
+    append_to(&PathLog(path),bytes)
 }
 
-/// Same bounded append/rotation, with caller-owned permissions. Defaults above stay unchanged.
-pub(crate) fn append_with_open(path:&Path,bytes:&[u8],open:impl Fn(&Path)->io::Result<std::fs::File>)->io::Result<()> {
+/// One bounded rotation algorithm; a private destination binds all operations to its directory handle.
+pub(crate) trait Destination {
+    fn open(&self)->io::Result<std::fs::File>;
+    fn trim(&self,file:&std::fs::File)->io::Result<()>;
+    fn remove_backup(&self)->io::Result<()>;
+    fn rotate(&self)->io::Result<()>;
+}
+struct PathLog<'a>(&'a Path);
+impl Destination for PathLog<'_> {
+    fn open(&self)->io::Result<std::fs::File> {std::fs::OpenOptions::new().create(true).append(true).open(self.0)}
+    fn trim(&self,file:&std::fs::File)->io::Result<()> {
+        #[cfg(unix)] {file.set_len(LOG_BYTES)}
+        #[cfg(windows)] {let _=file;trim_with_write_handle(self.0)}
+    }
+    fn remove_backup(&self)->io::Result<()> {std::fs::remove_file(self.0.with_extension("log.1"))}
+    fn rotate(&self)->io::Result<()> {std::fs::rename(self.0,self.0.with_extension("log.1"))}
+}
+pub(crate) fn append_to(destination:&impl Destination,bytes:&[u8])->io::Result<()> {
     let _guard=APPEND.lock().unwrap_or_else(|e|e.into_inner());
-    let mut file=open(path)?;
+    let mut file=destination.open()?;
     let mut len=file.metadata()?.len();
     if len>LOG_BYTES {
-        #[cfg(unix)]
-        file.set_len(LOG_BYTES)?;
-        #[cfg(windows)]
-        trim_with_write_handle(path)?;
+        destination.trim(&file)?;
         len=LOG_BYTES;
     }
     if len.saturating_add(bytes.len() as u64)>LOG_BYTES {
         drop(file);
-        let backup=path.with_extension("log.1");
-        match std::fs::remove_file(&backup) {Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e)}
-        std::fs::rename(path,backup)?;
-        file=open(path)?;
+        match destination.remove_backup() {Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e)}
+        destination.rotate()?;
+        file=destination.open()?;
     }
     file.write_all(bytes)
 }

@@ -168,13 +168,21 @@ connection, terminal-history read, runtime stdout/stderr capture or stderr tee i
 All Pi processes selecting that host/root share one active file, one `bridge-timing.log.1` backup (1 MiB each,
 2 MiB total independent of agent count), and a stable empty `bridge-timing.log.lock`. This reuses the client's
 portable interprocess locking plus `ext_log`'s process mutex and bounded rotation, without changing extension-log
-defaults or rotating `serve.log`. Unix files/lock are explicitly 0600 (also repaired before append); newly created
-directories are 0700. Windows files/lock get an explicit TokenUser owner and protected user-only DACL, including
-existing files, with read/write/delete sharing for overlapping writers/readers. The selected directory must be
-user-owned and not writable by other ordinary users. Directory components reject symlinks/reparse points;
-log/backup/lock entries must be regular, user-owned, singly linked files, checked before mutation and again under
-the stable lock. Unix opens use `O_NOFOLLOW`; Windows opens refuse reparse points and verify handle ownership/type
-before changing ACLs. Unsafe destinations are refused without repairing/trimming a linked or foreign target.
+defaults or rotating `serve.log`. New Unix files/lock are explicitly 0600; new directories are 0700.
+The parent-approved legacy permission-repair rule permits **tightening only** on a verified owned, regular,
+single-link file through its opened handle: Unix intersects existing permissions with 0600, never adding a bit.
+Windows creation supplies an explicit TokenUser owner and protected user-only DACL. Existing Windows ACLs are
+never replaced or broadened; entries granting access to other ordinary users are refused. SYSTEM/Administrators
+remain outside the D22 boundary. Handles allow read/write/delete sharing for overlapping writers/readers.
+
+The worker retains **one verified directory handle** (user-owned, not writable by other ordinary users), not a
+pathname trust check followed by independent path-based writes. Directory components reject symlinks/reparse
+points during setup. Every log/backup/lock open, unlink and rotation is relative to that retained handle:
+`openat`/`unlinkat`/`renameat` on Unix; `NtCreateFile` with `RootDirectory` and handle-based disposition/relative
+rename on Windows. Opens refuse leaf links/reparse points and verify regular type, owner and single link before
+mutation. Windows trimming uses the same verified write-capable file handle, never an ordinary path reopen.
+Replacing an ancestor or renaming the selected directory cannot redirect those operations. Unsafe destinations
+are refused without repairing/trimming a linked or foreign target.
 One fixed, payload-free stderr warning per bridge reports a refused path/storage error on the detached worker;
 it is not a timing-line tee and cannot delay native progress. Readers must allow delete sharing
 or close between bounded reads; an incompatible reader can fail rotation and lose diagnostics, never block sending.

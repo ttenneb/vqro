@@ -140,6 +140,22 @@ fn client_log_reuses_existing_rotation_without_renaming_the_core_log() {
     }
 }
 
+#[test]
+fn bridge_directory_swap_keeps_all_operations_on_the_verified_directory() {
+    let root=tempfile::tempdir().unwrap();let selected=root.path().join("selected");std::fs::create_dir(&selected).unwrap();
+    let original=root.path().join("original");
+    let path=selected.join("bridge-timing.log");
+    std::fs::write(&path,vec![b'x';2*crate::ext_log::LOG_BYTES as usize]).unwrap();
+    write_bridge_after_prepare(&path,"vqro: safe fixture",|| {
+        std::fs::rename(&selected,&original).unwrap();std::fs::create_dir(&selected).unwrap();
+        std::fs::write(selected.join("bridge-timing.log"),b"unrelated replacement").unwrap();
+    }).unwrap();
+    assert_eq!(std::fs::read(selected.join("bridge-timing.log")).unwrap(),b"unrelated replacement");
+    assert_eq!(std::fs::read(original.join("bridge-timing.log")).unwrap(),b"vqro: safe fixture\n");
+    assert_eq!(std::fs::metadata(original.join("bridge-timing.log.1")).unwrap().len(),crate::ext_log::LOG_BYTES);
+    assert!(!selected.join("bridge-timing.log.lock").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn bridge_refuses_links_and_unsafe_directories_without_mutating_targets() {
@@ -171,6 +187,18 @@ fn bridge_refuses_links_and_unsafe_directories_without_mutating_targets() {
     let nonregular=root.path().join("nonregular");std::fs::create_dir(&nonregular).unwrap();
     std::fs::create_dir(nonregular.join("bridge-timing.log")).unwrap();
     assert!(write_bridge(&nonregular.join("bridge-timing.log"),"must not write").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn bridge_existing_permission_repair_only_removes_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("bridge-timing.log");
+    std::fs::write(&path,b"existing\n").unwrap();
+    std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o640)).unwrap();
+    write_bridge(&path,"safe line").unwrap();
+    let mode=std::fs::metadata(&path).unwrap().permissions().mode()&0o777;
+    assert_eq!(mode&!0o640,0,"repair must not grant a previously absent permission");assert_eq!(mode,0o600);
 }
 
 #[test]
@@ -223,7 +251,8 @@ fn bridge_multiple_process_writers_share_one_bounded_rotation() {
 #[test]
 fn bridge_lock_and_storage_errors_do_not_wait_on_producer() {
     let root=tempfile::tempdir().unwrap();let path=root.path().join("bridge-timing.log");
-    let lock=private_file::open(&path.with_extension("log.lock"),false).unwrap();lock.lock().unwrap();
+    let directory=private_file::Directory::new(&path).unwrap();
+    let lock=directory.lock_file().unwrap();lock.lock().unwrap();
     let (entered,ready)=mpsc::channel();let (done,finished)=mpsc::channel();
     let sink=Sink::spawn(move |line| {entered.send(()).unwrap();let result=write_bridge(&path,line);done.send(()).unwrap();result});
     let mut reporter=Reporter::new(sink);let now=Instant::now();let trace=Trace::new(Layer::Pi,"fixture");

@@ -69,6 +69,8 @@ impl Sink {
         #[cfg(not(test))]
         let mut warned=false;
         #[cfg(not(test))]
+        let mut bridge=None;
+        #[cfg(not(test))]
         Self::spawn(move |line| {
             // Resolve on this execution host, on the detached worker. A core-host state override
             // is NOT evidence of a shared filesystem. No stderr tee into the repainting bridge PTY.
@@ -79,7 +81,13 @@ impl Sink {
                     .map(|p|p.join("bridge-timing.log")),
             };
             let Some(path) = path else { return Ok(()); };
-            let result=match layer { Layer::Client=>write_client(&path,line), Layer::Pi=>write_bridge(&path,line) };
+            let result=match layer {
+                Layer::Client=>write_client(&path,line),
+                Layer::Pi=>(|| {
+                    if bridge.is_none(){bridge=Some(private_file::Directory::new(&path)?);}
+                    write_bridge_directory(bridge.as_ref().unwrap(),line)
+                })(),
+            };
             if matches!(layer,Layer::Pi) && !warned && result.is_err() {
                 // One fixed warning on this detached worker, never path/exception contents or a timing tee.
                 warned=true;eprintln!("vqro: bridge timing unavailable; diagnostic path or storage refused");
@@ -95,12 +103,17 @@ fn write_client(path:&std::path::Path,line:&str)->std::io::Result<()> {
     lock.lock()?;
     crate::ext_log::append(path,format!("{line}\n").as_bytes())
 }
-fn write_bridge(path:&std::path::Path,line:&str)->std::io::Result<()> {
-    private_file::prepare_parent(path)?;
-    let lock=private_file::open(&path.with_extension("log.lock"),false)?;
-    lock.lock()?;
-    private_file::validate_entries(path)?;
-    crate::ext_log::append_with_open(path,format!("{line}\n").as_bytes(),|path|private_file::open(path,true))
+#[cfg(test)]
+fn write_bridge(path:&std::path::Path,line:&str)->std::io::Result<()> {write_bridge_after_prepare(path,line,||{})}
+#[cfg(test)]
+fn write_bridge_after_prepare(path:&std::path::Path,line:&str,prepared:impl FnOnce())->std::io::Result<()> {
+    let directory=private_file::Directory::new(path)?;prepared();write_bridge_directory(&directory,line)
+}
+fn write_bridge_directory(directory:&private_file::Directory,line:&str)->std::io::Result<()> {
+    directory.validate()?;
+    let lock=directory.lock_file()?;lock.lock()?;
+    directory.validate()?;
+    crate::ext_log::append_to(directory,format!("{line}\n").as_bytes())
 }
 struct Reporter { last: Option<Instant>, suppressed: u64, sink: Sink }
 impl Reporter {
