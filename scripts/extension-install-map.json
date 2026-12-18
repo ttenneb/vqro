@@ -170,7 +170,7 @@
       "destination": "defaults.json"
     },
     {
-      "source": "extensions/gestures.py",
+      "source": "extensions/gestures/main.py",
       "destination": "gestures.py"
     },
     {
@@ -238,7 +238,7 @@
       "destination": "manifests/coordination.json"
     },
     {
-      "source": "extensions/manifests/gestures.json",
+      "source": "extensions/gestures/manifest.json",
       "destination": "manifests/gestures.json"
     },
     {

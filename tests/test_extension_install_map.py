@@ -14,7 +14,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 # Independent approved source moves, NOT read from the production installer map.
 # Reconstruct the former flat inputs for the unchanged legacy shell oracle.
-SOURCE_MOVES = {'icons.py': 'icons/main.py', 'manifests/icons.json': 'icons/manifest.json'}
+SOURCE_MOVES = {
+    'icons.py': 'icons/main.py', 'manifests/icons.json': 'icons/manifest.json',
+    'gestures.py': 'gestures/main.py', 'manifests/gestures.json': 'gestures/manifest.json',
+}
 
 
 def load_installer():
@@ -105,8 +108,11 @@ class ExtensionInstallMap(unittest.TestCase):
                     shutil.copy2(ROOT / source, output)
                 installer.install(ROOT, after, platform=platform)
                 self.assertEqual(tree_with_modes(before), tree_with_modes(after))
-                self.assertNotEqual((after / 'icons.py').read_bytes(), (ROOT / 'extensions/icons.py').read_bytes())
-                self.assertFalse((after / 'icons').exists())
+                for destination, source in SOURCE_MOVES.items():
+                    if source.endswith('/main.py'):
+                        self.assertNotEqual((after / destination).read_bytes(),
+                                            (ROOT / 'extensions' / destination).read_bytes())
+                        self.assertFalse((after / Path(source).parent).exists())
                 rows = installer.inventory(ROOT, platform=platform)
                 self.assertEqual([(r['destination'], r['source']) for r in rows],
                                  sorted((destination, source) for source, destination in expected.items()))
@@ -168,15 +174,19 @@ class ExtensionInstallMap(unittest.TestCase):
     def test_installing_checkout_shim_instead_of_owner_source_breaks_equivalence(self):
         installer = load_installer()
         rows, replacements = installer.plan(ROOT)
-        wrong = [dict(row, source='extensions/icons.py') if row['destination'] == 'icons.py' else row
-                 for row in rows]
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            installer.install(ROOT, root / 'correct')
-            with mock.patch.object(installer, 'plan', return_value=(wrong, replacements)):
-                installer.install(ROOT, root / 'wrong')
-            self.assertNotEqual(tree(root / 'correct'), tree(root / 'wrong'))
-            self.assertEqual((root / 'wrong/icons.py').read_bytes(), (ROOT / 'extensions/icons.py').read_bytes())
+        for destination, source in SOURCE_MOVES.items():
+            if not source.endswith('/main.py'):
+                continue
+            wrong = [dict(row, source='extensions/' + destination) if row['destination'] == destination else row
+                     for row in rows]
+            with self.subTest(destination=destination), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                installer.install(ROOT, root / 'correct')
+                with mock.patch.object(installer, 'plan', return_value=(wrong, replacements)):
+                    installer.install(ROOT, root / 'wrong')
+                self.assertNotEqual(tree(root / 'correct'), tree(root / 'wrong'))
+                self.assertEqual((root / 'wrong' / destination).read_bytes(),
+                                 (ROOT / 'extensions' / destination).read_bytes())
 
     def test_selected_map_rows_do_not_require_or_publish_other_sources(self):
         installer = load_installer()

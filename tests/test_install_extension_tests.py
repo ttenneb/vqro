@@ -152,7 +152,8 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
             self.assertEqual(passed['status'], 'pass', passed)
             self.assertNotIn('Ran 0 tests', passed['evidence'])
             # Fail only installed product bytes, then only an installed test.
-            product = destination / ('icons/main.py' if source_tree and name == 'icons' else modules[0] + '.py')
+            owner = destination / name / 'main.py'
+            product = owner if source_tree and owner.is_file() else destination / (modules[0] + '.py')
             original = product.read_text()
             product.write_text("raise RuntimeError('installed product control')\n" + original)
             failed = run_unit()
@@ -174,6 +175,9 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
 
     def test_gestures_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('gestures', ['gestures'], 7)
+
+    def test_gestures_moved_source_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite('gestures', ['gestures'], 7, source_tree=True)
 
     def test_keys_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('keys', ['keys'], 15)

@@ -19,9 +19,14 @@ class GesturesTests(unittest.TestCase):
         self.ext.entries['binding/other.middle'] = {'version': 1, 'value': {
             'owner': 'other', 'key': 'mouse.middle', 'command': 'other.action'}}
         sys.modules.pop('gestures', None)
-        with patch.object(sdk, 'Extension', return_value=self.ext) as construct:
-            self.mod = importlib.import_module('gestures')
-        self.assertEqual(Path(self.mod.__file__).resolve(), (EXT / 'gestures.py').resolve())
+        caller_path = sys.path[:]
+        try:
+            with patch.object(sdk, 'Extension', return_value=self.ext) as construct:
+                self.mod = importlib.import_module('gestures')
+        finally:
+            sys.path[:] = caller_path
+        source = EXT / 'gestures/main.py' if (EXT / 'gestures/main.py').is_file() else EXT / 'gestures.py'
+        self.assertEqual(Path(self.mod.__file__).resolve(), source.resolve())
         construct.assert_called_once_with('gestures', event_types=['entries'])
         self.ext.run.assert_called_once()
         self.bindings = {k.removeprefix('binding/gestures.'): row['value']

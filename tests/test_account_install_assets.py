@@ -15,7 +15,16 @@ from vqro_packages import package_files, copy_packages
 from extension_layout import install_extensions
 
 
+MOVED_OWNERS = ('icons', 'gestures')
+
+
 class AccountInstallAssets(unittest.TestCase):
+    def assert_owner_code(self, source, destination):
+        for name in MOVED_OWNERS:
+            self.assertFalse((destination / name).exists())
+            self.assertEqual((destination / (name + '.py')).read_bytes(),
+                             (source / name / 'main.py').read_bytes())
+
     def test_windows_preflight_and_copy_share_complete_native_account_inventory(self):
         script=(ROOT/'scripts/dev-install.ps1').read_text(encoding='utf-8')
         self.assertIn("'scripts/install_extensions.py'), '--platform', 'windows', '--check', $extensions",script)
@@ -45,8 +54,7 @@ class AccountInstallAssets(unittest.TestCase):
                 str(ROOT/'extensions')],capture_output=True,text=True,check=True,timeout=10)
             packages = {Path(p) for p in json.loads(listed.stdout)}
             self.assertTrue(packages <= set(copied))
-            self.assertEqual((layout / 'icons.py').read_bytes(), (ROOT / 'extensions/icons/main.py').read_bytes())
-            self.assertFalse((layout / 'icons').exists())
+            self.assert_owner_code(ROOT / 'extensions', layout)
             for relative in packages:
                 self.assertEqual((layout/relative).read_bytes(),(ROOT/'extensions'/relative).read_bytes())
             home=Path(temporary)/'home';home.mkdir()
@@ -98,7 +106,7 @@ class AccountInstallAssets(unittest.TestCase):
                     actual = {path.relative_to(destination) for path in destination.rglob('*') if path.is_file()}
                     self.assertEqual(actual, classes[kind])
                     if Path('icons.py') in actual:
-                        self.assertEqual((destination / 'icons.py').read_bytes(), (source / 'icons/main.py').read_bytes())
+                        self.assert_owner_code(source, destination)
         for include, expected in (
                 (('*.py', 'defaults.json', 'pi_bridge/**'), python_files | {Path('defaults.json')} | set(package_files(source, 'pi_bridge'))),
                 (('*.py', 'defaults.json', 'pi_accounts/**'), python_files | {Path('defaults.json')} | set(package_files(source, 'pi_accounts'))),
@@ -107,6 +115,7 @@ class AccountInstallAssets(unittest.TestCase):
                 destination = Path(temporary) / 'extensions'
                 install_extensions(source, destination, include=include)
                 self.assertEqual({path.relative_to(destination) for path in destination.rglob('*') if path.is_file()}, expected)
+                self.assert_owner_code(source, destination)
 
     @unittest.skipUnless(os.name == 'posix' and shutil.which('bash'), 'Unix shell fixture requires Bash')
     def test_shell_fixture_copy_block_retains_exact_recursive_bridge_inputs(self):
@@ -132,30 +141,36 @@ class AccountInstallAssets(unittest.TestCase):
             for name in ('README.md', 'PROGRAM.md'):
                 self.assertEqual((root / 'ext/pi_bridge' / name).read_bytes(), (source / 'pi_bridge' / name).read_bytes())
 
-    def test_fixture_layout_starts_icons_without_checkout_or_owner_folder(self):
-        with tempfile.TemporaryDirectory(prefix='vq-icons-fixture-') as temporary:
+    def test_fixture_layout_starts_owners_without_checkout_or_owner_folder(self):
+        with tempfile.TemporaryDirectory(prefix='vq-owners-fixture-') as temporary:
             home = Path(temporary)
             destination = home / 'extensions'
             install_extensions(ROOT / 'extensions', destination)
-            self.assertFalse((destination / 'icons').exists())
+            self.assert_owner_code(ROOT / 'extensions', destination)
             control = '''
 import pathlib, runpy, socket, subprocess, sys
 from unittest.mock import Mock, patch
 root = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(root))
 import vqro_ext
-fake = Mock()
-with patch.object(vqro_ext, 'Extension', return_value=fake) as constructor, \\
-     patch.object(socket.socket, 'connect', side_effect=AssertionError('real core effect')), \\
-     patch.object(subprocess, 'Popen', side_effect=AssertionError('real process effect')):
-    module = runpy.run_path(str(root / 'icons.py'), run_name='__main__')
-constructor.assert_called_once_with('icons', event_types=['entries'])
-fake.run.assert_called_once_with()
-fake.apply.assert_not_called()
-assert fake.publish.call_args.args[0] == 'icons'
-assert pathlib.Path(module['__file__']).resolve() == (root / 'icons.py').resolve()
+for name in sys.argv[2:]:
+    fake = Mock()
+    fake.command.side_effect = lambda *a, **kw: lambda f: f
+    fake.on_event.side_effect = lambda f: f
+    with patch.object(vqro_ext, 'Extension', return_value=fake) as constructor, \\
+         patch.object(socket.socket, 'connect', side_effect=AssertionError('real core effect')), \\
+         patch.object(subprocess, 'Popen', side_effect=AssertionError('real process effect')):
+        module = runpy.run_path(str(root / (name + '.py')), run_name='__main__')
+    constructor.assert_called_once_with(name, event_types=['entries'])
+    fake.run.assert_called_once_with()
+    fake.apply.assert_not_called()
+    if name == 'gestures':
+        assert len(fake.contribute.call_args.args[0]) == 5
+    else:
+        assert fake.publish.call_args.args[0] == name
+    assert pathlib.Path(module['__file__']).resolve() == (root / (name + '.py')).resolve()
 '''
-            result = subprocess.run([sys.executable, '-I', '-S', '-B', '-c', control, str(destination)],
+            result = subprocess.run([sys.executable, '-I', '-S', '-B', '-c', control, str(destination), *MOVED_OWNERS],
                 cwd=home, env={'HOME': str(home), 'PATH': os.defpath},
                 capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
@@ -170,7 +185,7 @@ assert pathlib.Path(module['__file__']).resolve() == (root / 'icons.py').resolve
                     preset.write_bytes(existing)
                 install_extensions(ROOT / 'extensions', destination, defaults=False)
                 self.assertEqual(preset.read_bytes() if preset.exists() else None, existing)
-                self.assertEqual((destination / 'icons.py').read_bytes(), (ROOT / 'extensions/icons/main.py').read_bytes())
+                self.assert_owner_code(ROOT / 'extensions', destination)
 
     def test_incomplete_package_refuses_before_copying_any_file(self):
         with tempfile.TemporaryDirectory(prefix='vq-package-missing-') as temporary:

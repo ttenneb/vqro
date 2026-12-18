@@ -57,6 +57,21 @@ class ManifestDepsLint(unittest.TestCase):
             rc = check_manifest_deps.main(["--extensions", os.path.join(check_manifest_deps.ROOT, "extensions")])
         self.assertEqual(rc, 0, out.getvalue())
 
+    def assert_owner_scan(self, name, registered, published, references):
+        root = Path(check_manifest_deps.ROOT) / 'extensions'
+        with patch.object(check_manifest_deps, 'EXT', str(root)):
+            mapped = check_manifest_deps.checkout_inputs()
+            files = check_manifest_deps.sources(name, ['python3', name + '.py'], mapped)
+            self.assertEqual(files, [str(root / name / 'main.py')])
+            self.assertEqual(mapped['manifests/' + name + '.json'], str(root / name / 'manifest.json'))
+            scanned = check_manifest_deps.scan(files, mapped)
+        self.assertEqual(scanned[2], registered)
+        self.assertEqual(scanned[3], published)
+        self.assertTrue(references <= scanned[5])
+
+    def test_gestures_owner_scan_sees_binding_command_references(self):
+        self.assert_owner_scan('gestures', set(), set(), {'client.menu', 'tabs.close', 'tabs.move', 'links.open'})
+
     def test_checkout_map_scans_owner_code_metadata_and_helpers_not_shims(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

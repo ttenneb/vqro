@@ -1,23 +1,19 @@
-#!/usr/bin/env python3
-"""vqro extension: gestures. Right-click opens the pane or tab menu; middle-click closes a tab; dragging a tab
-onto another moves it there; Ctrl-click on a link in a terminal opens it.
-
-Only bindings: clients own mouse mechanics (and whether the mouse is captured at all, a client
-setting), this decides what gestures mean. Remove it and these gestures do nothing; left-click
-focus, tabs, buttons, dragging and the wheel stay, since those are client mechanics.
-"""
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension  # noqa: E402
-
-ext = Extension("gestures", event_types=["entries"])  # no resource events: not used here
-ext.contribute({
-    "binding/gestures.pane-menu": {"key": "mouse.right", "where": "pane", "command": "client.menu", "args": {"where": "pane"}, "label": "pane menu"},
-    "binding/gestures.tab-menu": {"key": "mouse.right", "where": "tab", "command": "client.menu", "args": {"where": "tab"}, "label": "tab menu"},
-    "binding/gestures.tab-close": {"key": "mouse.middle", "where": "tab", "command": "tabs.close", "label": "close tab"},
-    "binding/gestures.tab-drag": {"key": "mouse.drag", "where": "tab", "command": "tabs.move", "label": "move tab"},
-    "binding/gestures.link-open": {"key": "mouse.link", "where": "pane", "command": "links.open", "label": "open link"},
-})
-ext.run()
+# Generated compatibility entry; do not edit.
+import sys as _sys
+_zip = 'python%d%d.zip' % _sys.version_info[:2]
+if _sys.platform == 'win32':
+    _sys.path[:] = [_sys.base_prefix + '/Lib', _sys.base_prefix + '/DLLs',
+                    _sys.base_prefix + '/' + _zip]
+else:
+    _lib = (getattr(_sys, '_stdlib_dir', None) or _sys.base_prefix + '/' +
+            _sys.platlibdir + '/python%d.%d' % _sys.version_info[:2])
+    _sys.path[:] = [_lib, _lib + '/lib-dynload',
+                    _sys.base_prefix + '/' + _sys.platlibdir + '/' + _zip]
+from pathlib import Path as _Path
+_root = _Path(__file__).resolve().parent
+_entry = _root / 'gestures/main.py'
+_sys.path[:0] = [str(p) for p in (_entry.parent, _root / 'sdk', _root / 'shared', _root)]
+__file__ = str(_entry)
+if __name__ == '__main__':
+    _sys.argv[0] = __file__
+exec(compile(_entry.read_bytes(), __file__, 'exec'), globals())

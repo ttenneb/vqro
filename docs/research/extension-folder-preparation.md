@@ -94,3 +94,13 @@ changed-fixture lists and deliberate source/evidence exclusions are recorded in
 `extension-fixture-layout-audit.md`. No package/closure contract was expanded to hide that fixture error.
 Final quick/full gate receipts and review remain separate clean-pin evidence; no live installation or declaration
 migration is part of this source-only pin.
+
+## Slice 5, batch 2: gestures (2026-12-18)
+
+`extensions/gestures/{main.py,manifest.json}` follows the same source-only pattern with unchanged implementation,
+metadata and source modes. The five bindings are inline data, not separate assets. Generated checkout copies,
+map-selected legacy destinations, independent inverse-move oracle and drift/wrong-shim negatives cover gestures
+alongside icons. Source and mapped-installed offline Unit exercise the real seven-test suite with product/test
+poison controls; mocked checkout imports restore the caller's import path. Static scanning checks the mapped
+owner's actual binding command references. Existing fixture selectors and exact input sets remain unchanged;
+mapped-byte and isolated standalone-start controls now include gestures. Final clean-pin gates are separate.
