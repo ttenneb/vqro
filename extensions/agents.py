@@ -1705,13 +1705,18 @@ class Agents:
         if (not isinstance(principal, str) or principal in ("", "undeclared", "owner-unset")
                 or caller.get("actor") != principal or caller.get("initiator") != principal):
             return {"kind": "unknown"}
-        associated = [rid for rid, resource in self.ext.resources.items() if resource.get("kind") == "agent"
-                      and (resource.get("principal") or agent_facts(resource).get("principal")) == principal]
+        # SDK notification threads replace/remove resources and ordinary entries under this same lock.
+        # Copy only immutable identity facts; release before classification or any downstream RPC.
+        with self.ext.cache_lock:
+            bindings = [(rid, resource.get("principal") or agent_facts(resource).get("principal"))
+                        for rid, resource in self.ext.resources.items() if resource.get("kind") == "agent"]
+            owner = self.ext.owner()
+        associated = [rid for rid, tag in bindings if tag == principal]
         if len(associated) == 1:
             return {"kind": "agent", "agent": associated[0]}
         if associated:
             return {"kind": "unknown"}
-        return {"kind": "owner" if principal == self.ext.owner() else "unknown"}
+        return {"kind": "owner" if principal == owner else "unknown"}
 
     def _send_mode(self, r, mode, text, timing):
         if mode not in self.modes(r):

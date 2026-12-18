@@ -61,6 +61,9 @@ application. An exact actual-author join proves which connection declared a name
 cannot select a kind; no client-list lookup is needed. Core still binds principal,
 actor and initiator independently. The owner snapshot can change after observation;
 this classification is evidence at that observation, not an atomic core role proof.
+Agent-principal facts and owner are copied together under the SDK cache lock; later
+notification updates cannot invalidate that local snapshot. It is not a lease on
+future ownership or an atomic check against the eventual native effect.
 
 Coordination inbox separately preserves its admission-time sender and the extension's
 later transport identity; inspect `from` and `origin.sender`, not just the transport

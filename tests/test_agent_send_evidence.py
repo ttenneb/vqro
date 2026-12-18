@@ -74,6 +74,41 @@ class SendEvidenceTests(unittest.TestCase):
         self.assertEqual(Names(self.core.resources, 'r2', 'owner').sender({'role': 'user', 'origin': origin}),
                          ('You', 'you', 'you'))
 
+    def test_binding_snapshot_is_locked_and_survives_notification_update_at_unlock(self):
+        # A deterministic notification hook runs exactly when the cache lock is released: no sleeps or races.
+        self.core.caller_record = dict(principal='p:worker', actor='p:worker', initiator='p:worker')
+        self.core.resources['r9'] = {'id': 'r9', 'kind': 'agent', 'data': {'agent': {'principal': 'p:worker'}}}
+        lock, updated = self.core.cache_lock, []
+        test = self
+        class GuardedResources(dict):
+            def items(resources):
+                test.assertTrue(lock._is_owned(), 'the SDK resource cache must be copied under cache_lock')
+                return super().items()
+        self.core.resources = GuardedResources(self.core.resources)
+        class NotificationOnUnlock:
+            def __enter__(_):
+                lock.acquire()
+            def __exit__(_, *_exc):
+                lock.release()
+                with lock:
+                    # Mutate nested facts, remove an endpoint and change owner after the coherent observation.
+                    self.core.resources['r9']['data']['agent']['principal'] = 'p:replacement'
+                    self.core.resources.pop('r9')
+                    self.core.resources['r10'] = {'id': 'r10', 'kind': 'agent', 'principal': 'p:worker'}
+                    self.core.entries['doc/principals/owner']['value'] = 'p:worker'
+                    updated.append(True)
+        self.core.cache_lock = NotificationOnUnlock()
+        original_owner = self.core.owner
+        def owner():
+            self.assertTrue(lock._is_owned(), 'owner and agent bindings must share the cache observation')
+            return original_owner()
+        with mock.patch.object(self.core, 'owner', side_effect=owner):
+            origin = self.agents.send_origin()
+        self.assertEqual(updated, [True])
+        self.assertEqual(origin, {'kind': 'agent', 'agent': 'r9'}, 'classification must use copied facts, not updated cache')
+        self.assertNotIn('r9', self.core.resources)
+        self.assertEqual(self.native(), [])
+
     def test_send_returns_canonical_mode_declaration_and_current_receipt_without_inventing_stage(self):
         modes = self.core.resources['r2']['data']['agent']['caps']['agent.send']['modes']
         modes['settle'] = {'point': 'would_stop', 'idle': 'start'}
