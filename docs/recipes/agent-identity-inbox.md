@@ -107,15 +107,16 @@ vqro run coordination.inbox.op '{"op":"WINDOW:assignment"}'
 conflict means start that read again, not mutate/retry a send. `get` returns full record
 and `revision` while retained; compact/archived/unknown results may be incomplete.
 Inspect `from`, exact `to` (resource/incarnation/session), `state`, `reason`, `attempt`,
-`result.receipt.stage` and `ordering_predecessor`. Unknown or missing evidence never
+`result.native.stage` (compact initial receipt), later `result.receipt.stage` (typed
+receipt observation), and `ordering_predecessor`. Unknown or missing evidence never
 means "not delivered". `inbox.op` is principal-scoped lookup, not a replay or retry.
 
 Do not call `inbox.take` as a casual read: it is a durable consumer claim tied to a
 qualified native safe point and consumer incarnation. `inbox.report` reports that
 claim's **delivery stage**, not an investigator's work report. See
 [coordination §7](../spec/coordination-v0.md#7-pull-at-safe-points-p5) for consumer integration.
-For assigned work, use an explicit return message; neither idle nor `reports_to`
-sends a report. Exact grants and open inbox gates must be provisioned by the owner.
+For assigned work, use the [explicit return-message/ACK recipe](assigned-work-report.md);
+neither idle nor `reports_to` sends a report. Exact grants and open inbox gates must be provisioned by the owner.
 
 ## Qualification boundary
 
