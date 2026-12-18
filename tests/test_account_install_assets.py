@@ -15,7 +15,7 @@ from vqro_packages import package_files, copy_packages
 from extension_layout import install_extensions
 
 
-MOVED_OWNERS = ('icons', 'gestures', 'themes')
+MOVED_OWNERS = ('icons', 'gestures', 'themes', 'keys')
 
 
 class AccountInstallAssets(unittest.TestCase):

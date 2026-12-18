@@ -113,3 +113,13 @@ paths. The existing runpy-based suite now asserts exact owner/installed provenan
 offline Unit have product/test poison controls. Mapped static scanning sees `themes.apply`, `themes.accent` and
 the `themes` publication. Compatibility drift, legacy bytes/modes and exact fixture-subset/start controls include
 themes without changing a selector, palette, saved setting or receipt identity. Final gates remain separate.
+
+### keys
+
+`extensions/keys/{main.py,manifest.json}` completes this batch. All profile data is inline in the unchanged
+implementation; no separate profile files exist. The map still emits installed `keys.py` and the old manifest
+path, while shared `vqro_display.py` stays at its original root destination. Source and installed offline Unit
+check both module origins, preserve the existing 15 policy controls, and reject product/test poisoning. Mapped
+static scanning sees `keys.profile`, `keys` publication and profile command strings. Checkout imports restore
+the caller's path. All three owners retain original implementation/metadata bytes and modes, generated-copy
+drift checks and wrong-shim controls. No fixture selector, default, SDK/native/sealed input or recovery code changes.

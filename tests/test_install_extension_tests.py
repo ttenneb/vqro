@@ -187,7 +187,10 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
         self.assert_installed_mocked_unit_suite('themes', [], 10, source_tree=True)
 
     def test_keys_installed_suite_is_mocked_and_discovered_by_unit(self):
-        self.assert_installed_mocked_unit_suite('keys', ['keys'], 15)
+        self.assert_installed_mocked_unit_suite('keys', ['keys', 'vqro_display'], 15)
+
+    def test_keys_moved_source_suite_is_mocked_and_discovered_by_unit(self):
+        self.assert_installed_mocked_unit_suite('keys', ['keys', 'vqro_display'], 15, source_tree=True)
 
     def test_logs_installed_suite_is_mocked_and_discovered_by_unit(self):
         self.assert_installed_mocked_unit_suite('logs', ['logs'], 17)

@@ -57,7 +57,7 @@ class ManifestDepsLint(unittest.TestCase):
             rc = check_manifest_deps.main(["--extensions", os.path.join(check_manifest_deps.ROOT, "extensions")])
         self.assertEqual(rc, 0, out.getvalue())
 
-    def assert_owner_scan(self, name, registered, published, references):
+    def assert_owner_scan(self, name, registered, published, references, *, strings=frozenset()):
         root = Path(check_manifest_deps.ROOT) / 'extensions'
         with patch.object(check_manifest_deps, 'EXT', str(root)):
             mapped = check_manifest_deps.checkout_inputs()
@@ -68,12 +68,18 @@ class ManifestDepsLint(unittest.TestCase):
         self.assertEqual(scanned[2], registered)
         self.assertEqual(scanned[3], published)
         self.assertTrue(references <= scanned[5])
+        self.assertTrue(strings <= scanned[0])
 
     def test_gestures_owner_scan_sees_binding_command_references(self):
         self.assert_owner_scan('gestures', set(), set(), {'client.menu', 'tabs.close', 'tabs.move', 'links.open'})
 
     def test_themes_owner_scan_sees_commands_and_palette_publication(self):
         self.assert_owner_scan('themes', {'themes.apply', 'themes.accent'}, {'themes'}, set())
+
+    def test_keys_owner_scan_sees_profile_command_publication_and_references(self):
+        # Profile helpers pass commands positionally; the lint recognizes these through its string set.
+        self.assert_owner_scan('keys', {'keys.profile'}, {'keys'}, set(),
+                               strings={'tabs.open', 'panes.split', 'workspaces.switch'})
 
     def test_checkout_map_scans_owner_code_metadata_and_helpers_not_shims(self):
         with tempfile.TemporaryDirectory() as temporary:

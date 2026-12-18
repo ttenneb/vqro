@@ -194,7 +194,7 @@
       "destination": "identity_saved_file.py"
     },
     {
-      "source": "extensions/keys.py",
+      "source": "extensions/keys/main.py",
       "destination": "keys.py"
     },
     {
@@ -250,7 +250,7 @@
       "destination": "manifests/icons.json"
     },
     {
-      "source": "extensions/manifests/keys.json",
+      "source": "extensions/keys/manifest.json",
       "destination": "manifests/keys.json"
     },
     {

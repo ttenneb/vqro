@@ -18,9 +18,14 @@ class KeysTests(unittest.TestCase):
         self.ext = FakeCore('keys')
         self.ext.run = Mock()
         sys.modules.pop('keys', None)
-        with patch.object(sdk, 'Extension', return_value=self.ext):
-            self.mod = importlib.import_module('keys')
-        self.assertEqual(Path(self.mod.__file__).resolve(), (EXT / 'keys.py').resolve())
+        caller_path = sys.path[:]
+        try:
+            with patch.object(sdk, 'Extension', return_value=self.ext):
+                self.mod = importlib.import_module('keys')
+        finally:
+            sys.path[:] = caller_path
+        source = EXT / 'keys/main.py' if (EXT / 'keys/main.py').is_file() else EXT / 'keys.py'
+        self.assertEqual(Path(self.mod.__file__).resolve(), source.resolve())
         self.ext.run.assert_called_once()
 
     def apply(self, name):

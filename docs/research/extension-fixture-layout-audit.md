@@ -53,3 +53,18 @@ The exclusions do include icons compatibility inputs:
 | `item_metadata_cases.py` top-level viewer verification | `icons.py`, not icons metadata | It verifies the declared current-kit viewer hash set, not an installed icons fixture; icons is not activated. |
 
 Existing immutable-closure regressions passed: 38 stream-bound controls, 38 item-metadata controls, and the recursive freeze control. This demonstrates preserved identity checks, not new whole-table/native qualification. No receipt restamping, closure expansion, old bundle mutation or replayed native effect is part of this repair.
+
+## Batch 2: gestures, themes and keys (2026-12-18)
+
+These three owners reuse the same map-driven fixture machinery. No copier selector or declaration changes:
+all existing Python subsets select their original flat destinations, metadata remains absent where it was absent,
+and Rex stays one file. Exact input-set controls above remain intact; mapped-byte and standalone-start controls
+now cover all three owners alongside icons. Shell-only bridge documents remain explicit fixture overlays.
+Themes' palettes and keys' profiles are inline implementation data, so unchanged installed Python bytes include
+the complete data; no new asset namespace is needed. Shared display/SDK modules do not move.
+
+Separate source and real mapped-installed offline Unit controls retain suite IDs and verify owner/installed
+provenance plus failing product/test poison controls. Themes uses runpy and checks exact `__file__` in its suite;
+keys also checks the shared display module's selected root. Immutable conformance snapshots keep their existing
+source-evidence contracts and activation limits (coordination/agents, not these appearance/input owners).
+No old snapshot, closure, trusted revision or receipt is rewritten. Final clean-pin gate evidence is separate.
