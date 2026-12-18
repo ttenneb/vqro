@@ -11,6 +11,7 @@ usage: e2e_workspace_tabs.py <cargo target dir>   (uses <target>/debug/vqro)
 """
 from python_interpreter import python
 from extension_layout import install_extensions
+import copy
 import json
 import os
 from pathlib import Path
@@ -179,6 +180,55 @@ def main():
         client.run(tab["command"], **tab["args"])
         assert active() == la and next(n for n in walk(entry(f"layout/{la}")) if "tabs" in n)["active"] == 0
         checks.append("sidebar lists a's tabs; clicking one switches to it")
+        # Cross-workspace movement uses real multi-key CAS/history/revert, not show then close.
+        def group_path(node, path=None):
+            path = [] if path is None else path
+            if "tabs" in node:
+                return path
+            for i, child in enumerate(node.get("children", [])):
+                found = group_path(child, path + [i])
+                if found is not None:
+                    return found
+            return None
+
+        def at(node, path):
+            for i in path:
+                node = node["children"][i] if "children" in node else node["tabs"][i]["node"]
+            return node
+
+        source_key, dest_key = "layout/" + la, "layout/" + lb
+        source = entry(source_key)
+        path = group_path(source)
+        group = at(source, path)
+        # A complete split/multi-view tab moves unchanged; duplicate references elsewhere remain.
+        group["tabs"][0]["node"] = {"split": "h", "sizes": [1, 2], "children": [
+            group["tabs"][0]["node"], copy.deepcopy(group["tabs"][1]["node"])]}
+        group["active"] = 1
+        client.call("workspace.apply", {"ops": [{"op": "set", "key": source_key, "value": source}]})
+        before_source, before_dest = entry(source_key), entry(dest_key)
+        resource_ids = set(resources())
+        before_active = active()
+        for whole_group in (False, True):
+            before = snap()["entries"]
+            args = {"destination": lb, "destination_version": before[dest_key]["version"], "group": whole_group,
+                    "context": {"layout": la, "layout_version": before[source_key]["version"], "tab_path": path, "tab_index": 0}}
+            moved = client.run("tabs.move_to_workspace", **args)
+            assert active() == before_active and set(resources()) == resource_ids
+            last = next(t for t in client.call("workspace.history", {"limit": 20})["txns"] if t["id"] == moved["txn"])
+            expected_keys = {source_key, dest_key} | ({"view/tabs-empty"} if whole_group else set())
+            assert {c["key"] for c in last["changes"]} == expected_keys, last
+            assert last["principal"] == "owner" and last["actor"] == "extension:tabs", last
+            dest_tabs = next(n for n in walk(entry(dest_key)) if "tabs" in n)
+            expected = at(before_source, path) if whole_group else at(before_source, path)["tabs"][0]["node"]
+            assert dest_tabs["tabs"][-1]["node"] == expected
+            if whole_group:
+                assert at(entry(source_key), path)["tabs"][0]["node"] == {"view": "tabs-empty"}
+            client.run("vqro.revert")
+            assert entry(source_key) == before_source and entry(dest_key) == before_dest
+            stale = client.call("command.invoke", {"name": "tabs.move_to_workspace", "args": args}, ok=False)
+            assert stale["error"]["data"]["kind"] == "conflict", stale
+            assert entry(source_key) == before_source and entry(dest_key) == before_dest
+        checks.append("atomic multi-view tab and whole group moves: both layouts CAS-guarded, owner-attributed single Undo, stale selection rejected, no execution effects")
         # Workspaces off: tabs still work on main, the sidebar lists every layout.
         client.run("vqro.extension.disable", name="workspaces")
         wait(lambda: not snap()["extensions"]["workspaces"]["running"], "workspaces stopped")

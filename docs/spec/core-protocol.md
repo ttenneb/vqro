@@ -256,7 +256,11 @@ active one), `title` a display name. They are separate from the tree so that wri
 layout's root node (wrapping it in a split, `vqro.layout.reset`) can't drop them; whoever deletes a layout
 deletes its settings in the same transaction. The core does not interpret them. The bundled
 `workspaces` extension gives each workspace folder its own layout `ws-<id>` (id from the folder's real
-path) and `main` holds the rest; `vqro.layout.reset` rebuilds `main` with every live terminal and makes
+path) and `main` holds the rest. The bundled `tabs.move_to_workspace` command moves a complete tab or
+whole tab group between existing layouts in one durable multi-key CAS transaction, with one-step Undo,
+without execution effects or changing workspace membership. An emptied source group keeps a recovery tab;
+see the [checked move recipe](../recipes/move-tab-workspace.md) for arguments, selection and retry policy.
+`vqro.layout.reset` rebuilds `main` with every live terminal and makes
 it the default, and the client that ran it shows it (other windows keep theirs).
 
 `workspace.apply` defaults to `durability: "durable"`; unknown values (including explicit null) are `invalid`,

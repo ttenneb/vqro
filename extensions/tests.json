@@ -37,7 +37,7 @@
     "retention": ["tests/test_retention.py", "tests/agent_fixture.py"],
     "restore": ["tests/test_restore.py", "tests/agent_fixture.py"],
     "tmux-server": ["tests/test_tmux_server.py"],
-    "tabs": ["tests/test_workspace_tabs.py"],
+    "tabs": ["tests/test_workspace_tabs.py", "tests/test_tab_workspace_move.py"],
     "workspaces": ["tests/test_workspace_tabs.py"],
     "panes": ["tests/test_pane_basics.py", "tests/test_workspace_tabs.py"],
     "tier1": ["tests/test_tier1.py", "tests/agent_fixture.py"],

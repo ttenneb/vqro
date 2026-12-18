@@ -1098,3 +1098,15 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Add an invocation-bounded finish wait for the exact existing pending runs; no Integration auto-start, duplicate
   Unit, unknown-outcome retry or background timer. Private RED/GREEN and limitations:
   `research/testing-layout-and-pending.md`, `research/pi-content-previews.md`.
+
+## Atomic cross-workspace tab movement (2026-12-18)
+
+- Extension-only `tabs.move_to_workspace` transfers complete multi-view tabs or whole tab groups through
+  one durable multi-key CAS transaction. Both layouts carry captured versions; bounded retries preserve
+  concurrent changes without retargeting a moved source. No spawn, stop, view deletion or membership change.
+- Tab menu and palette expose a version-pinned destination picker. Empty source groups retain a recovery
+  panel and surrounding frame without triggering Scratch startup; source/destination selection is explicit,
+  with single-step Undo.
+- RED-first policy tests exercise missing/stale arguments, grouped trees, selection, empty-source recovery,
+  conflicts and no uncertain replay. Private workspace e2e checks real-core attribution and atomic Undo.
+  Arguments and checked example: `recipes/move-tab-workspace.md`.
