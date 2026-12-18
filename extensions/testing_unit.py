@@ -148,7 +148,12 @@ def tests_row(name, extensions_dir, *, enabled=True, timeout=TEST_TIMEOUT, decla
 
 
 def collect(state_dir, extensions_dir, *, client=None, hello=None, offline=False, tests=True,
-            strict=False, timeout=TEST_TIMEOUT, connection_error=None, tests_budget=None, record=False, endpoint=None):
+            strict=False, timeout=TEST_TIMEOUT, connection_error=None, tests_budget=None, record=False, endpoint=None,
+            expected=None):
+    if expected is not None:
+        SetupStore.validate_expected(expected)
+        if not record or not tests or offline or client is None:
+            raise ValueError("automatic Unit requires live recorded installed tests")
     started, started_at = time.monotonic(), utc_now()
     rows, inputs, not_covered = [], [], [NOT_COVERED]
     tracker, context, harness_error = SetupStore(state_dir), None, False
@@ -185,7 +190,13 @@ def collect(state_dir, extensions_dir, *, client=None, hello=None, offline=False
         context = {"setup_id": fp.get("setup_id"), "generation": 0, "instance": fp["instance"], "setup_observer": None}
         if record:
             try:
-                context = tracker.begin(tracker.observe(fp, snapshot))
+                if expected is not None:
+                    admission = tracker.admit_unit(fp, snapshot, expected)
+                    if admission["outcome"] != "started":
+                        return admission  # No test dispatch, receipt rewrite or new pending claim.
+                    context = admission["context"]
+                else:
+                    context = tracker.begin(tracker.observe(fp, snapshot))
                 recording_active = True
             except Exception as failure:
                 # Recorder/observer portability is separate from ordinary health checks.
@@ -600,7 +611,17 @@ def extension_main():
 
 def main(argv=None):
     parser = cli_parser()
+    parser.add_argument("--automatic", help="Atomic scheduler-only adopt/start for the exact expected setup context (JSON)")
     args = parser.parse_args(argv)
+    expected = None
+    if args.automatic is not None:
+        try:
+            expected = json.loads(args.automatic)
+            SetupStore.validate_expected(expected)
+        except (ValueError, TypeError) as failure:
+            parser.error(str(failure))
+        if not args.record or args.offline or args.no_tests or args.setup_status:
+            parser.error("--automatic requires live --record tests and cannot inspect setup status")
     if args.record and args.no_tests:
         parser.error("--record requires installed tests; --no-tests is only for ad-hoc reports")
     if args.setup_status and (args.record or args.out):
@@ -632,10 +653,14 @@ def main(argv=None):
                     print(reason)
             return 2 if status.get("error") else 0
         result = collect(state_dir, extensions_dir, client=client, hello=hello, offline=args.offline,
-                         tests=not args.no_tests, strict=args.strict, connection_error=error, record=args.record, endpoint=socket)
+                         tests=not args.no_tests, strict=args.strict, connection_error=error, record=args.record, endpoint=socket,
+                         expected=expected)
     finally:
         if client is not None:
             client.close()
+    if result.get("kind") == "vqro.test-admission":
+        print(json.dumps(result, ensure_ascii=False))
+        return 0  # An admission decision, never a successful test receipt.
     if args.record or args.out:
         try:
             if args.record and result.get("recorded"):

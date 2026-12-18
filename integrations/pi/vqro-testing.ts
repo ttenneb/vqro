@@ -28,10 +28,12 @@ type Status = {
   performance: { recommended: boolean; why: string; state: string };
   not_verified_reasons: string[];
 };
+type ExpectedSetup = Pick<Status, "setup_id" | "generation" | "instance">;
+type UnitAdmission = { outcome: "adopted" | "superseded" } | void;
 type Result = { code: number | null; stdout: string; stderr: string };
 type Dependencies = {
   status: (timeoutMs?: number, signal?: AbortSignal) => Promise<unknown>;
-  unit: (signal?: AbortSignal) => Promise<void>;
+  unit: (signal?: AbortSignal, expected?: ExpectedSetup) => Promise<UnitAdmission>;
   stderr?: (message: string) => void;
 };
 
@@ -315,17 +317,21 @@ export function installTesting(pi: any, deps: Dependencies) {
         show(ctx, "Setup change: Unit NOT VERIFIED (Unit running)");
         failedAttempt = { identity, receipt: status.unit.receipt };
         checkCancellation(signal); // A cancelled preflight must never dispatch new Unit work.
+        const expected = { setup_id: status.setup_id, generation: status.generation, instance: { ...status.instance } };
+        const adopted = (result: UnitAdmission) => {
+          if (active(scope) && result && failedAttempt?.identity === identity) failedAttempt = undefined;
+        };
         if (at === "prompt") {
           const generation = sessionGeneration;
           // Do not hold the serialized status/finish lane while our owned Unit helper runs.
           // Its recorder supplies the exact pending run; a finish can inspect/join that run now.
           const refresh = () => { if (generation === sessionGeneration && active(scope)) return check(ctx, "background"); };
-          void owned(deps.unit(signal), scope).then(refresh, refresh);
+          void owned(deps.unit(signal, expected), scope).then(result => { adopted(result); return refresh(); }, refresh);
           previous = identity;
           show(ctx, `Setup change: Unit NOT VERIFIED (Unit running in background for setup ${status.setup_id} generation ${status.generation}); explicit finish still required while policy is ON`);
           return;
         }
-        await owned(deps.unit(signal), scope);
+        adopted(await owned(deps.unit(signal, expected), scope));
         current = await assessment(undefined, signal, scope);
         if (token(current) !== identity) throw new Error("setup changed during Unit; fresh evidence required");
         failedAttempt = undefined;
@@ -523,11 +529,21 @@ export default function (pi: any, selectedContext?: SelectedTestingContext) {
       if (result.code === 2 && !isErrorStatus(value)) throw new Error("invalid setup error-status document on exit 2");
       return value; // Exit 2 can convey fresh policy, never a successful evidence assessment.
     },
-    async unit(signal?: AbortSignal) {
+    async unit(signal?: AbortSignal, expected?: ExpectedSetup) {
       selected();
-      const result = await execute(script, ["--json", "--record", ...selectors], 180_000, signal);
+      if (!expected) throw new Error("automatic Unit requires the sampled expected setup context");
+      const result = await execute(script, ["--json", "--record", "--automatic", JSON.stringify(expected), ...selectors], 180_000, signal);
       if (![0, 1, 77].includes(result.code ?? -1)) throw new Error(`Unit harness unavailable: exit ${result.code}: ${result.stderr}`);
       const receipt = JSON.parse(result.stdout);
+      if (receipt.kind === "vqro.test-admission") {
+        if (receipt.version !== 1 || receipt.suite !== "unit" || !["adopted", "superseded"].includes(receipt.outcome) || !receipt.context ||
+            receipt.outcome === "adopted" && (receipt.context.setup_id !== expected.setup_id || receipt.context.generation !== expected.generation ||
+              (["socket", "state_dir", "extensions_dir", "epoch"] as const).some(key => receipt.context.instance?.[key] !== expected.instance[key]) ||
+              typeof receipt.context.receipt !== "string" || !receipt.context.receipt)) {
+          throw new Error("invalid automatic Unit admission response");
+        }
+        return { outcome: receipt.outcome as "adopted" | "superseded" }; // Not a test verdict; subsequent status remains authoritative.
+      }
       if (receipt.kind !== "vqro.test-receipt" || receipt.suite !== "unit") throw new Error("invalid Unit receipt");
       if (receipt.recorded !== true) throw new Error("Unit recording unsupported; finish evidence NOT VERIFIED");
       // The subsequent status call must adopt/validate the receipt; stdout alone never grants finish.

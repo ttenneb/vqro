@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import Mock, patch
 
@@ -659,6 +661,94 @@ class SetupTests(unittest.TestCase):
         status = self.store.status(value, self.snapshot)
         self.assertFalse(status["finish_ok"])
         self.assertTrue(status["not_verified_reasons"])
+
+    def test_automatic_admission_reserves_once_with_two_observers_at_the_same_barrier(self):
+        state = self.store.observe(self.value(), self.snapshot)
+        expected = {key: state[key] for key in ("setup_id", "generation", "instance")}
+        barrier = threading.Barrier(2)
+        def observer():
+            value = self.value()  # Both helpers have already sampled the same expected setup.
+            barrier.wait(timeout=5)
+            return setup.SetupStore(self.state).admit_unit(value, self.snapshot, expected)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(lambda _: observer(), range(2)))
+        self.assertEqual(sorted(result["outcome"] for result in results), ["adopted", "started"])
+        paths = [result["context"]["receipt"] for result in results]
+        self.assertEqual(paths[0], paths[1])
+        self.assertEqual(self.status()["unit"]["run_id"], paths[0])
+
+    def test_automatic_admission_adopts_manual_pending_and_completed_results_and_never_overwrites(self):
+        state = self.store.observe(self.value(), self.snapshot)
+        expected = {key: state[key] for key in ("setup_id", "generation", "instance")}
+        manual = self.store.begin(state)  # Another observer wins after scheduler status, before admission.
+        pending_before = self.store.read()["pending"]["unit"]
+        adopted = self.store.admit_unit(self.value(), self.snapshot, expected)
+        self.assertEqual(adopted["outcome"], "adopted")
+        self.assertEqual(adopted["context"]["receipt"], manual["receipt"])
+        self.assertEqual(self.store.read()["pending"]["unit"], pending_before)
+        with patch.object(unit, "tests_row") as suites:
+            decision = unit.collect(self.state, self.ext, client=self.client, hello=self.hello, record=True, expected=expected)
+        suites.assert_not_called()
+        self.assertEqual(decision["outcome"], "adopted")
+        path, _ = self.record()
+        Path(manual["receipt"]).write_bytes(path.read_bytes())  # The winning manual run completes before admission.
+        adopted = self.store.admit_unit(self.value(), self.snapshot, expected)
+        self.assertEqual(adopted["outcome"], "adopted")
+        self.assertEqual(adopted["context"]["receipt"], manual["receipt"])
+
+    def test_old_automatic_claim_neither_satisfies_nor_blocks_the_next_generation(self):
+        state = self.store.observe(self.value(), self.snapshot)
+        old = {key: state[key] for key in ("setup_id", "generation", "instance")}
+        first = self.store.admit_unit(self.value(), self.snapshot, old)
+        self.assertEqual(first["outcome"], "started")
+        self.snapshot["entries"]["doc/settings/next"] = {"version": 1, "value": True}
+        status = self.status()
+        self.assertNotEqual(status["unit"]["state"], "pending")
+        self.assertFalse(status["finish_ok"])
+        new = {key: status[key] for key in ("setup_id", "generation", "instance")}
+        second = self.store.admit_unit(self.value(), self.snapshot, new)
+        self.assertEqual(second["outcome"], "started")
+        self.assertNotEqual(second["context"]["receipt"], first["context"]["receipt"])
+        self.assertEqual(self.store.admit_unit(self.value(), self.snapshot, old)["outcome"], "superseded")
+        self.assertEqual(self.status()["unit"]["run_id"], second["context"]["receipt"])
+
+    def test_interrupted_automatic_attempt_is_adopted_as_a_barrier_not_replayed(self):
+        state = self.store.observe(self.value(), self.snapshot)
+        pending = self.store.begin(state)
+        after = self.restart()
+        self.assertEqual(after["unit"]["state"], "unverified")
+        expected = {key: after[key] for key in ("setup_id", "generation", "instance")}
+        decision = self.store.admit_unit(self.value(), self.snapshot, expected)
+        self.assertEqual(decision["outcome"], "adopted")
+        self.assertEqual(decision["context"]["receipt"], pending["receipt"])
+        self.assertEqual(self.status()["unit"]["state"], "unverified")
+
+    def test_automatic_admission_fences_expected_generation_before_any_suite_dispatch(self):
+        state = self.store.observe(self.value(), self.snapshot)
+        expected = {key: state[key] for key in ("setup_id", "generation", "instance")}
+        entered, release = threading.Event(), threading.Event()
+        original = unit.fingerprint
+        def scan_barrier(*args, **kwargs):
+            result = original(*args, **kwargs)
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return result
+        with patch.object(unit, "fingerprint", side_effect=scan_barrier), patch.object(unit, "tests_row") as tests:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                run = worker.submit(unit.collect, self.state, self.ext, client=self.client, hello=self.hello,
+                                    record=True, expected=expected)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.snapshot["entries"]["doc/settings/new-generation"] = {"version": 1, "value": True}
+                    self.store.observe(self.value(), self.snapshot)
+                finally:
+                    release.set()
+                refused = run.result(timeout=5)
+            tests.assert_not_called()
+        self.assertEqual(refused["kind"], "vqro.test-admission")
+        self.assertEqual(refused["outcome"], "superseded")
+        self.assertGreater(refused["context"]["generation"], expected["generation"])
+        self.assertNotIn("unit", self.store.read().get("pending", {}))
 
     def test_layout_only_observation_preserves_setup_generation_and_receipts(self):
         self.record()

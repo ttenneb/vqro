@@ -257,11 +257,59 @@ class SetupStore:
         return {"setup_id": state.get("setup_id"), "generation": state["generation"], "instance": state.get("instance"),
                 "setup_observer": state["observer"], "changed_at": state["changed_at"]}
 
-    def begin(self, state):
+    def _unit_context(self, state):
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-        destination = self.directory / f"receipt-{stamp}-{uuid.uuid4().hex[:8]}.json"
         context = self.context(state)
-        context["receipt"] = str(destination)
+        context["receipt"] = str(self.directory / f"receipt-{stamp}-{uuid.uuid4().hex[:8]}.json")
+        return context
+
+    @staticmethod
+    def validate_expected(expected):
+        fields = ("setup_id", "generation", "instance")
+        if (not isinstance(expected, dict) or set(expected) != set(fields)
+                or not isinstance(expected["setup_id"], str) or len(expected["setup_id"]) != 64
+                or any(char not in "0123456789abcdef" for char in expected["setup_id"])
+                or type(expected["generation"]) is not int or expected["generation"] < 0
+                or not isinstance(expected["instance"], dict)):
+            raise ValueError("automatic Unit requires an exact expected setup/generation/instance")
+
+    def admit_unit(self, value, snapshot, expected):
+        """Automatic-only atomic adopt/reserve. Manual begin deliberately remains an explicit new run."""
+        self.validate_expected(expected)
+        fields = ("setup_id", "generation", "instance")
+        def result(outcome, state, context=None):
+            return {"kind": "vqro.test-admission", "version": 1, "suite": "unit", "outcome": outcome,
+                    "context": context or self.context(state)}
+        with self.locked():
+            current = self.read()
+            if current["generation"] > expected["generation"]:
+                return result("superseded", current)  # Never roll a newer observer back to an older sampled cut.
+            state = self.preview(value, snapshot)
+            if any(state.get(key) != expected[key] for key in fields):
+                write_receipt(state, self.path)  # Retain the meaningful changed/unknown observation.
+                return result("superseded", state)
+            pending = state.get("pending", {}).get("unit") or {}
+            pending_instance, instance = pending.get("instance") or {}, state.get("instance") or {}
+            interrupted = (pending_instance.get("epoch") is not None and instance.get("epoch") is not None
+                           and pending_instance["epoch"] != instance["epoch"] and state.get("startup_generation") == state["generation"]
+                           and all(pending_instance.get(key) == instance.get(key) for key in ("socket", "state_dir", "extensions_dir")))
+            pending_matches = (all(pending.get(key) == state.get(key) for key in ("setup_id", "generation"))
+                               and (pending_instance == instance or interrupted)
+                               and pending.get("setup_observer") == state["observer"] and pending.get("receipt"))
+            assessed = self.receipt("unit", state, snapshot)
+            if pending_matches or assessed.get("current") is True:
+                context = self.context(state)
+                context["receipt"] = pending["receipt"] if pending_matches else assessed["receipt"]
+                write_receipt(state, self.path)
+                return result("adopted", state, context)
+            context = self._unit_context(state)
+            state.setdefault("pending", {})["unit"] = {**context, "started_at": utc_now(), "pid": os.getpid(),
+                                                       "process_identity": process_identity(os.getpid())}
+            write_receipt(state, self.path)
+            return result("started", state, context)
+
+    def begin(self, state):
+        context = self._unit_context(state)
         with self.locked():
             current = self.read()
             if all(current.get(key) == context.get(key) for key in ("setup_id", "generation")) and current["observer"] == context["setup_observer"]:

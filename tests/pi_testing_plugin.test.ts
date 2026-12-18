@@ -18,7 +18,7 @@ function fixture(initial: any = status()) {
   const tools = new Map<string, any>(), commands = new Map<string, any>();
   const statuses: string[] = [], stderr: string[] = [], calls: string[] = [];
   let value = initial, units = 0, providerRequests = 0;
-  let unit: (signal?: AbortSignal) => Promise<void> = async () => {
+  let unit: (signal?: AbortSignal, expected?: any) => Promise<any> = async () => {
     value = status(value.setup_id[0], value.generation);
   };
   let read: (timeout?: number, signal?: AbortSignal) => Promise<unknown> = async () => value;
@@ -36,14 +36,14 @@ function fixture(initial: any = status()) {
   const ctx: any = { hasUI: true, ui: { setStatus: (_key: string, message: string) => statuses.push(message) } };
   installTesting(pi, {
     status: async (timeout, signal) => { calls.push("status"); return read(timeout, signal); },
-    unit: async (signal) => { calls.push("unit"); units++; await unit(signal); },
+    unit: async (signal, expected) => { calls.push("unit"); units++; return await unit(signal, expected); },
     stderr: (message) => stderr.push(message),
   });
   return {
     ctx, statuses, stderr, calls, handlers, commands,
     get units() { return units; }, get providerRequests() { return providerRequests; },
     set: (next: any) => { value = next; },
-    unit: (next: (signal?: AbortSignal) => Promise<void>) => { unit = next; },
+    unit: (next: (signal?: AbortSignal, expected?: any) => Promise<any>) => { unit = next; },
     read: (next: (timeout?: number, signal?: AbortSignal) => Promise<unknown>) => { read = next; },
     emit: (event: string, data: any = {}) => handlers.get(event)!(data, ctx),
     finish: (args: any = {}, signal?: AbortSignal) => tools.get("vqro_setup_finish").execute("call", args, signal, undefined, ctx),
@@ -315,6 +315,20 @@ else:
       await expect(f.finish({ wait_ms: 0 })).rejects.toThrow('"run_id":"/private/background.json"');
       expect(f.units).toBe(1);
     } finally { release(); await prompt; }
+    expect((await f.finish()).details.finish_ok).toBe(true);
+    expect(f.units).toBe(1);
+  });
+
+  test("automatic helper receives the exact sampled generation and adoption still requires fresh evidence", async () => {
+    const f = fixture(); await f.emit("session_start");
+    f.set(status("b", 1));
+    let expected: any;
+    let admitted!: () => void;
+    const decision = new Promise<void>(resolve => { admitted = resolve; });
+    f.unit(async (_signal, sample) => { expected = sample; admitted(); return { outcome: "adopted" }; });
+    await f.emit("before_agent_start", { systemPrompt: "base" });
+    await decision;
+    expect(expected).toEqual({ setup_id: "b".repeat(64), generation: 1, instance: status().instance });
     expect((await f.finish()).details.finish_ok).toBe(true);
     expect(f.units).toBe(1);
   });

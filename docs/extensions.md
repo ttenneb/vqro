@@ -205,6 +205,13 @@ status/Unit helpers, await child closure and fence queued reads/publication; ado
 cancelled. This uses public lifecycle events and one session AbortController, not a new timer. None of this
 acknowledges test completion or relaxes the explicit fresh finish check.
 
+The scheduler passes `--record --automatic EXPECTED_CONTEXT_JSON` to the Unit helper. Under the recorder's existing
+lock it compares the expected setup/generation/instance, adopts a matching pending or completed attempt, or reserves
+one new receipt before any suite dispatch. A superseded context dispatches no suites and cannot overwrite a newer
+claim. Admission replies are `vqro.test-admission` (`adopted`/`superseded`), not receipts or passes; finish still reads
+fresh evidence. Interrupted/unknown matching attempts remain barriers, never automatic retries. Explicit/manual
+`test.unit` and CLI `--record` without `--automatic` retain their deliberate new-attempt semantics.
+
 A restored tier-1 Pi launch seals only its checker runtime/plugin/skill, not the installed setup's manifests
 or Unit suites. The checker still receives the explicitly selected installed extensions directory, so new suites
 and later setup edits are assessed there rather than in a stale launch copy. Bundle cardinality is independent
