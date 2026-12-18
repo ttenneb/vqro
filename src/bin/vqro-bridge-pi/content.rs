@@ -88,7 +88,8 @@ pub fn fit_text(value:&mut Value,label:&str,budget:usize)->bool{
     let shown=block["_preview_shown"].as_u64().unwrap_or(0) as usize;
     let text=block["text"].as_str().unwrap_or("");
     let bytes=block["_preview_bytes"].as_u64().unwrap_or(0) as usize;
-    value["text"]=json!(format!("{}\n\n{}",&text[..shown],note(label,bytes,shown)));true
+    value["text"]=json!(format!("{}\n\n{}",&text[..shown],note(label,bytes,shown)));
+    value["_preview_bytes"]=json!(bytes);value["_preview_shown"]=json!(shown);true
 }
 /// Preserve the entity's shape and correlations; only content parts compete for its remaining space.
 pub fn fit(value:&mut Value,budget:usize)->bool{

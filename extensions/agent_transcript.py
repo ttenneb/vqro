@@ -242,7 +242,8 @@ def preview_notices(value):
     The text itself also carries the note, so clients unaware of these optional byte offsets still report the cut.
     """
     rows = []
-    for block in value.get("content", []) if isinstance(value.get("content"), list) else []:
+    blocks = value.get("content", []) if isinstance(value.get("content"), list) else []
+    for block in [value] + blocks:
         if not isinstance(block, dict) or type(block.get("_preview_shown")) is not int or not isinstance(block.get("text"), str):
             continue
         shown, wire = block["_preview_shown"], block["text"].encode()
@@ -1133,7 +1134,7 @@ def entity_rows(kind, eid, value, who="Agent"):
         return []
     # Named for the agent that sent it, so it can't pass for one of the pane's own lines (review P3).
     label = "· " + clip(plain(str(who)), 60) + " " + ("notice" if kind == "notice" else clip(plain(str(kind)), 40)) + ": "
-    return [dict(body[0], id=f"e:{clip(plain(str(kind)), 40)}:{eid}", text=label + str(body[0].get("text", "")))] + body[1:]
+    return [dict(body[0], id=f"e:{clip(plain(str(kind)), 40)}:{eid}", text=label + str(body[0].get("text", "")))] + body[1:] + preview_notices(value)
 
 
 def notice_rows(notices, who="Agent"):

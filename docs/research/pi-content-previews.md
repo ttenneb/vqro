@@ -25,7 +25,8 @@ content and finally thinking. Allocation priority never changes the published na
 - Large native metadata does not crowd out content. Only bounded identity/time witnesses survive when metadata
   itself is too large. Correlated origin/delivery fields are reserved before fitting content.
 - `_preview_bytes` and `_preview_shown` are adapter-derived display byte counts on shortened blocks, not native
-  usage facts. The suffix in `text` is always the ordinary-language note. Typed deltas count unseen bytes without
+  usage facts. Displayed custom/notify notices carry the same offsets on their own `text`. The suffix in `text` is
+  always the ordinary-language note. Typed deltas count unseen bytes without
   appending that note to the content or retaining another unbounded native document. Native end content can replace
   the preview with a freshly fitted prefix.
 
@@ -51,6 +52,6 @@ or full-tool-output retention promise. Existing tool execution-result omission h
   200 large tool calls, a single huge call, exact counted pathological overflow, multi-byte/combining/ZWJ and
   escaped prefixes, custom/notify notes, repeated-message journal limits, old-jargon absence and deltas after clipping.
 - `tests/test_pi_content_previews.py`: thinking/text/tool-argument cut notes outside folds without duplicating
-  Activity, invalid UTF-8 byte offsets ignored.
+  Activity, custom/notify cut notes outside the notice line limit, invalid UTF-8 byte offsets ignored.
 - Existing Pi state/history/custom-message suites guard correlation, native time witnesses, joined inputs and
   history-window behavior.

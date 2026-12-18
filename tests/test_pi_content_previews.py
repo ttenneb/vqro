@@ -36,6 +36,14 @@ class ContentPreviews(unittest.TestCase):
         self.assertNotIn('{"path":"f', str(rendered))
         self.assertIn(note, [row.get("text") for row in rendered])
 
+    def test_custom_and_notify_cut_notes_are_outside_the_entity_line_limit(self):
+        prefix = "custom or notify line\n" * 2000
+        note = "Custom message too long to show in full (95 KB); first 40 KB shown. The full text is in Pi."
+        value = {"position": 1, "text": prefix + "\n\n" + note, "_preview_bytes": 95 * 1024,
+                 "_preview_shown": len(prefix.encode())}
+        rows = agent_transcript.entity_rows("notice", "n", value, "Pi")
+        self.assertIn(note, [row.get("text") for row in rows])
+
     def test_invalid_byte_offsets_are_not_used(self):
         for shown in [-1, 1, 999, True, "0"]:
             self.assertEqual(agent_transcript.preview_notices({"content": [{"type": "thought", "text": "界", "_preview_shown": shown}]}), [])
