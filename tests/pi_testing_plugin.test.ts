@@ -236,13 +236,65 @@ else:
     await expect(f.finish()).rejects.toThrow("Unit policy UNKNOWN");
   });
 
-  test("policy is refreshed before prompting instead of reusing a formerly armed value", async () => {
+  test("prompt acknowledgment does not wait for status or Unit, and finish joins the one pending run", async () => {
+    const f = fixture(); await f.emit("session_start");
+    f.set(status("b", 1, { finish_ok: false, unit: { ...status().unit, state: "stale", current: false } }));
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    f.unit(async () => {
+      f.set(status("b", 1, { finish_ok: false, unit: { state: "pending", receipt: "/private/background.json", run_id: "/private/background.json",
+        started_at: null, elapsed_ms: null, verdict: null, exception: null } }));
+      enter(); await blocked;
+      f.set(status("b", 1, { unit: { ...status().unit, receipt: "/private/background.json" } }));
+    });
+    let acknowledged = false;
+    const prompt = Promise.resolve(f.emit("before_agent_start", { systemPrompt: "base" })).then(value => { acknowledged = true; return value; });
+    try {
+      await entered; // Unit is held indefinitely, not just until a timing threshold.
+      expect(acknowledged).toBe(true);
+      expect(f.units).toBe(1);
+      await expect(f.finish({ wait_ms: 0 })).rejects.toThrow('"run_id":"/private/background.json"');
+      expect(f.units).toBe(1);
+    } finally { release(); await prompt; }
+    expect((await f.finish()).details.finish_ok).toBe(true);
+    expect(f.units).toBe(1);
+  });
+
+  test("slow prompt status is background-only and an exact-generation external pending run is adopted", async () => {
+    const f = fixture(); await f.emit("session_start");
+    const pending = status("b", 1, { finish_ok: false, unit: { state: "pending", receipt: "/private/external.json", run_id: "/private/external.json",
+      started_at: null, elapsed_ms: null, verdict: null, exception: null } });
+    let enter!: () => void, release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    f.read(async () => { enter(); await blocked; return pending; });
+    let acknowledged = false;
+    const prompt = Promise.resolve(f.emit("before_agent_start", { systemPrompt: "base" })).then(value => { acknowledged = true; return value; });
+    try {
+      await entered;
+      expect(acknowledged).toBe(true);
+      await f.emit("before_agent_start", { systemPrompt: "second prompt" });
+      expect(f.calls.filter(call => call === "status")).toHaveLength(2); // Baseline + one coalesced prompt scan.
+      expect(f.units).toBe(0);
+    } finally { release(); await prompt; }
+    await expect(f.finish({ wait_ms: 0 })).rejects.toThrow('"run_id":"/private/external.json"');
+    expect(f.units).toBe(0);
+  });
+
+  test("background refresh replaces a sampled ON policy with unknown without blocking prompt admission", async () => {
     const f = fixture();
     await f.emit("session_start");
+    const published = new Promise<void>(resolve => {
+      f.ctx.ui.setStatus = (_key: string, message: string) => { if (message.includes("assessment went away")) resolve(); };
+    });
     f.read(async () => { throw new Error("assessment went away"); });
     const prompt = (await f.emit("before_agent_start", { systemPrompt: "base" })).systemPrompt;
-    expect(prompt).toContain("UNKNOWN/UNAVAILABLE");
-    expect(prompt).not.toContain("vqro_setup_finish is required");
+    expect(prompt).toContain("refreshing in the background");
+    await published;
+    const context = await f.emit("context", { messages: [] });
+    expect(context.messages.at(-1).content).toContain("UNKNOWN/UNAVAILABLE");
+    expect(context.messages.at(-1).content).not.toContain("vqro_setup_finish is required");
   });
 
   test("unchanged conversations do not run Unit or announce a fabricated setup change", async () => {

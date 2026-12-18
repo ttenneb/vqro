@@ -193,6 +193,15 @@ receipts are stale or NOT VERIFIED. OFF or genuinely unknown/unavailable policy 
 rule. Run-start policy labels are samples; public per-request context conveys observed policy changes without
 requesting another provider turn. Malformed policy is explicitly unknown, never inferred OFF.
 
+`before_agent_start` returns immediately with the last observed policy sample and a background-refresh notice:
+its prompt acknowledgment never awaits a status scan, earlier check or Unit suite. Prompt scans coalesce while
+one is outstanding. A changed setup schedules one exact-identity Unit helper in the background, or adopts the
+checker's already-pending run instead of duplicating it. The helper does not occupy the serialized status/finish
+lane: explicit finish can inspect/join its recorded pending run without waiting for the suite outside `wait_ms`.
+A newly observed ON/OFF/unknown policy reaches public context before any slow Unit work; completed helpers cause
+fresh status reads, never publication of an old receipt as current. Completion callbacks from an earlier Pi
+session are ignored. None of this acknowledges test completion or relaxes the explicit fresh finish check.
+
 A restored tier-1 Pi launch seals only its checker runtime/plugin/skill, not the installed setup's manifests
 or Unit suites. The checker still receives the explicitly selected installed extensions directory, so new suites
 and later setup edits are assessed there rather than in a stale launch copy. Bundle cardinality is independent

@@ -195,6 +195,8 @@ export function installTesting(pi: any, deps: Dependencies) {
   let reporting = false;
   let livePolicyContext: string | undefined;
   let serial: Promise<void> = Promise.resolve();
+  let promptCheck: Promise<void> | undefined;
+  let sessionGeneration = 0;
   let waitResult: { outcome: string; waited_ms: number; runs: { suite: "unit" | "integration"; run_id: string }[] } | undefined;
   const stderr = deps.stderr || ((message: string) => process.stderr.write(message + "\n"));
 
@@ -274,6 +276,8 @@ export function installTesting(pi: any, deps: Dependencies) {
       checkCancellation(signal);
       const status = await assessment(undefined, signal);
       const identity = token(status);
+      // Publish newly observed policy before any slow Unit work; natural context reads never wait for it.
+      if (policyState(policy) !== priorPolicy) livePolicyContext = policyRule(policy);
       if (failedAttempt && (identity !== failedAttempt.identity || status.unit.state === "pending" ||
           status.unit.current === true && status.unit.receipt !== failedAttempt.receipt)) failedAttempt = undefined;
       if (failedAttempt && status.require_unit) throw new Error("latest Unit attempt is NOT VERIFIED; an older receipt cannot authorize finish");
@@ -283,13 +287,23 @@ export function installTesting(pi: any, deps: Dependencies) {
       failure = undefined;
       // An observed external attempt is still an attempt: never automatically retry its unknown outcome.
       if (status.unit.state === "pending") attempted = identity;
-      if (at !== "baseline" && status.unit.state !== "pending" && attempted !== identity &&
+      if (at !== "baseline" && at !== "background" && status.unit.state !== "pending" && attempted !== identity &&
           (changed || (at === "finish" && status.require_unit && ["missing", "stale", "unverified"].includes(status.unit.state)))) {
         // Record the attempt before invocation: timeout/EOF never causes an automatic replay.
         attempted = identity;
         show(ctx, "Setup change: Unit NOT VERIFIED (Unit running)");
         failedAttempt = { identity, receipt: status.unit.receipt };
         checkCancellation(signal); // A cancelled preflight must never dispatch new Unit work.
+        if (at === "prompt") {
+          const generation = sessionGeneration;
+          // Do not hold the serialized status/finish lane while our owned Unit helper runs.
+          // Its recorder supplies the exact pending run; a finish can inspect/join that run now.
+          const refresh = () => { if (generation === sessionGeneration) return check(ctx, "background"); };
+          void deps.unit().then(refresh, refresh);
+          previous = identity;
+          show(ctx, `Setup change: Unit NOT VERIFIED (Unit running in background for setup ${status.setup_id} generation ${status.generation}); explicit finish still required while policy is ON`);
+          return;
+        }
         await deps.unit(signal);
         current = await assessment(undefined, signal);
         if (token(current) !== identity) throw new Error("setup changed during Unit; fresh evidence required");
@@ -321,7 +335,9 @@ export function installTesting(pi: any, deps: Dependencies) {
   }
 
   pi.on("session_start", async (_event: any, ctx: any) => {
+    sessionGeneration++;
     await serial;
+    promptCheck = undefined;
     previous = attempted = undefined;
     reporting = false;
     livePolicyContext = undefined;
@@ -330,10 +346,16 @@ export function installTesting(pi: any, deps: Dependencies) {
     failedAttempt = undefined;
     await check(ctx, "baseline");
   });
-  pi.on("before_agent_start", async (event: any, ctx: any) => {
-    await check(ctx, "prompt"); // Do not impose a cached or unavailable policy on the next run.
-    livePolicyContext = undefined; // The new run-start sample already describes this observation.
-    return { systemPrompt: `${event.systemPrompt}\n\n${policyRule(policy)}` };
+  pi.on("before_agent_start", (event: any, ctx: any) => {
+    livePolicyContext = undefined;
+    if (!promptCheck) {
+      const job = check(ctx, "prompt");
+      promptCheck = job;
+      void job.then(() => { if (promptCheck === job) promptCheck = undefined; });
+    }
+    // Prompt admission never waits for status, an earlier check or Unit. This is explicitly a sample;
+    // background policy changes reach the existing public context hook without another model request.
+    return { systemPrompt: `${event.systemPrompt}\n\n${policyRule(policy)}\nSetup observation is refreshing in the background; this prompt acknowledgment is not test completion.` };
   });
   pi.on("context", async (event: any) => {
     if (!livePolicyContext) return;

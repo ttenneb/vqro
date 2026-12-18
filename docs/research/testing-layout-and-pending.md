@@ -26,7 +26,12 @@ Only this invocation polls (at most once per second); status subprocesses share 
 timer, model request, instruction delivery, Integration start or automatic retry is added. Observing an already
 pending Unit also prevents a duplicate automatic Unit action and later automatic retry of its unknown outcome.
 The existing automatic Unit check when a setup first changes without pending evidence remains distinct from the
-optional pending-wait budget. Integration stays explicit or explained by a current skip. This is cooperative
+optional pending-wait budget. Prompt admission now schedules/adopts that check in the background: it never awaits
+status, an earlier serialized inspection or the Unit suite. Coalesced prompt scans retain exact-identity attempt
+fencing; the owned Unit helper releases the serialized status/finish lane while running, so explicit finish can
+inspect/join its recorded pending run. Background completion triggers a fresh assessment, not reuse of old returned
+policy/evidence, and old-session callbacks are ignored. The prompt gets an explicitly sampled policy plus refresh
+notice; newly observed policy is published through natural public context before slow Unit execution. Integration stays explicit or explained by a current skip. This is cooperative
 completion evidence, not a native/prose completion veto. The existing Unix `fcntl` recording limitation remains.
 
 ## Private RED/GREEN evidence
@@ -35,7 +40,7 @@ completion evidence, not a native/prose completion veto. The existing Unix `fcnt
   controls then passed, including layout stability, settings/file-only reasons, pending identity/times and
   unchanged-restart disclosure.
 - New model-free Pi hook/tool controls first failed on duplicate Unit invocation, absent bounded wait and missing
-  diagnostics. **36** plugin tests then passed: exact Unit and Integration completion, timeout, cancellation,
+  diagnostics. **38** plugin tests then passed: exact Unit and Integration completion, timeout, cancellation,
   stuck status reads, changed generation/epoch/run/receipt, legacy metadata and no retry after external uncertainty.
 - Review caught an uncancellable first finish read before the pending-wait phase. Separate RED controls against
   the offered source failed on the missing signal and an already-aborted invocation's dispatch. The correction
@@ -45,6 +50,15 @@ completion evidence, not a native/prose completion veto. The existing Unix `fcnt
   deadline timer, Unit or provider request survives. No 5 ms race is used for this first-read control. Already-aborted
   invocations dispatch nothing; abort during a completed read cannot dispatch Unit. Cancellation kills only owned
   helper work, not the external runs being joined.
+- Separate prompt-latency RED controls hold the first status read or Unit indefinitely on barriers: the old hook
+  cannot acknowledge until release. GREEN acknowledges before either barrier is released, coalesces another prompt,
+  adopts an exact-generation external pending run with zero new Units, and keeps exactly one owned Unit while
+  explicit finish promptly reports its pending receipt. Finish accepts only after the fixture publishes current
+  completion. This is production-hook causal evidence, not an installed-native latency benchmark.
+- The sealed Pi closure remains eight files. `plugin-final-source-measurements.json` remeasures the changed testing
+  module's exact SHA-256/size; staging controls first reject the old census, then pass the new bytes. The existing
+  content-derived `vqro-plugin-v0-*` producer generates a new package revision; no old receipt or installed/cached
+  bytes are rewritten and no native qualification transfers.
 - `tests/e2e_testing_finish_gate.py --layout-only` runs a real private fake core and copied extensions with all
   providers disabled, isolated HOME/runtime/socket/state and allowlisted child environments. It records Unit,
   explicitly skips Integration, applies one transaction changing **only a layout key**, and verifies the same

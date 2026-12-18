@@ -1,7 +1,7 @@
 {
   "v": 1,
   "scope": "source bytes only; not native or release qualification",
-  "pi_testing_source": "remeasured source bytes for changed versus installed-total coverage-gap disclosure; exact identity in assets[].sha256",
+  "pi_testing_source": "remeasured source bytes for invalidation diagnostics, cancellable bounded finish and nonblocking prompt-time Unit scheduling; exact identity in assets[].sha256; new content-derived package revision, no native qualification transfer",
   "producer": "scripts/install_observer_assets.py",
   "assets": [
     {
@@ -55,8 +55,8 @@
     },
     {
       "path": "integrations/pi/vqro-testing.ts",
-      "sha256": "49dd7ac091fe52220584e4af66ae6b282251cf441005aa2a7c24696b46e1b350",
-      "size": 24401,
+      "sha256": "cb605293a9ac12cf7634f9dd5c0752716ca68ccbc58b3670e8c3464395c0c9a3",
+      "size": 33497,
       "staged_source_mode": 420,
       "native_asset_mode": 384
     }
