@@ -25,6 +25,7 @@ pub mod claude_code;
 pub mod native_process;
 pub mod queue;
 pub mod limits;
+pub mod logs;
 pub mod manifest;
 pub mod provider;
 pub mod program;

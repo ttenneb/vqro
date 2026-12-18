@@ -38,6 +38,8 @@ enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Read retained diagnostic files offline (never starts the core).
+    Logs(vqro::logs::Args),
     /// Stop a background core.
     Stop,
     /// Show whether the core is running.
@@ -90,6 +92,7 @@ async fn run() -> Result<()> {
             tui::run(&paths::socket_path()?).await
         }
         Cmd::Ui { client: name, list, args } => ui(name, list, args).await,
+        Cmd::Logs(args) => vqro::logs::run(args),
         Cmd::Stop => stop().await,
         Cmd::Status => {
             match connect_cli().await {
