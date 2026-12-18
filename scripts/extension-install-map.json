@@ -468,6 +468,10 @@
       "destination": "session_observer_policy.py"
     },
     {
+      "source": "extensions/entry_inspector.py",
+      "destination": "entry_inspector.py"
+    },
+    {
       "source": "extensions/settings.py",
       "destination": "settings.py"
     },

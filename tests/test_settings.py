@@ -1,5 +1,6 @@
 """Manifest-driven extension catalogue, without launching processes or a core."""
 import copy
+import json
 import os
 from pathlib import Path
 import runpy
@@ -28,13 +29,18 @@ class Extension:
                        for n in (name,"off","broken","third-party")}
         self.vqro = self
         self.published = {}
+        self.handlers, self.titles, self.inputs = {}, {}, {}
     def call(self, method, *_):
         if method == "extension.list": return {"extensions":self.states}
         if method == "command.list": return {"commands":[{"name":"demo.configure","available":True}]}
         if method == "ui.notify": self.notices=getattr(self,"notices",[])+list(_); return {}
         raise AssertionError(method)
     def value(self,key): return self.entries.get(key,{}).get("value")
-    def command(self,*_, **kwargs): return lambda f:f
+    def command(self, name, title, input=None):
+        def register(fn):
+            self.handlers[name], self.titles[name], self.inputs[name] = fn, title, input
+            return fn
+        return register
     def invoke(self,name,args): self.invoked=getattr(self,"invoked",[])+[(name,args)]; return {}
     def on_event(self,f): return f
     def contribute(self,*_,**kwargs): pass
@@ -72,6 +78,24 @@ def actions(detail):
 
 
 class SettingsTests(unittest.TestCase):
+    def test_registered_entry_inspector_example_returns_evidence_and_a_read_only_popup(self):
+        module = load()
+        ext = module['ext']
+        args = json.loads(ext.titles['settings.inspect'].split(' Example: ', 1)[1])
+        self.assertEqual(args, {'key': 'workspace/active'})
+        with mock.patch.object(ext, 'call', side_effect=[{'txns': []}, {'version': 7, 'value': {'layout': 'main'}}]) as rpc:
+            result = ext.handlers['settings.inspect'](args)
+        self.assertEqual([call.args[0] for call in rpc.call_args_list], ['workspace.history', 'workspace.get'])
+        self.assertEqual(result['current_writer'], 'unknown')
+        popup = result['client']['popup']['view']
+        self.assertIn(popup, ext.published)
+        self.assertIn('Entry key', ext.inputs['settings.inspect'])
+        self.assertEqual(ext.published[popup]['title'], 'Entry inspector')
+        # Text prompt and JSON callers use the same key, with separate live publications per entry.
+        with mock.patch.object(ext, 'call', side_effect=[{'txns': []}, None]):
+            other = ext.handlers['settings.inspect']({'text': 'doc/other'})
+        self.assertNotEqual(other['client']['popup']['view'], popup)
+
     def test_toggle_names_missing_and_unknown_options(self):
         module = load()
         for args, message in (({}, 'missing extension or tui'), ({'tui': 'not-an-option'}, 'invalid tui')):

@@ -32,7 +32,7 @@
     ],
     "links": ["tests/test_links_unit.py", "tests/agent_fixture.py"],
     "sidebar": ["tests/test_sidebar.py"],
-    "settings": ["tests/test_settings.py"],
+    "settings": ["tests/test_settings.py", "tests/test_entry_inspector.py"],
     "themes": ["tests/test_themes.py"],
     "retention": ["tests/test_retention.py", "tests/agent_fixture.py"],
     "restore": ["tests/test_restore.py", "tests/agent_fixture.py"],

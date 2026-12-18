@@ -30,3 +30,13 @@ Searched both quote styles of `ctx[...]` and `args[...]` throughout `extensions/
 - Remaining direct indices in accounts/runtime launchers, coordination policy/engine, tasking, testing, clients and bridge helpers follow exact-key/type validators, presence guards or validated internal dispatch. These are not new unguarded UI context requirements; their existing policy/authority checks are retained. No provider/native or core validation is changed.
 
 A missing required field is `invalid`; a correctly shaped selection no longer found is `conflict` (existing runtime-specific `stale`, `not_found` and `unavailable` remain where they describe actual observed state). No SDK schema, persistence field or automatic effect retry was added.
+
+## Row 2: entry inspector
+
+`vqro run settings.inspect '{"key":"workspace/active"}'` returns structured writer evidence plus a client popup instruction. The palette prompts for the same key as `text`. Optional `limit` (1–100; default 100) bounds the **transactions** read; at most ten matching writers are shown, newest first. Each entry gets a separate ephemeral popup publication with a refresh action. Inspection never writes a workspace transaction, persists writer metadata, or publishes the entry's value.
+
+The command reads existing `workspace.history` then `workspace.get`. A history change's `after_version` must match the subsequently observed entry version before it is identified as the current writer. An intervening write, eviction, or a write outside the requested window yields **unknown**. Absent entries have no current version: recent deletion transactions remain visible, but cannot prove who last deleted an absent key. Oversized/unavailable history yields unknown with the actual error kind, not a fabricated author or an automatic effect retry. Failure to read the entry itself remains an explicit RPC error.
+
+Rows preserve actual `author`, the distinct actor/effective principal/initiator/label attribution, optional causal attribution, `on_behalf_of`, and `at_ms` (Unix milliseconds). Missing legacy metadata stays unknown. Neither the inspecting caller nor the initiating agent replaces the recorded writer. Labels do not become identity evidence; author spelling is not inferred from actor or extension name.
+
+`test_entry_inspector.py` covers exact-version proof, missing/evicted/out-of-window history, a racing version, deletion, legacy unknown attribution, bounded/error behaviour and rendered evidence. `test_settings.py` exercises the registered example, text input and ephemeral popup. The new test is included in the existing shipped Settings Unit suite, and both helper modules have explicit existing product-map asset rows (no installer mechanism changes).

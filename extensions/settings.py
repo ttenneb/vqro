@@ -863,6 +863,13 @@ def switch(args):
     return {"switched": done, "on": on}
 
 
+@ext.command('settings.inspect', 'Inspect an entry and its recent writers from bounded history (args: key or text; limit 1–100). Example: {"key":"workspace/active"}',
+             input='Entry key (e.g. workspace/active)')
+def inspect_command(args):
+    from entry_inspector import open_inspector
+    return open_inspector(ext, args)
+
+
 @ext.command("settings.toggle", "Toggle an extension (args: extension) or a client option (args: tui)")
 def toggle(args):
     if "extension" in args:
