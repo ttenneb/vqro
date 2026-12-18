@@ -174,6 +174,11 @@ fn create_directory(path:&Path)->io::Result<()> {
         if unsafe{CreateDirectoryW(name.as_ptr(),&attributes)}!=0{Ok(())}else{let error=io::Error::last_os_error();if error.kind()==io::ErrorKind::AlreadyExists{Ok(())}else{Err(error)}}
     })
 }
+// Keep the ACL admission predicate executable in portable unit tests as well as native inspection.
+#[cfg(any(windows,test))]
+fn unsafe_grant(directory:bool,mask:u32,writes:u32,owner:bool,privileged:bool)->bool {
+    (!directory||mask&writes!=0)&&!owner&&!privileged
+}
 #[cfg(windows)]
 fn verify_windows(file:&File,directory:bool,expected:*mut std::ffi::c_void)->io::Result<()> {
     use std::{os::windows::io::AsRawHandle,ptr};
@@ -198,10 +203,30 @@ fn verify_windows(file:&File,directory:bool,expected:*mut std::ffi::c_void)->io:
                 let ace=&*ace.cast::<ACCESS_ALLOWED_ACE>();let sid=(&ace.SidStart as *const u32).cast_mut().cast();
                 // Privileged SYSTEM/Administrators are outside D22. Ordinary foreign read access is
                 // also refused for files. Existing ACLs are never replaced or broadened.
-                if (!directory||ace.Mask&writes!=0)&&EqualSid(sid,user)==0&&IsWellKnownSid(sid,WinLocalSystemSid)==0&&IsWellKnownSid(sid,WinBuiltinAdministratorsSid)==0{return Err(refused());}
+                if unsafe_grant(directory,ace.Mask,writes,EqualSid(sid,user)!=0,
+                    IsWellKnownSid(sid,WinLocalSystemSid)!=0||IsWellKnownSid(sid,WinBuiltinAdministratorsSid)!=0){return Err(refused());}
             }
             Ok(())
         })();LocalFree(descriptor);result
+    }
+}
+
+#[cfg(test)]
+mod acl_tests {
+    use super::*;
+    #[test]
+    fn unsafe_foreign_acl_grants_are_refused_without_changing_permissions() {
+        // Abstract masks exercise the production predicate, not guessed platform constants.
+        let (read,write,other_write)=(1,2,4);let writes=write|other_write;
+        assert!(unsafe_grant(false,read,writes,false,false),"ordinary foreign read leaks diagnostic files");
+        assert!(unsafe_grant(false,write,writes,false,false));
+        assert!(unsafe_grant(true,write,writes,false,false),"foreign writer can replace directory entries");
+        assert!(unsafe_grant(true,other_write,writes,false,false));
+        assert!(!unsafe_grant(true,read,writes,false,false),"read-only directory access grants no replacement right");
+        for directory in [false,true] {
+            assert!(!unsafe_grant(directory,read|writes,writes,true,false));
+            assert!(!unsafe_grant(directory,read|writes,writes,false,true),"privileged SYSTEM/Admin outside D22");
+        }
     }
 }
 
