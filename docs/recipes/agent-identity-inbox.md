@@ -8,6 +8,28 @@ personhood. **Stop new assignments if identity is unknown, inherited owner, or a
 ## What proves who you are
 
 ```sh
+vqro run agents.context '{}'
+```
+
+This read-only extension command returns the SDK callback's **invoker** identity
+(`principal`, `actor`, `initiator`, `actual_author`), not the extension's own hello.
+These are the core-bound hello fields forwarded by `command.invoke`. It joins one
+`workspace.snapshot` to all resources with an explicit matching principal, their
+views, and every layout occurrence. `binding` and `location` are `unique`,
+`ambiguous` or `unknown`; paths are JSON key/index paths within the layout value
+(for example `["tabs",0,"node"]`), with layout entry versions. Several locations
+are not several identities. Resource sessions/incarnations are reported facts, not
+inferred from `PI_SESSION_ID`. The observation has core epoch/sequence and query
+time; native binding age is null (unknown), not the age of the query. No identity
+is inferred from args, environment or placement. `qualification` stays unknown:
+compare the session/incarnation with your approved launcher receipt, especially
+for owner inheritance, delegation or shared principals. No matches is not proof
+that a resource does not exist. No command changes workspace state or input.
+The checked example is covered by `tests/test_agent_context.py` (fake public core).
+
+For a direct SDK connection, retain its own hello; for narrow manual inspection:
+
+```sh
 vqro call hello '{}'
 vqro call resource.list '{"kind":"agent"}'
 vqro call workspace.snapshot '{}'
@@ -35,7 +57,8 @@ view references (tabs use `tabs[].node`, splits use `children[]`). Keep all path
 one preferred workspace. A resource can have several views, and a view several layout
 occurrences. `workspace/active` is shared navigation, not process ownership. Missing
 binding/location/age evidence stays unknown. This is a read-only inspection recipe,
-not an installed-image identity qualification or a new context-query command.
+not an installed-image identity qualification. `agents.context` automates these joins
+without elevating their evidence.
 
 Source: `src/server.rs` (`hello`, `resource.list`, command callback),
 `extensions/vqro_ext.py` (`Vqro._call`, `Extension.caller`),

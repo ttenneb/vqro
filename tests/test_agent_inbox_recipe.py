@@ -30,9 +30,10 @@ class IdentityInboxRecipeTests(unittest.TestCase):
         ext.resources['r2'] = dict(copy.deepcopy(ext.resources['r1']), id='r2', principal='p:worker')
         service = fixture.CoordinationService(ext)
         calls = examples('agent-identity-inbox.md')
-        self.assertEqual(calls[:3], [('call', 'hello', {}), ('call', 'resource.list', {'kind': 'agent'}),
+        self.assertEqual(calls[0], ('run', 'agents.context', {}))  # Executed by test_agent_context.py.
+        self.assertEqual(calls[1:4], [('call', 'hello', {}), ('call', 'resource.list', {'kind': 'agent'}),
                                     ('call', 'workspace.snapshot', {})])
-        for kind, name, args in calls[3:]:
+        for kind, name, args in calls[4:]:
             self.assertEqual(kind, 'run')
             self.assertIn(name, ext.handlers)
             self.assertIn(name, ('coordination.inbox.list', 'coordination.inbox.get', 'coordination.inbox.op'))
