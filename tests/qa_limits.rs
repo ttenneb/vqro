@@ -59,6 +59,20 @@ print('ok')
 }
 
 #[tokio::test]
+async fn maximal_agent_panel_fits_unchanged_live_limits() {
+    let dir = tempfile::Builder::new().prefix("ppl").tempdir_in("/tmp").unwrap();
+    let socket = dir.path().join("s");
+    let _core = server::start(socket.clone(), dir.path().join("state"), false, Backend::Fake, None).unwrap();
+    let mut cmd = tokio::process::Command::new(test_python::python());
+    cmd.args(["-B", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/agent_panel_limit.py")])
+        .env_clear().env("HOME", dir.path()).env("PATH", "/usr/bin:/bin")
+        .env("VQRO_SOCKET", &socket).kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), cmd.output()).await.unwrap().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, b"ok\n");
+}
+
+#[tokio::test]
 async fn live_content_limits_reject_growth_and_allow_clearing() {
     let dir = tempfile::Builder::new().prefix("pl").tempdir_in("/tmp").unwrap();
     let socket = dir.path().join("s");

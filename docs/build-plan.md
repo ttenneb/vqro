@@ -1079,3 +1079,12 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Deterministic RED/green tests cover slow actual encodes, both startup reads, concurrent resyncs, mid-queue request
   and connection cancellation, FIFO/no permit leaks, pool isolation and admitted-cut revision checks. Diagnostics
   reuse the existing bounded sink/rate limiter. Evidence and limits: `research/snapshot-startup-admission.md`.
+
+## Interim agent pane history budget (2026-12-18)
+
+- Raise only the conversation projection budget to 960 KiB; Pi bridge retention and core/row caps stay unchanged.
+  Older-history and reported-tail notices remain honest. This is a larger bounded tail, not hours of history.
+- RED-first real SDK/core admission tests cover a saturated panel wrapper plus binding notices, four panels,
+  exact live-item/global limits, atomic one-byte-over rejection and clearing. Existing truncation tests overflow
+  the current budget instead of relying on the former size. Limits and accepted trade-offs:
+  `research/agent-pane-budget.md`.

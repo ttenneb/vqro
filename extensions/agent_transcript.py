@@ -39,7 +39,7 @@ THOUGHT_LINES = 2  # thinking shows its first lines, then "▸ more" (the human'
 THOUGHT_BLOCKS = ("thought", "thinking")
 TOOL_CALL_BLOCKS = ("toolCall", "tool_call", "tool_use")
 PACK_WIDTH = 120  # short one-word output lines (a file listing) are packed several to a row up to this width
-BUDGET = 160 * 1024  # encoded bytes of the conversation in one panel; older blocks give way first
+BUDGET = 960 * 1024  # encoded conversation bytes; +32 KiB panel wrapper stays below the core's 1 MiB live cap
 FOLD_LINES = 40  # long messages always fold after this many lines
 
 # View settings (AS10: nothing hidden by default; per pane, with workspace defaults). Each kind is shown, replaced by a

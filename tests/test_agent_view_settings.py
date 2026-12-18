@@ -169,12 +169,13 @@ class ViewModes(unittest.TestCase):
         self.assertEqual([row['text'] for row in reply['children'][-3:]], ['TAIL0', 'TAIL1', 'TAIL2'])
 
     def test_inline_output_stays_bounded_and_keeps_newest_tools(self):
+        count = transcript.BUDGET // 12000 + 40
         values = {('tool', str(i)): {'position': i, 'title': 'read', 'status': 'completed',
                                      'input': {'path': f'file{i}'}, 'content': source.text(('x' * 1000 + '\n') * 12)}
-                  for i in range(40)}
+                  for i in range(count)}
         rows = self.rows(values, tools='show')
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), transcript.BUDGET)
-        self.assertTrue(any(row.get('id') == 't:39' for row in rows))
+        self.assertTrue(any(row.get('id') == f't:{count - 1}' for row in rows))
         self.assertFalse(any(row.get('id', '').startswith('g:') for row in rows))
         self.assertIn('pane limit', json.dumps(rows))
         self.assertTrue(any(row.get('id') == 't:0' for row in rows), 'generic budget keeps oldest and newest')
@@ -232,8 +233,9 @@ class ViewModes(unittest.TestCase):
         self.assertFalse(any(row.get('id') == 'f:chunks' for row in rows))
 
     def test_wrapped_large_chunks_keep_latest_and_panel_bound(self):
+        count = transcript.BUDGET // 50000 + 10
         content = [{'type': 'text', 'format': 'markdown',
-                    'text': 'x' * 50000 + ('LATEST-CHUNK' if i == 9 else str(i))} for i in range(10)]
+                    'text': 'x' * 50000 + ('LATEST-CHUNK' if i == count - 1 else str(i))} for i in range(count)]
         for settings, role in (({'system': 'summary'}, 'system'), ({'hidden_senders': ['agent']}, 'assistant')):
             with self.subTest(settings=settings):
                 rows = self.rows({('message', 'wrapped'): {'position': 1, 'role': role, 'content': content}}, **settings)
@@ -250,7 +252,7 @@ class ViewModes(unittest.TestCase):
             for allocation in (2048, 8192, transcript.BUDGET):
                 with self.subTest(depth=depth, allocation=allocation):
                     row = {'id': 'future-parent', 'children': [dict(fitting, text='FIRST'),
-                           *[{'format': 'markdown', 'text': 'é\\\\' * 10000} for _ in range(10)],
+                           *[{'format': 'markdown', 'text': 'é\\\\' * 10000} for _ in range(allocation // 50000 + 10)],
                            dict(fitting, text='LAST')]}
                     for index in range(depth):
                         row = {'id': f'future:{index}', 'children': [row]}

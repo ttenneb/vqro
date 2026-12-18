@@ -626,12 +626,13 @@ class TranscriptRows(unittest.TestCase):
         self.assertEqual(self.rows(later, coverage="tail")[0], note, "positions are no evidence of a cut: same words")
         self.assertNotEqual(self.rows(later, coverage="all_retained")[0].get("style"), "dim", "complete: no note")
 
+        count = agent_transcript.BUDGET // 2000 + 100  # overflow the current pane budget, not a historical constant
         many = {("message", f"m{i}"): {"position": i, "role": "assistant", "content": text(f"{i} " + "x" * 2000), "final": True}
-                for i in range(200)}
+                for i in range(count)}
         rows = self.rows(many)
         self.assertLessEqual(len(json.dumps(rows, ensure_ascii=False).encode()), agent_transcript.BUDGET + 200)
         self.assertIn("omitted (pane limit)", json.dumps(rows), 'single-turn omission stays explicit')
-        self.assertTrue(rows[-1]["text"].startswith("199 "), "the newest message is kept")
+        self.assertTrue(rows[-1]["text"].startswith(f"{count - 1} "), "the newest message is kept")
         turn = {("message", "go"): {"position": 0, "role": "user", "final": True, "content": text("go")}}
         for r in range(10):  # one agent turn: ten replies, each followed by five tools with 3 KB of output
             turn[("message", f"r{r}")] = {"position": 10 * r + 1, "role": "assistant", "final": True, "content": text(f"round {r}")}

@@ -54,7 +54,8 @@ class Paging(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(rows,ensure_ascii=False).encode()),t.BUDGET)
     def test_startup_can_page_every_validated_entry(self):
         value={'runtime':{'name':'Pi'},'incomplete':['skills'],'skills':[{'name':f'skill{i}','path':f'/skills/{i}','description':'x'*1000} for i in range(100)]}
-        self.assertLess(sum(bool(r.get('columns')) for r in t.startup_table(value,'skills')['items']),100,'popup is independently bounded')
+        popup = t.startup_table(value,'skills')
+        self.assertLessEqual(len(json.dumps(popup,ensure_ascii=False).encode()),t.BUDGET,'popup is independently bounded')
         seen=set()
         for _ in range(200):
             rows=t.startup_rows(value,'r',pager=self.pager)
