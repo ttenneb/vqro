@@ -67,6 +67,8 @@ impl Sink {
         #[cfg(test)]
         { let _ = layer; return Self(None); }
         #[cfg(not(test))]
+        let mut warned=false;
+        #[cfg(not(test))]
         Self::spawn(move |line| {
             // Resolve on this execution host, on the detached worker. A core-host state override
             // is NOT evidence of a shared filesystem. No stderr tee into the repainting bridge PTY.
@@ -77,7 +79,12 @@ impl Sink {
                     .map(|p|p.join("bridge-timing.log")),
             };
             let Some(path) = path else { return Ok(()); };
-            match layer { Layer::Client=>write_client(&path,line), Layer::Pi=>write_bridge(&path,line) }
+            let result=match layer { Layer::Client=>write_client(&path,line), Layer::Pi=>write_bridge(&path,line) };
+            if matches!(layer,Layer::Pi) && !warned && result.is_err() {
+                // One fixed warning on this detached worker, never path/exception contents or a timing tee.
+                warned=true;eprintln!("vqro: bridge timing unavailable; diagnostic path or storage refused");
+            }
+            result
         })
     }
 }
@@ -92,6 +99,7 @@ fn write_bridge(path:&std::path::Path,line:&str)->std::io::Result<()> {
     private_file::prepare_parent(path)?;
     let lock=private_file::open(&path.with_extension("log.lock"),false)?;
     lock.lock()?;
+    private_file::validate_entries(path)?;
     crate::ext_log::append_with_open(path,format!("{line}\n").as_bytes(),|path|private_file::open(path,true))
 }
 struct Reporter { last: Option<Instant>, suppressed: u64, sink: Sink }

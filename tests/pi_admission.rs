@@ -27,7 +27,7 @@ def released(row):
     if not release.exists(): return
     streaming=True
     emit({'type':'agent_start'})
-    response(row)
+    response(row,{'text':'PRIVATE RESULT /session token=SECRET'})
     pending=False
 emit({'type':'fixture_ready'})
 for line in sys.stdin:
@@ -205,6 +205,33 @@ async fn timed_native_preflight_delay_is_measured_until_ack() {
     assert_eq!(prompts,1);
 }
 
+async fn retained_timing_line(path:&std::path::Path)->String {
+    let until=std::time::Instant::now()+Duration::from_secs(3);
+    loop {
+        if let Ok(line)=std::fs::read_to_string(path) {
+            if line.starts_with("vqro: slow_send_pi ") && line.ends_with('\n') && line.contains("ts_unix_ms=") {return line;}
+        }
+        assert!(std::time::Instant::now()<until,"complete timing append not retained before fixture deadline");
+        // Fixture-only bounded content fence, not a sleep or product hot-path wait. Existence alone
+        // is insufficient: the detached worker can be descheduled after create and before write_all.
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn timing_wait_requires_complete_append_not_file_creation() {
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("line");std::fs::write(&path,b"").unwrap();
+    let output=path.clone();
+    let writer=tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        std::fs::write(&output,b"vqro: slow_send_pi partial").unwrap();
+        tokio::task::yield_now().await;
+        std::fs::write(output,b"vqro: slow_send_pi complete ts_unix_ms=1\n").unwrap();
+    });
+    let line=retained_timing_line(&path).await;writer.await.unwrap();
+    assert_eq!(line,"vqro: slow_send_pi complete ts_unix_ms=1\n");
+}
+
 #[tokio::test]
 #[ignore = "subprocess-only private diagnostic fixture"]
 async fn bridge_timing_fixture() {
@@ -232,10 +259,8 @@ async fn bridge_timing_fixture() {
         // The native ACK and one-write assertions above still hold with a permanently blocked/failed sink.
         assert!(!path.exists());f.close().await;return;
     }
-    let until=std::time::Instant::now()+Duration::from_secs(3);
-    while !path.exists() && std::time::Instant::now()<until { tokio::time::sleep(Duration::from_millis(10)).await; }
+    let line=retained_timing_line(&path).await;
     f.close().await;
-    let line=std::fs::read_to_string(path).expect("timing must persist without terminal history or core");
     for field in ["slow_send_pi", "send=h:", "delivery=h:", "owner_ms=", "preflight_ms=", "write_ms=", "ack_ms=", "ts_unix_ms="] {
         assert!(line.contains(field),"missing {field}: {line}");
     }
@@ -243,7 +268,7 @@ async fn bridge_timing_fixture() {
     let digest=Sha256::digest(format!("vqro-send:{}","ab".repeat(32)).as_bytes());
     let expected:String=digest[..8].iter().map(|byte|format!("{byte:02x}")).collect();
     assert!(line.contains(&format!("send=h:{expected}")),"{line}");
-    for secret in ["gated", "fixture-", "repainting", "PRIVATE", "SECRET", "abababab"] { assert!(!line.contains(secret),"{line}"); }
+    for secret in ["gated", "fixture-", "repainting", "PRIVATE", "SECRET", "/session", "abababab"] { assert!(!line.contains(secret),"{line}"); }
 }
 
 #[test]

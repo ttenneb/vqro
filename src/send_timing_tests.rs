@@ -140,6 +140,39 @@ fn client_log_reuses_existing_rotation_without_renaming_the_core_log() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn bridge_refuses_links_and_unsafe_directories_without_mutating_targets() {
+    use std::os::unix::fs::{symlink,PermissionsExt};
+    let root=tempfile::tempdir().unwrap();
+    for leaf in ["bridge-timing.log","bridge-timing.log.lock","bridge-timing.log.1"] {
+        let directory=root.path().join(leaf.replace('.',"-"));std::fs::create_dir(&directory).unwrap();
+        let target=root.path().join(format!("unrelated-{leaf}"));
+        let original=vec![b'p';2*crate::ext_log::LOG_BYTES as usize];std::fs::write(&target,&original).unwrap();
+        std::fs::set_permissions(&target,std::fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(&target,directory.join(leaf)).unwrap();
+        assert!(write_bridge(&directory.join("bridge-timing.log"),"must not write").is_err(),"accepted {leaf} link");
+        assert_eq!(std::fs::read(&target).unwrap(),original,"must never trim unrelated target");
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode()&0o777,0o640);
+    }
+    let linked=root.path().join("linked-root");symlink(root.path(),&linked).unwrap();
+    assert!(write_bridge(&linked.join("bridge-timing.log"),"must not write").is_err());
+    assert!(write_bridge(&linked.join("must-not-create/bridge-timing.log"),"must not write").is_err());
+    assert!(!root.path().join("must-not-create").exists());
+    let hardlink=root.path().join("hardlink");std::fs::create_dir(&hardlink).unwrap();
+    let target=root.path().join("unrelated-hardlink");std::fs::write(&target,b"private target").unwrap();
+    std::fs::hard_link(&target,hardlink.join("bridge-timing.log")).unwrap();
+    assert!(write_bridge(&hardlink.join("bridge-timing.log"),"must not write").is_err());
+    assert_eq!(std::fs::read(&target).unwrap(),b"private target");
+    let insecure=root.path().join("insecure");std::fs::create_dir(&insecure).unwrap();
+    std::fs::set_permissions(&insecure,std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(write_bridge(&insecure.join("bridge-timing.log"),"must not write").is_err());
+    assert_eq!(std::fs::read_dir(&insecure).unwrap().count(),0);
+    let nonregular=root.path().join("nonregular");std::fs::create_dir(&nonregular).unwrap();
+    std::fs::create_dir(nonregular.join("bridge-timing.log")).unwrap();
+    assert!(write_bridge(&nonregular.join("bridge-timing.log"),"must not write").is_err());
+}
+
 #[test]
 fn bridge_private_permissions_and_rotation_preserve_open_readers() {
     let root=tempfile::tempdir().unwrap();let path=root.path().join("bridge-timing.log");

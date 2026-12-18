@@ -170,7 +170,13 @@ All Pi processes selecting that host/root share one active file, one `bridge-tim
 portable interprocess locking plus `ext_log`'s process mutex and bounded rotation, without changing extension-log
 defaults or rotating `serve.log`. Unix files/lock are explicitly 0600 (also repaired before append); newly created
 directories are 0700. Windows files/lock get an explicit TokenUser owner and protected user-only DACL, including
-existing files, with read/write/delete sharing for overlapping writers/readers. Readers must allow delete sharing
+existing files, with read/write/delete sharing for overlapping writers/readers. The selected directory must be
+user-owned and not writable by other ordinary users. Directory components reject symlinks/reparse points;
+log/backup/lock entries must be regular, user-owned, singly linked files, checked before mutation and again under
+the stable lock. Unix opens use `O_NOFOLLOW`; Windows opens refuse reparse points and verify handle ownership/type
+before changing ACLs. Unsafe destinations are refused without repairing/trimming a linked or foreign target.
+One fixed, payload-free stderr warning per bridge reports a refused path/storage error on the detached worker;
+it is not a timing-line tee and cannot delay native progress. Readers must allow delete sharing
 or close between bounded reads; an incompatible reader can fail rotation and lose diagnostics, never block sending.
 
 Path resolution, directory creation, file opens, blocking locks, rotation, permission enforcement and errors stay
