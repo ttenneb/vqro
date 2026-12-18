@@ -186,6 +186,10 @@ pub fn unlink(endpoint: &Path) {
     }
 }
 
+/// Reuse the transport's explicit TokenUser owner/protected user-only DACL for local diagnostics.
+#[cfg(windows)]
+pub(crate) fn user_only_sddl() -> io::Result<Vec<u16>> { windows::user_sddl() }
+
 #[cfg(windows)]
 mod windows {
     use super::*;

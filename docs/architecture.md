@@ -158,7 +158,29 @@ the existing semantic delivery id, or is `none` before a native send (for exampl
 one-record handoff and detached writer, with the same accepted-record rate limit; sink failures never change
 command outcomes.
 
-Pi uses its existing bridge stderr:
+Pi writes only to bounded `bridge-timing.log` on the **execution host**, not bridge stderr (which can
+share a repainting PTY). The directory is `VQRO_BRIDGE_TIMING_DIR` when explicitly supplied, otherwise the
+host's per-user platform default (`$XDG_STATE_HOME/vqro` or `~/.local/state/vqro` on Unix,
+`%LOCALAPPDATA%\\vqro\\state` on Windows). Pi deliberately ignores `VQRO_STATE_DIR`: a core-host path is not
+evidence of filesystem sharing. A private diagnostic override also works with no core running. No core
+connection, terminal-history read, runtime stdout/stderr capture or stderr tee is involved.
+
+All Pi processes selecting that host/root share one active file, one `bridge-timing.log.1` backup (1 MiB each,
+2 MiB total independent of agent count), and a stable empty `bridge-timing.log.lock`. This reuses the client's
+portable interprocess locking plus `ext_log`'s process mutex and bounded rotation, without changing extension-log
+defaults or rotating `serve.log`. Unix files/lock are explicitly 0600 (also repaired before append); newly created
+directories are 0700. Windows files/lock get an explicit TokenUser owner and protected user-only DACL, including
+existing files, with read/write/delete sharing for overlapping writers/readers. Readers must allow delete sharing
+or close between bounded reads; an incompatible reader can fail rotation and lose diagnostics, never block sending.
+
+Path resolution, directory creation, file opens, blocking locks, rotation, permission enforcement and errors stay
+on the detached worker. A blocked worker leaves only one record in flight and one queued; later offers drop.
+Errors do not retry a record or change native ACK/results. Retention is size-only, not seven days; separate hosts
+have separate caps and clocks, and nothing automatically collects them. Existing backend-owned bridges adopt this
+only after an explicitly approved fresh launch or ordinary safe restart; reinstalling core/extensions does not
+reload or silently restart them. Missing historical stages cannot be recovered from this new sink.
+
+The persisted legacy line format remains:
 
 ```text
 vqro: slow_send_pi send=h:<16 hex>|invalid delivery=h:<16 hex> total_ms=N owner_ms=N preflight_ms=N write_ms=N ack_ms=N other_ms=N slow=<stage> suppressed=N ts_unix_ms=N

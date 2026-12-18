@@ -11,6 +11,11 @@ pub fn state_dir() -> Result<PathBuf> {
     if let Ok(d) = std::env::var("VQRO_STATE_DIR") {
         return Ok(PathBuf::from(d));
     }
+    user_state_dir()
+}
+
+/// Per-user directory on THIS execution host, without a possibly core-host `VQRO_STATE_DIR`.
+pub(crate) fn user_state_dir() -> Result<PathBuf> {
     #[cfg(unix)]
     {
         if let Ok(d) = std::env::var("XDG_STATE_HOME") {

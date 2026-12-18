@@ -8,8 +8,13 @@ pub(crate) const LOG_BYTES:u64=1024*1024;
 // This lock is taken ONLY on a blocking worker, never under the core lock or on an async worker.
 static APPEND:Mutex<()>=Mutex::new(());
 pub(crate) fn append(path:&Path,bytes:&[u8])->io::Result<()> {
+    append_with_open(path,bytes,|path|std::fs::OpenOptions::new().create(true).append(true).open(path))
+}
+
+/// Same bounded append/rotation, with caller-owned permissions. Defaults above stay unchanged.
+pub(crate) fn append_with_open(path:&Path,bytes:&[u8],open:impl Fn(&Path)->io::Result<std::fs::File>)->io::Result<()> {
     let _guard=APPEND.lock().unwrap_or_else(|e|e.into_inner());
-    let mut file=std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file=open(path)?;
     let mut len=file.metadata()?.len();
     if len>LOG_BYTES {
         #[cfg(unix)]
@@ -23,7 +28,7 @@ pub(crate) fn append(path:&Path,bytes:&[u8])->io::Result<()> {
         let backup=path.with_extension("log.1");
         match std::fs::remove_file(&backup) {Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e)}
         std::fs::rename(path,backup)?;
-        file=std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        file=open(path)?;
     }
     file.write_all(bytes)
 }

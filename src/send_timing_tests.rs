@@ -111,7 +111,7 @@ fn durations_saturate_without_truncating_fields() {
     let now = Instant::now();
     let mut trace = Trace::at(Layer::Pi, "private session path and prompt", now);
     for stage in STAGES { trace.add(stage, Duration::MAX); }
-    let mut record = trace.record_at(now); record.total = Duration::MAX; record.suppressed = u64::MAX;
+    let mut record = trace.record_at(now); record.total = Duration::MAX; record.suppressed = u64::MAX; record.ts_unix_ms = u64::MAX;
     let line = record.line();
     assert!(line.len() + 1 <= MAX_LINE_BYTES, "{line}");
     for name in ["total", "owner", "preflight", "write", "ack"] {
@@ -138,6 +138,77 @@ fn client_log_reuses_existing_rotation_without_renaming_the_core_log() {
     for file in [&path, &path.with_extension("log.1")] {
         assert!(std::fs::metadata(file).unwrap().len() <= crate::ext_log::LOG_BYTES);
     }
+}
+
+#[test]
+fn bridge_private_permissions_and_rotation_preserve_open_readers() {
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("bridge-timing.log");
+    std::fs::write(&path,vec![b'x';crate::ext_log::LOG_BYTES as usize]).unwrap();
+    let reader=std::fs::File::open(&path).unwrap();
+    write_bridge(&path,"vqro: slow_send_pi fixture ts_unix_ms=1").unwrap();
+    assert_eq!(reader.metadata().unwrap().len(),crate::ext_log::LOG_BYTES);
+    for file in [&path,&path.with_extension("log.1"),&path.with_extension("log.lock")] {
+        assert!(std::fs::metadata(file).unwrap().len()<=crate::ext_log::LOG_BYTES);
+        #[cfg(unix)]
+        {use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(file).unwrap().permissions().mode()&0o777,0o600);}
+    }
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(),3);
+}
+
+#[test]
+#[ignore = "subprocess-only private multiwriter fixture"]
+fn bridge_writer_child() {
+    let path=std::path::PathBuf::from(std::env::var_os("BRIDGE_TIMING_FIXTURE").expect("private fixture only"));
+    let mut record=Trace::for_pi("PRIVATE delivery /session token=SECRET",None).record_at(Instant::now());
+    record.total=Duration::from_secs(2);
+    for n in 0..2500 {record.suppressed=n;write_bridge(&path,&record.line()).unwrap();}
+}
+
+#[test]
+fn bridge_multiple_process_writers_share_one_bounded_rotation() {
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("bridge-timing.log");
+    let mut children=Vec::new();
+    for _ in 0..4 {
+        children.push(std::process::Command::new(std::env::current_exe().unwrap()).env_clear()
+            .env("HOME",root.path()).env("BRIDGE_TIMING_FIXTURE",&path)
+            .args(["--exact","send_timing::tests::bridge_writer_child","--ignored"])
+            .stdout(std::process::Stdio::null()).spawn().unwrap());
+    }
+    for mut child in children {assert!(child.wait().unwrap().success());}
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(),3);
+    for file in [&path,&path.with_extension("log.1")] {
+        let bytes=std::fs::read(file).unwrap();assert!(bytes.len()<=crate::ext_log::LOG_BYTES as usize);
+        let text=String::from_utf8(bytes).unwrap();assert!(text.ends_with('\n'));
+        for line in text.lines() {
+            assert!(line.starts_with("vqro: slow_send_pi send=h:"),"{line}");
+            assert_eq!(line.matches("ts_unix_ms=").count(),1,"{line}");
+            for secret in ["PRIVATE","SECRET","/session"] {assert!(!line.contains(secret));}
+        }
+    }
+}
+
+#[test]
+fn bridge_lock_and_storage_errors_do_not_wait_on_producer() {
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("bridge-timing.log");
+    let lock=private_file::open(&path.with_extension("log.lock"),false).unwrap();lock.lock().unwrap();
+    let (entered,ready)=mpsc::channel();let (done,finished)=mpsc::channel();
+    let sink=Sink::spawn(move |line| {entered.send(()).unwrap();let result=write_bridge(&path,line);done.send(()).unwrap();result});
+    let mut reporter=Reporter::new(sink);let now=Instant::now();let trace=Trace::new(Layer::Pi,"fixture");
+    let mut record=trace.record_at(now);record.total=Duration::from_secs(2);
+    assert!(reporter.offer_at(record,now));ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(reporter.offer_at(record,now+INTERVAL));
+    assert!(!reporter.offer_at(record,now+INTERVAL*2));
+    assert_eq!(reporter.suppressed,1);
+    assert!(finished.try_recv().is_err());drop(lock);
+    for _ in 0..2 {finished.recv_timeout(Duration::from_secs(5)).unwrap();}
+    let notdir=root.path().join("not-directory");std::fs::write(&notdir,b"blocked storage").unwrap();
+    assert!(write_bridge(&notdir.join("bridge-timing.log"),"safe diagnostic").is_err());
+    // A full storage result is discarded by the detached worker, with no retry or replay.
+    let (failed,observed)=mpsc::channel();
+    let sink=Sink::spawn(move |_|{failed.send(()).unwrap();Err(std::io::Error::from(std::io::ErrorKind::StorageFull))});
+    let mut reporter=Reporter::new(sink);assert!(reporter.offer_at(record,now));
+    observed.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(reporter.offer_at(record,now+INTERVAL));observed.recv_timeout(Duration::from_secs(2)).unwrap();
 }
 
 #[test]

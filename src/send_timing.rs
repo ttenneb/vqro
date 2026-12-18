@@ -1,6 +1,8 @@
 //! Best-effort, bounded slow-send spans. Never carry prompt, result, or raw identity into a sink.
 use sha2::{Digest, Sha256};
-use std::{io::Write, sync::{mpsc, Mutex, OnceLock}, time::{Duration, Instant}};
+use std::{sync::{mpsc, Mutex, OnceLock}, time::{Duration, Instant}};
+#[path="send_timing_file.rs"]
+mod private_file;
 
 const THRESHOLD: Duration = Duration::from_secs(1);
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -61,19 +63,21 @@ impl Sink {
         Self(spawned.ok().map(|_| sender))
     }
     fn for_layer(layer: Layer) -> Self {
-        // Unit tests run with the real HOME; global client logs must never write there.
+        // Unit tests run with the real HOME; neither global destination may write there.
         #[cfg(test)]
-        if matches!(layer, Layer::Client) { return Self(None); }
-        // The core keeps serve.log open: never rotate that handle out from under it. Reuse the existing
-        // extension-log rotation for a separately owned client diagnostic destination (authorized by review).
-        // Opening, interprocess locking and rotation happen only on this detached thread.
-        let path = match layer { Layer::Client=>crate::paths::state_dir().ok().map(|p|p.join("client-timing.log")), Layer::Pi=>None };
-        Self::spawn(move |line| match layer {
-            Layer::Client=>{
-                let Some(path) = &path else { return Ok(()); };
-                write_client(path,line)
-            },
-            Layer::Pi=>writeln!(std::io::stderr(), "{line}"),
+        { let _ = layer; return Self(None); }
+        #[cfg(not(test))]
+        Self::spawn(move |line| {
+            // Resolve on this execution host, on the detached worker. A core-host state override
+            // is NOT evidence of a shared filesystem. No stderr tee into the repainting bridge PTY.
+            let path = match layer {
+                Layer::Client=>crate::paths::state_dir().ok().map(|p|p.join("client-timing.log")),
+                Layer::Pi=>std::env::var_os("VQRO_BRIDGE_TIMING_DIR").filter(|p|!p.is_empty())
+                    .map(std::path::PathBuf::from).or_else(||crate::paths::user_state_dir().ok())
+                    .map(|p|p.join("bridge-timing.log")),
+            };
+            let Some(path) = path else { return Ok(()); };
+            match layer { Layer::Client=>write_client(&path,line), Layer::Pi=>write_bridge(&path,line) }
         })
     }
 }
@@ -83,6 +87,12 @@ fn write_client(path:&std::path::Path,line:&str)->std::io::Result<()> {
     let lock=std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("log.lock"))?;
     lock.lock()?;
     crate::ext_log::append(path,format!("{line}\n").as_bytes())
+}
+fn write_bridge(path:&std::path::Path,line:&str)->std::io::Result<()> {
+    private_file::prepare_parent(path)?;
+    let lock=private_file::open(&path.with_extension("log.lock"),false)?;
+    lock.lock()?;
+    crate::ext_log::append_with_open(path,format!("{line}\n").as_bytes(),|path|private_file::open(path,true))
 }
 struct Reporter { last: Option<Instant>, suppressed: u64, sink: Sink }
 impl Reporter {

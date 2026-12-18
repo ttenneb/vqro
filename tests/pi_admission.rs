@@ -79,9 +79,13 @@ impl Fixture {
         let receipts=self.receipts.clone();
         static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
         let diagnostic=format!("fixture-{}",NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
-        let mut timing=vqro::send_timing::Trace::for_pi(&diagnostic,None);
+        let correlation=std::env::var_os("PI_TIMING_FIXTURE").map(|_|format!("vqro-send:{}","ab".repeat(32)));
+        let mut timing=vqro::send_timing::Trace::for_pi(&diagnostic,correlation.as_deref());
         let result=self.starts.start_traced(json!({"message":message}),Instant::now()+Duration::from_millis(ms),Arc::new(move|id,result|receipts.lock().unwrap().push((id,result))),Box::new(||{}),&mut timing).await;
-        timing.finish();result
+        // Ordinary admission tests only measure; they must never append to the real host's log.
+        // The isolated persistence fixture below explicitly owns a diagnostic destination.
+        if std::env::var_os("PI_TIMING_FIXTURE").is_some() { timing.finish(); }
+        result
     }
     async fn fence(&self) {
         let mut changed=self.signals.changes();
@@ -199,6 +203,97 @@ async fn timed_native_preflight_delay_is_measured_until_ack() {
     assert!(times.unwrap().ack>=Duration::from_secs(1),"{times:?}");
     // NativeTiming's injected clock-boundary unit test proves stage separation without scheduler upper bounds.
     assert_eq!(prompts,1);
+}
+
+#[tokio::test]
+#[ignore = "subprocess-only private diagnostic fixture"]
+async fn bridge_timing_fixture() {
+    assert!(std::env::var_os("PI_TIMING_FIXTURE").is_some());
+    let f=Fixture::new().await;
+    let _stop=StopOnDrop(f.native.clone());
+    let _release=ReleaseOnDrop(f.root.path().join("release"));
+    f.idle().await;
+    let release=f.root.path().join("release");
+    let repaint=tokio::spawn(async move {
+        use std::io::Write;
+        for _ in 0..120 {
+            print!("\x1b[2J\x1b[Hrepainting fixture\r");
+            std::io::stdout().flush().unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        std::fs::write(release,b"release").unwrap();
+    });
+    let result=f.send("gated",10000).await;
+    assert!(matches!(result,Admission::Acknowledged {..}));
+    repaint.await.unwrap();
+    assert_eq!(f.prompts(),1,"diagnostics cannot replay native input");
+    let path=std::path::PathBuf::from(std::env::var_os("PI_TIMING_EXPECTED_DIR").unwrap()).join("bridge-timing.log");
+    if std::env::var_os("PI_TIMING_STORAGE_UNAVAILABLE").is_some() {
+        // The native ACK and one-write assertions above still hold with a permanently blocked/failed sink.
+        assert!(!path.exists());f.close().await;return;
+    }
+    let until=std::time::Instant::now()+Duration::from_secs(3);
+    while !path.exists() && std::time::Instant::now()<until { tokio::time::sleep(Duration::from_millis(10)).await; }
+    f.close().await;
+    let line=std::fs::read_to_string(path).expect("timing must persist without terminal history or core");
+    for field in ["slow_send_pi", "send=h:", "delivery=h:", "owner_ms=", "preflight_ms=", "write_ms=", "ack_ms=", "ts_unix_ms="] {
+        assert!(line.contains(field),"missing {field}: {line}");
+    }
+    use sha2::{Digest,Sha256};
+    let digest=Sha256::digest(format!("vqro-send:{}","ab".repeat(32)).as_bytes());
+    let expected:String=digest[..8].iter().map(|byte|format!("{byte:02x}")).collect();
+    assert!(line.contains(&format!("send=h:{expected}")),"{line}");
+    for secret in ["gated", "fixture-", "repainting", "PRIVATE", "SECRET", "abababab"] { assert!(!line.contains(secret),"{line}"); }
+}
+
+#[test]
+fn private_repainting_bridge_persists_timing_while_core_is_absent() {
+    for (explicit_override,storage) in [(true,"ok"),(false,"ok"),(true,"locked"),(true,"not-directory")] {
+    let root=tempfile::tempdir().unwrap();
+    let expected=if explicit_override {root.path().join("diagnostics")} else {
+        #[cfg(unix)] {root.path().join("state").join("vqro")}
+        #[cfg(windows)] {root.path().join("local").join("vqro/state")}
+    };
+    let mut child=std::process::Command::new(std::env::current_exe().unwrap());
+    child.env_clear().env("HOME",root.path()).env("PATH",std::env::var_os("PATH").unwrap())
+        .env("XDG_STATE_HOME",root.path().join("state")).env("LOCALAPPDATA",root.path().join("local"))
+        .env("PI_TIMING_FIXTURE","1").env("PI_TIMING_EXPECTED_DIR",expected)
+        // A core-host state path must not choose the execution-host timing destination.
+        .env("VQRO_STATE_DIR",root.path().join("wrong-core-host"))
+        .args(["--exact","bridge_timing_fixture","--ignored","--nocapture"]);
+    let _lock=if storage=="locked" {
+        let directory=root.path().join("diagnostics");std::fs::create_dir(&directory).unwrap();
+        let lock=std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+            .open(directory.join("bridge-timing.log.lock")).unwrap();lock.lock().unwrap();Some(lock)
+    } else {None};
+    if storage=="not-directory" {std::fs::write(root.path().join("diagnostics"),b"blocked storage").unwrap();}
+    if storage!="ok" {child.env("PI_TIMING_STORAGE_UNAVAILABLE","1");}
+    if explicit_override {child.env("VQRO_BRIDGE_TIMING_DIR",root.path().join("diagnostics"));}
+    if let Some(python)=std::env::var_os("VQRO_PYTHON") {child.env("VQRO_PYTHON",python);}
+    #[cfg(unix)]
+    let _pty= {
+        use std::os::fd::FromRawFd;
+        let (mut master,mut slave)=(0,0);
+        // SAFETY: openpty initializes two owned descriptors; no optional termios/winsize pointers.
+        assert_eq!(unsafe {libc::openpty(&mut master,&mut slave,std::ptr::null_mut(),std::ptr::null(),std::ptr::null())},0);
+        let master=unsafe {std::fs::File::from_raw_fd(master)};
+        let slave=unsafe {std::fs::File::from_raw_fd(slave)};
+        child.stdout(slave.try_clone().unwrap()).stderr(slave);
+        // Drain bytes only to prevent PTY backpressure; never inspect history to find the timing line.
+        std::thread::spawn(move || {let _=std::io::copy(&mut &master,&mut std::io::sink());})
+    };
+    #[cfg(not(unix))]
+    child.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let mut child=child.spawn().unwrap();
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    let status=loop {
+        if let Some(status)=child.try_wait().unwrap() {break status;}
+        if std::time::Instant::now()>until {let _=child.kill();let _=child.wait();panic!("fixture hung");}
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success(),"private bridge fixture failed: {status}");
+    assert!(!root.path().join("wrong-core-host").exists());
+    }
 }
 
 #[tokio::test]
