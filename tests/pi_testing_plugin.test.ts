@@ -330,6 +330,29 @@ else:
     expect(f.units).toBe(1);
   });
 
+  test("recurring admission fault reports once and never drives a completion retry chain", async () => {
+    const f = fixture(); await f.emit("session_start");
+    f.set(status("b", 1, { finish_ok: false }));
+    let enter!: () => void, reject!: (error: Error) => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const held = new Promise<void>((_resolve, fail) => { reject = fail; });
+    f.unit(async () => { enter(); if (f.units === 1) await held; throw new Error("recurring admission fault"); });
+    await f.emit("before_agent_start", { systemPrompt: "base" });
+    await entered;
+    // The old fallback manufactured a newer generation. Failure must not use it as a completion trigger.
+    f.set(status("c", 2, { finish_ok: false }));
+    const reacted = new Promise<void>(resolve => {
+      f.ctx.ui.setStatus = (_key: string, message: string) => {
+        f.statuses.push(message);
+        if (message.includes("recurring admission fault") || message.includes("running in background") && message.includes("generation 2")) resolve();
+      };
+    });
+    reject(new Error("recurring admission fault"));
+    await reacted;
+    expect(f.units).toBe(1);
+    expect(f.statuses.filter(message => message.includes("recurring admission fault"))).toHaveLength(1);
+  });
+
   test("old Unit completion schedules a newer generation once without consuming its obligation", async () => {
     const f = fixture(); await f.emit("session_start");
     let latest = status("b", 1, { finish_ok: false, unit: { ...status().unit, state: "stale", current: false } });

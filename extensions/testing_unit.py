@@ -199,7 +199,11 @@ def collect(state_dir, extensions_dir, *, client=None, hello=None, offline=False
                     context = tracker.begin(tracker.observe(fp, snapshot))
                 recording_active = True
             except Exception as failure:
-                # Recorder/observer portability is separate from ordinary health checks.
+                if expected is not None:
+                    # No reservation means no automatic suite, and no self-manufactured generation/retry chain.
+                    return {"kind": "vqro.test-admission", "version": 1, "suite": "unit", "outcome": "error",
+                            "context": expected, "reason": text(f"automatic admission unavailable: {failure}")}
+                # Explicit/manual health checks retain their best-effort recorder fallback.
                 recording_error = text(f"recording unsupported or unavailable: {failure}")
                 try:
                     tracker.invalidate("latest recorded Unit attempt could not be established; old acknowledgement invalidated")

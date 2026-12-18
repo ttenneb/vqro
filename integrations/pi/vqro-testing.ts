@@ -327,7 +327,16 @@ export function installTesting(pi: any, deps: Dependencies) {
           // Do not hold the serialized status/finish lane while our owned Unit helper runs.
           // Its recorder supplies the exact pending run; a finish can inspect/join that run now.
           const refresh = () => { if (generation === sessionGeneration && active(scope)) return check(ctx, "background"); };
-          void owned(deps.unit(signal, expected), scope).then(result => { adopted(result); return refresh(); }, refresh);
+          const failed = (error: unknown) => {
+            if (generation !== sessionGeneration || !active(scope) || attempted !== identity || current && token(current) !== identity) return;
+            current = undefined;
+            failure = String(error);
+            reporting = true;
+            // A failed admission is not a completion trigger. Report once; only a later external observation can schedule anew.
+            try { show(ctx, summary(undefined, failure)); } catch { try { stderr(summary(undefined, failure)); } catch {} }
+          };
+          void owned(deps.unit(signal, expected), scope).then(result => { adopted(result); return refresh(); }, failed)
+            .catch(error => { if (active(scope)) failed(error); });
           previous = identity;
           show(ctx, `Setup change: Unit NOT VERIFIED (Unit running in background for setup ${status.setup_id} generation ${status.generation}); explicit finish still required while policy is ON`);
           return;
@@ -537,6 +546,9 @@ export default function (pi: any, selectedContext?: SelectedTestingContext) {
       if (![0, 1, 77].includes(result.code ?? -1)) throw new Error(`Unit harness unavailable: exit ${result.code}: ${result.stderr}`);
       const receipt = JSON.parse(result.stdout);
       if (receipt.kind === "vqro.test-admission") {
+        if (receipt.version === 1 && receipt.suite === "unit" && receipt.outcome === "error" && typeof receipt.reason === "string") {
+          throw new Error(`automatic Unit admission failed: ${receipt.reason}`);
+        }
         if (receipt.version !== 1 || receipt.suite !== "unit" || !["adopted", "superseded"].includes(receipt.outcome) || !receipt.context ||
             receipt.outcome === "adopted" && (receipt.context.setup_id !== expected.setup_id || receipt.context.generation !== expected.generation ||
               (["socket", "state_dir", "extensions_dir", "epoch"] as const).some(key => receipt.context.instance?.[key] !== expected.instance[key]) ||

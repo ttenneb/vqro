@@ -662,6 +662,21 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(status["finish_ok"])
         self.assertTrue(status["not_verified_reasons"])
 
+    def test_automatic_admission_faults_never_fall_through_to_unreserved_suites_or_invalidate(self):
+        for error in (RuntimeError("fcntl unavailable"), OSError("transient admission IO"), OSError("recurring admission IO")):
+            with self.subTest(error=str(error)):
+                state = self.store.observe(self.value(), self.snapshot)
+                expected = {key: state[key] for key in ("setup_id", "generation", "instance")}
+                with patch.object(setup.SetupStore, "admit_unit", side_effect=error), \
+                     patch.object(unit, "tests_row", return_value=shared.row("tests", "sample", "pass", "must not dispatch")) as suites:
+                    decision = unit.collect(self.state, self.ext, client=self.client, hello=self.hello, record=True, expected=expected)
+                suites.assert_not_called()
+                self.assertEqual(decision["kind"], "vqro.test-admission")
+                self.assertEqual(decision["outcome"], "error")
+                self.assertIn(str(error), decision["reason"])
+                self.assertEqual(self.store.read()["generation"], expected["generation"])
+                self.assertNotIn("unit", self.store.read().get("pending", {}))
+
     def test_automatic_admission_reserves_once_with_two_observers_at_the_same_barrier(self):
         state = self.store.observe(self.value(), self.snapshot)
         expected = {key: state[key] for key in ("setup_id", "generation", "instance")}
