@@ -1,0 +1,131 @@
+//! Synthetic Pi content only: oversized parts cannot hide their siblings.
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/native.rs"] mod native;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/admission.rs"] mod admission;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/contract.rs"] mod contract;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/queue.rs"] mod queue;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/requests.rs"] mod requests;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/configuration.rs"] mod configuration;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/commands.rs"] mod commands;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/panel.rs"] mod panel;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/origins.rs"] mod origins;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/startup.rs"] mod startup;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/testing.rs"] mod testing;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/history.rs"] mod history;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/state.rs"] mod state;
+use serde_json::{json,Value};
+use state::Agent;
+use unicode_segmentation::UnicodeSegmentation;
+#[path="support/python.rs"] mod test_python;
+fn make()->Agent{Agent::new("fixture".into(),admission::Signals::new())}
+fn observe(agent:&mut Agent,row:Value){agent.observe(&native::Event::Record(row));}
+fn message(content:Value)->Value{json!({"role":"assistant","timestamp":1000,"content":content,"stopReason":"toolUse"})}
+fn call(n:usize,args:Value)->Value{json!({"type":"toolCall","id":format!("call{n}"),"name":"read","arguments":args})}
+fn rows(agent:&Agent,kind:&str)->Vec<Value>{String::from_utf8(agent.journal.snapshot()).unwrap().lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).filter(|row|row["op"]=="put" && row["kind"]==kind).map(|row|row["value"].clone()).collect()}
+fn bounded(agent:&Agent){
+    assert!(agent.journal.entity_bytes()<=state::ENTITY_TOTAL);
+    assert!(agent.journal.retained_bytes()<=agent.journal.retain_bytes());
+    assert!(agent.journal.len()<=state::ENTITY_COUNT);
+    for kind in ["message","notice","tool"]{for row in rows(agent,kind){assert!(vqro::limits::encoded_bytes(&row)<=state::ENTITY_BYTES);}}
+}
+fn r212()->Value{let prefix="Thinking prefix. ";message(json!([{"type":"thinking","thinking":prefix.to_owned()+&"x".repeat(95*1024-prefix.len())},call(1,json!({"path":"fixture.txt"}))]))}
+fn assert_r212(value:&Value){
+    let blocks=value["content"].as_array().unwrap();assert_eq!(blocks.len(),2);
+    assert_eq!(blocks[0]["type"],"thought");
+    let text=blocks[0]["text"].as_str().unwrap();assert!(text.starts_with("Thinking prefix. "));
+    assert!(text.contains("Thinking too long to show in full (95 KB); first 48 KB shown. The full text is in Pi."),"missing plain preview note: {}",&text[text.len().saturating_sub(200)..]);
+    assert_eq!(blocks[1],call(1,json!({"path":"fixture.txt"})));
+    assert_eq!(value["native"]["timestamp"],1000);
+}
+#[test]
+fn relay74_r212_live_and_restored_history_keep_tool_call(){
+    let mut live=make();observe(&mut live,json!({"type":"message_end","message":r212()}));assert_r212(&rows(&live,"message")[0]);bounded(&live);
+    let root=tempfile::tempdir().unwrap();let file=root.path().join("fixture.jsonl");
+    std::fs::write(&file,format!("{}\n{}\n",json!({"type":"session","version":3,"id":"fixture"}),json!({"type":"message","id":"m","parentId":null,"message":r212()}))).unwrap();
+    let tail=history::load(&json!({"sessionId":"fixture","sessionFile":file})).unwrap();
+    let mut restored=make();restored.historical_messages(&tail.messages);assert_r212(&rows(&restored,"message")[0]);bounded(&restored);
+}
+#[test]
+fn relay74_r212_separate_tool_entity_still_renders_once_in_activity(){
+    let mut agent=make();observe(&mut agent,json!({"type":"message_end","message":r212()}));
+    observe(&mut agent,json!({"type":"tool_execution_start","toolCallId":"call1","toolName":"read","args":{"path":"fixture.txt"}}));
+    observe(&mut agent,json!({"type":"tool_execution_end","toolCallId":"call1","toolName":"read","result":{"content":[{"type":"text","text":"fixture output"}]}}));
+    let tools=rows(&agent,"tool");assert_eq!(tools.len(),1);assert_eq!(tools[0]["input"],json!({"path":"fixture.txt"}));assert_eq!(tools[0]["status"],"completed");
+    use std::io::Write;
+    use std::process::{Command,Stdio};
+    let root=tempfile::tempdir().unwrap();let repo=std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut child=Command::new(test_python::python()).env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin")
+        .arg(repo.join("tests/pi_content_parts_render.py")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&agent.journal.snapshot()).unwrap();let output=child.wait_with_output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));bounded(&agent);
+}
+#[test]
+fn relay74_text_reserved_before_thinking_but_order_is_unchanged(){
+    let mut agent=make();let text="Answer prefix. ".to_owned()+&"t".repeat(20*1024);
+    observe(&mut agent,json!({"type":"message_end","message":message(json!([{"type":"thinking","thinking":"thought".repeat(20000)},{"type":"text","text":text},call(0,json!({}))]))}));
+    let value=&rows(&agent,"message")[0];assert_eq!(value["content"][1]["text"],text);assert_eq!(value["content"][2],call(0,json!({})));
+    assert!(value["content"][0]["text"].as_str().unwrap().starts_with("thought"));assert!(value["content"][0]["text"].as_str().unwrap().contains("The full text is in Pi."));bounded(&agent);
+}
+#[test]
+fn relay74_many_large_tool_calls_keep_every_identity_with_visible_previews(){
+    let mut agent=make();let calls=(0..200).map(|n|call(n,json!({"path":"p".repeat(2048)}))).collect::<Vec<_>>();
+    observe(&mut agent,json!({"type":"message_end","message":message(json!(calls))}));
+    let value=&rows(&agent,"message")[0];let blocks=value["content"].as_array().unwrap();assert_eq!(blocks.len(),200);
+    let mut shortened=0;
+    for (n,block) in blocks.iter().enumerate(){
+        assert_eq!(block["id"],format!("call{n}"));assert_eq!(block["name"],"read");
+        if block["arguments"].is_null(){shortened+=1;assert!(block["text"].as_str().unwrap().contains("The full text is in Pi."));}
+        else{assert_eq!(block["arguments"],json!({"path":"p".repeat(2048)}));}
+    }
+    assert!(shortened>0);bounded(&agent);
+}
+#[test]
+fn relay74_single_huge_tool_call_has_labelled_argument_prefix(){
+    let mut agent=make();observe(&mut agent,json!({"type":"message_end","message":message(json!([call(0,json!({"command":"argument prefix ".to_owned()+&"x".repeat(100000)}))]))}));
+    let value=&rows(&agent,"message")[0];let block=&value["content"][0];assert_eq!(block["type"],"toolCall");assert_eq!(block["id"],"call0");assert!(block["arguments"].is_null());
+    let text=block["text"].as_str().unwrap();assert!(text.starts_with("{\"command\":\"argument prefix "));assert!(text.contains("Tool arguments too long to show in full"));bounded(&agent);
+}
+#[test]
+fn relay74_pathological_call_count_has_exact_visible_count_and_order(){
+    let mut agent=make();let calls=(0..2000).map(|n|call(n,json!({}))).collect::<Vec<_>>();
+    observe(&mut agent,json!({"type":"message_end","message":message(json!(calls))}));
+    let value=&rows(&agent,"message")[0];let blocks=value["content"].as_array().unwrap();let kept=blocks.iter().take_while(|b|b["type"]=="toolCall").count();
+    assert!(kept>=200 && kept<2000,"kept {kept}");
+    for (n,block) in blocks[..kept].iter().enumerate(){assert_eq!(block["id"],format!("call{n}"));}
+    assert_eq!(blocks.len(),kept+1);assert_eq!(blocks[kept]["text"],format!("{} more tool calls in this message are not shown here; see Pi.",2000-kept));bounded(&agent);
+}
+#[test]
+fn relay74_utf8_prefix_ends_at_a_grapheme_boundary_and_counts_encoded_bytes(){
+    for unit in ["界", "e\u{301}", "👩🏽‍💻", "\"\n"]{
+        let source=unit.repeat(40000);let mut agent=make();observe(&mut agent,json!({"type":"message_end","message":message(json!([{"type":"thinking","thinking":source}]))}));
+        let value=&rows(&agent,"message")[0];let text=value["content"][0]["text"].as_str().unwrap();let (prefix,_)=text.rsplit_once("\n\nThinking too long").unwrap();
+        assert!(source.starts_with(prefix));assert!(source.grapheme_indices(true).any(|(index,_)|index==prefix.len()));assert!(!prefix.is_empty());assert!(prefix.len()<=48*1024);bounded(&agent);
+    }
+}
+#[test]
+fn relay74_custom_and_notify_keep_prefix_and_plain_note(){
+    let source="Visible prefix. ".to_owned()+&"x".repeat(100000);
+    let mut agent=make();agent.historical_messages(&json!({"messages":[{"role":"custom","display":true,"customType":"fixture","content":source}]}));
+    let notice=&rows(&agent,"notice")[0];assert!(notice["text"].as_str().unwrap().starts_with("[fixture] Visible prefix. "));assert!(notice["text"].as_str().unwrap().contains("The full text is in Pi."));
+    observe(&mut agent,json!({"type":"extension_ui_request","id":"n","method":"notify","message":source}));
+    let notices=rows(&agent,"notice");assert_eq!(notices.len(),2);assert!(notices.iter().all(|v|v["text"].as_str().unwrap().contains("The full text is in Pi.")));bounded(&agent);
+}
+#[test]
+fn relay74_bounded_journal_with_repeated_large_messages(){
+    let mut agent=make();for n in 0..40{let mut msg=r212();msg["timestamp"]=json!(n);observe(&mut agent,json!({"type":"message_end","message":msg}));bounded(&agent);}
+    assert_r212(&{let mut value=rows(&agent,"message").last().unwrap().clone();value["native"]["timestamp"]=json!(1000);value});
+}
+#[test]
+fn relay74_no_old_bound_jargon_in_bridge_sources(){
+    let phrase=["declared entity", " bound"].concat();
+    for file in [include_str!("../src/bin/vqro-bridge-pi/state.rs"),include_str!("../src/bin/vqro-bridge-pi/history.rs")]{assert!(!file.contains(&phrase));}
+}
+#[test]
+fn relay74_deltas_after_thinking_limit_keep_current_message_and_following_call(){
+    let mut agent=make();observe(&mut agent,json!({"type":"message_start","message":{"role":"assistant","timestamp":1000,"content":[]}}));
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0}}));
+    for _ in 0..20{observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"x".repeat(8192)}}));}
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":1,"id":"call0","toolName":"read"}}));
+    observe(&mut agent,json!({"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","contentIndex":1,"toolCall":call(0,json!({"path":"fixture"}))}}));
+    let value=&rows(&agent,"message")[0];assert_eq!(value["content"][1],call(0,json!({"path":"fixture"})));assert_eq!(value["native"]["timestamp"],1000);
+    let text=value["content"][0]["text"].as_str().unwrap();assert_eq!(text.matches("The full text is in Pi.").count(),1);assert!(text.contains("(160 KB)"));bounded(&agent);
+}

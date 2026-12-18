@@ -5,6 +5,7 @@ use serde_json::{json,Map,Value};
 use vqro::provider_client::items::{Coverage,ItemJournal,JournalConfig};
 use super::admission::Signals;
 use super::native::{Event,Exit};
+#[path="content.rs"] mod content;
 
 pub const ENTITY_BYTES:usize=60*1024; // Room for the whole snapshot/put envelope within64KiB.
 pub const ENTITY_COUNT:usize=512;
@@ -272,6 +273,7 @@ impl Agent {
                 // fire-and-forget methods (status, widget, title, editor text) stay private `_ui` state.
                 let (kind,mut value)=match notify_notice(&value){Some(notice)=>("notice",notice),None=>("_ui",value)};
                 self.position+=1;value["position"]=json!(self.position);
+                if kind=="notice" && content::fit_text(&mut value,"Notice",ENTITY_BYTES){self.incomplete.insert("native_ui".into());}
                 if vqro::limits::encoded_bytes(&value)<=ENTITY_BYTES{self.store(kind,&id,value,true);}else{self.incomplete.insert("native_ui".into());}
             }
         }
@@ -301,8 +303,7 @@ impl Agent {
             }
         }
     }
-    /// `extra`: top-level fields (a correlated origin/delivery) merged before the entity bound is checked, and kept
-    /// on the content-omitted fallback.
+    /// Fit parts only after reserving the complete envelope, including any correlated origin/delivery.
     fn message_value(&mut self,message:&Value,final_value:bool,position:u64,extra:Option<&Value>)->Value {
         let merge=|value:&mut Value|{if let Some(fields)=extra.and_then(Value::as_object){for (key,field) in fields {value[key]=field.clone();}}};
         let content=project_content(&message["content"]);
@@ -311,19 +312,8 @@ impl Agent {
         let at_ms=count(&message["timestamp"]);
         if let Some(at_ms)=at_ms{value["at_ms"]=json!(at_ms);}
         merge(&mut value);
-        if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES {
+        if content::fit(&mut value,ENTITY_BYTES) {
             self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);
-            value=json!({"position":position,"role":message["role"],"content":[{"type":"text","text":"[Native message exceeds the declared entity bound; content omitted]"}],"final":final_value,"incomplete":["content"]});
-            if let Some(at_ms)=at_ms{value["at_ms"]=json!(at_ms);}
-            if message["role"]=="toolResult" {
-                // Keep only the bounded native completion witness, as on the live oversized-tool fallback.
-                // The restored call join adds input later; no output/details or unrelated native metadata survives.
-                let mut witness=Map::new();
-                if let Some(id)=message["toolCallId"].as_str().filter(|id|!id.is_empty() && id.len()<=128){witness.insert("toolCallId".into(),json!(id));}
-                if let Some(stamp)=at_ms{witness.insert("timestamp".into(),json!(stamp));}
-                if !witness.is_empty(){value["native"]=Value::Object(witness);}
-            }
-            merge(&mut value);
         }
         value
     }
@@ -345,10 +335,8 @@ impl Agent {
         };
         self.position+=1;let id=self.next("history");
         let mut value=json!({"position":self.position,"text":format!("[{label}] {content}"),"historical":true});
-        // Same omission policy as oversized historical messages; never store a large native mirror.
-        if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES {
+        if content::fit_text(&mut value,"Custom message",ENTITY_BYTES) {
             self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);
-            value=json!({"position":self.position,"text":format!("[{label}] [Native custom message exceeds the declared entity bound; content omitted]"),"historical":true,"incomplete":["content"]});
         }
         self.store("notice",&id,value,true);
     }
@@ -385,11 +373,10 @@ impl Agent {
                 if let Some(Some((call_index,name,args)))=message["toolCallId"].as_str().and_then(|id|calls.get(id)) {
                     if *call_index<index && message["toolName"]==*name {
                         value["input"]=(*args).clone();
-                        if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES {
-                            value.as_object_mut().unwrap().remove("input");
-                        }
                     }
                 }
+                // Reserve title/status and the joined input before refitting output.
+                if content::fit(&mut value,ENTITY_BYTES){self.incomplete.insert("items".into());}
                 self.store("tool",&id,value,true);
             } else {
                 self.store("message",&id,value,true);
@@ -433,9 +420,18 @@ impl Agent {
             if block["type"]!=kind{return None;}
             match event["type"].as_str()? {
                 "text_delta"|"thinking_delta"=>{
-                    let mut text=block[field].as_str()?.to_string();text.push_str(event["delta"].as_str()?);block[field]=text.into();
+                    let delta=event["delta"].as_str()?;
+                    if let Some(bytes)=block["_preview_bytes"].as_u64(){
+                        // The retained prefix is immutable after clipping; count unseen bytes, not the display note.
+                        block["_preview_bytes"]=json!(bytes.saturating_add(delta.len() as u64));
+                    }else{
+                        let mut text=block[field].as_str()?.to_string();text.push_str(delta);block[field]=text.into();
+                    }
                 },
-                "text_end"|"thinking_end"=>block[field]=event["content"].as_str()?.into(),
+                "text_end"|"thinking_end"=>{
+                    block[field]=event["content"].as_str()?.into();
+                    block.as_object_mut()?.remove("_preview_bytes");block.as_object_mut()?.remove("_preview_shown");
+                },
                 "toolcall_end"=>{
                     let tool=&event["toolCall"];
                     if tool["type"]!="toolCall" || tool["id"]!=block["id"] || tool["name"]!=block["name"]{return None;}
@@ -521,7 +517,7 @@ impl Agent {
             // A dropped binding must re-put the whole entity: an append keeps the old origin/delivery/role.
             // Nor may an append keep an origin already published on this entity that no live binding backs any more.
             let stale=extra.is_none() && self.journal.entity("message",&id).is_some_and(|(_,old)|old.get("origin").is_some());
-            same && !final_value && !dropped && !stale && self.journal.append_text("message",&id,&field,delta).is_ok()
+            same && value.get("incomplete").is_none() && !final_value && !dropped && !stale && self.journal.append_text("message",&id,&field,delta).is_ok()
         }else{false};
         if !appended {self.store("message",&id,value,true);}
         if final_value {

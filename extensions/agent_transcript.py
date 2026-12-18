@@ -236,6 +236,27 @@ def content_rows(content, style=None, limit=None):
     return rows
 
 
+def preview_notices(value):
+    """Adapter preview notes stay outside long-text/thinking folds, including the hidden-row byte budget.
+
+    The text itself also carries the note, so clients unaware of these optional byte offsets still report the cut.
+    """
+    rows = []
+    for block in value.get("content", []) if isinstance(value.get("content"), list) else []:
+        if not isinstance(block, dict) or type(block.get("_preview_shown")) is not int or not isinstance(block.get("text"), str):
+            continue
+        shown, wire = block["_preview_shown"], block["text"].encode()
+        if not 0 <= shown <= len(wire):
+            continue
+        try:
+            note = wire[shown:].decode().strip()
+        except UnicodeDecodeError:
+            continue
+        if note:
+            rows.append({"type": "text", "wrap": True, "style": "dim", "text": clip(plain(note), 512)})
+    return rows
+
+
 def thought_text(value):
     """The reasoning a message carries: its thought blocks (an assistant message), or its text (a thought message)."""
     content = value.get("content") if isinstance(value.get("content"), list) else []
@@ -1786,10 +1807,12 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                         row["text"] = f"Step {thought_by_id[eid]['__step__']} · " + row["text"]
                         result.append(row)
                 if value.get("role") == "thought" or is_step(kind, value):
+                    result.extend(preview_notices(value))
                     continue
                 if not content_rows(value.get("content")):
                     if active:
                         begin()
+                    result.extend(preview_notices(value))
                     continue  # no empty reply/typing placeholder, including summary mode
                 begin()
                 block = reply_block(eid, value, names, receipts, view)
@@ -1799,8 +1822,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                 if result and not result[-1].get("id", "").startswith("turn:"):
                     result.append({"type": "text", "text": ""})
                 result.append(block)
+                result.extend(preview_notices(value))
             elif kind == "message":
-                rows_ = ordinary_message(eid, value)
+                rows_ = ordinary_message(eid, value) + preview_notices(value)
                 if value.get("role") == "system":
                     add_system(rows_, [value], eid)
                 else:

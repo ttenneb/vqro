@@ -716,6 +716,16 @@ assistant (or with an unsupported/invalid delta) is ignored and marks item cover
 Native partial JSON argument fragments remain unknown argument objects until the final toolcall event. These
 are observed-output normalization/diagnostics, not a change to model input or inferred sender evidence.
 
+**Pi display previews.** An oversized message keeps one entity and its content order. Tool calls and text reserve
+space before thinking; shortened parts carry a grapheme-safe beginning (at most 48 KiB) and a plain size/open-in-Pi
+note. A tool-argument preview has `arguments: null`, never invented parsed arguments. Adapter-derived optional
+`_preview_bytes` and `_preview_shown` count original/prefix UTF-8 bytes, not native token usage; the note is also in
+`text` for viewers unaware of these fields. The bundled transcript shows these notes outside its independently
+bounded folds, but still renders tools only from their separate Activity entities. Hundreds of compact calls can
+share a message; if even minimum representations cannot fit, a visible counted note identifies the excess calls.
+Custom/notify text and restored messages use the same fitter. Entity/journal/history limits and explicit tail
+coverage remain in force; no full native-history retention is claimed. See `../research/pi-content-previews.md`.
+
 **Partial publication.** An entity, including a message, may carry optional `incomplete: true` when the adapter
 cut or refused part of its content to honor publication bounds. This is an explicit public indication that the
 entity's published content is partial, not a claim about what the native runtime generated. Viewers should show

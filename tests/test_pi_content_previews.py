@@ -1,0 +1,41 @@
+"""Preview notices are visible without expanding the transcript's independently bounded folds."""
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "extensions"))
+import agent_transcript
+
+
+class ContentPreviews(unittest.TestCase):
+    def render(self, blocks):
+        value = {"position": 1, "role": "assistant", "final": True, "content": blocks}
+        names = agent_transcript.Names({"r1": {"name": "Pi"}}, "r1")
+        return agent_transcript.rows({("message", "m"): (1, value)}, names, "tail", agent_transcript.view_settings())
+
+    def test_thinking_preview_note_is_visible_outside_long_thinking_fold(self):
+        prefix = ("A thinking line.\n" * 3000)[:48 * 1024]
+        note = "Thinking too long to show in full (95 KB); first 48 KB shown. The full text is in Pi."
+        block = {"type": "thought", "text": prefix + "\n\n" + note, "_preview_bytes": 95 * 1024,
+                 "_preview_shown": len(prefix.encode())}
+        self.assertIn(note, [row.get("text") for row in self.render([block])])
+
+    def test_text_preview_note_is_visible_outside_inline_fold(self):
+        prefix = "界\n" * 2000
+        note = "Text too long to show in full (95 KB); first 6 KB shown. The full text is in Pi."
+        block = {"type": "text", "text": prefix + "\n\n" + note, "_preview_bytes": 95 * 1024,
+                 "_preview_shown": len(prefix.encode())}
+        self.assertIn(note, [row.get("text") for row in self.render([block])])
+
+    def test_tool_argument_cut_note_is_visible_without_duplicating_activity(self):
+        note = "Tool arguments too long to show in full (95 KB); first 10 bytes shown. The full text is in Pi."
+        block = {"type": "toolCall", "id": "c", "name": "read", "arguments": None,
+                 "text": '{"path":"f' + "\n\n" + note, "_preview_bytes": 95 * 1024, "_preview_shown": 10}
+        rendered = self.render([block])
+        self.assertEqual(agent_transcript.content_rows([block]), [])
+        self.assertNotIn('{"path":"f', str(rendered))
+        self.assertIn(note, [row.get("text") for row in rendered])
+
+    def test_invalid_byte_offsets_are_not_used(self):
+        for shown in [-1, 1, 999, True, "0"]:
+            self.assertEqual(agent_transcript.preview_notices({"content": [{"type": "thought", "text": "界", "_preview_shown": shown}]}), [])

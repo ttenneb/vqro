@@ -116,7 +116,9 @@ fn restored_custom_history_entity_and_label_are_bounded(){
     let mut row=saved_custom("huge",Value::Null,json!(true),json!("界\"".repeat(state::ENTITY_BYTES)));row["customType"]=json!("界".repeat(1000));
     let (_root,tail)=saved_custom_history(vec![row]);let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);
     let (_,notice)=agent.journal.entity("notice","history1").expect("oversized custom retains bounded notice");
-    assert!(vqro::limits::encoded_bytes(notice)<=state::ENTITY_BYTES);assert!(notice["text"].as_str().unwrap().len()<1024);
+    assert!(vqro::limits::encoded_bytes(notice)<=state::ENTITY_BYTES);
+    assert!(notice["text"].as_str().unwrap().starts_with(&format!("[{}] 界\"","界".repeat(64))));
+    assert!(notice["text"].as_str().unwrap().contains("Custom message too long to show in full"));
     assert_eq!(notice["incomplete"],json!(["content"]));assert!(agent.incomplete.contains("items"));
 }
 #[test]
