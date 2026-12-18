@@ -46,22 +46,30 @@ Source: `src/server.rs` (`hello`, `resource.list`, command callback),
 `agents.send` / the message composer use only core callback identity and resource facts:
 
 1. An undelegated principal uniquely bound to an agent is `agent` (with that resource).
-2. Otherwise, an exact callback `author` → `client.list.actual_author` match, consistent
-   with its actor, and hello `client` equal to `tui`, `opentui` or `text`, is `human`.
-   Here **human means sent from a declared interactive UI**, not attested personhood.
-   Client names are cooperative declarations. The owner principal alone is insufficient.
-3. Another matched, named CLI/SDK connection is `tool`.
-4. Missing, disconnected, shared, delegated or forwarded ambiguous evidence is `unknown`.
+   This reports the observed resource/principal association, not who wrote the text.
+2. With **no** agent binding, the workspace owner principal is `owner`: the configured
+   owner acting, through **any** client. It proves neither an interactive UI nor a human.
+   The transcript still renders that core-bound owner principal as **You**.
+3. Everything else is `unknown`, including missing/shared bindings, non-owner unbound
+   connections and delegated/forwarded ambiguous identities. An ambiguous owner/agent
+   association is unknown, not owner. An owner with one agent binding is agent.
 
-Body fields, labels and `args.context` cannot select a kind. Core still binds principal,
-actor and initiator independently. Coordination inbox preserves the admission-time
-sender separately from the extension's later transport identity; inspect `from` and
-`origin.sender`, not just the transport actor. Its non-agent callback classification is
-`tool`, not a claim of human authorship.
+`agents.send` derives neither `human` nor `tool`. A CLI or unbound agent can declare
+hello `client:"tui"`; the core records that diagnostic label without authenticating an
+application. An exact actual-author join proves which connection declared a name,
+**not** that the name is true. Client names, body fields, labels and `args.context`
+cannot select a kind; no client-list lookup is needed. Core still binds principal,
+actor and initiator independently. The owner snapshot can change after observation;
+this classification is evidence at that observation, not an atomic core role proof.
 
-The public connection evidence is recorded by `src/server.rs` (hello/client.list), with
-interactive declarations in `src/tui/mod.rs:hello_params`,
-`extensions/clients/text.py:model_hello`, and `extensions/clients/opentui/src/app.ts`.
+Coordination inbox separately preserves its admission-time sender and the extension's
+later transport identity; inspect `from` and `origin.sender`, not just the transport
+actor. Its existing non-agent callback classification is `tool`, an extension claim,
+not a derived human/owner proof and not changed by this agents-command fix.
+
+Source: `src/server.rs` (hello's separately resolved identity and caller-declared client
+label), `extensions/vqro_ext.py:Extension.owner`, and
+`extensions/agent_transcript.py:Names.sender` (owner principal renders You).
 Classification and timing regression: `tests/test_agent_send_evidence.py` (fake core;
 not a native runtime or installed-session certification).
 

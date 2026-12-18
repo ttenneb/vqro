@@ -9,17 +9,19 @@ import test_agents
 class SendEvidenceTests(unittest.TestCase):
     setUp, command, native = test_agents.AgentV0Tests.setUp, test_agents.AgentV0Tests.command, test_agents.AgentV0Tests.native
 
-    def test_interactive_ui_vs_cli_uses_exact_core_connection_not_body_or_owner(self):
-        for client, expected in (('tui', 'human'), ('opentui', 'human'), ('text', 'human'), ('vqro-cli', 'tool'), ('sdk', 'tool')):
-            with self.subTest(client=client):
-                self.core.caller_record = dict(author='client:boot:7', actor='owner', principal='owner', initiator='owner')
-                original = self.core.call
-                rows = [{'actual_author': 'client:boot:7', 'client': client, 'actor': 'owner'},
-                        {'actual_author': 'client:boot:other', 'client': 'tui', 'actor': 'owner'}]
-                with mock.patch.object(self.core, 'call', side_effect=lambda method, args: {'clients': rows} if method == 'client.list' else original(method, args)):
-                    self.command('send', resource='r2', mode='start', text='hello',
-                                 origin={'kind': 'human'}, principal='p:worker', context={'human': True})
-                self.assertEqual(self.native()[-1][1]['args']['origin'], {'kind': expected})
+    def test_unbound_connections_claiming_ui_names_are_only_owner_or_unknown(self):
+        for principal, expected in (('owner', 'owner'), ('p:unbound', 'unknown')):
+            for client in ('tui', 'opentui', 'text', 'vqro-cli', 'sdk'):
+                with self.subTest(principal=principal, client=client):
+                    self.core.caller_record = dict(author='client:boot:7', actor=principal, principal=principal, initiator=principal)
+                    original = self.core.call
+                    rows = [{'actual_author': 'client:boot:7', 'client': client, 'actor': principal}]
+                    self.core.calls.clear()
+                    with mock.patch.object(self.core, 'call', side_effect=lambda method, args: {'clients': rows} if method == 'client.list' else original(method, args)) as calls:
+                        self.command('send', resource='r2', mode='start', text='hello',
+                                     origin={'kind': 'human'}, principal='owner', context={'human': True})
+                    self.assertEqual(self.native()[-1][1]['args']['origin'], {'kind': expected})
+                    self.assertFalse(any(call.args[0] == 'client.list' for call in calls.call_args_list))
 
     def test_unique_core_bound_agent_principal_is_agent_not_owner_or_label(self):
         self.core.resources['r9'] = {'id': 'r9', 'kind': 'agent', 'principal': 'p:worker'}
@@ -42,28 +44,35 @@ class SendEvidenceTests(unittest.TestCase):
         self.command('send', resource='r2', mode='start', text='hello')
         self.assertEqual(self.native()[-1][1]['args']['origin'], {'kind': 'unknown'})
 
-    def test_connection_lookup_is_exact_fresh_and_unavailable_or_conflicting_evidence_is_unknown(self):
-        self.core.caller_record = dict(author='client:boot:7', actor='owner', principal='owner', initiator='owner')
-        for rows in ([], [{'actual_author': 'client:other:7', 'client': 'tui', 'actor': 'owner'}],
-                     [{'actual_author': 'client:boot:7', 'client': 'tui', 'actor': 'other'}],
-                     [{'actual_author': 'client:boot:7', 'client': 'tui', 'actor': 'owner'}] * 2):
-            original = self.core.call
-            with mock.patch.object(self.core, 'call', side_effect=lambda method, args: {'clients': rows} if method == 'client.list' else original(method, args)):
-                self.command('send', resource='r2', mode='start', text='hello')
-            self.assertEqual(self.native()[-1][1]['args']['origin'], {'kind': 'unknown'})
-        original = self.core.call
-        def disconnected(method, args):
-            if method == 'client.list':
-                raise EOFError('disconnected')
-            return original(method, args)
-        with mock.patch.object(self.core, 'call', side_effect=disconnected):
-            self.command('send', resource='r2', mode='start', text='hello')
+    def test_missing_owner_and_owner_shared_with_agents_do_not_guess_owner(self):
+        self.core.entries.pop('doc/principals/owner')
+        self.command('send', resource='r2', mode='start', text='hello')
+        self.assertEqual(self.native()[-1][1]['args']['origin'], {'kind': 'unknown'})
+        self.core.entries['doc/principals/owner'] = {'value': 'owner', 'version': 2}
+        for rid in ('r9', 'r10'):
+            self.core.resources[rid] = {'id': rid, 'kind': 'agent', 'principal': 'owner'}
+        self.command('send', resource='r2', mode='start', text='hello')
         self.assertEqual(self.native()[-1][1]['args']['origin'], {'kind': 'unknown'})
 
-    def test_agent_binding_takes_precedence_over_interactive_connection_label(self):
-        self.core.resources['r9'] = {'id': 'r9', 'kind': 'agent', 'principal': 'owner'}
+    def test_agent_binding_takes_precedence_even_if_the_connection_claims_tui(self):
+        for principal in ('owner', 'p:worker'):
+            self.core.resources['r9'] = {'id': 'r9', 'kind': 'agent', 'principal': principal}
+            self.core.caller_record = dict(author='client:boot:7', actor=principal, principal=principal, initiator=principal)
+            original = self.core.call
+            rows = [{'actual_author': 'client:boot:7', 'client': 'tui', 'actor': principal}]
+            with mock.patch.object(self.core, 'call', side_effect=lambda method, args: {'clients': rows} if method == 'client.list' else original(method, args)):
+                self.command('send', resource='r2', mode='start', text='hello')
+            self.assertEqual(self.native()[-1][1]['args']['origin'], {'kind': 'agent', 'agent': 'r9'})
+
+    def test_owner_kind_still_renders_you_from_core_bound_principal(self):
+        from agent_transcript import Names
         self.command('send', resource='r2', mode='start', text='hello')
-        self.assertEqual(self.native()[-1][1]['args']['origin'], {'kind': 'agent', 'agent': 'r9'})
+        origin = self.native()[-1][1]['args']['origin']
+        self.assertEqual(origin, {'kind': 'owner'})
+        # The adapter/core supplies the actual identity, not send args.
+        origin = dict(origin, principal='owner', actor='owner')
+        self.assertEqual(Names(self.core.resources, 'r2', 'owner').sender({'role': 'user', 'origin': origin}),
+                         ('You', 'you', 'you'))
 
     def test_send_returns_canonical_mode_declaration_and_current_receipt_without_inventing_stage(self):
         modes = self.core.resources['r2']['data']['agent']['caps']['agent.send']['modes']

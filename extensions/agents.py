@@ -1694,11 +1694,11 @@ class Agents:
             return self._send_mode(r, mode, text, timing)
 
     def send_origin(self):
-        """Classify the bound caller, not message args. UI means a declared interactive connection, not personhood.
+        """Classify only bound identity: unique agent, otherwise owner, otherwise unknown.
 
-        Agent association uses the same resource principal facts as coordination policy. Missing, shared, delegated
-        or forwarded evidence is unknown; owner principal alone never implies a human. The core still binds all
-        identity fields on the actual effect. Client names are cooperative hello declarations (D8), not credentials.
+        Agent association uses the same resource principal facts as coordination policy. Owner means the configured
+        owner principal acting, through any client, never personhood. Client names and body fields prove no kind;
+        missing, shared, delegated or forwarded identity stays unknown. Core binds the actual effect identity.
         """
         caller = self.ext.caller() or {}
         principal = caller.get("principal")
@@ -1711,19 +1711,7 @@ class Agents:
             return {"kind": "agent", "agent": associated[0]}
         if associated:
             return {"kind": "unknown"}
-        author = caller.get("author")
-        if not isinstance(author, str):
-            return {"kind": "unknown"}
-        try:
-            clients = self.ext.vqro.call("client.list", {})
-        except (VqroError, EOFError, OSError):
-            return {"kind": "unknown"}
-        rows = clients.get("clients") if isinstance(clients, dict) else None
-        matches = [row for row in rows if isinstance(row, dict) and row.get("actual_author") == author] if isinstance(rows, list) else []
-        if len(matches) != 1 or matches[0].get("actor") != caller.get("actor"):
-            return {"kind": "unknown"}
-        client = matches[0].get("client")
-        return {"kind": "human" if client in ("tui", "opentui", "text") else "tool" if isinstance(client, str) else "unknown"}
+        return {"kind": "owner" if principal == self.ext.owner() else "unknown"}
 
     def _send_mode(self, r, mode, text, timing):
         if mode not in self.modes(r):
@@ -1731,11 +1719,11 @@ class Agents:
         timing.delivery = "d:"+uuid.uuid4().hex
         native = {**self.v0_args(r), "mode": mode, "content": [{"type": "text", "text": text}],
                   "delivery": timing.delivery, "correlation": timing.correlation,
-                  # The human's own words as the user (plain), when the core proves the sender is the owner; otherwise the
-                  # adapter frames them with their attribution. Without this, adapters default to a framed rendering.
+                  # Allow the runtime's declared user/attributed rendering. Owner classification is not a human
+                  # assertion and does not request bypassing the adapter's provenance/framing rules.
                   "render": ["user", "attributed_user"]}
         with timing.stage("invoke"):
-            # Include the attribution lookup in the measured send path, including failures before dispatch.
+            # Include classification in the measured send path, including failures before dispatch.
             # Identity is core-bound; kind/agent are qualified extension classifications, never body claims.
             native["origin"] = self.send_origin()
             result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.send", "args": native})

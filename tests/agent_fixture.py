@@ -125,8 +125,6 @@ class FakeCore:
 
     def call(self, method, params):
         self.calls.append((method, copy.deepcopy(params)))
-        if method == 'client.list':
-            return {'clients': [{'actual_author': 'client:1', 'actor': 'owner', 'client': 'tui'}]}
         if method == 'command.list':
             return {'commands': [{'name': 'coord.inbox.window'}, {'name': 'coord.control'}]}
         if method == "workspace.get":
