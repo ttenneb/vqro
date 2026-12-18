@@ -44,6 +44,24 @@ class ContentPreviews(unittest.TestCase):
         rows = agent_transcript.entity_rows("notice", "n", value, "Pi")
         self.assertIn(note, [row.get("text") for row in rows])
 
+    def test_preview_notes_render_exactly_once_in_short_and_long_bodies(self):
+        def texts(rows):
+            for row in rows:
+                yield row.get("text", "")
+                yield from texts(row.get("children", []))
+        for prefix in ["prefix", "prefix line\n" * 2000]:
+            for kind in ("text", "thought"):
+                note = f"{kind} too long to show in full; the full text is in Pi."
+                block = {"type": kind, "text": prefix + "\n\n" + note,
+                         "_preview_bytes": 100000, "_preview_shown": len(prefix.encode())}
+                original = dict(block)
+                self.assertEqual(sum(t.count(note) for t in texts(self.render([block]))), 1, (kind, len(prefix)))
+                self.assertEqual(block, original, "rendering must not alter canonical source")
+            note = "Custom message too long to show in full; the full text is in Pi."
+            notice = {"text": prefix + "\n\n" + note, "_preview_bytes": 100000,
+                      "_preview_shown": len(prefix.encode())}
+            self.assertEqual(sum(t.count(note) for t in texts(agent_transcript.entity_rows("notice", "n", notice))), 1)
+
     def test_invalid_byte_offsets_are_not_used(self):
         for shown in [-1, 1, 999, True, "0"]:
             self.assertEqual(agent_transcript.preview_notices({"content": [{"type": "thought", "text": "界", "_preview_shown": shown}]}), [])

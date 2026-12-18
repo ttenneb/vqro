@@ -226,7 +226,8 @@ def content_rows(content, style=None, limit=None):
         if kind == "text" and isinstance(block.get("text"), str):
             # Plain is the default; only an explicit markdown block is rendered as markdown (agent-v0 section 3.2).
             markdown = block.get("format") == "markdown" and not limit
-            rows += markdown_rows(block["text"], style) if markdown else lines(block["text"], style, limit)
+            body = preview_body(block)
+            rows += markdown_rows(body, style) if markdown else lines(body, style, limit)
         elif kind in ("image", "audio"):
             rows.append({"type": "text", "style": "dim", "text": f"[{kind}: {plain(str(block.get('mime') or '?'))}]"})
         elif kind in ("resource_link", "resource"):
@@ -236,23 +237,33 @@ def content_rows(content, style=None, limit=None):
     return rows
 
 
-def preview_notices(value):
-    """Adapter preview notes stay outside long-text/thinking folds, including the hidden-row byte budget.
+def preview_parts(block):
+    """Render-time split only: canonical text (including the fallback note) is never edited."""
+    text = block.get("text", "")
+    if not isinstance(text, str):
+        return "", None
+    shown, wire = block.get("_preview_shown"), text.encode()
+    if type(shown) is not int or not 0 <= shown <= len(wire):
+        return text, None
+    try:
+        body, suffix = wire[:shown].decode(), wire[shown:].decode()
+    except UnicodeDecodeError:
+        return text, None
+    return (body, suffix.strip()) if suffix.startswith("\n\n") and suffix.strip() else (text, None)
 
-    The text itself also carries the note, so clients unaware of these optional byte offsets still report the cut.
-    """
+
+def preview_body(block):
+    return preview_parts(block)[0]
+
+
+def preview_notices(value):
+    """Emit each recognized note once, outside folds and independently bounded line/byte budgets."""
     rows = []
     blocks = value.get("content", []) if isinstance(value.get("content"), list) else []
     for block in [value] + blocks:
-        if not isinstance(block, dict) or type(block.get("_preview_shown")) is not int or not isinstance(block.get("text"), str):
+        if not isinstance(block, dict):
             continue
-        shown, wire = block["_preview_shown"], block["text"].encode()
-        if not 0 <= shown <= len(wire):
-            continue
-        try:
-            note = wire[shown:].decode().strip()
-        except UnicodeDecodeError:
-            continue
+        _, note = preview_parts(block)
         if note:
             rows.append({"type": "text", "wrap": True, "style": "dim", "text": clip(plain(note), 512)})
     return rows
@@ -262,9 +273,9 @@ def thought_text(value):
     """The reasoning a message carries: its thought blocks (an assistant message), or its text (a thought message)."""
     content = value.get("content") if isinstance(value.get("content"), list) else []
     if value.get("role") == "thought":
-        return "\n".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
+        return "\n".join(preview_body(b) for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
     blocks = [b for b in content if isinstance(b, dict) and b.get("type") in THOUGHT_BLOCKS]
-    text = "\n".join(str(b.get("text") or b.get("thinking") or "") for b in blocks).strip()
+    text = "\n".join(preview_body(b) if isinstance(b.get("text"), str) else str(b.get("thinking") or "") for b in blocks).strip()
     if not text and value.get("final") is True and any(b.get("thinkingSignature") for b in blocks):
         return "thinking · content not shared by the model"
     return text
@@ -455,14 +466,14 @@ def reply_block(eid, value, names, receipts, view):
     rendered = message_rows(eid, value, names, receipts, True, None, "hide", view["summary"], view["history_label"])
     head, body = rendered[0], rendered[1:]
     content = value.get("content") if isinstance(value.get("content"), list) else []
-    source = next((block["text"] for block in content if isinstance(block, dict)
-                   and block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"].strip()), "")
+    source = next((preview_body(block) for block in content if isinstance(block, dict)
+                   and block.get("type") == "text" and isinstance(block.get("text"), str) and preview_body(block).strip()), "")
     text_only = all(isinstance(block, dict) and
                     (block.get("type") in THOUGHT_BLOCKS or block.get("type") in TOOL_CALL_BLOCKS or
                      block.get("type") == "text" and isinstance(block.get("text"), str)) for block in content)
     formats = {row.get("format") for row in body}
     if source and text_only and not value.get("quoted") and len(formats) == 1:
-        whole = plain("\n".join(block["text"] for block in content if block.get("type") == "text"))
+        whole = plain("\n".join(preview_body(block) for block in content if block.get("type") == "text"))
         text_row = {"id": "m:" + eid, "type": "text", "focusable": True, "text": whole, "wrap": True, "style": "plain",
                     **({"format": "markdown"} if formats == {"markdown"} else {}),
                     **({"copy": head["copy"], "menu": [{"label": "Copy source", "command": "client.copy"}]} if "copy" in head else {})}
@@ -1127,7 +1138,7 @@ def entity_rows(kind, eid, value, who="Agent"):
     `content`, styled by `severity`, with the kind named unless it is a notice. Hidden metadata (`native`, ids) is
     never shown and never stands in for text: an entity with nothing to say shows nothing."""
     style = severity_style(value)
-    body = lines(value["text"], style, ENTITY_LINES) if isinstance(value.get("text"), str) and value["text"].strip() else []
+    body = lines(preview_body(value), style, ENTITY_LINES) if isinstance(value.get("text"), str) and value["text"].strip() else []
     if isinstance(value.get("content"), list):
         body += content_rows(value["content"], style, ENTITY_LINES)
     if not body:
