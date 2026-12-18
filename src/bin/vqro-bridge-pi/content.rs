@@ -25,6 +25,12 @@ fn source(block:&Value)->(String,usize,&'static str){
     let bytes=block["_preview_bytes"].as_u64().and_then(|n|usize::try_from(n).ok()).unwrap_or(text.len());
     (text,bytes,label)
 }
+fn fitted_end(text:&str,budget:usize,cost:impl Fn(usize)->usize)->usize{
+    let ends:Vec<_>=std::iter::once(0).chain(text.grapheme_indices(true).map(|(at,g)|at+g.len()).take_while(|end|*end<=PREFIX_BYTES)).collect();
+    let (mut lo,mut hi)=(0,ends.len());
+    while lo+1<hi{let mid=(lo+hi)/2;if cost(ends[mid])<=budget{lo=mid;}else{hi=mid;}}
+    ends[lo]
+}
 /// Fit a single part, including JSON escaping and its explanatory note, not just its raw UTF-8.
 fn fit_part(block:&Value,budget:usize)->Value{
     if encoded_bytes(block)<=budget && block.get("_preview_bytes").is_none(){return block.clone();}
@@ -43,11 +49,8 @@ fn fit_part(block:&Value,budget:usize)->Value{
         value["_preview_bytes"]=json!(bytes);value["_preview_shown"]=json!(shown);
         value
     };
-    let ends:Vec<_>=std::iter::once(0).chain(text.grapheme_indices(true).map(|(at,g)|at+g.len()).take_while(|end|*end<=PREFIX_BYTES)).collect();
-    let (mut lo,mut hi)=(0,ends.len());
-    while lo+1<hi{let mid=(lo+hi)/2;if encoded_bytes(&candidate(ends[mid]))<=budget{lo=mid;}else{hi=mid;}}
     // A caller reserves the minimum metadata/note size even for an unusually long name or id.
-    candidate(ends[lo])
+    candidate(fitted_end(&text,budget,|shown|encoded_bytes(&candidate(shown))))
 }
 fn priority(block:&Value)->u8{match block["type"].as_str(){Some("toolCall")=>0,Some("text")=>1,Some("thought")=>3,_=>2}}
 
@@ -78,18 +81,22 @@ fn fit_parts(blocks:&[Value],budget:usize)->Vec<Value>{
 /// Same mechanism for custom notices and notify text, with their existing envelope/label intact.
 pub fn fit_text(value:&mut Value,label:&str,budget:usize)->bool{
     if encoded_bytes(value)<=budget{return false;}
-    let text=value["text"].as_str().unwrap_or("").to_owned();value["text"]=json!("");value["incomplete"]=json!(["content"]);
-    if encoded_bytes(&value["native"])>2048{value.as_object_mut().unwrap().remove("native");}
-    let room=budget.saturating_sub(encoded_bytes(value));
-    let block=fit_part(&json!({"type":"text","text":text}),room);
-    if block.get("_preview_shown").is_none(){
-        value["text"]=json!(format!("{}\n\nAdditional native details are not shown here; see Pi.",block["text"].as_str().unwrap_or("")));return true;
-    }
-    let shown=block["_preview_shown"].as_u64().unwrap_or(0) as usize;
-    let text=block["text"].as_str().unwrap_or("");
-    let bytes=block["_preview_bytes"].as_u64().unwrap_or(0) as usize;
-    value["text"]=json!(format!("{}\n\n{}",&text[..shown],note(label,bytes,shown)));
-    value["_preview_bytes"]=json!(bytes);value["_preview_shown"]=json!(shown);true
+    let text=value["text"].as_str().unwrap_or("").to_owned();
+    let mut base=value.clone();base["text"]=json!("");base["incomplete"]=json!(["content"]);
+    let metadata_cut=encoded_bytes(&base["native"])>2048;
+    if metadata_cut{base.as_object_mut().unwrap().remove("native");}
+    let candidate=|shown:usize|{
+        let mut suffix=Vec::new();
+        if shown<text.len(){suffix.push(note(label,text.len(),shown));}
+        if metadata_cut{suffix.push("Additional native details are not shown here; see Pi.".into());}
+        let mut result=base.clone();
+        result["text"]=json!(format!("{}\n\n{}",&text[..shown],suffix.join("\n")));
+        result["_preview_bytes"]=json!(text.len());result["_preview_shown"]=json!(shown);result
+    };
+    // Measure the final entity with every suffix, offset and escape already present.
+    let shown=if text.len()<=PREFIX_BYTES && encoded_bytes(&candidate(text.len()))<=budget{text.len()}
+        else{fitted_end(&text,budget,|shown|encoded_bytes(&candidate(shown)))};
+    *value=candidate(shown);debug_assert!(encoded_bytes(value)<=budget);true
 }
 /// Preserve the entity's shape and correlations; only content parts compete for its remaining space.
 pub fn fit(value:&mut Value,budget:usize)->bool{

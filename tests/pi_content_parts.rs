@@ -110,6 +110,22 @@ fn relay74_custom_and_notify_keep_prefix_and_plain_note(){
     let notices=rows(&agent,"notice");assert_eq!(notices.len(),2);assert!(notices.iter().all(|v|v["text"].as_str().unwrap().contains("The full text is in Pi.")));bounded(&agent);
 }
 #[test]
+fn relay74_metadata_only_notice_suffix_reserves_exact_encoded_boundary(){
+    for unit in ["x", "\u{0}", "\"", "\n"]{
+        let mut agent=make();
+        let empty=json!({"position":1,"text":"","incomplete":["content"]});
+        let wrapper=vqro::limits::encoded_bytes(&json!({"type":"text","text":""}));
+        let available=state::ENTITY_BYTES-vqro::limits::encoded_bytes(&empty)-wrapper;
+        let unit_cost=vqro::limits::encoded_bytes(&json!(unit))-2;
+        let source=unit.repeat(available/unit_cost)+&"x".repeat(available%unit_cost);
+        observe(&mut agent,json!({"type":"extension_ui_request","id":"boundary","method":"notify","message":source,"notifyType":"x".repeat(3000)}));
+        let notices=rows(&agent,"notice");assert_eq!(notices.len(),1,"boundary notice was dropped for {unit:?}");
+        assert!(vqro::limits::encoded_bytes(&notices[0])<=state::ENTITY_BYTES);
+        assert!(notices[0]["text"].as_str().unwrap().starts_with(unit));
+        assert!(notices[0]["text"].as_str().unwrap().contains("Additional native details are not shown here; see Pi."));bounded(&agent);
+    }
+}
+#[test]
 fn relay74_bounded_journal_with_repeated_large_messages(){
     let mut agent=make();for n in 0..40{let mut msg=r212();msg["timestamp"]=json!(n);observe(&mut agent,json!({"type":"message_end","message":msg}));bounded(&agent);}
     assert_r212(&{let mut value=rows(&agent,"message").last().unwrap().clone();value["native"]["timestamp"]=json!(1000);value});
