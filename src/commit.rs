@@ -625,6 +625,7 @@ mod tests {
         }}
         let _release=Release(io.clone());let root=tempfile::tempdir().unwrap();let path=root.path().join("workspace.json");
         let mut store=crate::store::Store::open_locked(path.clone()).unwrap();
+        let fence=Arc::downgrade(store.durable_context().1.as_ref().unwrap());
         store.set_writer(Arc::new({let io=io.clone();move|path,bytes| {
             io.0.notify_one();let mut open=io.1.lock().unwrap();while !*open {open=io.2.wait(open).unwrap();}
             crate::store::write_atomic(path,bytes)
@@ -643,7 +644,10 @@ mod tests {
         assert!(crate::store::Store::open_locked_within(path.clone(),std::time::Duration::ZERO).is_err());
         *io.1.lock().unwrap()=true;io.2.notify_all();let store=core.lock().unwrap().store.committed_copy();
         tokio::task::spawn_blocking(move||store.flush_deferred()).await.unwrap().unwrap();
-        assert_eq!(crate::store::Store::open_locked_within(path,std::time::Duration::ZERO).unwrap().entries()["doc/late"].value,serde_json::json!(1));
+        assert!(fence.upgrade().is_none(),"flush barrier returned before writer fence release");
+        // Other tests can fork while the fence is open, sharing its OS lock until exec
+        // without retaining this Arc. Use startup's existing wait, not a zero-wait probe.
+        assert_eq!(crate::store::Store::open_locked(path).unwrap().entries()["doc/late"].value,serde_json::json!(1));
     }
 
     #[test]

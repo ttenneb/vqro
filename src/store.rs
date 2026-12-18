@@ -933,8 +933,12 @@ mod tests {
         // shares the lock until its exec; the replacement must wait for it, not fail at once.
         let root=tempfile::tempdir().unwrap();let path=root.path().join("workspace.json");
         let old=Store::open_locked(path.clone()).unwrap();
-        let mut shared=Some(old.lifetime.clone().unwrap()); // forked child's copy of the fd
+        let fence=std::sync::Arc::downgrade(old.lifetime.as_ref().unwrap());
+        // A fork inherits the OS descriptor, not another owner of the writer's Arc.
+        let mut shared=Some(old.lifetime.as_ref().unwrap().try_clone().unwrap());
         drop(old);
+        assert!(fence.upgrade().is_none(),"all writer lifetime owners have gone");
+        assert!(Store::lock_state(&path).is_err(),"a shared descriptor can still retain the OS lock");
         let mut retries=0;
         let replacement=Store::lock_state_within_using(&path,STATE_LOCK_WAIT,std::time::Instant::now,|delay| {
             retries+=1;
