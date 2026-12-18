@@ -73,7 +73,19 @@ per stream. For N retained live/draining stream buffers, admitted stream charges
 most `N × 512 KiB + 1 MiB errors + 4 MiB terminal markers`, excluding independent RPC budgets, JSON allocations and
 framing copies. The live limits (512 terminal / 8192 item streams) do not count already-closing forwarders, so that
 formula deliberately uses retained buffers rather than claiming a global RSS cap. Across P provider connections,
-the **new error allowance** is at most P MiB / P × 16384 error items (P ≤1024), independent of stream churn.
+the **new error allowance** is at most P MiB / P × 16384 error items, where P includes every retained connection
+generation, including retiring ones. The 1024 limit bounds current registry names only, not old connection budgets
+whose receivers are still draining. Retirement closes admission, but charged permits release only as route
+forwarders consume/drop queued and in-hand errors. There is no synchronous reclamation or churn-independent
+1024-budget/global RSS claim.
+
+A second review found a close-boundary race: biased selection can poll an empty error channel, then select data
+EOF after an error and terminal marker arrive on another worker. The forwarder now freezes error admission and
+drains it on **every** termination before enqueueing the end. A deterministic per-receiver poll hook injects the
+error and end after the production forwarder's control poll and before its data poll; with the previous EOF path,
+the first viewer notification is wrongly `stream.closed` rather than the admitted rejection. The regression covers
+normal wire close, gap, and a native `StreamOutput::Closed`, without sleeps or retry loops. Errors remain
+asynchronous rather than position barriers relative to data; SDK callbacks observe received wire order.
 
 ## Regression evidence
 
@@ -88,8 +100,12 @@ the **new error allowance** is at most P MiB / P × 16384 error items (P ≤1024
   independent terminal marker. Restoring the shared data/error queue reproduces `slow_consumer` in both modes.
 - Core `repeated_errors_share_one_connection_budget_and_exhaustion_is_slow_consumer`: shared aggregate headroom,
   repeated nonterminal errors, honest overflow, unaffected other streams, and permit reclamation.
-- Queue `shared_headroom_is_aggregate_and_one_reader_close_does_not_poison_others`: shared admission and a
-  blocked sender waking when its own reader closes, without poisoning other streams' budget.
+- Queue `shared_headroom_is_aggregate_and_one_reader_close_does_not_poison_others`: shared admission and an
+  explicitly polled-Pending sender waking when its own reader closes, without poisoning other streams' budget.
+- Server `admitted_error_between_control_poll_and_data_end_precedes_every_normal_end`: the production forwarder's
+  exact control-poll/data-end boundary, with normal close, gap and native close; no arrival-order sleeps.
+- Core `disconnect_keeps_dequeued_error_charged_until_the_holder_drops_it`: closing a retired connection's
+  semaphore does not falsely reclaim an error still held by a forwarder.
 - Rust SDK `short_frames_use_negotiated_credit_but_offsets_still_count_payload`: two 1-byte frames exhaust a
   128-unit window; 32 returned units cannot send another, 64 can; offsets remain 0, 1, 2.
 - Python SDK `test_floor_credit_paces_short_frames_and_backend_callbacks_stay_decoded`: equivalent floor pacing,

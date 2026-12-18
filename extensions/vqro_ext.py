@@ -724,8 +724,8 @@ class Extension:
 
     def attach_items(self, resource, sink, after=None):
         """Attach a resource's item stream (agent-v0 section 4). `sink` gets `data(bytes)`, `error(error)` and
-        `ended(kind, reason)` (kind `closed` or `gap`) on the reader thread, in order; they must not block or call
-        the core. Returns the attach reply (`stream`, `epoch`, `initial`). Reattach after `ended` with `after`."""
+        `ended(kind, reason)` (kind `closed` or `gap`) on the reader thread, in received wire order; errors are
+        asynchronous, not data-position barriers. Callbacks must not block or call the core. Returns the attach reply (`stream`, `epoch`, `initial`). Reattach after `ended` with `after`."""
         params = {"resource": resource, "items": {"after": after} if after else {}}
         return self.vqro.call("resource.attach", params,
                               on_result=lambda r: self.vqro.register_stream(r["stream"], sink) if "stream" in r else None)

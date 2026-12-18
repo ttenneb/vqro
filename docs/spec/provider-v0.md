@@ -609,10 +609,16 @@ parameters remain ignorable; this adds no core sizing arbitration.
   live/draining streams, charged by `max(encoded_error_bytes,64)`. Exhaustion is genuine `slow_consumer` for the
   stream whose error cannot fit. Gap/closed keep their one-shot slot and existing shared 4 MiB terminal budget.
   The added admitted error storage is at most 1 MiB / 16384 queued-or-in-hand items **per connection, not per stream**;
-  one stream can consume all of it. Across P connections it is P MiB, P ≤1024. Input/data buffers remain 256 KiB each
+  one stream can consume all of it. Across P retained connection-generation budgets it is P MiB. P includes retiring
+  generations: 1024 bounds current registry names only. Retiring semaphores reject new admission but held permits
+  release only when route forwarders consume/drop queued and in-hand errors; there is no synchronous global
+  1024-budget bound. Input/data buffers remain 256 KiB each
   per retained stream; all admitted stream charges are bounded by `N × 512 KiB + 1 MiB + 4 MiB` for N live/draining
   buffers on one connection, excluding separate RPC budgets. These are encoded/payload and item bounds, not RSS;
   decoded JSON allocation, framing copies and allocator overhead are additional (`core-protocol.md`, Resources).
+  Asynchronous errors are not position barriers relative to data; callbacks observe received wire order. On every
+  termination the forwarder freezes error admission and drains all admitted errors before sending the end marker,
+  including errors admitted between a control poll and data EOF. Downstream failure/overflow remains explicit.
   Floor-mode ingress has the same 64-byte per-frame charge as credit. Legacy ingress instead counts payload bytes
   exactly and separately bounds queued metadata to 4096 frames (256 KiB / 64), plus at most one frame in handling;
   exceeding that frame bound remains `slow_consumer`. No 64-times capacity reservation is made for legacy senders.

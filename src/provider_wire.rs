@@ -812,6 +812,22 @@ mod qa2_tests {
         }
     }
     #[tokio::test]
+    async fn disconnect_keeps_dequeued_error_charged_until_the_holder_drops_it() {
+        let (core, provider, remote, _incoming) = fixture().await;
+        let (_data, mut control, _end) = paused_stream(&provider, 1);
+        provider.stream_message("stream.error", json!({"stream":1,"outcome":"rejected",
+            "error":{"kind":"invalid","message":"retained rejection"}})).unwrap();
+        let held = control.recv().await.unwrap();
+        let remaining = provider.error_budget.available_permits();
+        assert!(remaining < MAX_RECORD_BYTES);
+        provider.disconnect(&core);
+        assert!(provider.error_budget.is_closed());
+        assert_eq!(provider.error_budget.available_permits(), remaining, "closing is not reclamation");
+        drop(held);
+        assert_eq!(provider.error_budget.available_permits(), MAX_RECORD_BYTES);
+        remote.close();
+    }
+    #[tokio::test]
     async fn disappearance_fences_wire_creation_before_failed_retirement_write(){
         let root=tempfile::tempdir().unwrap();let(core,provider,remote,_incoming)=fixture_at(Some(root.path().into())).await;
         let lease=provider.inventory.lock().unwrap().creations.capture("").unwrap();

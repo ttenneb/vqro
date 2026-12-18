@@ -32,6 +32,9 @@ mod operational_read_tests;
 #[cfg(test)]
 #[path="extension_names_lifecycle_review_tests.rs"]
 mod extension_names_lifecycle_review_tests;
+#[cfg(test)]
+#[path="stream_control_tests.rs"]
+mod stream_control_tests;
 
 struct Conn {
     id: u64,
@@ -1159,6 +1162,76 @@ async fn forget(core: &Shared, author: &Caller, p: Value, attribution:Attributio
     Ok(json!({"outcome": result.outcome, "effect": effect, "data": result.data}))
 }
 
+async fn forward_stream(mut stream: crate::adapter::Stream, peer: Peer, sid: u64, ended: impl std::future::Future<Output = ()>) {
+    let writer = peer.stream_writer(sid);
+    tokio::pin!(ended);
+    let mut reason = json!({"reason": "slow_consumer"});
+    let mut normal_close = false;
+    let mut gap = false;
+    'output: loop {
+        let out = tokio::select! {
+            biased;
+            _ = peer.closed() => { reason = json!({"reason": "viewer_disconnected"}); break; }
+            _ = &mut ended => { reason = json!({"reason": "provider_disconnected"}); break; }
+            control = async {
+                match stream.control.as_mut() {
+                    Some(control) => control.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => match control {
+                Some(control) => Some(control),
+                None => { stream.control = None; continue; }
+            },
+            out = stream.output.recv() => out,
+        };
+        let Some(out) = out else {
+            if let Some(terminal) = stream.terminal.take() {
+                match terminal.await {
+                    Ok(end) => { gap = end.gap; reason = end.reason; normal_close = true; }
+                    Err(_) => { reason = json!({"reason": "provider_disconnected"}); }
+                }
+            }
+            break;
+        };
+        // Wire providers store their negotiated credit charge here; native
+        // adapters continue to acknowledge decoded payload bytes.
+        let consumed = out.payload_bytes() as u32;
+        match out.value {
+            StreamOutput::Error(error) => peer.notify("stream.error", json!({"stream": sid, "error": error, "outcome": "rejected"})),
+            StreamOutput::Data(d) => {
+                for chunk in d.chunks(crate::adapter::MAX_STREAM_CHUNK) {
+                    if !writer.send(B64.encode(chunk)) { break 'output; }
+                }
+                // Credit follows bounded downstream acceptance, after releasing ingress.
+                drop(out.charge);
+                if StreamInput::Consumed(consumed).send(&stream.input).is_err() { break; }
+            }
+            StreamOutput::Closed(why) => {
+                reason = if why.get("reason").and_then(Value::as_str).is_some() { why } else { json!({"reason": "closed", "backend": why}) };
+                normal_close = true;
+                break;
+            }
+        }
+        if peer.is_closed() { break; }
+    }
+    // A biased select is not an atomic snapshot: control may become ready after
+    // its poll but before data EOF/close wins. Freeze admission and drain all
+    // accepted errors before reporting ANY end; a live sender cannot prolong it.
+    if let Some(mut control) = stream.control.take() {
+        control.close();
+        while let Some(out) = control.recv().await {
+            if let StreamOutput::Error(error) = out.value {
+                peer.notify("stream.error", json!({"stream": sid, "error": error, "outcome": "rejected"}));
+            }
+        }
+    }
+    let _ = StreamInput::Close.send(&stream.input);
+    if normal_close {
+        if gap { writer.finish_as("stream.gap", json!({"stream": sid, "reason": reason})); }
+        else { writer.finish(reason); }
+    } else { writer.close(reason); }
+}
+
 async fn attach(core: &Shared, conn: &Arc<Conn>, a: Attach, attribution:Attribution) -> RpcResult {
     let (cols, rows) = (a.cols.unwrap_or(80), a.rows.unwrap_or(24));
     if a.items.is_none() && (!(1..=9999).contains(&cols) || !(1..=9999).contains(&rows)) { return Err(provider::rejected("invalid", "stream dimensions must be between 1 and 9999")); }
@@ -1205,65 +1278,9 @@ async fn attach(core: &Shared, conn: &Arc<Conn>, a: Attach, attribution:Attribut
         streams.insert(sid, StreamBinding { input: stream.input.clone(), route: route.clone() });
     }
     let peer = conn.peer.clone();
-    let writer = peer.stream_writer(sid);
     let conn2 = conn.clone();
     tokio::spawn(async move {
-        let mut reason = json!({"reason": "slow_consumer"});
-        let mut normal_close = false;
-        let mut gap = false;
-        'output: loop {
-            let out = tokio::select! {
-                biased;
-                _ = peer.closed() => { reason = json!({"reason": "viewer_disconnected"}); break; }
-                _ = route.ended() => { reason = json!({"reason": "provider_disconnected"}); break; }
-                control = async {
-                    match stream.control.as_mut() {
-                        Some(control) => control.recv().await,
-                        None => std::future::pending().await,
-                    }
-                } => match control {
-                    Some(control) => Some(control),
-                    None => { stream.control = None; continue; }
-                },
-                out = stream.output.recv() => out,
-            };
-            let Some(out) = out else {
-                if let Some(terminal) = stream.terminal.take() {
-                    match terminal.await {
-                        Ok(end) => { gap = end.gap; reason = end.reason; normal_close = true; }
-                        Err(_) => { reason = json!({"reason": "provider_disconnected"}); }
-                    }
-                }
-                break;
-            };
-            // Wire providers store their negotiated credit charge here; native
-            // adapters continue to acknowledge decoded payload bytes.
-            let consumed = out.payload_bytes() as u32;
-            match out.value {
-                StreamOutput::Error(error) => peer.notify("stream.error", json!({"stream": sid, "error": error, "outcome": "rejected"})),
-                StreamOutput::Data(d) => {
-                    for chunk in d.chunks(crate::adapter::MAX_STREAM_CHUNK) {
-                        if !writer.send(B64.encode(chunk)) { break 'output; }
-                    }
-                    // Credit follows acceptance by a bounded downstream buffer, never an
-                    // unbounded adapter enqueue. The backend still owns its native history.
-                    // Release ingress capacity BEFORE making that credit reusable.
-                    drop(out.charge);
-                    if StreamInput::Consumed(consumed).send(&stream.input).is_err() { break; }
-                }
-                StreamOutput::Closed(why) => {
-                    reason = if why.get("reason").and_then(Value::as_str).is_some() { why } else { json!({"reason": "closed", "backend": why}) };
-                    normal_close = true;
-                    break;
-                }
-            }
-            if peer.is_closed() { break; }
-        }
-        let _ = StreamInput::Close.send(&stream.input);
-        if normal_close {
-            if gap { writer.finish_as("stream.gap", json!({"stream": sid, "reason": reason})); }
-            else { writer.finish(reason); }
-        } else { writer.close(reason); }
+        forward_stream(stream, peer, sid, route.ended()).await;
         conn2.streams.lock().unwrap().remove(&sid);
     });
     let mut reply = json!({"outcome": "accepted", "effect": effect, "initial": initial, "stream": sid, "resource": a.resource});

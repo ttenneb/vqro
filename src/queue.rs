@@ -68,6 +68,8 @@ pub struct Receiver<T> {
     budget: Arc<Semaphore>,
     cap: usize,
     owns_budget: bool,
+    #[cfg(test)]
+    before_recv: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub fn channel<T>(cap: usize) -> (Sender<T>, Receiver<T>) {
@@ -93,7 +95,7 @@ fn channel_with_minimum<T>(cap: usize, minimum: usize) -> (Sender<T>, Receiver<T
 fn channel_from_budget<T>(cap: usize, minimum: usize, budget: Arc<Semaphore>, owns_budget: bool) -> (Sender<T>, Receiver<T>) {
     assert!(cap >= MIN_CHARGE && cap <= u32::MAX as usize);
     let (tx, rx) = mpsc::channel(cap / MIN_CHARGE);
-    (Sender { tx, budget: budget.clone(), cap, minimum }, Receiver { rx, budget, cap, owns_budget })
+    (Sender { tx, budget: budget.clone(), cap, minimum }, Receiver { rx, budget, cap, owns_budget, #[cfg(test)] before_recv: None })
 }
 
 impl<T> Sender<T> {
@@ -131,7 +133,15 @@ impl<T> Sender<T> {
 impl<T> Receiver<T> {
     /// Stop new sends while allowing the owner to drain/reject already accepted items.
     pub fn close(&mut self) { self.rx.close(); if self.owns_budget { self.budget.close(); } }
-    pub async fn recv(&mut self) -> Option<Item<T>> { self.rx.recv().await }
+    #[cfg(test)]
+    pub(crate) fn before_next_recv(&mut self, hook: impl FnOnce() + Send + 'static) {
+        self.before_recv = Some(Box::new(hook));
+    }
+    pub async fn recv(&mut self) -> Option<Item<T>> {
+        #[cfg(test)]
+        if let Some(hook) = self.before_recv.take() { hook(); }
+        self.rx.recv().await
+    }
     pub fn try_recv(&mut self) -> Result<Item<T>, mpsc::error::TryRecvError> { self.rx.try_recv() }
     pub fn len(&self) -> usize { self.rx.len() }
     pub fn is_empty(&self) -> bool { self.rx.is_empty() }
@@ -158,9 +168,13 @@ mod tests {
         assert_eq!(budget.available_permits(), 128);
         second.try_send(3, 128).unwrap();
         assert_eq!(first.send(4, 1).await, Err(QueueError::Closed));
-        let waiting = tokio::spawn(async move { second.send(4, 1).await });
+        let mut waiting = Box::pin(second.send(4, 1));
+        let blocked = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(waiting.as_mut(), cx).is_pending())
+        }).await;
+        assert!(blocked, "the sender has actually polled and blocked before close");
         drop(second_rx);
-        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(2), waiting).await.unwrap().unwrap(), Err(QueueError::Closed));
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(2), waiting).await.unwrap(), Err(QueueError::Closed));
         assert_eq!(budget.available_permits(), 256);
         let (third, _third_rx) = shared_channel(256, budget);
         third.try_send(5, 256).unwrap();

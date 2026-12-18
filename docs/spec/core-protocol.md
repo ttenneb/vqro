@@ -1067,7 +1067,14 @@ at most 4 MiB. Thus for N retained live/draining stream buffers the stream paylo
 `N × 512 KiB + 1 MiB errors + 4 MiB terminal markers`; RPC framing/control/data budgets are separate. Configured
 live-stream maxima are 512 terminal plus 8192 item streams; this is not a claim that closing forwarders count as
 live slots or that a global RSS cap follows. Across P provider connections the **new error allowance alone** is
-at most P MiB / P × 16384 items (P ≤1024), independent of streams and stream churn.
+at most P MiB / P × 16384 items, where P counts **all retained connection-generation budgets**, including retiring
+ones. The 1024 limit bounds current provider registry names, not retiring connections. Retirement/disconnect closes
+the old semaphore to new admission; held permits remain charged until forwarders consume/drop their queued and
+in-hand errors. Route termination wakes those forwarders; no synchronous reclamation or churn-independent global
+1024-budget/RSS bound is claimed. Error notes are asynchronous, not position barriers relative to data; callbacks
+observe received wire order. Before any end, the forwarder closes error admission and drains all accepted errors,
+including an error arriving after the control branch was polled but before data EOF wins. Downstream connection
+failure/overflow remains an explicit failure, not a complete-delivery promise.
 Control has priority over queued stream data; an in-flight JSON line must finish before control can overtake it.
 These are payload/queue bounds, not a promise about allocator overhead, operating-system socket buffers or latency.
 The herdr adapter also bounds its frame queues (1 MiB outbound, 32 MiB inbound; individual frames at most 16 MiB).
