@@ -19,7 +19,7 @@ impl Stage {
 const STAGES: [Stage; 5] = [Stage::Reply, Stage::Owner, Stage::Preflight, Stage::Write, Stage::Ack];
 
 #[derive(Clone, Copy)]
-struct Record { layer: Layer, id: [u8; 8], invalid_id: bool, delivery: Option<[u8; 8]>, total: Duration, times: [Duration; 5], suppressed: u64 }
+struct Record { ts_unix_ms: u64, layer: Layer, id: [u8; 8], invalid_id: bool, delivery: Option<[u8; 8]>, total: Duration, times: [Duration; 5], suppressed: u64 }
 impl Record {
     fn line(&self) -> String {
         let ms = |d: Duration| d.as_millis().min(u32::MAX as u128) as u32;
@@ -45,6 +45,7 @@ impl Record {
         }
         if other > slow.1 { slow = ("other", other); }
         line.push_str(&format!(" other_ms={} slow={} suppressed={}", ms(other), slow.0, self.suppressed));
+        line.push_str(&format!(" ts_unix_ms={}", self.ts_unix_ms));
         debug_assert!(line.len()+1 <= MAX_LINE_BYTES);
         line
     }
@@ -124,7 +125,7 @@ impl Trace {
             Layer::Client=>Sha256::digest(format!("vqro-send:{digest:x}").as_bytes()),
             Layer::Pi=>digest,
         };
-        Self { started: now, previous: now, record: Record { layer, id: digest[..8].try_into().unwrap(), invalid_id: false, delivery: None, total: Duration::ZERO, times: [Duration::ZERO; 5], suppressed: 0 } }
+        Self { started: now, previous: now, record: Record { ts_unix_ms: 0, layer, id: digest[..8].try_into().unwrap(), invalid_id: false, delivery: None, total: Duration::ZERO, times: [Duration::ZERO; 5], suppressed: 0 } }
     }
     /// Charge elapsed time since the previous mark to this stage.
     pub fn mark(&mut self, stage: Stage) { self.mark_at(stage, Instant::now()); }
@@ -134,7 +135,12 @@ impl Trace {
     pub fn add(&mut self, stage: Stage, elapsed: Duration) {
         self.record.times[stage.index()] = self.record.times[stage.index()].saturating_add(elapsed);
     }
-    fn record_at(&self, now: Instant) -> Record { Record { total: now.saturating_duration_since(self.started), ..self.record } }
+    fn record_at(&self, now: Instant) -> Record {
+        // Producer observation time, never the eventual detached writer time. Durations stay monotonic.
+        let ts_unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default()
+            .as_millis().min(u64::MAX as u128) as u64;
+        Record { ts_unix_ms, total: now.saturating_duration_since(self.started), ..self.record }
+    }
     pub fn finish(self) {
         let now = Instant::now(); let record = self.record_at(now);
         if record.total <= THRESHOLD { return; }

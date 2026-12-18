@@ -275,7 +275,7 @@ async fn serve(safe: bool, fake: bool) -> Result<()> {
     let core = server::start(socket.clone(), paths::state_dir()?, safe, backend, Some(paths::extensions_dir()?))?;
     let pidfile = paths::state_dir()?.join("serve.pid");
     std::fs::write(&pidfile, std::process::id().to_string())?;
-    eprintln!("vqro {} listening on {}{}", env!("CARGO_PKG_VERSION"), socket.display(), if safe { " (safe mode)" } else { "" });
+    eprintln!("vqro {} listening on {}{} ts_unix_ms={}", env!("CARGO_PKG_VERSION"), socket.display(), if safe { " (safe mode)" } else { "" }, vqro::store::now_ms());
     #[cfg(unix)]
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let lifetime = core.lock().unwrap().shutdown.clone();
@@ -290,7 +290,7 @@ async fn serve(safe: bool, fake: bool) -> Result<()> {
         r = tokio::signal::ctrl_c() => { r?; "interrupt signal" },
         _ = lifetime.stopped() => "protocol/listener shutdown",
     };
-    eprintln!("vqro: stopping core ({reason})");
+    eprintln!("vqro: stopping core ({reason}) ts_unix_ms={}", vqro::store::now_ms());
     server::shutdown(&core).await;
     // The server owns socket unlink. Do not remove a replacement core's fresh pidfile.
     if std::fs::read_to_string(&pidfile).ok().as_deref() == Some(&std::process::id().to_string()) { let _ = std::fs::remove_file(&pidfile); }

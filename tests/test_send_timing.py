@@ -13,6 +13,20 @@ import test_agents
 
 
 class SendTiming(unittest.TestCase):
+    def test_wall_timestamp_is_captured_before_detached_sink(self):
+        lines = []
+        reporter = timing.Reporter(lambda line: lines.append(line) or True)
+        with mock.patch.object(timing.time, 'time_ns', return_value=1797633000123456789):
+            self.assertTrue(reporter.offer('fixture', 2.0, {}, now=10.0))
+        self.assertEqual(lines[0].count('ts_unix_ms='), 1)
+        self.assertIn('ts_unix_ms=1797633000123', lines[0])
+
+    def test_owned_core_start_stop_lines_have_wall_timestamps(self):
+        source = (pathlib.Path(__file__).resolve().parents[1] / 'src/main.rs').read_text()
+        for marker in ('listening on', 'stopping core'):
+            line = next(line for line in source.splitlines() if 'eprintln!' in line and marker in line)
+            self.assertEqual(line.count('ts_unix_ms='), 1, line)
+
     def fixture(self):
         fixture = test_agents.AgentV0Tests()
         fixture.setUp()

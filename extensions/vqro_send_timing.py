@@ -75,7 +75,9 @@ class Reporter:
             native = 'h:' + hashlib.sha256(delivery.encode()).hexdigest()[:16] if delivery else 'none'
             line = f'slow_send_agents send=h:{identity} delivery={native} total_ms={ms(total)}'
             line += ''.join(f' {stage}_ms={ms(value)}' for stage, value in fields.items())
-            line += f' slow={slow} suppressed={self.suppressed}'
+            # Sample producer observation time before the detached logging handoff.
+            timestamp = min(2 ** 64 - 1, max(0, time.time_ns() // 1_000_000))
+            line += f' slow={slow} suppressed={self.suppressed} ts_unix_ms={timestamp}'
             assert len(line.encode()) + len('[agents] \n') <= 512
             try:
                 accepted = self.sink(line)

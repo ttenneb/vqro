@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn slow_send_lines_keep_producer_wall_time_across_detached_handoff() {
+    for layer in [Layer::Client, Layer::Pi] {
+        let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        let trace = Trace::new(layer, "fixture");
+        let record = trace.record_at(Instant::now() + Duration::from_secs(2));
+        let after = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+        let line = record.line();
+        let values: Vec<_> = line.split_whitespace().filter_map(|p|p.strip_prefix("ts_unix_ms=")).collect();
+        assert_eq!(values.len(), 1, "{line}");
+        let timestamp = values[0].parse::<u128>().unwrap();
+        assert!((before..=after).contains(&timestamp), "{line}");
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(record.line(), line, "writer must not resample the wall clock");
+    }
+}
+
+#[test]
 fn injected_client_delay_is_one_bounded_payload_free_line() {
     let (tx, rx) = mpsc::sync_channel(1);
     let mut reporter = Reporter::new(Sink(Some(tx)));

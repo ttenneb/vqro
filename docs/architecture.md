@@ -119,7 +119,7 @@ one `.log.1` backup retain at most 2 MiB in total. A stable, empty `.log.lock` f
 file-lock convention across TUI processes, so rotation/size admission is serialized even across processes:
 
 ```text
-vqro: slow_send_client send=h:<16 hex> total_ms=N reply_ms=N other_ms=N slow=reply|other suppressed=N
+vqro: slow_send_client send=h:<16 hex> total_ms=N reply_ms=N other_ms=N slow=reply|other suppressed=N ts_unix_ms=N
 ```
 
 Agents carries a hash of the opaque per-submit `context.send_id` in the existing optional causal
@@ -129,6 +129,13 @@ bytes of this additional SHA256 digest in Client, Agents and Pi. A valid-looking
 as evidence of prior hashing, and none of its hex characters are copied to a log. No digest is derived from
 message text. Delivery allocation, deduplication, receipts and no-replay fences are unchanged.
 Raw ids, command args, errors, output and session paths are absent.
+All three send lines include `ts_unix_ms`: producer observation wall-clock milliseconds since the Unix epoch,
+captured before the detached handoff, not when the writer eventually appends. Pre-epoch clocks map to zero;
+values saturate at u64::MAX. Durations and rate limiting remain monotonic. The TUI's composer uses this same
+client span (there is no second TUI timing format). Existing commit/snapshot timestamps remain submit times.
+The owned core lifecycle lines are `vqro <version> listening on <endpoint>[ (safe mode)] ts_unix_ms=N` and
+`vqro: stopping core (<reason>) ts_unix_ms=N`; these timestamps describe those lifecycle observations, not a
+claim that shutdown completed or that a crash will leave a stop line.
 Durations saturate at u32::MAX milliseconds; lines are at most 512 bytes including newline. A one-second
 per-layer limit advances only on records accepted by a nonblocking one-record handoff (plus one in flight).
 Full/closed handoffs and rate suppression count toward the next accepted `suppressed`; contended reporter
@@ -139,7 +146,7 @@ Agents writes through the SDK's existing extension logger (`ext-agents.log`), us
 id and threshold. Its additional format is:
 
 ```text
-[agents] slow_send_agents send=h:<16 hex> delivery=h:<16 hex>|none total_ms=N snapshot_ms=N inventory_ms=N lock_wait_ms=N lock_hold_ms=N second_snapshot_ms=N invoke_ms=N notify_ms=N other_ms=N slow=<stage> suppressed=N
+[agents] slow_send_agents send=h:<16 hex> delivery=h:<16 hex>|none total_ms=N snapshot_ms=N inventory_ms=N lock_wait_ms=N lock_hold_ms=N second_snapshot_ms=N invoke_ms=N notify_ms=N other_ms=N slow=<stage> suppressed=N ts_unix_ms=N
 ```
 
 Snapshot stages include the SDK fresh/cache-lock/RPC wait; inventory includes target validation and inventory
@@ -154,7 +161,7 @@ command outcomes.
 Pi uses its existing bridge stderr:
 
 ```text
-vqro: slow_send_pi send=h:<16 hex>|invalid delivery=h:<16 hex> total_ms=N owner_ms=N preflight_ms=N write_ms=N ack_ms=N other_ms=N slow=<stage> suppressed=N
+vqro: slow_send_pi send=h:<16 hex>|invalid delivery=h:<16 hex> total_ms=N owner_ms=N preflight_ms=N write_ms=N ack_ms=N other_ms=N slow=<stage> suppressed=N ts_unix_ms=N
 ```
 
 Pi validates a present diagnostic correlation's prefix, exact 64-character length and lowercase hex charset,
