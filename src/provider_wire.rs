@@ -828,6 +828,63 @@ mod qa2_tests {
         remote.close();
     }
     #[tokio::test]
+    async fn python_sink_sees_error_before_closed_at_writer_poll_boundary() {
+        python_sink_end_case(false).await;
+    }
+    #[tokio::test]
+    async fn python_sink_sees_error_before_gap_at_writer_poll_boundary() {
+        python_sink_end_case(true).await;
+    }
+    async fn python_sink_end_case(gap: bool) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (_core, provider, remote, _incoming) = fixture().await;
+        let (output, control, terminal) = paused_stream(&provider, 1);
+        let (input, _inputs) = crate::queue::channel(adapter::STREAM_BUFFER_BYTES);
+        let stream = Stream { initial:"none", epoch:None, input, output, control:Some(control), terminal:Some(terminal) };
+        let (a, b) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(a);
+        let action: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>> = Arc::new(Mutex::new(None));
+        let inject = action.clone();
+        let (peer, _requests) = Peer::spawn_at_writer_poll_boundary(read, write, move || {
+            inject.lock().unwrap().take().expect("armed before the writer is polled")();
+        });
+        let forward_peer = peer.clone();
+        *action.lock().unwrap() = Some(Box::new(move || {
+            // Both writer queues were empty. Its control branch has now polled
+            // Pending; inject real provider messages before its data branch polls.
+            provider.stream_message("stream.error", json!({"stream":1,"outcome":"rejected",
+                "error":{"kind":"invalid","message":"admitted rejection"}})).unwrap();
+            provider.stream_message(if gap { "stream.gap" } else { "stream.closed" },
+                if gap { json!({"stream":1,"offset":0,"reason":{"reason":"gap","gap":"retention"}}) }
+                else { json!({"stream":1,"reason":{"reason":"closed"}}) }).unwrap();
+            let mut forwarding = Box::pin(crate::server::forward_stream(stream, forward_peer, 42, std::future::pending()));
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::future::Future::poll(forwarding.as_mut(), &mut context).is_ready(),
+                "all ingress and terminal inputs are already ready; no socket flush is awaited");
+        }));
+        let (read, _viewer_writer) = tokio::io::split(b);
+        let mut reader = tokio::io::BufReader::new(read);
+        let mut wire = String::new();
+        for _ in 0..2 {
+            let mut line = String::new();
+            assert!(tokio::time::timeout(std::time::Duration::from_secs(2), reader.read_line(&mut line)).await.unwrap().unwrap() > 0);
+            wire.push_str(&line);
+        }
+        let home = tempfile::tempdir().unwrap();
+        let mut python = tokio::process::Command::new(std::env::var("VQRO_PYTHON").unwrap_or_else(|_| "python3".into()));
+        python.arg("-I").arg("tests/fixtures/check_stream_end_sink.py").arg(if gap { "gap" } else { "closed" })
+            .current_dir(env!("CARGO_MANIFEST_DIR")).env_clear().env("HOME", home.path())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = python.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(wire.as_bytes()).await.unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait_with_output()).await.unwrap().unwrap();
+        assert!(result.status.success(), "Python registered sink lost its rejection: {}", String::from_utf8_lossy(&result.stderr));
+        peer.close();
+        remote.close();
+    }
+    #[tokio::test]
     async fn disappearance_fences_wire_creation_before_failed_retirement_write(){
         let root=tempfile::tempdir().unwrap();let(core,provider,remote,_incoming)=fixture_at(Some(root.path().into())).await;
         let lease=provider.inventory.lock().unwrap().creations.capture("").unwrap();

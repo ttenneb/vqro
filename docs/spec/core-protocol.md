@@ -1073,8 +1073,13 @@ the old semaphore to new admission; held permits remain charged until forwarders
 in-hand errors. Route termination wakes those forwarders; no synchronous reclamation or churn-independent global
 1024-budget/RSS bound is claimed. Error notes are asynchronous, not position barriers relative to data; callbacks
 observe received wire order. Before any end, the forwarder closes error admission and drains all accepted errors,
-including an error arriving after the control branch was polled but before data EOF wins. Downstream connection
-failure/overflow remains an explicit failure, not a complete-delivery promise.
+including an error arriving after the control branch was polled but before data EOF wins. A normal end also
+carries an internal prerequisite on the RPC control FIFO: a nonblocking empty barrier is admitted after those error
+notifications, and the writer drains through that barrier before writing the end from its data FIFO. It cannot
+rely on biased polling of two queues. The barrier is a finite already-admitted prefix (later controls cannot extend
+it), spends the existing control budget, and never makes the forwarder await socket flushing. Failure to admit the
+control barrier disconnects the connection; an unread viewer still has bounded queues and ordinary cancellable
+writer I/O. Downstream connection failure/overflow remains explicit, not a complete-delivery promise.
 Control has priority over queued stream data; an in-flight JSON line must finish before control can overtake it.
 These are payload/queue bounds, not a promise about allocator overhead, operating-system socket buffers or latency.
 The herdr adapter also bounds its frame queues (1 MiB outbound, 32 MiB inbound; individual frames at most 16 MiB).

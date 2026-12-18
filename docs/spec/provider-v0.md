@@ -618,7 +618,11 @@ parameters remain ignorable; this adds no core sizing arbitration.
   decoded JSON allocation, framing copies and allocator overhead are additional (`core-protocol.md`, Resources).
   Asynchronous errors are not position barriers relative to data; callbacks observe received wire order. On every
   termination the forwarder freezes error admission and drains all admitted errors before sending the end marker,
-  including errors admitted between a control poll and data EOF. Downstream failure/overflow remains explicit.
+  including errors admitted between a control poll and data EOF. The RPC writer also fences the normal end behind
+  the admitted control FIFO prefix using its existing empty local barrier: nonblocking barrier admission precedes
+  end admission, and the writer drains only through that prerequisite before writing the end. No forwarder waits
+  for socket flushing, later controls cannot extend the prefix, and control admission failure disconnects explicitly.
+  This is internal scheduling, not another wire field or viewer acknowledgement. Downstream failure/overflow remains explicit.
   Floor-mode ingress has the same 64-byte per-frame charge as credit. Legacy ingress instead counts payload bytes
   exactly and separately bounds queued metadata to 4096 frames (256 KiB / 64), plus at most one frame in handling;
   exceeding that frame bound remains `slow_consumer`. No 64-times capacity reservation is made for legacy senders.

@@ -121,6 +121,8 @@ struct Outbound {
     active: Option<Arc<AtomicBool>>,
     _large: Option<LargeCharge>,
     flushed: Option<oneshot::Sender<()>>,
+    /// Normal stream end must follow the already-admitted control FIFO prefix.
+    after_control: Option<oneshot::Receiver<()>>,
 }
 struct LargeCharge { bytes: usize, used: Arc<AtomicUsize> }
 impl Drop for LargeCharge { fn drop(&mut self) { self.used.fetch_sub(self.bytes, Ordering::AcqRel); } }
@@ -156,7 +158,16 @@ impl StreamWriter {
         params.insert("stream".into(), json!(self.id));
         let line = json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string();
         let bytes = line.len() + 1;
-        if self.peer.data.try_send(Outbound { line, active: Some(self.active.clone()), _large: None, flushed: None }, bytes).is_err() {
+        // Reuse the local control barrier, but NEVER wait here for socket flushing.
+        // The bounded writer drains this finite prerequisite before writing the end.
+        let (done, prerequisite) = oneshot::channel();
+        if self.peer.control.try_send(Outbound { line: String::new(), active: None, _large: None,
+            flushed: Some(done), after_control: None }, 64).is_err() {
+            self.peer.close(); // Control exhaustion is a connection failure, as elsewhere.
+            return;
+        }
+        if self.peer.data.try_send(Outbound { line, active: Some(self.active.clone()), _large: None,
+            flushed: None, after_control: Some(prerequisite) }, bytes).is_err() {
             self.close(json!({"reason": "slow_consumer"}));
         }
     }
@@ -177,6 +188,22 @@ impl Drop for OptionalRead {
 }
 
 enum Record { Data(Vec<u8>), Discarded(u64) }
+
+async fn write_outbound<W: AsyncWrite + Unpin>(writer: &mut W, item: queue::Item<Outbound>) -> std::io::Result<()> {
+    // Local FIFO barriers never emit an empty JSON record on the wire.
+    if item.value.line.is_empty() {
+        if let Some(done) = item.value.flushed { let _ = done.send(()); }
+        return Ok(());
+    }
+    if item.value.active.as_ref().is_some_and(|a| !a.load(Ordering::Relaxed)) { return Ok(()); }
+    // Permits stay charged through write/flush, including prerequisite controls.
+    // An in-flight JSON line still finishes before control can overtake it.
+    writer.write_all(item.value.line.as_bytes()).await?;
+    writer.write_all(b"\n").await?;
+    writer.flush().await?;
+    if let Some(done) = item.value.flushed { let _ = done.send(()); }
+    Ok(())
+}
 
 async fn read_record<R: AsyncBufRead + Unpin>(reader: &mut R, limit: &AtomicUsize,
     recover: impl Fn() -> Option<u64>) -> std::io::Result<Option<Record>> {
@@ -234,8 +261,26 @@ impl Peer {
 
     fn spawn_transport<R,W>(reader:R,writer:W,drain_read_eof:bool)->(Peer,IncomingReceiver)
     where R:AsyncRead+Unpin+Send+'static,W:AsyncWrite+Unpin+Send+'static {
-        let (control, mut control_rx) = queue::channel::<Outbound>(OUTBOUND_BYTES - STREAM_OUTBOUND_BYTES);
-        let (data, mut data_rx) = queue::channel::<Outbound>(STREAM_OUTBOUND_BYTES);
+        Self::spawn_queues(reader, writer, drain_read_eof,
+            queue::channel(OUTBOUND_BYTES - STREAM_OUTBOUND_BYTES), queue::channel(STREAM_OUTBOUND_BYTES))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spawn_at_writer_poll_boundary<R,W>(reader:R,writer:W,hook:impl FnOnce()+Send+'static)->(Peer,IncomingReceiver)
+    where R:AsyncRead+Unpin+Send+'static,W:AsyncWrite+Unpin+Send+'static {
+        let (control, mut control_rx) = queue::channel(OUTBOUND_BYTES - STREAM_OUTBOUND_BYTES);
+        let (data, mut data_rx) = queue::channel(STREAM_OUTBOUND_BYTES);
+        let polled = Arc::new(AtomicBool::new(false));
+        let first = polled.clone();
+        control_rx.before_next_recv(move || { first.store(true, Ordering::SeqCst); });
+        data_rx.before_next_recv(move || { assert!(polled.load(Ordering::SeqCst)); hook(); });
+        Self::spawn_queues(reader, writer, false, (control, control_rx), (data, data_rx))
+    }
+
+    fn spawn_queues<R,W>(reader:R,writer:W,drain_read_eof:bool,
+        (control, mut control_rx):(queue::Sender<Outbound>,queue::Receiver<Outbound>),
+        (data, mut data_rx):(queue::Sender<Outbound>,queue::Receiver<Outbound>))->(Peer,IncomingReceiver)
+    where R:AsyncRead+Unpin+Send+'static,W:AsyncWrite+Unpin+Send+'static {
         // The large slot charges one item, with actual bytes tracked separately through writing.
         let (large, mut large_rx) = queue::channel::<Outbound>(64);
         let large_bytes = Arc::new(AtomicUsize::new(0));
@@ -262,19 +307,19 @@ impl Peer {
                         item = data_rx.recv(), if !data_done => { if item.is_none() { data_done = true; continue; } item },
                         else => break,
                     };
-                    let item = item.unwrap();
-                    // Local-only FIFO barrier: never emit an empty JSON record on the wire.
-                    if item.value.line.is_empty() {
-                        if let Some(done)=item.value.flushed { let _=done.send(()); }
-                        continue;
+                    let mut item = item.unwrap();
+                    if let Some(mut prerequisite) = item.value.after_control.take() {
+                        loop {
+                            match prerequisite.try_recv() {
+                                Ok(()) => break,
+                                Err(oneshot::error::TryRecvError::Closed) => return Err(std::io::Error::other("stream end control prerequisite closed")),
+                                Err(oneshot::error::TryRecvError::Empty) => {}
+                            }
+                            let control = control_rx.recv().await.ok_or_else(|| std::io::Error::other("control queue closed before stream end"))?;
+                            write_outbound(&mut writer, control).await?;
+                        }
                     }
-                    if item.value.active.as_ref().is_some_and(|a| !a.load(Ordering::Relaxed)) { continue; }
-                    // Keep byte permits charged through the actual socket write/flush. A line
-                    // already in flight must finish before control can overtake queued data.
-                    writer.write_all(item.value.line.as_bytes()).await?;
-                    writer.write_all(b"\n").await?;
-                    writer.flush().await?;
-                    if let Some(done) = item.value.flushed { let _ = done.send(()); }
+                    write_outbound(&mut writer, item).await?;
                 }
                 Ok::<(), std::io::Error>(())
             };
@@ -454,7 +499,7 @@ impl Peer {
 
     fn send_control(&self, line: String) -> bool {
         let bytes = line.len() + 1;
-        if self.is_closed() || bytes > self.record_limit.load(Ordering::Acquire) || self.control.try_send(Outbound { line, active: None, _large: None, flushed: None }, bytes).is_err() {
+        if self.is_closed() || bytes > self.record_limit.load(Ordering::Acquire) || self.control.try_send(Outbound { line, active: None, _large: None, flushed: None, after_control: None }, bytes).is_err() {
             // No room even for recovery/control: disconnect rather than silently dropping replies
             // or events. Stream data has a smaller budget, leaving room for explicit stream closure.
             self.shutdown.send_replace(true);
@@ -471,7 +516,7 @@ impl Peer {
         let bytes = line.len() + 1;
         if self.is_closed() || bytes > STREAM_OUTBOUND_BYTES { return false; }
         if !active.load(Ordering::Relaxed) { return false; }
-        self.data.try_send(Outbound { line, active: Some(active), _large: None, flushed: None }, bytes).is_ok()
+        self.data.try_send(Outbound { line, active: Some(active), _large: None, flushed: None, after_control: None }, bytes).is_ok()
     }
 
     pub fn outbound_bytes(&self) -> usize { self.control.used_bytes() + self.data.used_bytes() + self.large_bytes.load(Ordering::Acquire) }
@@ -499,7 +544,7 @@ impl Peer {
     pub async fn flush_control(&self) -> bool {
         if self.is_closed() { return false; }
         let (done,flushed)=oneshot::channel();
-        if self.control.send(Outbound { line:String::new(),active:None,_large:None,flushed:Some(done) },64).await.is_err() { return false; }
+        if self.control.send(Outbound { line:String::new(),active:None,_large:None,flushed:Some(done),after_control:None },64).await.is_err() { return false; }
         flushed.await.is_ok()
     }
 
@@ -510,7 +555,7 @@ impl Peer {
         let line = serde_json::to_string(&message).map_err(|_| RpcError::invalid("reply encoding failed"))?;
         let bytes = line.len() + 1;
         let (done, flushed) = oneshot::channel();
-        if self.is_closed() || bytes > self.record_limit.load(Ordering::Acquire) || self.control.try_send(Outbound { line, active: None, _large: None, flushed: Some(done) }, bytes).is_err() {
+        if self.is_closed() || bytes > self.record_limit.load(Ordering::Acquire) || self.control.try_send(Outbound { line, active: None, _large: None, flushed: Some(done), after_control: None }, bytes).is_err() {
             self.close(); return Err(RpcError::new("disconnected", "reply could not be queued"));
         }
         match tokio::time::timeout(Duration::from_secs(1), flushed).await {
@@ -572,7 +617,7 @@ impl Peer {
                 Some(RpcError::new("overloaded", "one large reply is already in flight"))
             } else {
                 let charge = LargeCharge { bytes, used: self.large_bytes.clone() };
-                if self.large.try_send(Outbound { line, active: None, _large: Some(charge), flushed: None }, 64).is_ok() { return; }
+                if self.large.try_send(Outbound { line, active: None, _large: Some(charge), flushed: None, after_control: None }, 64).is_ok() { return; }
                 Some(RpcError::new("disconnected", "large reply writer closed"))
             }
         } else { self.send_control(line); return; };
@@ -664,6 +709,18 @@ mod tests {
         peer.close();remote.close();
     }
 
+    #[tokio::test]
+    async fn normal_end_with_full_control_budget_disconnects_without_a_flush_wait() {
+        let (socket, _unread_client) = tokio::io::duplex(64);
+        let (r, w) = tokio::io::split(socket);
+        let (peer, _incoming) = Peer::spawn(r, w);
+        peer.control.try_send(Outbound { line:"x".repeat(CONTROL_BYTES), active:None, _large:None,
+            flushed:None, after_control:None }, CONTROL_BYTES).unwrap();
+        assert!(!peer.is_closed());
+        peer.stream_writer(7).finish(json!({"reason":"closed"}));
+        assert!(peer.is_closed(), "a control prerequisite that cannot fit is an explicit connection failure");
+        assert!(peer.outbound_bytes() <= OUTBOUND_BYTES);
+    }
     #[tokio::test]
     async fn stalled_writer_is_byte_bounded_and_keeps_room_for_explicit_close() {
         let (socket, client) = tokio::io::duplex(64);

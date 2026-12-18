@@ -87,6 +87,15 @@ the first viewer notification is wrongly `stream.closed` rather than the admitte
 normal wire close, gap, and a native `StreamOutput::Closed`, without sleeps or retry loops. Errors remain
 asynchronous rather than position barriers relative to data; SDK callbacks observe received wire order.
 
+The same non-atomic select pattern existed in the downstream RPC writer: it could select an end from data after
+polling control empty, despite the error having been admitted before that end. The Python SDK then removes its
+registered sink on end and never delivers the later error. Two deterministic regressions reproduce **only closed**
+and **only gap** at the Python sink through the private provider handler, production forwarder and actual RPC wire.
+The writer now reuses its existing empty control-FIFO barrier as the end's prerequisite. Both admissions are
+nonblocking; only the writer drains that finite FIFO prefix before writing the end. Later controls cannot extend
+it, the forwarder never waits for a flush, and barrier admission failure explicitly disconnects. No priority-poll,
+sleep or retry assumption is used, and existing control/data byte caps and cancellable socket I/O remain intact.
+
 ## Regression evidence
 
 - `provider_wire::qa2_tests::credited_snapshot_fragments_fit_each_viewers_window`: private in-memory core,
@@ -102,6 +111,11 @@ asynchronous rather than position barriers relative to data; SDK callbacks obser
   repeated nonterminal errors, honest overflow, unaffected other streams, and permit reclamation.
 - Queue `shared_headroom_is_aggregate_and_one_reader_close_does_not_poison_others`: shared admission and an
   explicitly polled-Pending sender waking when its own reader closes, without poisoning other streams' budget.
+- Core `python_sink_sees_error_before_closed_at_writer_poll_boundary` and the equivalent gap test: exact downstream
+  control-Pending/data-end interleaving, private provider handler through production forwarding and RPC bytes to the
+  real Python SDK registered sink. The client must observe the rejection before its end, not merely a core enqueue.
+- RPC `normal_end_with_full_control_budget_disconnects_without_a_flush_wait`: an unread client and saturated control
+  admission cannot make the forwarder wait or create an unbounded end-marker reservation.
 - Server `admitted_error_between_control_poll_and_data_end_precedes_every_normal_end`: the production forwarder's
   exact control-poll/data-end boundary, with normal close, gap and native close; no arrival-order sleeps.
 - Core `disconnect_keeps_dequeued_error_charged_until_the_holder_drops_it`: closing a retired connection's

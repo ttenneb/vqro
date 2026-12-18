@@ -1162,7 +1162,7 @@ async fn forget(core: &Shared, author: &Caller, p: Value, attribution:Attributio
     Ok(json!({"outcome": result.outcome, "effect": effect, "data": result.data}))
 }
 
-async fn forward_stream(mut stream: crate::adapter::Stream, peer: Peer, sid: u64, ended: impl std::future::Future<Output = ()>) {
+pub(crate) async fn forward_stream(mut stream: crate::adapter::Stream, peer: Peer, sid: u64, ended: impl std::future::Future<Output = ()>) {
     let writer = peer.stream_writer(sid);
     tokio::pin!(ended);
     let mut reason = json!({"reason": "slow_consumer"});
