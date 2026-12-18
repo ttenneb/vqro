@@ -201,7 +201,8 @@ A portable process-held `.workspace.lock` is acquired before state is read and r
 snapshots: replacement startup is refused while an old write can still replace state, even after socket cleanup.
 A starting core waits up to 3 s for the lock (polling): a stopping core's last writer, or a child forked while the
 lock was open (it shares the lock until its exec), lets go within that window; a lock still held after it fails.
-`ensure_core` reports the held state immediately instead of spawning a failing core and silently polling its socket.
+`ensure_core` auto-start uses the same bounded state-lock wait before spawning a core. If the lock remains held,
+it reports the same plain error instead of spawning a failing core and silently polling its socket; nothing is replayed.
 On upgrade from an older build without this lock, wait for that older process to exit before replacement startup.
 The core then closes extension lifetime pipes (1.5s grace, then kill/reap, inside a2s supervisor bound), stops
 provider transport links, closes clients/streams, removes the endpoint, and exits. Backend-owned terminals are

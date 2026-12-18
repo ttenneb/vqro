@@ -94,9 +94,13 @@ pub async fn ensure_core() -> Result<()> {
     }
     let state = crate::paths::state_dir()?;
     std::fs::create_dir_all(&state)?;
-    // Fail clearly before spawning/retrying a core whose predecessor still owns state.
-    // Release this probe before the child acquires its lifetime lock.
-    drop(crate::store::Store::lock_state(&state.join("workspace.json"))?);
+    // Like serve, wait for a predecessor's late writer or inherited descriptor before
+    // spawning. Keep the blocking lock wait off async workers, and release the probe
+    // before the child acquires its lifetime lock. Expiry reports the same error; no replay.
+    let workspace=state.join("workspace.json");
+    drop(tokio::task::spawn_blocking(move ||crate::store::Store::lock_state_within(
+        &workspace,crate::store::STATE_LOCK_WAIT,
+    )).await??);
     let log = std::fs::OpenOptions::new().create(true).append(true).open(state.join("serve.log"))?;
     let mut cmd = std::process::Command::new(executable_path()?);
     // A UI's own window state never reaches the core it starts.

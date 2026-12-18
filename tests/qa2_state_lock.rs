@@ -1,15 +1,26 @@
-use std::time::Duration;
+#![cfg(target_os="linux")] // Real fork/flock inheritance and pidfd cleanup; no live endpoints.
+#[path="support/python.rs"] mod test_python;
 
-#[tokio::test]
-async fn tui_ensure_core_reports_held_state_lock_without_a_spawn_retry_loop() {
-    let root=tempfile::Builder::new().prefix("psf").tempdir_in("/tmp").unwrap();
-    let state=root.path().join("state");std::fs::create_dir(&state).unwrap();
-    let guard=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(state.join(".workspace.lock")).unwrap();
-    guard.try_lock().unwrap();
-    let mut cmd=tokio::process::Command::new(env!("CARGO_BIN_EXE_vqro"));
-    cmd.arg("tui").env_clear().env("HOME",root.path()).env("PATH","/usr/bin:/bin").env("VQRO_SOCKET",root.path().join("s")).env("VQRO_STATE_DIR",&state).kill_on_drop(true);
-    let output=tokio::time::timeout(Duration::from_secs(2),cmd.output()).await.expect("held lock must fail immediately, not loop spawning/waiting").unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("workspace state still in use"),"{}",String::from_utf8_lossy(&output.stderr));
-    assert!(!state.join("serve.log").exists(),"held-state notice must precede spawning another core");
+fn inherited_lock(case:&str) {
+    let root=tempfile::Builder::new().prefix("psf").tempdir().unwrap();
+    // The override only selects an immutable old CLI for a reproducible RED run.
+    let binary=std::env::var_os("VQRO_TEST_BASELINE_CLI").unwrap_or_else(||env!("CARGO_BIN_EXE_vqro").into());
+    let output=std::process::Command::new(test_python::python())
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/startup_state_lock.py"))
+        .arg(binary).arg(root.path()).arg(case)
+        .arg(vqro::store::STATE_LOCK_WAIT.as_secs_f64().to_string())
+        .env_clear().env("HOME",root.path()).env("PATH",std::env::var_os("PATH").unwrap())
+        .output().unwrap();
+    assert!(output.status.success(),"{}\n{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+    println!("{}",String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
+fn ensure_core_waits_for_an_inherited_lock_that_releases_within_startup_bound() {
+    inherited_lock("release");
+}
+
+#[test]
+fn ensure_core_reports_the_same_error_if_an_inherited_lock_outlasts_startup_bound() {
+    inherited_lock("held");
 }

@@ -342,7 +342,8 @@ impl Store {
         Ok(store)
     }
 
-    /// Immediate probe (the TUI's "is a core using this state?" check): never waits.
+    /// Immediate test probe: never waits. Startup uses the bounded wait instead.
+    #[cfg(test)]
     pub(crate) fn lock_state(path:&Path) -> anyhow::Result<std::sync::Arc<std::fs::File>> {
         Self::lock_state_within(path, std::time::Duration::ZERO)
     }
