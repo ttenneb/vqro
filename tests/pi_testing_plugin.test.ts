@@ -82,7 +82,12 @@ generation=int((root/'generation').read_text()) if (root/'generation').exists() 
 if '--record' in args:
  assert '--out' not in args
  (root/'recorded').write_text(str(generation))
- print(json.dumps({'kind':'vqro.test-receipt','suite':'unit','recorded':True,'receipt':'checker-owned.json'}))
+ expected=json.loads(args[args.index('--automatic')+1])
+ assert expected['generation']==generation and expected['setup_id']=='b'*64
+ if generation==2:
+  print(json.dumps({'kind':'vqro.test-admission','version':1,'suite':'unit','outcome':'adopted','context':dict(expected,receipt='checker-owned.json')}))
+ else:
+  print(json.dumps({'kind':'vqro.test-receipt','suite':'unit','recorded':True,'receipt':'checker-owned.json'}))
 else:
  passed=not generation or (root/'recorded').exists()
  print(json.dumps({'setup_id':('a' if generation==0 else 'b')*64,'generation':generation,'require_unit':True,'finish_ok':passed,
@@ -103,6 +108,10 @@ else:
       expect(calls.filter(args => args.includes("--record"))).toHaveLength(1);
       expect(calls.every(args => !args.includes("--out"))).toBe(true);
       expect(calls.filter(args => args.includes("--setup-status"))).toHaveLength(4);
+      // A winning external completion in the status/admission gap returns an admission, not a new receipt.
+      writeFileSync(join(ext, "generation"), "2");
+      await handlers.get("tool_result")!({ toolName: "write" }, ctx);
+      expect((await tools.get("vqro_setup_finish").execute("call", {}, null, null, ctx)).details.finish_ok).toBe(true);
     } finally {
       for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
       rmSync(root, { recursive: true, force: true });
@@ -256,11 +265,13 @@ else:
         const pid = Number(readFileSync(ready, "utf8"));
         f.read(async () => status("b", 1)); // A replacement session's baseline is independently available.
         const before = f.calls.length;
+        const queuedFinish = phase === "status" ? f.finish().then(() => "unexpected success", error => String(error)) : undefined;
         if (boundary === "shutdown") await f.emit("session_shutdown", { reason: "reload" });
         else if (boundary === "restart") await f.emit("session_start");
         else await f.emit("agent_before_settle", { outcome: "aborted", entries: [] });
         await owned!.catch(() => {});
         expect(() => process.kill(pid, 0)).toThrow();
+        if (queuedFinish) expect(await queuedFinish).toContain("testing session stopped");
         expect(f.calls.length - before).toBe(boundary === "restart" ? 1 : 0);
       } finally {
         emergency.abort(); await owned?.catch(() => {}); watcher?.close();
@@ -317,6 +328,43 @@ else:
     } finally { release(); await prompt; }
     expect((await f.finish()).details.finish_ok).toBe(true);
     expect(f.units).toBe(1);
+  });
+
+  test("old Unit completion schedules a newer generation once without consuming its obligation", async () => {
+    const f = fixture(); await f.emit("session_start");
+    let latest = status("b", 1, { finish_ok: false, unit: { ...status().unit, state: "stale", current: false } });
+    f.read(async () => latest);
+    let enter!: () => void, release1!: () => void, release2!: () => void, scanned!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const held1 = new Promise<void>(resolve => { release1 = resolve; });
+    const held2 = new Promise<void>(resolve => { release2 = resolve; });
+    const refreshed = new Promise<void>(resolve => { scanned = resolve; });
+    const generations: number[] = [];
+    f.unit(async (_signal, expected) => {
+      generations.push(expected.generation);
+      if (expected.generation === 1) { enter(); await held1; }
+      else {
+        latest = status("c", 2, { finish_ok: false, unit: { state: "pending", receipt: "/private/g2.json", run_id: "/private/g2.json",
+          started_at: null, elapsed_ms: null, verdict: null, exception: null } });
+        await held2;
+        latest = status("c", 2, { unit: { ...status().unit, receipt: "/private/g2.json" } });
+      }
+    });
+    try {
+      await f.emit("before_agent_start", { systemPrompt: "G1" });
+      await entered;
+      latest = status("c", 2, { finish_ok: false, unit: { ...status().unit, state: "stale", current: false } });
+      f.read(async () => { scanned(); return latest; });
+      release1();
+      await refreshed;
+      await f.emit("before_agent_start", { systemPrompt: "G2" });
+      await f.commands.get("vqro-testing-status").handler("", f.ctx); // Drain serialized observations, not the held Unit.
+      expect(generations).toEqual([1, 2]);
+      await expect(f.finish()).rejects.toThrow('"run_id":"/private/g2.json"');
+      expect(generations).toEqual([1, 2]);
+      release2();
+      expect((await f.finish()).details.finish_ok).toBe(true);
+    } finally { release1(); release2(); await f.commands.get("vqro-testing-status").handler("", f.ctx); }
   });
 
   test("automatic helper receives the exact sampled generation and adoption still requires fresh evidence", async () => {

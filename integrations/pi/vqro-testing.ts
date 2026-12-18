@@ -310,7 +310,7 @@ export function installTesting(pi: any, deps: Dependencies) {
       failure = undefined;
       // An observed external attempt is still an attempt: never automatically retry its unknown outcome.
       if (status.unit.state === "pending") attempted = identity;
-      if (at !== "baseline" && at !== "background" && status.unit.state !== "pending" && attempted !== identity &&
+      if (at !== "baseline" && status.unit.state !== "pending" && attempted !== identity &&
           (changed || (at === "finish" && status.require_unit && ["missing", "stale", "unverified"].includes(status.unit.state)))) {
         // Record the attempt before invocation: timeout/EOF never causes an automatic replay.
         attempted = identity;
@@ -321,7 +321,8 @@ export function installTesting(pi: any, deps: Dependencies) {
         const adopted = (result: UnitAdmission) => {
           if (active(scope) && result && failedAttempt?.identity === identity) failedAttempt = undefined;
         };
-        if (at === "prompt") {
+        if (at === "prompt" || at === "background") {
+          // A completion scan must discharge, not consume, a newly observed generation's scheduling obligation.
           const generation = sessionGeneration;
           // Do not hold the serialized status/finish lane while our owned Unit helper runs.
           // Its recorder supplies the exact pending run; a finish can inspect/join that run now.

@@ -40,7 +40,7 @@ completion evidence, not a native/prose completion veto. The existing Unix `fcnt
   controls then passed, including layout stability, settings/file-only reasons, pending identity/times and
   unchanged-restart disclosure.
 - New model-free Pi hook/tool controls first failed on duplicate Unit invocation, absent bounded wait and missing
-  diagnostics. **38** plugin tests then passed: exact Unit and Integration completion, timeout, cancellation,
+  diagnostics. **43** plugin tests then passed: exact Unit and Integration completion, timeout, cancellation,
   stuck status reads, changed generation/epoch/run/receipt, legacy metadata and no retry after external uncertainty.
 - Review caught an uncancellable first finish read before the pending-wait phase. Separate RED controls against
   the offered source failed on the missing signal and an already-aborted invocation's dispatch. The correction
@@ -59,6 +59,17 @@ completion evidence, not a native/prose completion veto. The existing Unix `fcnt
   module's exact SHA-256/size; staging controls first reject the old census, then pass the new bytes. The existing
   content-derived `vqro-plugin-v0-*` producer generates a new package revision; no old receipt or installed/cached
   bytes are rewritten and no native qualification transfers.
+- Follow-up lifecycle barriers hold actual status and Unit children across shutdown/reload, session replacement
+  and aborted settlement. Session-owned cancellation waits for child closure, fences queued callbacks/publication,
+  and leaves an independently held external run alive. First-read cancellation still clears every deadline.
+- Recorder admission controls synchronize two observers after the same setup sample: one exact receipt reservation
+  wins, the other adopts it under the existing lock. Manual pending/completed attempts are adopted without suite
+  dispatch; a generation change between scan and admission supersedes the old request, and G1 claims cannot satisfy
+  or block G2. Interrupted attempts remain unknown barriers, not automatic retries. **60** setup tests pass; the
+  complete testing-Python suite now includes these controls. Explicit/manual Unit retains new-attempt semantics.
+- A held G1 Unit is followed by a G2 change before completion. RED consumed G2 without starting its check. GREEN
+  completion refresh schedules/adopts G2 in the background exactly once, while explicit finish stays pending until
+  the real G2 receipt is current. No timer or Integration launch is added.
 - `tests/e2e_testing_finish_gate.py --layout-only` runs a real private fake core and copied extensions with all
   providers disabled, isolated HOME/runtime/socket/state and allowlisted child environments. It records Unit,
   explicitly skips Integration, applies one transaction changing **only a layout key**, and verifies the same

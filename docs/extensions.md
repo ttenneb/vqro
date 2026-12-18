@@ -195,7 +195,8 @@ requesting another provider turn. Malformed policy is explicitly unknown, never 
 
 `before_agent_start` returns immediately with the last observed policy sample and a background-refresh notice:
 its prompt acknowledgment never awaits a status scan, earlier check or Unit suite. Prompt scans coalesce while
-one is outstanding. A changed setup schedules one exact-identity Unit helper in the background, or adopts the
+one is outstanding. A changed setup—including one found when an older Unit completes—schedules one exact-identity
+Unit helper in the background, or adopts the
 checker's already-pending run instead of duplicating it. The helper does not occupy the serialized status/finish
 lane: explicit finish can inspect/join its recorded pending run without waiting for the suite outside `wait_ms`.
 A newly observed ON/OFF/unknown policy reaches public context before any slow Unit work; completed helpers cause
