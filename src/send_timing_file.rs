@@ -99,7 +99,7 @@ fn windows_security<T>(work:impl FnOnce(*mut std::ffi::c_void)->io::Result<T>)->
 
 #[cfg(windows)]
 fn create_directory(path:&Path)->io::Result<()> {
-    use std::{os::windows::ffi::OsStrExt,ptr};
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{Security::SECURITY_ATTRIBUTES,Storage::FileSystem::CreateDirectoryW};
     let name:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
     windows_security(|descriptor| {
