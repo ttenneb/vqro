@@ -2,7 +2,7 @@
 //! No raw event bodies, arbitrary strings, formatting or filesystem work cross admission.
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
-use std::{collections::VecDeque, fs::File, io::{self, BufRead, Read, Seek, Write}, path::{Path, PathBuf}, sync::{Arc, Condvar, Mutex, Weak, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+use std::{collections::VecDeque, fs::File, io::{self, BufRead, Read, Seek, Write}, path::Path, sync::{Arc, Condvar, Mutex, Weak, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 pub const ABILITY: &str = "ability/vqro.logs.emit@1";
 pub const MAX_LINE_BYTES: usize = 2048;
@@ -246,48 +246,54 @@ fn run(inner:Arc<Inner>,init:impl FnOnce()->io::Result<Writer>) {
 }
 
 /// One worker owns all file handles. Close before rename (including Windows); never rotate serve.log.
-struct Disk {root:PathBuf,cap:u64,_lock:File,oldest:[Option<u64>;GENERATIONS],last_maintenance:Instant}
+#[cfg(test)] use std::path::PathBuf;
+struct Disk {directory:crate::diagnostic_files::Directory,#[cfg(test)] root:PathBuf,cap:u64,_lock:File,oldest:[Option<u64>;GENERATIONS],last_maintenance:Instant}
+const FILE_NAMES:[&str;5]=[".events.lock","events.jsonl","events.jsonl.1","events.jsonl.2","events.jsonl.3"];
 impl Disk {
-    fn path(&self,n:usize)->PathBuf {self.root.join(if n==0 {"events.jsonl".into()}else {format!("events.jsonl.{n}")})}
+    #[cfg(test)] fn path(&self,n:usize)->PathBuf {self.root.join(if n==0 {"events.jsonl".into()}else {format!("events.jsonl.{n}")})}
     fn open(root:&Path,cap:u64,now:u64)->io::Result<Self> {
-        let lock=private_file(&root.join(".events.lock"))?;lock.try_lock().map_err(|_|io::Error::other("recorder root already owned"))?;
-        let mut disk=Self {root:root.into(),cap,_lock:lock,oldest:[None;GENERATIONS],last_maintenance:Instant::now()};
+        let directory=crate::diagnostic_files::Directory::new(root,&FILE_NAMES)?;
+        let lock=directory.open_file(".events.lock",true,false)?;lock.try_lock().map_err(|_|io::Error::other("recorder root already owned"))?;
+        let mut disk=Self {directory,#[cfg(test)] root:root.into(),cap,_lock:lock,oldest:[None;GENERATIONS],last_maintenance:Instant::now()};
         for n in 0..GENERATIONS {
-            let path=disk.path(n);if !path.exists(){continue;}
-            let mut file=private_file(&path)?;
+            let name=FILE_NAMES[n+1];
+            let mut file=match disk.directory.open_file(name,false,false){Ok(file)=>file,Err(e) if e.kind()==io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e)};
+            if file.metadata()?.len()>cap {drop(file);file=disk.directory.open_file(name,true,false)?;}
             if file.metadata()?.len()>cap {file.set_len(cap)?;}
             let mut reader=std::io::BufReader::new((&mut file).take(MAX_LINE_BYTES as u64));let mut first=Vec::new();reader.read_until(b'\n',&mut first)?;
             disk.oldest[n]=serde_json::from_slice::<Value>(&first).ok().and_then(|v|v["received_unix_ms"].as_u64());
             // Unknown/crash/legacy bytes cannot establish retention; discard rather than append onto a partial line.
-            if disk.oldest[n].is_none() {drop(reader);drop(file);std::fs::remove_file(path)?;}
+            if disk.oldest[n].is_none() {drop(reader);drop(file);disk.directory.remove_file(name)?;}
         }
         // An incomplete active tail is not joined with a new JSON object.
-        let active=disk.path(0);if active.exists() {
-            let mut file=private_file(&active)?;let len=file.metadata()?.len();if len>0 {file.seek(io::SeekFrom::End(-1))?;let mut last=[0];file.read_exact(&mut last)?;if last[0]!=b'\n' {drop(file);disk.rotate()?;}}
+        match disk.directory.open_file("events.jsonl",false,false) {
+            Ok(mut file)=>{let len=file.metadata()?.len();if len>0 {file.seek(io::SeekFrom::End(-1))?;let mut last=[0];file.read_exact(&mut last)?;if last[0]!=b'\n' {drop(file);disk.rotate()?;}}},
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e),
         }
         disk.maintain(now)?;Ok(disk)
     }
     fn rotate(&mut self)->io::Result<()> {
-        remove(&self.path(GENERATIONS-1))?;
-        for n in (1..GENERATIONS).rev() {let source=self.path(n-1);if source.exists(){std::fs::rename(source,self.path(n))?;}self.oldest[n]=self.oldest[n-1];}
+        self.directory.validate()?;
+        remove_entry(&self.directory,FILE_NAMES[GENERATIONS])?;
+        for n in (1..GENERATIONS).rev() {match self.directory.rename_file(FILE_NAMES[n],FILE_NAMES[n+1]){Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{},Err(e)=>return Err(e)}self.oldest[n]=self.oldest[n-1];}
         self.oldest[0]=None;Ok(())
     }
     fn append(&mut self,bytes:&[u8],received:u64)->io::Result<()> {
         if bytes.len()>MAX_LINE_BYTES||bytes.len() as u64>self.cap {return Err(io::Error::other("oversize diagnostic record"));}
-        let path=self.path(0);let len=std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
+        self.directory.validate()?;
+        let len=match self.directory.open_file("events.jsonl",false,false){Ok(file)=>file.metadata()?.len(),Err(e) if e.kind()==io::ErrorKind::NotFound=>0,Err(e)=>return Err(e)};
         if len.saturating_add(bytes.len() as u64)>self.cap {self.rotate()?;}
-        let mut file=private_file(&path)?;file.seek(io::SeekFrom::End(0))?;file.write_all(bytes)?;
+        let mut file=self.directory.open_file("events.jsonl",true,false)?;file.seek(io::SeekFrom::End(0))?;file.write_all(bytes)?;
         self.oldest[0].get_or_insert(received);Ok(())
     }
     fn maintain_if_due(&mut self,now:u64)->io::Result<()> {if self.last_maintenance.elapsed()>=MAINTENANCE {self.maintain(now)?;}Ok(())}
     fn maintain(&mut self,now:u64)->io::Result<()> {
-        for n in 0..GENERATIONS {if self.oldest[n].is_some_and(|oldest|now.saturating_sub(oldest)>RETENTION_MS) {remove(&self.path(n))?;self.oldest[n]=None;}}
+        self.directory.validate()?;
+        for n in 0..GENERATIONS {if self.oldest[n].is_some_and(|oldest|now.saturating_sub(oldest)>RETENTION_MS) {remove_entry(&self.directory,FILE_NAMES[n+1])?;self.oldest[n]=None;}}
         self.last_maintenance=Instant::now();Ok(())
     }
 }
-fn remove(path:&Path)->io::Result<()> {match std::fs::remove_file(path){Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),r=>r}}
-#[path="event_log_private.rs"] mod private;
-use private::private_file;
+fn remove_entry(directory:&crate::diagnostic_files::Directory,name:&str)->io::Result<()> {match directory.remove_file(name){Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(()),r=>r}}
 
 #[path="log_client.rs"]
 pub mod client;
@@ -295,6 +301,9 @@ pub mod client;
 #[cfg(test)]
 #[path="event_log_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path="event_log_storage_tests.rs"]
+mod storage_tests;
 #[cfg(test)]
 #[path="event_log_core_tests.rs"]
 mod core_tests;
