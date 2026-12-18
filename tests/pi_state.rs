@@ -24,6 +24,43 @@ fn make()->Agent {let mut agent=Agent::new("private".into(),Signals::new());meta
 fn entities(agent:&Agent,kind:&str)->Vec<Value> {String::from_utf8(agent.journal.snapshot()).unwrap().lines().map(|line|serde_json::from_str::<Value>(line).unwrap()).filter(|row|row["op"]=="put" && row["kind"]==kind).collect()}
 fn message(agent:&mut Agent,text:&str,reason:&str) {event(agent,json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":text}],"stopReason":reason}}));}
 
+#[test]
+fn settled_seam_is_once_per_observed_run_and_never_reconstructed() {
+    let mut a=make();
+    assert_eq!(a.facts("private","/private")["data"]["agent"]["caps"]["agent.settled"]["v"],0);
+    assert!(a.facts("private","/private")["data"]["agent"]["settled"].is_null());
+    event(&mut a,json!({"type":"agent_settled"}));
+    assert!(entities(&a,"settled").is_empty());
+    for (n,reason,aborted,expected) in [(1,"stop",false,"end_turn"),(2,"error",false,"error"),(3,"stop",true,"cancelled"),(4,"new-reason",false,"unknown")] {
+        event(&mut a,json!({"type":"agent_start"}));
+        message(&mut a,"PRIVATE response must not leak into seam",reason);
+        event(&mut a,json!({"type":"agent_settled","aborted":aborted}));
+        let facts=a.facts("private","/private");let settled=&facts["data"]["agent"]["settled"];
+        assert_eq!(settled["seq"],n);assert_eq!(settled["reason"],expected);
+        assert_eq!(settled["state"],"idle");assert_eq!(settled["session"],"s1");assert_eq!(settled["native"],"agent_settled");
+        assert_eq!(settled["run"],a.completion.as_ref().unwrap()["id"]);
+        assert_eq!(entities(&a,"settled").len(),n as usize);
+        assert!(!settled.to_string().contains("PRIVATE"));
+        event(&mut a,json!({"type":"agent_settled","aborted":aborted}));metadata(&mut a,"s1","all");
+        assert_eq!(a.facts("private","/private")["data"]["agent"]["settled"],*settled);
+    }
+    metadata(&mut a,"s2","all");
+    assert!(a.facts("private","/private")["data"]["agent"]["settled"].is_null());
+    assert!(entities(&a,"settled").is_empty());
+}
+
+#[test]
+fn settled_seam_keeps_unknown_state_and_disconnect_is_not_a_settlement() {
+    let mut a=make();event(&mut a,json!({"type":"agent_start"}));
+    a.configuration_pending(true);
+    event(&mut a,json!({"type":"agent_settled"}));
+    assert_eq!(a.facts("private","/private")["data"]["agent"]["settled"]["state"],"unknown");
+    let before=entities(&a,"settled");
+    a.observe(&Event::ProtocolError("lost native record".into()));
+    a.observe(&Event::Exited(Exit{code:Some(1),success:false,observed:true}));
+    assert_eq!(entities(&a,"settled"),before);
+}
+
 /// Independent runtime-review controls: identity-free deltas need CURRENT message_start evidence.
 #[test]
 fn rev_b_delta_does_not_adopt_an_unmatched_legacy_update_as_current_start() {

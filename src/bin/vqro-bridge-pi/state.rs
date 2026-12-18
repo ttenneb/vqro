@@ -77,6 +77,8 @@ pub struct Agent {
     settled_deltas:Option<bool>,
     position:u64,serial:u64,epoch_number:u64,instance:String,boot:String,
     pub session:Option<Value>,pub session_pending:bool,pub run:Option<String>,pub completion:Option<Value>,
+    // One observation at the existing native settlement seam; consumers never reconstruct idle from status.
+    settled:Option<Value>,settled_seq:u64,
     reason:String,error:Option<String>,native_error:Option<Value>,exit:Option<Exit>,caps:Value,
     launch_cwd:Option<String>,usage:Option<Value>,usage_revision:u64,
     startup:super::startup::Startup,
@@ -92,7 +94,7 @@ impl Agent {
         let mut journal=ItemJournal::new(format!("{boot}.e1"),JournalConfig {max_entities:ENTITY_COUNT,max_entity_bytes:ENTITY_TOTAL,snapshot_buffer_bytes:1024*1024,..Default::default()});
         journal.set_coverage(Coverage::Tail);
         let mut agent=Self {journal,signals,incomplete:BTreeSet::new(),receipts:BTreeMap::new(),queue:None,queue_version:0,account:None,testing_plugin:None,tool_principal_env:false,view:None,view_error:None,configuration:Default::default(),commands:Default::default(),availability:None,origins:Default::default(),start_origin:None,current_origin:None,requests:Default::default(),ui_cancels:Vec::new(),ui_unconfirmed:BTreeSet::new(),ui_overflow:false,receipt_order:VecDeque::new(),history:VecDeque::new(),tools:HashMap::new(),open:Vec::new(),starting:false,
-            current_assistant:None,native_draft:None,ignored_message_updates:0,settled_deltas:None,position:0,serial:0,epoch_number:1,instance,boot,session:None,session_pending:false,run:None,completion:None,reason:"unknown".into(),error:None,native_error:None,exit:None,caps:Value::Null,launch_cwd:None,startup:Default::default(),expanders_on:true,usage:None,usage_revision:0};
+            current_assistant:None,native_draft:None,ignored_message_updates:0,settled_deltas:None,position:0,serial:0,epoch_number:1,instance,boot,session:None,session_pending:false,run:None,completion:None,settled:None,settled_seq:0,reason:"unknown".into(),error:None,native_error:None,exit:None,caps:Value::Null,launch_cwd:None,startup:Default::default(),expanders_on:true,usage:None,usage_revision:0};
         agent.refresh();agent
     }
     pub fn with_cwd(instance:String,signals:Arc<Signals>,cwd:String)->Self{let mut agent=Self::new(instance,signals);agent.startup.cwd(&cwd);agent.publish_startup();if cwd.len()<=4096{agent.launch_cwd=Some(cwd);}else{agent.incomplete.insert("session.cwd".into());}agent}
@@ -137,7 +139,7 @@ impl Agent {
             "agent.respond":{"ack":"dispatched","methods":["choice","confirm","text"],"scopes":["operation"],"background_requests":false,"native_timeout":"unrepresentable_positive","max_pending":super::requests::MAX_PENDING,"request_bytes":super::requests::MAX_REQUEST_BYTES},
             "agent.configure":{},"agent.command":{},"agent.session":{"actions":["new"]},
             "agent.stop":{"covers":["foreground","queued"],"waits":"exit"},
-            "agent.availability":{"reasons":["_retrying"]},
+            "agent.availability":{"reasons":["_retrying"]},"agent.settled":{"v":0},
             // Declaration only (slice 1): Pi lists these over RPC (get_commands) as loaded at launch.
             "agent.customize":{"skill":{"ops":["list"],"effective":"now"},"template":{"ops":["list"],"effective":"now"},"extension":{"ops":["list"],"effective":"now"}},
             "agent.queue":{"actions":["list","clear"],"ids":"none","removed":{"content":["text"],"media":"unknown"}},
@@ -169,7 +171,7 @@ impl Agent {
                 "input_transform":if self.expanders_on{json!({"state":"may","names_complete":false})}else{json!({"state":"none"})},
                 "host":{"id":format!("{}.child",self.boot),"provider":provider,"instance":self.instance,"incarnation":"","kind":"process","owns_lifecycle":true},
                 "session":if self.session_pending {None}else{self.session.as_ref()},
-                "tool_principal":if self.tool_principal_env{std::env::var("VQRO_PRINCIPAL").ok()}else{None},"epoch":self.epoch(),"caps":self.caps,"completion":self.completion,"queue":self.queue,"requests":self.request_summaries(),"background":null,
+                "tool_principal":if self.tool_principal_env{std::env::var("VQRO_PRINCIPAL").ok()}else{None},"epoch":self.epoch(),"caps":self.caps,"completion":self.completion,"settled":self.settled,"queue":self.queue,"requests":self.request_summaries(),"background":null,
                 "config":self.configuration.options(),"commands":self.commands.facts(),"usage":if self.session_pending || self.configuration.pending{None}else{self.usage.as_ref()},"incomplete":self.incomplete,
                 "items":{"retain_bytes":131072,"entities":ENTITY_COUNT,"entity_bytes":ENTITY_TOTAL,"snapshot_buffer_bytes":1048576,"coverage":self.journal.coverage().as_str()}},"views":self.view.iter().collect::<Vec<_>>(),"view_error":self.view_error}});
         if self.ignored_message_updates>0 {
@@ -197,7 +199,7 @@ impl Agent {
     pub fn startup_failed(&mut self,fields:&[&str]){self.startup.failed(fields);self.publish_startup();}
     pub fn new_session_epoch(&mut self){
         self.invalidate_usage();
-        self.cancel_requests("epoch_changed");self.epoch_number+=1;self.journal.new_epoch(format!("{}.e{}",self.boot,self.epoch_number));self.journal.set_coverage(Coverage::Tail);self.history.clear();self.tools.clear();self.availability=None;self.open.clear();self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;self.origins.reset();self.start_origin=None;self.current_origin=None;self.run=None;self.completion=None;self.native_error=None;
+        self.cancel_requests("epoch_changed");self.epoch_number+=1;self.journal.new_epoch(format!("{}.e{}",self.boot,self.epoch_number));self.journal.set_coverage(Coverage::Tail);self.history.clear();self.tools.clear();self.availability=None;self.open.clear();self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;self.origins.reset();self.start_origin=None;self.current_origin=None;self.run=None;self.completion=None;self.settled=None;self.settled_seq=0;self.native_error=None;
         self.publish_startup(); // same process, same native reports: the new epoch carries them again
     }
     pub fn ensure_session_epoch(&mut self,prior:&str){if self.epoch()==prior{self.new_session_epoch();if let Some(session)=self.session.clone(){self.store("session","current",session,false);}self.refresh();}}
@@ -636,7 +638,19 @@ impl Agent {
                     // A successful completion is also a native clear.
                     if record["aborted"]!=true && self.reason=="end_turn" && self.availability.as_ref().is_some_and(|a|a["state"]=="blocked"){self.availability=Some(json!({"state":"available"}));}
                     if let Some(run)=self.run.take(){let reason=if record["aborted"]==true{"cancelled"}else{&self.reason};self.completion=Some(json!({"id":run,"reason":reason,"error":self.error.as_ref().map(|message|json!({"message":message})),
-                        "native":if reason=="error"{self.native_error.as_ref()}else{None}}));}
+                        "native":if reason=="error"{self.native_error.as_ref()}else{None}}));
+                        // Metadata-only seam shared by notices and recorder consumers. Consuming run above is
+                        // the dedupe fence: duplicate settlement, get_state and reconnect cannot emit it again.
+                        // Unknown native reasons remain in completion; this finite diagnostic projection is unknown.
+                        if let Some(seq)=self.settled_seq.checked_add(1){
+                            self.settled_seq=seq;
+                            let reason=match self.completion.as_ref().and_then(|c|c["reason"].as_str()){
+                                Some(reason @ ("end_turn"|"cancelled"|"error"|"max_tokens"))=>reason,_=>"unknown"};
+                            let value=json!({"seq":seq,"run":run,"session":self.session.as_ref().and_then(|s|s["id"].as_str()),
+                                "state":self.state(),"reason":reason,"native":"agent_settled"});
+                            self.settled=Some(value.clone());self.store("settled",&run,value,true);
+                        }
+                    }
                 }
                 Some("message_start")=>{
                     if record["message"]["role"]=="assistant"{self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;}

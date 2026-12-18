@@ -1,5 +1,5 @@
 {
-  "version": 18,
+  "version": 19,
   "extension_names": {"version": 1, "entries": [
     {"id": "terminal-agents", "backing": "tier1", "aliases": ["tier1"]},
     {"id": "coordination", "backing": "coord", "aliases": ["coord"]},
@@ -107,6 +107,13 @@
       "since": 7,
       "argv": ["python3", "coordination.py"],
       "description": "Default coordination-v0 inbox, grants and scope controls. Requires protected operational state and resolved principals; missing support is visible and fails closed. No terminal typing or replay."
+    },
+    {
+      "name": "agent-notices",
+      "since": 19,
+      "enabled": false,
+      "argv": ["python3", "agent_notices.py"],
+      "description": "Optional extension-authored settled-run observations to an exact parent's inbox. Explicit per-agent arm and existing send grant required; no completion inference or replay. Pi first."
     },
     {
       "name": "tasking",

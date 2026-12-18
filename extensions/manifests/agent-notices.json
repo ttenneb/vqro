@@ -1,0 +1,19 @@
+{
+  "name": "agent-notices", "title": "Optional agent runtime notices", "version": "0.1.0",
+  "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "management",
+  "summary": "Opt-in extension observations of native settled transitions, never work completion.",
+  "description": "Disabled by default. Owner or exact parent arms each agent with pinned identities and an existing exact extension send grant. One bounded inbox attempt per observed transition; no replay or completion inference. Pi first; Claude/Codex unsupported.",
+  "requires": {"protocol": 1},
+  "provides": ["command/agent-notices.arm", "command/agent-notices.disarm", "command/agent-notices.status"],
+  "needs": [{"cap": "ability/vqro.principals", "why": "Setup authority and honest extension sender identity require resolved principals."},
+            {"cap": "command/coordination.inbox.window", "suggest": "coord", "why": "Fresh operation window for a single notice attempt."},
+            {"cap": "command/coordination.inbox.send", "suggest": "coord", "why": "Public attributed inbox delivery without native input fallback."}],
+  "works_with": [{"cap": "doc/agents/grants/*", "suggest": "coord", "without": "No grant is invented; arming fails."},
+                 {"cap": "doc/agents/members/*", "suggest": "coord", "without": "Exact-principal grants remain available."},
+                 {"cap": "doc/agents/names/*", "suggest": "coord", "without": "Exact resource addresses remain available."},
+                 {"cap": "command/coord.grants", "without": "Shared Policy vocabulary only; no grants command is invoked."},
+                 {"cap": "command/coord.membership.set", "without": "Shared Policy vocabulary only; no membership command is invoked."},
+                 {"cap": "command/coord.names", "without": "Shared Policy vocabulary only; no names command is invoked."},
+                 {"cap": "command/coord.request_route", "without": "Shared Policy vocabulary only; no route command is invoked."}],
+  "contributes": {"commands": ["agent-notices.arm", "agent-notices.disarm", "agent-notices.status"]}
+}

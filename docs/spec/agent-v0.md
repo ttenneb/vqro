@@ -253,6 +253,25 @@ current state; they carry no per-token stream position.
 preserved, never mapped to success. Coarse mapping: `running` → `working`, `requires_action` → `blocked`, idle after
 `error` → `error`, else `idle`.
 
+**Optional settled-transition observation (provisional, Pi first).** A provider declaring
+`caps["agent.settled"]:{v:0}` publishes `data.agent.settled:null|{seq,run,session,state,reason,native}`
+and a matching `settled` item with id equal to `run`. `seq` is a positive monotonic u64 within
+`epoch`; `session` is the evidenced native session id, `state` the observed state at settlement,
+`reason` is `end_turn|cancelled|error|max_tokens|unknown`, and `native` names the adapter's native
+settlement event (`agent_settled` for Pi). This bounded metadata contains no message/error text.
+It is created **once at the existing native settlement seam**, only after a witnessed run;
+not from a status diff, startup/get_state, silence, reconnect, disconnection or transcript text.
+Unknown state/reason stays unknown. Idle and native turn end do not assert task completion,
+empty native queues or no background work. The latest reference resets with the observation
+epoch; retained item history is bounded by the existing journal budget. Sequence gaps expose
+lost/coalesced publications, not permission to reconstruct/replay notices. Consumers baseline
+snapshots and pin resource/incarnation/provider generation/epoch/session before interpreting
+new live transitions. The optional `agent-notices` extension uses this seam; recorder consumers
+must reuse it rather than add a second detector. Claude/Codex do not declare this observation
+and are **not supported** by that notifier; no inference from their existing completion fields.
+Unknown capabilities/items remain ignorable. Two runtime implementations are required before
+calling this contract stable.
+
 **Optional launcher identity.** `data.agent.principal?` is an adapter-reported, explicitly launcher-tagged
 single-endpoint identity, not a principal inferred from a host, placement or process. Codex publishes it only
 for an explicit single-endpoint launcher opt-in matching the bridge's configured caller principal. A
