@@ -31,7 +31,7 @@ type Status = {
 type Result = { code: number | null; stdout: string; stderr: string };
 type Dependencies = {
   status: (timeoutMs?: number, signal?: AbortSignal) => Promise<unknown>;
-  unit: () => Promise<void>;
+  unit: (signal?: AbortSignal) => Promise<void>;
   stderr?: (message: string) => void;
 };
 
@@ -204,9 +204,18 @@ export function installTesting(pi: any, deps: Dependencies) {
     else stderr(message); // Never corrupt RPC/JSON stdout or rely on no-op print-mode UI.
   }
 
+  function checkCancellation(signal?: AbortSignal) {
+    if (signal?.aborted) throw new Error("setup finish cancelled");
+  }
+
   async function assessment(timeoutMs?: number, signal?: AbortSignal): Promise<Status> {
+    checkCancellation(signal); // Do not spawn a helper for an already-cancelled invocation.
     let value: unknown;
-    try { value = await (timeoutMs === undefined ? deps.status() : bounded(deps.status(timeoutMs, signal), timeoutMs, signal)); }
+    try {
+      const request = deps.status(timeoutMs, signal);
+      value = await (timeoutMs === undefined && !signal ? request : bounded(request, timeoutMs ?? 30_000, signal));
+      checkCancellation(signal);
+    }
     catch (error) { policy = undefined; throw error; }
     policy = policyEnvelope(value); // Receipt/identity errors do not make a known ON policy optional.
     if (isErrorStatus(value)) throw new Error(`setup evidence unavailable (exit 2): ${(value as any).error}`);
@@ -262,7 +271,8 @@ export function installTesting(pi: any, deps: Dependencies) {
     const priorPolicy = policyState(policy);
     show(ctx, "Setup testing: Unit NOT VERIFIED (checking evidence)");
     try {
-      const status = await assessment();
+      checkCancellation(signal);
+      const status = await assessment(undefined, signal);
       const identity = token(status);
       if (failedAttempt && (identity !== failedAttempt.identity || status.unit.state === "pending" ||
           status.unit.current === true && status.unit.receipt !== failedAttempt.receipt)) failedAttempt = undefined;
@@ -279,8 +289,9 @@ export function installTesting(pi: any, deps: Dependencies) {
         attempted = identity;
         show(ctx, "Setup change: Unit NOT VERIFIED (Unit running)");
         failedAttempt = { identity, receipt: status.unit.receipt };
-        await deps.unit();
-        current = await assessment();
+        checkCancellation(signal); // A cancelled preflight must never dispatch new Unit work.
+        await deps.unit(signal);
+        current = await assessment(undefined, signal);
         if (token(current) !== identity) throw new Error("setup changed during Unit; fresh evidence required");
         failedAttempt = undefined;
       }
@@ -371,6 +382,7 @@ export function installTesting(pi: any, deps: Dependencies) {
 
 function execute(script: string, args: string[], timeout: number, signal?: AbortSignal): Promise<Result> {
   return new Promise((done, reject) => {
+    if (signal?.aborted) { reject(new Error("setup finish cancelled")); return; }
     // No shell and no inherited Herdr identity. Keep only the explicit setup selectors and tool PATH.
     const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME };
     for (const name of ["XDG_STATE_HOME", "VQRO_STATE_DIR", "VQRO_SOCKET", "VQRO_SOCKET_SOURCE", "VQRO_PRINCIPAL"]) {
@@ -384,8 +396,12 @@ function execute(script: string, args: string[], timeout: number, signal?: Abort
       child.kill("SIGKILL");
     };
     let stdout = "", stderr = "", failed = false;
+    let cancelled: Error | undefined;
     const timer = setTimeout(() => { failed = true; stop(); reject(new Error("testing helper timed out; outcome unknown, not retried")); }, timeout);
-    const abort = () => { failed = true; stop(); reject(new Error("pending wait cancelled")); };
+    const abort = () => {
+      failed = true; cancelled = new Error("setup finish cancelled");
+      cleanup(); stop(); // Clear the helper deadline now; settle its promise only once the owned child is closed.
+    };
     const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); };
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
@@ -395,9 +411,12 @@ function execute(script: string, args: string[], timeout: number, signal?: Abort
       if (Buffer.byteLength(stdout) > 1024 * 1024) { failed = true; stop(); reject(new Error("testing helper output exceeds bound")); }
     });
     child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
-    child.on("close", (code) => { cleanup(); if (!failed) done({ code, stdout, stderr }); });
+    child.on("close", (code) => { cleanup(); if (cancelled) reject(cancelled); else if (!failed) done({ code, stdout, stderr }); });
   });
 }
+
+// Test seam for owned-helper lifecycle controls; the plugin uses the same implementation.
+export { execute as executeTestingHelper };
 
 // Explicit installed-launch selection is a backend-verified input, NOT client qualification or authority.
 export type SelectedTestingContext = Readonly<{extensions_dir: string; state_dir: string; socket: string}>;
@@ -439,9 +458,9 @@ export default function (pi: any, selectedContext?: SelectedTestingContext) {
       if (result.code === 2 && !isErrorStatus(value)) throw new Error("invalid setup error-status document on exit 2");
       return value; // Exit 2 can convey fresh policy, never a successful evidence assessment.
     },
-    async unit() {
+    async unit(signal?: AbortSignal) {
       selected();
-      const result = await execute(script, ["--json", "--record", ...selectors], 180_000);
+      const result = await execute(script, ["--json", "--record", ...selectors], 180_000, signal);
       if (![0, 1, 77].includes(result.code ?? -1)) throw new Error(`Unit harness unavailable: exit ${result.code}: ${result.stderr}`);
       const receipt = JSON.parse(result.stdout);
       if (receipt.kind !== "vqro.test-receipt" || receipt.suite !== "unit") throw new Error("invalid Unit receipt");

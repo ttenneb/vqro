@@ -35,8 +35,16 @@ completion evidence, not a native/prose completion veto. The existing Unix `fcnt
   controls then passed, including layout stability, settings/file-only reasons, pending identity/times and
   unchanged-restart disclosure.
 - New model-free Pi hook/tool controls first failed on duplicate Unit invocation, absent bounded wait and missing
-  diagnostics. **34** plugin tests then passed: exact Unit and Integration completion, timeout, cancellation,
+  diagnostics. **36** plugin tests then passed: exact Unit and Integration completion, timeout, cancellation,
   stuck status reads, changed generation/epoch/run/receipt, legacy metadata and no retry after external uncertainty.
+- Review caught an uncancellable first finish read before the pending-wait phase. Separate RED controls against
+  the offered source failed on the missing signal and an already-aborted invocation's dispatch. The correction
+  forwards cancellation through every assessment/owned helper, rechecks before Unit dispatch, and keeps preflight's
+  existing 30-second bound separate from `wait_ms`. A real Python helper publishes an atomic entered-file barrier
+  before blocking; the test then aborts the **first** read, awaits owned child closure, and proves no process,
+  deadline timer, Unit or provider request survives. No 5 ms race is used for this first-read control. Already-aborted
+  invocations dispatch nothing; abort during a completed read cannot dispatch Unit. Cancellation kills only owned
+  helper work, not the external runs being joined.
 - `tests/e2e_testing_finish_gate.py --layout-only` runs a real private fake core and copied extensions with all
   providers disabled, isolated HOME/runtime/socket/state and allowlisted child environments. It records Unit,
   explicitly skips Integration, applies one transaction changing **only a layout key**, and verifies the same

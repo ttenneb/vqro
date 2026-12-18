@@ -243,7 +243,11 @@ The tool's `wait` detail records completion/timeout, elapsed wait and the exact 
 replacement runs, unrelated receipts, cancellation and checker errors stop the wait, never grant stale evidence.
 It never starts Integration or retries an observed pending attempt after an unknown outcome. The existing automatic
 Unit action for a newly changed setup without a pending attempt is unchanged, and is separate from the pending-wait
-budget. Only the explicit finish invocation polls, at most once per second with deadline-bounded read-only status
+budget. The initial preflight status read has its own 30-second bound, also separate from `wait_ms`; it and every
+later read/owned Unit helper receive the finish cancellation signal. Already-cancelled requests dispatch nothing,
+and cancellation is rechecked before automatic Unit dispatch. Aborting kills only the invocation's owned helper
+process group, clears its deadline immediately and settles the helper promise after child close; externally pending
+runs are never killed. Only the explicit finish invocation polls, at most once per second with deadline-bounded read-only status
 calls; there is no new background timer, model continuation or lifecycle veto. Integration remains an explicit
 command (or an explained skip), and the existing observer's five-second pending refresh is unchanged.
 

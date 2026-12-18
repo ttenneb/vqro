@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
-import plugin, { installTesting } from "../integrations/pi/vqro-testing";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
+import plugin, { installTesting, executeTestingHelper } from "../integrations/pi/vqro-testing";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, watch, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,7 +21,7 @@ function fixture(initial: any = status()) {
   let unit: () => Promise<void> = async () => {
     value = status(value.setup_id[0], value.generation);
   };
-  let read: () => Promise<unknown> = async () => value;
+  let read: (timeout?: number, signal?: AbortSignal) => Promise<unknown> = async () => value;
   const pi = {
     on: (event: string, handler: Function) => handlers.set(event, handler),
     registerTool: (tool: any) => tools.set(tool.name, tool),
@@ -35,7 +35,7 @@ function fixture(initial: any = status()) {
   };
   const ctx: any = { hasUI: true, ui: { setStatus: (_key: string, message: string) => statuses.push(message) } };
   installTesting(pi, {
-    status: async () => { calls.push("status"); return read(); },
+    status: async (timeout, signal) => { calls.push("status"); return read(timeout, signal); },
     unit: async () => { calls.push("unit"); units++; await unit(); },
     stderr: (message) => stderr.push(message),
   });
@@ -44,7 +44,7 @@ function fixture(initial: any = status()) {
     get units() { return units; }, get providerRequests() { return providerRequests; },
     set: (next: any) => { value = next; },
     unit: (next: () => Promise<void>) => { unit = next; },
-    read: (next: () => Promise<unknown>) => { read = next; },
+    read: (next: (timeout?: number, signal?: AbortSignal) => Promise<unknown>) => { read = next; },
     emit: (event: string, data: any = {}) => handlers.get(event)!(data, ctx),
     finish: (args: any = {}, signal?: AbortSignal) => tools.get("vqro_setup_finish").execute("call", args, signal, undefined, ctx),
   };
@@ -251,6 +251,62 @@ else:
     expect(await f.emit("agent_before_settle", { entries: [], continue: false })).toBeUndefined();
     expect(f.units).toBe(0);
     expect(f.providerRequests).toBe(0);
+  });
+
+  test("first finish status cancellation stops its owned helper and clears both deadlines before any Unit", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-finish-cancel-"));
+    const ready = join(root, "entered"), script = join(root, "status.py");
+    writeFileSync(script, `import os, pathlib, signal\np=pathlib.Path(${JSON.stringify(ready)})\nt=p.with_suffix('.tmp')\nt.write_text(str(os.getpid()))\nos.replace(t,p)\nsignal.pause()\n`);
+    const f = fixture();
+    await f.emit("session_start");
+    const controller = new AbortController();
+    let owned: Promise<any> | undefined;
+    let observedSignal: AbortSignal | undefined;
+    f.read(async (timeout, signal) => {
+      observedSignal = signal;
+      owned = executeTestingHelper(script, [], timeout || 30000, signal || controller.signal);
+      return JSON.parse((await owned).stdout);
+    });
+    let watcher: ReturnType<typeof watch> | undefined;
+    const entered = new Promise<void>(resolve => { watcher = watch(root, () => { if (existsSync(ready)) resolve(); }); });
+    const timers = new Set<any>();
+    const set = globalThis.setTimeout, clear = globalThis.clearTimeout;
+    globalThis.setTimeout = ((callback: any, ms: any, ...args: any[]) => {
+      const timer = set(callback, ms, ...args); timers.add(timer); return timer;
+    }) as any;
+    globalThis.clearTimeout = ((timer: any) => { timers.delete(timer); return clear(timer); }) as any;
+    try {
+      const finish = f.finish({ wait_ms: 1000 }, controller.signal);
+      // Install the rejection handler before releasing the native-entry barrier.
+      const rejected = finish.then(() => "unexpected success", error => String(error));
+      await entered;
+      const pid = Number(readFileSync(ready, "utf8"));
+      expect(observedSignal).toBe(controller.signal);
+      controller.abort();
+      expect(await rejected).toContain("cancelled");
+      await owned!.catch(() => {}); // Owned helper promise settles only after child close.
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(timers.size).toBe(0);
+      expect(f.units).toBe(0);
+      expect(f.providerRequests).toBe(0);
+    } finally {
+      controller.abort();
+      await owned?.catch(() => {});
+      globalThis.setTimeout = set; globalThis.clearTimeout = clear;
+      watcher?.close(); rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("already-aborted finish dispatches neither status helper nor Unit, and read-time abort prevents Unit", async () => {
+    const f = fixture(); await f.emit("session_start");
+    const before = [...f.calls];
+    const aborted = new AbortController(); aborted.abort();
+    await expect(f.finish({}, aborted.signal)).rejects.toThrow("cancelled");
+    expect(f.calls).toEqual(before);
+    const during = new AbortController();
+    f.read(async () => { during.abort(); return status("b", 1); });
+    await expect(f.finish({}, during.signal)).rejects.toThrow("cancelled");
+    expect(f.units).toBe(0);
   });
 
   test("pending finish waits only for the existing run without starting another Unit", async () => {
