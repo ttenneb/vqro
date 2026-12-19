@@ -5694,6 +5694,48 @@ mod tests {
         assert!(changes.iter().all(|(_, _, cell)| cell.symbol() == crate::ui_model::spinner::FRAMES[app.spinner.frame]));
     }
 
+    fn typing_samples(require_cached: bool) {
+        use crate::ui_model::panel_body::LAYOUTS as COUNTER;
+        let _fixture = crate::ui_model::panel_body::large_fixture();
+        let paragraph = "A synthetic reply with **bold**, *emphasis*, `code`, and a [link](https://example.org). ".repeat(40);
+        let body = format!("## Reply\n\n{paragraph}\n\n```rust\nfn example() {{ println!(\"synthetic\"); }}\n```\n\n| Name | Value |\n| --- | ---: |\n| alpha | 42 |\n| beta | 123 |\n");
+        let mut items = Vec::new();
+        for i in 0..240 {
+            items.push(json!({"id":format!("reply-{i}"),"type":"message","title":"Assistant","body":body,"format":"markdown","look":"card"}));
+            items.push(json!({"id":format!("tool-{i}"),"text":"Read synthetic source","detail":"0.1 s"}));
+        }
+        assert!((900_000..983_040).contains(&serde_json::to_string(&items).unwrap().len()));
+        let prefill = "word ".repeat(23);
+        items.push(json!({"id":"input","type":"composer","pin":"bottom","autofocus":true,"rows":8,"prefill":prefill}));
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":0,"entries":{
+            "layout/main":{"value":{"view":"p"}},"view/p":{"value":{"kind":"panel","follow":true,"items":items}}
+        }}));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120,36)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        assert_eq!(app.pstate["p"].editing.as_deref(), Some("input"));
+        let mut typed = prefill;
+        for (step, ch) in "abcdefghijklmnopqrstuvwx".chars().enumerate() {
+            COUNTER.with(|n| n.set(0));
+            let start = std::time::Instant::now();
+            app.on_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+            let handled = start.elapsed();
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let layouts = COUNTER.with(|n| n.get());
+            eprintln!("typing step={step} total_ms={:.3} handler_ms={:.3} transcript_layouts={layouts}", start.elapsed().as_secs_f64()*1000., handled.as_secs_f64()*1000.);
+            if require_cached { assert_eq!(layouts, 0, "a draft key cannot relayout the transcript"); }
+            typed.push(ch);
+            assert_eq!(app.pstate["p"].composers["input"].editor.string(), typed);
+        }
+    }
+
+    #[tokio::test]
+    async fn typing_keys_leave_transcript_layouts_cached() { typing_samples(true); }
+
+    #[tokio::test]
+    #[ignore = "release diagnostic: per-key client work, not a wall-clock gate"]
+    async fn typing_release_measurement() { typing_samples(false); }
+
     #[tokio::test]
     async fn live_selection_layout_work_is_bounded_by_visible_rows() {
         let _fixture = crate::ui_model::panel_body::large_fixture();
