@@ -47,7 +47,9 @@ class Launcher(FakeCore):
             'provider_generation': 1, 'incarnation': 'host-r1', 'principal': 'p:child', 'available': True, 'state': 'live', 'bridge': True}
     def call(self, method, args):
         result = super().call(method, args)
-        if method == 'resource.spawn': result['effect'] = 'e:real-local-result'
+        if method == 'resource.spawn':
+            result['resource'] = copy.deepcopy(self.resources[result['resource']['id']])
+            result['effect'] = 'e:real-local-result'
         return result
     def invoke(self, name, args=None):
         if name.startswith('coordination.'):
@@ -76,7 +78,7 @@ class Notifier(AutoExt):
 notifier_ext = Notifier()
 notifier = AgentNotices(notifier_ext)
 result = launch(launcher, {'bridge': True, 'argv': ['never-executed']}, brand='Pi', initialize_route=lambda _: None)
-assert result['notices']['state'] == 'armed', result
+assert (result.get('notices') or {}).get('state') == 'armed', result
 assert notifier_ext._command_context.invocation == 'private-fixture-callback'
 receipts = policy.engine.launch_notices.listing({'children': ['r2']})['receipts']
 assert len(receipts) == 1

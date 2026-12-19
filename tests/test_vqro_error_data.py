@@ -195,6 +195,7 @@ class ResultReplyWriteTests(unittest.TestCase):
     def client(self, result, *, fail_write=False):
         client = object.__new__(sdk.Vqro)
         client.lock = threading.Lock()
+        client.send_lock = threading.Lock()
         client._command_context = threading.local()
         client._command_context.invocation = 'old-proof'
         client._command_context.layout = 'old-layout'
