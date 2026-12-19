@@ -107,4 +107,5 @@ else:
     policy.engine.dispatch_one('r3')
     effects = [args for method, args in policy_ext.vqro.calls if method == 'resource.invoke']
     assert len(effects) == 1 and effects[0]['resource'] == 'r3'
+    print('NATIVE_ARGS:' + json.dumps(effects[0]['args']))
 print('PASS: forwarded launch -> protected receipt -> typed observation -> one native/workspace offer')

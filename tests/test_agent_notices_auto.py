@@ -62,6 +62,23 @@ class AutoTests(unittest.TestCase):
         self.settle(2); self.service.pump(); self.assertFalse(self.sends())
         self.service.auto.toggle({'resource': 'r1', 'value': True}); self.service.pump(); self.assertFalse(self.sends())
         self.settle(3); self.service.pump(); self.assertEqual(len(self.sends()), 1)
+    def test_off_follows_stable_restore_view_without_inheriting_recipient_authority(self):
+        self.baseline(); self.service.auto.toggle({'resource': 'r1', 'value': False})
+        # The same presentation view now represents a genuinely new launch.
+        self.ext.resources.pop('r1')
+        self.ext.resources['r3'] = resource('r3', 'p:restored')
+        self.ext.providers['pi-r3'] = {'generation': 1, 'connected': True}
+        self.ext.entries['doc/agent-restore/views/agents-r1']['value']['resource'] = 'r3'
+        self.ext.receipt_rows = [receipt('r3')]
+        self.service = AgentNotices(self.ext); self.baseline()
+        self.assertEqual(self.service.auto.detail('r3')['state'], 'off')
+        self.assertNotIn('r3', self.service.arms)
+        # Even a persisted On cannot invent authority without a new receipt.
+        self.ext.entries['doc/agent-notices/config/agents-r1']['value']['enabled'] = True
+        self.ext.receipt_rows = []
+        self.baseline()
+        self.assertEqual(self.service.auto.detail('r3')['state'], 'not set up')
+        self.assertNotIn('r3', self.service.arms)
     def test_no_receipt_is_plain_failure_without_grant_or_allow_workaround(self):
         self.ext.receipt_rows = []; self.baseline()
         self.assertIn('protected launch receipt', self.service.auto.detail('r1')['reason'])

@@ -103,9 +103,11 @@ class LaunchNotices:
             fail('no_grant', 'only the verified notifier may report a launch settlement')
 
     def departure(self, rid, reason):
-        # Only tracked endpoints/hosts matter; keep this observation bounded.
-        if rid in self.seen:
-            self.removed[rid] = reason in ('closed', 'replaced')
+        # Serialize event observations with receipt registration and sweep's
+        # bounded seen/removed replacement; otherwise a departure can be lost.
+        with self.engine.lock:
+            if rid in self.seen:
+                self.removed[rid] = reason in ('closed', 'replaced')
 
     def retired_proof(self, resources, descriptor):
         rid = descriptor['id']
@@ -395,5 +397,5 @@ class LaunchNotices:
                        'expires_at_ms': self.engine.clock() + 60000,
                        'to': {'agent': arm['parent']['agent'], 'incarnation': arm['parent']['incarnation'], 'session': arm['parent']['session']},
                        'content': [{'type': 'text', 'text': message}],
-                       'guard': {'epoch': arm['parent']['epoch'], 'session': arm['parent']['session']}}
+                       'guard': {'session': arm['parent']['session']}}
         return self.engine.send(window_args, context, launch_notice=dict(args))

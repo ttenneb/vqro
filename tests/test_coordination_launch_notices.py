@@ -214,6 +214,23 @@ class LaunchNoticeTests(unittest.TestCase):
         self.service.on_event('resource.removed', {'id': 'r2', 'reason': {'reason': 'closed'}})
         self.service.engine.lifecycle_sweep()
         self.assertNotIn('launch-retired/' + receipt, self.service.engine.store.view())
+    def test_departure_uses_the_same_lock_as_sweep_and_registration(self):
+        from unittest.mock import patch
+        notices = self.service.engine.launch_notices
+        held = []
+        class Lock:
+            def __enter__(self): held.append(True)
+            def __exit__(self, *_): held.pop()
+        class Tracked(set):
+            def __contains__(self, rid):
+                self_test.assertTrue(held, 'departure reads shared tracking only under engine lock')
+                return super().__contains__(rid)
+        self_test = self
+        notices.seen = Tracked(['r2'])
+        with patch.object(self.service.engine, 'lock', Lock()):
+            notices.departure('r2', 'closed')
+            notices.departure('untracked', 'closed')
+        self.assertEqual(notices.removed, {'r2': True})
     def test_restart_inventory_absence_is_unknown_not_departure(self):
         from coordination_engine import Coordinator
         receipt = self.launch()['receipt']

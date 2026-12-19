@@ -1298,6 +1298,10 @@ class Coordinator:
                 "quoted": record.get("quoted"), "render": record.get("render"),
                 "key": record.get("key"), "guard": dict(record.get("guard") or {}, session=record["attempt"]["session"]),
                 "cause": record.get("cause"), "correlation": record.get("correlation")}
+        if record.get('launch_notice') is not None:
+            # Pi enforces epoch at top level, session inside guard. Use the
+            # protected arm's saved target pin, never the latest observed epoch.
+            args['epoch'] = record['launch_notice']['target']['epoch']
         return {key: value for key, value in args.items() if value is not None}
 
     @staticmethod

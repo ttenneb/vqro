@@ -6,7 +6,7 @@ An owner launch uses `ui.notify`, **visible in every open window, not private**.
 These are extension observations, not the child's work report or proof of completion.
 Continue requiring the [explicit report and parent ACK](../docs/recipes/assigned-work-report.md).
 
-**The notifier may report a child's settlement only to the launcher named by a protected, current launch receipt; it creates no messaging grant.**
+**The notifier may report a child's settled notice only to the agent that launched it, as named by a protected launch receipt written by the launch itself; it creates no messaging permission.**
 
 ## Use
 

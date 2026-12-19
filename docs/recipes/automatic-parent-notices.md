@@ -4,7 +4,7 @@ Human decision, 18 December 2026 (relay-81; supersedes the earlier owner-grant/A
 any agent can receive a notice back from an agent it started. No general grant row
 or Allow click is created or needed.
 
-**The notifier may report a child's settlement only to the launcher named by a protected, current launch receipt; it creates no messaging grant.**
+**The notifier may report a child's settled notice only to the agent that launched it, as named by a protected launch receipt written by the launch itself; it creates no messaging permission.**
 
 - Launch normally through a supported bundled launcher. The actual authenticated
   initiator becomes the recipient, not a supplied parent argument. Protected

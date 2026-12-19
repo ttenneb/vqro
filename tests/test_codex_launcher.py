@@ -74,7 +74,10 @@ class CodexLauncherTests(unittest.TestCase):
         self.assertEqual((effects[0]['op'], effects[0]['args']['action']), ('agent.session', 'new'))
         self.assertEqual(result['session'], {'confirmed': True, 'created': True})
         self.assertIn(('agents.show', {'resource': 'r2'}), self.core.calls)
-        self.assertEqual(self.core.calls[-1], ('resource.list', {'id': 'r2'}))
+        # Notice finalization may perform read-only policy discovery after the
+        # observed session refresh; it must not change native effect ordering.
+        self.assertIn(('resource.list', {'id': 'r2'}), self.core.calls)
+        self.assertEqual(effects[-1]['op'], 'agent.session')
         self.assertEqual(self.core.value('doc/agent-restore/views/agents-r2')['session']['id'], 'fixture-session')
 
     def registered(self):
