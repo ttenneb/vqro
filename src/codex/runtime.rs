@@ -4,6 +4,8 @@ mod startup;
 mod cutover;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod admission_tests;
 
 use super::{Change, Endpoint, SendContext, configuration, provider_capabilities};
 use crate::provider_client::{Outcome, ProviderError};

@@ -16,6 +16,7 @@ import json,os,pathlib,sys,threading,time
 lock=threading.Lock()
 streaming=False
 pending=False
+queue_release=threading.Event()
 def emit(v):
     with lock: print(json.dumps(v),flush=True)
 def response(row,data=None): emit({'type':'response','id':row['id'],'command':row['type'],'success':True,'data':data})
@@ -38,8 +39,16 @@ for line in sys.stdin:
     elif kind=='abort':
         emit({'type':'agent_settled','aborted':True})
         response(row)
+    elif kind=='fixture_release':
+        queue_release.set()
+        response(row)
     elif kind=='prompt':
-        if row.get('message')=='gated':
+        if row.get('message')=='queued-barrier':
+            def queued_reply(row=row):
+                queue_release.wait()
+                response(row,{'disposition':'started'})
+            threading.Thread(target=queued_reply,daemon=True).start()
+        elif row.get('message')=='gated':
             pending=True
             threading.Thread(target=released,args=(row,),daemon=True).start()
         elif row.get('message')=='broken': print('{broken',flush=True)
@@ -103,6 +112,32 @@ impl Fixture {
 fn busy(result:Admission) {
     let Admission::Refused(refusal)=result else {panic!("expected no-write busy refusal");};
     assert_eq!(refusal.kind,"busy");assert!(!refusal.message.is_empty());
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn queued_admission_returns_before_ack_and_keeps_the_guard_until_evidence() {
+    let f=Fixture::new().await;f.idle().await;
+    let receipts=f.receipts.clone();
+    let mut timing=vqro::send_timing::Trace::for_pi("queued-fixture",None);
+    let result=f.starts.start_queued_traced(json!({"message":"queued-barrier"}),
+        Instant::now()+Duration::from_secs(5),Arc::new(move|id,result|receipts.lock().unwrap().push((id,result))),
+        Box::new(||{}),&mut timing).await;
+    let Admission::Queued{native}=result else {panic!("must return local admission, not wait for runtime ACK")};
+    assert!(f.starts.session_guard().is_err());
+    // A control response is an event barrier proving the prompt is held in the native fixture.
+    f.native.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap();
+    assert_eq!(f.prompts(),1);
+    assert!(f.receipts.lock().unwrap().is_empty());
+    busy(f.send("must-not-write",500).await);
+    f.native.call("fixture_release",json!({}),Duration::from_secs(2)).await.unwrap();
+    f.fence().await;
+    let receipts=f.receipts.lock().unwrap();
+    assert_eq!(receipts.len(),1);
+    assert_eq!(receipts[0].0,native);
+    assert!(receipts[0].1.as_ref().unwrap().success);
+    drop(receipts);
+    assert_eq!(f.prompts(),1,"late ACK must not replay input");
+    f.close().await;
 }
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]

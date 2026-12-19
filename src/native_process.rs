@@ -154,6 +154,9 @@ mod exit_tests;
 #[cfg(test)]
 #[path="native_process_timing_tests.rs"]
 mod timing_tests;
+#[cfg(test)]
+#[path="native_process_admission_tests.rs"]
+mod admission_tests;
 
 impl Inner {
     fn fail_pending(&self, message: &str) {
