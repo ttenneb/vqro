@@ -138,6 +138,7 @@ class Restart(unittest.TestCase):
                 plan = self.prepare()
                 self.assertEqual(plan['state'], 'waiting')
                 with self.assertRaises(VqroError): self.execute(plan['ticket'])
+                self.flow.cancel({'ticket': plan['ticket']})
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
 
     def test_settle_then_one_attempt_and_no_replay(self):
@@ -264,6 +265,14 @@ class Restart(unittest.TestCase):
         self.assertEqual(result['path'], 'older runtime')
         stop = next(args for method, args in self.ext.calls if method == 'resource.invoke')
         self.assertEqual(stop['op'], 'agent.stop')
+
+    def test_only_one_active_native_ticket_can_reserve_a_source(self):
+        first = self.prepare()
+        with self.assertRaises(VqroError) as error: self.prepare()
+        self.assertIn('already restarting', str(error.exception))
+        self.flow.cancel({'ticket': first['ticket']})
+        second = self.prepare()
+        self.assertNotEqual(first['ticket'], second['ticket'])
 
     def test_only_authenticated_owner_can_prepare(self):
         self.ext.caller_record = {'principal': 'some-agent', 'actor': 'some-agent', 'initiator': 'some-agent'}

@@ -21,6 +21,7 @@ class AgentRestarts:
         self.ext, self.asynchronous = ext, asynchronous
         self.executor = executor or self.restart_one
         self.jobs, self.blocked = {}, set()
+        self.reservations, self.block_owners = {}, {}
         self.lock = threading.RLock()
         self.admissions = threading.Condition(self.lock)
         self.in_flight = {}
@@ -68,11 +69,6 @@ class AgentRestarts:
 
     def prepare(self, args):
         owner = self.owner()
-        # Opening a new preview supersedes only earlier unconfirmed previews,
-        # never a confirmed waiting job or an already-dispatched effect.
-        with self.lock:
-            previews = [job['job'] for job in self.jobs.values() if job['state'] == 'confirm']
-        for previous in previews: self.cancel({'job': previous})
         self.ext.fresh()
         resources = [row for row in self.ext.resources.values() if row.get('kind') == 'agent'
                      and (not args.get('resource') or row['id'] == args['resource'])]
@@ -81,8 +77,9 @@ class AgentRestarts:
         rows = []
         for resource in sorted(resources, key=lambda row: row['id']):
             rid = resource['id']
-            row = {'resource': rid, 'label': label(resource.get('name') or rid), 'state': 'skipped'}
+            row = {'resource': rid, 'label': label(resource.get('name') or rid), 'state': 'skipped', 'reservation': uuid.uuid4().hex}
             try:
+                self.reserve(rid, row['reservation'])
                 views = [key[5:] for key, entry in self.ext.entries.items() if key.startswith('view/')
                          and isinstance(entry.get('value'), dict) and entry['value'].get('owner') == 'agents'
                          and entry['value'].get('resource') == rid
@@ -94,17 +91,23 @@ class AgentRestarts:
                 record = self.ext.value('doc/agent-restore/views/' + view) or {}
                 if record.get('runtime') != 'pi':
                     raise VqroError('Native restart for this runtime is not supported yet.', 'unsupported')
-                plan = self.ext.invoke('pi.restart.prepare', {'resource': rid, 'view': view, 'allow_older': True})
+                plan = self.ext.invoke('pi.restart.prepare', {'resource': rid, 'view': view, 'allow_older': True,
+                                                           'reservation': row['reservation']})
                 row.update(plan, view=view, state='waiting', readiness=plan['state'])
             except Exception as error:
                 row['reason'] = str(error)
+                self.release(rid, row['reservation'])
             rows.append(row)
         with self.lock:
             # Keep completed reports bounded; never evict a live job or its tickets.
             if len(self.jobs) >= 8:
                 done = next((key for key, job in self.jobs.items() if all(row['state'] not in ('waiting', 'restarting') for row in job['agents'])), None)
                 if done: del self.jobs[done]
-                else: raise VqroError('Restart job capacity reached; cancel older jobs first.', 'overloaded')
+                else:
+                    for row in rows:
+                        self.release(row['resource'], row['reservation'])
+                        if row.get('ticket'): self.ext.invoke('pi.restart.cancel', {'ticket': row['ticket']})
+                    raise VqroError('Restart job capacity reached; cancel older jobs first.', 'overloaded')
             job_id = uuid.uuid4().hex
             self.jobs[job_id] = {'owner': owner, 'agents': rows, 'state': 'confirm', 'job': job_id}
         items = [{'type': 'text', 'text': 'Restart the listed agents in their existing panes. No earlier input is replayed.'},
@@ -177,14 +180,20 @@ class AgentRestarts:
                     if self.asynchronous and not self.slots.acquire(blocking=False): continue
                     row.update(state='restarting', in_callback=in_callback, job=job_id,
                                older_confirmed=self.jobs[job_id].get('older_confirmed', False))
-                    self.blocked.add(row['resource'])
+                    self.block(row['resource'], row['reservation'])
                 if self.asynchronous:
                     threading.Thread(target=self.run_row, args=(job_id, row), daemon=True, name='agent-restart-' + row['resource']).start()
                 else:
                     self.run_row(job_id, row)
             except Exception as error:
                 with self.lock:
-                    if row['state'] == 'waiting': row.update(state='skipped', reason=str(error))
+                    cancel = row['state'] == 'waiting'
+                    if cancel:
+                        row.update(state='skipped', reason=str(error))
+                        self.release(row['resource'], row['reservation'])
+                if cancel:
+                    try: self.ext.invoke('pi.restart.cancel', {'ticket': row['ticket']})
+                    except VqroError: pass  # no effect is retried; old native authority remains fenced
             self.publish(job_id)
 
     def run_row(self, job_id, row):
@@ -192,11 +201,20 @@ class AgentRestarts:
             try:
                 result = self.executor(copy.deepcopy(row))
             except Exception as error:
-                result = {'state': 'failed', 'reason': str(error), 'error': getattr(error, 'kind', 'unknown')}
+                # A lost launcher callback is not evidence that no native stop
+                # happened. Only an acknowledged cancellation of its still-
+                # prepared ticket permits releasing this reservation.
+                try:
+                    cancelled = self.ext.invoke('pi.restart.cancel', {'ticket': row['ticket']})
+                    no_effect = cancelled.get('state') == 'cancelled'
+                except Exception:
+                    no_effect = False
+                result = {'state': 'failed', 'reason': str(error), 'error': getattr(error, 'kind', 'unknown'),
+                          'stop_requested': not no_effect, 'stopped': False}
             with self.lock:
                 row.update(result)
                 if not result.get('stop_requested') or result.get('stopped'):
-                    self.blocked.discard(row['resource'])
+                    self.release(row['resource'], row['reservation'])
             self.publish(job_id)
         finally:
             if self.asynchronous: self.slots.release()
@@ -222,6 +240,27 @@ class AgentRestarts:
             if not active: return
             self.finished.wait(max(0, deadline - time.monotonic()))
 
+    def reserve(self, rid, reservation):
+        with self.lock:
+            if self.reservations.get(rid) not in (None, reservation):
+                raise VqroError('Agent is already restarting; cancel or finish its existing restart first.', 'busy')
+            self.reservations[rid] = reservation
+
+    def block(self, rid, reservation):
+        with self.lock:
+            self.reserve(rid, reservation)
+            if self.block_owners.get(rid) not in (None, reservation):
+                raise VqroError('Agent is already restarting under another admission reservation.', 'busy')
+            self.block_owners[rid] = reservation
+            self.blocked.add(rid)
+
+    def release(self, rid, reservation):
+        with self.lock:
+            if self.reservations.get(rid) == reservation: self.reservations.pop(rid)
+            if self.block_owners.get(rid) == reservation:
+                self.block_owners.pop(rid)
+                self.blocked.discard(rid)
+
     def admission(self, args):
         caller = self.ext.caller() or {}
         if caller.get('actor') != 'extension:pi': self.owner()
@@ -229,14 +268,15 @@ class AgentRestarts:
         if not isinstance(rid, str): raise VqroError('Exact source resource required.', 'invalid')
         deadline = self.ext.command_deadline(default_ms=30000) if hasattr(self.ext, 'command_deadline') else None
         deadline = deadline or time.monotonic() + 30
+        reservation = args.get('reservation') or uuid.uuid4().hex
         with self.admissions:
-            self.blocked.add(rid)
+            self.block(rid, reservation)
             while self.in_flight.get(rid, 0):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise VqroError('Local input is still settling; restarting admission stays closed, nothing stopped.', 'timeout')
                 self.admissions.wait(remaining)
-        return {'closed': True, 'resource': rid}
+        return {'closed': True, 'resource': rid, 'reservation': reservation}
 
     def dispatch(self, params):
         rid = params['resource']
@@ -362,6 +402,7 @@ class AgentRestarts:
                 if row['state'] == 'waiting' and (not args.get('resource') or row['resource'] == args['resource']):
                     row.update(state='skipped', reason='Waiting restart cancelled; nothing stopped.')
                     tickets.append(row['ticket'])
+                    self.release(row['resource'], row['reservation'])
         for ticket in tickets:
             try: self.ext.invoke('pi.restart.cancel', {'ticket': ticket})
             except VqroError: pass  # no stop can be dispatched from this cancelled row
@@ -415,5 +456,5 @@ class AgentRestarts:
         if job_id not in self.jobs: raise VqroError('No restart report in this extension lifetime.', 'not_found')
         job = self.publish(job_id)
         # Tickets are launcher-local references, not a public report field.
-        agents = [{key: value for key, value in row.items() if key not in ('ticket', 'inbox')} for row in job['agents']]
+        agents = [{key: value for key, value in row.items() if key not in ('ticket', 'inbox', 'reservation')} for row in job['agents']]
         return {'job': job_id, 'agents': agents, 'client': {'popup': {'view': 'agents-restart-report', 'width': 100}}}

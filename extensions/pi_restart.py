@@ -42,7 +42,7 @@ class PiRestarts:
     def __init__(self, pi):
         self.pi, self.ext = pi, pi.ext
         self.lock = threading.RLock()
-        self.tickets, self.pending, self.ended = {}, {}, {}
+        self.tickets, self.pending, self.ended, self.sources = {}, {}, {}, {}
         self.ext.on_event(self.event)
         for name, fn, title in [('prepare', self.prepare, 'Prepare an owner-confirmed exact-session restart'),
                                 ('inspect', self.inspect, 'Inspect a waiting exact-session restart'),
@@ -137,12 +137,16 @@ class PiRestarts:
         params['argv'] = [*launcher, *testing, '--', *native_argv]
         params['env'] = env
         with self.lock:
-            if len(self.tickets) >= LIMIT:
+            if source['id'] in self.sources:
+                raise VqroError('Agent is already restarting; cancel or finish its existing restart first.', 'busy')
+            if len(self.sources) >= LIMIT:
                 raise VqroError('Restart confirmation capacity reached; cancel older confirmations.', 'overloaded')
             ticket = uuid.uuid4().hex
+            self.sources[source['id']] = ticket
             self.tickets[ticket] = {'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
                                     'view': view, 'record': copy.deepcopy(record), 'params': params, 'state': 'prepared',
-                                    'path': 'older runtime' if older else 'native guarded', 'core_epoch': self.ext.epoch}
+                                    'path': 'older runtime' if older else 'native guarded', 'core_epoch': self.ext.epoch,
+                                    'reservation': args.get('reservation') or ticket}
         return {'ticket': ticket, 'resource': source['id'], 'view': view, 'state': 'ready' if idle(source) else 'waiting',
                 'path': 'older runtime' if older else 'native guarded', 'notice': NOTICE,
                 **({'risk': OLDER_RISK} if older else {})}
@@ -174,6 +178,8 @@ class PiRestarts:
             plan = self.tickets.get(args.get('ticket'))
             if plan is not None and plan['state'] == 'prepared':
                 del self.tickets[args['ticket']]
+                if self.sources.get(plan['source']['id']) == args['ticket']:
+                    self.sources.pop(plan['source']['id'])
                 return {'state': 'cancelled', 'stopped': False}
         return {'state': 'already attempted', 'reason': 'Cancellation cannot recall a dispatched native stop.'}
 
@@ -270,7 +276,7 @@ class PiRestarts:
         try:
             self.fence(plan)
             if plan['path'] == 'older runtime':
-                admission = self.ext.invoke('agents.restart.admission', {'resource': source['id']})
+                admission = self.ext.invoke('agents.restart.admission', {'resource': source['id'], 'reservation': plan['reservation']})
                 if admission.get('closed') is not True:
                     raise VqroError('Local vqro input admission did not close; nothing stopped.', 'unavailable')
             # The fence write can wait. Recheck the pinned state and idle after it.
@@ -338,4 +344,6 @@ class PiRestarts:
             with self.lock:
                 self.tickets.pop(ticket, None)
                 self.ended.pop(plan['source']['id'], None)
+                if (not result.get('stop_requested') or result.get('stopped')) and self.sources.get(source['id']) == ticket:
+                    self.sources.pop(source['id'])
         return result

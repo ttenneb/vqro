@@ -87,6 +87,39 @@ class Bulk(unittest.TestCase):
         with self.assertRaises(VqroError): self.flow.confirm({'job': plan['job']})
         self.assertEqual(self.executed, ['r1', 'r2'])
 
+    def test_overlapping_single_and_bulk_jobs_cannot_share_or_release_a_source_reservation(self):
+        first = self.flow.prepare({'resource':'r1'})
+        original = self.flow.jobs[first['job']]['agents'][0]
+        self.flow.jobs[first['job']]['state'] = 'confirmed'
+        original['state'] = 'restarting'  # first native operation is paused before stop
+        self.flow.block('r1', original['reservation'])
+        calls_before = list(self.calls)
+        second = self.flow.prepare({})
+        second_row = self.flow.jobs[second['job']]['agents'][0]
+        self.assertEqual(second_row['state'], 'skipped')
+        self.assertIn('already restarting', second_row['reason'])
+        self.assertFalse(any(name == 'pi.restart.prepare' and args['resource'] == 'r1' for name, args in self.calls[len(calls_before):]))
+        self.flow.release('r1', 'some-other-attempt')
+        self.assertIn('r1', self.flow.blocked)
+        self.flow.confirm({'job':second['job']})
+        self.assertIn('r1', self.flow.blocked, 'a losing bulk job cannot reopen the active single restart')
+        self.flow.release('r1', original['reservation'])
+        self.assertNotIn('r1', self.flow.blocked)
+
+    def test_unknown_launcher_callback_keeps_its_owned_admission_closed(self):
+        original = self.ext.invoke
+        def invoke(name, args):
+            if name == 'pi.restart.cancel': return {'state':'already attempted'}
+            return original(name, args)
+        self.ext.invoke = invoke
+        self.flow.executor = lambda _row: (_ for _ in ()).throw(VqroError('launcher reply lost', 'timeout'))
+        first = self.flow.prepare({'resource':'r1'})
+        self.flow.confirm({'job':first['job']})
+        self.assertIn('r1', self.flow.blocked)
+        second = self.flow.prepare({'resource':'r1'})
+        self.assertIn('already restarting', self.flow.report({'job':second['job']})['agents'][0]['reason'])
+        self.assertEqual(self.flow.report({'job':first['job']})['agents'][0]['stop_requested'], True)
+
     def test_cancel_waiting_target_does_not_recall_completed_restart(self):
         plan = self.flow.prepare({})
         self.flow.confirm({'job': plan['job']})
