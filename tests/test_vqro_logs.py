@@ -41,15 +41,12 @@ else:
         extensions = Path(__file__).resolve().parents[1] / "extensions"
         with tempfile.TemporaryDirectory(prefix="vqro-logs-sdk-") as root:
             install_extensions(extensions, root, include=["vqro_ext.py", "vqro_extension_names.py", "vqro_transport.py", "vqro_logs.py", "vqro_logs_worker.py"])
-            script = """import json, queue, sys, time
+            script = """import json, queue, sys
 sys.path.insert(0, sys.argv[1])
 from vqro_ext import LogEmitter
 records = queue.Queue()
 emitter = LogEmitter._test(lambda record: records.put(record) or True)
-deadline = time.monotonic() + 2
-while not emitter.try_emit({'kind': 'message.send'}):
-    assert time.monotonic() < deadline
-    time.sleep(.001)
+assert emitter.try_emit({'kind': 'message.send'})
 assert json.loads(records.get(timeout=2))['level'] == 'info'
 emitter.close()
 """

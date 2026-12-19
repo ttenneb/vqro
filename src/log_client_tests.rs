@@ -19,16 +19,13 @@ fn unknown_enum_text_is_not_retained_in_the_sdk_wire_queue() {
 
 #[test]
 fn python_and_rust_default_and_explicit_levels_pass_core_admission() {
-    let script=r#"import json, queue, sys, time
+    let script=r#"import json, queue, sys
 sys.path.insert(0, sys.argv[1])
 from vqro_logs import Emitter
 records = queue.Queue()
 emitter = Emitter._test(lambda record: records.put(record) or True)
 for metadata in ({'kind': 'message.send'}, {'kind': 'message.send', 'level': 'warn'}):
-    deadline = time.monotonic() + 2
-    while not emitter.try_emit(metadata):
-        assert time.monotonic() < deadline
-        time.sleep(.001)
+    assert emitter.try_emit(metadata)
     sys.stdout.buffer.write(records.get(timeout=2))
 emitter.close()
 "#;
