@@ -19,6 +19,8 @@ async fn reply(writer: &mut tokio::net::unix::OwnedWriteHalf, request: &Value, r
 
 #[tokio::test]
 async fn every_cli_entry_waits_for_hello_until_progress_releases_the_peer() {
+    let mut waiting = Vec::new();
+    let mut releases = Vec::new();
     for (args, method, result) in [
         (vec!["call", "workspace.snapshot"], "workspace.snapshot", json!({"private":true})),
         (vec!["run", "fixture"], "command.invoke", json!({"private":true})),
@@ -50,9 +52,15 @@ async fn every_cli_entry_waits_for_hello_until_progress_releases_the_peer() {
         let line = stderr.next_line().await.unwrap();
         assert_eq!(line.as_deref(), Some(WAITING), "{args:?}: old hello deadline must not fail a live peer");
         assert!(child.try_wait().unwrap().is_none());
-        release.send(()).unwrap();
+        releases.push(release);
+        waiting.push((root, args, child, stderr, peer));
+    }
+    // Stagger starts by progress events, then release every peer together. The first CLI remains
+    // waiting through five later clients' progress events: a repeating notice would be detected.
+    for release in releases { release.send(()).unwrap(); }
+    for (_root, args, child, mut stderr, peer) in waiting {
         let output = child.wait_with_output().await.unwrap();
-        let mut notices = vec![line.unwrap()];
+        let mut notices = vec![WAITING.to_owned()];
         while let Some(line) = stderr.next_line().await.unwrap() { notices.push(line); }
         assert!(output.status.success(), "{args:?}: {notices:?}");
         assert_eq!(notices, [WAITING], "exactly one stderr line, {args:?}");
