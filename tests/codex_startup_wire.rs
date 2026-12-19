@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use vqro::codex::{Change, runtime::Runtime};
 use vqro::provider_client::Outcome;
 use vqro::rpc::Peer;
@@ -16,6 +16,7 @@ struct Harness {
     acknowledge: mpsc::Sender<()>,
     ledger: Arc<Mutex<Vec<Value>>>,
     records: Records,
+    changed: Arc<Notify>,
     server: tokio::task::JoinHandle<()>,
     drain: tokio::task::JoinHandle<()>,
 }
@@ -46,6 +47,8 @@ async fn harness_modes(
     let log = ledger.clone();
     let (release, mut released) = mpsc::channel::<()>(1);
     let (acknowledge, mut acknowledged) = mpsc::channel::<()>(1);
+    let changed = Arc::new(Notify::new());
+    let ledger_changed = changed.clone();
     let server = tokio::spawn(async move {
         let (reader, mut writer) = tokio::io::split(server);
         let mut lines = BufReader::new(reader).lines();
@@ -107,6 +110,7 @@ async fn harness_modes(
                         }
                         other => panic!("unexpected native mutation/query: {other}"),
                     }
+                    ledger_changed.notify_waiters();
                 }
             }
         }
@@ -114,6 +118,7 @@ async fn harness_modes(
     });
     let records: Records = Arc::new(Mutex::new(Vec::new()));
     let observed = records.clone();
+    let records_changed = changed.clone();
     let runtime = Runtime::new(
         peer.clone(),
         1,
@@ -123,6 +128,7 @@ async fn harness_modes(
                 .lock()
                 .unwrap()
                 .extend(changes.into_iter().map(|c| (index, epoch.into(), c)));
+            records_changed.notify_waiters();
         })),
     );
     let reader = runtime.clone();
@@ -145,11 +151,29 @@ async fn harness_modes(
         acknowledge,
         ledger,
         records,
+        changed,
         server,
         drain,
     }
 }
 impl Harness {
+    async fn until(&self, label: &str, mut condition: impl FnMut() -> bool) {
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if condition() { return; }
+                changed.await;
+            }
+        }).await;
+        if result.is_err() {
+            let methods: Vec<_> = self.ledger.lock().unwrap().iter().map(|row|row["method"].clone()).collect();
+            let receipts: Vec<_> = self.records.lock().unwrap().iter().filter(|(_,_,c)|c.kind=="receipt")
+                .map(|(_,_,c)|c.value.clone()).collect();
+            panic!("startup event {label}: methods={methods:?}, receipts={receipts:?}");
+        }
+    }
     fn latest(&self) -> Value {
         self.records
             .lock()
@@ -213,27 +237,17 @@ impl Harness {
             .unwrap();
     }
 }
-async fn until(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while !condition() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn held_hooks_do_not_delay_input_and_late_inventory_cannot_backdate_ack_labels() {
     let h = harness_modes(false, 1, false, true, true).await;
     h.session(false).await;
-    until(|| h.count("hooks/list") == 1).await;
+    h.until("native hooks request", || h.count("hooks/list") == 1).await;
     h.runtime.take_dirty_facts();
     let result=h.runtime.invoke("endpoint-1","inc","agent.send",json!({"v":0,"mode":"admit","delivery":"before-hooks","origin":{"principal":"p","actor":"a","kind":"agent"},"content":[{"type":"text","text":"literal while hooks held"}]}),tokio::time::Instant::now()+Duration::from_millis(30)).await.unwrap();
     assert!(matches!(result, Outcome::Dispatched(_)));
     assert!(h.receipt("before-hooks").get("may_transform").is_none());
     h.release.send(()).await.unwrap();
-    until(|| h.runtime.facts()[0]["data"]["agent"]["input_transform"]["state"] == "may").await;
+    h.until("reported hook transform", || h.runtime.facts()[0]["data"]["agent"]["input_transform"]["state"] == "may").await;
     assert!(
         h.runtime
             .take_dirty_facts()
@@ -241,30 +255,32 @@ async fn held_hooks_do_not_delay_input_and_late_inventory_cannot_backdate_ack_la
             .any(|f| f["data"]["agent"]["input_transform"]["state"] == "may"),
         "inventory-derived frame facts must be dirtied, not only item journal"
     );
-    until(|| h.count("turn/start") == 1).await;
+    h.until("native turn/start", || h.count("turn/start") == 1).await;
+    tokio::time::advance(Duration::from_millis(31)).await; // after write, beyond the original 30ms pre-write deadline
     h.acknowledge.send(()).await.unwrap();
-    until(|| h.receipt("before-hooks")["stage"] == "admitted").await;
+    h.until("late native ACK", || h.receipt("before-hooks")["stage"] == "admitted").await;
     assert!(h.receipt("before-hooks").get("may_transform").is_none());
     assert_eq!(h.count("turn/start"), 1);
     assert_eq!(h.count("hooks/list"), 1);
     // The remaining optional catalogs can finish after ACK; drain them before closing the test Peer.
-    until(|| h.latest().get("mcp").is_some()).await;
+    h.until("catalog completion", || h.latest().get("mcp").is_some()).await;
     h.close().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn native_may_labels_are_internal_and_preserved_in_delayed_ack_and_lookup() {
     let h = harness_modes(false, 1, false, true, true).await;
     h.session(false).await;
-    until(|| h.count("hooks/list") == 1).await;
+    h.until("native hooks request", || h.count("hooks/list") == 1).await;
     h.release.send(()).await.unwrap();
-    until(|| h.runtime.facts()[0]["data"]["agent"]["input_transform"]["state"] == "may").await;
+    h.until("reported hook transform", || h.runtime.facts()[0]["data"]["agent"]["input_transform"]["state"] == "may").await;
     let result=h.runtime.invoke("endpoint-1","inc","agent.send",json!({"v":0,"mode":"admit","delivery":"after-hooks","may_transform":["forged"],"origin":{"principal":"p","actor":"a","kind":"agent"},"content":[{"type":"text","text":"literal with known possible hooks"}]}),tokio::time::Instant::now()+Duration::from_millis(30)).await.unwrap();
     assert!(matches!(result, Outcome::Dispatched(_)));
     assert_eq!(h.receipt("after-hooks")["may_transform"], "unknown");
-    until(|| h.count("turn/start") == 1).await;
+    h.until("native turn/start", || h.count("turn/start") == 1).await;
+    tokio::time::advance(Duration::from_millis(31)).await;
     h.acknowledge.send(()).await.unwrap();
-    until(|| h.receipt("after-hooks")["stage"] == "admitted").await;
+    h.until("late native ACK", || h.receipt("after-hooks")["stage"] == "admitted").await;
     let lookup = h
         .runtime
         .invoke(
@@ -279,7 +295,7 @@ async fn native_may_labels_are_internal_and_preserved_in_delayed_ack_and_lookup(
     assert!(matches!(lookup,Outcome::Observed(Some(value)) if value["may_transform"]=="unknown"));
     assert!(!h.receipt("after-hooks").to_string().contains("forged"));
     assert_eq!(h.count("turn/start"), 1);
-    until(|| h.latest().get("mcp").is_some()).await;
+    h.until("catalog completion", || h.latest().get("mcp").is_some()).await;
     h.close().await;
 }
 
@@ -287,15 +303,15 @@ async fn native_may_labels_are_internal_and_preserved_in_delayed_ack_and_lookup(
 async fn held_catalog_never_delays_session_or_input_and_late_fields_update_in_place() {
     let h = harness(true, 1, false).await;
     h.session(false).await;
-    until(|| h.count("skills/list") == 1).await;
+    h.until("native skills request", || h.count("skills/list") == 1).await;
     assert_eq!(h.latest()["model"], "native-start");
     assert!(h.latest().get("skills").is_none());
     let outcome = tokio::time::timeout(Duration::from_secs(1), h.runtime.invoke("endpoint-1", "inc", "agent.send", json!({"v":0,"mode":"admit","delivery":"one","origin":{"principal":"p","actor":"a","kind":"agent"},"content":[{"type":"text","text":"one synthetic input"}]}), tokio::time::Instant::now()+Duration::from_secs(5))).await.expect("held catalogs must not occupy native send gate").unwrap();
     assert!(!matches!(outcome, Outcome::Rejected { .. }));
-    until(|| h.count("turn/start") == 1).await;
+    h.until("native turn/start", || h.count("turn/start") == 1).await;
     assert_eq!(h.count("turn/start"), 1);
     h.release.send(()).await.unwrap();
-    until(|| h.latest().get("mcp").is_some()).await;
+    h.until("catalog completion", || h.latest().get("mcp").is_some()).await;
     let s = h.latest();
     assert_eq!(s["runtime"]["name"], "native-opaque/fixture");
     assert_eq!(s["skills_scope"], "available");
@@ -316,7 +332,7 @@ async fn held_catalog_never_delays_session_or_input_and_late_fields_update_in_pl
 async fn catalog_error_is_absent_and_native_pagination_stops_at_four_pages() {
     let h = harness(false, 8, true).await;
     h.session(false).await;
-    until(|| h.latest().get("mcp").is_some()).await;
+    h.until("catalog completion", || h.latest().get("mcp").is_some()).await;
     let s = h.latest();
     assert!(s.get("plugins").is_none());
     let incomplete = s["incomplete"].as_array().unwrap();
@@ -332,12 +348,12 @@ async fn catalog_error_is_absent_and_native_pagination_stops_at_four_pages() {
 async fn late_catalog_cannot_cross_an_epoch_even_when_resuming_the_same_native_thread() {
     let h = harness(true, 1, false).await;
     h.session(false).await;
-    until(|| h.count("skills/list") == 1).await;
+    h.until("old native skills request", || h.count("skills/list") == 1).await;
     h.session(true).await;
-    until(|| h.count("skills/list") == 2).await;
+    h.until("new native skills request", || h.count("skills/list") == 2).await;
     assert_eq!(h.latest()["model"], "native-resume");
     h.release.send(()).await.unwrap();
-    until(|| h.latest().get("mcp").is_some()).await;
+    h.until("new epoch catalog completion", || h.latest().get("mcp").is_some()).await;
     assert_eq!(h.latest()["skills"][0]["name"], "native-skill-2");
     assert_eq!(h.latest()["model"], "native-resume");
     assert_eq!(
