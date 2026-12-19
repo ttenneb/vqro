@@ -5647,6 +5647,9 @@ mod tests {
         app.spinner.frame = 1;
         terminal.draw(|f| app.draw_spinner_frame(f,&before,0)).unwrap();
         assert!(app.toast.is_none(), "expired maintenance invalidates animation-only reuse");
+        assert!(app.maintenance_deadline().is_none(), "expiry retires the deadline, not just its pixels");
+        let next = next_input(&app,&mut incoming,&mut messages,&mut keys,&mut reconnecting,None).await.unwrap();
+        assert!(matches!(next,UiInput::Spinner), "the next wake is animation, not a repeated maintenance Tick");
     }
 
     #[tokio::test]
