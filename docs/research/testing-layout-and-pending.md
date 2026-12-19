@@ -34,6 +34,16 @@ policy/evidence, and old-session callbacks are ignored. The prompt gets an expli
 notice; newly observed policy is published through natural public context before slow Unit execution. Integration stays explicit or explained by a current skip. This is cooperative
 completion evidence, not a native/prose completion veto. The existing Unix `fcntl` recording limitation remains.
 
+## Native startup is not an evidence barrier (relay-85)
+
+`session_start` schedules the optional baseline without awaiting its checker. Native RPC startup must not depend
+on setup evidence: the initial policy remains unknown until the existing owned, serialized, cancellable observation
+completes. Explicit status/finish still join that lane. No larger startup timeout, launch retry, or verified policy
+is invented. A held-checker scheduling barrier fails on the old hook and passes on the nonblocking hook; the policy
+suite is 44/44 control, 44 pass plus one expected RED, then 45/45 GREEN. Staging rejects the old census before
+remeasuring the new eight-file closure; the normal producer derives a new revision, with no qualification transfer.
+This addresses the demonstrated coupling, not a proven diagnosis of the original production incident.
+
 ## Private RED/GREEN evidence
 
 - New Python controls first failed on absent invalidation/run/tested-at metadata. All **183** testing Python

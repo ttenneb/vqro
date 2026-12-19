@@ -51,6 +51,29 @@ function fixture(initial: any = status()) {
 }
 
 describe("model-free Pi testing policy", () => {
+  test("optional baseline cannot hold native RPC startup behind an unavailable checker", async () => {
+    const f = fixture();
+    let release!: (value: unknown) => void;
+    let entered!: () => void;
+    const checking = new Promise<void>(resolve => entered = resolve);
+    const evidence = new Promise(resolve => release = resolve);
+    f.read(async () => { entered(); return evidence; });
+    const startup = f.emit("session_start");
+    await checking;
+    let returned = false;
+    void startup.then(() => returned = true);
+    // A scheduling boundary, not a sleep: the checker remains deliberately fenced.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      expect(returned).toBe(true);
+      expect(f.units).toBe(0);
+      expect(f.providerRequests).toBe(0);
+    } finally {
+      release(status());
+      await startup;
+      await f.emit("session_shutdown");
+    }
+  });
   test("native inventory marker registers after hooks and tool; status command never requests inference", async () => {
     const f = fixture();
     expect([...f.commands.keys()]).toEqual(["vqro-testing-status"]);
@@ -133,9 +156,12 @@ else:
         process.env.VQRO_TESTING_EXTENSIONS_DIR = installed;
         process.env.VQRO_TESTING_STATE_DIR = state;
         process.env.VQRO_TESTING_SOCKET = "private:fixture";
-        const handlers = new Map<string, Function>();
-        module.default({ on: (name: string, fn: Function) => handlers.set(name, fn), registerTool() {}, registerCommand() {} });
-        await handlers.get("session_start")!({}, { hasUI: true, ui: { setStatus() {} } });
+        const handlers = new Map<string, Function>(), commands = new Map<string, any>();
+        module.default({ on: (name: string, fn: Function) => handlers.set(name, fn), registerTool() {}, registerCommand(name: string, command: any) { commands.set(name, command); } });
+        const ctx = { hasUI: true, ui: { setStatus() {} } };
+        await handlers.get("session_start")!({}, ctx);
+        // Startup no longer waits for evidence. The explicit status command joins its serialized observation.
+        await commands.get("vqro-testing-status").handler("", ctx);
         const call = JSON.parse(readFileSync(join(sealed, "calls"), "utf8"));
         expect(call.script).toBe(join(sealed, "testing_unit.py"));
         expect(call.args[call.args.indexOf("--extensions-dir")+1]).toBe(installed);
@@ -148,13 +174,14 @@ else:
   test("baseline, dirty tool, Unit, status, final entry; never an additional provider request", async () => {
     const f = fixture();
     await f.emit("session_start");
+    await f.commands.get("vqro-testing-status").handler("", f.ctx);
     expect(f.units).toBe(0);
     const rule = await f.emit("before_agent_start", { systemPrompt: "original" });
     expect(rule.systemPrompt).toStartWith("original");
     expect(rule.systemPrompt).toContain("vqro_setup_finish");
     f.set(status("b", 1));
     await f.emit("tool_result", { toolName: "write" });
-    expect(f.calls).toEqual(["status", "status", "status", "unit", "status"]);
+    expect(f.calls).toEqual(["status", "status", "status", "status", "unit", "status"]);
     const existing = { type: "custom", customType: "inbox-control", data: {} };
     const final = await f.emit("agent_before_settle", { entries: [existing], continue: true });
     expect(final.entries[0]).toBe(existing);
@@ -184,6 +211,7 @@ else:
       const f = fixture(item.value);
       if (item.unavailable) f.read(async () => { throw new Error("checker unavailable"); });
       await f.emit("session_start");
+      await f.commands.get("vqro-testing-status").handler("", f.ctx);
       const prompt = (await f.emit("before_agent_start", { systemPrompt: "base prompt" })).systemPrompt;
       expect(prompt).toStartWith("base prompt");
       if (item.required) {

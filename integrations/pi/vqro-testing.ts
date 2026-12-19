@@ -390,7 +390,9 @@ export function installTesting(pi: any, deps: Dependencies) {
     current = undefined;
     policy = undefined;
     failedAttempt = undefined;
-    await check(ctx, "baseline");
+    // Optional evidence must not hold native RPC startup behind a slow core/checker.
+    // Keep the initial policy unknown until this owned, serialized observation completes.
+    void check(ctx, "baseline");
   });
   pi.on("session_shutdown", async () => { await stopLifetime(); });
   pi.on("before_agent_start", (event: any, ctx: any) => {
