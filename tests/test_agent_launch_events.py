@@ -241,12 +241,12 @@ class LaunchEventTests(unittest.TestCase):
         entered, release = threading.Event(), threading.Event()
         original = self.core.invoke
         answers, errors = [], []
-        def invoke(name, args=None):
+        def invoke(name, args=None, **kwargs):
             if name == 'coord.request_route' and args.get('action') == 'initialize':
                 entered.set()
                 if not release.wait(5):
                     raise AssertionError('setup release barrier was not opened')
-            return original(name, args)
+            return original(name, args, **kwargs)
         def run():
             try:
                 answers.append(finish(self.core, {'host': 'r1'}))
