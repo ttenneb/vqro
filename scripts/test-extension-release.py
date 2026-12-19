@@ -53,6 +53,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary-dir', type=Path, required=True)
     parser.add_argument('--root', type=Path, required=True)
+    parser.add_argument('--retired-variant', choices=('known', 'edited'))
     args = parser.parse_args()
     root = args.root.absolute()
     root.mkdir(parents=True, exist_ok=False)
@@ -76,8 +77,29 @@ def main():
         release.git(source, 'commit', '-qm', 'private release control')
         return release.clean_commit(source)
 
+    retired_bytes = None
+    retired_fixture_commit = None
+    if args.retired_variant:
+        # Real retired bytes and predecessor rule, read from this repository's
+        # history, then committed into the private fixture's own ancestry.
+        retired_bytes = release.git(release.ROOT, 'show', '40063fba^:extensions/account_profiles.py')
+        old_script = release.git(release.ROOT, 'show', '40063fba^:scripts/dev-install.sh')
+        mapping = (source / release.packages.MAP).read_bytes()
+        script = (source / 'scripts/dev-install.sh').read_bytes()
+        (source / release.packages.MAP).unlink()
+        (source / 'scripts/dev-install.sh').write_bytes(old_script)
+        (source / 'extensions/account_profiles.py').write_bytes(retired_bytes)
+        retired_fixture_commit = commit()
+        (source / release.packages.MAP).write_bytes(mapping)
+        (source / 'scripts/dev-install.sh').write_bytes(script)
+        (source / 'extensions/account_profiles.py').unlink()
     commit()
     installed, bins, endpoint = home / '.local/share/vqro/extensions', home / '.local/bin', root / 'p.sock'
+    if args.retired_variant:
+        installed.mkdir(parents=True)
+        if args.retired_variant == 'edited':
+            retired_bytes += b'\n# Deliberate private user customization.\n'
+        (installed / 'account_profiles.py').write_bytes(retired_bytes)
     env = {'PATH': str(tools) + os.pathsep + os.environ.get('PATH', os.defpath), 'HOME': str(home),
            'TERM': 'xterm-256color', 'XDG_RUNTIME_DIR': str(root / 'runtime'),
            'HC_SOCKET': str(root / 'h.sock'), 'HC_SESSION': 'private-release', 'VQRO_HERDR': '["/bin/false"]',
@@ -104,6 +126,20 @@ def main():
         first = cli()
         assert first['qualified'] and first['receipt_written']
         baseline = release.read_baseline(installed, bins)
+        if args.retired_variant == 'known':
+            asset, = first['archived_retired_assets']
+            assert asset['path'] == 'account_profiles.py' and asset['commit'] == retired_fixture_commit
+            assert Path(asset['archive_path']).read_bytes() == retired_bytes
+            assert not (installed / 'account_profiles.py').exists()
+            assert not first['carried_custom_assets']
+        elif args.retired_variant == 'edited':
+            expected = {'account_profiles.py': release.digest(retired_bytes)}
+            assert first['custom_asset_hashes'] == baseline['custom_assets'] == expected
+            assert not first['archived_retired_assets']
+            assert (installed / 'account_profiles.py').read_bytes() == retired_bytes
+            assert json.loads((installed / release.CLOSURE_RECEIPT).read_bytes())['custom_assets'] == expected
+        evidence['retired_fixture'] = {'variant': args.retired_variant, 'source_commit': '40063fba^',
+                                      'fixture_commit': retired_fixture_commit, 'first_full_install': first}
         old_base = Path(baseline['base_closure'])
         old_hash = release.tree_hash(old_base)
         with release.Peer(endpoint) as owner:
@@ -144,6 +180,8 @@ def main():
             for name in ('icons', 'keys', 'gestures'):
                 assert before['extensions'][name]['generation'] == after['extensions'][name]['generation']
             assert report['unit_evidence']['applicable_to_released_extensions'] is False
+            if args.retired_variant == 'edited':
+                assert (Path(report['closure']) / 'account_profiles.py').read_bytes() == retired_bytes
             # An unrelated later principal transaction must not hide owner Undo.
             with release.Peer(endpoint, identity={'kind': 'principal', 'principal': 'other'}) as other:
                 other.call('workspace.apply', {'ops': [{'op': 'set', 'key': 'doc/other', 'value': 'keep'}]})
@@ -317,9 +355,10 @@ def main():
         (current / 'custom-note.txt').write_text('preserve custom data\n')
         current.chmod(0o555)
         custom = cli()
-        assert custom['carried_custom_assets'] == ['custom-note.txt'] and not custom['qualified']
+        assert 'custom-note.txt' in custom['carried_custom_assets'] and custom['qualified']
+        assert custom['custom_asset_hashes']['custom-note.txt'] == release.digest(b'preserve custom data\n')
         assert (installed / 'custom-note.txt').read_text() == 'preserve custom data\n'
-        evidence['custom_assets_carried_unqualified'] = True
+        evidence['custom_assets_carried_qualified_with_hashes'] = True
         (root / 'evidence.json').write_text(json.dumps(evidence, indent=2) + '\n')
         print(json.dumps(evidence, indent=2))
     finally:

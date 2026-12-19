@@ -8,8 +8,20 @@ usual approval and run required gates privately first. There is no force flag fo
 
 The normal `./scripts/dev-install.sh` builds, stages the complete extension closure using the existing map, test-suite and
 observer/package producers, and validates it privately **before replacing installed bytes**. Regular custom extras are
-carried into the staged snapshot and reported, not silently dropped or rejected after copying. A closure with custom
-extras, dirty source or unversioned source remains explicitly unqualified for extension-only releases.
+carried byte-for-byte into the staged snapshot, hashed in its inventory/receipt and reported; they do not disqualify an
+otherwise clean, verified baseline. Extension-only snapshots preserve those same pinned custom bytes. Dirty or unversioned
+source remains unqualified.
+
+Retired bundled files are identified by BOTH installed destination and exact historical content hash, never by filename
+alone. The installer reads regular Git blobs selected by ancestor JSON install maps, including source edits between map
+changes. Before the JSON map (`8de811a0`), the audited predecessor rule is the checked-in Unix line
+`cp extensions/*.py extensions/defaults.json "$HOME/.local/share/vqro/extensions/"`, present from the vqro rename
+`707995cc` through the pre-map ancestry. Old scripts are read, never executed. For example, the 9802-byte
+`40063fba^:extensions/account_profiles.py` is one of four historical content versions found by that rule.
+A matching retired asset is archived under the full-install backup's `retired-assets/`, with hash, source and matching Git
+commit logged, and omitted from the new active closure. Old immutable snapshots remain untouched for readers/revert; no
+asset is deleted outright. Unknown hashes are user customizations: carry them unchanged and record their hashes, rather
+than guessing they are obsolete or making the baseline unqualified.
 
 The full installer backs up existing binaries/receipt, replaces the binaries atomically, requests one old-core shutdown
 if a core is reachable, and requires observed shutdown. A failed/uncertain stop aborts; it is never ignored or replayed.
@@ -30,9 +42,12 @@ installed commit, old-runtime assumption or offline protected-workspace edit est
 ## Selective eligibility and switch
 
 The extension-only command requires clean committed source and compares the last installed/active release commit to HEAD.
-Every changed file must already be a Unix install-map source under `extensions/`. Additions, deletions, unmapped assets,
-defaults, clients, bridge/native packages, wire SDK changes and **all** non-extension paths (Rust, protocols, documentation,
-tests, installers) refuse. Such commits use the normal approved full install.
+Only installed inputs count: unchanged-map Python/manifest sources and unit-suite files selected by `extensions/tests.json`
+are extension inputs. Uninstalled documentation, research notes, tests and scripts are ignored, including additions/deletions
+of those uninstalled files. Mapped tests restart their declared extension owners. Install-map shape changes, unsupported
+mapped assets, defaults, clients, bridge/native packages, wire SDK or Rust/native changes still require the normal full
+install. Installed non-extension package provenance also refuses (for example the observer producer's shipped protocol
+spec/build-check source); merely living under `docs/` or `scripts/` does not make an installed input ignorable.
 
 Both old and new installed-shaped Python import graphs qualify owners, including literal Python asset references. Shared
 helpers restart their qualified bundled users. Unknown ownership, dynamic code loading, modified installed bytes,
@@ -98,7 +113,10 @@ retention, pre-publication failure, failed shutdown, stopped/broken-old-image re
 actual TUI open through full cutover, refusal of a different running executable image before qualification, retained
 revert bytes and custom-asset reporting. Focused controls cover endpoint replacement during shutdown without a second stop,
 HOME-less root refusal, valid/retired tool-host selection and principal precedence, private credential isolation, prune dry
-runs, explicit maintenance, retiring/writer refusal and rename/recheck restoration.
+runs, explicit maintenance, retiring/writer refusal and rename/recheck restoration. `--retired-variant known|edited` seeds
+real historical account-helper bytes (or an edited copy) into the fixture; both full installs remain qualified, with
+known bytes archived and edited bytes carried/hash-pinned. The real `0a3d2941..92e72e15` docs/tests/extension shape is a
+qualification regression control.
 Run with a clean environment, without inherited `HERDR_*` variables. No live installation, credentials or real native
 sessions are used. Native macOS execution is unverified; the installer remains Unix-only. Competing runtime-image/package-root
 inspection is Linux-qualified; other platforms refuse an independently unidentifiable competitor or destructive prune.

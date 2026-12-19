@@ -34,11 +34,64 @@ def installed_tree(r, installed):
     return installed
 
 
-def carry_extras(r, installed, staged):
+def historical_asset_hashes(r, root, destinations):
+    """Read prior copy maps and their source versions; never execute old installers.
+
+    Before the JSON map, the approved predecessor is the literal Unix root-Python
+    copy rule. Only regular Git blobs selected at that revision are evidence.
+    """
+    mapping_path = 'scripts/extension-install-map.json'
+    legacy_path = 'scripts/dev-install.sh'
+    legacy_rule = 'cp extensions/*.py extensions/defaults.json "$HOME/.local/share/vqro/extensions/"'
+    def blob(revision, path):
+        try:
+            return r.git(root, 'show', f'{revision}:{path}')
+        except subprocess.CalledProcessError:
+            return None
+    def rows(revision):
+        data = blob(revision, mapping_path)
+        if data is None:
+            script = blob(revision, legacy_path) or b''
+            if legacy_rule.encode() not in [line.strip() for line in script.splitlines()]:
+                return []
+            return [{'source': 'extensions/' + name, 'destination': name} for name in destinations
+                    if Path(name).parent == Path('.') and name.endswith('.py')]
+        mapping = json.loads(data)
+        r.require(mapping.get('version') == 1, 'unsupported historical install map')
+        return [row for row in mapping['files'] if row.get('destination') in destinations
+                and 'source' in row and 'unix' in row.get('platforms', ['unix', 'windows'])]
+    try:
+        map_versions = r.git(root, 'rev-list', 'HEAD', '--', mapping_path).decode().splitlines()
+    except subprocess.CalledProcessError:
+        return {}  # Unversioned full installs stay unqualified; preserve all extras.
+    sources = {'extensions/' + name for name in destinations
+               if Path(name).parent == Path('.') and name.endswith('.py')}
+    for revision in map_versions:
+        sources.update(row['source'] for row in rows(revision))
+    revisions = r.git(root, 'rev-list', 'HEAD', '--', mapping_path, legacy_path, *sorted(sources)).decode().splitlines()
+    result, hashes = {}, {}
+    for revision in revisions:
+        for row in rows(revision):
+            source = r.packages.relative(row['source']).as_posix()
+            destination = r.packages.relative(row['destination']).as_posix()
+            record = r.git(root, 'ls-tree', '-z', revision, '--', source)
+            if not record:
+                continue
+            mode, kind, object_id = record.split(b'\t', 1)[0].split()
+            if mode not in (b'100644', b'100755') or kind != b'blob':
+                continue
+            if object_id not in hashes:
+                hashes[object_id] = r.digest(r.git(root, 'cat-file', 'blob', object_id.decode()))
+            result.setdefault(destination, {}).setdefault(hashes[object_id], {'commit': revision, 'source': source})
+    return result
+
+
+def carry_extras(r, root, installed, staged):
     previous = installed_tree(r, installed)
-    carried = []
+    result = {'carried': [], 'custom_hashes': {}, 'retired': []}
     if previous is None:
-        return carried
+        return result
+    files = []
     for path in previous.rglob('*'):
         r.packages.plain(path)
         relative = path.relative_to(previous)
@@ -51,10 +104,32 @@ def carry_extras(r, installed, staged):
             target.mkdir(parents=True, exist_ok=True)
         else:
             r.require(path.is_file(), f'unsupported existing extension asset: {path}')
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-            carried.append(relative.as_posix())
-    return carried
+            files.append((path, relative, target))
+    historical = historical_asset_hashes(r, root, {relative.as_posix() for _, relative, _ in files}) if files else {}
+    for path, relative, target in files:
+        name, checksum = relative.as_posix(), r.digest(path.read_bytes())
+        known = historical.get(name, {}).get(checksum)
+        if known is not None:
+            result['retired'].append(dict(known, path=name, sha256=checksum, installed_path=str(path)))
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        result['carried'].append(name)
+        result['custom_hashes'][name] = r.digest(target.read_bytes())
+    return result
+
+
+def archive_retired(r, retired, backup):
+    for asset in retired:
+        source = Path(asset['installed_path'])
+        r.packages.plain(source)
+        target = backup / 'retired-assets' / r.packages.relative(asset['path'])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        r.require(r.digest(target.read_bytes()) == asset['sha256'], 'retired asset changed while archiving; nothing published')
+        asset['archive_path'] = str(target)
+    # The old immutable closure remains untouched for existing readers/Undo.
+    # Only the new active closure omits the archived asset.
 
 
 def stop_core(r, endpoint):
@@ -192,20 +267,20 @@ def run(r, root, installed, bin_dir, endpoint):
     published = False
     try:
         r.package(root, staged, target)
-        carried = carry_extras(r, installed, staged)
+        extras = carry_extras(r, root, installed, staged)
         defaults = json.loads((staged / 'defaults.json').read_bytes())['extensions']
         checked = {spec['name']: spec for spec in defaults
                    if spec.get('enabled', True) and spec.get('kind') != 'provider'}
         r.private_load(target / 'vqro', staged, checked)
         r.require(source_identity(r, root) == (commit, qualified), 'source identity changed during full staging; nothing published')
-        r.freeze(staged, commit)
-        # Custom assets are preserved, but are not a source-qualified bundled closure.
-        qualified = qualified and not carried
+        r.freeze(staged, commit, custom_assets=extras['custom_hashes'])
         backups = installed.parent / 'install-backups'
         r.packages.plain(backups)
         backups.mkdir(exist_ok=True)
         backup = Path(tempfile.mkdtemp(prefix=commit[:12] + '-', dir=backups))
         effects['backup'] = str(backup)
+        archive_retired(r, extras['retired'], backup)
+        effects['archived_retired_assets'] = extras['retired']
         receipt = installed.parent / r.RECEIPT
         r.packages.plain(receipt)
         if receipt.exists():
@@ -231,14 +306,15 @@ def run(r, root, installed, bin_dir, endpoint):
             effects['core_package_root'] = actual_root
             effects['defaults_version'] = {'observed': actual_version, 'expected': expected_version}
             baseline = r.record_baseline(root, installed, bin_dir, commit, peer,
-                                         qualified=qualified, physical=staged)
+                                         qualified=qualified, physical=staged, custom_assets=extras['custom_hashes'])
             effects['receipt_written'] = True
             effects['new_core_epoch'] = baseline['core_epoch']
             effects['attribution'] = baseline['attribution']
             effects['baseline_transaction'] = peer.last_baseline_transaction
             effects['explicit_revert'] = {'method': 'workspace.revert', 'params': {'txn': peer.last_baseline_transaction['txn']}}
         effects['qualified'] = qualified
-        effects['carried_custom_assets'] = carried
+        effects['carried_custom_assets'] = extras['carried']
+        effects['custom_asset_hashes'] = extras['custom_hashes']
         effects['retention'] = r.retention_summary(installed)
         return effects
     except Exception as error:

@@ -225,7 +225,7 @@ def release_state(snapshot, baseline):
     return state
 
 
-def freeze(directory, commit):
+def freeze(directory, commit, *, custom_assets=None):
     """Never hot-edit a published closure; files and directories are read-only."""
     for path in directory.rglob('*'):
         packages.plain(path)
@@ -234,7 +234,8 @@ def freeze(directory, commit):
             with path.open('rb') as stream:
                 os.fsync(stream.fileno())
     checksum = tree_hash(directory)
-    (directory / CLOSURE_RECEIPT).write_bytes(encoded({'v': 1, 'commit': commit, 'hash': checksum}))
+    (directory / CLOSURE_RECEIPT).write_bytes(encoded({'v': 1, 'commit': commit, 'hash': checksum,
+                                                    'custom_assets': custom_assets or {}}))
     (directory / CLOSURE_RECEIPT).chmod(0o444)
     for path in directory.rglob('*'):
         if path.is_dir():
@@ -271,7 +272,7 @@ def standard_fields(spec, directory):
     return values
 
 
-def record_baseline(root, installed, bin_dir, source_commit, peer=None, *, qualified=True, physical=None):
+def record_baseline(root, installed, bin_dir, source_commit, peer=None, *, qualified=True, physical=None, custom_assets=None):
     if qualified:
         require(clean_commit(root) == source_commit, 'source commit differs from the pre-build commit')
     require(peer is not None and physical is not None, 'a validated new-core cutover is required before baseline recording')
@@ -299,7 +300,8 @@ def record_baseline(root, installed, bin_dir, source_commit, peer=None, *, quali
     baseline = {'v': 2, 'qualified': qualified, 'commit': source_commit, 'root': str(installed),
                 'binaries': binary_hashes(bin_dir), 'core_epoch': before['epoch'],
                 'base_closure': str(physical), 'base_hash': tree_hash(physical), 'declarations': declarations,
-                'attribution': attribution(peer, before), 'runtime': getattr(peer, 'runtime_proof', None)}
+                'attribution': attribution(peer, before), 'runtime': getattr(peer, 'runtime_proof', None),
+                'custom_assets': custom_assets or {}}
     ops.append({'op': 'set', 'key': INSTALL_KEY, 'expect': entry(before, INSTALL_KEY)['version'], 'value': baseline})
     if entry(before, KEY)['version']:
         ops.append({'op': 'delete', 'key': KEY, 'expect': entry(before, KEY)['version']})
@@ -323,7 +325,7 @@ def read_baseline(installed, bin_dir):
     require(path.is_file(), 'no qualified installed baseline; run an approved normal full install first')
     baseline = json.loads(path.read_bytes())
     require(baseline.get('v') == 2 and baseline.get('root') == str(installed), 'invalid baseline identity')
-    require(baseline.get('qualified') is True, 'full-install source was dirty/unqualified; a clean approved full install is required')
+    require(baseline.get('qualified') is True, 'full-install source/runtime was unqualified; a clean approved full install is required')
     require(baseline['binaries'] == binary_hashes(bin_dir), 'installed binary bytes changed since baseline')
     require(str(installed.resolve()) == baseline['base_closure'], 'installed extension pointer changed since baseline')
     require(baseline['base_hash'] == tree_hash(Path(baseline['base_closure'])), 'immutable baseline closure changed')
@@ -335,13 +337,48 @@ def qualification(root, old, new):
     git(root, 'merge-base', '--is-ancestor', old, new)
     rows = packages.inventory(root, platform='unix')
     mapped = {row['source']: row['destination'] for row in rows if 'source' in row}
-    changes = git(root, 'diff', '--no-renames', '--name-status', old, new).decode().splitlines()
-    require(changes, 'no extension changes to release')
-    changed = set()
-    for change in changes:
-        status, source = change.split('\t', 1)
-        require(status == 'M' and source in mapped and source.startswith('extensions/'),
-                f'unqualified or mixed change: {source}')
+    old_map = json.loads(git(root, 'show', f'{old}:{packages.MAP}'))
+    new_map = json.loads(git(root, 'show', f'{new}:{packages.MAP}'))
+    require(old_map == new_map, 'install-map shape changed; a full install is required')
+    def test_mapping(revision):
+        try:
+            return json.loads(git(root, 'show', f'{revision}:extensions/tests.json'))['suites']
+        except subprocess.CalledProcessError:
+            return {}
+    old_tests, new_tests = test_mapping(old), test_mapping(new)
+    if (root / 'extensions/tests.json').is_file():
+        suites.test_files(root)  # Validate current selections through the established producer.
+    test_owners = {}
+    for mapping in (old_tests, new_tests):
+        for owner, files in mapping.items():
+            for source in files:
+                source = packages.relative(source).as_posix()
+                require(Path(source).parent == Path('tests') and source.endswith('.py'), 'invalid mapped test source')
+                test_owners.setdefault(source, set()).add(owner)
+    # These package inputs are installed by the existing observer producer, not
+    # ordinary uninstalled documentation/build tooling. Python helpers and mapped
+    # suites keep their extension ownership even when also shipped as provenance.
+    observer_inputs = {*observers.PI_ASSETS, 'extensions/observer-qualifications.json',
+                       'tests/test_plugin_staging.py', 'scripts/check.sh', 'docs/spec/vqro-plugin-v0.md'}
+    changes = git(root, 'diff', '--no-renames', '--name-status', '-z', old, new).split(b'\0')[:-1]
+    changed, tested = set(), set()
+    for index in range(0, len(changes), 2):
+        status, source = changes[index].decode(), os.fsdecode(changes[index + 1])
+        native = (source.endswith('.rs') or source.startswith(('src/', 'vendor/', 'build/', 'clients/',
+                  'extensions/clients/', 'extensions/pi_bridge/', 'spikes/opentui/'))
+                  or source in ('Cargo.toml', 'Cargo.lock', 'build.rs'))
+        require(not native, f'native/client/bridge or mixed change: {source}')
+        if source in test_owners:
+            tested.update(test_owners[source])
+            continue
+        if source == 'extensions/tests.json':
+            tested.update(owner for owner in old_tests.keys() | new_tests.keys()
+                          if old_tests.get(owner) != new_tests.get(owner))
+            continue
+        if source not in mapped:
+            require(source not in observer_inputs, f'mapped non-extension package asset changed: {source}')
+            continue  # Uninstalled docs/research/tests/scripts are not release inputs.
+        require(status == 'M' and source.startswith('extensions/'), f'unqualified or mixed change: {source}')
         destination = mapped[source]
         require(not destination.startswith(('clients/', 'pi_bridge/', 'pi_accounts/', 'tasking_tools/'))
                 and destination not in ('defaults.json', 'vqro_ext.py', 'vqro_transport.py',
@@ -350,6 +387,7 @@ def qualification(root, old, new):
         require(destination.endswith('.py') or destination.startswith('manifests/'),
                 f'asset dependency ownership is not qualified: {source}')
         changed.add(destination)
+    require(changed or tested, 'no installed extension changes to release')
     defaults = json.loads((root / 'extensions/defaults.json').read_bytes())['extensions']
     # Compare both import graphs so removing an old dependency still restarts its users.
     graphs = []
@@ -402,11 +440,12 @@ def qualification(root, old, new):
                 pending.extend(graph.get(path, set()) - seen)
         manifest = 'manifests/' + spec['name'] + '.json'
         seen.add(manifest)
-        if seen & changed:
+        if seen & changed or spec['name'] in tested:
             require(starts and spec.get('kind') != 'provider', f'{spec["name"]}: non-Python provider closure is not qualified')
             affected[spec['name']] = spec
             owned |= seen & changed
     require(owned == changed, 'changed files have no fully qualified bundled extension owner: ' + ', '.join(sorted(changed - owned)))
+    require(tested <= affected.keys(), 'mapped test owner is not a qualified bundled extension')
     return affected
 
 
@@ -488,6 +527,13 @@ def release(root, installed, bin_dir, endpoint):
         result = None
         try:
             package(root, staged, bin_dir)
+            for name, checksum in baseline.get('custom_assets', {}).items():
+                source = Path(baseline['base_closure']) / packages.relative(name)
+                target = staged / packages.relative(name)
+                require(not target.exists(), f'custom asset now collides with a package output: {name}')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+                require(digest(target.read_bytes()) == checksum, f'custom asset changed: {name}')
             private_load(bin_dir / 'vqro', staged, affected)
             require(clean_commit(root) == commit, 'checkout changed during staging')
             require(read_baseline(installed, bin_dir) == baseline, 'baseline changed during staging')
@@ -502,7 +548,7 @@ def release(root, installed, bin_dir, endpoint):
                 pins[name] = {'from': pins[name]['from'], 'to': target}
                 ops.append({'op': 'set', 'key': key, 'expect': row['version'],
                             'value': set_fields(row['value'], target)})
-            checksum = freeze(staged, commit)
+            checksum = freeze(staged, commit, custom_assets=baseline.get('custom_assets', {}))
             active = {str(Path(pin['to']['manifest']).parent.parent) for pin in pins.values()}
             new_state = {'baseline': state['baseline'], 'commit': commit,
                          'closures': {path: value for path, value in state['closures'].items() if path in active}, 'pins': pins}

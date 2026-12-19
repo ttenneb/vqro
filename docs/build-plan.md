@@ -1201,8 +1201,9 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 
 ## Qualified extension-only releases (2026-12-19)
 
-- `scripts/dev-install.sh --extensions-only` requires a clean qualified full-install baseline and a pure mapped
-  extension diff. Mixed Rust/protocol/client/bridge/defaults changes, unknown ownership, modified installed bytes and
+- `scripts/dev-install.sh --extensions-only` requires a clean qualified full-install baseline and an installed-input
+  extension diff. Uninstalled docs/research/tests/scripts are ignored; mapped suites count as extension inputs. Mixed
+  Rust/native/client/bridge/defaults or installed non-extension assets, unknown ownership, modified installed bytes and
   customized affected declarations refuse before publication.
 - Existing package producers stage a complete read-only physical closure; manifest/syntax checks and a private fake
   core qualify it. One CAS workspace transaction switches affected declarations; existing supervisor reconciliation
@@ -1210,7 +1211,9 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Full installs stage/validate before publication, back up and replace binaries, require old shutdown, start the new
   core (or verify a TUI-started new-image competitor), then qualify its observed epoch and CLI-attributed transaction.
   Attribution preserves configured principals; non-matching TUI personas get an exact revert, not an Undo promise. Stopped/broken old images do not
-  block recovery. Custom extras are carried/reported and mark the closure unqualified. Old immutable Undo bytes remain.
+  block recovery. Custom extras are carried/reported and hash-pinned without disqualifying the baseline. Historical
+  destination+hash matches retire into the install backup (including the pre-map root-Python rule); no old script runs
+  and no old snapshot is edited. Old immutable Undo bytes remain.
 - No automatic pruning: report count/disk use. Explicit dry-run pruning retains current/resource/history references;
   destructive maintenance requires operator-confirmed quiescence, typed closure names, rename/recheck and a receipt.
   Installed Unit evidence still covers baseline bytes, explicitly NOT APPLICABLE to released versions; sealed testing
