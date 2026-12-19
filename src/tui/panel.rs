@@ -1393,10 +1393,12 @@ mod tests {
         render(&mut buf, area, &value, &mut state, false, &pal, &icons, None);
         for frame in 1..10 {
             state.spinner_frame = frame;
+            let before = buf.clone();
             BODY_LAYOUTS.with(|n| n.set(0));
             let hits = render(&mut buf, area, &value, &mut state, false, &pal, &icons, None);
             assert!(hits.spinner_visible(&buf, crate::ui_model::spinner::FRAMES[frame]));
             assert_eq!(BODY_LAYOUTS.with(|n| n.get()), 0, "spinner tick must only paint, never lay out body text");
+            assert_eq!(before.diff(&buf).len(), 1, "the terminal diff sends only the spinner cell");
         }
     }
 
