@@ -30,7 +30,9 @@ Substitute current exact identities. The arm is per agent, not global; no launch
 or prompt is sent. It records the current transition watermark and source/parent
 resource, incarnation, provider generation, epoch and session. Owner/parent must
 call directly: a forwarded/delegated identity is not proof of setup authority.
-Only an existing coordination right is checked; the command never grants one.
+Arming requires that exact extension-to-parent row with `can:["send:start"]`;
+wildcard subjects/rights and broad team/project/workspace targets do not substitute.
+Generic coordination validation still applies; the command never grants a right.
 
 ## Observations and limits
 
@@ -58,7 +60,13 @@ with one bounded <=2 KiB content body per send. Each observed transition is cons
 before offering/sending, not debounced by time. Repeated identical publications
 are ignored. Gaps in sequence, event loss, unavailable/replaced resources,
 identity/session/epoch/provider-generation changes and overflow revoke the arm;
-queued notices are discarded. Re-arm explicitly. Routing cycles are refused so
+queued notices are discarded. Known SDK degradation also discards pending offers
+before a successful resync can deliver its missed-event callback; status records
+“notice skipped: event stream gap” once. Arming any source refreshes the SDK snapshot,
+so all existing arms advance their baselines to that cut and drop pending offers;
+snapshot metadata never becomes a new offer on an unrelated event. Only a live
+source publication carrying the settled seam past its baseline is eligible.
+Re-arm explicitly after a gap. Routing cycles are refused so
 notice-generated turns cannot continuously notify one another. Restart has no
 arms, no replay and no inferred completion. A fast sequence coalesced before a
 resource publication can be lost; a later sequence gap is exposed rather than

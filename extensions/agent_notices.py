@@ -37,7 +37,7 @@ def pin(resource):
         raise VqroError('fresh agent epoch/session/provider unavailable', 'unavailable')
     return (resource.get('id'), resource.get('incarnation', ''), resource.get('provider'),
             resource['_notice_provider_generation'], native['epoch'], native['session']['id'],
-            resource.get('principal') or native.get('principal'))
+            resource.get('principal') or native.get('principal'), resource.get('_notice_core_epoch'))
 
 
 def transition(native):
@@ -79,6 +79,7 @@ class AgentNotices:
                 row['data']['agent']['caps'] = {'agent.settled': copy.deepcopy((native.get('caps') or {}).get('agent.settled'))}
                 row['_notice_provider_generation'] = provider.get('generation')
                 row['_notice_provider_connected'] = provider.get('connected')
+                row['_notice_core_epoch'] = self.ext.epoch
                 resources[rid] = row
             entries = {key: copy.deepcopy(value) for key, value in self.ext.entries.items()
                        if key in (OWNER, MEMBERSHIP_REVISION) or key.startswith((GRANTS, MEMBERS, NAMES, TERMINALS))}
@@ -99,6 +100,10 @@ class AgentNotices:
             raise VqroError('only owner or exact parent may configure this notice', 'forbidden')
 
     def arm(self, args):
+        with self.lock:
+            return self._arm(args)
+
+    def _arm(self, args):
         if not isinstance(args, dict) or set(args) != {'agent', 'to'}:
             raise VqroError('arm requires agent and exact to {agent,incarnation,session}', 'invalid')
         to = args['to']
@@ -106,8 +111,31 @@ class AgentNotices:
                 or set(to) != {'agent', 'incarnation', 'session'}
                 or any(not isinstance(to[key], str) or len(to[key].encode()) > 128 for key in to)):
             raise VqroError('to must pin agent, incarnation and session', 'invalid')
-        self.ext.fresh()
-        resources, entries = self.capture()
+        # Arming reloads the entire SDK cache and advances its event watermark.
+        # Fence EVERY existing arm across that snapshot, not just the new source.
+        with self.lock:
+            resources, entries = self.capture()
+            self.authorize(to['agent'], resources, entries)
+            if getattr(self.ext, 'degraded', None):
+                self.skip_gap()
+                raise VqroError('notice skipped: event stream gap; re-arm after recovery', 'unavailable')
+            try:
+                self.ext.fresh()
+                resources, entries = self.capture()
+                self.queue.clear()
+                for rid, arm in self.arms.items():
+                    if not arm['active']:
+                        continue
+                    try:
+                        if not self.valid(rid, arm, resources):
+                            raise VqroError('identity changed at snapshot', 'conflict')
+                        arm['seq'], _ = transition(facts(resources[rid]))
+                        arm['outcome'] = 'snapshot baseline advanced; pending observations skipped; no replay'
+                    except VqroError as error:
+                        arm.update(active=False, outcome=error.kind + ': ' + str(error))
+            except Exception:
+                self.skip_gap()
+                raise
         source, target = resources.get(args['agent'], {}), resources.get(to['agent'], {})
         self.authorize(to['agent'], resources, entries)
         source_pin, target_pin = pin(source), pin(target)
@@ -117,6 +145,15 @@ class AgentNotices:
         if not isinstance(capability, dict) or capability.get('v') != 0:
             raise VqroError('runtime settled observation not supported (Pi first; Claude/Codex unsupported)', 'unsupported')
         seq, _ = transition(facts(source))
+        # Opt-in provisioning is deliberately narrower than generic grant containment:
+        # no wildcard subject/right, workspace/project/team scope, or borrowed identity.
+        principal = self.ext.info['principal']
+        if not any(isinstance(entry.get('value'), dict)
+                   and entry['value'].get('who') == principal
+                   and entry['value'].get('on') == 'agent:' + to['agent']
+                   and entry['value'].get('can') == ['send:start']
+                   for key, entry in entries.items() if key.startswith(GRANTS)):
+            raise VqroError('an exact extension-to-parent send:start grant is required', 'no_grant')
         try:
             Policy(entries, resources, int(time.time() * 1000)).require(
                 self.ext.info['principal'], 'send:start', to['agent'])
@@ -166,15 +203,20 @@ class AgentNotices:
         return (pin(resources.get(rid, {})) == arm['source']
                 and pin(resources.get(arm['to']['agent'], {})) == arm['target'])
 
+    def skip_gap(self):
+        """Idempotent status notice, even before the SDK can deliver its missed callback."""
+        self.queue.clear()
+        for arm in self.arms.values():
+            if arm['active']:
+                arm.update(active=False, outcome='notice skipped: event stream gap; re-arm explicitly')
+
     def on_event(self, kind, data):
         if kind not in ('resource', 'resource.removed', 'provider', 'missed'):
             return
         resources, _ = self.capture()
         with self.lock:
-            if kind == 'missed':
-                self.queue.clear()
-                for arm in self.arms.values():
-                    arm.update(active=False, outcome='event gap; re-arm explicitly')
+            if kind == 'missed' or getattr(self.ext, 'degraded', None):
+                self.skip_gap()
                 return
             for rid, arm in self.arms.items():
                 if not arm['active']:
@@ -182,7 +224,12 @@ class AgentNotices:
                 try:
                     if not self.valid(rid, arm, resources):
                         raise VqroError('identity changed', 'conflict')
-                    seq, row = transition(facts(resources[rid]))
+                    # Only THIS live resource publication can carry a fresh seam observation.
+                    # Unrelated events, partial status-only updates and snapshots are not transitions.
+                    if (kind != 'resource' or data.get('id') != rid
+                            or 'settled' not in facts(data)):
+                        continue
+                    seq, row = transition(facts(data))
                     if seq == arm['seq']:
                         continue
                     if seq != arm['seq'] + 1:
@@ -200,6 +247,9 @@ class AgentNotices:
         for _ in range(MAX_QUEUE):
             resources, _ = self.capture()
             with self.lock:
+                if getattr(self.ext, 'degraded', None):
+                    self.skip_gap()
+                    return
                 if not self.queue:
                     return
                 rid, captured, row = self.queue.popleft()
@@ -220,6 +270,9 @@ class AgentNotices:
                         raise VqroError('notice evidence exceeds bound', 'too_large')
                     window = self.ext.invoke('coordination.inbox.window', {})
                     op = window['epoch'] + ':agent-notice:' + uuid.uuid4().hex
+                    if getattr(self.ext, 'degraded', None):
+                        self.skip_gap()
+                        return
                     arm['outcome'] = {'state': 'unknown', 'op': op, 'meaning': 'single send attempt; inspect, never replay'}
                     result = self.ext.invoke('coordination.inbox.send', {
                         'op': op, 'submission': op, 'to': captured['to'], 'mode': 'start', 'priority': 'low',

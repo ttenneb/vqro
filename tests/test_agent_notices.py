@@ -26,6 +26,9 @@ class Ext:
                         'doc/agents/grants/notice': {'value': {'who': 'extension:agent-notices',
                             'can': ['send:start'], 'on': 'agent:r2'}}}
         self.info = {'principal': 'extension:agent-notices'}
+        self.degraded = None
+        self.epoch = 'core-boot'
+        self.refresh = None
         self.context = {'principal': 'p:parent', 'actor': 'p:parent', 'initiator': 'p:parent'}
         self.handlers, self.calls, self.listeners = {}, [], []
         self.fail = None
@@ -33,7 +36,8 @@ class Ext:
         return lambda fn: self.handlers.setdefault(name, fn)
     def on_event(self, fn): self.listeners.append(fn)
     def caller(self): return self.context
-    def fresh(self): pass
+    def fresh(self):
+        if self.refresh: self.refresh()
     def invoke(self, name, args):
         self.calls.append((name, copy.deepcopy(args)))
         if name.endswith('window'): return {'epoch': 'window'}
@@ -50,7 +54,7 @@ class NoticesTests(unittest.TestCase):
         self.ext.resources['r1']['data']['agent']['settled'] = {
             'seq': seq, 'run': 'run' + str(seq), 'reason': reason, 'state': state,
             'session': 's-r1', 'native': 'agent_settled'}
-        self.service.on_event('resource', {'id': 'r1'})
+        self.service.on_event('resource', copy.deepcopy(self.ext.resources['r1']))
     def send_calls(self): return [args for name, args in self.ext.calls if name.endswith('send')]
     def test_off_and_arm_baseline_never_replay(self):
         self.settle(); self.service.pump(); self.assertFalse(self.ext.calls)
@@ -111,6 +115,50 @@ class NoticesTests(unittest.TestCase):
         self.service.pump(); self.assertFalse(self.send_calls())
         restarted = AgentNotices(self.ext); restarted.on_event('resource', {'id': 'r1'}); restarted.pump()
         self.assertFalse(self.send_calls())
+    def test_snapshot_advance_during_other_arm_is_baselined_never_promoted(self):
+        self.service.arm(self.args)
+        self.ext.resources['r3'] = resource('r3', 'p:other-child')
+        self.ext.providers['pi-r3'] = {'generation': 1, 'connected': True}
+        def refresh():
+            self.ext.resources['r1']['data']['agent']['settled'] = {
+                'seq': 1, 'run': 'run1', 'reason': 'end_turn', 'state': 'idle',
+                'session': 's-r1', 'native': 'agent_settled'}
+        self.ext.refresh = refresh
+        self.service.arm(dict(self.args, agent='r3'))
+        self.ext.refresh = None
+        self.service.on_event('provider', {'name': 'unrelated'})
+        self.service.pump(); self.assertFalse(self.send_calls())
+        self.service.on_event('resource', {'id': 'r1', 'status': {'state': 'idle'}})
+        self.service.pump(); self.assertFalse(self.send_calls())
+        self.settle(2); self.service.pump(); self.assertEqual(len(self.send_calls()), 1)
+    def test_unrelated_event_cannot_offer_snapshot_only_metadata(self):
+        self.service.arm(self.args)
+        self.ext.resources['r1']['data']['agent']['settled'] = {
+            'seq': 1, 'run': 'run1', 'reason': 'end_turn', 'state': 'idle',
+            'session': 's-r1', 'native': 'agent_settled'}
+        self.service.on_event('provider', {'name': 'unrelated'})
+        self.service.on_event('resource', {'id': 'r2'})
+        self.service.pump(); self.assertFalse(self.send_calls())
+    def test_sdk_degraded_discards_queued_offers_once_without_waiting_for_recovery(self):
+        self.service.arm(self.args); self.settle()
+        self.ext.degraded = 'timeout reloading missed snapshot'
+        self.service.pump(); self.assertFalse(self.send_calls())
+        self.assertEqual(len(self.service.queue), 0)
+        status = self.service.status({})
+        self.assertIn('notice skipped: event stream gap', str(status))
+        self.service.pump(); self.assertEqual(self.service.status({}), status)
+        self.ext.degraded = None
+        self.settle(2); self.service.pump(); self.assertFalse(self.send_calls())
+    def test_broad_or_mismatched_grants_never_substitute_for_exact_opt_in(self):
+        for who, right, target in [('*', 'send:start', 'agent:r2'),
+                                  ('extension:agent-notices', 'send:*', 'agent:r2'),
+                                  ('extension:agent-notices', 'send:start', '*'),
+                                  ('extension:other', 'send:start', 'agent:r2'),
+                                  ('extension:agent-notices', 'send:start', 'agent:r1')]:
+            self.setUp()
+            self.ext.entries['doc/agents/grants/notice']['value'] = {'who': who, 'can': [right], 'on': target}
+            with self.assertRaises(VqroError, msg=str((who, right, target))): self.service.arm(self.args)
+        self.assertFalse(self.ext.calls)
     def test_real_coordination_records_extension_not_source_agent_as_sender(self):
         from coordination_store import MemoryStore
         from coordination_engine import Coordinator

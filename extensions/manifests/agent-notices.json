@@ -1,5 +1,5 @@
 {
-  "name": "agent-notices", "title": "Optional agent runtime notices", "version": "0.1.0",
+  "name": "agent-notices", "title": "agent-notices", "version": "0.1.0",
   "license": "Apache-2.0", "author": "Bennett Garcia", "kind": "management",
   "summary": "Opt-in extension observations of native settled transitions, never work completion.",
   "description": "Disabled by default. Owner or exact parent arms each agent with pinned identities and an existing exact extension send grant. One bounded inbox attempt per observed transition; no replay or completion inference. Pi first; Claude/Codex unsupported.",
