@@ -32,11 +32,48 @@ unsafe impl GlobalAlloc for Counted {
 }
 #[global_allocator] static ALLOCATOR: Counted = Counted;
 
+// Controlled retained-object deltas, without concurrent RPC traffic. Same Core and Value types.
+fn calibrate(state:std::path::PathBuf, socket:std::path::PathBuf) -> anyhow::Result<()> {
+    let mut core = vqro::core::Core::new(vqro::store::Store::in_memory(), Some(state), socket, true)?;
+    fn mark(phase:&str) { println!("{}", json!({"phase":phase,"requested_live":LIVE.load(Relaxed),"blocks":BLOCKS.load(Relaxed)})); }
+    mark("empty_core");
+    let items=(0..1500).map(|i|json!({"type":"text","text":format!("synthetic paragraph {i:04}: {}","x".repeat(580)),"style":"dim"})).collect::<Vec<_>>();
+    let content=json!({"items":items,"title":"Synthetic panel","revision":0});
+    mark("one_fixture");
+    for i in 0..8 { core.live.insert(format!("agent-fixture-{i}"),(std::sync::Arc::new(content.clone()),"fixture".into(),1,0)); }
+    mark("eight_live_copies");
+    for i in 0..8 { core.emit("view.content",json!({"view":format!("agent-fixture-{i}"),"content":content})); }
+    mark("eight_replay_records");
+    let held=core.events.subscribe();
+    for i in 0..64 { core.emit("view.content",json!({"view":"agent-fixture-0","content":content,"revision":i})); }
+    mark("replay_plus_64_held_broadcasts");
+    assert_eq!(core.events.len(),64);
+    drop(held);
+    mark("broadcast_receiver_dropped");
+    let captured=core.capture_snapshot();
+    mark("captured_snapshot");
+    let materialized=captured.into_value();
+    mark("materialized_snapshot");
+    drop(materialized);
+    mark("snapshot_dropped");
+    core.live.clear();
+    for i in 0..10_001 {core.emit("notify",json!({"text":"fixture eviction","revision":i}));}
+    mark("live_cleared_replay_evicted");
+    drop(content);
+    drop(core);
+    mark("core_dropped");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Refuse implicit default state/endpoint: accidentally inspecting a real core is not useful.
     let state = std::path::PathBuf::from(std::env::var("VQRO_STATE_DIR")?);
     let socket = std::path::PathBuf::from(std::env::var("VQRO_SOCKET")?);
+    if std::env::args().any(|arg| arg == "--calibrate") {
+        calibrate(state, socket)?;
+        return Ok(());
+    }
     let core = vqro::server::start(socket, state.clone(), true, vqro::server::Backend::Fake, None)?;
     let lifetime = core.lock().unwrap().shutdown.clone();
     let start = Instant::now();
