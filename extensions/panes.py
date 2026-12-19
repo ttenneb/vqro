@@ -297,6 +297,28 @@ def tab_group(root, ctx):
     return group, group, 0
 
 
+@ext.command("panes.make_group", "Make tab group here (wrap this pane; no program is started). "
+             'Example: {"context":{"layout":"main","layout_version":1,"path":[0],"view":"one"}}')
+def make_group(args):
+    context_fields(args, "layout", "layout_version", "path")
+    ext.fresh()
+    with ext.cache_lock:
+        ctx, key, ver, root = target(args)
+        if ver != ext.version(key):
+            raise VqroError("pane selection changed; select again; nothing wrapped", "conflict")
+        root = copy.deepcopy(root)
+        pane = node_at(root, ctx["path"])
+        if "view" not in pane:
+            raise VqroError("select a view pane to make a tab group", "invalid")
+        view = pane["view"]
+        value = ext.value("view/" + view) or {}
+        resource = ext.resources.get(value.get("resource"))
+        name = ctx.get("title") or value.get("title") or (title(resource, ext.resources) if resource else view)
+        root = replace_at(root, ctx["path"], {"tabs": [{"title": name, "node": pane}], "active": 0})
+    result = ext.apply([{"op": "set", "key": key, "value": root, "expect": ver}], "panes: make tab group")
+    return dict(result or {}, client={"focus": {"view": view}})
+
+
 @ext.command("panes.break", "Move a pane out to a new tab of its own")
 def break_out(args):
     ctx, key, ver, root, scope, found, i = arrange(args)
@@ -498,6 +520,7 @@ ext.contribute({
     "menu/panes.unzoom": {"where": "pane", "label": "Unzoom", "command": "client.zoom", "when": {"zoomed": True}, "order": 15},
     "menu/panes.split-right": {"where": "pane", "label": "Split right (new shell)", "command": "panes.split", "args": {"dir": "right"}, "order": 20},
     "menu/panes.split-down": {"where": "pane", "label": "Split down (new shell)", "command": "panes.split", "args": {"dir": "down"}, "order": 21},
+    "menu/panes.make-group": {"where": "pane", "label": "Make tab group here", "command": "panes.make_group", "order": 29},
     "menu/panes.break": {"where": "pane", "label": "Move to a new tab", "command": "panes.break", "order": 30},
     "menu/panes.move": {"where": "pane", "label": "Move to tab…", "command": "panes.move", "order": 31},
     "menu/panes.show": {"where": "pane", "label": "Show another resource", "command": "panes.show", "pick": "resource", "when": {"kind": "terminal"}, "order": 35},

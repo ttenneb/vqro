@@ -233,6 +233,42 @@ def main():
             assert stale["error"]["data"]["kind"] == "conflict", stale
             assert entry(source_key) == before_source and entry(dest_key) == before_dest
         checks.append("atomic multi-view tab and whole group moves: both layouts CAS-guarded, owner-attributed single Undo, stale selection rejected, no execution effects")
+        # Easy groups use the same public trees, CAS and actual single-step Undo.
+        panels = ["group-one", "group-dest", "group-three"]
+        easy = {"tabs": [{"title": "one", "node": {"view": panels[0]}},
+                         {"title": "destination", "node": {"tabs": [
+                             {"title": "dest", "node": {"view": panels[1]}}], "active": 0}},
+                         {"title": "three", "node": {"view": panels[2]}}], "active": 0}
+        client.call("workspace.apply", {"ops": [
+            *[{"op": "set", "key": "view/" + view, "value": {"kind": "panel", "title": view}}
+              for view in panels],
+            {"op": "set", "key": "layout/groups", "value": easy}]})
+        group_entry = client.call("workspace.get", {"key": "layout/groups"})
+        made = client.run("panes.make_group", context={"layout": "groups", "layout_version": group_entry["version"],
+                                                      "path": [0], "view": panels[0]})
+        assert entry("layout/groups")["tabs"][0]["node"] == {
+            "tabs": [{"title": panels[0], "node": {"view": panels[0]}}], "active": 0}
+        assert made["client"]["focus"] == {"view": panels[0]} and set(resources()) == resource_ids
+        client.run("vqro.revert")
+        assert entry("layout/groups") == easy
+        group_entry = client.call("workspace.get", {"key": "layout/groups"})
+        args = {"destination": "groups", "destination_path": [1], "destination_version": group_entry["version"],
+                "context": {"layout": "groups", "layout_version": group_entry["version"],
+                            "tab_path": [], "tab_index": 0, "view": panels[0]}}
+        moved = client.run("tabs.move_to_group", **args)
+        actual = entry("layout/groups")
+        assert [t["title"] for t in actual["tabs"]] == ["destination", "three"]
+        assert actual["tabs"][0]["node"]["tabs"][-1] == easy["tabs"][0], actual
+        assert actual["tabs"][0]["node"]["active"] == 1 and actual["active"] == 0
+        last = next(t for t in client.call("workspace.history", {"limit": 20})["txns"] if t["id"] == moved["txn"])
+        assert {c["key"] for c in last["changes"]} == {"layout/groups"}, last
+        assert last["principal"] == "owner" and last["actor"] == "extension:tabs", last
+        client.run("vqro.revert")
+        assert entry("layout/groups") == easy and set(resources()) == resource_ids
+        stale = client.call("command.invoke", {"name": "tabs.move_to_group", "args": args}, ok=False)
+        assert stale["error"]["data"]["kind"] == "conflict" and "select again; nothing moved" in stale["error"]["message"], stale
+        assert entry("layout/groups") == easy
+        checks.append("easy groups: no-spawn pane wrapping, original-tree shifted-path move, one-key owner-attributed Undo, stale source/target refusal")
         # Workspaces off: tabs still work on main, the sidebar lists every layout.
         client.run("vqro.extension.disable", name="workspaces")
         wait(lambda: not snap()["extensions"]["workspaces"]["running"], "workspaces stopped")

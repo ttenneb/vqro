@@ -1,5 +1,8 @@
 # Move a tab (or group) between workspaces
 
+For pane wrapping, group-local launches and same-layout moves with strict no-retry version fences,
+see [Easy tab groups](easy-tab-groups.md). This recipe describes the existing cross-layout command.
+
 `tabs.move_to_workspace` moves the **complete tab node**: splits, nested tab groups, their active
 selections and all view/resource identities. It does not stop programs, spawn replacements, close
 views, change workspace membership/coordination projects, change working directories or switch the

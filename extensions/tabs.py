@@ -98,6 +98,44 @@ def show_cmd(args):
     raise VqroError("missing resource or view (or picked from a resource chooser)", "invalid")
 
 
+# Established launchers documented in launch-placement.md; this menu only forwards placement.
+# Runtime/account/model selection and execution remain entirely in those launchers.
+GROUP_LAUNCHERS = (("tabs.open", "New shell"), ("pi.new", "New Pi agent"),
+                   ("codex.new", "New Codex agent"), ("claude-code.new", "New Claude Code agent"),
+                   ("terminal-agents.pi", "New Pi terminal agent"),
+                   ("terminal-agents.claude", "New Claude terminal agent"))
+
+
+@ext.command("tabs.new_in_group", "New tab in this group (existing launch actions pinned to this layout/group/version). "
+             'Example: {"context":{"layout":"main","layout_version":1,"tab_path":[1]}}')
+def new_in_group(args):
+    fields = ("layout", "layout_version", "tab_path")
+    ctx = context_fields(args, *fields)
+    if "_group_source" in args:
+        pinned = context_fields({"context": args["_group_source"]}, *fields)
+        if any(ctx[field] != pinned[field] for field in fields):
+            raise VqroError("group picker changed in another window; select the group again; nothing launched", "conflict")
+    ext.fresh()
+    prepared = prepare_placement(ext, dict(args, placement={
+        "where": "tab", "layout": ctx["layout"], "path": ctx["tab_path"], "expect": ctx["layout_version"]}), terminal=True)
+    if "launch" in args:
+        command = required_string(args, "launch")
+        if command not in dict(GROUP_LAUNCHERS):
+            raise VqroError("invalid group launch action", "invalid")
+        result = ext.invoke(command, {k: v for k, v in prepared.items()
+                                      if k not in ("launch", "_group_source")})
+        if isinstance(result, dict) and not result.get("client", {}).get("popup"):
+            result.setdefault("client", {})["close"] = True
+        return result
+    available = {row["name"] for row in ext.vqro.call("command.list")["commands"] if row.get("available")}
+    pinned = {field: ctx[field] for field in fields}
+    ext.publish("tabs.new-group", {"title": "New tab in this group", "items": [
+        {"text": label, "command": "tabs.new_in_group",
+         "args": dict(prepared, launch=command, _group_source=pinned)}
+        for command, label in GROUP_LAUNCHERS if command in available]})
+    return {"client": {"popup": {"view": "tabs.new-group", "width": 48}}}
+
+
 TAB_CONTEXT = ("layout", "tab_path", "tab_index")
 
 
@@ -300,7 +338,7 @@ MOVE_WORKSPACE = "tabs.move-workspace"
 # An intentional empty group is distinct from initial Scratch: workspaces must not auto-spawn into it
 # after the move, which would also change the source layout version and prevent one-step Undo.
 EMPTY_PANEL = {"kind": "panel", "title": "No tabs", "items": [
-    {"text": "This tab group was moved to another workspace."},
+    {"text": "This tab group is empty after a move."},
     {"text": "Open a new tab", "command": "tabs.open"}]}
 
 
@@ -327,11 +365,56 @@ def activate_path(root, path):
              "destination_version, destination_path optional; group = true moves its whole tab group; no destination: choose). "
              'Example: {"destination":"other","context":{"layout":"main","tab_path":[1],"tab_index":0}}')
 def move_to_workspace(args):
+    return move_between(args)
+
+
+def group_paths(node, path=None, crumbs=None):
+    """Original-tree group paths with readable tab/pane breadcrumbs, including hidden tabs."""
+    path, crumbs = path or [], crumbs or []
+    if "tabs" in node:
+        yield path, crumbs
+        for index, tab in enumerate(node["tabs"]):
+            yield from group_paths(tab["node"], path + [index], crumbs + [f"Tab {index + 1}: {tab.get('title') or 'tab'}"])
+    for index, child in enumerate(node.get("children", [])):
+        yield from group_paths(child, path + [index], crumbs + [f"Pane {index + 1}"])
+
+
+def path_to(node, target, path=None):
+    """Find the same object after removal has shifted indices; never re-resolve an old path."""
+    path = path or []
+    if node is target:
+        return path
+    children = [tab["node"] for tab in node.get("tabs", [])] if "tabs" in node else node.get("children", [])
+    for index, child in enumerate(children):
+        found = path_to(child, target, path + [index])
+        if found is not None:
+            return found
+    return None
+
+
+@ext.command("tabs.move_to_group", "Move tab to group… (args: destination, destination_version, destination_path; "
+             "group=true moves the entire group; no destination: choose; stale selections are never retried). "
+             'Example: {"destination":"main","destination_version":1,"destination_path":[1],'
+             '"context":{"layout":"main","layout_version":1,"tab_path":[],"tab_index":0,"view":"one"}}')
+def move_to_group(args):
+    context_fields(args, *TAB_CONTEXT, "layout_version")
+    if "destination" in args and "destination_version" not in args:
+        raise VqroError("missing destination_version", "invalid")
+    try:
+        return move_between(args, strict=True)
+    except VqroError as error:
+        if error.kind == "conflict":
+            raise VqroError(f"{error}; select again; nothing moved", "conflict") from error
+        raise  # Unknown/durability outcomes never justify claiming no move or replaying it.
+
+
+def move_between(args, *, strict=False):
     """One durable multi-key CAS transaction, including recovery if the source group is emptied.
 
     No program/view is stopped, spawned, deleted or rebound. Stay in the source window; the destination
     selects the moved tab. Version hints fence the initial selection; a CAS retry accepts only the same
     source tab at the same path/index, recomputing both layouts from the refreshed cache.
+    Easy-group moves instead fence both complete versions and never retry any absolute path.
     """
     ctx = context_fields(args, *TAB_CONTEXT)
     if "_move_source" in args:
@@ -346,8 +429,11 @@ def move_to_workspace(args):
                                        any(type(i) is not int or i < 0 for i in args["destination_path"])):
         raise VqroError("invalid destination_path: expected a list of non-negative indices", "invalid")
     destination = required_string(args, "destination") if "destination" in args else None
-    if destination == ctx["layout"]:
+    same_layout = destination == ctx["layout"]
+    if same_layout and not strict:
         raise VqroError("source and destination are the same layout; use tabs.move to reorder; nothing moved", "invalid")
+    if same_layout and "destination_path" not in args:
+        raise VqroError("missing destination_path for a same-layout move", "invalid")
     ext.fresh()
     with ext.cache_lock:
         key, version_hint, root, tabs, index = tab_target(args)
@@ -358,8 +444,13 @@ def move_to_workspace(args):
         # Picker rows carry a complete original context, not the context of a later popup/palette.
         context = dict(ctx, layout_version=ext.version(key))
         pinned_source = {field: context[field] for field in (*TAB_CONTEXT, "layout_version")}
-        destinations = [(k[len("layout/"):], e["version"]) for k, e in ext.entries.items()
-                        if k.startswith("layout/") and k != key]
+        destinations = [(k[len("layout/"):], e["version"], copy.deepcopy(e["value"]) if strict else None)
+                        for k, e in ext.entries.items()
+                        if destination is None and k.startswith("layout/") and (strict or k != key)]
+        moved_path = ctx["tab_path"] + ([] if moving_group else [index])
+        if same_layout and (args["destination_path"] == ctx["tab_path"] or
+                            args["destination_path"][:len(moved_path)] == moved_path):
+            raise VqroError("cannot move a tab/group into itself or a descendant", "conflict")
         if destination is not None:
             destination_key = "layout/" + destination
             if ext.value(destination_key) is None:
@@ -371,15 +462,26 @@ def move_to_workspace(args):
                 raise VqroError("destination tab group is gone or moved; select it again; nothing moved", "conflict")
     if destination is None:
         items = []
-        for name, version in sorted(destinations):
+        for name, version, tree in sorted(destinations):
             title = ext.layout_settings(name).get("title") or name
-            items.append({"text": f"{title}  ({name})", "command": "tabs.move_to_workspace",
-                          "args": dict(args, context=context, _move_source=pinned_source,
-                                       destination=name, destination_version=version, close=True)})
+            choices = list(group_paths(tree)) if strict else []
+            for path, crumbs in choices or [(None, [])]:
+                label = " / ".join([f"{title}  ({name})"] + crumbs + (["Tab group"] if path is not None else []))
+                current = name == ctx["layout"] and path == ctx["tab_path"]
+                descendant = name == ctx["layout"] and path is not None and path[:len(moved_path)] == moved_path
+                if current or descendant:
+                    items.append({"text": label + (" (current group)" if current else " (inside moving tab/group)"),
+                                  "disabled": True, "style": "dim"})
+                else:
+                    items.append({"text": label, "command": "tabs.move_to_group" if strict else "tabs.move_to_workspace",
+                                  "args": dict(args, context=context, _move_source=pinned_source,
+                                               destination=name, destination_version=version, close=True,
+                                               **({"destination_path": path} if path is not None else {}))})
         # Content is shared across windows: fence its source against the popup's actual invocation
         # context, and keep group/tab modes separate. Never trust row.args.context to survive a client.
-        picker = MOVE_WORKSPACE + ("-group" if moving_group else "")
-        ext.publish(picker, {"title": "Move tab group to workspace" if moving_group else "Move tab to workspace",
+        picker = ("tabs.move-group" if strict else MOVE_WORKSPACE) + ("-group" if moving_group else "")
+        ext.publish(picker, {"title": ("Move tab group to group" if moving_group else "Move tab to group") if strict else
+                             ("Move tab group to workspace" if moving_group else "Move tab to workspace"),
                              "items": items or [{"text": "No other layouts. Open another workspace first.", "style": "dim"}]})
         return {"client": {"popup": {"view": picker, "width": 64}}}
 
@@ -388,8 +490,10 @@ def move_to_workspace(args):
         with ext.cache_lock:
             source = copy.deepcopy(ext.value(key))
             source_version = ext.version(key)
-            dest = copy.deepcopy(ext.value(destination_key))
+            dest = source if same_layout else copy.deepcopy(ext.value(destination_key))
             dest_version = ext.version(destination_key)
+        if strict and (source_version != context["layout_version"] or dest_version != args["destination_version"]):
+            raise VqroError("source or destination layout changed since selection", "conflict")
         source_tabs = node_at(source, ctx["tab_path"]) if source is not None else None
         current = source_tabs if moving_group else ((source_tabs or {}).get("tabs") or [])[index:index + 1]
         expected = selected if moving_group else [selected]
@@ -401,7 +505,6 @@ def move_to_workspace(args):
             destination_tabs = node_at(dest, args["destination_path"])
             if destination_tabs != destination_group:
                 raise VqroError("destination tab group changed or moved; select it again; nothing moved", "conflict")
-            activate_path(dest, args["destination_path"])
         else:
             destination_tabs = first_tabs(dest)
             if destination_tabs is None:
@@ -416,17 +519,24 @@ def move_to_workspace(args):
             active = source_tabs.get("active", 0)
             source_tabs["active"] = min(active - 1 if active >= index and active > 0 else active, len(source_tabs["tabs"]) - 1)
         append_tab(destination_tabs, moved)
-        ops = [{"op": "set", "key": key, "value": source, "expect": source_version},
-               {"op": "set", "key": destination_key, "value": dest, "expect": dest_version}]
+        # Both references were resolved in the original tree. Locate that object only after removal;
+        # a source tab before the destination may have shifted every following path component.
+        activate_path(dest, path_to(dest, destination_tabs))
+        ops = [{"op": "set", "key": key, "value": source, "expect": source_version}]
+        if not same_layout:
+            ops.append({"op": "set", "key": destination_key, "value": dest, "expect": dest_version})
         return ext.apply(ops, "tabs: move to workspace")
 
     try:
-        result = ext.retrying(attempt, attempts=3)
+        result = attempt() if strict else ext.retrying(attempt, attempts=3)
     except VqroError as error:
         if error.kind == "conflict":
             raise VqroError(f"Move conflicted ({error}); nothing moved; select the tab and destination again", "conflict") from error
         raise  # Unknown/durability outcomes are NOT proof of no move and must never be replayed.
-    return dict(result or {}, client={"close": True}) if args.get("close") else result
+    client = {"close": True} if args.get("close") else {}
+    if same_layout and ctx.get("view") in views_in(selected if moving_group else selected["node"]):
+        client["focus"] = {"view": ctx["view"]}
+    return dict(result or {}, client=client) if client else result
 
 
 def prune_ended(node, shell, cwd=None):
@@ -582,8 +692,11 @@ def tab_set(args):
 ext.contribute({
     "view/tabs-settings": {"kind": "panel", "title": "Tabs", "items": []},
     "view/tabs-empty": EMPTY_PANEL,
+    "view/tabs.new-group": {"kind": "panel", "title": "New tab in this group", "items": [
+        {"text": "No live launch actions available. Select a tab group and try again.", "style": "dim"}]},
+
     # An icon alone: the label stays empty so a set's `add` glyph replaces the `+`.
-    "menu/tabs.new": {"where": "tabbar", "label": "", "icon": {"name": "add", "text": "+"}, "command": "tabs.open", "order": 0},
+    "menu/tabs.new": {"where": "tabbar", "label": "", "icon": {"name": "add", "text": "+"}, "command": "tabs.new_in_group", "order": 0},
     # Right-click menus hold only what the mouse can finish (human feedback batch 5): renaming stays on the r key.
     # Close ends what it closes (batch 6): its programs stop, after a popup while something runs.
     "menu/tabs.close": {"where": "tab", "label": "Close tab", "command": "tabs.close", "order": 10},
@@ -592,6 +705,8 @@ ext.contribute({
     "menu/tabs.move-left": {"where": "tab", "label": "Move tab left", "command": "tabs.move", "args": {"to": "left"}, "order": 15},
     "menu/tabs.move-right": {"where": "tab", "label": "Move tab right", "command": "tabs.move", "args": {"to": "right"}, "order": 16},
     "menu/tabs.move-workspace": {"where": "tab", "label": "Move tab to workspace…", "command": "tabs.move_to_workspace", "order": 17},
+    "menu/tabs.move-group": {"where": "tab", "label": "Move tab to group…", "command": "tabs.move_to_group", "order": 18},
+    "menu/tabs.new-in-group": {"where": "tab", "label": "New tab in this group", "command": "tabs.new_in_group", "order": 19},
     "binding/tabs.new": {"key": "n", "command": "tabs.open", "label": "new shell in a tab"},
     "binding/tabs.rename": {"key": "r", "command": "tabs.rename", "label": "rename tab", "input": "Tab name", "prefill": {"context": "tab_title"}},
     "binding/tabs.move-left": {"key": "<", "command": "tabs.move", "args": {"to": "left"}, "label": "move tab left"},

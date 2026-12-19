@@ -3,6 +3,20 @@
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 
+## Easy tab groups (2026-12-19, candidate)
+
+Pane menu/`panes.make_group` wraps only the selected leaf, keeping its view/focus and spawning nothing.
+The group-local **+** / `tabs.new_in_group` actions forward a frozen layout/path/version through the
+shared placement helper to existing available shell/agent launchers. `tabs.move_to_group` lists nested
+groups with tab/pane breadcrumbs, disables the current/descendant groups, and reuses workspace-move
+validation, root wrapping and the startup recovery view. Same-layout source/destination objects are
+resolved before removal, then activated at their resulting paths; cross-layout moves remain one multi-key
+transaction. Both versions are fenced and easy-group moves never retry stale paths. Existing workspace
+move compatibility is retained. No core/client capability or cross-group drag is added.
+RED-first extension tests cover create/launch forwarding, shifted paths, whole groups, recovery, one-CAS
+moves and shared-picker/stale/unknown outcomes; the private workspace E2E checks actual Undo/attribution.
+Usage and checked examples: `docs/recipes/easy-tab-groups.md`. Not installed by this change.
+
 ## Working at the conversation end (2026-12-18, candidate)
 
 The transcript publishes one semantic-style `Working` spinner row after the newest output and supplemental
