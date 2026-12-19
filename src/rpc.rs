@@ -651,6 +651,12 @@ mod tests {
         serde_json::from_str(&line).unwrap()
     }
 
+    async fn read_wire_bytes(reader:&mut(impl AsyncBufRead+Unpin))->Vec<u8> {
+        let mut line=Vec::new();
+        let count=tokio::time::timeout(Duration::from_secs(5),reader.read_until(b'\n',&mut line)).await.unwrap().unwrap();
+        assert!(count>0);assert_eq!(line.last(),Some(&b'\n'));line
+    }
+
     #[tokio::test]
     async fn borrowed_notifications_match_owned_payload_and_label_rules() {
         let (reader,_hold)=tokio::io::duplex(64);let(writer,remote)=tokio::io::duplex(4096);
@@ -658,12 +664,27 @@ mod tests {
         for label in [None,Some("fixture")] {
             let peer=label.map(|label|peer.clone().with_label(label)).unwrap_or_else(||peer.clone());
             for value in [json!({"text":"escaped κ [ ] { }","array":[[1]]}),json!({"label":"preserved","type":"view.content"}),Value::Null] {
-                peer.notify("event",value.clone());let expected=read_wire(&mut remote).await;
-                peer.notify_borrowed("event",&value);let actual=read_wire(&mut remote).await;
+                peer.notify("event",value.clone());let expected=read_wire_bytes(&mut remote).await;
+                peer.notify_borrowed("event",&value);let actual=read_wire_bytes(&mut remote).await;
                 assert_eq!(actual,expected);
             }
         }
         peer.close();
+    }
+
+    #[tokio::test]
+    async fn borrowed_notifications_match_bytes_at_accepted_depth_and_record_boundaries() {
+        let deep=(0..crate::limits::MESSAGE_DEPTH-1).fold(json!(0),|value,_|json!([value]));
+        for value in [deep,json!({"text":"x".repeat(512)})] {
+            let(reader,_hold)=tokio::io::duplex(64);let(writer,remote)=tokio::io::duplex(4096);
+            let(peer,_)=Peer::spawn(reader,writer);let mut remote=BufReader::new(remote);
+            let bytes=json!({"jsonrpc":"2.0","method":"event","params":value}).to_string().len()+1;
+            peer.set_max_record_bytes(bytes).unwrap();
+            peer.notify("event",value.clone());let expected=read_wire_bytes(&mut remote).await;
+            peer.notify_borrowed("event",&value);let actual=read_wire_bytes(&mut remote).await;
+            assert_eq!(actual,expected);assert_eq!(actual.len(),bytes);assert!(!peer.is_closed());
+            peer.close();
+        }
     }
 
     #[tokio::test]

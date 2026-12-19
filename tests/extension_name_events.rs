@@ -18,6 +18,34 @@ async fn transition_resync_ignores_filters_backlog_is_fenced_and_lifecycle_is_pr
     assert!(old.call("workspace.get",json!({"key":"extension/old-agent"})).await.unwrap().is_object());server::shutdown(&core).await;
 }
 #[tokio::test]
+async fn empty_filters_cannot_hide_namespace_transitions_or_retired_names_live_or_replay() {
+    for retired in [false,true] {
+        let root=tempfile::tempdir().unwrap();let socket=root.path().join("s");let ext=root.path().join("ext");std::fs::create_dir(&ext).unwrap();
+        let core=server::start(socket.clone(),root.path().join("st"),true,Backend::Extensions,Some(ext)).unwrap();
+        let(writer,_,_)=client::connect(&socket,"fixture").await.unwrap();
+        let backing=if retired {"other-agent"} else {"old-agent"};
+        writer.call("workspace.apply",json!({"ops":[{"op":"set","key":format!("extension/{backing}"),"value":{"argv":["/never-run"],"enabled":false}}]})).await.unwrap();
+        if retired {
+            writer.call("workspace.apply",json!({"ops":[{"op":"set","key":"doc/vqro/extension-names","value":{"version":1,"entries":[{"id":"old-agent","backing":"other-agent","aliases":[]}]}}]})).await.unwrap();
+        }
+        let cut=writer.call("workspace.snapshot",Value::Null).await.unwrap();
+        let(live,mut live_rx,_)=client::connect_with(&socket,client::extension_names_hello(json!({"client":"empty-live"}))).await.unwrap();
+        live.call("events.subscribe",json!({"types":[]})).await.unwrap();
+        if retired {
+            // The old spelling is now somebody else's public name, not this retired backing.
+            core.lock().unwrap().emit("extension",json!({"name":"old-agent","status":"removed"}));
+        } else {
+            writer.call("workspace.apply",json!({"ops":[{"op":"set","key":"doc/vqro/extension-names","value":{"version":1,"entries":[{"id":"public-agent","backing":"old-agent","aliases":[]}]}}]})).await.unwrap();
+        }
+        assert_eq!(note(&mut live_rx,"missed").await["reason"],"extension_names_changed","retired={retired}");
+        let(late,mut late_rx,_)=client::connect_with(&socket,client::extension_names_hello(json!({"client":"empty-replay"}))).await.unwrap();
+        late.call("events.subscribe",json!({"from":cut["seq"],"epoch":cut["epoch"],"types":[]})).await.unwrap();
+        assert_eq!(note(&mut late_rx,"missed").await["reason"],"extension_names_changed","retired={retired}");
+        server::shutdown(&core).await;
+    }
+}
+
+#[tokio::test]
 async fn unreadable_persisted_index_keeps_safe_recovery_on_backing_names() {
     let root=tempfile::tempdir().unwrap();let socket=root.path().join("s");let state=root.path().join("st");std::fs::create_dir(&state).unwrap();let ext=root.path().join("ext");std::fs::create_dir(&ext).unwrap();
     std::fs::write(state.join("workspace.json"),json!({"rev":2,"next_txn":1,"entries":{"doc/vqro/extension-names":{"version":1,"value":{"version":99,"entries":[]}},"extension/old-agent":{"version":2,"value":{"argv":["/never-run"],"enabled":false}}},"history":[]}).to_string()).unwrap();
