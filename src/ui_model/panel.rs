@@ -133,7 +133,8 @@ impl State {
         } else if let Some(items) = value["items"].as_array() {
             walk(items, "", self);
         }
-        self.prepared = None;
+        // prepare checks content identity and every flattening input. Retain the predecessor
+        // until then so unchanged row bodies keep their layouts across live publications.
     }
 
     pub(crate) fn prepare(&mut self, value: &Arc<Value>) -> Arc<Prepared> {
@@ -141,7 +142,17 @@ impl State {
         if let Some(cache) = &self.prepared {
             if Arc::ptr_eq(&cache.value,value) && cache.page==self.page && cache.filter==self.filter && cache.open==self.open && cache.facets==self.facets && cache.sort==self.sort && cache.column_sort==self.column_sort && cache.child_column_sorts==self.child_column_sorts { return cache.clone(); }
         }
-        let shown=rows(value,self);
+        let mut shown=rows(value,self);
+        if let Some(previous) = &self.prepared {
+            let by_id: HashMap<_, _> = previous.rows.iter().map(|r| (r.id.as_str(), r)).collect();
+            for row in &mut shown {
+                if let Some(old) = by_id.get(row.id.as_str()) {
+                    // The body cache validates its source as well as width. Changes to title,
+                    // depth, folding or surrounding controls do not invalidate body wrapping.
+                    row.body = old.body.clone();
+                }
+            }
+        }
         let total=if self.filter.is_empty()&&self.facets.is_empty(){shown.iter().filter(|r|selectable(&r.item)).count()}else{let mut unfiltered=self.clone();unfiltered.filter.clear();unfiltered.facets.clear();rows(value,&unfiltered).iter().filter(|r|selectable(&r.item)).count()};
         let prepared=Arc::new(Prepared { value:value.clone(),page:self.page,filter:self.filter.clone(),open:self.open.clone(),facets:self.facets.clone(),sort:self.sort,column_sort:self.column_sort,child_column_sorts:self.child_column_sorts.clone(),rows:shown,total });
         self.prepared=Some(prepared.clone()); prepared
@@ -152,6 +163,7 @@ impl State {
 #[derive(Clone)]
 pub struct Flat {
     pub item: Value,
+    pub(crate) body: Arc<super::panel_body::Cache>,
     pub depth: usize,
     pub id: String,
     pub parent: Option<usize>,
@@ -636,7 +648,7 @@ pub fn rows_for(v: &Value, st: &State, features: &[&str]) -> Vec<Flat> {
             o.remove("children");
         }
         let me = out.len();
-        out.push(Flat { item: row, depth, id: id.clone(), parent, has_children, expanded, pinned: false, bottom });
+        out.push(Flat { item: row, body: Arc::default(), depth, id: id.clone(), parent, has_children, expanded, pinned: false, bottom });
         if expanded {
             let list = sorted(shown(&children, &format!("{id}/"), features), c.by);
             let by = if bottom { None } else { table_sort(c.v, st, features, Some((&item, &id))) };
@@ -648,7 +660,7 @@ pub fn rows_for(v: &Value, st: &State, features: &[&str]) -> Vec<Flat> {
     let c = Ctx { v, st, features, chosen: &chosen, by: &by };
     let toolbar = v["toolbar"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
     for (n, (item, _)) in shown(toolbar, "toolbar/", features).into_iter().enumerate() {
-        out.push(Flat { item, depth: 0, id: format!("toolbar/{n}"), parent: None, has_children: false, expanded: false, pinned: true, bottom: false });
+        out.push(Flat { item, body: Arc::default(), depth: 0, id: format!("toolbar/{n}"), parent: None, has_children: false, expanded: false, pinned: true, bottom: false });
     }
     let pin = features.contains(&"pin");
     let (bottom, list): (Vec<_>, Vec<_>) = shown(page_items(v, st), "", features).into_iter().partition(|(item, _)| pin && item["pin"] == "bottom");

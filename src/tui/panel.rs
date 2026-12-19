@@ -88,20 +88,7 @@ pub(super) fn passive_text(item: &Value) -> bool {
         && !item["actions"].as_array().is_some_and(|actions| !actions.is_empty())
 }
 
-pub(super) fn wrap_text(text:&str,width:u16)->Vec<String> {
-    let width=width.max(1);let mut out=Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line=String::new();let mut used=0;
-        for word in paragraph.split_whitespace() {
-            let size=icons::width(word);
-            if used>0 && used+1+size>width {out.push(std::mem::take(&mut line));used=0;}
-            if used>0 {line.push(' ');used+=1;}
-            for c in word.chars() {let size=icons::width(&c.to_string());if used+size>width && !line.is_empty(){out.push(std::mem::take(&mut line));used=0;}line.push(c);used+=size;}
-        }
-        out.push(line);
-    }
-    out
-}
+pub(super) use crate::ui_model::panel_body::wrap_text;
 
 /// A chip's label: its `short` one when the row is narrow (`short`), else its text, with the icon.
 fn chip_label(c: &Value, icons: &Icons, short: bool) -> String {
@@ -184,56 +171,75 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
         return crate::ui_model::panel::composer_height_for(&r.item, draft) + 2; // TUI box rules
     }
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
-        return block_lines(r, width, unfolded(r, st)).len().clamp(1, u16::MAX as usize) as u16;
+        let total = body_lines(r, block_width(r, width)).len();
+        let open = unfolded(r, st);
+        let shown = match (fold(&r.item), open) { (Some(n), false) => n.min(total), _ => total };
+        let (card, frame) = message_look(&r.item, SUPPORTED);
+        let message = kind(&r.item) == "message";
+        let height = shown + 2 * usize::from(card) + usize::from(message)
+            + usize::from(message && frame) + usize::from(!inline_fold(&r.item) && fold_label(&r.item, total, open).is_some());
+        return height.clamp(1, u16::MAX as usize) as u16;
     }
-    let width = if kind(&r.item) == "text" { text_layout(r, width).width } else { width };
+    if kind(&r.item) == "text" {
+        return body_lines(r, text_layout(r, width).width).len().clamp(1, u16::MAX as usize) as u16;
+    }
     lines(&r.item, width, icons)
 }
 
-/// A text row's or message block's text as lines of (text, style tag), before folding: markdown through the shared
-/// layout (feature markdown), else wrapped (messages always wrap) or one line.
 #[cfg(test)]
-thread_local! { static BODY_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+use crate::ui_model::panel_body::LAYOUTS as BODY_LAYOUTS;
 
-fn body_lines(item: &Value, width: u16) -> Vec<crate::ui_model::markdown::Line> {
-    #[cfg(test)]
-    BODY_LAYOUTS.with(|n| n.set(n.get() + 1));
-    let message = kind(item) == "message";
-    let text = if message { item["body"].as_str().or(item["text"].as_str()) } else { item["text"].as_str() }.unwrap_or("");
-    if item["format"] == "markdown" { return crate::ui_model::markdown::lines(text, width as usize); }
-    if message || item["wrap"] == true { return wrap_text(text, width).into_iter().map(|l| vec![(l, "")]).collect(); }
-    vec![vec![(text.to_string(), "")]]
+/// Body layout is shared by height, paint and copy. Only visible rows are painted;
+/// unchanged offscreen rows reuse their width-keyed layout, including on live publications.
+fn body_lines(r: &Flat, width: u16) -> Arc<Vec<crate::ui_model::markdown::Line>> {
+    r.body.lines(&r.item, width)
+}
+
+fn block_width(r: &Flat, width: u16) -> u16 {
+    let message = kind(&r.item) == "message";
+    let (card, frame) = message_look(&r.item, SUPPORTED);
+    if message { width.saturating_sub((r.depth * 2) as u16 + if frame { 2 } else { 0 } + if card { 2 } else { 0 }) }
+        else { text_layout(r, width).width }.max(1)
 }
 
 /// Every line a text row (with `fold`) or message block draws, as (text, style tag, kind): the frame of a message
 /// ("top", "side", "bottom"), or its unframed "title" on a card, its body, the fold line ("fold"), and a card's
 /// padding lines ("pad"). Tags: markdown's, or "" plain.
+#[cfg(test)]
 fn block_lines(r: &Flat, width: u16, open: bool) -> Vec<(crate::ui_model::markdown::Line, &'static str)> {
+    block_lines_window(r, width, open, 0, usize::MAX)
+}
+
+fn block_lines_window(r: &Flat, width: u16, open: bool, skip: usize, count: usize) -> Vec<(crate::ui_model::markdown::Line, &'static str)> {
     let item = &r.item;
     let message = kind(item) == "message";
     let (card, frame) = message_look(item, SUPPORTED);
     let framed = message && frame;
-    let inner = if message { width.saturating_sub((r.depth * 2) as u16 + if framed { 2 } else { 0 } + if card { 2 } else { 0 }) }
-        else { text_layout(r, width).width }.max(1);
-    let body = body_lines(item, inner);
+    let inner = block_width(r, width);
+    let body = body_lines(r, inner);
     let total = body.len();
     let inline = inline_fold(item);
     let label = if inline { None } else { fold_label(item, total, open) };
     let shown = match (fold(item), open) { (Some(n), false) => n.min(total), _ => total };
-    let mut out: Vec<(crate::ui_model::markdown::Line, &'static str)> = Vec::new();
-    if card { out.push((Vec::new(), "pad")); }
-    if message { out.push((vec![(item["title"].as_str().or(item["text"].as_str()).unwrap_or("").to_string(), "")], if framed { "top" } else { "title" })); }
-    out.extend(body.into_iter().take(shown).enumerate().map(|(i, mut line)| {
-        if inline && !open && shown < total && i + 1 == shown {
-            line.push(("…".into(), ""));
-            line = crate::ui_model::markdown::cut_cell(line, inner as usize);
-        }
-        (line, if framed { "side" } else { "" })
-    }));
-    if let Some(l) = label { out.push((vec![(l, "")], "fold")); }
-    if framed { out.push((Vec::new(), "bottom")); }
-    if card { out.push((Vec::new(), "pad")); }
-    out
+    let mut head: Vec<(crate::ui_model::markdown::Line, &'static str)> = Vec::new();
+    let mut tail = Vec::new();
+    if card { head.push((Vec::new(), "pad")); }
+    if message { head.push((vec![(item["title"].as_str().or(item["text"].as_str()).unwrap_or("").to_string(), "")], if framed { "top" } else { "title" })); }
+    if let Some(l) = label { tail.push((vec![(l, "")], "fold")); }
+    if framed { tail.push((Vec::new(), "bottom")); }
+    if card { tail.push((Vec::new(), "pad")); }
+    let body_start = head.len();
+    head.iter().map(|(line, part)| (line, *part))
+        .chain(body.iter().take(shown).map(|line| (line, if framed { "side" } else { "" })))
+        .chain(tail.iter().map(|(line, part)| (line, *part)))
+        .enumerate().skip(skip).take(count).map(|(i, (line, part))| {
+            let mut line = line.clone();
+            if inline && !open && shown < total && i + 1 == body_start + shown {
+                line.push(("…".into(), ""));
+                line = crate::ui_model::markdown::cut_cell(line, inner as usize);
+            }
+            (line, part)
+        }).collect()
 }
 
 fn lines(item: &Value, width: u16, icons: &Icons) -> u16 {
@@ -357,7 +363,7 @@ pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focu
         let selected=selected_detail(v,st);
         let wide=area.width>=96;
         let (list,detail)=if wide {let w=(area.width*2/5).max(36);(Rect{width:w,..area},Rect{x:area.x+w+1,width:area.width.saturating_sub(w+1),..area})}
-            else {let wanted=all.rows.iter().fold(1u16,|h,r|h.saturating_add(lines(&r.item,area.width,icons))).saturating_add(chrome_lines(v,st,area.width,pal));let h=(area.height/2).max(1).min(area.height).min(wanted);(Rect{height:h,..area},Rect{y:area.y+h+1,height:area.height.saturating_sub(h+1),..area})};
+            else {let wanted=all.rows.iter().fold(1u16,|h,r|h.saturating_add(row_lines(r,st,area.width,icons))).saturating_add(chrome_lines(v,st,area.width,pal));let h=(area.height/2).max(1).min(area.height).min(wanted);(Rect{height:h,..area},Rect{y:area.y+h+1,height:area.height.saturating_sub(h+1),..area})};
         render_list(buf,list,v,st,focused&&!st.detail_focus,pal,icons,&mut hits,true,key_labels);
         if detail.height>1 {
             if wide {for y in area.y..area.bottom(){buf.set_string(detail.x-1,y,"│",pal.border(false));}}
@@ -979,7 +985,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
         super::panel_selection::wrapped_joins(if message { item["body"].as_str().or(item["text"].as_str()) } else { item["text"].as_str() }.unwrap_or(""), body_width)
     } else { Vec::new() };
     let body_start = usize::from(card) + usize::from(message);
-    for (dy, (line, part)) in block_lines(r, row.width, open).into_iter().skip(skip as usize).take(row.height as usize).enumerate() {
+    for (dy, (line, part)) in block_lines_window(r, row.width, open, skip as usize, row.height as usize).into_iter().enumerate() {
         let y = row.y + dy as u16;
         let mut x = x0;
         if card { buf.set_style(Rect { x: row.x + indent, y, width: row.width.saturating_sub(indent), height: 1 }, Style::new().bg(pal.card)); }
@@ -1046,7 +1052,7 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     // Paint first, then patch each text span so markdown styles cannot punch holes in the fill.
     // Eligibility uses the whole laid-out body, before folding or viewport clipping.
     // Genuinely one-line bodies keep their original span-only selection.
-    if selected && kind(&r.item) == "text" && body_lines(&r.item, text.width).len() > 1 { buf.set_style(row, pal.selected()); }
+    if selected && kind(&r.item) == "text" && body_lines(r, text.width).len() > 1 { buf.set_style(row, pal.selected()); }
     draw_row_inner(buf, row, r, selected, chip, i, skip, hits, pal, icons, comp, open);
     let item = &r.item;
     let kind = kind(item);
@@ -1075,7 +1081,7 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
         super::panel_selection::wrapped_joins(item["text"].as_str().unwrap_or(""), text.width)
     } else { Vec::new() };
     let drawn = if kind == "text" {
-        body_lines(item, text.width).len().min(u16::MAX as usize) as u16
+        body_lines(r, text.width).len().min(u16::MAX as usize) as u16
     } else { lines(item, row.width, icons) };
     for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
         let prefix = if kind == "text" { text.indent + text.marker } else if kind == "header" { text.indent } else if dy + skip > 0 { 0 } else { prefix_width(r, icons) };
@@ -1156,7 +1162,7 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             let base=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{Style::new().fg(pal.text)};
             if selectable(item) || passive_text(item) { hits.rows.push((row, i)); }
             let layout = text_layout(r, row.width);
-            let lines=crate::ui_model::markdown::lines(text,layout.width as usize);
+            let lines=body_lines(r,layout.width);
             for (dy,line) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){
                 let mut x=row.x+layout.indent+layout.marker;
                 for (t,st) in line {
@@ -1173,8 +1179,10 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             let style=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{pal.style(Some("muted"))};
             if selectable(item) || passive_text(item) { hits.rows.push((row, i)); }
             let layout = text_layout(r, row.width);
-            let lines=if item["wrap"]==true {wrap_text(text,layout.width)}else{vec![text.into()]};
-            for (dy,text) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){buf.set_string(row.x+layout.indent+layout.marker,y+dy as u16,truncate(text,layout.width as usize),style);}
+            let lines=body_lines(r,layout.width);
+            for (dy,line) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){
+                if let Some((text, _)) = line.first() { buf.set_string(row.x+layout.indent+layout.marker,y+dy as u16,truncate(text,layout.width as usize),style); }
+            }
         },
         k => {
             let base = if selected { pal.selected() } else { Style::new() };

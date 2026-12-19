@@ -21,6 +21,7 @@ pub mod keys;
 pub mod links;
 pub mod markdown;
 pub mod panel;
+pub(crate) mod panel_body;
 pub mod recovery;
 pub mod spinner;
 pub mod split;

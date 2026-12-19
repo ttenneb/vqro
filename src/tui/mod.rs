@@ -406,6 +406,20 @@ enum UiInput {
     Closed,
 }
 
+/// Drain a bounded burst of queued wheel input before painting once. Keep every delta (including
+/// terminal mouse forwarding) and preserve the first non-wheel event in order; never eat a release.
+fn wheel_batch(first: Event, keys: &mut mpsc::UnboundedReceiver<Event>, pending: &mut Option<Event>) -> Vec<Event> {
+    let wheel = |event: &Event| matches!(event, Event::Mouse(m) if matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown));
+    let mut batch = vec![first];
+    if !wheel(&batch[0]) { return batch; }
+    for _ in 1..64 {
+        let Ok(event) = keys.try_recv() else { break };
+        if !wheel(&event) { *pending = Some(event); break; }
+        batch.push(event);
+    }
+    batch
+}
+
 /// In particular, a pending reconnect must never take the key receiver out of this select.
 async fn next_input(
     app: &App,
@@ -535,6 +549,7 @@ pub async fn run(socket: &Path) -> Result<()> {
     let result: Result<()> = async {
         let mut dirty = true;
         let mut interactive = false;
+        let mut pending_key = None;
         let mut frames = frame_budget::FrameBudget::new();
         loop {
             let now = std::time::Instant::now();
@@ -547,7 +562,8 @@ pub async fn run(socket: &Path) -> Result<()> {
             if app.quit {
                 return Ok(());
             }
-            let input = next_input(&app, &mut incoming, &mut rx, &mut keys, &mut reconnecting, frames.deadline(dirty)).await?;
+            let input = if let Some(event) = pending_key.take() { UiInput::Key(event) }
+                else { next_input(&app, &mut incoming, &mut rx, &mut keys, &mut reconnecting, frames.deadline(dirty)).await? };
             let key_input = matches!(input, UiInput::Key(_));
             let echo = matches!(&input, UiInput::Incoming(Some(m)) if app.echo(m));
             dirty |= match input {
@@ -572,7 +588,8 @@ pub async fn run(socket: &Path) -> Result<()> {
                     true
                 },
                 UiInput::Message(m) => { app.on_queued_message(m, &mut incoming, &mut probe); true }
-                UiInput::Key(ev) => app.on_event(ev),
+                UiInput::Key(ev) => wheel_batch(ev, &mut keys, &mut pending_key).into_iter()
+                    .fold(false, |changed, event| app.on_event(event) || changed),
                 UiInput::Tick => { app.retry_snapshot_if_due(); true },
                 UiInput::Spinner => app.spinner.tick(std::time::Instant::now()),
                 UiInput::Frame => false,
@@ -933,7 +950,6 @@ impl App {
                 Change::Resync => return self.resync(),
                 Change::View(view) => {
                     let affected = self.invalidate_panel(&view);
-                    for state in self.pstate.values_mut() { state.prepared = None; }
                     if self.pending_popup.as_ref().is_some_and(|p| p.0 == view) { self.settle_pending_popup(); }
                     if self.pending_popup_reveal.as_ref().is_some_and(|p| affected.contains(&p.0)) { self.settle_popup_reveal(); }
                 }
@@ -1492,9 +1508,11 @@ impl App {
         for (key, view, area) in selected {
             let value = self.panel_value(&view);
             let mut state = self.pstate.get(&key).cloned().unwrap_or_default();
-            state.prepared = None;
             let hits = self.render_panel(&key, &mut Buffer::empty(area), area, &value, &mut state, false,
                 &Palette::default(), &icons);
+            // The validation render already prepared this publication. Keep its row caches for
+            // the real frame, without persisting the render-only selection hold or follow state.
+            if let Some(stored) = self.pstate.get_mut(&key) { stored.prepared = state.prepared; }
             self.refresh_panel_selection(&key, &hits);
         }
         affected
@@ -4684,6 +4702,27 @@ mod tests {
         (App::new(peer, tx), rx)
     }
 
+    #[test]
+    fn wheel_batches_preserve_deltas_release_order_and_bound_work() {
+        let wheel = Event::Mouse(MouseEvent { kind: MouseEventKind::ScrollUp, column: 10, row: 4, modifiers: KeyModifiers::NONE });
+        let release = Event::Mouse(MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), column: 10, row: 4, modifiers: KeyModifiers::NONE });
+        let (tx, mut keys) = mpsc::unbounded_channel();
+        for _ in 0..4 { tx.send(wheel.clone()).unwrap(); }
+        tx.send(release.clone()).unwrap();
+        tx.send(wheel.clone()).unwrap();
+        let mut pending = None;
+        let batch = wheel_batch(wheel.clone(), &mut keys, &mut pending);
+        assert_eq!(batch, vec![wheel.clone(); 5]);
+        assert_eq!(pending.take(), Some(release.clone()));
+        assert_eq!(keys.try_recv().unwrap(), wheel);
+        for _ in 0..100 { tx.send(wheel.clone()).unwrap(); }
+        assert_eq!(wheel_batch(wheel, &mut keys, &mut pending).len(), 64);
+        assert_eq!(keys.len(), 37);
+        assert!(pending.is_none());
+        assert_eq!(wheel_batch(release.clone(), &mut keys, &mut pending), vec![release]);
+        assert_eq!(keys.len(), 37);
+    }
+
     #[tokio::test]
     async fn tab_selection_defers_but_resize_helper_keeps_durable_writes() {
         let (a,b)=tokio::io::duplex(1<<16);
@@ -5434,6 +5473,39 @@ mod tests {
                 {"type":"text","text":format!("streaming {seq}")}
             ]}
         }}));
+    }
+
+    #[tokio::test]
+    async fn live_selection_layout_work_is_bounded_by_visible_rows() {
+        let body = "Long **synthetic** reply with `code`. ".repeat(100);
+        let mut items: Vec<Value> = (0..240).map(|i| json!({"id":format!("reply-{i}"),"type":"message",
+            "title":"Assistant","body":body,"format":"markdown","look":"card"})).collect();
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":0,"entries":{
+            "layout/main":{"value":{"view":"p"}},
+            "view/p":{"value":{"kind":"panel","follow":true,"items":items}}
+        }}));
+        let draw = |app: &mut App| {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+        };
+        draw(&mut app);
+        let line = app.hit.panels["p"].text.lines[2].rect;
+        panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), line.x, line.y);
+        panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), line.x + 4, line.y);
+        for seq in 1..=8 {
+            crate::ui_model::panel_body::LAYOUTS.with(|n| n.set(0));
+            items[0]["body"] = json!(format!("{seq:04} {body}"));
+            let start = std::time::Instant::now();
+            app.on_event_record(&json!({"epoch":"e","seq":seq,"type":"view.content","data":{
+                "view":"p","content":{"items":items}
+            }}));
+            draw(&mut app);
+            let layouts = crate::ui_model::panel_body::LAYOUTS.with(|n| n.get());
+            eprintln!("selection step={seq} ms={:.3} layouts={layouts}", start.elapsed().as_secs_f64()*1000.);
+            assert!(layouts <= 2, "unchanged offscreen bodies were laid out again: {layouts}");
+            assert!(app.panel_selections.contains_key("p"));
+        }
     }
 
     #[tokio::test]
