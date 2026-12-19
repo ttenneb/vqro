@@ -120,9 +120,15 @@ class Packaging(unittest.TestCase):
     def test_both_existing_installers_preflight_and_package(self):
         for name in ('dev-install.sh', 'dev-install.ps1'):
             source = (ROOT / 'scripts' / name).read_text()
-            self.assertIn('vqro-session-report', source)
-            self.assertEqual(source.count('scripts/install_observer_assets.py'), 2)
-            self.assertIn('--check', source)
+            if name.endswith('.sh'):
+                helper = (ROOT / 'scripts/extension_release.py').read_text()
+                full = (ROOT / 'scripts/full_install.py').read_text().split('def run(', 1)[1]
+                self.assertIn('observers.install(root, bin_dir / \'vqro-session-report\', destination)', helper)
+                self.assertLess(full.index('r.package(root, staged, target)'), full.index('publish_binaries(r, target'))
+            else:
+                self.assertIn('vqro-session-report', source)
+                self.assertEqual(source.count('scripts/install_observer_assets.py'), 2)
+                self.assertIn('--check', source)
 
 
 if __name__ == '__main__':

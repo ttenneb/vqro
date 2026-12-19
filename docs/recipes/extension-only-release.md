@@ -1,65 +1,87 @@
 # Extension-only releases (Unix)
 
-`./scripts/dev-install.sh --extensions-only` installs a **qualified pure extension commit**, without building binaries,
-stopping the core, reconnecting UIs or restarting backend-owned agents. It is still an installation: obtain the
-human's usual approval first. Run required release gates privately before installation; this command is not a gate waiver.
+`./scripts/dev-install.sh --extensions-only` installs a **qualified pure extension commit** without building binaries,
+stopping the core, reconnecting UIs or restarting backend-owned agents. It is still an installation: obtain the human's
+usual approval and run required gates privately first. There is no force flag for a mixed/unqualified release.
 
-## Qualification, not a force flag
+## Establishing the baseline and normal recovery
 
-A clean normal full install establishes an installed commit, binary digests and a complete package inventory. While its
-core is running, the installer stages a physical read-only baseline and transactionally pins bundled Python declarations
-to it. The receipt must agree with the running workspace. A fresh/offline install cannot pin declarations: start its UI,
-then repeat the approved full install before using extension-only releases. Dirty developer full installs remain possible,
-but their baseline is explicitly unqualified. No manually guessed installed commit or unchecked copier is accepted.
+The normal `./scripts/dev-install.sh` builds, stages the complete extension closure using the existing map, test-suite and
+observer/package producers, and validates it privately **before replacing installed bytes**. Regular custom extras are
+carried into the staged snapshot and reported, not silently dropped or rejected after copying. A closure with custom
+extras, dirty source or unversioned source remains explicitly unqualified for extension-only releases.
 
-The extension-only command requires a clean committed checkout and compares the last installed/active release commit to
-HEAD. Every changed file must already be a Unix install-map source under `extensions/`. It refuses additions, deletions,
-unmapped assets, defaults, clients, Python/native bridge packages, wire SDK changes and **any** non-extension path, including
-Rust, protocols, documentation, tests and installer changes. Such mixed commits use the normal approved full install.
+The full installer backs up existing binaries/receipt, replaces the binaries atomically, requests one old-core shutdown
+if a core is reachable, and requires observed shutdown. A failed/uncertain stop aborts; it is never ignored or replayed.
+The old executable is never run, and a stopped/broken old image does not block recovery. The conventional extensions path
+is then switched to the new read-only snapshot; the installer starts the new binary itself and verifies its live process,
+pidfile, state directory and new epoch. **Only then** does an owner-attributed transaction repin installer-owned Python
+declarations and publish the baseline receipt. Customized paths are preserved and cannot use bundled qualification.
+Every post-publication failure lists the binary paths/pointer/receipt/core-start effects already performed and the backup;
+it does not claim nothing changed or automatically roll back uncertain effects. Inspect that report before recovery.
 
-Python ownership is qualified using both old and new installed-shaped import graphs, including literal Python asset
-references. Shared helpers restart their qualified bundled users. A changed file with no owner, unresolved/dynamic code
-loading, or unsupported asset ownership is refused. Customized/missing affected declarations and modified installed bytes
-also refuse. This is a conservative static packaging check, not a sandbox or a general Python dependency solver.
+The receipt binds the clean source commit, installed binary digests, complete immutable closure and **observed new-core
+epoch**. A later unrelated core restart invalidates that qualification until another approved full cutover. No guessed
+installed commit, old-runtime assumption or offline protected-workspace edit establishes qualification.
 
-## What changes
+## Selective eligibility and switch
 
-The installer uses the existing map, test-suite and observer/package producers to stage a **complete** closure in a fresh
-physical `extension-releases/` directory. Manifest dependency checks, Python syntax checks and a private fake-core load
-qualify it before publication. Validation has its own HOME, state, socket and disabled real backend access. Source and
-installed identities are rechecked after staging. Published files/directories are read-only; no running source tree is edited.
+The extension-only command requires clean committed source and compares the last installed/active release commit to HEAD.
+Every changed file must already be a Unix install-map source under `extensions/`. Additions, deletions, unmapped assets,
+defaults, clients, bridge/native packages, wire SDK changes and **all** non-extension paths (Rust, protocols, documentation,
+tests, installers) refuse. Such commits use the normal approved full install.
 
-One ordinary CAS-fenced `workspace.apply` switches only affected declarations' script/manifest paths and records release
-identity. The existing supervisor reconciles declaration versions; there is no extra restart RPC or new supervisor.
-Disabled extensions and safe-mode-disallowed extensions remain stopped. Built-in recovery is unchanged.
+Both old and new installed-shaped Python import graphs qualify owners, including literal Python asset references. Shared
+helpers restart their qualified bundled users. Unknown ownership, dynamic code loading, modified installed bytes,
+missing/customized affected declarations and an unmatched workspace/receipt/epoch refuse. This conservative static
+packaging check is not a sandbox or a general Python dependency solver.
 
-The JSON result names every affected declaration and its observed old/new generation, running/status/failure facts,
-transaction, old/new commit, retained closures and old/new core epoch. A generation is a supervisor observation, not agent
-health or native completion. A preflight refusal changes no installed files or declarations. If dispatch or its reply is
-uncertain, the new closure is retained and the command says so: inspect workspace/history, **never replay automatically**.
+Existing package producers stage a complete fresh physical closure. Manifest dependency/syntax checks and an isolated
+fake-core load validate it with private HOME/state/socket and disabled real backend access. Source/installed identities
+are rechecked before freezing/fsyncing it. One CAS-fenced `workspace.apply`, attributed to the **workspace owner** like the
+TUI, switches affected script/manifest paths and records release identity. Existing supervisor reconciliation handles the
+lifetimes; there is no extra restart RPC. Off and safe-mode-disallowed extensions remain stopped; built-in recovery is intact.
 
-**Undo returns to the previous extension version.** The original baseline and previous releases are physical snapshots,
-so a later full install cannot overwrite the bytes that Undo references. A normal full install transactionally repins
-installer-owned declarations to its new baseline; customized paths are never overwritten. Undoing the full-baseline
-transaction makes its on-disk receipt inapplicable until a new qualified full install.
+The JSON result names affected declarations, observed generations/status/failure, old/new commit and unchanged core epoch.
+It reports supervisor observations, not native agent health/completion. A definite CAS rejection discards the unpublished
+stage and says nothing was adopted. An uncertain transport/durability outcome retains the stage and says indeterminate;
+**never replay automatically**. Owner Undo returns to the previous extension version. The report also supplies the exact
+`workspace.revert` transaction for explicit recovery. Physical old snapshots survive later full installs and Undo.
 
-Pruning retains every observed current declaration/resource reference and the entire bounded Undo history (500 records),
-plus one unreferenced previous backup. Unknown/modified trees are left for manual inspection; kept/pruned paths are logged
-in the result. Referenced closures are active/Undo dependencies, not disposable backups. Do not manually delete them.
-Backend observation does not reveal arbitrary external processes that a user started outside these primitives.
+## Evidence and running agents
 
-## Effects that still matter
-
-- Restarted extension lifetimes can revoke notice arms and invalidate setup/native evidence; testing may need to run again.
-- Existing bridges keep their loaded image. Only subsequent launches from changed launchers select the new closure/assets.
+- **Installed `test.unit` covers the BASELINE version of released extensions until the next full install. Its evidence is
+  NOT APPLICABLE to the released versions.** The release report marks this explicitly. Rerunning Unit does not repair this
+  coverage gap. This release does not modify the sealed testing extension or claim candidate behavioral coverage.
+- Restarted extension lifetimes may revoke notice arms and invalidate other setup/native evidence.
+- Existing bridges keep their loaded image. Subsequent launches from changed launchers select the new closure/assets.
 - No agent input, native session creation, native profile change or uncertain effect is replayed.
-- Restarting policy extensions such as agents, notices, testing or settings has a wider workspace effect than a theme update.
-- Normal full installs still restart the core; this selective path does not make mixed releases non-disruptive.
 
-## Private verification
+## Retention and explicit maintenance pruning
 
-`python3 scripts/test-extension-release.py --binary-dir <private-built-binaries> --root <new-private-root>` runs the real TUI
-against a private fake core. It checks unchanged epoch and TUI connection identity, affected versus unaffected generations,
-Undo, safe-mode admission, a later full-baseline repin, retained Undo bytes and a mixed Rust refusal with no install effects.
-Run it with a clean environment (no inherited `HERDR_*` variables). The fixture contains no credentials or real runtime sessions.
-Native macOS execution and Windows support are not established by the Linux fixture; this installer remains Unix-only.
+**Nothing is pruned automatically.** Every release reports retained directory count and allocated disk bytes. Snapshots
+are about 8.5 MB each in the reviewed local setup (sizes vary); skipping pruning is always safe.
+
+`./scripts/dev-install.sh --prune` only plans. It retains every current declaration/resource and entire bounded Undo-history
+reference (500 records), unknown/modified trees, interrupted quarantines and one additional unused backup. A plan is not
+permission to delete. Binary/full-install backups are retained separately, not removed by this closure-pruning command.
+
+Destructive `./scripts/dev-install.sh --prune --apply --confirm-quiescent` is an explicitly approved **maintenance** operation
+for a quiet moment. The operator must guarantee no concurrent workspace writer or external/retiring process uses the named
+closures, then type the exact `DELETE [<absolute closure names>]` confirmation in a human terminal. It refuses an install
+lock held by another release, non-safe mode, visible resources/providers/active or retiring extensions, other clients/writers,
+or a changing epoch/sequence. It waits through the supervisor cleanup bound, renames candidates aside, rechecks references
+and quietness, and only then deletes, with a receipt. New observed references restore the candidates instead. Observation
+is not a built-in reference-admission fence: the confirmed maintenance exclusion is essential. Never manually remove a
+referenced snapshot; the core cannot detect arbitrary external processes a user started outside its primitives.
+
+## Private controls and limits
+
+`python3 scripts/test-extension-release.py --binary-dir <private-built-binaries> --root <new-private-root>` uses a real TUI
+and the actual shell installer in isolated roots. Its fixture cargo command reuses copied prebuilt binaries: it tests
+cutover mechanics, not compiler provenance. Controls cover TUI/default owner Undo with unrelated history, affected-only
+generations and epoch/connection continuity, safe mode, mixed refusal, CAS cleanup, lost reply retention, pre-publication
+failure, failed shutdown, stopped/broken-old-image recovery, retained Undo bytes and custom-asset reporting. Focused unit
+controls cover prune dry runs, explicit maintenance, retiring/writer refusal and rename/recheck restoration.
+Run with a clean environment, without inherited `HERDR_*` variables. No live installation, credentials or real native
+sessions are used. Native macOS execution is unverified; the installer remains Unix-only.

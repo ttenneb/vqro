@@ -120,9 +120,14 @@ class ExtensionInstallMap(unittest.TestCase):
                                  sorted((destination, source) for source, destination in expected.items()))
 
     @unittest.skipUnless(os.name == 'posix', 'legacy Unix cp/umask semantics; not a Windows ACL oracle')
-    def test_actual_legacy_installer_matches_bytes_and_modes_for_umasks_and_existing_outputs(self):
-        # Run the unmodified pre-slice-4 shell logic, not a Python model of cp.
-        # Cargo and every product are explicit private stubs: no real build/core.
+    def test_legacy_shell_matches_package_producers_for_umasks_and_existing_outputs(self):
+        # The full installer now validates/starts a real core and freezes snapshots.
+        # Preserve the independent legacy byte/mode oracle for its shared package
+        # producers BEFORE freezing. Full cutover has its own real-core controls.
+        import sys
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import extension_release as release
+        # Cargo and every product below are private stubs; no real build/core.
         with tempfile.TemporaryDirectory(prefix='vq-install-mode-') as temporary:
             arena = Path(temporary)
             checkout = arena / 'checkout'
@@ -145,7 +150,7 @@ class ExtensionInstallMap(unittest.TestCase):
                 product.write_text('#!/bin/sh\ncase "$1" in --version) echo fixture;; *) echo stopped;; esac\n')
                 product.chmod(0o755)
             legacy = ROOT / 'tests/fixtures/install/dev-install-before-folders.sh'
-            current = (ROOT / 'scripts/dev-install.sh').read_bytes()
+            current = None  # Invoke the actual shared producers, not another shell model.
             for mask in (0o022, 0o077):
                 for existing in (False, True):
                     with self.subTest(umask=oct(mask), existing=existing):
@@ -161,14 +166,26 @@ class ExtensionInstallMap(unittest.TestCase):
                                     path.write_text('previous customized output')
                                     path.chmod(0o600 if index % 2 else 0o755)
                                 (destination / 'unrelated').write_text('keep')
-                            (checkout / 'scripts/dev-install.sh').write_bytes(script)
-                            completed = subprocess.run(['/bin/sh', str(checkout / 'scripts/dev-install.sh')],
-                                env={'HOME': str(home), 'PATH': str(tools) + os.pathsep + os.environ.get('PATH', os.defpath),
-                                     'CARGO_TARGET_DIR': str(target.parent)},
-                                umask=mask, capture_output=True, text=True, timeout=60)
-                            self.assertEqual(completed.returncode, 0, completed.stderr)
+                            if script is not None:
+                                (checkout / 'scripts/dev-install.sh').write_bytes(script)
+                                completed = subprocess.run(['/bin/sh', str(checkout / 'scripts/dev-install.sh')],
+                                    env={'HOME': str(home), 'PATH': str(tools) + os.pathsep + os.environ.get('PATH', os.defpath),
+                                         'CARGO_TARGET_DIR': str(target.parent)},
+                                    umask=mask, capture_output=True, text=True, timeout=60)
+                                self.assertEqual(completed.returncode, 0, completed.stderr)
+                            else:
+                                old_mask = os.umask(mask)
+                                try:
+                                    release.package(checkout, home / '.local/share/vqro/extensions', target)
+                                    binaries = home / '.local/bin'
+                                    binaries.mkdir(parents=True)
+                                    for product in target.iterdir():
+                                        shutil.copyfile(product, binaries / product.name)
+                                        (binaries / product.name).chmod(0o755)
+                                finally:
+                                    os.umask(old_mask)
                             outputs.append(tree_with_modes(home / '.local'))
-                        # Compare every installed file/dir, not only representative map rows.
+                        # Compare every product file/dir, not only representative map rows.
                         differences = [name for name in outputs[0].keys() | outputs[1].keys()
                                        if outputs[0].get(name) != outputs[1].get(name)]
                         self.assertEqual(differences, [], differences[:10])
@@ -450,7 +467,13 @@ class ExtensionInstallMap(unittest.TestCase):
     def test_installers_use_map_and_no_source_globs(self):
         for filename in ('dev-install.sh', 'dev-install.ps1'):
             script = (ROOT / 'scripts' / filename).read_text()
-            self.assertIn('install_extensions.py', script)
+            if filename.endswith('.sh'):
+                self.assertIn('extension_release.py --full', script)
+                helper = (ROOT / 'scripts/extension_release.py').read_text()
+                self.assertIn('import install_extensions as packages', helper)
+                self.assertIn("packages.install(root, destination, platform='unix')", helper)
+            else:
+                self.assertIn('install_extensions.py', script)
             self.assertNotIn('cp extensions/*.py', script)
             self.assertNotIn("-Filter '*.py'", script)
 

@@ -1198,9 +1198,14 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Existing package producers stage a complete read-only physical closure; manifest/syntax checks and a private fake
   core qualify it. One CAS workspace transaction switches affected declarations; existing supervisor reconciliation
   handles generations and respects safe mode/Off. Core epoch and open UI connections are not intentionally changed.
-- Normal full installs pin their own immutable baseline, so later full upgrades do not leave stale release paths or
-  overwrite Undo's previous bytes. Retention honors current/resource/entire bounded history references plus one unused
-  backup. No input replay or new supervisor. Usage/evidence limits: `recipes/extension-only-release.md`.
-- Private Linux controls use a real TUI connection and cover unchanged epoch/connection, affected-only generations,
-  Undo, safe-mode stopped switching, full-baseline repinning/retained bytes and mixed Rust refusal. Installer-class
-  review and the lead's full merge gate remain separate; no live installation was run by this stream.
+- Full installs stage/validate before publication, back up and replace binaries, require old shutdown, start the new
+  core, then qualify its observed epoch and owner-attributed declaration transaction. Stopped/broken old images do not
+  block recovery. Custom extras are carried/reported and mark the closure unqualified. Old immutable Undo bytes remain.
+- No automatic pruning: report count/disk use. Explicit dry-run pruning retains current/resource/history references;
+  destructive maintenance requires operator-confirmed quiescence, typed closure names, rename/recheck and a receipt.
+  Installed Unit evidence still covers baseline bytes, explicitly NOT APPLICABLE to released versions; sealed testing
+  code is unchanged. No input replay or new supervisor. Usage/limits: `recipes/extension-only-release.md`.
+- Private Linux controls use a real TUI and actual shell installer: unchanged epoch/connection, affected-only generations,
+  default owner Undo with unrelated history, safe mode, mixed refusal, CAS cleanup/lost reply retention, pre-publication
+  failure, failed shutdown, stopped/broken old-image full recovery and custom assets. Installer-class re-review and the
+  lead's full merge gate remain separate; no live installation was run by this stream.

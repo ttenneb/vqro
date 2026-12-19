@@ -299,9 +299,13 @@ with patch.object(subprocess, 'Popen', side_effect=AssertionError('real process 
                                      capture_output=True, text=True, timeout=10)
             self.assertEqual(checked.returncode, 0, checked.stderr)
             self.assertEqual(list(home.iterdir()), [])
-        script = (ROOT / "scripts/dev-install.sh").read_text(encoding="utf-8")
-        self.assertLess(script.index("install_extension_tests.py --check"),
-                        script.index('install_extensions.py --platform unix "$HOME'))
+        script = (ROOT / 'scripts/full_install.py').read_text(encoding='utf-8').split('def run(', 1)[1]
+        # All package/test preflights now happen in a private complete closure,
+        # before even the first live binary is replaced.
+        self.assertLess(script.index('r.package(root, staged, target)'),
+                        script.index('publish_binaries(r, target'))
+        helper = (ROOT / 'scripts/extension_release.py').read_text(encoding='utf-8')
+        self.assertIn('suites.install_tests(root, destination)', helper)
 
     def test_bad_mapping_preflight_preserves_existing_suite(self):
         with tempfile.TemporaryDirectory(prefix="vqro-test-invalid-") as temporary:

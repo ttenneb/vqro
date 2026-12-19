@@ -13,6 +13,7 @@ if os.name != 'posix':
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import extension_release as release
+import full_install
 
 
 class QualificationTests(unittest.TestCase):
@@ -148,18 +149,11 @@ class ReceiptTests(unittest.TestCase):
             with self.assertRaisesRegex(release.Refused, 'pre-build'):
                 release.record_baseline(Path('.'), Path('.'), Path('.'), 'old')
 
-    def test_full_repin_preserves_enabled_and_refuses_custom_paths(self):
-        state = {'pins': {'one': {'from': {'argv': ['python3', '/old/one.py']},
-                                 'to': {'argv': ['python3', '/new/one.py'], 'manifest': '/new/manifests/one.json'}}}}
-        snapshot = {'entries': {'extension/one': {'version': 7, 'value': dict(state['pins']['one']['to'], enabled=False)},
-                                release.KEY: {'version': 8, 'value': state}}}
-        ops = release.repin_ops(snapshot, state)
-        self.assertEqual(ops[0]['expect'], 7)
-        self.assertEqual(ops[0]['value'], {'argv': ['python3', '/old/one.py'], 'enabled': False})
-        self.assertEqual(ops[1], {'op': 'delete', 'key': release.KEY, 'expect': 8})
-        snapshot['entries']['extension/one']['value']['argv'] = ['custom']
-        with self.assertRaisesRegex(release.Refused, 'customized'):
-            release.repin_ops(snapshot, state)
+    def test_path_repin_preserves_enabled_and_other_user_choices(self):
+        original = {'argv': ['python3', '/old/one.py'], 'enabled': False, 'description': 'custom label'}
+        target = {'argv': ['python3', '/new/one.py'], 'manifest': '/new/manifests/one.json'}
+        self.assertEqual(release.set_fields(original, target), dict(target, enabled=False, description='custom label'))
+        self.assertEqual(original['argv'], ['python3', '/old/one.py'])
 
 
 class ReviewRegressions(unittest.TestCase):
@@ -168,8 +162,9 @@ class ReviewRegressions(unittest.TestCase):
             state = Path(temporary)
             (state / 'workspace.json').write_text(json.dumps({'entries': {
                 release.INSTALL_KEY: {'version': 1, 'value': {'commit': 'old'}}}}))
-            with patch.dict(os.environ, {'VQRO_STATE_DIR': str(state)}):
-                release.offline_full_check()  # Read-only/offline recovery must not require the old executable.
+            with patch.object(release, 'Peer', side_effect=FileNotFoundError):
+                self.assertIsNone(full_install.stop_core(release, state / 'missing.sock'))
+            self.assertIn(release.INSTALL_KEY, json.loads((state / 'workspace.json').read_bytes())['entries'])
 
     def test_installer_hello_uses_the_same_owner_identity_as_tui(self):
         class Stream:
@@ -197,7 +192,7 @@ class ReviewRegressions(unittest.TestCase):
             def flush(self):
                 pass
             def readline(self, *_):
-                return b'{"jsonrpc":"2.0","id":1,"error":{"code":"conflict","message":"changed"}}\n'
+                return b'{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"data":{"kind":"conflict"},"message":"changed"}}\n'
         peer = object.__new__(release.Peer)
         peer.sequence = 0
         peer.stream = Stream()
@@ -234,6 +229,60 @@ class ReviewRegressions(unittest.TestCase):
                         release.remove_closure(path)
 
 
+class MaintenancePruneTests(unittest.TestCase):
+    def test_rename_recheck_restores_a_new_reference_and_refuses_retiring_lifetime(self):
+        for boundary in ('new_reference', 'retiring', 'other_writer', 'quiet'):
+            with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                parent = root / 'extension-releases'
+                parent.mkdir()
+                directories = []
+                for index in range(3):
+                    path = parent / str(index)
+                    path.mkdir()
+                    (path / 'entry.py').write_text('# snapshot\n')
+                    release.freeze(path, 'fixture')
+                    directories.append(path)
+                class FakePeer:
+                    hello = {'you': 'owner-client'}
+                    def call(self, method, params=None):
+                        if method == 'workspace.history':
+                            return {'txns': []}
+                        if method == 'client.list':
+                            return {'clients': [{'author': 'other'}] if boundary == 'other_writer' else []}
+                        snapshot = {'epoch': 'fixture', 'seq': 1, 'safe_mode': True, 'resources': {},
+                                    'providers': {}, 'extensions': {}}
+                        if boundary == 'retiring':
+                            snapshot['extensions'] = {'old': {'running': False, 'status': 'restarting'}}
+                        if boundary == 'new_reference' and list(parent.glob('.prune-*')):
+                            snapshot['seq'] = 2
+                            snapshot['entries'] = {'new': str(directories[0] / 'entry.py')}
+                        return snapshot
+                peer = FakePeer()
+                plan = release.prune_unreferenced(root / 'extensions', peer)
+                confirmation = 'DELETE ' + json.dumps(plan['candidates'])
+                try:
+                    with patch.object(release.sys.stdin, 'isatty', return_value=True), \
+                         patch('builtins.input', return_value=confirmation), patch.object(release.time, 'sleep'):
+                        if boundary == 'quiet':
+                            result = release.prune_unreferenced(root / 'extensions', peer, apply=True, quiescent=True)
+                            self.assertEqual(len(result['pruned']), 2)
+                            self.assertTrue(Path(result['receipt']).is_file())
+                        else:
+                            with self.assertRaises(release.Refused):
+                                release.prune_unreferenced(root / 'extensions', peer, apply=True, quiescent=True)
+                            self.assertTrue(all(path.exists() for path in directories))
+                            self.assertEqual(list(parent.glob('.prune-*')), [])
+                finally:
+                    for path in directories:
+                        if path.exists():
+                            release.remove_closure(path)
+
+    def test_apply_requires_explicit_maintenance_confirmation(self):
+        with self.assertRaisesRegex(release.Refused, 'confirm-quiescent'):
+            release.prune_unreferenced(Path('/not-used'), None, apply=True)
+
+
 class RetentionTests(unittest.TestCase):
     def test_history_resources_unicode_and_one_unused_backup_are_preserved(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -259,8 +308,9 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(peer.assert_limit, 500)
             self.assertTrue(directories[0].exists())
             self.assertTrue(directories[1].exists())
-            self.assertEqual(sum(path.exists() for path in directories[2:]), 1)
-            self.assertEqual(len(result['pruned']), 2)
+            self.assertTrue(all(path.exists() for path in directories))
+            self.assertEqual(len(result['candidates']), 2)
+            self.assertEqual(result['pruned'], [])
             for path in directories:
                 if path.exists():
                     release.remove_closure(path)

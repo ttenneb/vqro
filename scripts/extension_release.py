@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 import install_extensions as packages
 import install_extension_tests as suites
@@ -39,6 +41,13 @@ class Refused(ValueError):
 
 class Dispatched(RuntimeError):
     """A switch may have happened. Never turn this into a preflight refusal."""
+
+
+class Rejected(Refused):
+    """An explicit protocol rejection proves the transaction was not adopted."""
+    def __init__(self, error):
+        self.code = (error.get('data') or {}).get('kind', error.get('code'))
+        super().__init__(str(error))
 
 
 def require(condition, message):
@@ -104,7 +113,7 @@ def package(root, destination, bin_dir):
 
 class Peer:
     """One bounded, non-reconnecting owner connection; effects are sent once only."""
-    def __init__(self, endpoint):
+    def __init__(self, endpoint, *, identity=None):
         require(len(os.fsencode(endpoint)) <= 100, 'endpoint path exceeds portable Unix limit')
         self.socket = socket.socket(socket.AF_UNIX)
         self.socket.settimeout(10)
@@ -112,7 +121,7 @@ class Peer:
             self.socket.connect(str(endpoint))
             self.stream = self.socket.makefile('rwb')
             self.sequence = 0
-            self.hello = self.call('hello', {'client': 'extension-release'})
+            self.hello = self.call('hello', {'client': 'extension-release', 'identity': identity or {'kind': 'owner'}})
         except BaseException:
             self.socket.close()
             raise
@@ -129,7 +138,12 @@ class Peer:
             if reply.get('id') != self.sequence:
                 continue
             if 'error' in reply:
-                raise Refused(f'{method}: {reply["error"]}')
+                error = reply['error']
+                kind = (error.get('data') or {}).get('kind', error.get('code'))
+                if kind in {'conflict', 'invalid', 'forbidden', 'not_found', 'unsupported',
+                                         'too_large', 'stale_generation', 'overloaded'}:
+                    raise Rejected(error)
+                raise Dispatched(f'{method}: outcome not proven unadopted: {error}')
             return reply['result']
 
     def close(self):
@@ -163,20 +177,6 @@ def release_state(snapshot, baseline):
     require(state.get('baseline') == digest(encoded(baseline)),
             'release state does not match the qualified full-install baseline')
     return state
-
-
-def repin_ops(snapshot, state):
-    """Only exact installer-owned path fields are restored; preserve user enable/settings choices."""
-    ops = []
-    for name, pin in state['pins'].items():
-        row = entry(snapshot, 'extension/' + name)
-        require(isinstance(row['value'], dict) and fields(row['value']) == pin['to'],
-                f'{name}: release-pinned declaration was customized; resolve before a full install')
-        ops.append({'op': 'set', 'key': 'extension/' + name, 'expect': row['version'],
-                    'value': set_fields(row['value'], pin['from'])})
-    if entry(snapshot, KEY)['version']:
-        ops.append({'op': 'delete', 'key': KEY, 'expect': entry(snapshot, KEY)['version']})
-    return ops
 
 
 def freeze(directory, commit):
@@ -225,82 +225,61 @@ def standard_fields(spec, directory):
     return values
 
 
-def record_baseline(root, installed, bin_dir, source_commit, peer=None, *, qualified=True):
-    commit = clean_commit(root) if qualified else git(root, 'rev-parse', 'HEAD').decode().strip()
-    require(commit == source_commit, 'source commit differs from the pre-build commit')
-    require(peer is not None, 'baseline pinning requires a running installed core; no baseline recorded')
+def record_baseline(root, installed, bin_dir, source_commit, peer=None, *, qualified=True, physical=None):
+    if qualified:
+        require(clean_commit(root) == source_commit, 'source commit differs from the pre-build commit')
+    require(peer is not None and physical is not None, 'a validated new-core cutover is required before baseline recording')
     before = peer.call('workspace.snapshot')
+    require(peer.hello.get('principal') not in (None, 'undeclared', 'owner-unset'), 'workspace owner attribution is unavailable')
     previous = entry(before, INSTALL_KEY)['value'] or {'declarations': {}}
     state = entry(before, KEY)['value'] or {'pins': {}}
-    repin_ops(before, state)  # Refuse changed release-owned paths before staging.
-    binaries = binary_hashes(bin_dir)
-    closures = installed.parent / 'extension-releases'
-    packages.plain(closures)
-    closures.mkdir(exist_ok=True)
-    physical = Path(tempfile.mkdtemp(prefix='base-' + commit[:12] + '-', dir=closures))
-    dispatched = False
-    try:
-        package(root, physical, bin_dir)
-        require(tree_hash(installed) == tree_hash(physical),
-                'installed closure has missing, stale or modified files; no qualified baseline recorded')
-        declarations, ops = {}, []
-        defaults = json.loads((root / 'extensions/defaults.json').read_bytes())['extensions']
-        for spec in defaults:
-            if not any(arg.endswith('.py') for arg in spec['argv']):
-                continue
-            name = spec['name']
-            row = entry(before, 'extension/' + name)
-            if not isinstance(row['value'], dict):
-                continue  # Never recreate a declaration the human removed.
-            known = state['pins'].get(name, {}).get('to') or previous['declarations'].get(name)
-            known = known or standard_fields(spec, installed)
-            if fields(row['value']) != known:
-                continue  # Preserve custom, non-installer-owned declarations.
-            target = standard_fields(spec, physical)
-            target['manifest'] = str(physical / 'manifests' / (name + '.json'))
-            declarations[name] = target
+    declarations, ops = {}, []
+    for spec in json.loads((physical / 'defaults.json').read_bytes())['extensions']:
+        if not any(arg.endswith('.py') for arg in spec['argv']):
+            continue
+        name = spec['name']
+        row = entry(before, 'extension/' + name)
+        if not isinstance(row['value'], dict):
+            continue
+        target = standard_fields(spec, physical)
+        target['manifest'] = str(physical / 'manifests' / (name + '.json'))
+        known = [standard_fields(spec, installed), standard_fields(spec, physical), target,
+                 state['pins'].get(name, {}).get('to'), previous['declarations'].get(name)]
+        if fields(row['value']) not in known:
+            continue  # Keep customized declarations; they cannot use extension-only qualification.
+        declarations[name] = target
+        if fields(row['value']) != target:
             ops.append({'op': 'set', 'key': 'extension/' + name, 'expect': row['version'],
                         'value': set_fields(row['value'], target)})
-        require(declarations, 'no installer-qualified bundled declarations to pin')
-        baseline = {'v': 1, 'qualified': qualified, 'commit': commit, 'root': str(installed), 'binaries': binaries,
-                    'closure': tree_hash(installed), 'base_closure': str(physical),
-                    'base_hash': freeze(physical, commit), 'declarations': declarations}
-        if qualified:
-            require(clean_commit(root) == commit, 'checkout changed while recording baseline')
-        ops.append({'op': 'set', 'key': INSTALL_KEY, 'expect': entry(before, INSTALL_KEY)['version'], 'value': baseline})
-        if entry(before, KEY)['version']:
-            ops.append({'op': 'delete', 'key': KEY, 'expect': entry(before, KEY)['version']})
-        dispatched = True
-        peer.call('workspace.apply', {'ops': ops, 'note': 'pin full-install immutable extension baseline'})
-        fd, temporary = tempfile.mkstemp(prefix='.receipt-', dir=installed)
-        try:
-            with os.fdopen(fd, 'wb') as stream:
-                stream.write(encoded(baseline) + b'\n')
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, installed / RECEIPT)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
-        return baseline
-    except Exception as error:
-        if dispatched:
-            raise Dispatched(f'full baseline switch dispatched; inspect state; retained {physical}: {error}') from error
-        raise
+    baseline = {'v': 2, 'qualified': qualified, 'commit': source_commit, 'root': str(installed),
+                'binaries': binary_hashes(bin_dir), 'core_epoch': before['epoch'],
+                'base_closure': str(physical), 'base_hash': tree_hash(physical), 'declarations': declarations}
+    ops.append({'op': 'set', 'key': INSTALL_KEY, 'expect': entry(before, INSTALL_KEY)['version'], 'value': baseline})
+    if entry(before, KEY)['version']:
+        ops.append({'op': 'delete', 'key': KEY, 'expect': entry(before, KEY)['version']})
+    peer.call('workspace.apply', {'ops': ops, 'note': 'pin full-install immutable extension baseline'})
+    fd, temporary = tempfile.mkstemp(prefix='.receipt-', dir=installed.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(encoded(baseline) + b'\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, installed.parent / RECEIPT)
     finally:
-        if not dispatched:
-            remove_closure(physical)
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return baseline
 
 
 def read_baseline(installed, bin_dir):
-    path = installed / RECEIPT
+    path = installed.parent / RECEIPT
     packages.plain(path)
     require(path.is_file(), 'no qualified installed baseline; run an approved normal full install first')
     baseline = json.loads(path.read_bytes())
-    require(baseline.get('v') == 1 and baseline.get('root') == str(installed), 'invalid baseline identity')
+    require(baseline.get('v') == 2 and baseline.get('root') == str(installed), 'invalid baseline identity')
     require(baseline.get('qualified') is True, 'full-install source was dirty/unqualified; a clean approved full install is required')
     require(baseline['binaries'] == binary_hashes(bin_dir), 'installed binary bytes changed since baseline')
-    require(baseline['closure'] == tree_hash(installed), 'installed extension closure changed since baseline')
+    require(str(installed.resolve()) == baseline['base_closure'], 'installed extension pointer changed since baseline')
     require(baseline['base_hash'] == tree_hash(Path(baseline['base_closure'])), 'immutable baseline closure changed')
     return baseline
 
@@ -387,7 +366,7 @@ def qualification(root, old, new):
 
 def private_load(binary, staged, affected):
     # Short socket path independent of a potentially deep install root; private HOME/providers.
-    with tempfile.TemporaryDirectory(prefix='vqr-', dir=str(Path.home())) as temporary:
+    with tempfile.TemporaryDirectory(prefix='vqr-') as temporary:
         root = Path(temporary)
         endpoint = root / 'p.sock'
         env = {key: os.environ[key] for key in ('PATH',) if key in os.environ}
@@ -412,13 +391,14 @@ def private_load(binary, staged, affected):
                         require(all(not facts[name].get('failure') and not facts[name].get('crashes_total') for name in affected),
                                 'affected extension failed private startup')
                         commands = {command['name'] for command in peer.call('workspace.snapshot')['commands']}
-                        if all(facts[name]['running'] for name in affected) and all(
-                                command in commands for name in affected for command in
-                                (facts[name].get('manifest') or {}).get('contributes', {}).get('commands', [])):
+                        missing = [command for name in affected for command in
+                                   (facts[name].get('manifest') or {}).get('contributes', {}).get('commands', [])
+                                   if re.fullmatch(r'[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+', command) and command not in commands]
+                        if all(facts[name]['running'] for name in affected) and not missing:
                             break
                         time.sleep(0.05)
                     else:
-                        raise Refused('private extension startup/command registration did not qualify')
+                        raise Refused(f'private extension startup/command registration did not qualify; missing={missing}')
                     peer.call('core.shutdown')
                 child.wait(timeout=5)
             finally:
@@ -436,6 +416,8 @@ def release(root, installed, bin_dir, endpoint):
     baseline = read_baseline(installed, bin_dir)
     with Peer(endpoint) as peer:
         before = peer.call('workspace.snapshot')
+        require(before['epoch'] == baseline['core_epoch'], 'core restarted since full qualification; qualify a new full install')
+        require(peer.hello.get('principal') not in (None, 'undeclared', 'owner-unset'), 'workspace owner attribution is unavailable')
         require(entry(before, INSTALL_KEY)['value'] == baseline,
                 'running workspace baseline differs from installed receipt (Undo or incomplete full install); qualify a full install first')
         state = release_state(before, baseline)
@@ -495,12 +477,15 @@ def release(root, installed, bin_dir, endpoint):
                     'restarted': bool(old['running'] and new['running'] and old['generation'] != new['generation']),
                     'running': new['running'], 'status': new['status'], 'failure': new.get('failure'),
                     'observation': 'supervisor process facts, not native agent completion'}
-            report['undo'] = 'Undo returns to the previous extension version; retained closures remain available.'
-            try:
-                report['retention'] = prune_unreferenced(installed, peer)
-            except (ValueError, OSError, KeyError) as error:
-                report['retention'] = {'warning': f'pruning not qualified; old closures retained: {error}'}
+            report['undo'] = 'Owner Undo returns to the previous extension version; retained closures remain available.'
+            report['explicit_revert'] = {'method': 'workspace.revert', 'params': {'txn': result['txn']}}
+            report['unit_evidence'] = {'applicable_to_released_extensions': False,
+                'covers': 'BASELINE version until the next full install', 'affected': sorted(affected)}
+            report['retention'] = retention_summary(installed)
             return report
+        except Rejected:
+            dispatched = False
+            raise
         except Exception as error:
             if dispatched:
                 raise Dispatched(f'switch dispatched; outcome may be partial/indeterminate: {error}; closure retained at {staged}') from error
@@ -510,54 +495,128 @@ def release(root, installed, bin_dir, endpoint):
                 remove_closure(staged)
 
 
-def prune_unreferenced(installed, peer):
-    """Keep all current/history/resource references and ONE additional unused backup.
+def retention_summary(installed):
+    directories, allocated = [], 0
+    for kind in ('extension-releases', 'install-backups'):
+        parent = installed.parent / kind
+        packages.plain(parent)
+        if not parent.exists():
+            continue
+        for directory in parent.iterdir():
+            packages.plain(directory)
+            if not directory.is_dir():
+                continue
+            directories.append(str(directory))
+            for path in directory.rglob('*'):
+                packages.plain(path)
+                if path.is_file():
+                    info = path.stat()
+                    allocated += getattr(info, 'st_blocks', (info.st_size + 511) // 512) * 512
+    return {'automatic_pruning': False, 'retained_directory_count': len(directories),
+            'allocated_bytes': allocated, 'directories': sorted(directories)}
 
-    Unknown or modified trees are never deleted. The bounded history is requested
-    in full (core horizon: 500 records); it is not inferred from recent activity.
-    """
+
+def prune_unreferenced(installed, peer, *, apply=False, quiescent=False):
+    """An explicit dry-run plan; observation is not a reference-admission fence."""
+    require(not apply or quiescent, '--apply requires --confirm-quiescent and an operator-confirmed maintenance exclusion')
     parent = installed.parent / 'extension-releases'
     if not parent.exists():
-        return {'pruned': [], 'kept': []}
+        return {'dry_run': True, 'pruned': [], 'candidates': [], 'kept': []}
     references = encoded({'snapshot': peer.call('workspace.snapshot'),
                           'history': peer.call('workspace.history', {'limit': 500})})
-    unused, kept, pruned = [], [], []
+    unused, kept = [], []
     for directory in sorted(parent.iterdir()):
         packages.plain(directory)
         marker = directory / CLOSURE_RECEIPT
-        if not directory.is_dir() or not marker.is_file():
+        if directory.name.startswith('.prune-') or not directory.is_dir() or not marker.is_file():
             kept.append({'path': str(directory), 'why': 'unqualified tree; manual inspection required'})
         elif encoded(str(directory))[1:-1] in references:
             kept.append({'path': str(directory), 'why': 'current declaration, resource or Undo history reference'})
         else:
             proof = json.loads(marker.read_bytes())
             if proof.get('v') != 1 or proof.get('hash') != tree_hash(directory):
-                kept.append({'path': str(directory), 'why': 'closure bytes changed; manual inspection required'})
+                kept.append({'path': str(directory), 'why': 'modified tree; manual inspection required'})
             else:
                 unused.append(directory)
     unused.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
-    for index, directory in enumerate(unused):
-        if index == 0:
-            kept.append({'path': str(directory), 'why': 'one unreferenced previous backup'})
-        else:
-            # Refresh before each removal: a just-created history/resource reference
-            # is a reason to retain, never an excuse to delete an active tree.
-            latest = encoded({'snapshot': peer.call('workspace.snapshot'),
-                              'history': peer.call('workspace.history', {'limit': 500})})
-            if encoded(str(directory))[1:-1] in latest:
-                kept.append({'path': str(directory), 'why': 'new reference observed before pruning'})
-                continue
-            remove_closure(directory)
-            pruned.append(str(directory))
-    return {'pruned': pruned, 'kept': kept}
+    if unused:
+        kept.append({'path': str(unused.pop(0)), 'why': 'one unreferenced previous backup'})
+    result = {'dry_run': not apply, 'pruned': [], 'candidates': [str(path) for path in unused], 'kept': kept,
+              'warning': 'No automatic reference fence: destructive pruning relies on the explicitly confirmed maintenance exclusion.'}
+    if not apply or not unused:
+        return result
+    require(sys.stdin.isatty(), 'destructive pruning requires a human terminal and typed confirmation')
+    confirmation = 'DELETE ' + json.dumps(result['candidates'])
+    require(input('No concurrent writers or external/retiring lifetimes may use these closures.\nType exactly: '
+                  + confirmation + '\n> ') == confirmation, 'prune confirmation did not match; nothing renamed')
+    before = maintenance_snapshot(peer)
+    time.sleep(2.1)  # Existing supervisor stop/reap bound; never stop a lifetime here.
+    current = maintenance_snapshot(peer)
+    require((before['epoch'], before['seq']) == (current['epoch'], current['seq']),
+            'workspace changed during maintenance observation; pruning refused')
+    receipt_dir = installed.parent / 'prune-receipts'
+    packages.plain(receipt_dir)
+    receipt_dir.mkdir(mode=0o700, exist_ok=True)
+    receipt = receipt_dir / (uuid.uuid4().hex + '.json')
+    result['receipt'] = str(receipt)
+    renamed = []
+    try:
+        for directory in unused:
+            latest = maintenance_snapshot(peer)
+            refs = encoded({'snapshot': latest, 'history': peer.call('workspace.history', {'limit': 500})})
+            require((latest['epoch'], latest['seq']) == (current['epoch'], current['seq'])
+                    and encoded(str(directory))[1:-1] not in refs, 'new writer/reference observed before rename')
+            quarantine = parent / ('.prune-' + uuid.uuid4().hex)
+            directory.rename(quarantine)
+            renamed.append((directory, quarantine))
+            result['renamed_aside'] = [{'from': str(a), 'to': str(b)} for a, b in renamed]
+            write_json(receipt, result)
+        latest = maintenance_snapshot(peer)
+        refs = encoded({'snapshot': latest, 'history': peer.call('workspace.history', {'limit': 500})})
+        require((latest['epoch'], latest['seq']) == (current['epoch'], current['seq'])
+                and all(encoded(str(path))[1:-1] not in refs for pair in renamed for path in pair),
+                'new writer/reference observed after rename; restoring candidates')
+        for directory, quarantine in renamed:
+            remove_closure(quarantine)
+            result['pruned'].append(str(directory))
+            write_json(receipt, result)
+        return result
+    except Exception as error:
+        for original, quarantine in renamed:
+            if quarantine.exists() and not original.exists():
+                quarantine.rename(original)
+        result['error'] = str(error)
+        write_json(receipt, result)
+        if result['pruned']:
+            raise Dispatched(f'pruning stopped after partial deletion; inspect receipt {receipt}: {error}') from error
+        raise Refused(f'pruning refused; renamed candidates restored; receipt {receipt}: {error}') from error
 
 
-def offline_full_check():
-    state = Path(os.environ.get('VQRO_STATE_DIR', Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'vqro'))
-    workspace = state / 'workspace.json'
-    require(not workspace.exists() or not any(key in json.loads(workspace.read_bytes()).get('entries', {})
-                                              for key in (KEY, INSTALL_KEY)),
-            'stopped core has release/baseline pins; start the installed core before a full install')
+def maintenance_snapshot(peer):
+    snapshot = peer.call('workspace.snapshot')
+    require(snapshot.get('safe_mode') is True, 'destructive pruning requires safe mode')
+    require(not snapshot.get('resources'), 'external resource lifetimes are visible; pruning refused')
+    require(all(not facts.get('running') and facts.get('status') not in ('starting', 'restarting')
+                for facts in snapshot.get('extensions', {}).values()), 'active or retiring extension lifetime visible')
+    require(all(facts.get('state') == 'disconnected' for facts in snapshot.get('providers', {}).values()),
+            'external provider lifetime visible')
+    clients = peer.call('client.list')['clients']
+    require(all(client.get('author') == peer.hello['you'] for client in clients),
+            'another client/workspace writer is visible; pruning refused')
+    return snapshot
+
+
+def write_json(destination, value):
+    fd, temporary = tempfile.mkstemp(prefix='.receipt-', dir=destination.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(encoded(value) + b'\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def endpoint_default():
@@ -568,63 +627,47 @@ def endpoint_default():
 
 
 def main():
-    if len(sys.argv) >= 3 and sys.argv[1] == '--lock-run':
-        # Hold one advisory install lock across the normal shell build/copy/switch,
-        # or extension-only release. No separate process supervisor or replay.
-        destination = Path.home() / '.local/share/vqro'
-        packages.plain(destination)
-        destination.mkdir(parents=True, exist_ok=True)
-        lock = destination / '.install.lock'
-        packages.plain(lock)
-        with lock.open('a') as stream:
-            fcntl.flock(stream, fcntl.LOCK_EX)
-            env = dict(os.environ, VQRO_INSTALL_LOCKED='1')
-            return subprocess.run(['sh', *sys.argv[2:]], env=env).returncode
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed', type=Path, default=Path.home() / '.local/share/vqro/extensions')
     parser.add_argument('--bin-dir', type=Path, default=Path.home() / '.local/bin')
     parser.add_argument('--socket', type=Path, default=endpoint_default())
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--record-baseline', action='store_true')
-    mode.add_argument('--full-check', action='store_true')
-    mode.add_argument('--full-reconcile', action='store_true')
-    parser.add_argument('--source-commit')
-    parser.add_argument('--unqualified', action='store_true', help=argparse.SUPPRESS)
+    mode.add_argument('--full', action='store_true')
+    mode.add_argument('--prune', action='store_true')
+    parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--confirm-quiescent', action='store_true')
     args = parser.parse_args()
     installed, bin_dir = Path(os.path.abspath(args.installed)), Path(os.path.abspath(args.bin_dir))
+    if (args.apply or args.confirm_quiescent) and not args.prune:
+        parser.error('--apply/--confirm-quiescent are only valid with --prune')
+    if os.environ.get('VQRO_INSTALL_LOCKED') != '1':
+        packages.plain(installed.parent)
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        lock = installed.parent / '.install.lock'
+        packages.plain(lock)
+        with lock.open('a') as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | (fcntl.LOCK_NB if args.prune else 0))
+            except BlockingIOError:
+                print('extension-release: another install/release is in progress; pruning refused', file=sys.stderr)
+                return 1
+            env = dict(os.environ, VQRO_INSTALL_LOCKED='1')
+            return subprocess.run([sys.executable, __file__, *sys.argv[1:]], env=env).returncode
     dispatched = False
     try:
-        if args.record_baseline:
-            if not args.socket.exists():
-                offline_full_check()
-                print('dev-install: no running core to pin; start the UI and repeat the approved full install to qualify extension-only releases')
-                return 0
+        if args.full:
+            import full_install
+            print(json.dumps(full_install.run(sys.modules[__name__], ROOT, installed, bin_dir, args.socket), indent=2))
+        elif args.prune:
             with Peer(args.socket) as peer:
-                baseline = record_baseline(ROOT, installed, bin_dir, args.source_commit, peer,
-                                           qualified=not args.unqualified)
-                try:
-                    retention = prune_unreferenced(installed, peer)
-                except (ValueError, OSError, KeyError) as error:
-                    retention = {'warning': f'pruning unavailable; old closures retained: {error}'}
-                print(json.dumps({'baseline': baseline, 'retention': retention}, indent=2))
-        elif args.full_reconcile or args.full_check:
-            if not args.socket.exists():
-                # Never edit protected workspace state offline.
-                offline_full_check()
-                return 0
-            with Peer(args.socket) as peer:
-                snapshot = peer.call('workspace.snapshot')
-                state = entry(snapshot, KEY)['value']
-                if state is not None:
-                    ops = repin_ops(snapshot, state)
-                    if args.full_reconcile:
-                        dispatched = True
-                        print(json.dumps(peer.call('workspace.apply', {'ops': ops, 'note': 'restore full-install extension paths'})))
+                print(json.dumps(prune_unreferenced(installed, peer, apply=args.apply,
+                                                  quiescent=args.confirm_quiescent), indent=2))
         else:
             report = release(ROOT, installed, bin_dir, args.socket)
             print(json.dumps(report, indent=2))
             print('Only the listed supervised declarations were switched; core and UI connections were not restarted.')
-            print('Notice arms may be revoked; testing may need to run again. Existing bridges keep their loaded image; new launches use the selected assets. No agent input is replayed.')
+            print('Notice arms may be revoked. Installed test.unit still tests the BASELINE version of released extensions until the next full install; that evidence is NOT APPLICABLE to the released versions.')
+            print('Existing bridges keep their loaded image; new launches use selected assets. No agent input is replayed.')
     except Dispatched as error:
         print(f'extension-release: {error}; inspect state before retrying; nothing replayed', file=sys.stderr)
         return 1
