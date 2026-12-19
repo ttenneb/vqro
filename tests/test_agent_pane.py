@@ -1402,9 +1402,10 @@ class AgentPane(unittest.TestCase):
         self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: show", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "History label: shown", "Senders: all",
                                                          "Summary: time, tokens, tools",
                                                          "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
-                                                         "Bridge terminal (pi-bridge-1)", "Stop agent…"])
+                                                         "Bridge terminal (pi-bridge-1)", "Restart agent…", "Stop agent…"])
         self.core.calls.clear()
-        bridge, stop = gear[-2], gear[-1]
+        bridge, restart, stop = gear[-3:]
+        self.assertEqual(restart['command'], 'agents.restart')
         self.assertEqual(self.core.handlers[bridge["command"]](dict(bridge["args"]))["client"], {"close": True})
         self.assertEqual(self.core.calls[-1], ("tabs.show", {"resource": "r9"}))
         reply = self.core.handlers[stop["command"]](dict(stop["args"]))

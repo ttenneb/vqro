@@ -38,7 +38,7 @@ class AgentPaneMenu(unittest.TestCase):
 
     def test_order_group_mouse_only_and_answer_is_never_offered(self):
         menu = self.menu()
-        self.assertEqual([m['label'] for m in menu], ['Abort', 'Clear queue', 'Stop agent…', 'Agent settings…', 'Pane options…'])
+        self.assertEqual([m['label'] for m in menu], ['Abort', 'Clear queue', 'Restart agent…', 'Stop agent…', 'Agent settings…', 'Pane options…'])
         self.assertTrue(all(m.get('group') == 'agent' for m in menu))
         self.assertTrue(all('input' not in m and m.get('args') == {'resource': 'r2'} for m in menu))
         self.assertTrue(all(set(m['when']) <= {'resource', 'resource_kind', 'live', 'menu.agent_working', 'menu.agent_queued'} for m in menu))
