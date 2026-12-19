@@ -167,7 +167,7 @@ async def run(args):
             # Evict replay contents through the existing record-count horizon, not a private hook.
             mark("evict_replay")
             for index in range(10_010):
-                await control.call("notify", {"text": f"synthetic replay eviction {index}"})
+                await control.call("ui.notify", {"text": f"synthetic replay eviction {index}"})
             mark("idle_cleared")
             await asyncio.sleep(8)
             (root / "state" / "probe-trim").touch()
