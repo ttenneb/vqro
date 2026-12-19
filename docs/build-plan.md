@@ -1110,3 +1110,7 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - RED-first policy tests exercise missing/stale arguments, grouped trees, selection, empty-source recovery,
   conflicts and no uncertain replay. Private workspace e2e checks real-core attribution and atomic Undo.
   Arguments and checked example: `recipes/move-tab-workspace.md`.
+- Startup qualification fix: contribute the concrete `view/tabs-empty` declaration with ordinary extension
+  content, like `view/tabs-settings`; no lazy creation in a move. Standalone bundled Integration and a startup
+  unit regression first reproduced the missing provided view. Moves/Undo now change only the two layouts;
+  replacement recognition includes the contribution's SDK-added owner metadata.

@@ -72,6 +72,14 @@ class TabWorkspaceMove(unittest.TestCase):
         self.assertEqual(self.core.entries, before, "a rejected move has no partial changes")
         self.assertFalse([c for c in self.core.calls if c[0].startswith("resource.")])
 
+    def test_declared_recovery_view_exists_at_startup_without_a_move(self):
+        value = self.core.value("view/tabs-empty")
+        self.assertIsNotNone(value, "a concrete manifest-declared view must be contributed at startup")
+        self.assertEqual(value, dict(self.module["EMPTY_PANEL"], owner=self.core.name))
+        self.assertEqual(value["items"][-1]["command"], "tabs.open")
+        self.assertFalse([c for c in self.core.calls if c[0].startswith("resource.")])
+        self.assertFalse(self.core.transactions, "startup contributes the view before any move transaction")
+
     def test_complete_multiview_tab_moves_once_with_both_versions_and_one_undo(self):
         before = copy.deepcopy(self.core.entries)
         source_tab = copy.deepcopy(self.source["children"][1]["tabs"][0])
@@ -112,7 +120,10 @@ class TabWorkspaceMove(unittest.TestCase):
         root["children"][1] = group(tab("one", leaf("a")))
         self.core.apply([{"op": "set", "key": "layout/main", "value": root}], "one tab")
         self.core.transactions.clear()
+        recovery = copy.deepcopy(self.core.entries["view/tabs-empty"])
         self.move()
+        self.assertEqual({op["key"] for op in self.core.transactions[0][1]}, {"layout/main", "layout/other"})
+        self.assertEqual(self.core.entries["view/tabs-empty"], recovery, "moves never rewrite startup content")
         source = self.root()
         self.assertEqual(source["sizes"], root["sizes"])
         self.assertEqual(source["children"][0], leaf("side"))
@@ -121,7 +132,7 @@ class TabWorkspaceMove(unittest.TestCase):
         self.assertEqual(remaining["active"], 0)
         self.assertEqual(remaining["tabs"][0]["node"], leaf("tabs-empty"))
         self.assertIsNotNone(self.core.value("view/tabs-empty"))
-        self.assertEqual(len(self.core.transactions), 1, "recovery view and both layouts are one undo unit")
+        self.assertEqual(len(self.core.transactions), 1, "both layouts are one undo unit; recovery is startup content")
         self.assertFalse([c for c in self.core.calls if c[0].startswith("resource.")])
         self.core.invoke("tabs.show", {"view": "new", "context": {"layout": "main"}})
         remaining = self.root()["children"][1]

@@ -132,6 +132,9 @@ def main():
         def resources():
             return {r["id"]: r for r in snap()["resources"]}
 
+        recovery = wait(lambda: client.call("workspace.get", {"key": "view/tabs-empty"}), "tabs recovery view contributed at startup")
+        assert recovery["value"]["owner"] == "tabs" and recovery["value"]["kind"] == "panel", recovery
+        checks.append("concrete tabs recovery view exists at startup, before any workspace move")
         a, b = str(root/"a"), str(root/"b")
         # Before any workspace: an ordinary tab lands in main.
         client.run("tabs.open")
@@ -215,8 +218,8 @@ def main():
             moved = client.run("tabs.move_to_workspace", **args)
             assert active() == before_active and set(resources()) == resource_ids
             last = next(t for t in client.call("workspace.history", {"limit": 20})["txns"] if t["id"] == moved["txn"])
-            expected_keys = {source_key, dest_key} | ({"view/tabs-empty"} if whole_group else set())
-            assert {c["key"] for c in last["changes"]} == expected_keys, last
+            assert {c["key"] for c in last["changes"]} == {source_key, dest_key}, last
+            assert client.call("workspace.get", {"key": "view/tabs-empty"}) == recovery, "move never rewrites recovery declaration"
             assert last["principal"] == "owner" and last["actor"] == "extension:tabs", last
             dest_tabs = next(n for n in walk(entry(dest_key)) if "tabs" in n)
             expected = at(before_source, path) if whole_group else at(before_source, path)["tabs"][0]["node"]
@@ -225,6 +228,7 @@ def main():
                 assert at(entry(source_key), path)["tabs"][0]["node"] == {"view": "tabs-empty"}
             client.run("vqro.revert")
             assert entry(source_key) == before_source and entry(dest_key) == before_dest
+            assert client.call("workspace.get", {"key": "view/tabs-empty"}) == recovery, "one Undo preserves startup recovery view"
             stale = client.call("command.invoke", {"name": "tabs.move_to_workspace", "args": args}, ok=False)
             assert stale["error"]["data"]["kind"] == "conflict", stale
             assert entry(source_key) == before_source and entry(dest_key) == before_dest

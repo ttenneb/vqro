@@ -45,14 +45,15 @@ If removing the last tab or a whole group, it leaves a valid recovery tab in the
 (including panels and split sizes), using a `tabs-empty` recovery panel with **Open a new tab**.
 This is intentionally distinct from initial Scratch: it must not trigger automatic first-shell startup
 and overwrite the move's Undo versions. Recovery remains reachable without any execution backend.
-The next tab opened/shown there replaces that known placeholder. A missing recovery declaration is
-created in the same transaction, not a separate Undo.
+The next tab opened/shown there replaces that known placeholder. Like `tabs-settings`, this concrete
+manifest-declared recovery view is contributed at extension startup. Moves only reference it; they
+never create or rewrite it.
 
 At most three CAS attempts reload state and rebuild both writes. The same source tab/group must
 still be at the selected path/index; a concurrent reorder never moves its replacement. Exhausted
 conflicts report **nothing moved**. Other errors (including uncertain durability/acknowledgement) are
 not retried and do not claim nothing moved: inspect snapshot/history rather than replaying the command.
 
-**Undo once** reverts both layout values and any newly created recovery declaration together. Existing
-view declarations and running resources are untouched. Private real-core coverage of tab/group moves,
+**Undo once** reverts both layout values together. The startup recovery view, other existing view
+declarations and running resources are untouched. Private real-core coverage of tab/group moves,
 CAS versions, attribution, stale selection and single-step Undo is in `tests/e2e_workspace_tabs.py`.

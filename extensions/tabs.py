@@ -291,7 +291,7 @@ EMPTY_PANEL = {"kind": "panel", "title": "No tabs", "items": [
 def append_tab(tabs, tab):
     """An empty-source recovery tab is not user content; the next new tab replaces it."""
     tabs["tabs"] = [t for t in tabs["tabs"] if not (
-        t["node"] == {"view": "tabs-empty"} and ext.value("view/tabs-empty") == EMPTY_PANEL)]
+        t["node"] == {"view": "tabs-empty"} and ext.value("view/tabs-empty") == dict(EMPTY_PANEL, owner=ext.name))]
     tabs["tabs"].append(tab)
     tabs["active"] = len(tabs["tabs"]) - 1
 
@@ -374,8 +374,6 @@ def move_to_workspace(args):
             source_version = ext.version(key)
             dest = copy.deepcopy(ext.value(destination_key))
             dest_version = ext.version(destination_key)
-            recovery = ext.value("view/tabs-empty")
-            recovery_version = ext.version("view/tabs-empty")
         source_tabs = node_at(source, ctx["tab_path"]) if source is not None else None
         current = source_tabs if moving_group else ((source_tabs or {}).get("tabs") or [])[index:index + 1]
         expected = selected if moving_group else [selected]
@@ -404,8 +402,6 @@ def move_to_workspace(args):
         append_tab(destination_tabs, moved)
         ops = [{"op": "set", "key": key, "value": source, "expect": source_version},
                {"op": "set", "key": destination_key, "value": dest, "expect": dest_version}]
-        if needs_recovery and recovery is None:
-            ops.insert(0, {"op": "set", "key": "view/tabs-empty", "value": EMPTY_PANEL, "expect": recovery_version})
         return ext.apply(ops, "tabs: move to workspace")
 
     try:
@@ -569,6 +565,7 @@ def tab_set(args):
 
 ext.contribute({
     "view/tabs-settings": {"kind": "panel", "title": "Tabs", "items": []},
+    "view/tabs-empty": EMPTY_PANEL,
     # An icon alone: the label stays empty so a set's `add` glyph replaces the `+`.
     "menu/tabs.new": {"where": "tabbar", "label": "", "icon": {"name": "add", "text": "+"}, "command": "tabs.open", "order": 0},
     # Right-click menus hold only what the mouse can finish (human feedback batch 5): renaming stays on the r key.
