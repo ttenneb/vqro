@@ -282,7 +282,8 @@ class E2E:
                 assert last.get('delivery') == delivery, last
                 self.log.append({'later_delivery_evidence': last, 'allowed_stages': list(stages)})
                 return last
-            left = max(0, end - time.monotonic())
+            left = end - time.monotonic()
+            assert left > 0, ('later exact delivery receipt deadline', delivery, stages, last)
             with observer.cv:
                 # Check a generation from BEFORE lookup: an event racing its reply is not lost.
                 assert observer.cv.wait_for(lambda: sum(observer.counts.values()) > generation, left), (

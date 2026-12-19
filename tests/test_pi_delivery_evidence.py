@@ -34,6 +34,15 @@ class DeliveryEvidence(unittest.TestCase):
             self.test.wait_delivery_receipt(self.observer, 'r2', 'd1')
         self.assertEqual(self.test.log, [])
 
+    def test_continuous_unrelated_events_cannot_extend_the_observation_deadline(self):
+        def lookup(*args, **kwargs):
+            self.observer.counts['other-view'] += 1
+            return {'data': {'delivery': 'd1', 'stage': 'recorded'}}
+        self.test.invoke = Mock(side_effect=lookup)
+        with patch('pi_provider_e2e.time.monotonic', side_effect=[0, 16]), self.assertRaises(AssertionError):
+            self.test.wait_delivery_receipt(self.observer, 'r2', 'd1')
+        self.assertEqual(self.test.invoke.call_count, 1)
+
     def test_other_delivery_cannot_satisfy_the_probe(self):
         self.test.invoke = Mock(return_value={'data': {'delivery': 'other', 'stage': 'inserted'}})
         with self.assertRaises(AssertionError):
