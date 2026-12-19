@@ -339,6 +339,25 @@ async fn explicit_native_prompt_command_shares_start_gate_and_returns_only_local
     dispose(&shared,&provider).await;
 }
 #[tokio::test]
+async fn restart_ack_keeps_start_and_configuration_admission_closed_until_owned_exit(){
+    let root=tempfile::tempdir().unwrap();let (shared,provider,_core)=fixture(root.path(),true).await;
+    let metadata=json!({"sessionId":"fixture","sessionFile":"/fake/history","isStreaming":false,"isCompacting":false,
+        "model":{"id":"m","provider":"p"},"thinkingLevel":"high"});
+    {let event=native::Event::Record(json!({"type":"response","command":"get_state","success":true,"data":metadata}));
+        let mut agent=shared.agent.lock().unwrap();agent.signals.observe(&event);agent.observe(&event);agent.queue=Some(json!([]));}
+    let args={let agent=shared.agent.lock().unwrap();json!({"v":0,"caps_rev":agent.caps()["rev"],"epoch":agent.epoch(),"guard":{"session":"fixture"},
+        "args":json!({"session":"fixture","file":"/fake/history","model":"m","provider":"p","thinking":"high"}).to_string()})};
+    let result=restart::dispatch(&shared,&args,Instant::now()+Duration::from_secs(2)).await.unwrap();
+    assert!(matches!(result,Outcome::Accepted(_)),"slash command ACK is not an exit observation");
+    assert!(shared.agent.lock().unwrap().configuration.pending);
+    assert!(shared.starts.get().unwrap().session_guard().is_err(),"no new prompt may race credential settling");
+    let admission=shared.starts.get().unwrap().admit(json!({"message":"must not be sent"}),Instant::now()+Duration::from_secs(1),Arc::new(|_,_|{})).await;
+    assert!(matches!(admission,Admission::Refused(_)));
+    let ledger=std::fs::read_to_string(root.path().join("ledger")).unwrap();
+    assert!(!ledger.contains("must not be sent"));assert_eq!(ledger.lines().count(),1);
+    dispose(&shared,&provider).await;
+}
+#[tokio::test]
 async fn setter_ack_without_matching_readback_is_only_accepted_and_waits_for_core_fence(){
     let root=tempfile::tempdir().unwrap();std::fs::write(root.path().join("go"),"").unwrap();let (shared,provider,mut core)=fixture(root.path(),false).await;
     let (s,p)=(shared.clone(),provider.clone());let task=tokio::spawn(async move{configure(&s,&p,&json!({"id":"steering_mode","value":"all"}),Instant::now()+Duration::from_secs(3)).await});

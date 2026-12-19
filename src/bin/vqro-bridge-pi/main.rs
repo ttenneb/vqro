@@ -17,6 +17,7 @@ mod testing;
 mod termination;
 mod diagnostics;
 mod account_alias;
+mod restart;
 #[cfg(test)]
 mod error_episode_tests;
 #[path="../launcher_account/mod.rs"]
@@ -531,6 +532,7 @@ async fn command(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Ins
         if !agent.facts(&shared.provider_name,&shared.cwd)["data"]["agent"]["commands"].as_array().is_some_and(|rows|rows.iter().any(|row|row["name"]==name)){return rejected("unsupported","command is not currently advertised");}
         match agent.commands.prepare(name,args.get("args")){Ok(prepared)=>prepared,Err(error)=>return rejected(error.kind,error.message)}
     };
+    if name=="vqro-restart-quiesce" {return restart::dispatch(shared,args,deadline).await;}
     match prepared{
         commands::Prepared::NewSession=>session_new(shared,provider,&json!({"action":"new"}),deadline,true).await,
         commands::Prepared::Rpc{name,command,args}=>{

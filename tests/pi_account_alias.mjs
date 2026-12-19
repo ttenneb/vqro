@@ -78,6 +78,19 @@ good.setPending(false);good.handlers.agent_start({},good.context);
 await command.handler(JSON.stringify(stopRequest),good.context);assert.equal(good.stops,1);
 good.context.model={...physical,api:'pi-virtual'};
 await command.handler(JSON.stringify(stopRequest),good.context);assert.equal(good.stops,1);
+// Ordinary restart does not need a preceding error or a configured account alias.
+const restart=fixture({raw:null});await restart.handlers.session_start({},restart.context);
+const restartCommand=restart.commands['vqro-restart-quiesce'];
+assert.ok(restartCommand,'idle restart quiesce must be advertised');
+const restartRequest={session,file:'/synthetic/native-history.jsonl',provider:physical.provider,model:physical.id,thinking:'high'};
+for(const change of [{session:'different'},{file:'/different'},{model:'different'},{provider:'different'},{thinking:'low'},{extra:true}]) {
+  await restartCommand.handler(JSON.stringify({...restartRequest,...change}),restart.context);assert.equal(restart.stops,0);
+}
+restart.setIdle(false);await restartCommand.handler(JSON.stringify(restartRequest),restart.context);assert.equal(restart.stops,0);
+restart.setIdle(true);restart.setPending(true);await restartCommand.handler(JSON.stringify(restartRequest),restart.context);assert.equal(restart.stops,0);
+restart.setPending(false);await restartCommand.handler(JSON.stringify(restartRequest),restart.context);assert.equal(restart.stops,1);
+assert.equal(restart.handlers.input({},restart.context).action,'handled','quiescing fences new input while shutdown settles');
+await restartCommand.handler(JSON.stringify(restartRequest),restart.context);assert.equal(restart.stops,1,'one native shutdown request');
 assert.throws(()=>accountMetadata(JSON.stringify({...record,secret:'never allowed'})));
 assert.throws(()=>accountMetadata(JSON.stringify({...record,label:'\ud800'})));
 console.log('PASS native account extension API fakes: alias startup, no-auth failure, broken UI, login-only, virtual unavailable, restored metadata, input fence, quiescent exact-session shutdown, strict metadata');

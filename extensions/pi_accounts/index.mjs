@@ -24,6 +24,7 @@ export default function accountExtension(pi) {
   let ready = false;
   let loginOnly = false;
   let failed = false;
+  let quiescing = false;
   let latestErrorTimestamp;
   // Metadata only, never history contents. New work invalidates the old error
   // before a quiescent shutdown can act on it, even within one adapter epoch.
@@ -50,7 +51,7 @@ export default function accountExtension(pi) {
     const declared = pi.getFlag('vqro-account') !== undefined;
     const bound = (!declared && !account) || (ready && (loginOnly || (account
       && ctx.model?.provider === account.native_provider && ctx.model?.api !== 'pi-virtual')));
-    if (failed || !bound) {
+    if (failed || quiescing || !bound) {
       try {ctx.ui.notify('Account setup unavailable; nothing submitted. Inspect Accounts/native status.', 'error');} catch { /* Fail closed without UI. */ }
       return {action: 'handled'};
     }
@@ -107,6 +108,37 @@ export default function accountExtension(pi) {
       // Do not expose raw native errors or flag values in a public notice.
       refuse(ctx, 'Native account setup unavailable; use Accounts sign-in. No turn submitted.');
     }
+  });
+
+  pi.registerCommand('vqro-restart-quiesce', {
+    description: 'Gracefully end an idle native process for exact-session restart (no input replay)',
+    handler: async (args, ctx) => {
+      let request;
+      try {
+        request = JSON.parse(args);
+        if (!request || Object.keys(request).sort().join(',') !== 'file,model,provider,session,thinking'
+            || typeof request.session !== 'string' || !UUID.test(request.session)
+            || typeof request.provider !== 'string' || !ID.test(request.provider)
+            || typeof request.file !== 'string' || !request.file || request.file.length > 4096 || /[\x00-\x1f\x7f]/.test(request.file)
+            || typeof request.model !== 'string' || !request.model || request.model.length > 256
+            || typeof request.thinking !== 'string' || !request.thinking || request.thinking.length > 64) throw new Error();
+      } catch {
+        ctx.ui.notify('Invalid restart request; nothing stopped.', 'error');
+        return;
+      }
+      if (quiescing) return;
+      if (failed || !ready || !ctx.isIdle() || ctx.hasPendingMessages()
+          || ctx.sessionManager.getSessionId() !== request.session || ctx.sessionManager.getSessionFile() !== request.file
+          || ctx.model?.provider !== request.provider || ctx.model?.id !== request.model
+          || pi.getThinkingLevel() !== request.thinking) {
+        ctx.ui.notify('Native session/model/thinking changed or work is active; nothing stopped.', 'error');
+        return;
+      }
+      // No await between the final native idle guard and closing admission.
+      // Native shutdown settles its credential writes; the caller must observe exit.
+      quiescing = true;
+      ctx.shutdown();
+    },
   });
 
   pi.registerCommand('vqro-account-quiesce', {
