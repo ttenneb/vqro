@@ -18,6 +18,36 @@ fn unknown_enum_text_is_not_retained_in_the_sdk_wire_queue() {
 }
 
 #[test]
+fn python_and_rust_default_and_explicit_levels_pass_core_admission() {
+    let script=r#"import json, queue, sys, time
+sys.path.insert(0, sys.argv[1])
+from vqro_logs import Emitter
+records = queue.Queue()
+emitter = Emitter._test(lambda record: records.put(record) or True)
+for metadata in ({'kind': 'message.send'}, {'kind': 'message.send', 'level': 'warn'}):
+    deadline = time.monotonic() + 2
+    while not emitter.try_emit(metadata):
+        assert time.monotonic() < deadline
+        time.sleep(.001)
+    sys.stdout.buffer.write(records.get(timeout=2))
+emitter.close()
+"#;
+    let python=if cfg!(windows) {"python"}else{"python3"};
+    let output=std::process::Command::new(python).args(["-I","-B","-c",script]).arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions"))
+        .env_clear().env("HOME",std::env::var_os("HOME").unwrap_or_default()).env("PATH",std::env::var_os("PATH").unwrap_or_default()).output().unwrap();
+    assert!(output.status.success(),"Python fixture failed: {}",String::from_utf8_lossy(&output.stderr));
+    let lines=output.stdout.split(|b|*b==b'\n').filter(|b|!b.is_empty()).collect::<Vec<_>>();assert_eq!(lines.len(),2);
+    for (line,level) in lines.into_iter().zip(["info","warn"]) {
+        let value:Value=serde_json::from_slice(line).unwrap();let admitted=crate::event_log::Event::parse(&value).expect("Python wire must pass the actual core validator");assert_eq!(admitted.level.name(),level);
+    }
+    for level in [None,Some("warn")] {
+        let mut value=json!({"kind":"message.send"});if let Some(level)=level {value["level"]=json!(level);}
+        let bytes=wire(value,Source::Client,Epoch::parse("0123456789abcdef0123456789abcdef").unwrap(),1).unwrap();
+        let value:Value=serde_json::from_slice(&bytes.bytes[..bytes.len]).unwrap();let admitted=crate::event_log::Event::parse(&value).unwrap();assert_eq!(admitted.level.name(),level.unwrap_or("info"));
+    }
+}
+
+#[test]
 fn sdk_worker_handoff_is_bounded_and_blocked_peer_does_not_delay_offer() {
     let (entered,ready)=mpsc::channel();let (release,blocked)=mpsc::channel();
     let emitter=Emitter::test_worker(move |_|{entered.send(()).unwrap();let _=blocked.recv();true});

@@ -81,6 +81,7 @@ def _event(value):
         else:
             return False
     result = dict(value)
+    result.setdefault("level", "info")
     if "durations" in result:
         result["durations"] = result_durations
     if "parent" in result:

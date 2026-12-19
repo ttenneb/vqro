@@ -22,6 +22,7 @@ class RecorderSDKTests(unittest.TestCase):
         self.assertTrue(emitter.try_emit({"kind": "message.send", "delivery": "private"}))
         value = json.loads(records.get(timeout=1))
         self.assertEqual(value["delivery"], "private")
+        self.assertEqual(value["level"], "info")
         self.assertNotIn("writer", value)
         self.assertEqual(value["source_seq"], 3)
 
