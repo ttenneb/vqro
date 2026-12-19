@@ -255,8 +255,10 @@ class AgentsTests(unittest.TestCase):
         self.core.apply([{'op': 'set', 'key': key, 'value': action}], 'fixture')
         self.agents.event('entries', {'changes': [{'key': key}]})
         declaration = self.core.value('view/agents-r2')
-        self.assertEqual(declaration['items'][-1], {'type': 'button', 'label': 'Unpause',
+        self.assertEqual(declaration['items'][-1], {'text': 'Unpause',
             'command': 'agent-restore.unpause', 'args': {'view': 'agents-r2'}})
+        # The real core refuses any panel item without a string `text` (the 92e72e15 crash).
+        self.assertTrue(all(isinstance(item.get('text'), str) for item in declaration['items']))
         self.assertTrue(declaration['publication_paused'])
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
         writes = len(self.core.transactions)

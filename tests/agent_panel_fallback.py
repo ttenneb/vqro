@@ -71,6 +71,11 @@ def run(binary, scratch):
                     'agent_binding': True, 'publication_paused': True,
                     'items': [{'type': 'text', 'text': 'Agents extension is not running.'}]}},
                 {'op': 'set', 'key': 'layout/fixture', 'value': {'view': 'agents-r900'}},
+                # The live shape that crashed agents at start (92e72e15): agent-restore's persisted
+                # pane menu for the paused view. The fallback reuses it as a clickable row.
+                {'op': 'set', 'key': 'menu/agent-restore.unpause.agents-r900', 'value': {
+                    'where': 'pane', 'when': {'view': 'agents-r900'},
+                    'command': 'agent-restore.unpause', 'label': 'Unpause'}},
                 {'op': 'set', 'key': 'extension/agents', 'value': {'enabled': False,
                     'argv': [sys.executable, str(REPO / 'extensions/agents.py')]}}]})
             owner.call('view.publish', {'view': 'agents-r900', 'content': {
@@ -94,8 +99,9 @@ def run(binary, scratch):
             entry = snapshot['entries']['view/agents-r900']['value']
             assert entry['resource'] == 'r901' and entry['publication_paused'] is True
             assert 'agents-r900' not in snapshot['live'], 'startup must not steal paused publication'
-            assert entry['items'] == [{'type': 'text', 'text':
-                'This agent pane is paused.'}], entry['items']
+            assert entry['items'] == [{'type': 'text', 'text': 'This agent pane is paused.'},
+                {'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {}}], entry['items']
+            assert all(isinstance(item.get('text'), str) for item in entry['items']), entry['items']
             print('PASS: private core restart reconstructs paused fallback without unpausing or publishing')
         finally:
             if process is not None:

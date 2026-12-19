@@ -2627,7 +2627,8 @@ class Agents:
                 if (menu_key.startswith('menu/') and isinstance(action, dict)
                         and action.get('where') == 'pane' and action.get('when') == {'view': key[5:]}
                         and action.get('command') in ('agent-restore.unpause', 'agents.show')):
-                    items.append({'type': 'button', 'label': action['label'], 'command': action['command'],
+                    # The core requires a string `text` on every panel item: an ordinary clickable row.
+                    items.append({'text': str(action.get('label') or 'Resume'), 'command': action['command'],
                                   'args': copy.deepcopy(action.get('args') or {})})
                     break  # reuse one existing action, not an unbounded menu copy
         return dict(value, items=items)
