@@ -109,6 +109,12 @@ pub fn run(args: Args) -> Result<()> {
     let mut warnings = 0u8;
     loop {
         let page = reader.poll()?;
+        if let Some(file) = &page.truncated {
+            writeln!(
+                io::stderr(),
+                "vqro logs: {file} was truncated; reading it again from the start; earlier lines may repeat"
+            )?;
+        }
         if page.gap {
             writeln!(
                 io::stderr(),

@@ -79,8 +79,15 @@ File identity plus byte cursor/anchor establishes the unread position after rota
 Recorder sequences are allocated before queue admission: interleaving, lower values
 and gaps are valid metadata, **not** duplicate or loss proofs. Each unread file
 position is rendered even when its event sequence repeats or moves backwards.
-Missing generations, truncation/replacement, scan-budget exhaustion or follow-page
-overflow produce a **gap / continuity unknown** warning.
+Missing generations, changed content/identity, scan-budget exhaustion or follow-page
+overflow produce a **gap / continuity unknown** warning. When the same file identity
+shrinks below the follow offset, the reader instead prints one explicit stderr
+notice before any reread records: `<file> was truncated; reading it again from the
+start; earlier lines may repeat`. It restarts at byte zero without content or
+sequence deduplication. Normal recorder rotation uses rename; truncation is treated
+as an external rewrite, not ordinary rotation. An already-rendered retained prefix
+may deliberately repeat after that notice, including with `--json` (the notice
+stays on stderr; stdout remains record JSON).
 There is no atomic multi-file snapshot or guarantee against rotation faster than
 a poll, concurrent replacement during a read, producer loss, or a crash tail.
 Timestamps alone never establish continuity or causation. Stop following with

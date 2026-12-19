@@ -69,6 +69,7 @@ impl Cursor {
 pub(super) struct Page {
     pub records: Vec<Value>,
     pub gap: bool,
+    pub truncated: Option<String>,
     pub skipped: u64,
 }
 pub(super) struct Reader {
@@ -98,6 +99,7 @@ impl Reader {
         let mut page = Page {
             records: vec![],
             gap: false,
+            truncated: None,
             skipped: 0,
         };
         if self.directory.is_none() {
@@ -167,7 +169,11 @@ impl Reader {
                 .filter(|c| c.id == id)
                 .unwrap_or_else(|| Cursor::new(id));
             if !cursor.intact(&mut file, length)? {
-                page.gap = true;
+                if self.follow && length < cursor.offset {
+                    page.truncated = Some(name.clone());
+                } else {
+                    page.gap = true;
+                }
                 cursor = Cursor::new(id);
             }
             if length.saturating_sub(cursor.offset) > budget {

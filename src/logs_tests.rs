@@ -134,7 +134,9 @@ fn follow_preserves_partial_line_and_detects_truncation() {
     append(&active, &line[30..]);
     assert_eq!(reader.poll().unwrap().records.len(), 1);
     fs::write(&active, "\n").unwrap();
-    assert!(reader.poll().unwrap().gap);
+    let page = reader.poll().unwrap();
+    assert_eq!(page.truncated.as_deref(), Some("client-timing.log"));
+    assert!(!page.gap);
 }
 #[test]
 fn legacy_reader_preserves_finite_snapshot_and_send_stage_metadata() {

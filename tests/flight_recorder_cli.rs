@@ -144,6 +144,67 @@ fn real_cli_follow_reopens_after_rename_without_replaying_history() {
     drop(process); // Terminates only this private CLI, not any core or backend.
     reader.join().unwrap();
 }
+#[cfg(unix)]
+#[test]
+fn prefix_preserving_truncation_announces_restart_before_any_repeated_json_line() {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.jsonl");
+    let first = line(1);
+    fs::write(&path, format!("{first}{}", line(2))).unwrap();
+    // One shared destination proves stderr notice ordering relative to stdout records.
+    let (receiver, sender) = UnixStream::pair().unwrap();
+    let output = fs::File::from(OwnedFd::from(sender));
+    let process = Process(
+        cli(root.path())
+            .args(["--follow", "--json"])
+            .stdout(Stdio::from(output.try_clone().unwrap()))
+            .stderr(Stdio::from(output))
+            .spawn()
+            .unwrap(),
+    );
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(receiver).lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || {
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("bounded fixture output guard")
+    };
+    assert_eq!(serde_json::from_str::<Value>(&next()).unwrap(), record(1));
+    assert_eq!(serde_json::from_str::<Value>(&next()).unwrap(), record(2));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(first.len() as u64)
+        .unwrap();
+    assert_eq!(
+        next(),
+        "vqro logs: events.jsonl was truncated; reading it again from the start; earlier lines may repeat"
+    );
+    assert_eq!(serde_json::from_str::<Value>(&next()).unwrap(), record(1));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(350)).is_err(),
+        "one notice and one reread only"
+    );
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(line(0).as_bytes())
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&next()).unwrap(), record(0));
+    drop(process);
+    reader.join().unwrap();
+}
 #[test]
 fn limits_times_and_human_output_are_explicit() {
     let root = tempfile::tempdir().unwrap();
