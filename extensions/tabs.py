@@ -170,7 +170,16 @@ CLOSE_CONFIRM = "tabs.close-confirm"
 
 
 @ext.command("tabs.close", "Close a tab and stop its programs (asks first while something is running; args: keep = "
-             'close only, they keep running; closing the last tab opens a new shell). Example: {"keep":true,"context":{"layout":"main","tab_path":[1],"tab_index":0}}')
+             'close only, they keep running; closing the last tab opens a new shell). Example: {"keep":true,"context":{"layout":"main","tab_path":[1],"tab_index":0}}',
+             description='Select a current tab explicitly. keep:true leaves its programs running. Closing the last tab may open a new shell; do not run an example against real sessions unchanged.',
+             args_schema={"type": "object", "description": "Ordinary close request; confirmation/cancellation has extension-owned UI fields.",
+                          "properties": {"keep": {"type": "boolean"},
+                                         "context": {"type": "object", "required": ["layout", "tab_path", "tab_index"],
+                                                     "properties": {"layout": {"type": "string", "minLength": 1, "description": "Observed layout name, not a filesystem path."},
+                                                                    "tab_path": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Zero-based index path to the tabs node."},
+                                                                    "tab_index": {"type": "integer", "minimum": 0, "description": "Zero-based tab index in that node."}}}},
+                          "required": ["context"]},
+             examples=[{"description": "Illustrative observed selection; keep programs running.", "args": {"keep": True, "context": {"layout": "main", "tab_path": [1], "tab_index": 0}}}])
 def close_tab(args):
     """Close ends what it closes (human feedback batch 6), like panes.close: the tab's programs stop and the tab
     closes. One popup lists everything still running first. Programs another tab still shows, and ended ones, are

@@ -9,6 +9,7 @@ mod commit_timing;
 pub mod send_timing;
 mod invocation;
 pub mod core;
+pub mod commands;
 pub mod events;
 pub mod ext;
 pub mod extension_names;

@@ -36,7 +36,9 @@ tabs), `,` settings, `:` all commands, `u` undo,
 `!` safe mode, `q` quit. Settings has pages for extensions, interface, themes, keys (profiles: vqro, tmux,
 screen) and more. The [Extensions guide](docs/extensions.md) covers the searchable catalogue, detail/actions and static manifests.
 Agents and scripts drive the same primitives with `vqro call <method> '<json>'` and
-`vqro run <command> '<json args>'`. Start with the checked [identity/inbox recipe](docs/recipes/agent-identity-inbox.md)
+`vqro run <command> '<json args>'`. Discover a bounded page with `vqro commands --prefix tabs.` or inspect
+extension-authored arguments with `vqro help tabs.close` ([discovery and quoting](docs/recipes/command-discovery.md)).
+Start with the checked [identity/inbox recipe](docs/recipes/agent-identity-inbox.md)
 and [assigned-work report/ACK recipe](docs/recipes/assigned-work-report.md); idle or own-pane final text is not a return report.
 Reinstalling restarts the core and any open UI restarts into the new build.
 

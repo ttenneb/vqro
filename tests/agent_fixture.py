@@ -68,13 +68,7 @@ class FakeCore:
     def retrying(self, fn):
         return fn()
 
-    def command(self, name, title, input=None):
-        def register(fn):
-            self.handlers[name] = fn
-            self.inputs[name] = input
-            self.titles[name] = title
-            return fn
-        return register
+    command = Extension.command
 
     def on_event(self, fn):
         self.listener = fn

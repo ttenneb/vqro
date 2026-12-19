@@ -1,0 +1,60 @@
+# Discover commands without guessing arguments
+
+Start with the checked [identity/inbox recipe](agent-identity-inbox.md) and
+[assigned-work return-report recipe](assigned-work-report.md). Discovering a command
+is read-only; running it can change workspace state or send input. Never execute an
+example unchanged against real sessions.
+
+The trial's existing checked declarations cover `workspaces.add`, `workspaces.open`,
+`workspaces.switch`, `tabs.show` and `tabs.close`. Their titles include JSON argument
+examples; `tests/test_workspace_tabs.py` executes those exact examples on private
+fixtures. For an atomic layout move, use the separately checked
+[move-tab recipe](move-tab-workspace.md), not a show/close sequence.
+
+Layout selection is explicit: `context.layout` names a layout, `context.tab_path`
+is the zero-based index path to its tabs node, and `context.tab_index` selects a tab
+in that node. These are not filesystem paths or evidence of caller identity. Read
+current layout entries before selecting a target; do not guess paths from an old
+example. Missing/ill-typed context is `invalid`; an observed target that moved can
+be `conflict`.
+
+## Bounded discovery
+
+```text
+vqro commands --prefix tabs. --limit 10
+vqro commands --extension tabs --text close --details
+vqro help tabs.close
+vqro help workspaces.switch
+```
+
+These are read-only queries against the configured local endpoint; they do not start
+a core. Inventory output is one JSON page, bounded to 32 KiB. `total` counts all
+matching live commands; a non-null `next_after` is the exclusive command name for
+the next page. Pass it as **one** `--after` argument with the same filters (using
+appropriate shell quoting, or an argument-vector API). No automatic page walk occurs;
+concurrent registration/removal can change pages. `--extension` matches the verified
+registering extension, not a command-name prefix.
+
+Summary pages retain names, titles, owner, availability and input hints. `--details`
+and per-command help additionally show extension-authored description, JSON args
+schema and examples, when declared. `tabs.close` and `workspaces.switch` provide
+structured versions of their existing checked trial examples. Metadata is optional:
+null/empty in help means **not declared**, not that no arguments are needed. The
+extension still validates its own arguments; schemas are descriptive and are never
+fetched, resolved or executed by discovery. A row that cannot fit is an explicit
+`too_large` error, not a shortened example. Older cores without paging support are
+refused rather than silently returning an unfiltered inventory.
+
+The CLI's help response includes a `usage` argument vector and raw JSON `examples`.
+Do not concatenate them into an executable shell string. Only run an example after
+substituting your actual observed selection and checking its effects.
+
+## JSON arguments and shell quoting are separate
+
+The CLI accepts an argument vector: `vqro`, `run`, the command name, and **one**
+argument containing serialized JSON. In a program, pass those elements directly to
+its subprocess argument-vector API. In a shell, use that shell's own quoting rules
+so the JSON arrives as one argument. JSON escaping does not replace shell quoting;
+there is no universal shell command string across platforms. The single-quoted
+examples in older recipes illustrate shells with that quoting convention, not a
+wire-protocol requirement.

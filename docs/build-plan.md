@@ -1138,3 +1138,18 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - RED-first policy tests cover independent flags, validation before spawn, chooser retention, observed restore
   metadata, tier-1 literal argv and unsupported runtimes. First-trial idle configure remains an explicit,
   non-atomic fallback: `recipes/pi-launch-settings.md`.
+
+## Bounded command discovery (2026-12-18)
+
+- Add optional extension-authored description, JSON args schema and JSON argument examples through the existing
+  registration/SDK seam. These are descriptive only: no invocation validator, schema fetching or example execution.
+  Keep heavy metadata out of legacy rows, snapshots and command events; bound it per field, registering owner
+  and total registry, with atomic replacement/rejection.
+- Opt-in `command.list` pages combine exact-name/extension/prefix/text filters, preserve actual owner/availability,
+  and use exclusive name cursors with a 32 KiB result bound. `vqro commands` prints one page; `vqro help <command>`
+  reads one detailed row, keeps examples as JSON and treats shell quoting separately. Old-core replies without
+  paging markers are refused, never printed as if filtered.
+- RED-first SDK/core/CLI tests cover lean compatibility, metadata representation/depth/escaped bytes, owner/global
+  budgets, extension aliases, ordering/cursors, bounded output, missing metadata and literal example text. Reuse
+  the existing checked `tabs.close`/`workspaces.switch` trial arguments; source-only/private qualification, not
+  installed-session evidence. Usage and limits: `recipes/command-discovery.md`, `spec/core-protocol.md`.

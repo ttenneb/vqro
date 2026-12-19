@@ -534,7 +534,10 @@ def switcher():
     return {"title": "Switch workspace", "items": items}
 
 
-@ext.command("workspaces.switch", 'Choose a workspace to switch to (opens a popup). Example: {}')
+@ext.command("workspaces.switch", 'Choose a workspace to switch to (opens a popup). Example: {}',
+             description='Open the workspace picker without changing the current selection. Choose a row explicitly to switch.',
+             args_schema={"type": "object", "description": "No arguments required; UI context may also be supplied."},
+             examples=[{"description": "Open the workspace picker.", "args": {}}])
 def switch_cmd(args):
     ext.publish("workspaces.switch", switcher())
     return {"client": {"popup": {"view": "workspaces.switch", "width": 52}}}

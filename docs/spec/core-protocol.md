@@ -1170,8 +1170,8 @@ load/pruning/forget/no-reconnect regression is `tests/e2e_herdr_drift.py`. No po
 
 | Method | Params | Result |
 |---|---|---|
-| `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes) | the command (`name`, `title`, `owner`, `available`, optional `input`); `vqro.*` is reserved for the core |
-| `command.list` | | `commands` (same rows, including optional `input`) |
+| `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes), optional discovery `description?`, `args_schema?`, `examples?` (below) | the **lean** command (`name`, `title`, `owner`, `available`, optional `input`); `vqro.*` is reserved for the core |
+| `command.list` | omitted/null/empty for legacy inventory; opt-in `{paged:true, name?, extension?, prefix?, text?, after?, limit?, summary?}` (below) | legacy `commands` (lean rows); paged `commands`, `total`, `next_after` |
 | `command.invoke` | `name`, `args?`, `deadline_ms?`, `invocation?` (proof), `on_behalf_of?` (target principal) | whatever the owner returns; closing owners can be unavailable/disconnected, removed names are `not_found` |
 
 Built-in, non-replaceable commands (recovery surface, D15): `vqro.layout.reset`, `vqro.revert`
@@ -1183,9 +1183,13 @@ Command registrations belong to the registering connection, not just its author 
 with the same extension identity may re-register a command; closing the old connection does not disable or reroute
 the replacement's command. Commands left registered only by the closing connection are **removed**, not retained
 as historical names. The existing `command {name, available:false, ...}` event withdraws the row; clients remove it
-from live caches. Built-in core commands remain. The live registry is bounded to 1 MiB of encoded rows/separators,
-including names/titles/input prompts/owners and built-ins. A single oversized row is `too_large`; aggregate pressure is `overloaded`
-without changing registration. Same-name replacement releases its old charge before admission; disconnect frees it.
+from live caches. Built-in core commands remain. The live registry is bounded to 1 MiB of encoded lean rows/separators
+plus the encoded optional metadata objects (zero charge when absent), including names/titles/input prompts/owners
+and built-ins. A single oversized row is `too_large`; aggregate pressure is `overloaded` without changing registration.
+Each registering owner also has a **64 KiB** total encoded optional-metadata bound across its commands. A verified
+extension shares this cap across its connections (`ext:<backing>` ownership); ordinary client authors have the same
+per-author bound. Exceeding that cap returns `too_large` naming the rejected command. Same-name replacement releases
+its old global/owner charge before admission; disconnect frees the removed command and its metadata.
 
 `input` is optional command metadata, included in snapshots and command events as well as registration/list
 replies. It hints that a human should supply inline arguments; it is not an invocation schema or core-side
@@ -1194,6 +1198,58 @@ stages `name ` on Enter when a hinted command has no inline arguments, and shows
 Tab stages the same input; Enter with arguments invokes as before (JSON object or plain `text`). Commands without
 an input hint keep their existing Enter/menu behaviour. Extensions should not hint commands whose arguments are
 optional, contextual, or obtained through their existing no-argument popup/picker.
+
+### Optional command documentation and paged discovery
+
+Extension-authored metadata is **descriptive**, not a competing argument validator:
+
+- `description`: string, at most **2048 UTF-8 bytes**.
+- `args_schema`: JSON Schema **object**, at most **8 KiB encoded JSON**, at most **16 nested containers**.
+  Schema keywords and dialects remain opaque; authors may identify a dialect with `$schema`. Core never resolves
+  references, fetches a schema URL, executes examples or applies schemas to `command.invoke` arguments.
+- `examples`: array of at most **8** `{args: object, description?: string}` rows, at most **8 KiB encoded JSON**
+  combined, at most **16 nested containers**. Each example description is at most **256 UTF-8 bytes**.
+  Examples are JSON argument objects, not shell command strings.
+
+Omitted/null metadata is absent. Re-registering a command replaces its metadata, so omission clears old fields.
+Representation errors are `invalid`; size/depth/count bounds are `too_large`, before any registry change. This
+metadata is retained only in the command registry: it is **not** in snapshots, command events, registration replies
+or legacy `command.list` rows. Only opted-in detailed pages serve it out. Old extensions need not provide it; old
+clients keep their existing row shape. Older cores ignore the added registration fields. Python's
+`Extension.command(name, title, input=None, *, description=None, args_schema=None, examples=None)` exposes the same
+optional fields without changing existing decorator calls.
+
+With `paged:true`, filters combine with AND:
+
+- `name`: exact case-sensitive command name; `prefix`: case-sensitive name prefix.
+- `extension`: exact registering extension, resolving public/backing/alias names through the extension-name index.
+  It matches verified `ext:<backing>` ownership, **not** a command-name prefix or a client's claimed label.
+  Core/ordinary client commands can be discovered without this filter; returned `owner` remains actual attribution.
+- `text`: case-insensitive literal substring in name, title or description, even when summary output hides description.
+- `after`: exclusive command-name cursor. Results are ordered lexically by name; `limit` is **1..100**, default **20**.
+- `summary`: default **true** (lean rows). **false** adds any declared description/schema/examples; it never hides
+  existing owner, availability or input facts.
+
+Search filters `extension`/`prefix`/`text` are at most **256 UTF-8 bytes** each. Exact `name` and `after` are at most
+**32 KiB** each: legacy registration does not limit names to 256 bytes, so a returned name must remain a usable
+cursor. Supplying discovery options without `paged:true`, wrong types or out-of-range limits returns `invalid`.
+
+A paged result is `{commands:[...], total, next_after:null|string}`. `total` counts all matching live rows **before**
+the cursor. `next_after` is the last included name when more matching rows remain; pass it back with the same filters.
+The result JSON is bounded to **32 KiB** (excluding the JSON-RPC wrapper), counting escaped strings, separators and
+the cursor. The page can stop before `limit` to fit that byte bound. If its first row cannot fit, discovery returns
+`too_large`, never a truncated row, silent omission or a non-advancing cursor; try summary output/narrower filters.
+This is a live inventory, not a snapshot lease: registrations/removals between pages can change results. Restart
+from the first page for a fresh observation; there is no automatic multi-page walk.
+
+`vqro commands` requests one summary page; `--extension`, `--prefix`, `--text`, `--after`, `--limit`, and `--details`
+select the same public primitive. `vqro help <command>` requests one exact detailed row without invoking it, and
+prints summary, owner/availability, optional description/schema/examples and an argument-vector usage hint as
+bounded JSON. Missing schema/examples mean **not declared**, not "no arguments". Both CLI paths refuse a core
+reply without paging markers rather than claiming an older core applied filters. CLI output is compact JSON, at
+most **32 KiB including its final newline**; oversized output fails before printing. Shell quoting is separate:
+pass serialized JSON as one argument using the caller's shell rules, or use a subprocess argument-vector API.
+`vqro --help` remains the offline CLI overview. Discovery never starts a core or invokes an effect.
 
 `vqro.revert` accepts an omitted `txn` for default/latest selection. A supplied target must be an unsigned JSON
 integer; strings, floats, booleans, objects and explicit null are `invalid` before any undo selection or mutation,

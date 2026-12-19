@@ -596,6 +596,8 @@ struct Register {
     name: String,
     title: Option<String>,
     input: Option<String>,
+    #[serde(flatten)]
+    metadata: crate::commands::Metadata,
 }
 
 #[derive(Deserialize)]
@@ -822,6 +824,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             if r.input.as_ref().is_some_and(|input| input.trim().is_empty() || input.len() > 256) {
                 return Err(RpcError::invalid("command input must be a nonblank prompt of at most 256 UTF-8 bytes"));
             }
+            r.metadata.validate(&r.name)?;
             let mut c = core.lock().unwrap();
             caller.check(&c)?;
             if let Some(existing) = c.commands.get(&r.name) {
@@ -829,19 +832,29 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
                     return Err(RpcError::new("conflict", format!("{} is owned by {}", r.name, existing.owner)));
                 }
             }
-            let info = CommandInfo { name: r.name.clone(), title: r.title.unwrap_or_else(|| r.name.clone()), input: r.input, owner: conn.author(), connection: Some(conn.id), available: true, peer: Some(conn.peer.clone()), lifetime:caller.owner.clone() };
+            let info = CommandInfo { name: r.name.clone(), title: r.title.unwrap_or_else(|| r.name.clone()), input: r.input, metadata: r.metadata, owner: conn.author(), connection: Some(conn.id), available: true, peer: Some(conn.peer.clone()), lifetime:caller.owner.clone() };
             let j = info.to_json();
-            let bytes=crate::limits::encoded_bytes(&j);
+            let metadata_bytes=info.metadata.bytes();
+            let owner_bytes=c.commands.values().filter(|cmd|cmd.name!=info.name && cmd.owner==info.owner)
+                .fold(metadata_bytes,|sum,cmd|sum.saturating_add(cmd.metadata.bytes()));
+            if owner_bytes>crate::commands::OWNER_METADATA_BYTES {
+                return Err(RpcError::new("too_large",format!("command {}: registering owner's discovery metadata exceeds 64 KiB; registration not applied",info.name)));
+            }
+            let bytes=crate::limits::encoded_bytes(&j).saturating_add(metadata_bytes);
             if bytes.saturating_add(2)>crate::limits::COMMAND_BYTES {return Err(crate::limits::too_large("command metadata",bytes.saturating_add(2),crate::limits::COMMAND_BYTES));}
             // Registration is infrequent; count the bounded live registry rather than maintain a
             // second mutable index. Replacing this name releases its old encoded charge atomically.
-            let retained=c.commands.values().filter(|cmd|cmd.name!=info.name).fold(2usize,|sum,cmd|sum.saturating_add(crate::limits::encoded_bytes(&cmd.to_json())).saturating_add(1));
+            let retained=c.commands.values().filter(|cmd|cmd.name!=info.name).fold(2usize,|sum,cmd|sum.saturating_add(crate::limits::encoded_bytes(&cmd.to_json())).saturating_add(cmd.metadata.bytes()).saturating_add(1));
             if retained.saturating_add(bytes)>crate::limits::COMMAND_BYTES {return Err(provider::rejected("overloaded","command metadata budget is full; registration not applied"));}
             c.commands.insert(r.name, info);
             c.emit("command", j.clone());
             Ok(j)
         }
-        "command.list" => Ok(json!({"commands": core.lock().unwrap().commands.values().map(|c| c.to_json()).collect::<Vec<_>>()})),
+        "command.list" => {
+            let query: crate::commands::List = params(p)?;
+            let c = core.lock().unwrap();
+            query.reply(&c.commands, &c.extension_names)
+        },
         "command.invoke" => {
             let i: Invoke = params(p)?;
             // Built-in replies project at their action/observation cut. Never reinterpret

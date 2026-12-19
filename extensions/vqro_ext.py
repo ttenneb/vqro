@@ -576,6 +576,7 @@ class Extension:
         self.handlers = {}
         self.titles = {}
         self.inputs = {}
+        self.command_metadata = {}
         self.listeners = []
         self.entries = {}
         self.resources = {}
@@ -602,12 +603,24 @@ class Extension:
 
     # -- setup --------------------------------------------------------------------------------
 
-    def command(self, name, title, input=None):
-        """Register a command; input is an optional short inline-argument prompt for palettes."""
+    def command(self, name, title, input=None, *, description=None, args_schema=None, examples=None):
+        """Register a command; input hints palettes, optional metadata describes discovery.
+
+        args_schema is a descriptive JSON Schema object, not a core argument validator.
+        examples is a list of {args: object, description?: string}, never shell fragments.
+        Heavy metadata is served only by detailed paged discovery, not snapshots/events.
+        The core bounds each field and the registering extension's total metadata.
+        """
         def deco(fn):
             self.handlers[name] = fn
             self.titles[name] = title
             self.inputs[name] = input
+            # Also support entries-only test/public facades made with __new__.
+            if not hasattr(self, "command_metadata"):
+                self.command_metadata = {}
+            self.command_metadata[name] = {key: value for key, value in (
+                ("description", description), ("args_schema", args_schema), ("examples", examples))
+                if value is not None}
             return fn
         return deco
 
@@ -667,6 +680,7 @@ class Extension:
             params = {"name": name, "title": title}
             if self.inputs.get(name) is not None:
                 params["input"] = self.inputs[name]
+            params.update(getattr(self, "command_metadata", {}).get(name, {}))
             self.vqro.call("command.register", params)
         sub = {"from": self.seq, "epoch": self.epoch, "partial_resources": True}
         if self.event_types is not None:

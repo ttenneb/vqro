@@ -75,10 +75,7 @@ class Core:
         return fn()
 
     def fresh(self): pass
-    def command(self, name, title=None, input=None):
-        self.inputs[name] = input
-        self.titles[name] = title
-        return lambda fn: self.handlers.setdefault(name, fn)
+    command = vqro_ext.Extension.command
     def on_event(self, fn): return fn
     def publish(self, view, content): self.live[view] = copy.deepcopy(content)
     def notify(self, *_): pass
@@ -234,6 +231,16 @@ class WorkspaceTabs(unittest.TestCase):
                     args['path'] = self.a
                 self.core.invoke(name, args)
         self.assertEqual(self.core.live['workspaces.switch']['title'], 'Switch workspace')
+
+    def test_structured_discovery_examples_match_the_already_checked_trial_arguments(self):
+        for name in ('tabs.close', 'workspaces.switch'):
+            metadata = self.core.command_metadata[name]
+            expected = json.loads(self.core.titles[name].split(' Example: ', 1)[1])
+            self.assertEqual(metadata['examples'][0]['args'], expected)
+            self.assertEqual(metadata['args_schema']['type'], 'object')
+            self.assertIn('description', metadata)
+        context = self.core.command_metadata['tabs.close']['args_schema']['properties']['context']
+        self.assertEqual(context['required'], ['layout', 'tab_path', 'tab_index'])
 
     def test_declared_placeholder_text_does_not_claim_the_extension_is_stopped(self):
         for name in ("workspaces.switch", "sidebar.view", "sidebar.search"):

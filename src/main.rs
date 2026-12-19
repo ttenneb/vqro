@@ -6,7 +6,7 @@ use std::io::Write;
 use vqro::{client, paths, server, tui, ui_launch};
 
 #[derive(Parser)]
-#[command(name = "vqro", version, about = "Workspace primitives over any multiplexer")]
+#[command(name = "vqro", version, about = "Workspace primitives over any multiplexer", disable_help_subcommand = true)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -46,6 +46,29 @@ enum Cmd {
     Call { method: String, params: Option<String> },
     /// Run a command by name, with optional JSON args.
     Run { name: String, args: Option<String> },
+    /// Show one bounded page of registered commands (JSON; no commands are invoked).
+    Commands {
+        /// Match the registering extension (public name, backing name or alias).
+        #[arg(long)]
+        extension: Option<String>,
+        /// Match a case-sensitive command-name prefix.
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Match literal text in name, title or description (case-insensitive).
+        #[arg(long)]
+        text: Option<String>,
+        /// Continue after this command name, from the previous page's next_after.
+        #[arg(long)]
+        after: Option<String>,
+        /// Maximum rows in this page (1..100); the byte bound can return fewer.
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=100))]
+        limit: u16,
+        /// Include extension-authored description, JSON args schema and examples.
+        #[arg(long)]
+        details: bool,
+    },
+    /// Show extension-authored command help as JSON (not shell command strings).
+    Help { name: String },
 }
 
 #[tokio::main]
@@ -99,6 +122,15 @@ async fn run() -> Result<()> {
             let args: Value = match args { Some(a) => serde_json::from_str(&a)?, None => Value::Null };
             call("command.invoke", serde_json::json!({"name": name, "args": args})).await
         }
+        Cmd::Commands { extension, prefix, text, after, limit, details } => {
+            let mut query = serde_json::json!({"paged":true,"limit":limit,"summary":!details});
+            for (key,value) in [("extension",extension),("prefix",prefix),("text",text),("after",after)] {
+                if let Some(value) = value { query[key] = serde_json::json!(value); }
+            }
+            let page = command_page(query).await?;
+            print_discovery(&page)
+        }
+        Cmd::Help { name } => command_help(&name).await,
     }
 }
 
@@ -143,6 +175,49 @@ async fn call(method: &str, params: Value) -> Result<()> {
         }
         Err(e) => bail!("{e}"),
     }
+}
+
+/// Discovery is a single bounded read: no auto-start, effect invocation or fallback on an old core.
+async fn command_page(query: Value) -> Result<Value> {
+    let (peer, _incoming, _) = connect_cli().await?;
+    let page = peer.call_with_timeout("command.list", query, std::time::Duration::from_secs(5)).await?;
+    if !page["commands"].is_array() || !page["total"].is_u64()
+        || !page.get("next_after").is_some_and(|v|v.is_null() || v.is_string()) {
+        bail!(vqro::rpc::RpcError::new("unsupported", "core does not support paged command discovery; no unfiltered fallback was printed"));
+    }
+    if vqro::limits::encoded_bytes(&page)>vqro::commands::PAGE_BYTES {
+        bail!(vqro::rpc::RpcError::new("too_large", "command discovery exceeds the 32 KiB page bound"));
+    }
+    Ok(page)
+}
+
+fn print_discovery(value: &Value) -> Result<()> {
+    // Compact JSON keeps the wire's byte bound meaningful even for deeply nested schemas.
+    // JSON escaping also keeps literal control characters out of the terminal.
+    let output = serde_json::to_string(value)?;
+    if output.len().saturating_add(1)>vqro::commands::PAGE_BYTES {
+        bail!(vqro::rpc::RpcError::new("too_large", "command discovery output exceeds 32 KiB; narrow the query or use summary output"));
+    }
+    writeln!(std::io::stdout(), "{output}")?;
+    Ok(())
+}
+
+async fn command_help(name: &str) -> Result<()> {
+    let page = command_page(serde_json::json!({"paged":true,"name":name,"summary":false,"limit":1})).await?;
+    let rows = page["commands"].as_array().expect("validated page");
+    let Some(row) = rows.first() else { bail!(vqro::rpc::RpcError::new("not_found", format!("no registered command {name}"))); };
+    if rows.len()!=1 || row["name"]!=name || page["total"]!=1 || !page["next_after"].is_null() {
+        bail!(vqro::rpc::RpcError::new("unsupported", "core did not return exact paged command discovery; help not printed"));
+    }
+    let output = serde_json::json!({
+        "name":name,"summary":row["title"],"owner":row["owner"],"available":row["available"],
+        "description":row["description"],"args_schema":row["args_schema"],
+        "examples":row.get("examples").cloned().unwrap_or_else(||serde_json::json!([])),
+        "metadata_notice":"Optional metadata not declared is null/empty, not evidence that a command needs no arguments. Extensions own argument validation.",
+        "usage":["vqro","run",name,"<JSON args>"],
+        "quoting":"Pass serialized JSON as one argument. In a shell use that shell's quoting rules; examples are JSON values, not shell command strings."
+    });
+    print_discovery(&output)
 }
 
 async fn stop() -> Result<()> {
