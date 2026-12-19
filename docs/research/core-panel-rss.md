@@ -1,8 +1,9 @@
 # Private core panel RSS attribution (18 December 2026)
 
-Status: measurements in progress; no production behavior changed. This investigation does not
-inspect, attach to, or read state from the running daily-use core. The reported daily-use 1.2 GB
-is an observation supplied by the owner, not a reproduced measurement yet.
+Status: **interim findings; runs interrupted to prioritize UI regression gates.** No production
+behavior changed. This investigation does not inspect, attach to, or read state from the running
+daily-use core. The reported daily-use 1.2 GB is an observation supplied by the owner, not a
+reproduced measurement.
 
 ## Reproduction
 
@@ -72,7 +73,70 @@ The relevant publish/replay/broadcast/transport/history code is unchanged betwee
 `79f9a9d8` and `7bcc0318`; the newer baseline adds bounded metadata recording and unrelated
 command-discovery accounting. This does not establish equal native-provider state or workload.
 
-## Measurements and conclusion
+## Measurements so far
 
-Pending completion of controlled runs. No production fix, retention-policy change, arena
-setting, panel-budget reduction or live-session experiment is authorized by this research.
+Both runs used the same allocator-counted server binary built from `588e8e85`, containing the
+unchanged `7bcc0318` core. The default driver was the initial version; arena2 used the bounded
+slow-reader version (`33c95d23`). The owner requested both stop at 23:56 EST to prioritize UI
+gates. Both stopped; queued calibration and dense-panel runs were also stopped, so they cannot
+claim a slot later. No workload will restart until the owner explicitly releases one slot.
+
+All values below are MiB (2^20 bytes), not decimal MB. Samples were taken every two seconds.
+
+| Metric | Default glibc | `MALLOC_ARENA_MAX=2` |
+|---|---:|---:|
+| Last sample elapsed | 864.7 s | 740.9 s |
+| Confirmed publication checkpoint (lower bound) | 11,208 | 6,408 |
+| Last event sequence (includes transaction events) | 11,935 | 7,231 |
+| Startup RSS / requested live | 14.1 / 0.69 | 14.0 / 0.69 |
+| Last RSS | 232.2 | 118.9 |
+| Maximum sampled RSS | 232.2 | 133.5 |
+| Last requested live Rust heap | 48.2 | 49.4 |
+| Highest allocator-observed requested peak | 68.8 | 67.7 |
+| Last glibc arena total / allocated / free | 220.5 / 48.1 / 172.4 | 109.4 / 54.5 / 54.9 |
+| Live panel encoded charge | 7.39 | 7.39 |
+| Last parsed workspace undo history | 7.97 (127 transactions) | 6.96 (113 transactions) |
+| Maximum sampled broadcast backlog | 1 event | 1 event |
+
+The default run's median requested live allocation was 42.3, 46.1 and 46.5 MiB over successive
+~five-minute windows; median RSS was 205.4, 213.5 and 228.3 MiB. History filled toward its
+8 MiB horizon during that interval, accounting for several MiB of actual live growth. Arena2
+median RSS stayed approximately 116.3, 118.6 and 118.8 MiB; median live bytes were 41.5,
+44.5 and 46.4 MiB as its history filled. These are active-traffic samples, not idle heap cuts.
+
+Both began with three subscription receivers and settled at two: the stalled connection was
+closed, while the two draining subscribers remained. The broadcast queue never accumulated a
+large sampled backlog. Default glibc's **172.4 MiB free arena space**, compared with about
+48 MiB allocated, is direct evidence that most of its late RSS is not reachable panel/history
+payload. The arena-cap experiment roughly halved RSS with similar requested live allocations.
+This is allocator retention/fragmentation evidence, not an allocation-stack attribution or a
+recommendation to change the live service environment. Arena caps may trade memory for
+contention; these overlapping runs do not isolate a throughput comparison.
+
+### Answer and remaining uncertainty
+
+**No leak demonstrated in this panel-publishing workload. The reported 1.2 GB is not reproduced
+and cannot yet be called expected.** Eight near-limit panels account for 7.39 MiB encoded live
+content, not 1.2 GB. The live heap stayed tens of MiB while RSS was dominated by free glibc
+arena space. Source inspection establishes bounded replay/history/connection queues; requested
+live bytes did not grow in proportion to the more than 17,000 confirmed publications.
+
+This does not rule out a different workload's leak or a larger bounded high-water mark.
+Important unresolved cases are many tiny JSON nodes, concurrent publisher bursts, a scheduler-
+stalled broadcast receiver, and real native-provider resource/stream state. The broadcast ring
+has no aggregate byte cap, so 4,096 near-1-MiB events could retain gigabytes if receiver tasks
+stop draining, even though the replay log is 8 MiB. That is a **count-bounded memory risk**, not
+an unbounded leak or an explanation supported by the measured 0–1-event backlog.
+
+The interrupted runs did not reach their idle/publisher-disconnect/replay-eviction/trim phases.
+Consequently, no claim of full return-to-baseline, final plateau, or `malloc_trim` effectiveness
+is made. The controlled per-holder calibration and denser/concurrent fixture are implemented
+but have not run. No intentional RED byte-bound test or production fix is warranted by the
+current evidence; if the owner chooses a broadcast-byte-budget policy, first add a held-receiver
+RED test proving that selected budget, then implement ordinary `missed` recovery on eviction.
+
+Smallest next step: after release, run the controlled calibration and one dense concurrent
+fixture, then one complete baseline/idle/trim workload **one run at a time, one QUICK slot**.
+No production retention-policy change, arena setting, panel-budget reduction or live-session
+experiment is proposed without an owner decision. Harness build passed in the quick pool;
+clean-commit project QUICK is still pending, likewise held for the owner's UI gates.
