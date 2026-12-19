@@ -1,8 +1,8 @@
 # Private core panel RSS attribution (18 December 2026)
 
-Status: **interim findings; runs interrupted to prioritize UI regression gates.** A later
-owner-authorized fan-out optimization candidate is described below; it is not yet verified or
-installed. Delivery/retention policy is unchanged. This investigation does not inspect, attach
+Status: **fan-out copy/CPU fix verified in targeted tests and a private fixture; not an RSS
+fix.** The independent source review passed; project QUICK and FULL follow-up are separate
+gates. Nothing was installed. Delivery/retention policy is unchanged. This investigation does not inspect, attach
 to, or read state from the running
 daily-use core. The reported daily-use 1.2 GB is an observation supplied by the owner, not a
 reproduced measurement.
@@ -182,8 +182,8 @@ was authorized or introduced.
 - RED source pin: `2e82c5f5`. A per-payload test counter records actual deep-copy sites in
   broadcast `Clone` and projection. The test publishes one 960 KiB event to 24 receivers
   with entries-only, empty and unrelated-view filters; each receiver must make zero deep
-  panel copies. Before optimization this path makes two. **RED execution is still held**
-  until the owner releases a QUICK slot.
+  panel copies. RED execution on that pin failed exactly **2 versus 0** as intended.
+  GREEN on production pin `33768ece` passed with **0** for all 24 receivers.
 - The candidate wraps only `BroadcastEvent.raw` in `Arc<Value>`, so Tokio receiver clones
   share the ring's immutable raw payload. Replay `Event`, history and wire event types do
   not change; namespace indexes remain weak in broadcast (the existing fence-byte bound).
@@ -206,12 +206,62 @@ is part of this candidate. In particular, an artificially held in-process receiv
 retain up to the existing 4,096 distinct event payloads: Arc sharing fixes fan-out copies,
 not that separate count-bounded retention risk.
 
-The driver now supports 24 subscribers with two panel readers and 22 entries-only readers,
-and samples only its child core's process CPU alongside allocator/RSS evidence. Planned
-comparison: one synthetic pane, 1,000 small-revision full publishes at several per second,
-identical fixture/environment before and after, one run/QUICK slot at a time. These runs,
-counting RED/GREEN, project QUICK, independent review and FULL follow-up are pending; no
-post-change measurement or passing regression is claimed yet.
+The driver supports 24 subscribers with two panel readers and 22 entries-only readers,
+and samples only its child core's process CPU alongside allocator/RSS evidence. Targeted
+GREEN tests passed without warnings on `33768ece`: fan-out counting/identity, namespace
+fences, filter/cache lifecycle, borrowed notifications and event integration. Independent
+source review passed that production pin with no blockers. Its two follow-up notes are a
+separate test-only commit, `fcebc8c6`: notification **raw bytes**, including accepted
+record/depth boundaries and labels, plus empty-filter namespace transitions and retired-name
+collisions in both live and replay paths. Those targeted regressions also passed.
+
+### 24-subscriber before/after measurement
+
+Both active phases completed 1,000 small-revision full publishes of one 969,050-byte panel,
+24 continuously draining subscriptions (two panel readers, 22 entries-only), 125 fixture
+transactions and 50 snapshots, sequentially with one private core/process tree and one
+QUICK-pool slot. Before used the unmodified core binary built from `588e8e85`; after used
+`33768ece` (later changes are tests, documentation and the harness-only correction below).
+All 24 subscriptions remained connected; maximum sampled broadcast backlog was one event.
+
+| Active publication phase | Before | After |
+|---|---:|---:|
+| Publication phase wall time | 230.5 s | 255.0 s |
+| Core CPU over sampled active window | 294.6 CPU-s | 129.2 CPU-s |
+| Sampled mean process CPU | 129.1% | 51.3% |
+| Median requested live heap | 26.4 MiB | 24.4 MiB |
+| Allocator-observed requested peak | 50.5 MiB | 34.6 MiB |
+| Median RSS | 398.6 MiB | 424.3 MiB |
+| Maximum sampled active RSS | 466.8 MiB | 464.0 MiB |
+
+The deterministic counting test proves elimination of the unwanted deep copies. The fixture
+used **56% less core CPU per 1,000 publishes** and a **31% lower requested allocation peak**.
+It did **not** demonstrate RSS reduction: peak RSS was effectively unchanged and median RSS
+was higher. Wall throughput was also worse, not better; background load and filesystem waits
+were not controlled. Both binaries were unoptimized development allocator probes, whose
+per-allocation atomics add overhead, particularly to the allocation-heavy baseline. These
+CPU numbers are evidence for this instrumented workload, not a production speedup guarantee.
+
+At quiet live-panel cuts, before/after requested heaps were both about 27 MiB; glibc reported
+approximately **420/430 MiB free arena space** versus **30 MiB allocated**, explaining most
+RSS without a similarly large reachable Rust heap or a pinned broadcast backlog. The after
+run completed publisher disconnect, replay eviction and one diagnostic `malloc_trim(0)`:
+RSS fell from **472 MiB to 196 MiB**, while requested heap stayed around **23 MiB**.
+That remaining heap includes the bounded undo history and 10,000 small replay records, not
+an assertion that all state was cleared to startup.
+
+The before run completed its active and publisher-disconnect phases, then the cleanup tail
+failed on an erroneous harness `notify` method. The public primitive is `ui.notify`;
+harness-only commit `64c1fb8e` corrected it. The after half was then run without repeating
+the valid baseline load. This difference is strictly after the measured publication phase;
+**before-side replay eviction/trim is unmeasured** and is not compared. Raw samples, phase
+markers, CPU observations and the harness failure were retained; no uncertain effect was
+replayed or live service touched.
+
+**Conclusion:** this is a verified copy-amplification/CPU fix, not a demonstrated process-RSS
+fix or a reproduction of the reported 1.2 GB. Large allocator retention remains after the
+optimization. The earlier private arena-cap experiment supports a separate allocator/arena
+follow-up; no arena setting, byte-budget policy or live-service change was made.
 
 ## Measurements so far (unmodified baseline)
 
@@ -275,10 +325,9 @@ but have not run. No intentional RED byte-bound test or production fix is warran
 current evidence; if the owner chooses a broadcast-byte-budget policy, first add a held-receiver
 RED test proving that selected budget, then implement ordinary `missed` recovery on eviction.
 
-Next priority, following the owner's later instruction: after release, execute the counting
-RED/GREEN and the 24-subscriber fan-out comparison **one run at a time, one QUICK slot**.
-The earlier controlled calibration/dense/held-receiver questions remain unverified rather
-than silently being counted as complete. No retention-policy change, arena setting,
-panel-budget reduction or live-session experiment is proposed without an owner decision.
-The baseline harness build passed in the quick pool; the candidate's build, regressions,
-clean-commit project QUICK, independent review and FULL follow-up are still pending.
+Counting RED/GREEN, the review-note regressions, independent source review and the
+24-subscriber comparison are now complete as described above. The earlier controlled
+calibration/dense/held-receiver questions remain unverified rather than silently being
+counted as complete. No retention-policy change, arena setting, panel-budget reduction or
+live-session experiment is proposed without an owner decision. Project QUICK follows on a
+clean commit; the owner is routing the protected core/RPC FULL decision separately.
