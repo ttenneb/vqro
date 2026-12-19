@@ -152,9 +152,10 @@ class InvocationAttribution(unittest.TestCase):
         self.assertNotIn("invocation", messages[-1]["params"], "scope ends with reply")
 
     def test_command_deadline_is_anchored_at_receipt_and_does_not_leak_to_events(self):
-        seen = []
+        seen, assumed = [], []
         def handler(method, args):
             seen.append(ext.command_deadline())
+            assumed.append(ext.command_deadline(default_ms=30000))
             if method == 'command.invoke':
                 vqro._dispatch({'method': 'event', 'params': {}})
                 seen.append(ext.command_deadline())
@@ -165,9 +166,13 @@ class InvocationAttribution(unittest.TestCase):
                        'params': {'invocation': 'proof', 'deadline_ms': 1250}})
         self.assertEqual(seen, [11.25, None, 11.25])
         self.assertIsNone(ext.command_deadline())
+        self.assertIsNone(ext.command_deadline(default_ms=30000))
+        self.assertEqual(assumed, [11.25, None])
         seen.clear()
-        vqro._dispatch({'id': 101, 'method': 'command.invoke', 'params': {}})
+        assumed.clear()
+        vqro._dispatch({'id': 101, 'method': 'command.invoke', '_received_at': 10.0, 'params': {}})
         self.assertEqual(seen, [None, None, None], 'old cores do not invent a deadline')
+        self.assertEqual(assumed, [40.0, None], 'explicit old-core fallback is anchored at receipt too')
 
     def test_nested_commands_inherit_the_invoking_window_layout_unless_given_one(self):
         def handler(method, args):

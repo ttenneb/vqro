@@ -1314,7 +1314,9 @@ limited by the command's own expiry and every ancestor's expiry (zero means no w
 It is an observation, not an extension of the proof's lifetime; transport/scheduling consumes budget too.
 Older clients/SDKs ignore unknown fields and older cores may omit it. The Python SDK's
 `Extension.command_deadline()` returns a local monotonic deadline anchored at request receipt, or `None`
-when omitted or outside that callback. Event callbacks and detached threads do not inherit it.
+when omitted or outside that callback. An explicit `command_deadline(default_ms=30000)` assumes the documented
+older-core default when omitted, still anchored at receipt rather than after slow callback work; it cannot know an
+older core's custom/ancestor deadline. Event callbacks and detached threads do not inherit it.
 `caller`/`author` identify its immediate actual invoking connection; `actor` is that connection's known principal,
 `principal` its effective principal, and `initiator` its original logical invoker. `label` is diagnostic only;
 `invocation` is an opaque live callback proof. Extensions read context from this core envelope, never `args`.

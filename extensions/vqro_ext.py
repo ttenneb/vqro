@@ -494,13 +494,15 @@ class Vqro:
         previous_layout = getattr(context, "layout", None)
         previous_caller = getattr(context, "caller", None)
         previous_deadline = getattr(context, "deadline", None)
+        previous_received_at = getattr(context, "received_at", None)
         params = msg.get("params") or {}
         command = msg.get("method") == "command.invoke" and isinstance(params, dict)
         context.invocation = params.get("invocation") if command else None
         # The core's record of who invoked this command (D24 envelope): never read from args.
         context.caller = {k: params.get(k) for k in ("author", "actor", "principal", "initiator")} if command else None
         budget = params.get('deadline_ms') if command else None
-        context.deadline = (msg.get('_received_at', time.monotonic()) + budget / 1000
+        context.received_at = msg.get('_received_at', time.monotonic()) if command else None
+        context.deadline = (context.received_at + budget / 1000
                             if type(budget) is int and 0 <= budget <= 300000 else None)
         # The layout the invoking window shows (`args.context.layout`), for nested commands and helpers.
         ctx = ((params.get("args") or {}) if command and isinstance(params.get("args"), dict) else {}).get("context")
@@ -548,6 +550,7 @@ class Vqro:
             context.layout = previous_layout
             context.caller = previous_caller
             context.deadline = previous_deadline
+            context.received_at = previous_received_at
 
 
 # Namespaces an activation's contribute() reconciles (owner-tagged entries only).
@@ -788,15 +791,21 @@ class Extension:
         context = getattr(self.vqro, "_command_context", None)
         return getattr(context, "caller", None) if context is not None else None
 
-    def command_deadline(self):
+    def command_deadline(self, *, default_ms=None):
         """Local monotonic callback deadline, or None outside commands/on older cores.
 
         The optional core budget already includes ancestor expiry. It is anchored
         when the SDK receives the request; transport delay is not measurable here.
-        This observation never extends the invocation proof's actual lifetime.
+        An explicit default_ms assumes an older core's budget, still anchored at
+        receipt, never after slow work in the callback. No observation or fallback
+        extends the invocation proof's actual lifetime.
         """
         context = getattr(self.vqro, '_command_context', None)
-        return getattr(context, 'deadline', None) if context is not None else None
+        deadline = getattr(context, 'deadline', None) if context is not None else None
+        received_at = getattr(context, 'received_at', None) if context is not None else None
+        if deadline is None and received_at is not None and type(default_ms) is int and 1 <= default_ms <= 300000:
+            deadline = received_at + default_ms / 1000
+        return deadline
 
     def owner(self):
         """The workspace owner principal (`doc/principals/owner`), or None when it is unset or not a valid assertable
