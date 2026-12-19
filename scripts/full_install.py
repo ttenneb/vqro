@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import restart_offer
 
 
 def source_identity(r, root):
@@ -253,6 +254,7 @@ def start_core(r, binary, physical, endpoint, effects):
 
 def run(r, root, installed, bin_dir, endpoint):
     commit, qualified = source_identity(r, root)
+    prior_agent_assets = restart_offer.snapshot(installed_tree(r, installed), bin_dir)
     subprocess.run(['cargo', 'build', '--release'], cwd=root, check=True)
     target = Path(os.environ.get('CARGO_TARGET_DIR', root / 'target')) / 'release'
     target = target.absolute()
@@ -316,6 +318,7 @@ def run(r, root, installed, bin_dir, endpoint):
         effects['carried_custom_assets'] = extras['carried']
         effects['custom_asset_hashes'] = extras['custom_hashes']
         effects['retention'] = r.retention_summary(installed)
+        effects['agent_restart_offer'] = restart_offer.offer(prior_agent_assets, restart_offer.snapshot(staged, bin_dir))
         return effects
     except Exception as error:
         if published:
