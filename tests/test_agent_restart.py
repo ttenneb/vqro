@@ -22,6 +22,7 @@ class Bulk(unittest.TestCase):
         for rid in self.ext.resources:
             self.ext.entries['view/pane-' + rid] = {'version': 1, 'value': {'owner': 'agents', 'kind': 'panel', 'resource': rid}}
             self.ext.entries['doc/agent-restore/views/pane-' + rid] = {'version': 1, 'value': {'runtime': 'pi' if rid != 'r3' else 'codex', 'resource': rid}}
+        self.ext.entries['layout/main'] = {'version':1,'value':{'tabs':[{'node':{'view':'pane-'+rid}} for rid in self.ext.resources]}}
         def invoke(name, args):
             self.calls.append((name, copy.deepcopy(args)))
             if name == 'pi.restart.prepare':
@@ -36,6 +37,17 @@ class Bulk(unittest.TestCase):
     def execute(self, row):
         self.executed.append(row['resource'])
         return {'state': 'restarted', 'resource': row['resource'], 'notice': 'Launch-notice relations to and from this agent do not carry over yet.'}
+
+    def test_unplaced_adopted_canonical_view_does_not_hide_the_original_pane_from_bulk(self):
+        # agent-restore can adopt the new resource's canonical panel before the
+        # restart launcher CAS-binds the original pane; that canonical view has
+        # no placement and must not make the next bulk restart ambiguous.
+        self.ext.entries['view/agents-r1'] = {'version':1,'value':{'kind':'panel','owner':'agents','resource':'r1'}}
+        self.ext.entries['doc/agent-restore/views/agents-r1'] = {'version':1,'value':{'runtime':'pi','resource':'r1','adopted':True}}
+        plan = self.flow.prepare({})
+        row = self.flow.report({'job':plan['job']})['agents'][0]
+        self.assertEqual(row['state'], 'waiting')
+        self.assertEqual(row['view'], 'pane-r1')
 
     def test_one_bulk_confirmation_lists_supported_waiting_and_unsupported(self):
         plan = self.flow.prepare({})

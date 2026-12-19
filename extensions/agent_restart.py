@@ -10,7 +10,7 @@ import time
 import uuid
 
 from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK
-from vqro_ext import VqroError
+from vqro_ext import VqroError, views_in
 from vqro_display import label
 
 LIMIT = 128
@@ -74,13 +74,15 @@ class AgentRestarts:
                      and (not args.get('resource') or row['id'] == args['resource'])]
         if len(resources) > LIMIT:
             raise VqroError('More than 128 agents; select an agent individually. Nothing restarted.', 'too_large')
+        placed = {view for key, entry in self.ext.entries.items() if key.startswith('layout/')
+                  for view in views_in(entry.get('value') or {})}
         rows = []
         for resource in sorted(resources, key=lambda row: row['id']):
             rid = resource['id']
             row = {'resource': rid, 'label': label(resource.get('name') or rid), 'state': 'skipped', 'reservation': uuid.uuid4().hex}
             try:
                 self.reserve(rid, row['reservation'])
-                views = [key[5:] for key, entry in self.ext.entries.items() if key.startswith('view/')
+                views = [key[5:] for key, entry in self.ext.entries.items() if key.startswith('view/') and key[5:] in placed
                          and isinstance(entry.get('value'), dict) and entry['value'].get('owner') == 'agents'
                          and entry['value'].get('resource') == rid
                          and self.ext.value('doc/agent-restore/views/' + key[5:])]
