@@ -229,7 +229,9 @@ class Launches:
         # not trust a known-stale event cache to authorize a different host.
         rows = self.ext.vqro.call('resource.list', {'id': host}).get('resources', [])
         current = next((row for row in rows if row.get('id') == host), None)
-        agents = self.ext.vqro.call('resource.list', {'host': host}).get('resources', [])
+        observed_state, _ = self.observe(record, current, [])
+        agents = (self.ext.vqro.call('resource.list', {'host': host}).get('resources', [])
+                  if observed_state == 'starting' else [])
         with self.changed:
             state, resource = self.observe(record, current, agents)
             if state not in ('starting', 'ready'):

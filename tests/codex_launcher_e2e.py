@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -120,6 +121,7 @@ class CodexLaunch(E2E):
         layouts = [row['value'] for key, row in self.snapshot()['entries'].items() if key.startswith('layout/')]
         for row in created: assert json.dumps(layouts).count('agents-' + row['agent'] + '"') == 1, layouts
         assert {str(path): path.read_bytes() for path in sentinel.parent.iterdir()} == before
+        self.delayed_finish(parent)
         # An actual user command can prompt the newly-created session; still ONLY fake native.
         first = created[0]
         choice = self.call('command.invoke', {'name': 'agents.prompt', 'args': {'resource': first['agent'], 'text': 'synthetic launcher hello'}})
@@ -152,6 +154,82 @@ class CodexLaunch(E2E):
         self.log.append({'fake_user_prompt': 'PASS', 'native_assistant_view': True, 'model_calls': 0, 'no_automatic_prompt': True,
                          'fresh_principals': True, 'new_tabs': True, 'human_routes': True,
                          'adapter_profile_writes': False, 'bridge_sha256': hashlib.sha256(self.args.bridge.read_bytes()).hexdigest()})
+
+    def delayed_finish(self, parent):
+        """Register only after starting replies; finish as a DIFFERENT real caller.
+
+        A 15 s command budget exceeds the removed 12 s launch cutoff and stays
+        inside this harness's existing 20 s call guard. No timeout is increased.
+        A FIFO event, not a sleep or status poll, releases bridge registration.
+        """
+        gate = self.root / 'bridge-registration.fifo'
+        os.mkfifo(gate, 0o600)
+        observation, ledger = self.root / 'late-environment.json', self.root / 'late-native.jsonl'
+        runtime = {'name': 'late', 'argv': [python(), '-I', str(REPO / 'tests/fixtures/codex_launcher_native.py'),
+                   '--observe', str(observation), '--ledger', str(ledger)],
+                   'bridge_argv': [python(), '-I', str(REPO / 'tests/fixtures/delayed_codex_bridge.py'),
+                                   '--gate', str(gate), '--bridge', str(self.args.bridge)]}
+        self.call('workspace.apply', {'ops': [{'op': 'set', 'key': 'doc/settings/codex',
+                   'value': {'runtimes': [runtime]}}], 'note': 'Event-controlled late bridge fixture'})
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(15)  # existing resource-observation guard, not readiness policy
+            sock.connect(self.env['VQRO_SOCKET'])
+            reader = sock.makefile('rb')
+            for ident, method, params in ((1, 'hello', {'client': 'late-launch-event-fixture'}),
+                                          (2, 'events.subscribe', {'types': ['resource', 'resource.removed']})):
+                sock.sendall(json.dumps({'jsonrpc': '2.0', 'id': ident, 'method': method, 'params': params}).encode() + b'\n')
+                while True:
+                    message = json.loads(reader.readline())
+                    if message.get('id') == ident:
+                        assert 'error' not in message, message
+                        break
+            starting = self.call('command.invoke', {'name': 'codex.new', 'deadline_ms': 15000,
+                                 'args': {'runtime': 'late', 'cwd': str(self.root / 'work')}})
+            host = starting['host']
+            terminal = self.hc('get', self.resource(host)['backend_ref'])
+            self.tracked.append(identity(terminal['pid']))
+            # This is the only bridge-release event. With the legacy launcher it
+            # occurs AFTER ready:false skipped setup; no agent could exist sooner.
+            with gate.open('wb', buffering=0) as release:
+                release.write(b'x')
+            assert starting.get('state') == 'starting' and starting.get('ready') is False, starting
+            assert 'NOT set up yet' in starting['notice'] and 'agents.finish_launch' in starting['notice'], starting
+            while True:
+                message = json.loads(reader.readline())
+                event = message.get('params') or {}
+                assert message.get('method') != 'missed', message
+                resource = event.get('data') or {}
+                if (event.get('type') == 'resource' and resource.get('kind') == 'agent'
+                        and resource.get('host') == host and resource.get('available')):
+                    break
+            reader.close()
+        rid = resource['id']
+        snapshot = self.snapshot()
+        assert 'doc/agents/request-routes/' + rid not in snapshot['entries'], snapshot['entries'].keys()
+        assert resource['data']['agent'].get('session') is None, resource
+        self.env['VQRO_PRINCIPAL'] = parent['principal']
+        try:
+            finished = self.call('command.invoke', {'name': 'agents.finish_launch', 'args': {'host': host}})
+            route_version = self.snapshot()['entries']['doc/agents/request-routes/' + rid]['version']
+            again = self.call('command.invoke', {'name': 'agents.finish_launch', 'args': {'host': host}})
+        finally:
+            self.env['VQRO_PRINCIPAL'] = 'owner'
+        assert finished['agent'] == rid and finished['setup_confirmed'] is True, finished
+        assert finished['request_route'] == {'configured': 'coordinator', 'route': 'coordinator', 'confirmed': True}, finished
+        assert finished['session'] == {'confirmed': True, 'created': True}, finished
+        assert again['state'] == 'already_set_up' and again['notice'] == 'already set up', again
+        snapshot = self.snapshot()
+        assert snapshot['entries']['doc/agents/request-routes/' + rid]['version'] == route_version, snapshot['entries']
+        assert snapshot['entries']['doc/agents/members/' + rid]['value']['reports_to'] == parent['agent'], snapshot['entries']
+        assert snapshot['entries']['doc/agent-restore/views/agents-' + rid]['value']['session']['id'], snapshot['entries']
+        messages = [json.loads(line) for line in ledger.read_text().splitlines()]
+        assert sum(row.get('method') == 'thread/start' for row in messages) == 1, messages
+        assert not any(row.get('method') in ('turn/start', 'turn/steer') for row in messages), messages
+        observed = json.loads(observation.read_text())
+        self.tracked.append(identity(observed['pid']))
+        self.log.append({'event_controlled_late_registration': True, 'starting': starting,
+                         'finish_actual_caller': parent['principal'], 'finished': finished, 'again': again,
+                         'one_empty_session': True, 'no_prompt': True})
 
 
 def main():

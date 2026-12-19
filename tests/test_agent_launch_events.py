@@ -189,6 +189,9 @@ class LaunchEventTests(unittest.TestCase):
 
     def test_early_reply_is_explicit_then_generic_finish_sets_up_once_as_its_caller(self):
         self.starting_launch()
+        still_starting = finish(self.core, {'host': 'r1'})
+        self.assertEqual(still_starting['state'], 'starting')
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
         self.core.register_agent()
         self.core.caller_record = {'principal': 'coordinator:finish', 'actor': 'coordinator:finish'}
         self.core.resources['r77'] = {'id': 'r77', 'kind': 'agent', 'host': 'other',
@@ -204,6 +207,46 @@ class LaunchEventTests(unittest.TestCase):
                                 if method in ('resource.spawn', 'resource.invoke', 'coord.request_route', 'agents.show')]
         self.assertEqual(effects(before), effects(self.core.calls))
         self.assertEqual(self.core.value('doc/agent-restore/views/agents-r2')['session']['id'], 'fixture-session')
+
+    def test_concurrent_finish_calls_cannot_enter_setup_twice(self):
+        self.starting_launch()
+        self.core.register_agent()
+        entered, release = threading.Event(), threading.Event()
+        original = self.core.invoke
+        answers, errors = [], []
+        def invoke(name, args=None):
+            if name == 'coord.request_route' and args.get('action') == 'initialize':
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError('setup release barrier was not opened')
+            return original(name, args)
+        def run():
+            try:
+                answers.append(finish(self.core, {'host': 'r1'}))
+            except BaseException as error:
+                errors.append(error)
+        with patch.object(self.core, 'invoke', side_effect=invoke):
+            worker = threading.Thread(target=run, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                concurrent = finish(self.core, {'host': 'r1'})
+                self.assertEqual(concurrent['state'], 'setting_up')
+            finally:
+                release.set()
+                worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assert_setup_once(answers[0])
+
+    def test_pending_metadata_cannot_redirect_finish_to_a_launch_command(self):
+        self.starting_launch()
+        key = 'doc/agent-launch/pending/r1'
+        self.core.entries[key]['value']['command'] = 'codex.new'
+        answer = finish(self.core, {'host': 'r1'})
+        self.assertEqual(answer['state'], 'unknown')
+        self.assertEqual(sum(method == 'resource.spawn' for method, _ in self.core.calls), 1)
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_finish_does_not_guess_after_the_launcher_loses_its_callback_record(self):
         self.starting_launch()
@@ -259,6 +302,20 @@ class LaunchEventTests(unittest.TestCase):
         self.assert_setup_once(answer)
         self.assertIn('missed', self.core.events_delivered)
         self.assertTrue(any(method == 'workspace.snapshot' for method, _ in self.core.calls))
+
+    def test_host_removal_or_unavailability_ends_the_event_wait(self):
+        for removed in (True, False):
+            with self.subTest(removed=removed):
+                self.setUp()
+                def stop():
+                    if removed:
+                        self.core.emit('resource.removed', {'id': 'r1', 'reason': {'reason': 'closed'}})
+                    else:
+                        self.core.emit('resource', dict(self.core.host, available=False))
+                answer = self.controlled_launch(stop)
+                self.assertEqual(answer['state'], 'ended' if removed else 'unavailable')
+                self.assertFalse(answer['ready'])
+                self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_host_ends_without_agent_reports_plain_failure_with_pi_launch_error(self):
         def finish():
