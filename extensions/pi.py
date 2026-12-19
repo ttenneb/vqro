@@ -36,6 +36,8 @@ def runtimes(value):
 
 class Pi:
     def __init__(self, ext):
+        from agent_launch_wait import install
+        install(ext)
         self.ext = ext
         for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
@@ -252,7 +254,7 @@ class Pi:
 
 
 def main():
-    ext = Extension("pi", event_types=["entries", "resource"])
+    ext = Extension("pi", event_types=["entries", "resource", "resource.removed"])
     Pi(ext)
     ext.run()
 

@@ -223,8 +223,8 @@ class PiTests(unittest.TestCase):
 
     def test_late_agent_retains_observed_terminal_and_never_repeats_spawn(self):
         self.core.make_agent = False
-        with patch("pi.time.monotonic", side_effect=[0, 13]):
-            result = self.command("new")
+        self.core.command_deadline = lambda: 0
+        result = self.command("new")
         self.assertFalse(result["ready"])
         self.assertEqual(result["outcome"], "observed")
         self.assertEqual(len(self.native()), 1)

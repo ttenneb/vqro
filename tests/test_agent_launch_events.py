@@ -20,6 +20,7 @@ import agent_launch
 from codex import Codex
 from test_codex_launcher import Core
 from vqro_ext import Extension
+from agent_launch_wait import finish
 
 
 class EventCore(Core):
@@ -45,6 +46,12 @@ class EventCore(Core):
                      'provider': 'fixture', 'instance': 'one', 'backend_ref': 'host-one',
                      'incarnation': 'inc-one'}
 
+    def invoke(self, name, args=None):
+        if name == self.name + '.finish_launch':
+            self.calls.append((name, copy.deepcopy(args)))
+            return self.handlers[name](args)
+        return super().invoke(name, args)
+
     def on_event(self, fn):
         self.listeners.append(fn)
         if self.spawned.is_set():
@@ -64,7 +71,8 @@ class EventCore(Core):
         with self.cache_lock:
             self._load(self.call('workspace.snapshot', {}))
 
-    def call(self, method, args):
+    def call(self, method, args=None):
+        args = args or {}
         if method == 'resource.spawn':
             self.calls.append((method, copy.deepcopy(args)))
             self.inventory['r1'] = copy.deepcopy(self.host)
@@ -162,6 +170,66 @@ class LaunchEventTests(unittest.TestCase):
         self.assertEqual(self.core.resources['r2']['data']['agent']['session'], {'id': 'fixture-session'})
         self.assertEqual(self.core.value('doc/agent-restore/views/agents-r2')['session']['id'], 'fixture-session')
         self.assertEqual(sum(method == 'resource.spawn' for method, _ in self.core.calls), 1)
+
+    def starting_launch(self):
+        self.core.command_deadline = lambda: 0
+        try:
+            answer = self.core.handlers['codex.new']({})
+        finally:
+            del self.core.command_deadline
+        self.assertEqual(answer['state'], 'starting')
+        self.assertFalse(answer['ready'])
+        self.assertIn('NOT set up yet', answer['notice'])
+        self.assertIn('agents.finish_launch', answer['notice'])
+        self.assertIsNone(self.core.value('doc/agents/request-routes/r2'))
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+        return answer
+
+    def test_early_reply_is_explicit_then_generic_finish_sets_up_once_as_its_caller(self):
+        self.starting_launch()
+        self.core.register_agent()
+        self.core.caller_record = {'principal': 'coordinator:finish', 'actor': 'coordinator:finish'}
+        self.core.resources['r77'] = {'id': 'r77', 'kind': 'agent', 'host': 'other',
+            'data': {'agent': {'principal': 'coordinator:finish'}}}
+        answer = finish(self.core, {'host': 'r1'})
+        self.assertEqual(answer['agent'], 'r2')
+        self.assertEqual(answer['request_route']['route'], 'coordinator')
+        self.assertEqual(answer['session'], {'confirmed': True, 'created': True})
+        before = copy.deepcopy(self.core.calls)
+        again = finish(self.core, {'host': 'r1'})
+        self.assertEqual(again['notice'], 'already set up')
+        effects = lambda rows: [(method, args) for method, args in rows
+                                if method in ('resource.spawn', 'resource.invoke', 'coord.request_route', 'agents.show')]
+        self.assertEqual(effects(before), effects(self.core.calls))
+        self.assertEqual(self.core.value('doc/agent-restore/views/agents-r2')['session']['id'], 'fixture-session')
+
+    def test_finish_does_not_guess_after_the_launcher_loses_its_callback_record(self):
+        self.starting_launch()
+        self.core.register_agent()
+        self.core._agent_launches.records.clear()  # same loss as an extension restart
+        answer = finish(self.core, {'host': 'r1'})
+        self.assertEqual(answer['state'], 'lost')
+        self.assertIn('lost when codex restarted', answer['notice'])
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+
+    def test_finish_rejects_another_incarnation_and_never_spawns(self):
+        self.starting_launch()
+        self.core.register_agent()
+        self.core.emit('resource', dict(self.core.host, incarnation='replacement'))
+        answer = finish(self.core, {'host': 'r1'})
+        self.assertEqual(answer['state'], 'replaced')
+        self.assertFalse(answer['ready'])
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+        self.assertEqual(sum(method == 'resource.spawn' for method, _ in self.core.calls), 1)
+
+    def test_finish_unknown_or_ended_host_is_plain(self):
+        unknown = finish(self.core, {'host': 'unknown'})
+        self.assertEqual(unknown['state'], 'unknown')
+        self.starting_launch()
+        self.core.emit('resource', dict(self.core.host, state='finished', exit={'code': 1}))
+        ended = finish(self.core, {'host': 'r1'})
+        self.assertEqual(ended['state'], 'ended')
+        self.assertFalse(ended['ready'])
 
     def test_registration_event_after_legacy_cutoff_finishes_route_and_session(self):
         answer = self.controlled_launch(self.core.register_agent)

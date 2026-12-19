@@ -38,6 +38,8 @@ def runtimes(value):
 
 class Codex:
     def __init__(self, ext):
+        from agent_launch_wait import install
+        install(ext)
         self.ext = ext
         self.cutover = Cutover(ext)
         self.restorer = Restore(self)
@@ -107,7 +109,8 @@ class Codex:
             session.update(self.initialize_session(agent, cwd))
             return route
         result = launch(self.ext, params, brand='Codex', initialize_route=prepare, expected_agents=1,
-                        restore=launch_metadata(self.ext, runtime, account), placement_args=args)
+                        restore=launch_metadata(self.ext, runtime, account), placement_args=args,
+                        setup_fields=lambda: {'session': dict(session)})
         result['principal'] = principal
         if session: result['session'] = session
         return result
@@ -192,7 +195,7 @@ class Codex:
 
 
 def main():
-    ext = Extension('codex', event_types=['entries', 'resource'])
+    ext = Extension('codex', event_types=['entries', 'resource', 'resource.removed'])
     Codex(ext)
     ext.run()
 

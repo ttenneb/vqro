@@ -40,6 +40,8 @@ def bridge_argv(runtime, principal, account=None):
 
 class ClaudeCode:
     def __init__(self, ext):
+        from agent_launch_wait import install
+        install(ext)
         self.ext = ext
         self._restore_attempts = set()
         for name, fn, title in [('new', self.new, 'New Claude Code agent (headless)'),
@@ -229,7 +231,7 @@ class ClaudeCode:
 
 
 def main():
-    ext = Extension('claude-code', event_types=['entries', 'resource', 'provider'])
+    ext = Extension('claude-code', event_types=['entries', 'resource', 'resource.removed', 'provider'])
     ClaudeCode(ext)
     ext.run()
 

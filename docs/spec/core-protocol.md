@@ -893,9 +893,20 @@ extension policy over the observation, not additional core authority or a persis
 Absent filters retain the complete list. Malformed filter types are `invalid`; a nonmatching filter returns an
 empty list. These scoped reads are generic, read-only, and retain normal reply caps: a broad filtered result
 can still be too large. Runtime bridges read their own provider/ref records; launchers read a source id and the
-new host's agents without full snapshots. The Pi launcher reads its settings via `workspace.get` and polls only
-`resource.list {host}` after an observed spawn. Transient status-read failures may retry that read, never spawn;
-expiry/UI failure retains the observed host/result and offers the terminal fallback, not an apparent failed launch.
+new host's agents without full snapshots. Pi/Codex/Claude launchers wait for resource events after one observed
+spawn, stopping on host finish, removal, replacement or unavailability. They do not poll or retry spawn. Their
+wait ends 250 ms before the caller's observed command deadline to leave room for a reply (older cores that omit
+the budget use the documented 30-second default). A late registration returns and notifies plainly: `starting:
+the agent has not registered yet; its request route and session are NOT set up yet; run agents.finish_launch
+{host} when it appears`. `agents.finish_launch {host}` dispatches via the recorded launcher setup address and
+runs under its NEW caller's authority. It checks the exact host/incarnation, performs route/session/view/restart
+setup at most once, and never spawns or sends a prompt; another call reports `already set up`. Unknown, ended,
+unavailable or replaced hosts report that fact. Callback loss on launcher restart/retirement is explicit; no
+callback, spawn or setup is reconstructed/replayed. The dispatch address under `doc/agent-launch/pending/<host>`
+is ordinary extension metadata, not authority. In-memory callbacks/results are bounded to 128 per launcher;
+unfinished launches are not evicted. Deferred finish does not reattest/replay the original protected launch-notice
+receipt as its new caller. Tier-1/terminal-agents keeps its separate immediate terminal declaration/route path.
+UI failure retains the observed host/result and offers terminal recovery, not an apparent failed launch.
 Pi RPC and tier-1 launch commands accept independent bounded `model` and `thinking` choices, passed as
 Pi-native literal argv flags within the selected configured runtime. Results separate `configuration.requested`
 from runtime-session `observed` facts, with partial/unconfirmed observations and matches/differs/unknown

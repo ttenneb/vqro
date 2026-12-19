@@ -6,6 +6,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
 import agent_launch
 from vqro_ext import VqroError
+from agent_fixture import FakeCore
 
 
 class Core:
@@ -35,8 +36,13 @@ class Core:
         raise AssertionError(method)
 
 
-class Ext:
-    def __init__(self, **kwargs): self.vqro, self.notices = Core(**kwargs), []
+class Ext(FakeCore):
+    def __init__(self, **kwargs):
+        super().__init__('pi')
+        self.vqro, self.notices = Core(**kwargs), []
+        self.resources['bridge-fixture'] = {'id': 'bridge-fixture', 'kind': 'terminal',
+            'state': self.vqro.state, 'available': self.vqro.available, 'exit': self.vqro.exit}
+    def command_deadline(self): return 0
     def notify(self, text, style): self.notices.append(text)
     def close_stream(self, stream): pass
     def invoke(self, command, args): return {}
@@ -44,8 +50,7 @@ class Ext:
 
 class LaunchError(unittest.TestCase):
     def launch(self, ext):
-        with mock.patch.object(agent_launch.time, 'monotonic', side_effect=[0, 13]):
-            return agent_launch.launch(ext, {}, brand='Pi', initialize_route=lambda _: self.fail('no agent'))
+        return agent_launch.launch(ext, {}, brand='Pi', initialize_route=lambda _: self.fail('no agent'))
     def assert_readonly_failure(self, ext, result):
         self.assertFalse(result['ready'])
         methods = [method for method, _ in ext.vqro.calls]

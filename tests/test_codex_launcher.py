@@ -150,27 +150,30 @@ class CodexLauncherTests(unittest.TestCase):
 
     def test_observed_not_ready_does_not_repeat_spawn(self):
         self.core.make_agent = False
-        with patch('agent_launch.time.monotonic', side_effect=[0, 13]): result = self.new()
+        self.core.command_deadline = lambda: 0  # caller's budget is already exhausted; no real-time wait
+        result = self.new()
         self.assertEqual((result['outcome'], result['host'], result['ready']), ('observed', 'r1', False))
         self.assertEqual(len(self.spawns()), 1)
-        self.assertTrue(any('Do not blindly retry' in text for text, _ in self.core.notices))
+        self.assertTrue(any('NOT set up yet' in text for text, _ in self.core.notices))
 
     def test_unrelated_or_ambiguous_agent_is_not_chosen(self):
         self.core.make_agent = False
         self.core.resources['r9'] = {'id': 'r9', 'kind': 'agent', 'available': True, 'host': 'unrelated'}
-        with patch('agent_launch.time.monotonic', side_effect=[0, 13]): self.assertFalse(self.new()['ready'])
+        self.core.command_deadline = lambda: 0
+        self.assertFalse(self.new()['ready'])
+        del self.core.command_deadline
         self.core.make_agent = True; self.core.resources['r9']['host'] = 'r1'
         self.assertFalse(self.new()['ready']); self.assertEqual(len(self.spawns()), 2)
 
-    def test_read_retry_does_not_repeat_native_spawn(self):
+    def test_wait_uses_resource_events_not_repeated_status_reads(self):
         original = self.core.call; count = []
         def call(method, args):
             if method == 'resource.list' and 'host' in args:
                 count.append(1)
                 if len(count) == 1: raise VqroError('busy', 'overloaded')
             return original(method, args)
-        with patch.object(self.core, 'call', side_effect=call), patch('agent_launch.time.sleep'): self.new()
-        self.assertEqual(len(count), 2); self.assertEqual(len(self.spawns()), 1)
+        with patch.object(self.core, 'call', side_effect=call): self.new()
+        self.assertEqual(len(count), 0); self.assertEqual(len(self.spawns()), 1)
 
     def test_failed_record_write_is_retried_without_respawn(self):
         from agent_restore import record_launch
