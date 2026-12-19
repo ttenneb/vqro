@@ -195,7 +195,7 @@ class Codex:
 
 
 def main():
-    ext = Extension('codex', event_types=['entries', 'resource', 'resource.removed'])
+    ext = Extension('codex', event_types=['entries', 'resource', 'resource.removed', 'provider'])
     Codex(ext)
     ext.run()
 

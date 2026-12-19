@@ -122,7 +122,7 @@ def finish(ext, args):
             cache.move_to_end(host)
             while len(cache) > LIMIT:
                 cache.popitem(last=False)
-        return ext.invoke(command, {'host': host})
+        return ext.invoke(command, {'host': host}, owner='ext:' + launcher)
 
 
 class Launches:
@@ -180,7 +180,7 @@ class Launches:
             if kind == 'entries':
                 self.index_gone.update(row['key'][len(PREFIX):] for row in data.get('changes', [])
                                        if row.get('key', '').startswith(PREFIX) and row.get('value') is None
-                                       and row['key'][len(PREFIX):] in (self.index_pending | self.retiring))
+                                       and row['key'][len(PREFIX):] in (self.index_pending | self.retiring | self.index_confirmed))
             self.work_generation += 1
             self.changed.notify_all()
         self.wake.set()
@@ -315,7 +315,9 @@ class Launches:
         # with a causal key read, never mistake an older recovered cache for proof
         # that a locator was deleted. Uncertain original sets are NOT resent.
         with self.changed:
-            self.index_confirmed.update(host for host, (_, address) in addresses.items() if address is not None)
+            tracked = set(self.records) | self.retiring | self.index_pending
+            self.index_confirmed.intersection_update(tracked)
+            self.index_confirmed.update(host for host, (_, address) in addresses.items() if address is not None and host in tracked)
             lagging = self.retiring & self.index_confirmed - set(addresses)
         for host in lagging:
             try:
@@ -394,6 +396,7 @@ class Launches:
         for _, notice in notices:
             self.ext.notify(notice, 'warn')
         with self.changed:
+            self.index_confirmed.intersection_update(set(self.records) | self.retiring | self.index_pending)
             self.changed.notify_all()
 
     def state(self, record):

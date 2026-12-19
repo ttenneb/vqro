@@ -264,7 +264,7 @@ class Pi:
 
 
 def main():
-    ext = Extension("pi", event_types=["entries", "resource", "resource.removed"])
+    ext = Extension("pi", event_types=["entries", "resource", "resource.removed", "provider"])
     Pi(ext)
     ext.run()
 
