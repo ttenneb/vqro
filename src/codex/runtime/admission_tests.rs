@@ -12,7 +12,7 @@ async fn send_returns_recorded_before_native_ack_and_retains_its_admission_guard
     runtime.slots[0].endpoint.lock().unwrap().set_session(
         &json!({"id":"thread-a","status":{"type":"idle"}}),"epoch-a".into()).unwrap();
     let mut call=Box::pin(runtime.invoke("endpoint-1","inc","agent.send",
-        json!({"v":0,"mode":"admit","delivery":"queue-1","content":[{"type":"text","text":"held ACK"}]}),
+        json!({"v":0,"mode":"admit","delivery":"queue-1","origin":{"principal":"p:test","actor":"actor:test","kind":"tool"},"content":[{"type":"text","text":"held ACK"}]}),
         Instant::now()+Duration::from_secs(5)));
     let result=poll_fn(|cx|Poll::Ready(call.as_mut().poll(cx))).await;
     let Poll::Ready(Ok(Outcome::Dispatched(Some(data))))=result else {

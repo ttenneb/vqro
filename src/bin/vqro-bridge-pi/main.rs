@@ -369,7 +369,7 @@ async fn invoke(shared:&Arc<Shared>,provider:&Provider,effect:&EffectRequest)->R
         "agent.queue"=>queue_op(shared,args,effect.deadline).await,
         "agent.respond"=>respond(shared,args,effect.deadline).await,
         "agent.configure"=>configure(shared,provider,args,effect.deadline).await,
-        "agent.session"=>session_new(shared,provider,args,effect.deadline).await,
+        "agent.session"=>session_new(shared,provider,args,effect.deadline,false).await,
         "agent.command"=>command(shared,provider,args,effect.deadline).await,
         "agent.interrupt"=>{
             if shared.agent.lock().unwrap().signals.current().idle(){return Ok(Outcome::Observed(Some(json!({"noop":true}))));}
@@ -419,6 +419,7 @@ async fn send(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool
     let receipt:admission::Receipt=Arc::new(move|id,result|{
         if let Some(shared)=weak.upgrade(){let mut value=metadata.clone();value["native"]=json!({"request":id});
             value["stage"]=json!(match &result {Ok(reply) if reply.success=>ack_stage(reply),Err(error) if !error.may_have_acted=>"rejected",_=>"unknown"});
+            if matches!(&result,Err(error) if !error.may_have_acted){shared.agent.lock().unwrap().origins.disarm(&d);}
             record_receipt(&shared,&d,value);
         }
     });
@@ -426,8 +427,8 @@ async fn send(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool
     let entry=origins::Entry::new(&delivery,&base["origin"],&native_args);let weak=Arc::downgrade(shared);
     let arm:admission::Arm=Box::new(move||{if let Some(shared)=weak.upgrade(){shared.agent.lock().unwrap().origins.arm(entry);}});
     let result=match mode.as_str() {
-        "start"=>shared.starts.get().unwrap().start_traced(native_args,deadline,receipt,arm,timing).await,
-        "admit"|"boundary"|"settle"=>shared.starts.get().unwrap().admit_traced(native_args,deadline,receipt,arm,timing).await,
+        "start"=>shared.starts.get().unwrap().start_queued_traced(native_args,deadline,receipt,arm,timing).await,
+        "admit"|"boundary"|"settle"=>shared.starts.get().unwrap().admit_queued_traced(native_args,deadline,receipt,arm,timing).await,
         _=>direct_traced(shared.native.get().unwrap(),command,native_args,deadline,receipt,Some(timing)).await,
     };
     match result {
@@ -435,6 +436,7 @@ async fn send(shared:&Arc<Shared>,args:&Value,deadline:Instant,owner_proven:bool
             if !reply.success{return Err(ProviderError::new("backend",native_message(&reply)));}
             let mut value=base;value["stage"]=json!(ack_stage(&reply));value["native"]=json!({"request":native});Ok(Outcome::Accepted(Some(json!({"receipt":value}))))
         }
+        Admission::Queued {native}=>{let mut value=base;value["stage"]=json!("recorded");value["native"]=json!({"request":native});record_receipt(shared,&delivery,value.clone());Ok(Outcome::Dispatched(Some(json!({"receipt":value}))))}
         Admission::Dispatched {native}=>{let mut value=base;value["stage"]=json!("dispatched");value["native"]=json!({"request":native});record_receipt(shared,&delivery,value.clone());Ok(Outcome::Dispatched(Some(json!({"receipt":value}))))}
         Admission::Refused(error)=>{shared.agent.lock().unwrap().origins.disarm(&delivery);rejected(error.kind,error.message)},Admission::Unknown(error)=>native_failure(error),
     }
@@ -443,14 +445,17 @@ async fn publish_fenced(shared:&Shared,provider:&Provider)->Result<(),ProviderEr
     provider.upsert(shared.facts(&shared.provider_name)).await?;
     provider.call("resource.list",json!({"provider":shared.provider_name,"backend_ref":"agent"})).await?;Ok(())
 }
-enum Mutation {Configure(configuration::Change),NewSession {before:Option<String>,epoch:String,guard:Option<tokio::sync::OwnedMutexGuard<()>>},Command {name:String,command:&'static str,args:Value,operation:String,guard:Option<tokio::sync::OwnedMutexGuard<()>>}}
+enum Mutation {Configure(configuration::Change),NewSession {before:Option<String>,epoch:String,operation:Option<String>,guard:Option<tokio::sync::OwnedMutexGuard<()>>},Command {name:String,command:&'static str,args:Value,operation:String,guard:Option<tokio::sync::OwnedMutexGuard<()>>}}
 impl Mutation {
     fn request(&self)->(&str,Value){match self{Self::Configure(change)=>(change.command,change.args.clone()),Self::NewSession{..}=>("new_session",json!({})),Self::Command{command,args,..}=>(command,args.clone())}}
     fn id(&self)->&str{match self{Self::Configure(change)=>&change.id,Self::NewSession{..}=>"session.new",Self::Command{name,..}=>name}}
-    fn operation(&self)->Option<&str>{if let Self::Command{operation,..}=self{Some(operation)}else{None}}
+    fn operation(&self)->Option<&str>{match self{Self::Command{operation,..}=>Some(operation),Self::NewSession{operation,..}=>operation.as_deref(),_=>None}}
     fn release_guard(&mut self){match self{Self::NewSession{guard,..}|Self::Command{guard,..}=>{guard.take();},_=>{}}}
 }
 async fn finish_mutation(shared:Arc<Shared>,provider:Provider,mut change:Mutation,reply:Result<native::Reply,native::Error>)->Result<Outcome,ProviderError>{
+    if let (Some(operation),Err(error))=(change.operation(),&reply){
+        shared.agent.lock().unwrap().control_result(operation,json!({"outcome":if error.may_have_acted{"unknown"}else{"rejected"},"error":error.kind}));shared.wake();
+    }
     let reply=match reply{Ok(reply)=>reply,Err(error) if !error.may_have_acted=>{let mut agent=shared.agent.lock().unwrap();change.release_guard();agent.configuration_pending(false);drop(agent);shared.wake();return rejected(error.kind,error.message);},Err(error)=>{shared.agent.lock().unwrap().incomplete.insert("config".into());shared.wake();return Err(ProviderError::new("backend",format!("native mutation outcome unknown: {error}")));}};
     // An ACK is not the reported value. Keep this one bounded workflow alive after the caller deadline,
     // including a late native reply; never retry the setter and never expose stale model/batch semantics.
@@ -483,7 +488,11 @@ async fn finish_mutation(shared:Arc<Shared>,provider:Provider,mut change:Mutatio
                 (changed,json!({"session":agent.session,"cancelled":reply.data.get("cancelled")}))
             }
         }
-    };shared.wake();shared.metadata_refresh.notify_one();drive_ui_cancels(&shared);
+    };
+    if let Mutation::NewSession{operation:Some(operation),epoch,..}=&change{
+        shared.agent.lock().unwrap().control_result(operation,json!({"command":"new_session","native_success":reply.success,"source_epoch":epoch}));
+    }
+    shared.wake();shared.metadata_refresh.notify_one();drive_ui_cancels(&shared);
     publish_fenced(&shared,&provider).await.map_err(|_|ProviderError::new("backend","native state changed; facts publication not confirmed"))?;
     if !reply.success{return Err(ProviderError::new("backend",native_message(&reply)));}
     if observed{Ok(Outcome::Observed(Some(data)))}else{Ok(Outcome::Accepted(Some(data)))}
@@ -497,17 +506,17 @@ async fn configure(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:I
         let change=match agent.configuration.prepare(id,&args["value"],args.get("rev"),&agent.signals.current().metadata){Ok(change)=>change,Err(error)=>return rejected(error.kind,error.message)};
         agent.configuration_pending(true);change
     };shared.wake();
-    dispatch_mutation(shared,provider,Mutation::Configure(change),deadline).await
+    dispatch_mutation(shared,provider,Mutation::Configure(change),deadline,false).await
 }
-async fn session_new(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Instant)->Result<Outcome,ProviderError>{
+async fn session_new(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Instant,queued:bool)->Result<Outcome,ProviderError>{
     if args["action"]!="new"{return rejected("unsupported","session action is not declared");}
     if args.as_object().unwrap().keys().any(|key|!["v","caps_rev","epoch","guard","cause","correlation","action"].contains(&key.as_str())){return rejected("unsupported","native new session does not support these arguments");}
     if Instant::now()>=deadline{return rejected("timeout","session deadline elapsed before write");}
     let guard=match shared.starts.get().unwrap().session_guard(){Ok(guard)=>guard,Err(error)=>return rejected(error.kind,error.message)};
     let change={let mut agent=shared.agent.lock().unwrap();
         if agent.configuration.pending || agent.signals.current().preflights>0{return rejected("busy","a native mutation/start preflight is unresolved");}
-        let change=Mutation::NewSession {before:agent.session.as_ref().and_then(|session|session["id"].as_str()).map(str::to_string),epoch:agent.epoch().into(),guard:Some(guard)};agent.session_pending=true;agent.configuration_pending(true);change
-    };shared.wake();dispatch_mutation(shared,provider,change,deadline).await
+        let change=Mutation::NewSession {before:agent.session.as_ref().and_then(|session|session["id"].as_str()).map(str::to_string),epoch:agent.epoch().into(),operation:queued.then(||format!("command-{}",fresh())),guard:Some(guard)};agent.session_pending=true;agent.configuration_pending(true);change
+    };shared.wake();dispatch_mutation(shared,provider,change,deadline,queued).await
 }
 async fn command(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Instant)->Result<Outcome,ProviderError>{
     let name=match contract::id(&args["name"]){Ok(name)=>name,Err(error)=>return rejected(error.kind,error.message)};
@@ -518,12 +527,12 @@ async fn command(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Ins
         match agent.commands.prepare(name,args.get("args")){Ok(prepared)=>prepared,Err(error)=>return rejected(error.kind,error.message)}
     };
     match prepared{
-        commands::Prepared::NewSession=>session_new(shared,provider,&json!({"action":"new"}),deadline).await,
+        commands::Prepared::NewSession=>session_new(shared,provider,&json!({"action":"new"}),deadline,true).await,
         commands::Prepared::Rpc{name,command,args}=>{
             if Instant::now()>=deadline{return rejected("timeout","command deadline elapsed before write");}
             let guard=match shared.starts.get().unwrap().session_guard(){Ok(guard)=>guard,Err(error)=>return rejected(error.kind,error.message)};
             {let mut agent=shared.agent.lock().unwrap();if agent.configuration.pending{return rejected("busy","native mutation is unresolved");}agent.configuration_pending(true);}shared.wake();
-            dispatch_mutation(shared,provider,Mutation::Command{name,command,args,operation:format!("command-{}",fresh()),guard:Some(guard)},deadline).await
+            dispatch_mutation(shared,provider,Mutation::Command{name,command,args,operation:format!("command-{}",fresh()),guard:Some(guard)},deadline,true).await
         }
         commands::Prepared::Prompt{message}=>{
             let operation=format!("command-{}",fresh());let weak=Arc::downgrade(shared);let op=operation.clone();let command_name=name.to_string();
@@ -534,19 +543,24 @@ async fn command(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Ins
             }});
             // A command's prompt has no core-bound sender: its response must not resolve anyone's origin.
             let weak=Arc::downgrade(shared);let arm:admission::Arm=Box::new(move||{if let Some(shared)=weak.upgrade(){shared.agent.lock().unwrap().origins.arm(None);}});
-            match shared.starts.get().unwrap().admit_armed(json!({"message":message}),deadline,receipt,arm).await{
+            match shared.starts.get().unwrap().admit_queued_armed(json!({"message":message}),deadline,receipt,arm).await{
                 Admission::Acknowledged{reply,..} if reply.success=>Ok(Outcome::Accepted(Some(json!({"name":name,"operation":operation})))),
                 Admission::Acknowledged{reply,..}=>Err(ProviderError::new("backend",native_message(&reply))),
-                Admission::Dispatched{..}=>Ok(Outcome::Dispatched(Some(json!({"name":name,"operation":operation})))),
+                Admission::Queued{..}|Admission::Dispatched{..}=>Ok(Outcome::Dispatched(Some(json!({"name":name,"operation":operation})))),
                 Admission::Refused(error)=>rejected(error.kind,error.message),Admission::Unknown(error)=>native_failure(error),
             }
         }
     }
 }
-async fn dispatch_mutation(shared:&Arc<Shared>,provider:&Provider,mut change:Mutation,deadline:Instant)->Result<Outcome,ProviderError>{
+async fn dispatch_mutation(shared:&Arc<Shared>,provider:&Provider,mut change:Mutation,deadline:Instant,queued:bool)->Result<Outcome,ProviderError>{
     let id=change.id().to_string();let operation=change.operation().map(str::to_string);let (command,args)=change.request();
     let native=shared.native.get().unwrap();
     let mut ticket=match native.submit(command,args,deadline){Ok(ticket)=>ticket,Err(error)=>{let mut agent=shared.agent.lock().unwrap();change.release_guard();agent.configuration_pending(false);drop(agent);shared.wake();return native_failure(error);}};
+    if queued {
+        let (s,p)=(shared.clone(),provider.clone());
+        tokio::spawn(async move{let reply=ticket.reply().await;let _=finish_mutation(s,p,change,reply).await;});
+        return Ok(Outcome::Dispatched(Some(json!({"id":id,"operation":operation,"value_evidence":"unknown"}))));
+    }
     let reply=tokio::select!{biased;reply=ticket.reply()=>Some(reply),_=tokio::time::sleep_until(deadline)=>None};
     if reply.is_none() && ticket.cancel_before_write(){let mut agent=shared.agent.lock().unwrap();change.release_guard();agent.configuration_pending(false);drop(agent);shared.wake();return rejected("timeout","native mutation deadline elapsed before write");}
     if let Some(Err(error))=&reply{if !error.may_have_acted{let mut agent=shared.agent.lock().unwrap();change.release_guard();agent.configuration_pending(false);drop(agent);shared.wake();return rejected(error.kind,error.message.clone());}}
@@ -628,7 +642,7 @@ async fn queue_op(shared:&Arc<Shared>,args:&Value,deadline:Instant)->Result<Outc
     match direct(shared.native.get().unwrap(),"clear_queue",json!({}),deadline,receipt).await {
         Admission::Acknowledged {reply,..} if reply.success=>{let mut value=queue::removed(&reply.data);value["operation"]=json!(operation);Ok(Outcome::Observed(Some(value)))},
         Admission::Acknowledged {reply,..}=>Err(ProviderError::new("backend",native_message(&reply))),
-        Admission::Dispatched {..}=>Ok(Outcome::Dispatched(Some(json!({"operation":operation})))),
+        Admission::Queued {..}|Admission::Dispatched {..}=>Ok(Outcome::Dispatched(Some(json!({"operation":operation})))),
         Admission::Refused(error)=>rejected(error.kind,error.message),Admission::Unknown(error)=>native_failure(error),
     }
 }
@@ -640,6 +654,11 @@ async fn direct_traced(native:&Native,command:&str,args:Value,deadline:Instant,r
     let submitted=if timing.is_some(){native.submit_timed(command,args,deadline)}else{native.submit(command,args,deadline)};
     let mut ticket=match submitted{Ok(ticket)=>ticket,Err(error)=>{if let Some(timing)=timing{timing.mark(vqro::send_timing::Stage::Preflight);}return if error.may_have_acted{Admission::Unknown(error)}else{Admission::Refused(admission::Refusal {kind:error.kind,message:error.message})}}};
     let id=ticket.id.clone();
+    if let Some(timing)=timing.as_deref_mut(){
+        admission::ticket_times(timing,&ticket);
+        tokio::spawn(async move{let result=ticket.reply().await;receipt(ticket.id.clone(),result);});
+        return Admission::Queued {native:id};
+    }
     let result=tokio::select! {result=ticket.reply()=>Some(result),_=tokio::time::sleep_until(deadline)=>None};
     if let Some(timing)=timing{admission::ticket_times(timing,&ticket);}
     if let Some(result)=result {receipt(id.clone(),result.clone());return match result{Ok(reply)=>Admission::Acknowledged {native:id,reply},Err(error)=>Admission::Unknown(error)};}

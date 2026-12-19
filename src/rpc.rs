@@ -4,7 +4,7 @@
 //! notifications. The core uses this to forward `command.invoke` to the extension that owns a command.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,8 @@ use std::time::Duration;
 use crate::queue;
 
 mod envelope;
+#[cfg(test)]
+mod admission_tests;
 
 pub const OUTBOUND_BYTES: usize = 5 * 1024 * 1024;
 pub const STREAM_OUTBOUND_BYTES: usize = 1024 * 1024;
@@ -123,6 +125,7 @@ struct Outbound {
     flushed: Option<oneshot::Sender<()>>,
     /// Normal stream end must follow the already-admitted control FIFO prefix.
     after_control: Option<oneshot::Receiver<()>>,
+    request_write: Option<Arc<RequestWrite>>,
 }
 struct LargeCharge { bytes: usize, used: Arc<AtomicUsize> }
 impl Drop for LargeCharge { fn drop(&mut self) { self.used.fetch_sub(self.bytes, Ordering::AcqRel); } }
@@ -162,12 +165,12 @@ impl StreamWriter {
         // The bounded writer drains this finite prerequisite before writing the end.
         let (done, prerequisite) = oneshot::channel();
         if self.peer.control.try_send(Outbound { line: String::new(), active: None, _large: None,
-            flushed: Some(done), after_control: None }, 64).is_err() {
+            flushed: Some(done), after_control: None, request_write: None }, 64).is_err() {
             self.peer.close(); // Control exhaustion is a connection failure, as elsewhere.
             return;
         }
         if self.peer.data.try_send(Outbound { line, active: Some(self.active.clone()), _large: None,
-            flushed: None, after_control: Some(prerequisite) }, bytes).is_err() {
+            flushed: None, after_control: Some(prerequisite), request_write: None }, bytes).is_err() {
             self.close(json!({"reason": "slow_consumer"}));
         }
     }
@@ -178,6 +181,41 @@ struct PendingCall { id: u64, pending: Pending }
 impl Drop for PendingCall {
     fn drop(&mut self) { self.pending.lock().unwrap().remove(&self.id); }
 }
+
+const REQUEST_QUEUED:u8=0;
+const REQUEST_WRITING:u8=1;
+const REQUEST_WRITTEN:u8=2;
+const REQUEST_CANCELLED:u8=3;
+pub type RequestGuard = Arc<dyn Fn() -> Result<(), RpcError> + Send + Sync>;
+struct RequestWrite {phase:AtomicU8,deadline:tokio::time::Instant,pending:Pending,id:u64,guard:Option<RequestGuard>}
+impl RequestWrite {
+    fn cancel_before_write(&self)->bool {
+        matches!(self.phase.compare_exchange(REQUEST_QUEUED,REQUEST_CANCELLED,Ordering::SeqCst,Ordering::SeqCst),Ok(_)|Err(REQUEST_CANCELLED))
+    }
+    fn reject(&self,error:RpcError) {
+        self.phase.store(REQUEST_CANCELLED,Ordering::SeqCst);
+        if let Some((done,_))=self.pending.lock().unwrap().remove(&self.id) {
+            let _=done.send(PendingReply {result:Err(error),_permit:None});
+        }
+    }
+    fn expire(&self) {self.reject(RpcError::new("timeout","deadline before native dispatch"));}
+}
+/// A single bounded writer admission with a separately observed response. Dropping it never replays input.
+/// Used by native adapters; ordinary symmetric RPC callers keep `call_with_timeout` semantics.
+pub struct RequestTicket {
+    receiver:oneshot::Receiver<PendingReply>,write:Arc<RequestWrite>,method:String,
+    _pending:PendingCall,_admission:tokio::sync::OwnedRwLockReadGuard<()>,
+}
+impl RequestTicket {
+    pub fn cancel_before_write(&self)->bool {self.write.cancel_before_write()}
+    pub async fn reply(&mut self,limit:Duration)->RpcResult {
+        with_deadline(&self.method,limit,async {
+            (&mut self.receiver).await.map(|reply|reply.result)
+                .unwrap_or_else(|_|Err(RpcError::new("disconnected","native response channel closed")))
+        }).await
+    }
+}
+impl Drop for RequestTicket {fn drop(&mut self){self.write.cancel_before_write();}}
 
 struct OptionalRead { request: Arc<Mutex<Option<u64>>>, loading: Arc<AtomicBool> }
 impl Drop for OptionalRead {
@@ -196,11 +234,22 @@ async fn write_outbound<W: AsyncWrite + Unpin>(writer: &mut W, item: queue::Item
         return Ok(());
     }
     if item.value.active.as_ref().is_some_and(|a| !a.load(Ordering::Relaxed)) { return Ok(()); }
+    if let Some(request)=&item.value.request_write {
+        if tokio::time::Instant::now()>=request.deadline {request.expire();return Ok(());}
+        if let Some(guard)=&request.guard {
+            if let Err(error)=guard() {request.reject(error);return Ok(());}
+        }
+        if tokio::time::Instant::now()>=request.deadline
+            || request.phase.compare_exchange(REQUEST_QUEUED,REQUEST_WRITING,Ordering::SeqCst,Ordering::SeqCst).is_err() {
+            request.expire();return Ok(());
+        }
+    }
     // Permits stay charged through write/flush, including prerequisite controls.
     // An in-flight JSON line still finishes before control can overtake it.
     writer.write_all(item.value.line.as_bytes()).await?;
     writer.write_all(b"\n").await?;
     writer.flush().await?;
+    if let Some(request)=&item.value.request_write {request.phase.store(REQUEST_WRITTEN,Ordering::SeqCst);}
     if let Some(done) = item.value.flushed { let _ = done.send(()); }
     Ok(())
 }
@@ -420,6 +469,39 @@ impl Peer {
         self.call_admitted(method, params, deadline, false).await
     }
 
+    /// Nonblocking admission to the existing bounded control writer. Original expiry is checked at
+    /// its actual QUEUED -> WRITING boundary; runtime replies can outlive the caller's provider reply.
+    pub fn submit_call(&self,method:&str,params:Value,deadline:tokio::time::Instant)->Result<RequestTicket,RpcError> {
+        self.submit_guarded_call(method,params,deadline,None)
+    }
+    /// An adapter-owned, nonblocking validation runs just before the writer's start boundary.
+    pub fn submit_guarded_call(&self,method:&str,params:Value,deadline:tokio::time::Instant,guard:Option<RequestGuard>)->Result<RequestTicket,RpcError> {
+        if deadline<=tokio::time::Instant::now(){return Err(RpcError::new("timeout","deadline before native admission"));}
+        let admission=self.admission.clone().try_read_owned().map_err(|_|RpcError::new("busy","native link has an exclusive read; nothing queued"))?;
+        let params=self.declare(params);
+        let id=self.next_id.fetch_add(1,Ordering::Relaxed);
+        let (done,receiver)=oneshot::channel();
+        {
+            let mut pending=self.pending.lock().unwrap();
+            if self.read_ended.load(Ordering::Acquire) || self.is_closed(){return Err(RpcError::new("disconnected","native link closed before admission"));}
+            if pending.values().filter(|(_,reserved)|!*reserved).count()>=MAX_PENDING_CALLS {
+                return Err(RpcError::new("overloaded","native pending call limit; nothing queued"));
+            }
+            pending.insert(id,(done,false));
+        }
+        let pending=PendingCall{id,pending:self.pending.clone()};
+        let message=json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        crate::limits::json_depth(&message,crate::limits::MESSAGE_DEPTH)?;
+        let line=message.to_string();let bytes=line.len()+1;
+        if bytes>INBOUND_BYTES.min(self.record_limit.load(Ordering::Acquire)) {
+            return Err(RpcError::new("too_large","native request exceeds record limit; nothing queued"));
+        }
+        let write=Arc::new(RequestWrite{phase:AtomicU8::new(REQUEST_QUEUED),deadline,pending:self.pending.clone(),id,guard});
+        self.control.try_send(Outbound{line,active:None,_large:None,flushed:None,after_control:None,request_write:Some(write.clone())},bytes)
+            .map_err(|_|RpcError::new("overloaded","native control writer full; nothing queued"))?;
+        Ok(RequestTicket{receiver,write,method:method.into(),_pending:pending,_admission:admission})
+    }
+
     /// CLI hello has no implicit wall-clock deadline once connected. Retain ordinary admission,
     /// disconnect handling and cancellation cleanup; callers can still impose an explicit timeout.
     pub(crate) async fn call_until_closed(&self, method: &str, params: Value) -> RpcResult {
@@ -509,7 +591,7 @@ impl Peer {
 
     fn send_control(&self, line: String) -> bool {
         let bytes = line.len() + 1;
-        if self.is_closed() || bytes > self.record_limit.load(Ordering::Acquire) || self.control.try_send(Outbound { line, active: None, _large: None, flushed: None, after_control: None }, bytes).is_err() {
+        if self.is_closed() || bytes > self.record_limit.load(Ordering::Acquire) || self.control.try_send(Outbound { line, active: None, _large: None, flushed: None, after_control: None, request_write: None }, bytes).is_err() {
             // No room even for recovery/control: disconnect rather than silently dropping replies
             // or events. Stream data has a smaller budget, leaving room for explicit stream closure.
             self.shutdown.send_replace(true);
@@ -526,7 +608,7 @@ impl Peer {
         let bytes = line.len() + 1;
         if self.is_closed() || bytes > STREAM_OUTBOUND_BYTES { return false; }
         if !active.load(Ordering::Relaxed) { return false; }
-        self.data.try_send(Outbound { line, active: Some(active), _large: None, flushed: None, after_control: None }, bytes).is_ok()
+        self.data.try_send(Outbound { line, active: Some(active), _large: None, flushed: None, after_control: None, request_write: None }, bytes).is_ok()
     }
 
     pub fn outbound_bytes(&self) -> usize { self.control.used_bytes() + self.data.used_bytes() + self.large_bytes.load(Ordering::Acquire) }
@@ -564,7 +646,7 @@ impl Peer {
     pub async fn flush_control(&self) -> bool {
         if self.is_closed() { return false; }
         let (done,flushed)=oneshot::channel();
-        if self.control.send(Outbound { line:String::new(),active:None,_large:None,flushed:Some(done),after_control:None },64).await.is_err() { return false; }
+        if self.control.send(Outbound { line:String::new(),active:None,_large:None,flushed:Some(done),after_control:None,request_write:None },64).await.is_err() { return false; }
         flushed.await.is_ok()
     }
 
@@ -575,7 +657,7 @@ impl Peer {
         let line = serde_json::to_string(&message).map_err(|_| RpcError::invalid("reply encoding failed"))?;
         let bytes = line.len() + 1;
         let (done, flushed) = oneshot::channel();
-        if self.is_closed() || bytes > self.record_limit.load(Ordering::Acquire) || self.control.try_send(Outbound { line, active: None, _large: None, flushed: Some(done), after_control: None }, bytes).is_err() {
+        if self.is_closed() || bytes > self.record_limit.load(Ordering::Acquire) || self.control.try_send(Outbound { line, active: None, _large: None, flushed: Some(done), after_control: None, request_write: None }, bytes).is_err() {
             self.close(); return Err(RpcError::new("disconnected", "reply could not be queued"));
         }
         match tokio::time::timeout(Duration::from_secs(1), flushed).await {
@@ -637,7 +719,7 @@ impl Peer {
                 Some(RpcError::new("overloaded", "one large reply is already in flight"))
             } else {
                 let charge = LargeCharge { bytes, used: self.large_bytes.clone() };
-                if self.large.try_send(Outbound { line, active: None, _large: Some(charge), flushed: None, after_control: None }, 64).is_ok() { return; }
+                if self.large.try_send(Outbound { line, active: None, _large: Some(charge), flushed: None, after_control: None, request_write: None }, 64).is_ok() { return; }
                 Some(RpcError::new("disconnected", "large reply writer closed"))
             }
         } else { self.send_control(line); return; };
@@ -784,7 +866,7 @@ mod tests {
         let (r, w) = tokio::io::split(socket);
         let (peer, _incoming) = Peer::spawn(r, w);
         peer.control.try_send(Outbound { line:"x".repeat(CONTROL_BYTES), active:None, _large:None,
-            flushed:None, after_control:None }, CONTROL_BYTES).unwrap();
+            flushed:None, after_control:None, request_write:None }, CONTROL_BYTES).unwrap();
         assert!(!peer.is_closed());
         peer.stream_writer(7).finish(json!({"reason":"closed"}));
         assert!(peer.is_closed(), "a control prerequisite that cannot fit is an explicit connection failure");

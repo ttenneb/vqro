@@ -292,9 +292,9 @@ async fn credited_views_continue_independently_and_session_switch_fences_a_new_e
         "slow viewer has not completed its snapshot"
     );
     let first = core
-        .effect("input", "endpoint-1", "agent.send", send("visible"), 1000)
+        .send_and_observe("input", "endpoint-1", send("visible"), 1000)
         .await;
-    assert_eq!(first["outcome"], "accepted");
+    assert_eq!(first["outcome"], "dispatched");
     let first_run = first["data"]["receipt"]["native"]["run"]
         .as_str()
         .expect("fixture ACK identifies its run")
@@ -329,15 +329,14 @@ async fn credited_views_continue_independently_and_session_switch_fences_a_new_e
     assert_eq!(continued["initial"], "continue");
     assert_eq!(continued["epoch"], epoch);
     let continued = core
-        .effect(
+        .send_and_observe(
             "continued-input",
             "endpoint-1",
-            "agent.send",
             send("continued"),
             1000,
         )
         .await;
-    assert_eq!(continued["outcome"], "accepted");
+    assert_eq!(continued["outcome"], "dispatched");
     let continued_run = continued["data"]["receipt"]["native"]["run"]
         .as_str()
         .expect("fixture ACK identifies its run")
@@ -439,15 +438,14 @@ async fn post_cut_retention_gap_is_explicit_and_reattach_resets_to_current_tail(
         let mut input = send(&format!("large-{n}"));
         input["content"] = json!([{"type":"text","text":"z".repeat(20000)}]);
         let result = core
-            .effect(
+            .send_and_observe(
                 &format!("large-{n}"),
                 "endpoint-1",
-                "agent.send",
                 input,
                 1000,
             )
             .await;
-        assert_eq!(result["outcome"], "accepted", "large-{n}: {result}");
+        assert_eq!(result["outcome"], "dispatched", "large-{n}: {result}");
         let run = result["data"]["receipt"]["native"]["run"]
             .as_str()
             .expect("fixture ACK identifies its run")

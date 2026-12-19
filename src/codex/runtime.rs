@@ -843,45 +843,50 @@ impl Runtime {
         } else {
             None
         };
-        let delivery = call.delivery.clone();
-        let (tx, mut rx) = oneshot::channel();
+        let (receipt,mut ticket) = {
+            let auth_at_admission=self.auth_revision.load(Ordering::Acquire);
+            let quota_at_admission=self.account_revision.load(Ordering::Acquire);
+            let mut endpoint = self.slots[index].endpoint.lock().unwrap();
+            if endpoint.included_usage_revisions().is_some_and(|(auth,quota)|auth!=auth_at_admission || quota!=quota_at_admission) {
+                endpoint.invalidate_included_usage();
+            }
+            endpoint.validate(&args).map_err(Fault::Reject)?;
+            let run = if call.method == "turn/steer" {call.params["expectedTurnId"].as_str().map(str::to_owned)} else {None};
+            endpoint.reserve_owned_input(&call.delivery,run).map_err(Fault::Reject)?;
+            let mut original_guard=args["guard"].as_object().cloned().unwrap_or_default();
+            original_guard.insert("session".into(),json!(endpoint.session));
+            let guard_args=json!({"v":0,"caps_rev":endpoint.effective_caps_rev(),"epoch":endpoint.epoch,"guard":original_guard});
+            let config_revision=endpoint.config_rev.saturating_add(u64::from(model_scope.is_some()));
+            let weak=Arc::downgrade(self);
+            let guard=Arc::new(move || {
+                let runtime=weak.upgrade().ok_or_else(||RpcError::new("unavailable","native owner ended before dispatch"))?;
+                if runtime.auth_revision.load(Ordering::Acquire)!=auth_at_admission || runtime.account_revision.load(Ordering::Acquire)!=quota_at_admission {
+                    return Err(RpcError::new("stale","native admission evidence changed before write"));
+                }
+                let endpoint=runtime.slots[index].endpoint.lock().unwrap();
+                if endpoint.config_rev!=config_revision {return Err(RpcError::new("stale","model intent changed before native write"));}
+                endpoint.validate(&guard_args)
+            });
+            let ticket = match self.native.submit_guarded_call(call.method,call.params,deadline,Some(guard)) {
+                Ok(ticket)=>ticket,
+                Err(error)=>{endpoint.finish_owned_input(&call.delivery,"rejected",None);return Err(Fault::Reject(error));}
+            };
+            let mut changes = if model_scope.is_some() {endpoint.begin_model_turn()} else {Vec::new()};
+            let change = endpoint.record_receipt(&call.delivery,"recorded",None,&args);
+            let receipt = change.value.clone();
+            changes.push(change);changes.push(endpoint.state_entity());
+            self.emit(index,&endpoint,changes,false);
+            (receipt,ticket)
+        };
         let this = self.clone();
         tokio::spawn(async move {
             // Keep session/admission serialization even after the original provider reply deadline.
             let (_gate, _permit) = (gate, permit);
-            if Instant::now() >= deadline {
-                let _ = tx.send(Err(Fault::Reject(RpcError::new(
-                    "timeout",
-                    "deadline expired before native write",
-                ))));
-                return;
-            }
-            {
-                let mut endpoint = this.slots[index].endpoint.lock().unwrap();
-                if endpoint.included_usage_revisions().is_some_and(|(auth,quota)|auth!=this.auth_revision.load(Ordering::Acquire) || quota!=this.account_revision.load(Ordering::Acquire)) {
-                    endpoint.invalidate_included_usage();
-                }
-                // Validation before spawn is not an effect guard: notifications may
-                // run before this worker. Recheck the ORIGINAL snapshot at dispatch.
-                if let Err(error)=endpoint.validate(&args) {let _=tx.send(Err(Fault::Reject(error)));return;}
-                let run=if call.method=="turn/steer" {call.params["expectedTurnId"].as_str().map(str::to_owned)}else{None};
-                if let Err(error)=endpoint.reserve_owned_input(&call.delivery,run) {
-                    let _=tx.send(Err(Fault::Reject(error)));return;
-                }
-                let mut changes = if model_scope.is_some() {
-                    endpoint.begin_model_turn()
-                } else {
-                    Vec::new()
-                };
-                changes.push(endpoint.record_receipt(&call.delivery, "dispatched", None, &args));
-                changes.push(endpoint.state_entity());
-                this.emit(index, &endpoint, changes, false);
-            }
-            let result = this
-                .native
-                .call_with_timeout(call.method, call.params, NATIVE_LIMIT)
-                .await
-                .map_err(|error| native_admission_error(call.method, error));
+            // The actual bounded transport was admitted before the provider reply, under the
+            // original endpoint/session guard. Its writer—not task scheduling—checks pre-write expiry.
+            let result = ticket.reply(NATIVE_LIMIT).await.map_err(|error| {
+                if ticket.cancel_before_write() {Fault::Reject(error)} else {native_admission_error(call.method,error)}
+            });
             let (stage, native) = match &result {
                 Ok(value) => {
                     let run = value["turnId"]
@@ -893,14 +898,12 @@ impl Runtime {
                 Err(Fault::Reject(_)) => ("rejected", None),
                 Err(Fault::Unknown(_)) => ("unknown", None),
             };
-            let receipt = {
+            {
                 let mut endpoint = this.slots[index].endpoint.lock().unwrap();
                 endpoint.finish_owned_input(&call.delivery,stage,native.as_ref());
                 let change = endpoint.record_receipt(&call.delivery, stage, native, &args);
-                let receipt = change.value.clone();
                 this.emit(index, &endpoint, vec![change,endpoint.state_entity()], false);
-                receipt
-            };
+            }
             let admitted = result.is_ok();
             let admission_diagnostic = match &result {
                 Err(Fault::Reject(error) | Fault::Unknown(error)) => Some(
@@ -910,8 +913,7 @@ impl Runtime {
                 ),
                 Ok(_) => None,
             };
-            // Reply from the actual ACK receipt now; metadata observation must not delay it.
-            let _ = tx.send(result.map(|_| receipt));
+            // The provider already returned local admission. ACK and readback remain asynchronous.
             if let Some((session, epoch, requested)) = model_scope {
                 // One bound read-only observation after this dispatch's native ACK, not execution telemetry.
                 // Admission stays serialized while it runs. A missing observation never replays input
@@ -959,28 +961,7 @@ impl Runtime {
                 }
             }
         });
-        // Leave scheduling margin for the provider to flush its one reply before the core deadline.
-        let reply_at = deadline
-            .checked_sub(Duration::from_millis(10))
-            .unwrap_or(deadline);
-        tokio::select! {
-            biased;
-            result = &mut rx => match result {
-                Ok(Ok(receipt)) => Ok(Outcome::Accepted(Some(json!({"receipt":receipt})))),
-                Ok(Err(error)) => Err(error),
-                Err(_) => Err(Fault::Unknown(RpcError::new("backend", "admission worker ended; do not replay"))),
-            },
-            _ = tokio::time::sleep_until(reply_at) => {
-                // Native callback remains alive and updates the bounded receipt lookup later.
-                let receipt = self.slots[index].endpoint.lock().unwrap().receipt(&delivery);
-                match receipt["stage"].as_str() {
-                    Some("admitted") => Ok(Outcome::Accepted(Some(json!({"receipt":receipt})))),
-                    Some("unknown") => Err(Fault::Unknown(RpcError::new("backend","native admission outcome unknown"))),
-                    Some("rejected") => Err(Fault::Reject(RpcError::new("stale","native run guard rejected before input"))),
-                    _ => Ok(Outcome::Dispatched(Some(json!({"receipt":receipt})))),
-                }
-            }
-        }
+        Ok(Outcome::Dispatched(Some(json!({"receipt":receipt}))))
     }
 
     fn start_history_read(self: &Arc<Self>, index: usize, session: String, epoch: String, activity: Option<u64>) {

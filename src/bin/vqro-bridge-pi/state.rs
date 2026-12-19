@@ -235,10 +235,11 @@ impl Agent {
     }
     pub fn receipt(&mut self,delivery:&str,mut value:Value) {
         // A late ACK may win the race with the provider-deadline dispatched reply; never downgrade it.
-        if self.receipts.get(delivery).is_some_and(|old|(old["stage"]=="admitted" || old["stage"]=="queued") && value["stage"]=="dispatched") {return;}
+        if self.receipts.get(delivery).is_some_and(|old| !matches!(old["stage"].as_str(),Some("recorded"|"dispatched"))
+            && matches!(value["stage"].as_str(),Some("recorded"|"dispatched"))) {return;}
         value["delivery"]=json!(delivery);
         // Native has at most32 unresolved calls. Keep those in addition to256 completed receipts.
-        if value["stage"]!="dispatched" && !self.receipt_order.iter().any(|id|id==delivery) {self.receipt_order.push_back(delivery.into());}
+        if !matches!(value["stage"].as_str(),Some("recorded"|"dispatched")) && !self.receipt_order.iter().any(|id|id==delivery) {self.receipt_order.push_back(delivery.into());}
         self.receipts.insert(delivery.into(),value.clone());
         while self.receipt_order.len()>256 {if let Some(old)=self.receipt_order.pop_front(){self.receipts.remove(&old);}}
         self.store("receipt",delivery,value,true);
@@ -300,7 +301,7 @@ impl Agent {
         for _ in 0..count {
             let Some((kind,id))=self.history.pop_front() else {break;};
             let active=self.open.iter().any(|(_,_,open)|*open==id) || (except.0!="request" && self.tools.values().any(|tool|tool==&id))
-                || (kind=="receipt" && self.receipts.get(&id).is_some_and(|receipt|receipt["stage"]=="dispatched"));
+                || (kind=="receipt" && self.receipts.get(&id).is_some_and(|receipt|matches!(receipt["stage"].as_str(),Some("recorded"|"dispatched"))));
             if (kind.as_str(),id.as_str())==except || active {self.history.push_back((kind,id));continue;}
             if self.journal.entity(&kind,&id).is_some() {let _=self.journal.remove(&kind,&id);self.journal.set_coverage(Coverage::Tail);return true;}
         }

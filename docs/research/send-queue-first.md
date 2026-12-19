@@ -8,7 +8,13 @@ composers retain the default held-draft behaviour.
 `agents.compose` mints the delivery before publishing its queue row and invoking the bridge. The attributed
 invoke stays synchronous: a detached extension thread would lose the live invocation proof. The bridge must
 return after bounded local admission, not runtime work; delivery receipts/native operation results arrive later.
-The separate adapter change documents and implements that boundary.
+The adapters implement that boundary as `dispatched` plus an explicit `recorded` receipt, not native acceptance.
+Pi retains its existing start/session preflight ticket and callback after enqueue. Codex admits one request to
+the existing byte-bounded RPC control writer and retains its response ticket; an adapter-owned pre-write check
+preserves captured session/capability/auth/quota/model fences at the real write boundary. Claude uses the shared
+native JSONL writer's notification admission ticket, retaining its effect guard until the actual flush. Writer
+expiry before starting is rejected; a started uncertain write remains unknown. Runtime ACKs and control results
+are separate observations. Neither blocked pipes nor slow native prompt hooks hold the compose reply.
 
 The ledger is not the native queue, coordination inbox, persistent outbox or a delivery scheduler. It never
 executes recovered entries. Native receipt IDs match its delivery IDs; explicit slash commands instead match
@@ -40,5 +46,7 @@ not queue retries or cancellation. Removing a declared input retires its drafts/
 
 Evidence: `tests/test_agent_send_queue.py` exercises publication before native invocation using event barriers,
 unknown then late insertion, exact native-item correlation, explicit Retry/Edit, mode-choice single consumption,
-capacity and restart/session fences. Rust composer/key-path tests, OpenTUI conformance and text-client tests
+capacity and restart/session fences. Native/RPC writer tests hold actual writer admission and native ACKs using
+explicit events/peers; expiry uses a paused clock. Adapter tests observe later receipt/fact events before checking
+native state, rather than treating the provider reply as a delivery barrier. Rust composer/key-path tests, OpenTUI conformance and text-client tests
 exercise immediate clearing and newer-draft protection. No real runtime, credentials or live session is needed.

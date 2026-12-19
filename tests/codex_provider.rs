@@ -192,6 +192,25 @@ impl Core {
             "ref":reference,"incarnation":incarnation,"op":op,"args":args,"deadline_ms":deadline_ms}),Duration::from_secs(5)).await.unwrap()
     }
 
+    /// Tests which inspect native output explicitly observe the later receipt; the provider reply remains admission-only.
+    async fn send_and_observe(&self,effect:&str,reference:&str,args:Value,deadline_ms:u64)->Value {
+        let delivery=args["delivery"].clone();
+        let mut result=self.effect(effect,reference,"agent.send",args,deadline_ms).await;
+        assert_eq!(result["outcome"],"dispatched");
+        let mut changed=self.changed.clone();
+        tokio::time::timeout(Duration::from_secs(5),async {
+            loop {
+                static NEXT_RECEIPT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+                let identity=format!("receipt-after-admission-{}",NEXT_RECEIPT.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
+                let observed=self.effect(&identity,reference,"agent.receipt",json!({"v":0,"delivery":delivery}),1000).await;
+                if !matches!(observed["data"]["stage"].as_str(),Some("recorded"|"dispatched")) {
+                    result["data"]["receipt"]=observed["data"].clone();return result;
+                }
+                changed.changed().await.unwrap();
+            }
+        }).await.unwrap()
+    }
+
     async fn close(self) {
         self.peer.close();
         self.reader.await.unwrap();
@@ -340,15 +359,14 @@ async fn owner_human_is_literal_only_after_valid_current_public_owner_read() {
         args["origin"] = json!({"kind":"human","owner_proven":true}); // This caller claim proves nothing.
         args["quoted"] = json!({"label":"untrusted quote"});
         let result = core
-            .effect(
+            .send_and_observe(
                 &format!("owner-{index}"),
                 "endpoint-1",
-                "agent.send",
                 args.clone(),
                 1000,
             )
             .await;
-        assert_eq!(result["outcome"], "accepted");
+        assert_eq!(result["outcome"], "dispatched");
         assert_eq!(result["data"]["receipt"]["origin"]["principal"], "p:test");
         let rows: Vec<Value> = std::fs::read_to_string(root.path().join("native.jsonl"))
             .unwrap()
@@ -437,9 +455,9 @@ async fn provider_wire_binds_omitted_identity_and_rejects_spoofing_before_native
     let mut args = send("ui-kind-only");
     args["origin"] = json!({"kind":"human"});
     let result = core
-        .effect("ui-kind-only", "endpoint-1", "agent.send", args, 1000)
+        .send_and_observe("ui-kind-only", "endpoint-1", args, 1000)
         .await;
-    assert_eq!(result["outcome"], "accepted");
+    assert_eq!(result["outcome"], "dispatched");
     assert_eq!(
         result["data"]["receipt"]["origin"],
         json!({"principal":"p:test","actor":"actor:test",
@@ -507,9 +525,9 @@ async fn binary_registers_three_endpoints_and_rejects_undeclared_modes_before_na
     assert_eq!(rejected["outcome"], "rejected");
     assert_eq!(rejected["error"]["kind"], "unsupported");
     let accepted = core
-        .effect("send", "endpoint-1", "agent.send", send("d1"), 1000)
+        .send_and_observe("send", "endpoint-1", send("d1"), 1000)
         .await;
-    assert_eq!(accepted["outcome"], "accepted");
+    assert_eq!(accepted["outcome"], "dispatched");
     assert_eq!(accepted["data"]["receipt"]["stage"], "admitted");
     let ledger = std::fs::read_to_string(root.path().join("native.jsonl")).unwrap();
     assert_eq!(
@@ -719,8 +737,8 @@ async fn future_model_readback_case(extra: &[&str], status: &str, actual: Option
         core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["session"]["model"]["id"],
         "fake-model"
     );
-    let sent=core.effect("future-send","endpoint-1","agent.send",json!({"v":0,"mode":"admit","delivery":"future-one","origin":{"principal":"p:test","actor":"actor:test","kind":"agent"},"content":[{"type":"text","text":"one"}]}),1000).await;
-    assert_eq!(sent["outcome"], "accepted");
+    let sent=core.send_and_observe("future-send","endpoint-1",json!({"v":0,"mode":"admit","delivery":"future-one","origin":{"principal":"p:test","actor":"actor:test","kind":"agent"},"content":[{"type":"text","text":"one"}]}),1000).await;
+    assert_eq!(sent["outcome"], "dispatched");
     core.wait(|facts| {
         facts
             .get("endpoint-1")

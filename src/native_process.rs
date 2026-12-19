@@ -121,6 +121,7 @@ struct Write {
     phase: Arc<AtomicU8>,
     _permit: OwnedSemaphorePermit,
     timing: Option<Arc<NativeTiming>>,
+    completion: Option<oneshot::Sender<Result<(), Error>>>,
 }
 struct Inner {
     pending: Mutex<HashMap<String, Pending>>,
@@ -214,6 +215,29 @@ impl Drop for Ticket {
         if let Some(inner) = self.inner.upgrade() { inner.pending.lock().unwrap().remove(&self.id); }
     }
 }
+
+/// One bounded native writer admission, not an acknowledgement from the runtime.
+/// Retain it for flush or a known-before-write/uncertain-after-start failure; never replay it.
+pub struct Notification {
+    result: Option<oneshot::Receiver<Result<(), Error>>>,
+    token: WriteToken,
+}
+impl Notification {
+    pub fn phase(&self) -> &'static str {
+        match self.token.phase.load(Ordering::SeqCst) {
+            QUEUED => "recorded", WRITTEN | REPLIED => "dispatched", CANCELLED => "rejected", _ => "unknown",
+        }
+    }
+    pub async fn done(mut self) -> Result<(), Error> {
+        let result = self.result.as_mut().expect("one completion per notification").await
+            .unwrap_or_else(|_| Err(if revoke_unwritten(&self.token.phase) {
+                Error::new("unavailable", "native notification ended before dispatch")
+            } else { Error::unknown("unavailable", "native notification write outcome unknown") }));
+        self.result = None;
+        result
+    }
+}
+impl Drop for Notification { fn drop(&mut self) { self.token.cancel_before_write(); } }
 
 #[derive(Clone)]
 pub struct Process { inner: Arc<Inner> }
@@ -316,7 +340,7 @@ impl Process {
             if pending.len() >= 32 { return Err(Error::new("overloaded","native pending limit; not sent")); }
             pending.insert(id.clone(),Pending { command:command.into(),result:tx,phase:phase.clone() });
         }
-        let write = Write { id:Some(id.clone()),line,deadline,phase:phase.clone(),_permit:permit,timing:timing.clone() };
+        let write = Write { id:Some(id.clone()),line,deadline,phase:phase.clone(),_permit:permit,timing:timing.clone(),completion:None };
         if self.inner.writes.try_send(write).is_err() {
             self.inner.pending.lock().unwrap().remove(&id);
             return Err(Error::new("overloaded","native write queue full; not sent"));
@@ -339,6 +363,20 @@ impl Process {
         self.notify_guarded(command,args,deadline,WriteToken::new()).await
     }
     pub async fn notify_guarded(&self, command: &str, args: Value, deadline: Instant, token: WriteToken) -> Result<(), Error> {
+        let phase=token.phase.clone();
+        let queued=self.enqueue_notify_guarded(command,args,deadline,token)?;
+        match tokio::time::timeout_at(deadline,queued.done()).await {
+            Ok(result)=>result,
+            Err(_) if revoke_unwritten(&phase)=>Err(Error::new("timeout","native notice expired before dispatch")),
+            Err(_)=>Err(Error::unknown("timeout","native notice write outcome unknown")),
+        }
+    }
+    /// Return at bounded writer admission, even when native input is blocked. Only `done` confirms a write.
+    pub fn enqueue_notify(&self, command: &str, args: Value, deadline: Instant) -> Result<Notification, Error> {
+        self.enqueue_notify_guarded(command,args,deadline,WriteToken::new())
+    }
+    fn enqueue_notify_guarded(&self, command: &str, args: Value, deadline: Instant, token: WriteToken) -> Result<Notification, Error> {
+        if deadline<=Instant::now(){return Err(Error::new("timeout","deadline before native dispatch"));}
         if token.enqueued.swap(true,Ordering::SeqCst){return Err(Error::new("invalid","native write token already submitted"));}
         if token.phase.load(Ordering::SeqCst)==CANCELLED{return Err(Error::new("stale","native notice withdrawn before dispatch"));}
         if !self.alive() { return Err(Error::new("unavailable",format!("native {} is not available",self.inner.codec.name()))); }
@@ -348,21 +386,10 @@ impl Process {
         line.push(b'\n');
         if line.len() > MAX_RECORD { return Err(Error::new("too_large","native record exceeds byte limit; not sent")); }
         let permit = self.inner.budget.clone().try_acquire_many_owned(line.len().max(64) as u32).map_err(|_|Error::new("overloaded","native output budget full; not sent"))?;
-        let phase=token.phase;
-        self.inner.writes.try_send(Write { id:None,line,deadline,phase:phase.clone(),_permit:permit,timing:None }).map_err(|_|Error::new("overloaded","native write queue full; not sent"))?;
-        loop {
-            match phase.load(Ordering::SeqCst) {
-                WRITTEN => return Ok(()),
-                CANCELLED => return Err(Error::new("timeout","native notice expired before dispatch")),
-                _ if !self.alive() => return Err(if revoke_unwritten(&phase) { Error::new("unavailable","native notice not dispatched") }
-                    else { Error::unknown("unavailable","native notice outcome unknown") }),
-                _ if Instant::now() >= deadline => {
-                    if phase.compare_exchange(QUEUED,CANCELLED,Ordering::SeqCst,Ordering::SeqCst).is_ok() { return Err(Error::new("timeout","native notice expired before dispatch")); }
-                    return Err(Error::unknown("timeout","native notice write outcome unknown"));
-                }
-                _ => tokio::time::sleep(Duration::from_millis(1)).await,
-            }
-        }
+        let (done,result)=oneshot::channel();
+        self.inner.writes.try_send(Write { id:None,line,deadline,phase:token.phase.clone(),_permit:permit,timing:None,completion:Some(done) })
+            .map_err(|_|Error::new("overloaded","native write queue full; not sent"))?;
+        Ok(Notification {result:Some(result),token})
     }
 }
 
@@ -376,13 +403,18 @@ async fn write_native(mut stdin: impl AsyncWrite + Unpin, mut writes: mpsc::Rece
             if let Some(id) = write.id {
                 if let Some(pending) = state.pending.lock().unwrap().remove(&id) { let _ = pending.result.send(Err(Error::new("timeout","deadline before native dispatch"))); }
             }
+            if let Some(done)=write.completion {let _=done.send(Err(Error::new("timeout","deadline before native dispatch")));}
             continue;
         }
         if let Some(timing) = &write.timing { timing.stamp(&timing.write_started); }
         let result = tokio::time::timeout(Duration::from_secs(5),async { stdin.write_all(&write.line).await?; stdin.flush().await }).await;
-        if !matches!(result,Ok(Ok(()))) { state.protocol_error("native write failed/blocked; outcomes unknown"); break; }
+        if !matches!(result,Ok(Ok(()))) {
+            if let Some(done)=write.completion {let _=done.send(Err(Error::unknown("io","native write failed/blocked; outcome unknown")));}
+            state.protocol_error("native write failed/blocked; outcomes unknown"); break;
+        }
         if let Some(timing) = &write.timing { timing.stamp(&timing.write_done); }
         let _ = write.phase.compare_exchange(WRITING,WRITTEN,Ordering::SeqCst,Ordering::SeqCst);
+        if let Some(done)=write.completion {let _=done.send(Ok(()));}
     }
 }
 

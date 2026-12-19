@@ -320,17 +320,23 @@ async fn same_auth_readonly_bind_preserves_current_native_limit() {
     );
 }
 
+async fn receipt_stage(f:&Fake,delivery:&str,stage:&str) {
+    let mut changed=f.runtime.changes();
+    tokio::time::timeout(Duration::from_secs(5),async {
+        loop {
+            if f.runtime.slots[0].endpoint.lock().unwrap().receipt(delivery)["stage"]==stage {break;}
+            changed.changed().await.unwrap();
+        }
+    }).await.unwrap();
+}
+
 #[tokio::test]
 async fn owned_admitted_unstarted_and_unknown_inputs_prevent_fencing() {
     for mode in ["admitted_unstarted", "unknown_admission"] {
         let f = fake(mode).await;
         let result=f.runtime.invoke("endpoint-1","inc","agent.send",json!({"v":0,"mode":"admit","delivery":"own-input","origin":{"principal":"p","actor":"a","kind":"agent"},"content":[{"type":"text","text":"new owned input"}]}),Instant::now()+Duration::from_secs(2)).await;
-        if mode == "admitted_unstarted" {
-            assert!(matches!(result.unwrap(), Outcome::Accepted(_)));
-        } else {
-            assert!(result.is_err());
-        }
-        tokio::task::yield_now().await;
+        assert!(matches!(result.unwrap(), Outcome::Dispatched(_)));
+        receipt_stage(&f,"own-input",if mode=="admitted_unstarted" {"admitted"}else{"unknown"}).await;
         let result = command(
             &f,
             "_account.fence",
@@ -629,7 +635,7 @@ async fn released_permission_rev_guards_auto_but_not_ordinary_human_input() {
         }
         let outcome = guarded_input(&f, "auto", caps).await;
         if changed == "none" {
-            assert!(matches!(outcome, Outcome::Accepted(_)));
+            assert!(matches!(outcome, Outcome::Dispatched(_)));
         } else {
             assert!(matches!(outcome, Outcome::Rejected { .. }), "{changed}");
             let fact = f.runtime.fact("endpoint-1").unwrap();
@@ -637,7 +643,7 @@ async fn released_permission_rev_guards_auto_but_not_ordinary_human_input() {
             assert!(
                 matches!(
                     guarded_input(&f, "human", fact["data"]["agent"]["caps"]["rev"].clone()).await,
-                    Outcome::Accepted(_)
+                    Outcome::Dispatched(_)
                 ),
                 "ordinary input remains available after {changed}"
             );
@@ -742,7 +748,7 @@ async fn auth_revision_change_after_prepare_rejects_commit_before_credentials() 
 }
 
 #[tokio::test]
-async fn processed_quota_change_before_spawned_input_worker_rejects_prepared_caps() {
+async fn processed_quota_change_before_native_writer_rejects_admitted_input() {
     use std::future::Future;
     let f = fake("quota_ready_send").await;
     fence(&f).await;
@@ -756,7 +762,7 @@ async fn processed_quota_change_before_spawned_input_worker_rejects_prepared_cap
     let future = guarded_input(&f, "auto-worker", data["admissions"][0]["caps_rev"].clone());
     tokio::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(future.as_mut().poll(&mut context).is_pending());
+    assert!(matches!(future.as_mut().poll(&mut context),std::task::Poll::Ready(Outcome::Dispatched(_))));
     assert!(
         f.runtime.slots[0].admission.try_lock().is_err(),
         "prepared worker owns admission"
@@ -765,11 +771,9 @@ async fn processed_quota_change_before_spawned_input_worker_rejects_prepared_cap
         method: "account/rateLimits/updated".into(),
         params: json!({"ordinaryUsageAllowed":false}),
     });
-    assert!(
-        matches!(future.await, Outcome::Rejected { .. }),
-        "worker must recheck captured guard before native input"
-    );
-    assert!(!f.methods.lock().unwrap().iter().any(|m| m == "turn/start"));
+    receipt_stage(&f,"auto-worker","rejected").await;
+    assert!(!f.methods.lock().unwrap().iter().any(|m| m == "turn/start"),
+            "the actual writer must recheck the captured guard before input");
 }
 
 #[tokio::test]

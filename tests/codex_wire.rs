@@ -165,6 +165,18 @@ fn deadline() -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_secs(2)
 }
 
+async fn wait_receipt(runtime:&std::sync::Arc<vqro::codex::runtime::Runtime>,endpoint:&str,delivery:&str)->Value {
+    let mut changes=runtime.changes();
+    tokio::time::timeout(Duration::from_secs(2),async {
+        loop {
+            let outcome=runtime.invoke(endpoint,"inc","agent.receipt",json!({"v":0,"delivery":delivery}),deadline()).await.unwrap();
+            let vqro::provider_client::Outcome::Observed(Some(receipt))=outcome else{panic!("receipt lookup")};
+            if !matches!(receipt["stage"].as_str(),Some("recorded"|"dispatched")){return receipt;}
+            changes.changed().await.unwrap();
+        }
+    }).await.unwrap()
+}
+
 async fn open_runtime(
     peer: Peer,
     incoming: IncomingReceiver,
@@ -447,8 +459,13 @@ async fn future_intent_is_pending_without_native_write_then_bound_per_thread_rea
     );
     for (i, id) in ["endpoint-1", "endpoint-2"].into_iter().enumerate() {
         let result=runtime.invoke(id,"inc","agent.send",json!({"v":0,"mode":"admit","delivery":format!("model-d{i}"),"origin":{"principal":"p","actor":"actor","kind":"agent"},"content":[{"type":"text","text":"literal"}]}),deadline()).await.unwrap();
-        assert!(matches!(result, Outcome::Accepted(_)));
+        assert!(matches!(result, Outcome::Dispatched(_)));
+        assert_eq!(wait_receipt(&runtime,id,&format!("model-d{i}")).await["stage"],"admitted");
     }
+    let mut changed=runtime.changes();
+    tokio::time::timeout(Duration::from_secs(2),async {
+        while runtime.facts()[0]["data"]["agent"]["config"][0]["pending"]!=false {changed.changed().await.unwrap();}
+    }).await.unwrap();
     let rows: Vec<Value> = std::fs::read_to_string(&ledger)
         .unwrap()
         .lines()
@@ -529,7 +546,8 @@ async fn late_model_readback_clears_pending_without_replaying_admitted_input() {
         "fake-model"
     );
     let result=tokio::time::timeout(Duration::from_secs(1),runtime.invoke("endpoint-1","inc","agent.send",json!({"v":0,"mode":"admit","delivery":"late-model","origin":{"principal":"p","actor":"actor","kind":"agent"},"content":[{"type":"text","text":"one"}]}),deadline())).await.expect("native ACK reply must not wait for unreleased readback").unwrap();
-    assert!(matches!(result, Outcome::Accepted(_)));
+    assert!(matches!(result, Outcome::Dispatched(_)));
+    assert_eq!(wait_receipt(&runtime,"endpoint-1","late-model").await["stage"],"admitted");
     assert_eq!(
         runtime.facts()[0]["data"]["agent"]["config"][0]["pending"],
         true
@@ -606,6 +624,9 @@ async fn lost_turn_ack_never_infers_model_or_replays_input_after_disconnect() {
     let pending_rev = runtime.facts()[0]["data"]["agent"]["config"][0]["rev"]
         .as_u64()
         .unwrap();
+    // Admission does not prove a write. A later read-only native response is a FIFO barrier
+    // establishing that the one input reached this fixture before its ACK is deliberately lost.
+    peer.call("model/list",json!({"limit":64,"cursor":null,"includeHidden":false})).await.unwrap();
     peer.close();
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -700,20 +721,8 @@ async fn generic_causality_is_checked_before_native_write_and_echoed_without_upg
         .invoke("endpoint-1", "inc", "agent.send", args.clone(), deadline())
         .await
         .unwrap();
-    assert!(matches!(accepted, Outcome::Accepted(_)));
-    let receipt = runtime
-        .invoke(
-            "endpoint-1",
-            "inc",
-            "agent.receipt",
-            json!({"v":0,"delivery":"causal-delivery"}),
-            deadline(),
-        )
-        .await
-        .unwrap();
-    let Outcome::Observed(Some(receipt)) = receipt else {
-        panic!("expected actual receipt");
-    };
+    assert!(matches!(accepted, Outcome::Dispatched(_)));
+    let receipt = wait_receipt(&runtime,"endpoint-1","causal-delivery").await;
     assert_eq!(
         receipt["cause"], cause,
         "caller provenance is echoed, not promoted or rewritten"

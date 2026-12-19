@@ -44,7 +44,7 @@ fn protected(kind: &str, value: &Value) -> bool {
         || (kind == "message" && value["final"] == false)
         || (kind == "tool" && matches!(value["status"].as_str(), Some("pending" | "running")))
         || (kind == "child" && matches!(value["status"].as_str(), Some("pending" | "running" | "waiting")))
-        || (kind == "receipt" && value["stage"] == "dispatched")
+        || (kind == "receipt" && matches!(value["stage"].as_str(),Some("recorded"|"dispatched")))
 }
 fn timeline(kind: &str) -> bool {
     matches!(

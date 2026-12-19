@@ -44,7 +44,7 @@ impl Endpoint {
                 session,
                 epoch: self.epoch.clone(),
                 run,
-                stage: "dispatched",
+                stage: "recorded",
                 auth_generation: self.availability_auth_generation,
             },
         );

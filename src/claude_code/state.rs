@@ -988,7 +988,7 @@ impl State {
                 self.receipts.get(id).is_some_and(|r| {
                     matches!(
                         r["stage"].as_str(),
-                        Some("unknown" | "dispatched" | "admitted")
+                        Some("recorded" | "unknown" | "dispatched" | "admitted")
                     )
                 })
             })
@@ -1003,7 +1003,7 @@ impl State {
             && self.receipts.get(delivery).is_some_and(|r| {
                 matches!(
                     r["stage"].as_str(),
-                    Some("unknown" | "dispatched" | "admitted")
+                    Some("recorded" | "unknown" | "dispatched" | "admitted")
                 )
             })
     }
@@ -1034,7 +1034,7 @@ impl State {
                 && self.receipts.get(&old).is_some_and(|r| {
                     matches!(
                         r["stage"].as_str(),
-                        Some("unknown" | "dispatched" | "admitted")
+                        Some("recorded" | "unknown" | "dispatched" | "admitted")
                     )
                 })
             {

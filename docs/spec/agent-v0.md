@@ -215,6 +215,7 @@ hook firing or a run completing. `queued`, `inserted` and `handled` are alternat
 
 | Stage | Source | Means |
 |---|---|---|
+| `recorded` | bridge receipt | accepted into the bridge's bounded native writer, not yet written; not native queue membership or durable storage |
 | `dispatched` | provider outcome | handed over; no acknowledgement exists |
 | `accepted` | provider outcome | acknowledged; `receipt.stage` says what |
 | `admitted` | receipt | acknowledged, placement unknown (Pi's `success: true`, which does not tell `handled` apart) |
@@ -644,10 +645,18 @@ concatenated.
   guard. Without an atomic native start guard the adapter serializes starts, one preflight in flight per endpoint
   (`preflight: serialized`; Pi: two concurrent preflights both acknowledged while only one input arrived). Interrupt
   does not cancel an unresolved preflight, and a native "settled" seen under such interleaving is no completion.
-- **Long native admission.** The provider deadline bounds the provider reply, not the native lifecycle. Without
-  acceptance or insertion evidence by the deadline, the adapter replies `dispatched`, keeps bounded correlation for
-  that delivery and publishes the later receipt; it never fabricates `accepted`, holds the effect for the whole
-  native request, or writes the input again.
+- **Long native admission.** Native sends are admission-bounded, not native-acknowledgement/deadline-bounded.
+  After validation and acceptance into the bridge's bounded native writer/admission queue, the adapter may
+  immediately reply `dispatched` with receipt stage `recorded`: queued locally, **not yet written** and no runtime
+  acknowledgement. `dispatched` here means handed over to that lower transport, not accepted/inserted by the
+  runtime. Full admission/backpressure refuses immediately without a write. The bridge retains the one native
+  write, correlation, session/start guards and its original pre-write expiry independently of the provider reply.
+  Subsequent evidence arrives asynchronously through receipt items/lookup: `rejected` if the input expired or
+  was refused before its write began; `unknown` for a started uncertain write; `admitted`/`queued` only from
+  runtime acknowledgement and `inserted` only from insertion evidence. Guard serialization lasts until its
+  existing evidenced release, not until the early provider reply. Nothing fabricates `accepted`, waits for slow
+  runtime work in the compose callback, or writes the input again. Explicit command operations likewise may
+  return their operation ID at local admission and publish their later native control result.
 
 ### 3.3 `agent.interrupt`
 

@@ -23,7 +23,7 @@ pub struct Shared {
     lifetime: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
     pub changed: Notify,
     outgoing: Notify,
-    effects: tokio::sync::Mutex<()>,
+    effects: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     spawn_window: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     generation: AtomicU64,
@@ -94,7 +94,7 @@ impl Shared {
             lifetime: Mutex::new(None),
             changed: Notify::new(),
             outgoing: Notify::new(),
-            effects: tokio::sync::Mutex::new(()),
+            effects: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             spawn_window: Mutex::new(None),
             generation: AtomicU64::new(1),
@@ -471,9 +471,16 @@ impl Shared {
                 self.state.lock().unwrap().receipt(delivery),
             )));
         }
-        let _gate = match tokio::time::timeout_at(effect.deadline, self.effects.lock()).await {
-            Ok(gate) => gate,
-            Err(_) => return rejected("timeout", "deadline before native dispatch"),
+        let _gate = if effect.op == "agent.send" {
+            match self.effects.clone().try_lock_owned() {
+                Ok(gate) => gate,
+                Err(_) => return rejected("busy", "another native effect is unresolved; nothing queued"),
+            }
+        } else {
+            match tokio::time::timeout_at(effect.deadline, self.effects.clone().lock_owned()).await {
+                Ok(gate) => gate,
+                Err(_) => return rejected("timeout", "deadline before native dispatch"),
+            }
         };
         if self.ending() {
             return rejected(
@@ -544,33 +551,49 @@ impl Shared {
                     state.save_receipt(&prepared.delivery, prepared.receipt.clone());
                     prepared
                 };
+                let queued = match native.enqueue_notify("user", prepared.native, effect.deadline) {
+                    Ok(queued) => queued,
+                    Err(error) => {
+                        let mut state = self.state.lock().unwrap();
+                        let mut receipt = state.receipt(&prepared.delivery);
+                        receipt["stage"] = json!(if error.may_have_acted {"unknown"} else {"rejected"});
+                        if !error.may_have_acted {state.inputs.remove(&prepared.uuid);}
+                        state.save_receipt(&prepared.delivery,receipt);
+                        drop(state);self.wake();
+                        return native_failure(error);
+                    }
+                };
+                let receipt = {
+                    let mut state = self.state.lock().unwrap();
+                    let mut receipt = state.receipt(&prepared.delivery);
+                    if receipt["stage"] == "unknown" {receipt["stage"] = json!("recorded");}
+                    state.save_receipt(&prepared.delivery,receipt.clone());
+                    receipt
+                };
                 self.wake();
-                let result = native
-                    .notify("user", prepared.native, effect.deadline)
-                    .await;
-                let mut state = self.state.lock().unwrap();
-                let mut receipt = state.receipt(&prepared.delivery);
-                match &result {
-                    Ok(()) => {
-                        if receipt["stage"] == "unknown" {
-                            receipt["stage"] = json!("dispatched");
+                let shared = self.clone();
+                tokio::spawn(async move {
+                    // Keep existing effect/session serialization through the real write boundary, not the reply.
+                    let _gate = _gate;
+                    let result = queued.done().await;
+                    let mut state = shared.state.lock().unwrap();
+                    // A replaced epoch/process must not revive a retired input's receipt in the new session.
+                    if state.epoch() != prepared.epoch || !state.receipts.contains_key(&prepared.delivery) {return;}
+                    let mut receipt = state.receipt(&prepared.delivery);
+                    match result {
+                        Ok(()) if receipt["stage"] == "recorded" => receipt["stage"] = json!("dispatched"),
+                        Err(error) if !error.may_have_acted => {
+                            if matches!(receipt["stage"].as_str(),Some("recorded"|"dispatched"|"unknown")) {receipt["stage"] = json!("rejected");}
+                            state.inputs.remove(&prepared.uuid);
                         }
+                        Err(_) if matches!(receipt["stage"].as_str(),Some("recorded"|"dispatched")) => receipt["stage"] = json!("unknown"),
+                        _ => {},
                     }
-                    Err(e) if !e.may_have_acted => {
-                        receipt["stage"] = json!("rejected");
-                        state.inputs.remove(&prepared.uuid);
-                    }
-                    Err(_) => {}
-                }
-                // Native echo/result can win the write-completion race. Never downgrade it or rewrite
-                // the internally frozen origin/may_transform snapshot after ACK or an epoch change.
-                state.save_receipt(&prepared.delivery, receipt.clone());
-                drop(state);
-                self.wake();
-                match result {
-                    Ok(()) => Ok(Outcome::Dispatched(Some(json!({"receipt":receipt})))),
-                    Err(error) => native_failure(error),
-                }
+                    // Native echo/result can win the flush race; never downgrade its evidence.
+                    state.save_receipt(&prepared.delivery,receipt);
+                    drop(state);shared.wake();
+                });
+                Ok(Outcome::Dispatched(Some(json!({"receipt":receipt}))))
             }
             "agent.respond" => {
                 if effect.args.get("epoch").is_none() {

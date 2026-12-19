@@ -48,6 +48,7 @@ async fn automatic_reply_fence(fail_flush: bool) {
             phase: token.phase.clone(),
             _permit: permit,
             timing: None,
+            completion: None,
         })
         .unwrap_or_else(|_| panic!("fixture queue full"));
     if fail_flush {
@@ -150,6 +151,7 @@ async fn full_recent_failed_publication_retains_possibly_written_claim() {
             phase: token.phase.clone(),
             _permit: permit,
             timing: None,
+            completion: None,
         })
         .unwrap_or_else(|_| panic!("fixture queue full"));
     let bytes = Arc::new(Mutex::new(Vec::new()));
@@ -212,6 +214,7 @@ async fn human_pending_claim_actual_writer_write_wins_or_revoke_wins() {
                 phase: token.phase.clone(),
                 _permit: permit,
                 timing: None,
+                completion: None,
             })
             .unwrap_or_else(|_| panic!("fixture queue full"));
         let (a, mut b) = tokio::io::duplex(1024);

@@ -206,9 +206,10 @@ async fn c2_effect_identity_mismatch_is_forbidden_before_any_native_write(){
             let (result,())=tokio::join!(invoke(&shared,&provider,&effect),respond_owner);result.unwrap()
         }else{invoke(&shared,&provider,&effect).await.unwrap()};
         if field.is_some(){assert!(matches!(result,Outcome::Rejected{ref kind,..} if kind=="forbidden"));assert!(!root.path().join("ledger").exists());assert!(shared.agent.lock().unwrap().receipts.is_empty());}
-        else{let Outcome::Accepted(Some(value))=&result else{panic!("not accepted: {result:?}")};assert_eq!(value["receipt"]["origin"]["principal"],"p:sender");assert_eq!(value["receipt"]["origin"]["actor"],"extension:coord");assert_eq!(value["receipt"]["origin"]["initiator"],"p:original");assert_eq!(value["receipt"]["origin"]["claimed"],json!(["kind","agent"]));assert_eq!(value["receipt"]["quoted"],args["quoted"]);assert_eq!(value["receipt"]["cause"],wire["params"]["cause"]);assert_eq!(value["receipt"]["correlation"],"root-only-thread");}
+        else{let Outcome::Dispatched(Some(value))=&result else{panic!("not dispatched: {result:?}")};assert_eq!(value["receipt"]["origin"]["principal"],"p:sender");assert_eq!(value["receipt"]["origin"]["actor"],"extension:coord");assert_eq!(value["receipt"]["origin"]["initiator"],"p:original");assert_eq!(value["receipt"]["origin"]["claimed"],json!(["kind","agent"]));assert_eq!(value["receipt"]["quoted"],args["quoted"]);assert_eq!(value["receipt"]["cause"],wire["params"]["cause"]);assert_eq!(value["receipt"]["correlation"],"root-only-thread");}
         effect.respond(Ok(result));let reply=core.recv().await;assert_eq!(reply["id"],index);
     }
+    until(&shared,"the native receipt",|shared|shared.agent.lock().unwrap().receipts.get("d3").is_some_and(|r|r["stage"]=="admitted")).await;
     let ledger=std::fs::read_to_string(root.path().join("ledger")).unwrap();let rows:Vec<Value>=ledger.lines().map(|line|serde_json::from_str(line).unwrap()).collect();let prompts:Vec<_>=rows.iter().filter(|row|row["type"]=="prompt").collect();assert_eq!(prompts.len(),1);assert!(prompts[0]["message"].as_str().unwrap().ends_with("\n\nexact literal"));assert_eq!(prompts[0]["message"],"Quoted provenance (asserted, not the effective sender): asserted source\nfrom p:sender via extension:coord\nasserted kind: agent\nasserted agent: r99\n\nexact literal");dispose(&shared,&provider).await;
 }
 #[tokio::test]
@@ -241,11 +242,12 @@ async fn owner_human_effect_reaches_native_as_exact_typed_text(){
     let Request::Effect(effect)=core.requests.as_mut().unwrap().recv().await.unwrap() else{panic!("not effect")};
     let owner_read=async {let get=core.recv().await;assert_eq!(get["method"],"workspace.get");assert_eq!(get["params"]["key"],vqro::principal::OWNER_KEY);core.reply(&get,json!({"value":"person:alice"})).await;};
     let (outcome,())=tokio::join!(invoke(&shared,&provider,&effect),owner_read);
-    assert!(matches!(outcome.unwrap(),Outcome::Accepted(_)));
+    let outcome=outcome.unwrap();assert!(matches!(outcome,Outcome::Dispatched(_)));
+    until(&shared,"the native owner receipt",|shared|shared.agent.lock().unwrap().receipts.get("owner-send").is_some_and(|r|r["stage"]=="admitted")).await;
     let rows:Vec<Value>=std::fs::read_to_string(root.path().join("ledger")).unwrap().lines().map(|row|serde_json::from_str(row).unwrap()).collect();
     let prompts:Vec<_>=rows.iter().filter(|row|row["type"]=="prompt").collect();assert_eq!(prompts.len(),1);
     assert_eq!(prompts[0]["message"].as_str().unwrap().as_bytes(),typed.as_bytes());
-    effect.respond(Ok(Outcome::Accepted(None)));let reply=core.recv().await;assert_eq!(reply["id"],99);
+    effect.respond(Ok(outcome));let reply=core.recv().await;assert_eq!(reply["id"],99);
     dispose(&shared,&provider).await;
 }
 #[tokio::test]
@@ -295,9 +297,9 @@ async fn new_session_keeps_endpoint_and_host_and_fences_one_new_epoch_before_rep
         {let mut agent=shared.agent.lock().unwrap();if !known_prior{agent.session=None;}agent.journal.put("message","old",json!({"content":[]})).unwrap();agent.receipt("prior-delivery",json!({"stage":"admitted"}));}
         let before=shared.agent.lock().unwrap().epoch().to_string();let host=shared.facts("pi-test")["data"]["agent"]["host"].clone();
         let guard=shared.starts.get().unwrap().session_guard().unwrap();
-        assert!(matches!(session_new(&shared,&provider,&json!({"action":"new"}),Instant::now()+Duration::from_secs(1)).await.unwrap(),Outcome::Rejected{kind,..} if kind=="busy"));
+        assert!(matches!(session_new(&shared,&provider,&json!({"action":"new"}),Instant::now()+Duration::from_secs(1),false).await.unwrap(),Outcome::Rejected{kind,..} if kind=="busy"));
         assert!(!root.path().join("ledger").exists(),"an unresolved preflight must reject session changes before write");drop(guard);
-        let (s,p)=(shared.clone(),provider.clone());let task=tokio::spawn(async move{session_new(&s,&p,&json!({"action":"new"}),Instant::now()+Duration::from_secs(3)).await});
+        let (s,p)=(shared.clone(),provider.clone());let task=tokio::spawn(async move{session_new(&s,&p,&json!({"action":"new"}),Instant::now()+Duration::from_secs(3),false).await});
         let facts=core.recv().await;let published=&facts["params"]["facts"];assert_eq!(published["ref"],"agent");assert_eq!(published["data"]["agent"]["host"],host);
         assert_eq!(published["data"]["agent"]["session"]["id"],"fixture-next");assert_ne!(published["data"]["agent"]["epoch"],before);assert!(published["data"]["agent"]["epoch"].as_str().unwrap().ends_with(".e2"));
         let fence=core.recv().await;assert_eq!(fence["method"],"resource.list");assert!(!task.is_finished());core.reply(&fence,json!({"resources":[]})).await;
@@ -307,24 +309,28 @@ async fn new_session_keeps_endpoint_and_host_and_fences_one_new_epoch_before_rep
     }
 }
 #[tokio::test]
-async fn builtin_commands_use_native_rpc_readback_fence_and_no_model_header_leak(){
+async fn builtin_commands_return_admission_then_publish_readback_without_model_headers(){
     for name in ["cycle_model","compact"]{
         let root=tempfile::tempdir().unwrap();let (shared,provider,mut core)=fixture(root.path(),true).await;
         let (s,p)=(shared.clone(),provider.clone());let task=tokio::spawn(async move{command(&s,&p,&json!({"name":name}),Instant::now()+Duration::from_secs(3)).await});
         let facts=core.recv().await;assert_eq!(facts["method"],"resource.upsert");assert!(!facts.to_string().contains("fixture-secret"));
         if name=="cycle_model"{assert_eq!(facts["params"]["facts"]["data"]["agent"]["session"]["model"]["id"],"two");}
-        let fence=core.recv().await;assert_eq!(fence["method"],"resource.list");assert!(!task.is_finished());core.reply(&fence,json!({"resources":[]})).await;
-        let Outcome::Observed(Some(data))=task.await.unwrap().unwrap()else{panic!("reported command result");};assert!(!data.to_string().contains("fixture-secret"));
+        let fence=core.recv().await;assert_eq!(fence["method"],"resource.list");core.reply(&fence,json!({"resources":[]})).await;
+        let Outcome::Dispatched(Some(data))=task.await.unwrap().unwrap()else{panic!("command admission result");};
+        let agent=shared.agent.lock().unwrap();
+        let operation=data["operation"].as_str().unwrap();
+        let (_,result)=agent.journal.entity("_control",operation).expect("asynchronous native result");
+        assert_eq!(result["native_success"],true);assert!(!result.to_string().contains("fixture-secret"));drop(agent);
         let ledger=std::fs::read_to_string(root.path().join("ledger")).unwrap();let rows:Vec<Value>=ledger.lines().map(|line|serde_json::from_str(line).unwrap()).collect();assert_eq!(rows.iter().filter(|row|row["type"]==name).count(),1);assert!(!rows.iter().any(|row|row["type"]=="prompt"));
         dispose(&shared,&provider).await;
     }
 }
 #[tokio::test]
-async fn explicit_native_prompt_command_shares_start_gate_and_is_only_accepted(){
+async fn explicit_native_prompt_command_shares_start_gate_and_returns_only_local_admission(){
     let root=tempfile::tempdir().unwrap();let (shared,provider,_core)=fixture(root.path(),true).await;
     shared.agent.lock().unwrap().commands.observe(&json!({"commands":[{"name":"example"}]}));
     let guard=shared.starts.get().unwrap().session_guard().unwrap();assert!(matches!(command(&shared,&provider,&json!({"name":"example"}),Instant::now()+Duration::from_secs(1)).await.unwrap(),Outcome::Rejected{kind,..} if kind=="busy"));assert!(!root.path().join("ledger").exists());drop(guard);
-    assert!(matches!(command(&shared,&provider,&json!({"name":"example","args":"exact\nargs"}),Instant::now()+Duration::from_secs(2)).await.unwrap(),Outcome::Accepted(_)));
+    assert!(matches!(command(&shared,&provider,&json!({"name":"example","args":"exact\nargs"}),Instant::now()+Duration::from_secs(2)).await.unwrap(),Outcome::Dispatched(_)));
     let signals=shared.agent.lock().unwrap().signals.clone();let mut changed=signals.changes();tokio::time::timeout(Duration::from_secs(2),async{loop{if signals.current().preflights==0{break;}changed.changed().await.unwrap();}}).await.unwrap();
     let ledger=std::fs::read_to_string(root.path().join("ledger")).unwrap();let rows:Vec<Value>=ledger.lines().map(|line|serde_json::from_str(line).unwrap()).collect();assert_eq!(rows.iter().filter(|row|row["type"]=="prompt").count(),1);assert_eq!(rows.iter().find(|row|row["type"]=="prompt").unwrap()["message"],"/example exact\nargs");
     dispose(&shared,&provider).await;
@@ -338,7 +344,8 @@ async fn setter_ack_without_matching_readback_is_only_accepted_and_waits_for_cor
     assert_eq!(shared.agent.lock().unwrap().configuration.options().iter().find(|row|row["id"]=="steering_mode").unwrap()["value"],"one-at-a-time");dispose(&shared,&provider).await;
 }
 
-/// An agent.send effect from a non-owner agent sender, through the bridge's public provider path.
+/// An agent.send through the public provider path. Native-content tests additionally observe its later
+/// receipt before inspecting native state; the returned value remains the original admission-only reply.
 async fn send(shared:&Arc<Shared>,provider:&Provider,core:&mut Core,id:u64,mode:&str,text:&str)->Outcome{
     let wire=json!({"jsonrpc":"2.0","id":id,"method":"effect.invoke","params":{"generation":1,"effect":format!("e{id}"),"op":"agent.send","ref":"agent","incarnation":"","deadline_ms":2000,
         "principal":"p:sender","actor":"extension:agents","initiator":"p:sender",
@@ -348,11 +355,22 @@ async fn send(shared:&Arc<Shared>,provider:&Provider,core:&mut Core,id:u64,mode:
     let owner=async{let get=core.recv().await;assert_eq!(get["method"],"workspace.get");core.reply(&get,json!({"value":"other-owner"})).await;};
     let (outcome,())=tokio::join!(invoke(shared,provider,&effect),owner);let outcome=outcome.unwrap();
     effect.respond(Ok(outcome.clone()));let reply=core.recv().await;assert_eq!(reply["id"],id);
+    if matches!(outcome,Outcome::Dispatched(_)) {
+        let delivery=format!("d{id}");
+        until(shared,"the asynchronous native receipt",|shared|shared.agent.lock().unwrap().receipts.get(&delivery)
+            .is_some_and(|r|!matches!(r["stage"].as_str(),Some("recorded"|"dispatched")))).await;
+    }
     outcome
 }
 async fn until(shared:&Arc<Shared>,what:&str,check:impl Fn(&Arc<Shared>)->bool){
-    let deadline=Instant::now()+Duration::from_secs(3);
-    while !check(shared){assert!(Instant::now()<deadline,"timed out waiting for {what}");tokio::time::sleep(Duration::from_millis(5)).await;}
+    let signals=shared.agent.lock().unwrap().signals.clone();let mut signal_changes=signals.changes();
+    tokio::time::timeout(Duration::from_secs(3),async {
+        loop {
+            let changed=shared.changed.notified();tokio::pin!(changed);changed.as_mut().enable();
+            if check(shared){break;}
+            tokio::select!{_=changed=>{},result=signal_changes.changed()=>{result.unwrap();}}
+        }
+    }).await.unwrap_or_else(|_|panic!("timed out waiting for {what}"));
 }
 
 /// Relay-13: a follow-up (settle) or steer (boundary) sent while Pi is idle was parked in Pi's queue and never ran.
@@ -371,8 +389,9 @@ async fn settle_and_boundary_start_an_idle_pi_and_queue_on_a_busy_one_exactly_on
         assert_eq!(shared.agent.lock().unwrap().state(),"idle");
         // Idle: one native prompt that starts a run; nothing is parked.
         let outcome=send(&shared,&provider,&mut core,1,mode,&format!("{mode} while idle")).await;
-        let Outcome::Accepted(Some(value))=&outcome else{panic!("{mode}: not accepted: {outcome:?}")};
-        assert_eq!(value["receipt"]["stage"],"admitted","{mode}: Pi said started, which is not yet insertion evidence");
+        let Outcome::Dispatched(Some(value))=&outcome else{panic!("{mode}: not dispatched: {outcome:?}")};
+        assert_eq!(value["receipt"]["stage"],"recorded","{mode}: local writer admission is not runtime evidence");
+        until(&shared,"Pi's started ACK",|shared|shared.agent.lock().unwrap().receipts.get("d1").is_some_and(|r|r["stage"]=="admitted")).await;
         until(&shared,"the run to start",|shared|shared.agent.lock().unwrap().state()!="idle").await;
         let sent=prompts(&trace);
         assert_eq!(sent.len(),1,"{mode}: exactly one native write: {sent:?}");
@@ -381,8 +400,9 @@ async fn settle_and_boundary_start_an_idle_pi_and_queue_on_a_busy_one_exactly_on
         // Busy: the same native op queues (Pi decides atomically); still exactly one write, and it is in Pi's queue.
         until(&shared,"the start preflight to settle",|shared|shared.starts.get().unwrap().session_guard().is_ok()).await;
         let outcome=send(&shared,&provider,&mut core,2,mode,&format!("{mode} while busy")).await;
-        let Outcome::Accepted(Some(value))=&outcome else{panic!("{mode}: not accepted: {outcome:?}")};
-        assert_eq!(value["receipt"]["stage"],"queued","{mode}: Pi's queued disposition is placement evidence");
+        let Outcome::Dispatched(Some(value))=&outcome else{panic!("{mode}: not dispatched: {outcome:?}")};
+        assert_eq!(value["receipt"]["stage"],"recorded","{mode}: local queue is not native placement");
+        until(&shared,"Pi's queued ACK",|shared|shared.agent.lock().unwrap().receipts.get("d2").is_some_and(|r|r["stage"]=="queued")).await;
         assert_eq!(shared.agent.lock().unwrap().receipts["d2"]["stage"],"queued");
         until(&shared,"Pi's queue update",|shared|shared.agent.lock().unwrap().queue.as_ref().is_some_and(|queue|!queue.as_array().unwrap().is_empty())).await;
         let queued=shared.agent.lock().unwrap().queue.clone().unwrap();
@@ -413,7 +433,7 @@ async fn user_messages_carry_the_bridge_origin_only_under_evidence(){
     }
     async fn native(shared:&Arc<Shared>,verb:&str,args:Value){shared.native.get().unwrap().call(verb,args,Duration::from_secs(2)).await.unwrap();}
     async fn free(shared:&Arc<Shared>){until(shared,"the start gate",|shared|shared.starts.get().unwrap().session_guard().is_ok()).await;}
-    fn receipt_origin(outcome:&Outcome)->Value{let Outcome::Accepted(Some(value))=outcome else{panic!("not accepted: {outcome:?}")};value["receipt"]["origin"].clone()}
+    fn receipt_origin(outcome:&Outcome)->Value{let Outcome::Dispatched(Some(value))=outcome else{panic!("not dispatched: {outcome:?}")};value["receipt"]["origin"].clone()}
     let fake=format!("{}/tests/fixtures/fake_pi.py",env!("CARGO_MANIFEST_DIR"));
     let root=tempfile::tempdir().unwrap();
     let (shared,provider,mut core)=fixture_native(root.path(),&["/usr/bin/python3".into(),fake.clone(),"--user-messages".into()]).await;
@@ -433,6 +453,8 @@ async fn user_messages_carry_the_bridge_origin_only_under_evidence(){
     // queued: the oldest bridge entry of the delivering queue, exact text.
     free(&shared).await;let steer=receipt_origin(&send(&shared,&provider,&mut core,2,"boundary","steer one").await);
     free(&shared).await;send(&shared,&provider,&mut core,3,"settle","follow one").await;
+    until(&shared,"the follow-up queue observation",|shared|shared.agent.lock().unwrap().queue.as_ref()
+        .and_then(Value::as_array).is_some_and(|queue|queue.len()>=2)).await;
     let follow_text=shared.agent.lock().unwrap().queue.clone().unwrap()[1]["preview"].as_str().unwrap().to_string();
     // A Pi extension queues byte-identical text behind it: Pi then holds two, the bridge sent one, so neither is named.
     native(&shared,"test_inject",json!({"queue":"followUp","text":follow_text})).await;
@@ -531,7 +553,7 @@ async fn receipts_say_input_may_be_transformed_by_unknown_extensions(){
     let fake=format!("{}/tests/fixtures/fake_pi.py",env!("CARGO_MANIFEST_DIR"));
     let (shared,provider,mut core)=fixture_native(root.path(),&["/usr/bin/python3".into(),fake]).await;
     shared.native.get().unwrap().call("get_state",json!({}),Duration::from_secs(2)).await.unwrap();
-    let Outcome::Accepted(Some(value))=send(&shared,&provider,&mut core,1,"settle","hello").await else{panic!("not accepted")};
+    let Outcome::Dispatched(Some(value))=send(&shared,&provider,&mut core,1,"settle","hello").await else{panic!("not dispatched")};
     assert_eq!(value["receipt"]["may_transform"],"unknown");
     assert_eq!(shared.agent.lock().unwrap().receipts["d1"]["may_transform"],"unknown");
     dispose(&shared,&provider).await;

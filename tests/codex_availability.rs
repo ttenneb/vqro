@@ -321,7 +321,7 @@ async fn native_retry_notifications_do_not_replay_the_one_admitted_input() {
     let outcome=w.runtime.invoke("endpoint-1","inc","agent.send",json!({"v":0,"mode":"admit","delivery":"once","origin":{"principal":"p","actor":"a","kind":"agent"},"content":[{"type":"text","text":"one input"}]}),Instant::now()+Duration::from_secs(2)).await.unwrap();
     assert!(matches!(
         outcome,
-        vqro::provider_client::Outcome::Accepted(_)
+        vqro::provider_client::Outcome::Dispatched(_)
     ));
     w.native
         .notify("turn/started", json!({"threadId":"s1","turn":{"id":"t1"}}));
