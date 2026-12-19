@@ -4702,6 +4702,22 @@ mod tests {
         (App::new(peer, tx), rx)
     }
 
+    #[tokio::test]
+    async fn spinner_deadline_is_not_starved_by_queued_wheels_or_redraws() {
+        let (peer, mut incoming) = Peer::spawn(tokio::io::empty(), tokio::io::sink());
+        let (tx, mut messages) = mpsc::unbounded_channel();
+        let mut app = App::new(peer, tx);
+        app.spinner.deadline = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+        let (tx, mut keys) = mpsc::unbounded_channel();
+        for _ in 0..100 { tx.send(Event::Mouse(MouseEvent { kind: MouseEventKind::ScrollUp,
+            column: 10, row: 4, modifiers: KeyModifiers::NONE })).unwrap(); }
+        let mut reconnecting = None;
+        let input = next_input(&app, &mut incoming, &mut messages, &mut keys, &mut reconnecting,
+            Some(std::time::Instant::now())).await.unwrap();
+        assert!(matches!(input, UiInput::Spinner), "a due local animation tick precedes queued wheel work");
+        assert_eq!(keys.len(), 100, "input is deferred, never dropped");
+    }
+
     #[test]
     fn wheel_batches_preserve_deltas_release_order_and_bound_work() {
         let wheel = Event::Mouse(MouseEvent { kind: MouseEventKind::ScrollUp, column: 10, row: 4, modifiers: KeyModifiers::NONE });
