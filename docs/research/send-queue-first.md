@@ -46,6 +46,8 @@ not queue retries or cancellation. Removing a declared input retires its drafts/
 Stale Retry/Edit/mode-choice/cancellation actions refuse without rewriting earlier delivery evidence, including
 unknown/admitted/queued sends whose target binding or session changed. Popup Edit resolves its actual visible
 state; Edit from history transfers keyboard focus to the source pane only after successful restoration.
+The wrapper reserves its own truncation warning and exact JSON separators before trimming; restart/history
+scope disclosures and the composer survive boundary overflow without raising any publication limit.
 
 Evidence: `tests/test_agent_send_queue.py` exercises publication before native invocation using event barriers,
 unknown then late insertion, exact native-item correlation, explicit Retry/Edit, mode-choice single consumption,

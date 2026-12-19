@@ -1,6 +1,7 @@
 """Independent-review regressions for the public queue/dispatch contract. No processes or sleeps."""
 import copy
 import unittest
+from unittest.mock import patch
 from unittest import mock
 
 import test_agent_send_queue as queue_tests
@@ -46,6 +47,28 @@ class QueueReview(queue_tests.SendQueueTests):
         reply = self.agents.send_retry({'resource': 'r2', 'delivery': record['delivery']})
         action = self.core.live[reply['client']['popup']['view']]['items'][-1]
         self.assertEqual(action['args']['selected_resource'], 'r2')
+
+    def test_panel_overflow_reserves_its_warning_and_keeps_disclosures_and_input(self):
+        from agent_panel_limit import encoded, fill
+        import agent_transcript
+        notice = {'type': 'text', 'style': 'dim', 'text': 'Showing the recent history this agent reported.'}
+        for overflow in (1, 4096):
+            with self.subTest(overflow=overflow):
+                bottom = self.agents.bottom_rows(self.resource)
+                with patch.object(self.agents, 'conversation_rows', return_value=[notice]), \
+                        patch.object(self.agents, 'bottom_rows', return_value=bottom):
+                    bound = agent_transcript.BUDGET + 32768
+                    fill(bottom, bound - encoded(self.agents.panel(self.resource)))
+                    if overflow == 1:
+                        bottom[-1]['text'] += 'x'
+                    else:
+                        fill(bottom, overflow)
+                    panel = self.agents.panel(self.resource)
+                    self.assertLessEqual(encoded(panel), bound)
+                    self.assertEqual(panel['items'][0]['text'], 'Bounded agent panel: some provider output omitted.')
+                    self.assertTrue(any(row.get('type') == 'composer' for row in panel['items']))
+                    self.assertTrue(any(row.get('text') == notice['text'] for row in panel['items']))
+                    self.assertTrue(any(row.get('id') == 'send-history-gap' for row in panel['items']))
 
     def test_acknowledged_command_with_unknown_state_evidence_is_not_reported_handled(self):
         record = self.agents.send_queue.admit(self.resource, '/new_session', 'start')

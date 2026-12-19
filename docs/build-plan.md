@@ -23,7 +23,9 @@ composer's minimum box/controls. Ordinary restart discloses the missing send his
 Binding, byte-growth, popup declaration, text-action/lifetime, two-reply-order and short-pane regressions were
 added after independent source review. Re-review added stale-action evidence preservation, actual popup Edit
 identity/keyboard focus, Pi prompt-command pre-write rejection and operation retention after failed new_session
-readback. Targeted Python/OpenTUI/Rust regressions pass; final clean-pin QUICK and narrow re-review remain pending. Pi, Codex and Claude now return after bounded native writer admission, retaining their
+readback. Exact-bound wrapper trimming now reserves its warning/separators and preserves both history
+disclosures plus the input. Targeted Python/OpenTUI/Rust regressions and the real private admission probe pass;
+final clean-pin QUICK and narrow re-review remain pending. Pi, Codex and Claude now return after bounded native writer admission, retaining their
 existing guards, late receipts and actual write-boundary expiry/uncertainty. Native acknowledgement no longer
 sets the compose reply boundary. Details: `docs/research/send-queue-first.md`. Not installed by this change.
 

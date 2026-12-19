@@ -2706,8 +2706,9 @@ class Agents:
             items.append({"type": "text", "text": "Pending requests: "+(str(len(requests)) if isinstance(requests, list) else "unknown")})
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
-        content['items'].insert(0, {'id': 'send-history-gap', 'type': 'text', 'style': 'dim',
-                                    'text': 'earlier sends before the restart are not shown'})
+        history_gap = {'id': 'send-history-gap', 'type': 'text', 'style': 'dim',
+                       'text': 'earlier sends before the restart are not shown'}
+        content['items'].insert(0, history_gap)
         settled = self.send_queue.rows(r['id'], self.modes(r), section='settled')
         first_pin = next((i for i, row in enumerate(content['items']) if row.get('pin') == 'bottom'), len(content['items']))
         content['items'][first_pin:first_pin] = settled
@@ -2755,15 +2756,20 @@ class Agents:
         working_at_end(content["items"])
         bound = 32768 if conversation is None else agent_transcript.BUDGET + 32768  # the conversation bounds itself
         size = len(json.dumps(content, ensure_ascii=False).encode())
-        if size > bound:  # drop the oldest rows after the first; each row's size is measured once
-            first, rest = content["items"][0], content["items"][1:]
-            sizes = [len(json.dumps(row, ensure_ascii=False).encode()) + 1 for row in rest]
-            cut = 0
-            while size > bound and cut < len(rest):
-                size -= sizes[cut]
-                cut += 1
-            content["items"] = [{"type": "text", "style": "warn", "text": "Bounded agent panel: some provider output omitted."},
-                                first, *rest[cut:]]
+        if size > bound:  # reserve the warning before dropping oldest rows; keep disclosures/input in place
+            warning = {"type": "text", "style": "warn", "text": "Bounded agent panel: some provider output omitted."}
+            protected = {id(content['items'][0]), id(history_gap)}
+            if conversation:
+                protected.add(id(conversation[0]))  # the transcript's own history-scope disclosure
+            protected.update(id(row) for row in content['items'] if row.get('type') == 'composer')
+            size += len(json.dumps(warning, ensure_ascii=False).encode()) + 2
+            kept = [warning]
+            for row in content['items']:
+                if size > bound and id(row) not in protected:
+                    size -= len(json.dumps(row, ensure_ascii=False).encode()) + 2  # default JSON list separator
+                else:
+                    kept.append(row)
+            content['items'] = kept
         return content
 
     def disconnected(self, r):

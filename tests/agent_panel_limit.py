@@ -59,6 +59,7 @@ def maximal_panel():
         trimmed = agents.panel(resource)
         assert encoded(trimmed) <= bound
         assert trimmed['items'][0]['text'] == 'Bounded agent panel: some provider output omitted.'
+        assert any(row.get('id') == 'send-history-gap' for row in trimmed['items'])
         assert 'Showing the recent history this agent reported' in json.dumps(trimmed, ensure_ascii=False)
     # Binding notices are appended after panel budgeting. The public bind primitive allows 4 KiB.
     notices = [{'type': 'text', 'text': ''}]
