@@ -114,7 +114,9 @@ diagnostics add no workspace locks, awaits or changes to durability/order/result
 
 Composer submit-to-command-reply spans above one second offer a bounded, payload-free line to a detached
 writer. The TUI uses `client-timing.log` next to the existing state-directory logs, not interactive stderr or
-`serve.log` (the core holds that file open). It reuses `ext_log`'s existing 1 MiB rotation: the current file and
+`serve.log` (the core holds that file open). Like `bridge-timing.log` and the flight recorder, every operation is
+bound to one verified private directory handle (`src/diagnostic_files.rs`; user-only files, no link following).
+It reuses `ext_log`'s existing 1 MiB rotation: the current file and
 one `.log.1` backup retain at most 2 MiB in total. A stable, empty `.log.lock` file applies the existing portable
 file-lock convention across TUI processes, so rotation/size admission is serialized even across processes:
 
