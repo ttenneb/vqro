@@ -138,6 +138,40 @@ fn bounded_follow_overflow_is_explicit_and_epoch_change_is_not_replayed() {
     assert_eq!(page.records, vec![next_epoch]);
 }
 #[test]
+fn actual_recorder_metadata_round_trips_without_schema_loss() {
+    use crate::event_log::{Event, Recorder};
+    let root = tempfile::tempdir().unwrap();
+    let recorder = Recorder::open(Some(root.path()), EPOCH, true);
+    let mut observation=Event::parse(&json!({"kind":"slow.step","level":"info","source":"bridge","source_instance":EPOCH,"source_seq":7,"ts_unix_ms":1000,"extension":"fixture-extension","duration_ms":1234,"durations":{"queue":1,"persist":2,"temp_sync":3,"rename":4,"dir_sync":5,"adopt":6,"hook":7,"receipt":8,"snapshot":9,"inventory":10,"invoke":11,"notify":12,"owner":13,"preflight":14,"write":15,"ack":16}})).unwrap();
+    observation.generation = Some(3);
+    assert!(recorder.offer(observation, "core", "system"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let expected = loop {
+        if let Ok(bytes) = fs::read(root.path().join("events.jsonl")) {
+            if let Some(value) = bytes
+                .split(|b| *b == b'\n')
+                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+                .find(|v| v["kind"] == "slow.step")
+            {
+                break value;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "recorder write readiness deadline"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let mut reader = Reader::new(root.path().into(), &args(&["--kind", "slow.step"])).unwrap();
+    assert_eq!(reader.poll().unwrap().records, vec![expected]);
+    let mut reader = Reader::new(
+        root.path().into(),
+        &args(&["--id", "extension:fixture-extension"]),
+    )
+    .unwrap();
+    assert_eq!(reader.poll().unwrap().records.len(), 1);
+}
+#[test]
 fn displayed_json_and_human_fields_cannot_inject_terminal_controls() {
     let value = json!({"field":"\u{1b}[31m\u{202e}test\n"});
     let encoded = safe_json(&value).unwrap();

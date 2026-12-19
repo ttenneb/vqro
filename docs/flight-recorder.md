@@ -49,7 +49,8 @@ vqro logs --event-source bridge --kind message.admit
   use the displayed send hash to join legacy and structured traces.
 - Default output is a compact local-time timeline. `--json` emits one sanitized
   schema object per line, retaining epoch milliseconds and all known recorder
-  metadata, including qualified parent/provenance. Unknown fields are ignored;
+  metadata, including extension identity/generation, bounded named stage durations,
+  and qualified parent/provenance. Unknown fields are ignored;
   malformed/oversized records and unknown schema versions/kinds are skipped with
   bounded stderr warnings. No arbitrary legacy text is echoed. Text controls and
   Unicode format/bidi characters are escaped, including in JSON strings.
@@ -105,9 +106,15 @@ unavailable. Numeric `req:NUMBER` filters apply only where such an observation
 exists. Request ids are connection-local, not globally unique transaction ids.
 
 Run bridge queries **on the bridge execution host**, selecting that host's state
-root. A remote bridge need not share the core filesystem; this command neither
+root (or its explicit `VQRO_BRIDGE_TIMING_DIR` override via `logs --state-dir`). A remote bridge need not share the core filesystem; this command neither
 fetches nor copies its log. Size retention is bounded but historical Pi stderr
 that was never persisted cannot be recovered by the reader.
+
+The new recorder and bridge files enforce user-only permissions. The older
+`client-timing.log` sink still follows the process umask: it is metadata-only, but
+its file permissions are not independently tightened by this batch. Keep its state
+root private. Moving that sink to the shared safe-file mechanism is a follow-up;
+the reader does not change permissions or imply that legacy policy is fixed.
 
 ## Basic trial friction recipe
 

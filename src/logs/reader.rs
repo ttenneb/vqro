@@ -317,6 +317,7 @@ const STRINGS: &[&str] = &[
     "agent",
     "resource",
     "provider",
+    "extension",
     "author",
     "actor",
     "principal",
@@ -342,6 +343,7 @@ const NUMBERS: &[&str] = &[
     "received_unix_ms",
     "source_seq",
     "provider_generation",
+    "generation",
     "agent_epoch",
     "txn",
     "revert",
@@ -386,6 +388,38 @@ fn parse_record(source: Source, line: &[u8]) -> Option<Value> {
         if key == "parent" && value.is_object() {
             if let Some(parent) = project_parent(value) {
                 out.insert(key.clone(), parent);
+            }
+        } else if key == "durations" {
+            if let Some(values) = value.as_object() {
+                const STAGES: &[&str] = &[
+                    "queue",
+                    "persist",
+                    "temp_sync",
+                    "rename",
+                    "dir_sync",
+                    "adopt",
+                    "hook",
+                    "receipt",
+                    "snapshot",
+                    "inventory",
+                    "invoke",
+                    "notify",
+                    "owner",
+                    "preflight",
+                    "write",
+                    "ack",
+                ];
+                let durations: Map<String, Value> = values
+                    .iter()
+                    .filter(|(stage, n)| {
+                        STAGES.contains(&stage.as_str())
+                            && n.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if !durations.is_empty() {
+                    out.insert(key.clone(), Value::Object(durations));
+                }
             }
         } else if STRINGS.contains(&key.as_str()) && value.as_str().is_some_and(|s| s.len() <= 256)
             || NUMBERS.contains(&key.as_str()) && value.as_u64().is_some()

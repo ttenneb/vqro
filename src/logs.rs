@@ -201,6 +201,7 @@ const ID_FIELDS: &[&str] = &[
     "agent",
     "resource",
     "provider",
+    "extension",
     "author",
     "actor",
     "principal",
