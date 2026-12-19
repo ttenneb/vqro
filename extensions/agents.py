@@ -392,7 +392,7 @@ class AgentItemView(ItemView):
     advance the display cursor without recreating that history. No evicted-id ledger grows
     with session length. Non-timeline loss revokes native inventory readiness.
     """
-    TIMELINE = frozenset(('message', 'tool', 'plan', 'compaction'))
+    TIMELINE = frozenset(('message', 'tool', 'plan', 'compaction', 'notice', 'receipt'))
 
     def __init__(self, **bounds):
         super().__init__(**bounds)
@@ -407,7 +407,7 @@ class AgentItemView(ItemView):
 
     @classmethod
     def timeline(cls, key, value):
-        return (isinstance(value, dict) and type(value.get('position')) is int
+        return (key[0] in ('notice', 'receipt') or isinstance(value, dict) and type(value.get('position')) is int
                 and (key[0] in cls.TIMELINE or agent_transcript.generic_kind(key[0])))
 
     @property
@@ -490,12 +490,9 @@ class AgentItemView(ItemView):
             if len(window['heap']) > max(16, 2 * len(index)):
                 window['heap'] = [(item[0], item[1], eid) for eid, item in index.items()]
                 heapq.heapify(window['heap'])
-        elif family == 'timeline' and old is None and len(index) > 1:
-            # A reintroduced old body is history, not new output. Ordinary live
-            # publications have monotonically increasing fixed positions.
-            oldest = next(iter(index))
-            if position < index[oldest][0]:
-                index.move_to_end(key, last=False)
+        # Live entities retain first-publication order, including notices and
+        # receipts without positions. New output must not evict itself because
+        # its optional position is absent; retained updates keep their age.
         # State has its own half-cap, leaving count/bytes for a live tail. Its
         # loss revokes invocation readiness, never stream/display progress.
         while len(window['state']) > self.max_entities // 2 or window['state_bytes'] > self.max_entity_bytes // 2:

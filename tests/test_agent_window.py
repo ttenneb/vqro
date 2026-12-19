@@ -197,6 +197,34 @@ class AgentWindowTests(unittest.TestCase):
                                          view=agent_transcript.view_settings({'tools': mode}))
             self.assertEqual(sum('too long to show in full' in row.get('text', '') for row in rows), 1, mode)
 
+    def test_review_unpositioned_notices_and_receipt_labels_are_display_history(self):
+        import agent_transcript
+        c = self.conversation(count=3)
+        c.data(line({'op': 'snapshot', 'phase': 'begin', 'epoch': 'e1', 'coverage': 'all_retained'}))
+        for kind, eid, value in [('notice', 'restore', {'text': 'Earlier messages are loading'}),
+                                 ('receipt', 'delivery', {'delivery': 'delivery', 'stage': 'queued'}),
+                                 ('message', 'user', dict(message(10, 'queued input'), role='user', delivery='delivery'))]:
+            c.data(line({'op': 'put', 'kind': kind, 'id': eid, 'rev': 1, 'value': value}))
+        c.data(line({'op': 'snapshot', 'phase': 'end', 'seq': 0}))
+        self.assertEqual(c.view.state_dropped, 0)
+        self.assertTrue(c.view.inventory_complete)
+        self.assertIn(('notice', 'restore'), c.view.window['timeline'])
+        self.assertIn(('receipt', 'delivery'), c.view.window['timeline'])
+        rows = agent_transcript.rows(c.view.entities, agent_transcript.Names({'r2': {'name': 'Pi'}}, 'r2'))
+        shown = json.dumps(rows)
+        self.assertIn('Earlier messages are loading', shown)
+        self.assertIn('queued', shown)
+
+    def test_review_live_unpositioned_notice_survives_a_full_window(self):
+        c = self.conversation(count=2)
+        self.snapshot(c, [('old', message(10)), ('new', message(11))])
+        c.data(line({'op': 'put', 'seq': 1, 'kind': 'notice', 'id': 'warning', 'rev': 1,
+                     'value': {'text': 'fresh native warning'}}))
+        self.assertIn(('notice', 'warning'), c.view.entities)
+        self.assertEqual(c.view.state_dropped, 0)
+        self.assertTrue(c.view.inventory_complete)
+        self.assertFalse(c.view.broken)
+
     def test_tiny_bounds_can_keep_no_entities_without_freezing(self):
         c = self.conversation(count=1, size=1)
         self.snapshot(c, [('big', message(1))])

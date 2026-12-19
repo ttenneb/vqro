@@ -78,3 +78,12 @@ Live retention uses age-ordered `OrderedDict` indices and cached byte totals. Sn
 positional heap (O(log N), approved separately) to handle out-of-order wire input without scanning history; one
 sort at valid snapshot end prepares the O(1) live eviction index. Stale heap entries are periodically compacted
 within a bound proportional to the retained index. Neither path keeps a session-length omitted-ID ledger.
+
+Notices and receipts remain in the display-history retention family, including records without `position`.
+Pi's notices are positioned (`src/bin/vqro-bridge-pi/state.rs:289-291,336-340`), while Claude's restore notice
+is unpositioned (`src/claude_code/state.rs:289`); both are text the human reads. Receipts are not standalone rows,
+but supply the message's queued/unconfirmed/rejected caption (`extensions/agent_transcript.py:400-405,1698-1699`).
+Pi (`state.rs:236-244`), Claude (`state.rs:1016-1022`) and Codex (`src/codex.rs:758-781`) publish them without a
+timeline position. Keeping these display facts in the timeline family avoids applying the new control-state
+half-cap/readiness penalty to them. Live age follows first publication, so a fresh unpositioned notice cannot
+become its own eviction victim merely because its missing position defaults below retained messages.
