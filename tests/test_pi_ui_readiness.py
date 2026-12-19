@@ -96,6 +96,38 @@ class Readiness(unittest.TestCase):
         self.assertEqual(frames, [('Start-up', 'Message Pi…', '● idle')])
         self.assertEqual(probe.assert_launch[-1], 15, 'no startup budget increase')
 
+    def coordinated_probe(self, *, recorded_session='s1', route='human'):
+        probe = StartupProbe()
+        probe.args.rust_bridge, probe.args.real_pi_metadata, probe.args.with_coordination = True, False, True
+        probe.agent_record['data'] = {'agent': {'session': {'id': 's1'}}}
+        probe.resource = lambda rid: probe.agent_record
+        probe.snapshot = lambda: {'epoch': 'e', 'seq': 1, 'resources': [probe.agent_record], 'entries': {
+            'doc/agent-restore/views/agents-r2': {'value': {'session': {'id': recorded_session}}}}}
+        def call(method, params):
+            self.assertEqual((method, params), ('command.invoke', {'name': 'coord.request_route', 'args': {'action': 'inspect', 'agent': 'r2'}}))
+            return {'configured': 'human', 'route': route}
+        probe.call = call
+        probe.trace = lambda: []
+        probe.ui_frame = lambda *args: None
+        return probe
+
+    def test_coordination_case_checks_the_route_and_observed_native_session(self):
+        probe = self.coordinated_probe()
+        with patch.object(e2e, 'identity', return_value=None):
+            probe.ui_launch()
+        proof = next(row['ui_setup_verified'] for row in probe.log if 'ui_setup_verified' in row)
+        self.assertEqual(proof, {'agent': 'r2', 'route': 'human', 'session': 's1', 'prompts': 0})
+
+    def test_coordination_case_refuses_an_unconfirmed_route(self):
+        probe = self.coordinated_probe(route=None)
+        with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'request route is not confirmed'):
+            probe.ui_launch()
+
+    def test_coordination_case_refuses_a_different_recorded_session(self):
+        probe = self.coordinated_probe(recorded_session='other-session')
+        with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'observed native session'):
+            probe.ui_launch()
+
     def test_nonmatching_frame_is_preserved_in_failure_diagnostic(self):
         probe = object.__new__(e2e.E2E)
         probe.log = []
