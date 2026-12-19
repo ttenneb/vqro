@@ -609,6 +609,14 @@
       "destination": "vqro_items.py"
     },
     {
+      "source": "extensions/vqro_logs.py",
+      "destination": "vqro_logs.py"
+    },
+    {
+      "source": "extensions/vqro_logs_worker.py",
+      "destination": "vqro_logs_worker.py"
+    },
+    {
       "source": "extensions/vqro_packages.py",
       "destination": "vqro_packages.py"
     },

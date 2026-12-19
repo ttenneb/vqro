@@ -29,7 +29,19 @@ import traceback
 import unicodedata
 
 from vqro_transport import connect_endpoint
-from vqro_logs import Emitter as LogEmitter
+
+
+def __getattr__(name):
+    # Diagnostics are an optional SDK surface. Minimal SDK-only copies must still import normally.
+    if name != "LogEmitter":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    try:
+        from vqro_logs import Emitter
+    except ModuleNotFoundError as error:
+        if error.name in {"vqro_logs", "vqro_logs_worker"}:
+            raise ImportError("LogEmitter requires installed SDK helpers vqro_logs.py and vqro_logs_worker.py") from error
+        raise
+    return Emitter
 
 
 def _watch_lifetime():

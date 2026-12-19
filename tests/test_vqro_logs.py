@@ -2,6 +2,9 @@
 import json
 import os
 import queue
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -13,6 +16,47 @@ import vqro_logs as logs
 
 
 class RecorderSDKTests(unittest.TestCase):
+    def test_minimal_sdk_import_does_not_require_unused_diagnostics(self):
+        extensions = Path(__file__).resolve().parents[1] / "extensions"
+        with tempfile.TemporaryDirectory(prefix="vqro-minimal-sdk-") as root:
+            for name in ("vqro_ext.py", "vqro_extension_names.py", "vqro_transport.py"):
+                shutil.copyfile(extensions / name, Path(root) / name)
+            script = """import sys
+sys.path.insert(0, sys.argv[1])
+import vqro_ext
+assert vqro_ext.Vqro
+try:
+    vqro_ext.LogEmitter
+except ImportError as error:
+    assert 'vqro_logs.py' in str(error)
+else:
+    raise AssertionError('missing optional helper must have a clear import error on use')
+"""
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", script, root], capture_output=True, timeout=5,
+                                    env={"HOME": root, "PATH": os.environ.get("PATH", "")})
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_installed_sdk_ships_the_diagnostic_helper_dependencies(self):
+        from extension_layout import install_extensions
+        extensions = Path(__file__).resolve().parents[1] / "extensions"
+        with tempfile.TemporaryDirectory(prefix="vqro-logs-sdk-") as root:
+            install_extensions(extensions, root, include=["vqro_ext.py", "vqro_extension_names.py", "vqro_transport.py", "vqro_logs.py", "vqro_logs_worker.py"])
+            script = """import json, queue, sys, time
+sys.path.insert(0, sys.argv[1])
+from vqro_ext import LogEmitter
+records = queue.Queue()
+emitter = LogEmitter._test(lambda record: records.put(record) or True)
+deadline = time.monotonic() + 2
+while not emitter.try_emit({'kind': 'message.send'}):
+    assert time.monotonic() < deadline
+    time.sleep(.001)
+assert json.loads(records.get(timeout=2))['level'] == 'info'
+emitter.close()
+"""
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", script, root], capture_output=True, timeout=5,
+                                    env={"HOME": root, "PATH": os.environ.get("PATH", "")})
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+
     def test_private_fields_rejected_and_identifiers_bounded(self):
         records = queue.Queue()
         emitter = logs.Emitter._test(lambda record: records.put(record) or True)
