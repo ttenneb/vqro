@@ -21,8 +21,9 @@ Each client keeps individually addressed, bounded pre-admission recovery copies,
 retires removed input identities. Settled rows scroll; a small unresolved presentation cannot displace the
 composer's minimum box/controls. Ordinary restart discloses the missing send history, without an outbox/replay.
 Binding, byte-growth, popup declaration, text-action/lifetime, two-reply-order and short-pane regressions were
-added after independent source review. Targeted Python/OpenTUI and Rust client tests pass; final QUICK and
-re-review are pending. Pi, Codex and Claude now return after bounded native writer admission, retaining their
+added after independent source review. Re-review added stale-action evidence preservation, actual popup Edit
+identity/keyboard focus, Pi prompt-command pre-write rejection and operation retention after failed new_session
+readback. Targeted Python/OpenTUI/Rust regressions pass; final clean-pin QUICK and narrow re-review remain pending. Pi, Codex and Claude now return after bounded native writer admission, retaining their
 existing guards, late receipts and actual write-boundary expiry/uncertainty. Native acknowledgement no longer
 sets the compose reply boundary. Details: `docs/research/send-queue-first.md`. Not installed by this change.
 

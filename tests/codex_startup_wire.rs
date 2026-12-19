@@ -241,6 +241,7 @@ async fn held_hooks_do_not_delay_input_and_late_inventory_cannot_backdate_ack_la
             .any(|f| f["data"]["agent"]["input_transform"]["state"] == "may"),
         "inventory-derived frame facts must be dirtied, not only item journal"
     );
+    until(|| h.count("turn/start") == 1).await;
     h.acknowledge.send(()).await.unwrap();
     until(|| h.receipt("before-hooks")["stage"] == "admitted").await;
     assert!(h.receipt("before-hooks").get("may_transform").is_none());
@@ -261,6 +262,7 @@ async fn native_may_labels_are_internal_and_preserved_in_delayed_ack_and_lookup(
     let result=h.runtime.invoke("endpoint-1","inc","agent.send",json!({"v":0,"mode":"admit","delivery":"after-hooks","may_transform":["forged"],"origin":{"principal":"p","actor":"a","kind":"agent"},"content":[{"type":"text","text":"literal with known possible hooks"}]}),tokio::time::Instant::now()+Duration::from_millis(30)).await.unwrap();
     assert!(matches!(result, Outcome::Dispatched(_)));
     assert_eq!(h.receipt("after-hooks")["may_transform"], "unknown");
+    until(|| h.count("turn/start") == 1).await;
     h.acknowledge.send(()).await.unwrap();
     until(|| h.receipt("after-hooks")["stage"] == "admitted").await;
     let lookup = h
@@ -290,6 +292,7 @@ async fn held_catalog_never_delays_session_or_input_and_late_fields_update_in_pl
     assert!(h.latest().get("skills").is_none());
     let outcome = tokio::time::timeout(Duration::from_secs(1), h.runtime.invoke("endpoint-1", "inc", "agent.send", json!({"v":0,"mode":"admit","delivery":"one","origin":{"principal":"p","actor":"a","kind":"agent"},"content":[{"type":"text","text":"one synthetic input"}]}), tokio::time::Instant::now()+Duration::from_secs(5))).await.expect("held catalogs must not occupy native send gate").unwrap();
     assert!(!matches!(outcome, Outcome::Rejected { .. }));
+    until(|| h.count("turn/start") == 1).await;
     assert_eq!(h.count("turn/start"), 1);
     h.release.send(()).await.unwrap();
     until(|| h.latest().get("mcp").is_some()).await;

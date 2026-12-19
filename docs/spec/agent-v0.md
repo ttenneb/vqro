@@ -656,7 +656,9 @@ concatenated.
   runtime acknowledgement and `inserted` only from insertion evidence. Guard serialization lasts until its
   existing evidenced release, not until the early provider reply. Nothing fabricates `accepted`, waits for slow
   runtime work in the compose callback, or writes the input again. Explicit command operations likewise may
-  return their operation ID at local admission and publish their later native control result.
+  return their operation ID at local admission and publish their later native control result. A pre-write
+  command expiry is rejected without claiming an uncertain write. Failed post-ACK state readback still
+  publishes an operation-correlated, qualified result: acknowledgement alone does not prove a session change.
 
 ### 3.3 `agent.interrupt`
 

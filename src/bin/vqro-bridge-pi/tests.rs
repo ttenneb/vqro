@@ -181,11 +181,14 @@ for line in sys.stdin:
 }
 /// The bridge over any native argv (an inline script, or tests/fixtures/fake_pi.py), connected to a duplex core.
 async fn fixture_native(root:&std::path::Path,argv:&[String])->(Arc<Shared>,Provider,Core){
+    fixture_native_observed(root,argv,None).await
+}
+async fn fixture_native_observed(root:&std::path::Path,argv:&[String],observed:Option<native::Observe>)->(Arc<Shared>,Provider,Core){
     let signals=admission::Signals::new();let shared=Arc::new(Shared {agent:Mutex::new(Agent::new("instance".into(),signals)),fallback:Default::default(),connected:std::sync::atomic::AtomicBool::new(false),native:OnceLock::new(),starts:OnceLock::new(),changed:Notify::new(),metadata_refresh:Notify::new(),cwd:root.to_string_lossy().into_owned(),provider_name:"pi-test".into(),instance:"instance".into(),ui_slots:Arc::new(tokio::sync::Semaphore::new(24))});
     let initial=json!({"sessionId":"fixture","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"all"});
     {let event=native::Event::Record(json!({"type":"response","command":"get_state","success":true,"data":initial}));let mut agent=shared.agent.lock().unwrap();agent.signals.observe(&event);agent.observe(&event);}
     let weak=Arc::downgrade(&shared);
-    let native=Native::spawn(argv,root,&HashMap::new(),Arc::new(move|event|{if let Some(shared)=weak.upgrade(){let mut agent=shared.agent.lock().unwrap();agent.signals.observe(&event);agent.observe(&event);drop(agent);shared.wake();}})).await.unwrap();shared.starts.set(Starts::new(native.clone(),shared.agent.lock().unwrap().signals.clone())).ok().unwrap();shared.native.set(native).ok().unwrap();
+    let native=Native::spawn(argv,root,&HashMap::new(),Arc::new(move|event|{if let Some(observed)=&observed{observed(event.clone());}if let Some(shared)=weak.upgrade(){let mut agent=shared.agent.lock().unwrap();agent.signals.observe(&event);agent.observe(&event);drop(agent);shared.wake();}})).await.unwrap();shared.starts.set(Starts::new(native.clone(),shared.agent.lock().unwrap().signals.clone())).ok().unwrap();shared.native.set(native).ok().unwrap();
     let (a,b)=tokio::io::duplex(65536);let (r,w)=tokio::io::split(b);let mut core=Core {r:BufReader::new(r),w,requests:None};
     let config=Config::new("pi-test","instance",shared.agent.lock().unwrap().provider_capabilities());let connect=tokio::spawn(Provider::connect(a,config));
     let hello=core.recv().await;core.reply(&hello,json!({"server":"fixture"})).await;let register=core.recv().await;core.reply(&register,json!({"generation":1})).await;
@@ -416,6 +419,10 @@ async fn settle_and_boundary_start_an_idle_pi_and_queue_on_a_busy_one_exactly_on
         dispose(&shared,&provider).await;
     }
 }
+
+#[cfg(unix)]
+#[path="command_admission_tests.rs"]
+mod command_admission;
 
 /// The core-bound origin reaches a user message only when the bridge sent it and the evidence holds (origins.rs):
 /// started = the run's starting message with exact text; queued = oldest bridge entry of that queue, exact text, no

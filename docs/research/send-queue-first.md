@@ -43,10 +43,17 @@ own declared inputs and limits. Each pending/unconfirmed client submission has i
 identity (16 copies / 256 KiB per composer). Replies settle only their own identities, in either order; full
 recovery buffers refuse new submission without clearing its draft. Recover/forget are explicit local actions,
 not queue retries or cancellation. Removing a declared input retires its drafts/recoveries before same-id reuse.
+Stale Retry/Edit/mode-choice/cancellation actions refuse without rewriting earlier delivery evidence, including
+unknown/admitted/queued sends whose target binding or session changed. Popup Edit resolves its actual visible
+state; Edit from history transfers keyboard focus to the source pane only after successful restoration.
 
 Evidence: `tests/test_agent_send_queue.py` exercises publication before native invocation using event barriers,
 unknown then late insertion, exact native-item correlation, explicit Retry/Edit, mode-choice single consumption,
 capacity and restart/session fences. Native/RPC writer tests hold actual writer admission and native ACKs using
 explicit events/peers; expiry uses a paused clock. Adapter tests observe later receipt/fact events before checking
 native state, rather than treating the provider reply as a delivery barrier. Rust composer/key-path tests, OpenTUI conformance and text-client tests
-exercise immediate clearing and newer-draft protection. No real runtime, credentials or live session is needed.
+exercise immediate clearing and newer-draft protection. Re-review regressions hold Pi's real native writer,
+expire an explicit prompt command with a paused clock, and assert rejection plus zero prompt writes. A held
+new_session ACK followed by failed readback must still settle the original operation as unknown, not prove
+a session change or claim the command never acted (`src/bin/vqro-bridge-pi/command_admission_tests.rs`).
+No real runtime, credentials or live session is needed.

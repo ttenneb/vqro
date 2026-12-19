@@ -474,7 +474,12 @@ async fn finish_mutation(shared:Arc<Shared>,provider:Provider,mut change:Mutatio
         Err(error)=>Err(error),
     };
     if !matches!(read,Ok(ref value) if value.success && value.data.is_object()){
-        shared.agent.lock().unwrap().incomplete.insert("config".into());shared.wake();
+        let mut agent=shared.agent.lock().unwrap();agent.incomplete.insert("config".into());
+        if let Mutation::NewSession{operation:Some(operation),epoch,..}=&change {
+            agent.control_result(operation,json!({"command":"new_session","native_success":reply.success,
+                "source_epoch":epoch,"outcome":"unknown","value_evidence":"unknown","readback":"unconfirmed"}));
+        }
+        drop(agent);shared.wake();
         return if reply.success{Ok(Outcome::Accepted(Some(json!({"id":change.id(),"value_evidence":"unknown"}))))}else{Err(ProviderError::new("backend","native mutation failed; current state unverified"))};
     }
     let (observed,data)={let mut agent=shared.agent.lock().unwrap();change.release_guard();agent.configuration_pending(false);
@@ -538,7 +543,7 @@ async fn command(shared:&Arc<Shared>,provider:&Provider,args:&Value,deadline:Ins
             let operation=format!("command-{}",fresh());let weak=Arc::downgrade(shared);let op=operation.clone();let command_name=name.to_string();
             let receipt:admission::Receipt=Arc::new(move|native,result|{if let Some(shared)=weak.upgrade(){
                 let mut value=json!({"command":command_name,"native_id":native});
-                match result{Ok(reply)=>{value["native_success"]=json!(reply.success);if vqro::limits::encoded_bytes(&reply.data)<=48*1024{value["result"]=reply.data;}else{value["incomplete"]=json!(["result"]);}},Err(error)=>{value["outcome"]=json!("unknown");value["error"]=json!(error.kind);}}
+                match result{Ok(reply)=>{value["native_success"]=json!(reply.success);if vqro::limits::encoded_bytes(&reply.data)<=48*1024{value["result"]=reply.data;}else{value["incomplete"]=json!(["result"]);}},Err(error)=>{value["outcome"]=json!(if error.may_have_acted{"unknown"}else{"rejected"});value["error"]=json!(error.kind);}}
                 shared.agent.lock().unwrap().control_result(&op,value);shared.wake();
             }});
             // A command's prompt has no core-bound sender: its response must not resolve anyone's origin.
