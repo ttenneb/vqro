@@ -66,7 +66,7 @@ def _event(value):
         elif key == "parent":
             if not isinstance(item, dict) or not item.keys() <= {"kind", "id", "epoch", "endpoint", "boot", "provenance"}:
                 return False
-            if not all(_text(text) for text in item.values()):
+            if not {"kind", "id", "provenance"} <= item.keys() or not all(_text(text) for text in item.values()):
                 return False
             if item.get("kind") in {"entity", "request"}:
                 if not {"epoch", "endpoint"} <= item.keys():
@@ -74,9 +74,17 @@ def _event(value):
             if item.get("kind") == "effect" and "boot" not in item:
                 return False
             result_parent = dict(item)
+            if result_parent["kind"] not in {"entity", "request", "effect", "unknown"}:
+                result_parent["kind"] = "unknown"
+            if result_parent["provenance"] not in {"asserted", "adapter", "native", "unknown"}:
+                result_parent["provenance"] = "unknown"
         else:
             return False
     result = dict(value)
+    if "durations" in result:
+        result["durations"] = result_durations
+    if "parent" in result:
+        result["parent"] = result_parent
     return result
 
 

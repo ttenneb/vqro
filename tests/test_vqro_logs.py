@@ -25,6 +25,16 @@ class RecorderSDKTests(unittest.TestCase):
         self.assertNotIn("writer", value)
         self.assertEqual(value["source_seq"], 3)
 
+    def test_qualified_parent_shape_and_categories_are_sanitized_before_handoff(self):
+        records = queue.Queue()
+        emitter = logs.Emitter._test(lambda record: records.put(record) or True)
+        self.addCleanup(emitter.close)
+        self.assertFalse(emitter.try_emit({"kind": "slow.step", "parent": {}}))
+        self.assertTrue(emitter.try_emit({"kind": "slow.step", "parent": {"kind": "SECRET-KIND", "id": "opaque", "provenance": "SECRET-PROVENANCE"}}))
+        raw = records.get(timeout=1)
+        self.assertNotIn(b"SECRET", raw)
+        self.assertEqual(json.loads(raw)["parent"]["kind"], "unknown")
+
     def test_mutation_after_offer_cannot_change_the_bounded_wire(self):
         entered, release, delivered = threading.Event(), threading.Event(), threading.Event()
         records = []
@@ -51,7 +61,8 @@ class RecorderSDKTests(unittest.TestCase):
         self.assertNotIn(b"SECRET", records[0])
 
     def test_queue_condition_contention_drops_and_advances_sequence(self):
-        emitter = logs.Emitter._test(lambda record: True)
+        records = queue.Queue()
+        emitter = logs.Emitter._test(lambda record: records.put(record) or True)
         self.addCleanup(emitter.close)
         results = []
         with emitter._wake:
@@ -64,6 +75,25 @@ class RecorderSDKTests(unittest.TestCase):
         self.assertEqual(results, [False])
         self.assertEqual(emitter.dropped, 1)
         self.assertTrue(emitter.try_emit({"kind": "message.send"}))
+        self.assertEqual(json.loads(records.get(timeout=1))["source_seq"], 2)
+
+    def test_simultaneous_admission_contention_counts_each_attempt_once(self):
+        records = queue.Queue()
+        emitter = logs.Emitter._test(lambda record: records.put(record) or True)
+        self.addCleanup(emitter.close)
+        def offer():
+            for _ in range(20):
+                self.assertFalse(emitter.try_emit({"kind": "message.send"}))
+        with emitter._wake:
+            threads = [threading.Thread(target=offer) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(1)
+                self.assertFalse(thread.is_alive())
+        self.assertEqual(emitter.dropped, 80)
+        self.assertTrue(emitter.try_emit({"kind": "message.send"}))
+        self.assertEqual(json.loads(records.get(timeout=1))["source_seq"], 81)
 
     def test_stalled_worker_does_not_block_offer(self):
         entered, release = threading.Event(), threading.Event()
