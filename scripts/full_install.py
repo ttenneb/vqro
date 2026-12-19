@@ -64,9 +64,22 @@ def stop_core(r, endpoint):
         return None
     with peer:
         old = peer.hello['epoch']
+        old_state = peer.hello.get('state_dir')
         peer.call('core.shutdown')  # One attempt. An unknown reply is never replayed.
     deadline = time.monotonic() + 8
     while endpoint.exists() and time.monotonic() < deadline:
+        # An open TUI can replace the endpoint before an absent-path sample.
+        # A different epoch on the SAME locked state is observed old-core exit,
+        # not permission to resend shutdown to the successor.
+        try:
+            successor = r.Peer(endpoint)
+        except (OSError, r.Refused, r.Dispatched):
+            time.sleep(0.03)
+            continue
+        with successor:
+            if successor.hello['epoch'] != old:
+                r.require(successor.hello.get('state_dir') == old_state, 'successor core state differs; cutover aborted')
+                return old
         time.sleep(0.03)
     r.require(not endpoint.exists(), 'old core shutdown was not observed; cutover aborted')
     return old
@@ -118,29 +131,45 @@ def start_core(r, binary, physical, endpoint, effects):
                VQRO_STATE_DIR=str(state), PYTHONDONTWRITEBYTECODE='1')
     env.pop('VQRO_SOCKET_SOURCE', None)
     env.pop('VQRO_INSTALL_LOCKED', None)
-    with (state / 'install-core.log').open('ab') as log:
-        process = subprocess.Popen([str(binary), 'serve'], env=env, stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=log, start_new_session=True)
-    effects['new_core_pid'] = process.pid
+    process = None
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        r.require(process.poll() is None, 'new core exited; inspect install-core.log; no qualification written')
-        pidfile = state / 'serve.pid'
-        if endpoint.exists() and pidfile.exists() and pidfile.read_text().strip() == str(process.pid):
+        if endpoint.exists():
             try:
                 peer = r.Peer(endpoint)
             except (FileNotFoundError, ConnectionRefusedError):
-                time.sleep(0.03)
-                continue
-            try:
-                pidfile = state / 'serve.pid'
-                r.require(pidfile.exists() and pidfile.read_text().strip() == str(process.pid),
-                          'new endpoint is not the installer-started core; no qualification written')
-                r.require(Path(peer.hello['state_dir']).resolve() == state.resolve(), 'new core state identity differs')
-                return process, peer
-            except BaseException:
-                peer.close()
-                raise
+                peer = None
+            if peer is not None:
+                try:
+                    expected = process.pid if process is not None and process.poll() is None else None
+                    proof = r.verify_runtime(peer, binary, state, expected_pid=expected)
+                    if expected == proof['pid']:
+                        proof['package_root'] = str(physical)
+                    peer.runtime_proof = proof
+                    effects['new_core_pid'] = proof['pid']
+                    effects['runtime_proof'] = proof
+                    effects['adopted_competing_start'] = expected != proof['pid']
+                    if process is not None and process.pid != proof['pid']:
+                        # The verified existing core won. Reap only our losing startup child.
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            process.terminate()
+                            process.wait(timeout=3)
+                        process = None
+                    return process, peer
+                except FileNotFoundError:
+                    peer.close()  # The new core can bind before its pidfile is written.
+                except BaseException:
+                    peer.close()
+                    raise
+        if process is None:
+            with (state / 'install-core.log').open('ab') as log:
+                process = subprocess.Popen([str(binary), 'serve'], env=env, stdin=subprocess.DEVNULL,
+                                           stdout=log, stderr=log, start_new_session=True)
+            effects['installer_start_pid'] = process.pid
+        elif process.poll() is not None and not endpoint.exists():
+            raise r.Refused('new core exited; inspect install-core.log; no qualification written')
         time.sleep(0.03)
     raise r.Refused('new core did not become ready; inspect install-core.log; no qualification written')
 
@@ -188,11 +217,24 @@ def run(r, root, installed, bin_dir, endpoint):
         process, peer = start_core(r, bin_dir / 'vqro', staged, endpoint, effects)
         with peer:
             r.require(peer.hello['epoch'] != effects['old_core_epoch'], 'new core epoch was not observed')
-            r.require(process.poll() is None, 'installer-started core exited before qualification')
+            r.require(process is None or process.poll() is None, 'installer-started core exited before qualification')
+            r.require(peer.runtime_proof['image_sha256'] == expected_binaries['vqro']
+                      and r.binary_hashes(bin_dir) == expected_binaries,
+                      'installed images changed during cutover; no qualification published')
+            snapshot = peer.call('workspace.snapshot')
+            actual_root = peer.runtime_proof.get('package_root')
+            actual_version = snapshot['entries'].get('doc/vqro/defaults', {}).get('value', {}).get('version')
+            expected_version = json.loads((staged / 'defaults.json').read_bytes()).get('version', 1)
+            qualified = qualified and actual_root == str(staged) and actual_version == expected_version
+            effects['core_package_root'] = actual_root
+            effects['defaults_version'] = {'observed': actual_version, 'expected': expected_version}
             baseline = r.record_baseline(root, installed, bin_dir, commit, peer,
                                          qualified=qualified, physical=staged)
             effects['receipt_written'] = True
             effects['new_core_epoch'] = baseline['core_epoch']
+            effects['attribution'] = baseline['attribution']
+            effects['baseline_transaction'] = peer.last_baseline_transaction
+            effects['explicit_revert'] = {'method': 'workspace.revert', 'params': {'txn': peer.last_baseline_transaction['txn']}}
         effects['qualified'] = qualified
         effects['carried_custom_assets'] = carried
         effects['retention'] = r.retention_summary(installed)

@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -111,6 +112,24 @@ def package(root, destination, bin_dir):
         compile(path.read_bytes(), str(path), 'exec')
 
 
+def configured_identity():
+    """Match client::connect_with_deadlines: configured principal, otherwise no identity."""
+    principal = os.environ.get('VQRO_PRINCIPAL')
+    return {'kind': 'principal', 'principal': principal} if principal is not None and principal != 'undeclared' else None
+
+
+def attribution(peer, snapshot):
+    principal = peer.hello.get('principal')
+    configured = os.environ.get('VQRO_PRINCIPAL')
+    expected = configured if configured is not None and configured != 'undeclared' else entry(snapshot, 'doc/principals/owner')['value']
+    clients = peer.call('client.list')['clients']
+    tui = sorted({client.get('actor') for client in clients if client.get('client') == 'tui' and client.get('actor')})
+    matches = principal not in (None, 'undeclared', 'owner-unset') and (tui == [principal] if tui else principal == expected)
+    return {'identity': getattr(peer, 'identity', None), 'actor': peer.hello.get('actor'), 'principal': principal,
+            'connected_tui_principals': tui, 'default_tui_undo_matches': matches,
+            'scope': 'observed connected TUIs; if none, the TUI rule under this configured environment; not authorization proof'}
+
+
 class Peer:
     """One bounded, non-reconnecting owner connection; effects are sent once only."""
     def __init__(self, endpoint, *, identity=None):
@@ -121,8 +140,14 @@ class Peer:
             self.socket.connect(str(endpoint))
             self.stream = self.socket.makefile('rwb')
             self.sequence = 0
-            self.hello = self.call('hello', {'client': 'extension-release', 'identity': identity or {'kind': 'owner'}})
+            self.identity = identity if identity is not None else configured_identity()
+            hello = {'client': 'extension-release'}
+            if self.identity is not None:
+                hello['identity'] = self.identity
+            self.hello = self.call('hello', hello)
         except BaseException:
+            if hasattr(self, 'stream'):
+                self.stream.close()
             self.socket.close()
             raise
 
@@ -140,7 +165,8 @@ class Peer:
             if 'error' in reply:
                 error = reply['error']
                 kind = (error.get('data') or {}).get('kind', error.get('code'))
-                if kind in {'conflict', 'invalid', 'forbidden', 'not_found', 'unsupported',
+                outcome = (error.get('data') or {}).get('outcome')
+                if outcome not in ('indeterminate', 'unknown', 'unconfirmed') and kind in {'conflict', 'invalid', 'forbidden', 'not_found', 'unsupported',
                                          'too_large', 'stale_generation', 'overloaded'}:
                     raise Rejected(error)
                 raise Dispatched(f'{method}: outcome not proven unadopted: {error}')
@@ -230,7 +256,6 @@ def record_baseline(root, installed, bin_dir, source_commit, peer=None, *, quali
         require(clean_commit(root) == source_commit, 'source commit differs from the pre-build commit')
     require(peer is not None and physical is not None, 'a validated new-core cutover is required before baseline recording')
     before = peer.call('workspace.snapshot')
-    require(peer.hello.get('principal') not in (None, 'undeclared', 'owner-unset'), 'workspace owner attribution is unavailable')
     previous = entry(before, INSTALL_KEY)['value'] or {'declarations': {}}
     state = entry(before, KEY)['value'] or {'pins': {}}
     declarations, ops = {}, []
@@ -253,11 +278,12 @@ def record_baseline(root, installed, bin_dir, source_commit, peer=None, *, quali
                         'value': set_fields(row['value'], target)})
     baseline = {'v': 2, 'qualified': qualified, 'commit': source_commit, 'root': str(installed),
                 'binaries': binary_hashes(bin_dir), 'core_epoch': before['epoch'],
-                'base_closure': str(physical), 'base_hash': tree_hash(physical), 'declarations': declarations}
+                'base_closure': str(physical), 'base_hash': tree_hash(physical), 'declarations': declarations,
+                'attribution': attribution(peer, before), 'runtime': getattr(peer, 'runtime_proof', None)}
     ops.append({'op': 'set', 'key': INSTALL_KEY, 'expect': entry(before, INSTALL_KEY)['version'], 'value': baseline})
     if entry(before, KEY)['version']:
         ops.append({'op': 'delete', 'key': KEY, 'expect': entry(before, KEY)['version']})
-    peer.call('workspace.apply', {'ops': ops, 'note': 'pin full-install immutable extension baseline'})
+    peer.last_baseline_transaction = peer.call('workspace.apply', {'ops': ops, 'note': 'pin full-install immutable extension baseline'})
     fd, temporary = tempfile.mkstemp(prefix='.receipt-', dir=installed.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
@@ -417,10 +443,10 @@ def release(root, installed, bin_dir, endpoint):
     with Peer(endpoint) as peer:
         before = peer.call('workspace.snapshot')
         require(before['epoch'] == baseline['core_epoch'], 'core restarted since full qualification; qualify a new full install')
-        require(peer.hello.get('principal') not in (None, 'undeclared', 'owner-unset'), 'workspace owner attribution is unavailable')
         require(entry(before, INSTALL_KEY)['value'] == baseline,
                 'running workspace baseline differs from installed receipt (Undo or incomplete full install); qualify a full install first')
         state = release_state(before, baseline)
+        selected_attribution = attribution(peer, before)
         affected = qualification(root, state['commit'], commit)
         for closure, checksum in state['closures'].items():
             require(tree_hash(Path(closure)) == checksum, f'previous immutable closure changed: {closure}')
@@ -439,6 +465,7 @@ def release(root, installed, bin_dir, endpoint):
         closures.mkdir(exist_ok=True)
         staged = Path(tempfile.mkdtemp(prefix=commit[:12] + '-', dir=closures))
         dispatched = False
+        result = None
         try:
             package(root, staged, bin_dir)
             private_load(bin_dir / 'vqro', staged, affected)
@@ -462,7 +489,11 @@ def release(root, installed, bin_dir, endpoint):
             new_state['closures'][str(staged)] = checksum
             ops.append({'op': 'set', 'key': KEY, 'expect': entry(before, KEY)['version'], 'value': new_state})
             dispatched = True  # From here even a failed write/reply can be indeterminate. Never replay/auto-undo.
-            result = peer.call('workspace.apply', {'ops': ops, 'note': 'release qualified extension closure'})
+            try:
+                result = peer.call('workspace.apply', {'ops': ops, 'note': 'release qualified extension closure'})
+            except Rejected:
+                dispatched = False  # ONLY this request's definite non-adoption permits disposal.
+                raise
             after = peer.call('workspace.snapshot')
             require(after['epoch'] == before['epoch'], 'core epoch changed after switch; inspect state')
             report = {'commit_from': state['commit'], 'commit_to': commit,
@@ -477,22 +508,89 @@ def release(root, installed, bin_dir, endpoint):
                     'restarted': bool(old['running'] and new['running'] and old['generation'] != new['generation']),
                     'running': new['running'], 'status': new['status'], 'failure': new.get('failure'),
                     'observation': 'supervisor process facts, not native agent completion'}
-            report['undo'] = 'Owner Undo returns to the previous extension version; retained closures remain available.'
+            report['attribution'] = selected_attribution
+            report['undo'] = ('Default TUI Undo returns to the previous extension version.'
+                              if report['attribution']['default_tui_undo_matches'] else
+                              'Default TUI Undo does not select this identity; use the exact workspace.revert below.')
             report['explicit_revert'] = {'method': 'workspace.revert', 'params': {'txn': result['txn']}}
+            report['explicit_revert_command'] = "vqro call workspace.revert '" + json.dumps({'txn': result['txn']}) + "'"
+            report['endpoint'] = str(endpoint)
             report['unit_evidence'] = {'applicable_to_released_extensions': False,
                 'covers': 'BASELINE version until the next full install', 'affected': sorted(affected)}
             report['retention'] = retention_summary(installed)
             return report
-        except Rejected:
-            dispatched = False
-            raise
         except Exception as error:
             if dispatched:
-                raise Dispatched(f'switch dispatched; outcome may be partial/indeterminate: {error}; closure retained at {staged}') from error
+                outcome = f'switch ADOPTED with receipt {result}; subsequent observation/report failed' if result is not None else 'switch outcome INDETERMINATE'
+                raise Dispatched(f'{outcome}: {error}; closure retained at {staged}') from error
             raise
         finally:
             if not dispatched:
                 remove_closure(staged)
+
+
+def local_core_process(peer):
+    require(sys.platform.startswith('linux') and hasattr(socket, 'SO_PEERCRED'),
+            'independent running-core image/package-root inspection is unavailable on this platform')
+    pid, uid, _ = struct.unpack('3i', peer.socket.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i')))
+    require(uid == os.getuid(), 'connected core is not owned by this user')
+    return pid, Path('/proc') / str(pid)
+
+
+def core_package_root(peer):
+    proof = getattr(peer, 'runtime_proof', None)
+    if proof and proof.get('package_root'):
+        return Path(proof['package_root'])
+    _, process = local_core_process(peer)
+    # Select configuration only; never retain or publish other environment values.
+    environment = {}
+    for item in (process / 'environ').read_bytes().split(b'\0'):
+        key, separator, value = item.partition(b'=')
+        if separator and key in (b'HOME', b'VQRO_EXTENSIONS_DIR'):
+            environment[key] = value
+    home = os.fsdecode(environment.get(b'HOME', os.fsencode(Path.home())))
+    path = Path(os.fsdecode(environment.get(b'VQRO_EXTENSIONS_DIR', os.fsencode(Path(home) / '.local/share/vqro/extensions'))))
+    if not path.is_absolute():
+        path = (process / 'cwd').resolve() / path
+    return path.resolve()
+
+
+def verify_runtime(peer, binary, state, expected_pid=None):
+    require(Path(peer.hello['state_dir']).resolve() == state.resolve(), 'core state identity differs')
+    pidfile = state / 'serve.pid'
+    pid = int(pidfile.read_text().strip())
+    expected_hash = digest(binary.read_bytes())
+    if sys.platform.startswith('linux') and hasattr(socket, 'SO_PEERCRED'):
+        connected_pid, process = local_core_process(peer)
+        require(pid == connected_pid, 'pidfile is not the connected core')
+        before = (process / 'stat').read_text().rsplit(') ', 1)[1].split()[19]
+        image = digest((process / 'exe').read_bytes())
+        after = (process / 'stat').read_text().rsplit(') ', 1)[1].split()[19]
+        require(before == after and pidfile.read_text().strip() == str(pid), 'core process identity changed during inspection')
+        require(image == expected_hash, 'running core is not the NEW installed binary; no qualification published')
+        return {'pid': pid, 'process_birth': before, 'epoch': peer.hello['epoch'], 'image_sha256': image,
+                'package_root': str(core_package_root(peer)), 'proof': 'Linux connected peer PID and running executable bytes'}
+    require(expected_pid == pid, 'competing core image is unidentifiable on this platform; no qualification published')
+    return {'pid': pid, 'epoch': peer.hello['epoch'], 'image_sha256': expected_hash,
+            'proof': 'known installer child; competing-start inspection unavailable'}
+
+
+def retained_references(installed, peer, snapshot=None):
+    snapshot = snapshot if snapshot is not None else peer.call('workspace.snapshot')
+    references = {'snapshot': snapshot, 'history': peer.call('workspace.history', {'limit': 500})}
+    if installed.is_symlink() or installed.exists():
+        target = installed.resolve()
+        packages.plain(target)
+        references['installed_filesystem_target'] = str(target)
+    receipt = installed.parent / RECEIPT
+    packages.plain(receipt)
+    if receipt.is_file():
+        references['independent_install_receipt'] = json.loads(receipt.read_bytes())
+    try:
+        references['live_core_package_root'] = str(core_package_root(peer))
+    except (OSError, ValueError, AttributeError) as error:
+        references['unverified_core_root'] = str(error)
+    return references
 
 
 def retention_summary(installed):
@@ -522,16 +620,17 @@ def prune_unreferenced(installed, peer, *, apply=False, quiescent=False):
     parent = installed.parent / 'extension-releases'
     if not parent.exists():
         return {'dry_run': True, 'pruned': [], 'candidates': [], 'kept': []}
-    references = encoded({'snapshot': peer.call('workspace.snapshot'),
-                          'history': peer.call('workspace.history', {'limit': 500})})
+    roots = retained_references(installed, peer)
+    require(not apply or 'unverified_core_root' not in roots, 'core package root is unidentifiable; destructive pruning refused')
+    references = encoded(roots)
     unused, kept = [], []
     for directory in sorted(parent.iterdir()):
         packages.plain(directory)
         marker = directory / CLOSURE_RECEIPT
         if directory.name.startswith('.prune-') or not directory.is_dir() or not marker.is_file():
             kept.append({'path': str(directory), 'why': 'unqualified tree; manual inspection required'})
-        elif encoded(str(directory))[1:-1] in references:
-            kept.append({'path': str(directory), 'why': 'current declaration, resource or Undo history reference'})
+        elif 'unverified_core_root' in roots or encoded(str(directory))[1:-1] in references:
+            kept.append({'path': str(directory), 'why': 'installed/core root, current state/history reference, or unverified core root'})
         else:
             proof = json.loads(marker.read_bytes())
             if proof.get('v') != 1 or proof.get('hash') != tree_hash(directory):
@@ -563,7 +662,9 @@ def prune_unreferenced(installed, peer, *, apply=False, quiescent=False):
     try:
         for directory in unused:
             latest = maintenance_snapshot(peer)
-            refs = encoded({'snapshot': latest, 'history': peer.call('workspace.history', {'limit': 500})})
+            latest_roots = retained_references(installed, peer, latest)
+            require('unverified_core_root' not in latest_roots, 'core package root became unidentifiable; pruning refused')
+            refs = encoded(latest_roots)
             require((latest['epoch'], latest['seq']) == (current['epoch'], current['seq'])
                     and encoded(str(directory))[1:-1] not in refs, 'new writer/reference observed before rename')
             quarantine = parent / ('.prune-' + uuid.uuid4().hex)
@@ -572,7 +673,9 @@ def prune_unreferenced(installed, peer, *, apply=False, quiescent=False):
             result['renamed_aside'] = [{'from': str(a), 'to': str(b)} for a, b in renamed]
             write_json(receipt, result)
         latest = maintenance_snapshot(peer)
-        refs = encoded({'snapshot': latest, 'history': peer.call('workspace.history', {'limit': 500})})
+        latest_roots = retained_references(installed, peer, latest)
+        require('unverified_core_root' not in latest_roots, 'core package root became unidentifiable; restoring candidates')
+        refs = encoded(latest_roots)
         require((latest['epoch'], latest['seq']) == (current['epoch'], current['seq'])
                 and all(encoded(str(path))[1:-1] not in refs for pair in renamed for path in pair),
                 'new writer/reference observed after rename; restoring candidates')
@@ -657,13 +760,17 @@ def main():
     try:
         if args.full:
             import full_install
-            print(json.dumps(full_install.run(sys.modules[__name__], ROOT, installed, bin_dir, args.socket), indent=2))
+            report = full_install.run(sys.modules[__name__], ROOT, installed, bin_dir, args.socket)
+            dispatched = True
+            print(json.dumps(report, indent=2))
         elif args.prune:
             with Peer(args.socket) as peer:
-                print(json.dumps(prune_unreferenced(installed, peer, apply=args.apply,
-                                                  quiescent=args.confirm_quiescent), indent=2))
+                report = prune_unreferenced(installed, peer, apply=args.apply, quiescent=args.confirm_quiescent)
+                dispatched = bool(report['pruned'])
+                print(json.dumps(report, indent=2))
         else:
             report = release(ROOT, installed, bin_dir, args.socket)
+            dispatched = True
             print(json.dumps(report, indent=2))
             print('Only the listed supervised declarations were switched; core and UI connections were not restarted.')
             print('Notice arms may be revoked. Installed test.unit still tests the BASELINE version of released extensions until the next full install; that evidence is NOT APPLICABLE to the released versions.')

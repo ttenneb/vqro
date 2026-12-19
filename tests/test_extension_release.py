@@ -166,7 +166,7 @@ class ReviewRegressions(unittest.TestCase):
                 self.assertIsNone(full_install.stop_core(release, state / 'missing.sock'))
             self.assertIn(release.INSTALL_KEY, json.loads((state / 'workspace.json').read_bytes())['entries'])
 
-    def test_installer_hello_uses_the_same_owner_identity_as_tui(self):
+    def test_explicitly_selected_owner_identity_is_not_invented(self):
         class Stream:
             def __init__(self):
                 self.writes = []
@@ -181,7 +181,7 @@ class ReviewRegressions(unittest.TestCase):
         stream = Stream()
         with patch.object(release.socket, 'socket') as socket:
             socket.return_value.makefile.return_value = stream
-            with release.Peer('/private-fixture.sock'):
+            with release.Peer('/private-fixture.sock', identity={'kind': 'owner'}):
                 pass
         self.assertEqual(stream.writes[0]['params'].get('identity'), {'kind': 'owner'})
 
@@ -248,6 +248,8 @@ class SecondReviewRegressions(unittest.TestCase):
                 def __exit__(self, *_):
                     pass
                 def call(self, method, params=None):
+                    if method == 'client.list':
+                        return {'clients': []}
                     if method == 'workspace.apply':
                         self.applied = True
                         return {'txn': 9}
@@ -261,10 +263,8 @@ class SecondReviewRegressions(unittest.TestCase):
                  patch.object(release, 'read_baseline', return_value=baseline), \
                  patch.object(release, 'qualification', return_value={'one': {'argv': ['python3', 'one.py']}}), \
                  patch.object(release, 'package', side_effect=package), patch.object(release, 'private_load'):
-                try:
+                with self.assertRaises(release.Dispatched):
                     release.release(root, installed, root / 'bin', root / 'socket')
-                except (release.Rejected, release.Dispatched):
-                    pass
             images = list((root / 'extension-releases').iterdir())
             try:
                 self.assertEqual(len(images), 1, 'successful switch image must never be discarded on a later read rejection')
@@ -336,6 +336,12 @@ class SecondReviewRegressions(unittest.TestCase):
                 _, peer = full_install.start_core(release, root / 'vqro', root, endpoint, effects)
             self.assertEqual(peer.hello['epoch'], 'new')
 
+    def test_cli_default_does_not_invent_owner_identity(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(release.configured_identity())
+        with patch.dict(os.environ, {'VQRO_PRINCIPAL': 'undeclared'}):
+            self.assertIsNone(release.configured_identity())
+
     def test_installer_preserves_configured_cli_principal(self):
         class Stream:
             sent = None
@@ -371,6 +377,7 @@ class MaintenancePruneTests(unittest.TestCase):
                     directories.append(path)
                 class FakePeer:
                     hello = {'you': 'owner-client'}
+                    runtime_proof = {'package_root': str(root)}
                     def call(self, method, params=None):
                         if method == 'workspace.history':
                             return {'txns': []}
@@ -424,6 +431,7 @@ class RetentionTests(unittest.TestCase):
                 release.freeze(path, 'fixture')
                 directories.append(path)
             class FakePeer:
+                runtime_proof = {'package_root': str(root)}
                 def call(self, method, params=None):
                     if method == 'workspace.history':
                         self.assert_limit = params['limit']

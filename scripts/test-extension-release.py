@@ -82,7 +82,8 @@ def main():
            'TERM': 'xterm-256color', 'XDG_RUNTIME_DIR': str(root / 'runtime'),
            'HC_SOCKET': str(root / 'h.sock'), 'HC_SESSION': 'private-release', 'VQRO_HERDR': '["/bin/false"]',
            'VQRO_STATE_DIR': str(root / 'state'), 'VQRO_SOCKET': str(endpoint),
-           'CARGO_TARGET_DIR': str(target.parent), 'PYTHONDONTWRITEBYTECODE': '1'}
+           'CARGO_TARGET_DIR': str(target.parent), 'PYTHONDONTWRITEBYTECODE': '1',
+           'VQRO_PRINCIPAL': 'fixture-owner'}
     Path(env['XDG_RUNTIME_DIR']).mkdir()
 
     def cli(*arguments, success=True):
@@ -139,6 +140,7 @@ def main():
             after = owner.call('workspace.snapshot')
             assert before['epoch'] == after['epoch'] and connections == ui_ids() and tui.poll() is None
             assert set(report['extensions']) == {'themes'} and report['extensions']['themes']['restarted']
+            assert report['attribution']['principal'] == 'fixture-owner' and report['attribution']['default_tui_undo_matches']
             for name in ('icons', 'keys', 'gestures'):
                 assert before['extensions'][name]['generation'] == after['extensions'][name]['generation']
             assert report['unit_evidence']['applicable_to_released_extensions'] is False
@@ -191,6 +193,27 @@ def main():
             assert len(offers) == 1
             state = release.entry(owner.call('workspace.snapshot'), release.KEY)['value']
             assert state['commit'] == candidate and all(Path(path).exists() for path in state['closures'])
+            theme.write_bytes(theme.read_bytes() + b'# Adopted-image observation boundary.\n')
+            adopted_commit = commit()
+            adopted = []
+            def rejected_after_apply(peer, method, params=None):
+                if method == 'workspace.snapshot' and adopted:
+                    raise release.Rejected({'code': -32000, 'data': {'kind': 'too_large'}, 'message': 'private read refusal'})
+                result = original_call(peer, method, params)
+                if method == 'workspace.apply' and (params or {}).get('note') == 'release qualified extension closure':
+                    adopted.append(result['txn'])
+                return result
+            with patch.dict(os.environ, env, clear=True), patch.object(release.Peer, 'call', rejected_after_apply):
+                try:
+                    release.release(source, installed, bins, endpoint)
+                except release.Dispatched:
+                    pass
+                else:
+                    raise AssertionError('post-adoption read refusal was not reported with retained state')
+            observed = release.entry(owner.call('workspace.snapshot'), release.KEY)['value']
+            assert len(adopted) == 1 and observed['commit'] == adopted_commit
+            assert all(Path(path).exists() for path in observed['closures'])
+            evidence['adopted_image_retained_after_rejected_observation'] = True
             (source / 'src').mkdir()
             (source / 'src/lib.rs').write_text('// deliberately mixed control\n')
             commit()
@@ -223,12 +246,39 @@ def main():
             assert not (installed.parent / release.RECEIPT).exists()
             assert owner.call('workspace.snapshot')['epoch'] == before['epoch']
             evidence.update(prepublication_no_effects=True, failed_stop_no_qualification=True)
+            # Deterministically put a new-image competitor between stop and installer
+            # start, while the actual TUI remains open and may race its own ensure_core.
+            original_start = full_install.start_core
+            competitors = []
+            def competing_start(r, binary, physical, socket_path, effects):
+                core_env = dict(env, VQRO_EXTENSIONS_DIR=str(physical))
+                with (root / 'race-core.log').open('ab') as log:
+                    competitor = subprocess.Popen([str(binary), 'serve'], env=core_env, stdin=subprocess.DEVNULL,
+                        stdout=log, stderr=log, start_new_session=True)
+                competitors.append(competitor)
+                wait_for(socket_path.exists)
+                return original_start(r, binary, physical, socket_path, effects)
+            with patch.dict(os.environ, env, clear=True), patch.object(full_install, 'start_core', competing_start):
+                raced = full_install.run(release, source, installed, bins, endpoint)
+            assert raced['receipt_written'] and raced['qualified'] and raced['adopted_competing_start']
+            assert raced['runtime_proof']['image_sha256'] == release.binary_hashes(bins)['vqro']
+            assert raced['new_core_epoch'] != before['epoch'] and tui.poll() is None
+            with release.Peer(endpoint) as restarted:
+                wait_for(lambda: any(client.get('client') == 'tui' for client in restarted.call('client.list')['clients']))
+            for competitor in competitors:
+                if competitor.pid != raced['new_core_pid']:
+                    competitor.wait(timeout=5)
+            evidence['open_tui_competing_new_core_cutover'] = raced
             tui.terminate()
             tui.wait(timeout=5)
-            owner.call('core.shutdown')
+        with release.Peer(endpoint) as restarted:
+            restarted.call('core.shutdown')
         wait_for(lambda: not endpoint.exists())
         # Old executable is now broken AND core stopped; a normal recovery still succeeds.
-        (bins / 'vqro').write_text('#!/bin/sh\nexit 1\n')
+        broken = root / 'broken-vqro'
+        broken.write_text('#!/bin/sh\nexit 1\n')
+        broken.chmod(0o755)
+        os.replace(broken, bins / 'vqro')
         recovered = cli()
         assert recovered['receipt_written'] and recovered['new_core_epoch'] != before['epoch']
         assert old_base.exists() and release.tree_hash(old_base) == old_hash

@@ -1199,13 +1199,15 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   core qualify it. One CAS workspace transaction switches affected declarations; existing supervisor reconciliation
   handles generations and respects safe mode/Off. Core epoch and open UI connections are not intentionally changed.
 - Full installs stage/validate before publication, back up and replace binaries, require old shutdown, start the new
-  core, then qualify its observed epoch and owner-attributed declaration transaction. Stopped/broken old images do not
+  core (or verify a TUI-started new-image competitor), then qualify its observed epoch and CLI-attributed transaction.
+  Attribution preserves configured principals; non-matching TUI personas get an exact revert, not an Undo promise. Stopped/broken old images do not
   block recovery. Custom extras are carried/reported and mark the closure unqualified. Old immutable Undo bytes remain.
 - No automatic pruning: report count/disk use. Explicit dry-run pruning retains current/resource/history references;
   destructive maintenance requires operator-confirmed quiescence, typed closure names, rename/recheck and a receipt.
   Installed Unit evidence still covers baseline bytes, explicitly NOT APPLICABLE to released versions; sealed testing
   code is unchanged. No input replay or new supervisor. Usage/limits: `recipes/extension-only-release.md`.
 - Private Linux controls use a real TUI and actual shell installer: unchanged epoch/connection, affected-only generations,
-  default owner Undo with unrelated history, safe mode, mixed refusal, CAS cleanup/lost reply retention, pre-publication
-  failure, failed shutdown, stopped/broken old-image full recovery and custom assets. Installer-class re-review and the
+  matching TUI Undo with unrelated history, safe mode, mixed refusal, CAS cleanup/lost reply/adopted-read retention, pre-publication
+  failure, failed shutdown, stopped/broken old-image recovery, an open-TUI competing start and custom assets. Prune guards
+  retain conventional installed/live core roots even without workspace metadata. Installer-class re-review and the
   lead's full merge gate remain separate; no live installation was run by this stream.
