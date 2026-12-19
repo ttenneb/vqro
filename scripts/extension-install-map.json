@@ -106,6 +106,18 @@
       "destination": "agent_send_queue.py"
     },
     {
+      "source": "extensions/agent_restart.py",
+      "destination": "agent_restart.py"
+    },
+    {
+      "source": "extensions/agent_restart_inbox.py",
+      "destination": "agent_restart_inbox.py"
+    },
+    {
+      "source": "extensions/agent_restart_text.py",
+      "destination": "agent_restart_text.py"
+    },
+    {
       "source": "extensions/agent_transcript.py",
       "destination": "agent_transcript.py"
     },
@@ -462,6 +474,10 @@
     {
       "source": "extensions/pi_restore.py",
       "destination": "pi_restore.py"
+    },
+    {
+      "source": "extensions/pi_restart.py",
+      "destination": "pi_restart.py"
     },
     {
       "source": "extensions/pi_testing.py",

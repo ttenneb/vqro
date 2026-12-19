@@ -100,8 +100,8 @@ class PiOverrideTests(unittest.TestCase):
             core.resources['r2']['data']['agent'] = {'epoch':'e1','state':'idle','session':{
                 'id':'s1','model':{'id':'resolved-id','effort':'high','native':{'provider':'anthropic'}}}}
         with mock.patch.object(core, 'add_agent', side_effect=add_agent), \
-             mock.patch.object(pi, 'rpc_testing_args', return_value=[]), \
-             mock.patch.object(pi, 'testing_environment', return_value={}):
+             mock.patch('pi_testing.rpc_testing_args', return_value=[]), \
+             mock.patch('pi_testing.testing_environment', return_value={}):
             result = app.new(chosen)
         spawn, = [args for method,args in core.calls if method == 'resource.spawn']
         self.assertEqual(spawn['argv'][-7:], ['pi1','--mode','rpc','--model','anthropic/sonnet','--thinking','high'])

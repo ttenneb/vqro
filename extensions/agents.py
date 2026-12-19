@@ -830,6 +830,8 @@ class Agents:
                 declarations.setdefault(key, self.declaration_fallback(key,
                     {k: v for k, v in entry["value"].items() if k != "owner"} | {"resource": key[len("view/agents-"):]}))
         ext.contribute(declarations)  # reconciles removed/moved launcher entries
+        from agent_restart import AgentRestarts
+        self.restarts = AgentRestarts(ext)
         ext.on_event(self.event)
         self.publish_panels()
         self.refresh(prune_views=True)
@@ -1121,6 +1123,7 @@ class Agents:
             items.append({"text": "Bridge terminal (" + label(host.get("name") or host["id"], 60) + ")", "command": "agents.pane",
                           "args": {"resource": rid, "value": "bridge"}})
         if self.can_stop(r):
+            items.append({"text": "Restart agent…", "command": "agents.restart", "args": {"resource": rid}})
             items.append({"text": "Stop agent…", "style": "warn", "command": "agents.stop", "args": {"resource": rid}})
         return selected_panel({"title": label(r.get("name") or "Agent") + " " + rid, "requires": ["menu"], "items": items})
 
@@ -1555,6 +1558,8 @@ class Agents:
         resource = self.ext.resources.get(rid)
         if not resource or resource.get("kind") != "agent":
             raise VqroError(f"agent resource {rid!r} is no longer available; select an agent again", "conflict")
+        if not inspect and rid in getattr(getattr(self, 'restarts', None), 'blocked', set()):
+            raise VqroError('Agent is restarting; local input and queue controls are closed.', 'busy')
         if not inspect and (not resource.get("available", False) or resource.get("state") != "live"):
             raise VqroError("agent is unavailable; nothing sent", "unavailable")
         if op and not self.supported(resource, op):
@@ -1902,6 +1907,10 @@ class Agents:
         self.ext.notify(label(f"Forgot {name} {rid}: cached facts removed; nothing was sent to its runtime"), "ok")
         return {**result, "client": {"close": True}}
 
+    def invoke_agent(self, params):
+        restarts = getattr(self, 'restarts', None)
+        return restarts.dispatch(params) if restarts is not None else self.ext.vqro.call('resource.invoke', params)
+
     def effect(self, op, args):
         self.ext.fresh()
         r = self.agent(args, op)
@@ -1913,7 +1922,7 @@ class Agents:
             if not isinstance(text, str) or not text.strip():
                 raise VqroError("message must not be empty", "invalid")
             native["message"] = text
-        result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent."+op, "args": native})
+        result = self.invoke_agent({"resource": r["id"], "op": "agent."+op, "args": native})
         self.outcome(op, result)
         return result
 
@@ -1929,12 +1938,12 @@ class Agents:
                 return self.choose_mode(r, text)
             return self.send_mode(r, mode, text)
         if op == "abort":
-            result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.interrupt", "args": self.v0_args(r)})
+            result = self.invoke_agent({"resource": r["id"], "op": "agent.interrupt", "args": self.v0_args(r)})
         else:  # clear_queue
             native = {**self.v0_args(r), "action": "clear"}
             if isinstance(agent_facts(r).get("epoch"), str):
                 native["epoch"] = agent_facts(r)["epoch"]
-            result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.queue", "args": native})
+            result = self.invoke_agent({"resource": r["id"], "op": "agent.queue", "args": native})
         self.outcome(op, result)
         return result
 
@@ -1999,7 +2008,7 @@ class Agents:
             # Include classification in the measured send path, including failures before dispatch.
             # Identity is core-bound; kind/agent are qualified extension classifications, never body claims.
             native["origin"] = self.send_origin()
-            result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.send", "args": native})
+            result = self.invoke_agent({"resource": r["id"], "op": "agent.send", "args": native})
         outcome = result.get("outcome", "unknown")
         receipt = (result.get("data") or {}).get("receipt") if isinstance(result.get("data"), dict) else None
         stage = receipt.get("stage") if isinstance(receipt, dict) else None
@@ -2253,7 +2262,7 @@ class Agents:
                     if self.invocation_inventory(r)[0] != stamp or args.get("caps_rev") != caps(r).get("rev"):
                         raise VqroError("customization inventory or capabilities changed; review the message box again. Nothing sent.", "stale")
                 with timing.stage("invoke"):
-                    result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.command", "args": native})
+                    result = self.invoke_agent({"resource": r["id"], "op": "agent.command", "args": native})
                 with timing.stage("notify"):
                     if timing.delivery not in self.send_queue.records:
                         self.ext.notify(label("/" + name + ": " + str(result.get("outcome", "unknown"))), "dim")
@@ -2557,7 +2566,7 @@ class Agents:
             native["value"] = args["text"]
         else:
             raise VqroError("choose a valid answer for this request", "invalid")
-        result = self.ext.vqro.call("resource.invoke", {"resource": rid, "op": "agent.answer", "args": native})
+        result = self.invoke_agent({"resource": rid, "op": "agent.answer", "args": native})
         self.outcome("answer", result)
         return {**result, "client": {"close": True}}
 
@@ -2643,7 +2652,7 @@ class Agents:
         if not valid:
             raise VqroError("choose one of the declared values; nothing sent", "invalid")
         native = {"v": 0, "id": entry["id"], "value": value, **({"rev": args["rev"]} if isinstance(args.get("rev"), int) else {})}
-        result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.configure", "args": native})
+        result = self.invoke_agent({"resource": r["id"], "op": "agent.configure", "args": native})
         outcome = result.get("outcome", "unknown")
         shown = self.shown_value(dict(entry, value=value))
         self.ext.notify(label(f"{entry.get('label') or entry['id']}: {shown} ({outcome}"
@@ -2660,7 +2669,7 @@ class Agents:
         native = {"v": 0, "name": entry["name"]}
         if isinstance(entry.get("input"), dict) and isinstance(args.get("text"), str) and args["text"].strip():
             native["args"] = args["text"]  # a string (agent v0 6.3)
-        result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.command", "args": native})
+        result = self.invoke_agent({"resource": r["id"], "op": "agent.command", "args": native})
         outcome = result.get("outcome", "unknown")
         self.ext.notify(label(f"/{entry['name']}: {outcome}"
                               + ("; acceptance is not completion: watch agent status" if outcome == "accepted" else "")),
@@ -2852,6 +2861,7 @@ class Agents:
             # Static mouse-only entries; clients join the panel's live scalars as menu.<key>.
             actions = [("abort", "Abort", "agents.abort", {"menu.agent_working": True}, self.supported(r, "abort")),
                        ("clear_queue", "Clear queue", "agents.clear_queue", {"menu.agent_queued": True}, self.supported(r, "clear_queue")),
+                       ("restart", "Restart agent…", "agents.restart", {"live": True}, self.can_stop(r)),
                        ("stop", "Stop agent…", "agents.stop", {"live": True}, self.can_stop(r)),
                        ("settings", "Agent settings…", "agents.config", {"live": True}, self.has_settings(r)),
                        ("pane", "Pane options…", "agents.pane", {"live": True}, True),

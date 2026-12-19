@@ -23,6 +23,36 @@ On first activation, existing `doc/settings/agents.runtimes` is copied to `doc/s
 
 Use the separate runtime-neutral agents extension for declared native controls, request answers and panels. No prompt is sent automatically by the launcher. Spawn/registration/tab failures report what happened without automatically repeating effects. Existing agents are unaffected by later settings changes.
 
+## Confirmed in-place session restart
+
+The runtime-neutral `agents.restart` / `agents.restart_all` UI owns confirmation, waiting/cancellation and reports.
+`pi.restart.prepare {resource,view,allow_older?}` validates exact native/restore/configuration/account evidence and
+returns a process-local ticket. `pi.restart.inspect {ticket}` rechecks the pinned identity and configuration;
+`pi.restart.cancel {ticket}` cancels an unstarted ticket. `pi.restart {ticket,older_confirmed?}` consumes one
+attempt, observes old native exit, invokes the shared launch path once, checks the new session/account/model/
+thinking/principal/epoch and CAS-binds the original view and restore record together. It reuses reboot resume
+argv/account validation and selects the current installed optional testing plugin; configured model/thinking
+flags cannot override the observed values. No new tab or input is created. `pi.restart.finish {host}` uses the
+existing launch-wait finish after delayed registration and repeats only readback/binding, never spawn.
+
+The shipped `vqro-restart-quiesce` native command does not need a prior error. It checks native idle and pending
+messages plus session/file/provider/model/thinking, then closes native input admission before ordinary shutdown.
+The bridge keeps its existing prompt/session gate and configuration fence through owned native exit, including
+after caller timeout. Older runtimes need the explicit external-check risk confirmation, local agents UI
+admission closure and a final observed idle/empty-queue check before native `agent.stop`; external routes can
+still race that weaker path. The report identifies which path ran. Guarded shutdown requires successful exit;
+the explicit older path reports its observed termination status. A missing shutdown ACK is reported separately;
+only an exact positive native-exit observation can authorize the next spawn, even if retention then removes the
+ended resource. Removal alone is not exit evidence. Another observed native session writer prevents replacement.
+Unknown exit/spawn/readback is never replayed.
+
+Restart changes the physical endpoint/host/provider/epoch while retaining the native session and logical
+principal. Existing launch-notice relations do **not** carry over; no protected launch receipt is transferred or
+rewritten. Inbox handover is separate owner-authorized policy, including an explicit finish action when the
+restart completed outside that owner's callback. This path does not use account-cutover claims or submit the
+account policy's optional NEW continuation turn. Attempt fences use Pi's protected `pi-restart` operational
+domain (bounded by the ordinary domain quotas); unavailable/full storage refuses before stop.
+
 ## Reboot restore
 
 `pi.restore {view, record}` is separate from the protected account-cutover `pi.resume` command.

@@ -1,0 +1,299 @@
+"""Exact-session restart against fake core/runtime facts only; never a live process."""
+import copy
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+from agent_fixture import FakeCore
+from vqro_ext import VqroError
+from pi_restart import PiRestarts
+
+SESSION = '01234567-89ab-4cde-8fab-0123456789ab'
+
+
+class Restart(unittest.TestCase):
+    def setUp(self):
+        self.ext = FakeCore('pi')
+        self.ext.epoch = 'fixture-core'
+        self.native = {'v': 0, 'lifecycle': 'live', 'state': 'idle', 'epoch': 'old-epoch', 'queue': [], 'requests': [],
+                       'tool_principal': 'p:original', 'caps': {'rev': 1, 'agent': {'tool_principal': 'env'}, 'agent.command': {}},
+                       'commands': [{'name': 'vqro-restart-quiesce'}],
+                       'session': {'id': SESSION, 'native': {'file': '/fake/history.jsonl'}, 'cwd': '/fake/work',
+                                   'model': {'id': 'custom', 'effort': 'high', 'native': {'provider': 'fake-provider', 'api': 'fake-api'}}}}
+        self.source = {'id': 'old', 'kind': 'agent', 'state': 'live', 'available': True, 'host': 'host',
+                       'incarnation': '', 'provider': 'pi-native', 'instance': 'old-instance', 'principal': 'p:original',
+                       'data': {'agent': self.native}}
+        self.ext.resources = {'old': self.source, 'host': {'id': 'host', 'kind': 'terminal', 'state': 'live',
+                                                        'available': True, 'provider': 'fake-backend'}}
+        self.ext.providers = {'pi-native': {'role': 'runtime', 'host': 'host', 'connected': True, 'capabilities': {'agent.command': {}}},
+                              'fake-backend': {'connected': True, 'capabilities': {'terminal.spawn': {'env': True}}}}
+        self.record = {'runtime': 'pi', 'resource': 'old', 'host': 'host', 'provider': 'fake-backend', 'configuration': 'pi',
+                       'session': copy.deepcopy(self.native['session']), 'model': copy.deepcopy(self.native['session']['model']),
+                       'cwd': '/fake/work', 'principal': 'p:original', 'account': None, 'account_unknown': False}
+        self.ext.entries.update({'doc/agent-restore/views/pane': {'version': 4, 'value': self.record},
+                                 'view/pane': {'version': 5, 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'old'}},
+                                 'doc/settings/pi': {'version': 2, 'value': {'runtimes': [{'name': 'pi', 'argv': ['pi', '--mode', 'rpc']}]}}})
+        self.stop_exit = True
+        self.spawn_error = None
+        self.wrong_readback = False
+        self.rebind = False
+        self.operational = {}
+        original = self.ext.call
+        def call(method, args):
+            if method == 'operational.register': return {}
+            if method == 'operational.get': return {'epoch': self.ext.epoch, 'entry': copy.deepcopy(self.operational.get(args['key']))}
+            if method == 'operational.apply':
+                for op in args['ops']:
+                    if op.get('expect') == 0 and op['key'] in self.operational: raise VqroError('exists', 'conflict')
+                    self.operational[op['key']] = {'version': 1, 'value': copy.deepcopy(op['value'])}
+                return {}
+            if method == 'resource.invoke':
+                self.ext.calls.append((method, copy.deepcopy(args)))
+                if self.stop_exit:
+                    self.native.update(lifecycle='ended', state='unknown')
+                    self.source['exit'] = {'success': True, 'code': 0}
+                    self.ext.resources['host'].update(state='finished', exit={'success': True, 'code': 0})
+                return {'outcome': 'accepted'}
+            return original(method, args)
+        self.ext.call = call
+        invoke = self.ext.invoke
+        self.ext.invoke = lambda name, args: {'closed': True} if name == 'agents.restart.admission' else invoke(name, args)
+        self.pi = type('Pi', (), {'ext': self.ext, 'initialize_request_route': lambda _self, _rid: {}})()
+        self.flow = PiRestarts(self.pi)
+        testing = patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env: ([], env))
+        testing.start()
+        self.addCleanup(testing.stop)
+
+    def prepare(self):
+        return self.flow.prepare({'resource': 'old', 'view': 'pane'})
+
+    def launch(self, ext, params, **kwargs):
+        self.ext.calls.append(('fake.launch', copy.deepcopy(params)))
+        if self.spawn_error: raise self.spawn_error
+        native = copy.deepcopy(self.native)
+        native.update(lifecycle='live', state='idle', epoch='new-epoch')
+        if self.wrong_readback: native['session']['model']['effort'] = 'low'
+        self.ext.resources['new'] = dict(copy.deepcopy(self.source), id='new', host='new-host', instance='new-instance',
+                                         provider='new-provider', data={'agent': native})
+        self.ext.providers['new-provider'] = {'role': 'runtime', 'host': 'new-host'}
+        if self.rebind: self.ext.entries['view/pane']['version'] += 1
+        kwargs['show_agent']('new')  # must not open a new tab
+        return {'outcome': 'observed', 'agent': 'new', 'host': 'new-host', 'ready': True}
+
+    def execute(self, ticket):
+        with patch('pi_restart.launch', side_effect=self.launch):
+            return self.flow.restart({'ticket': ticket})
+
+    def test_prepare_has_no_native_effects_and_preserves_exact_configuration(self):
+        plan = self.prepare()
+        self.assertEqual(plan['state'], 'ready')
+        self.assertFalse(any(method in ('resource.invoke', 'resource.spawn') for method, _ in self.ext.calls))
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'restarted')
+        params = next(args for method, args in self.ext.calls if method == 'fake.launch')
+        self.assertEqual(params['env']['VQRO_PRINCIPAL'], 'p:original')
+        self.assertIn('--session', params['argv'])
+        self.assertEqual(params['argv'][-6:], ['--session', '/fake/history.jsonl', '--model', 'fake-provider/custom', '--thinking', 'high'])
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
+        self.assertEqual(self.ext.value('doc/agent-restore/views/pane')['resource'], 'new')
+        self.assertFalse(any(method == 'tabs.show' for method, _ in self.ext.calls))
+        stop = next(args for method, args in self.ext.calls if method == 'resource.invoke')
+        self.assertEqual(stop['args']['name'], 'vqro-restart-quiesce')
+        self.assertNotIn('error_timestamp', json.loads(stop['args']['args']))
+
+    def test_observed_model_thinking_replace_configured_flags_and_load_current_testing_assets(self):
+        self.ext.entries['doc/settings/pi']['value']['runtimes'][0]['argv'] += ['--model', 'old/default', '--thinking', 'low']
+        with patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env:
+                   (['--testing-plugin', '/fake/new-plugin.ts'], dict(env, VQRO_TESTING_SOCKET='private-endpoint', VQRO_TESTING_STATE_DIR='/fake/state'))):
+            plan = self.prepare()
+        self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
+        params = next(args for method, args in self.ext.calls if method == 'fake.launch')
+        self.assertEqual(params['argv'].count('--model'), 1)
+        self.assertEqual(params['argv'].count('--thinking'), 1)
+        self.assertEqual(params['argv'][params['argv'].index('--model') + 1], 'fake-provider/custom')
+        self.assertIn('/fake/new-plugin.ts', params['argv'])
+        self.assertEqual(params['env']['VQRO_TESTING_SOCKET'], 'private-endpoint')
+
+    def test_named_account_keeps_the_same_opaque_alias_reference(self):
+        account = {'id':'b','label':'B','runtime':'pi','kind':'subscription','provider':'fake-provider','native_provider':'alias-b'}
+        self.ext.entries['doc/settings/accounts'] = {'version':7,'value':{'accounts':[account]}}
+        self.native['session']['model']['native']['provider'] = 'alias-b'
+        self.native['account'] = {'id':'b','provider':'fake-provider','native_provider':'alias-b'}
+        self.record.update(account={'account':'b','ref':{'native_provider':'alias-b'},'revision':7},
+                           session=copy.deepcopy(self.native['session']), model=copy.deepcopy(self.native['session']['model']))
+        plan = self.prepare()
+        self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
+        params = next(args for method, args in self.ext.calls if method == 'fake.launch')
+        self.assertEqual(json.loads(params['env']['VQRO_PI_ACCOUNT'])['native_provider'], 'alias-b')
+        self.assertEqual(params['argv'][params['argv'].index('--model') + 1], 'custom')
+
+    def test_busy_queue_and_unknown_never_stop(self):
+        for changes in ({'state': 'running'}, {'queue': [{}]}, {'queue': None}, {'requests': [{}]}, {'state': 'unknown'}):
+            with self.subTest(changes=changes):
+                self.native.update(state='idle', queue=[], requests=[])
+                self.native.update(changes)
+                plan = self.prepare()
+                self.assertEqual(plan['state'], 'waiting')
+                with self.assertRaises(VqroError): self.execute(plan['ticket'])
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
+
+    def test_settle_then_one_attempt_and_no_replay(self):
+        self.native['state'] = 'running'
+        plan = self.prepare()
+        self.native['state'] = 'idle'
+        self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
+        with self.assertRaises(VqroError): self.execute(plan['ticket'])
+        self.assertEqual(sum(method == 'resource.invoke' for method, _ in self.ext.calls), 1)
+
+    def test_unknown_spawn_not_replayed_even_after_extension_restart(self):
+        plan = self.prepare()
+        self.spawn_error = VqroError('spawn unknown', 'indeterminate')
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'failed')
+        self.assertTrue(result['stopped'])
+        self.assertFalse(result['resumed'])
+        with self.assertRaises(VqroError): self.execute(plan['ticket'])
+        self.assertEqual(sum(method == 'fake.launch' for method, _ in self.ext.calls), 1)
+
+    def test_positive_native_exit_survives_immediate_retention_removal(self):
+        original = self.ext.call
+        def retained(method, args):
+            result = original(method, args)
+            if method == 'resource.invoke':
+                self.flow.event('resource', copy.deepcopy(self.source))
+                self.ext.resources.pop('old')
+            return result
+        self.ext.call = retained
+        plan = self.prepare()
+        self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
+
+    def test_lost_shutdown_ack_requires_separate_positive_exit_not_stop_replay(self):
+        original = self.ext.call
+        def lost(method, args):
+            result = original(method, args)
+            if method == 'resource.invoke': raise VqroError('native RPC ended before ACK', 'indeterminate')
+            return result
+        self.ext.call = lost
+        plan = self.prepare()
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'restarted')
+        self.assertEqual(result['stop_reply'], 'unconfirmed')
+        self.assertEqual(sum(method == 'resource.invoke' for method, _ in self.ext.calls), 1)
+
+    def test_removal_without_native_exit_witness_never_spawns(self):
+        original = self.ext.call
+        def removed(method, args):
+            result = original(method, args)
+            if method == 'resource.invoke': self.ext.resources.pop('old')
+            return result
+        self.ext.call = removed
+        plan = self.prepare()
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'failed')
+        self.assertFalse(any(method == 'fake.launch' for method, _ in self.ext.calls))
+
+    def test_another_observed_native_writer_blocks_replacement_after_stop(self):
+        plan = self.prepare()
+        self.ext.resources['other'] = dict(copy.deepcopy(self.source), id='other', host='other-host')
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'failed')
+        self.assertTrue(result['stopped'])
+        self.assertFalse(any(method == 'fake.launch' for method, _ in self.ext.calls))
+
+    def test_unconfirmed_stop_is_fenced_after_launcher_restart(self):
+        self.stop_exit = False
+        plan = self.prepare()
+        with patch('pi_restart.time.monotonic', side_effect=[0, 9]):
+            result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'failed')
+        self.assertFalse(result['stopped'])
+        self.flow = PiRestarts(self.pi)
+        retry = self.prepare()
+        result = self.execute(retry['ticket'])
+        self.assertEqual(result['state'], 'failed')
+        self.assertIn('already attempted', result['reason'])
+        self.assertEqual(sum(method == 'resource.invoke' for method, _ in self.ext.calls), 1)
+
+    def test_readback_mismatch_never_claims_restart(self):
+        plan = self.prepare()
+        self.wrong_readback = True
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'failed')
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'old')
+        self.assertEqual(result['agent'], 'new')
+
+    def test_human_rebind_wins_over_completed_native_resume(self):
+        plan = self.prepare()
+        self.rebind = True
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'failed')
+        self.assertTrue(result['resumed'])
+        self.assertFalse(result['bound'])
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'old')
+
+    def test_configuration_model_session_and_owner_drift_refuse_before_stop(self):
+        for key in ('session', 'model', 'owner', 'view', 'settings'):
+            with self.subTest(key=key):
+                self.setUp()
+                plan = self.prepare()
+                if key == 'session': self.native['session']['id'] = 'different'
+                if key == 'model': self.native['session']['model']['effort'] = 'low'
+                if key == 'owner': self.ext.entries['doc/principals/owner']['version'] += 1
+                if key == 'view': self.ext.entries['view/pane']['version'] += 1
+                if key == 'settings': self.ext.entries['doc/settings/pi']['version'] += 1
+                with self.assertRaises(VqroError): self.execute(plan['ticket'])
+                self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
+
+    def test_older_runtime_requires_explicit_path_and_still_refuses_busy(self):
+        self.native['commands'] = []
+        self.native['caps']['agent.stop'] = {}
+        with self.assertRaises(VqroError): self.prepare()
+        plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'allow_older': True})
+        self.assertEqual(plan['path'], 'older runtime')
+        with self.assertRaises(VqroError): self.execute(plan['ticket'])
+        self.native['state'] = 'running'
+        with self.assertRaises(VqroError): self.flow.restart({'ticket': plan['ticket'], 'older_confirmed': True})
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
+        self.native['state'] = 'idle'
+        with patch('pi_restart.launch', side_effect=self.launch):
+            result = self.flow.restart({'ticket': plan['ticket'], 'older_confirmed': True})
+        self.assertEqual(result['state'], 'restarted')
+        self.assertEqual(result['path'], 'older runtime')
+        stop = next(args for method, args in self.ext.calls if method == 'resource.invoke')
+        self.assertEqual(stop['op'], 'agent.stop')
+
+    def test_only_authenticated_owner_can_prepare(self):
+        self.ext.caller_record = {'principal': 'some-agent', 'actor': 'some-agent', 'initiator': 'some-agent'}
+        with self.assertRaises(VqroError): self.prepare()
+
+    def test_delayed_registration_finishes_original_pane_without_another_spawn(self):
+        plan = self.prepare()
+        with patch('pi_restart.launch', return_value={'outcome': 'observed', 'host': 'new-host', 'ready': False}) as spawn:
+            first = self.flow.restart({'ticket': plan['ticket']})
+            self.assertEqual(first['finish_host'], 'new-host')
+            self.assertEqual(self.ext.value('view/pane')['resource'], 'old')
+            self.launch(self.ext, {}, show_agent=lambda _: {})
+            from types import SimpleNamespace
+            self.ext._agent_launches = SimpleNamespace(finish=lambda _args: {'outcome': 'observed', 'agent': 'new', 'host': 'new-host', 'ready': True})
+            finished = self.flow.finish({'host': 'new-host'})
+            self.assertEqual(finished['state'], 'restarted')
+            self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
+            self.assertEqual(spawn.call_count, 1)
+        with self.assertRaises(VqroError): self.flow.finish({'host': 'new-host'})
+
+    def test_successor_without_new_epoch_refuses(self):
+        plan = self.prepare()
+        original = self.launch
+        def same(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.ext.resources['new']['data']['agent']['epoch'] = 'old-epoch'
+            return result
+        with patch('pi_restart.launch', side_effect=same): result = self.flow.restart({'ticket': plan['ticket']})
+        self.assertEqual(result['state'], 'failed')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,223 @@
+"""Bulk restart policy fakes: one confirmation, idle-only dispatch, cancellation, no replay."""
+import copy
+from pathlib import Path
+import sys
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
+from agent_fixture import FakeCore
+from agent_restart import AgentRestarts
+from vqro_ext import VqroError
+
+
+class Bulk(unittest.TestCase):
+    def setUp(self):
+        self.ext = FakeCore('agents')
+        self.calls = []
+        self.states = {'r1': 'ready', 'r2': 'waiting'}
+        self.ext.resources = {rid: {'id': rid, 'kind': 'agent', 'state': 'live', 'available': True,
+                                    'data': {'agent': {'session': {'id': 'native-' + rid}}}} for rid in ('r1', 'r2', 'r3')}
+        for rid in self.ext.resources:
+            self.ext.entries['view/pane-' + rid] = {'version': 1, 'value': {'owner': 'agents', 'kind': 'panel', 'resource': rid}}
+            self.ext.entries['doc/agent-restore/views/pane-' + rid] = {'version': 1, 'value': {'runtime': 'pi' if rid != 'r3' else 'codex', 'resource': rid}}
+        def invoke(name, args):
+            self.calls.append((name, copy.deepcopy(args)))
+            if name == 'pi.restart.prepare':
+                return {'ticket': args['resource'], 'state': self.states[args['resource']]}
+            if name == 'pi.restart.inspect': return {'state': self.states[args['ticket']]}
+            if name == 'pi.restart.cancel': return {'state': 'cancelled'}
+            raise AssertionError(name)
+        self.ext.invoke = invoke
+        self.executed = []
+        self.flow = AgentRestarts(self.ext, asynchronous=False, executor=self.execute)
+
+    def execute(self, row):
+        self.executed.append(row['resource'])
+        return {'state': 'restarted', 'resource': row['resource'], 'notice': 'Launch-notice relations to and from this agent do not carry over yet.'}
+
+    def test_one_bulk_confirmation_lists_supported_waiting_and_unsupported(self):
+        plan = self.flow.prepare({})
+        self.assertEqual(self.executed, [])
+        popup = self.ext.live['agents-restart-confirm']
+        text = str(popup)
+        for rid in ('r1', 'r2', 'r3'): self.assertIn(rid, text)
+        self.assertIn('not supported yet', text)
+        self.assertIn('do not carry over', text)
+        self.flow.confirm({'job': plan['job']})
+        self.assertEqual(self.executed, ['r1'])
+        report = self.flow.report({'job': plan['job']})
+        self.assertEqual([row['state'] for row in report['agents']], ['restarted', 'waiting', 'skipped'])
+
+    def test_idle_bulk_starts_independently_before_either_runtime_finishes(self):
+        self.states['r2'] = 'ready'
+        self.flow.asynchronous = True
+        both, release = threading.Event(), threading.Event()
+        lock = threading.Lock()
+        entered = []
+        def execute(row):
+            with lock:
+                entered.append(row['resource'])
+                if len(entered) == 2: both.set()
+            self.assertTrue(release.wait(3), 'fixture release never arrived')
+            return {'state':'restarted'}
+        self.flow.executor = execute
+        plan = self.flow.prepare({})
+        result = []
+        thread = threading.Thread(target=lambda: result.append(self.flow.confirm({'job': plan['job']})))
+        thread.start()
+        try:
+            self.assertTrue(both.wait(2), 'one idle runtime blocked the other restart')
+        finally:
+            release.set()
+            thread.join(4)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(sorted(entered), ['r1', 'r2'])
+        self.assertEqual([row['state'] for row in result[0]['agents']], ['restarted', 'restarted', 'skipped'])
+
+    def test_settle_wakes_waiting_once_and_no_new_agent_is_added(self):
+        plan = self.flow.prepare({})
+        self.flow.confirm({'job': plan['job']})
+        self.states['r2'] = 'ready'
+        self.ext.resources['r4'] = {'id': 'r4', 'kind': 'agent', 'state': 'live'}
+        self.flow.pump()
+        self.flow.pump()
+        self.assertEqual(self.executed, ['r1', 'r2'])
+        with self.assertRaises(VqroError): self.flow.confirm({'job': plan['job']})
+        self.assertEqual(self.executed, ['r1', 'r2'])
+
+    def test_cancel_waiting_target_does_not_recall_completed_restart(self):
+        plan = self.flow.prepare({})
+        self.flow.confirm({'job': plan['job']})
+        self.flow.cancel({'job': plan['job']})
+        self.states['r2'] = 'ready'
+        self.flow.pump()
+        self.assertEqual(self.executed, ['r1'])
+        report = self.flow.report({'job': plan['job']})
+        self.assertEqual(report['agents'][0]['state'], 'restarted')
+        self.assertEqual(report['agents'][1]['state'], 'skipped')
+        self.assertIn('cancelled', report['agents'][1]['reason'])
+
+    def test_cancel_unconfirmed_job_stops_nothing(self):
+        plan = self.flow.prepare({})
+        self.flow.cancel({'job': plan['job']})
+        self.flow.pump()
+        self.assertEqual(self.executed, [])
+        with self.assertRaises(VqroError): self.flow.confirm({'job': plan['job']})
+
+    def test_owner_change_cancels_waiting_work(self):
+        plan = self.flow.prepare({})
+        self.flow.confirm({'job': plan['job']})
+        self.ext.entries['doc/principals/owner']['version'] += 1
+        self.states['r2'] = 'ready'
+        self.flow.pump()
+        self.assertEqual(self.executed, ['r1'])
+        self.assertIn('owner changed', self.flow.report({'job': plan['job']})['agents'][1]['reason'])
+
+    def test_stale_waiting_session_is_skipped_not_replaced(self):
+        plan = self.flow.prepare({})
+        self.flow.confirm({'job': plan['job']})
+        original = self.ext.invoke
+        def stale(name, args):
+            if name == 'pi.restart.inspect': raise VqroError('session changed', 'conflict')
+            return original(name, args)
+        self.ext.invoke = stale
+        self.flow.pump()
+        self.assertEqual(self.executed, ['r1'])
+        self.assertEqual(self.flow.report({'job': plan['job']})['agents'][1]['state'], 'skipped')
+
+    def test_only_owner_can_confirm_and_preview_alone_never_executes(self):
+        plan = self.flow.prepare({})
+        self.ext.caller_record = {'principal': 'p:agent', 'actor': 'p:agent', 'initiator': 'p:agent'}
+        with self.assertRaises(VqroError): self.flow.confirm({'job': plan['job']})
+        self.assertEqual(self.executed, [])
+
+    def test_local_composer_and_queue_refuse_while_restarting(self):
+        from agents import Agents
+        policy = Agents(self.ext)
+        policy.restarts.blocked.add('r1')
+        for action in (lambda: policy.compose({'resource': 'r1', 'text': 'must not send'}),
+                       lambda: policy.effect('clear_queue', {'resource': 'r1'})):
+            with self.assertRaises(VqroError) as error: action()
+            self.assertIn('restarting', str(error.exception))
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in self.ext.calls))
+
+    def test_closing_local_admission_drains_already_admitted_ui_requests(self):
+        entered, release, closing, closed = (threading.Event() for _ in range(4))
+        class ObservedSet(set):
+            def add(self, item):
+                super().add(item)
+                closing.set()
+        self.flow.blocked = ObservedSet()
+        original = self.ext.call
+        def call(method, args):
+            if method == 'resource.invoke':
+                entered.set()
+                if not release.wait(3): raise AssertionError('fixture release missing')
+                return {'outcome':'accepted'}
+            return original(method, args)
+        self.ext.call = call
+        sending = threading.Thread(target=lambda: self.flow.dispatch({'resource':'r1','op':'agent.send','args':{}}))
+        sending.start()
+        self.assertTrue(entered.wait(1))
+        closer = threading.Thread(target=lambda: (self.flow.admission({'resource':'r1'}), closed.set()))
+        closer.start()
+        try:
+            self.assertTrue(closing.wait(1))
+            self.assertFalse(closed.is_set(), 'closure must wait for prior admitted RPCs')
+            with self.assertRaises(VqroError): self.flow.dispatch({'resource':'r1','op':'agent.queue','args':{}})
+        finally:
+            release.set()
+            sending.join(3)
+            closer.join(3)
+        self.assertTrue(closed.is_set())
+        self.assertEqual(self.flow.in_flight, {})
+
+    def test_worker_defers_inbox_handover_to_an_explicit_owner_click(self):
+        plan = self.flow.prepare({})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        row.update(job=plan['job'], in_callback=False)
+        native = self.ext.call
+        def call(method, args):
+            if method == 'command.invoke':
+                return {'state': 'restarted', 'resumed': True, 'agent': 'r9', 'host': 'r8'}
+            return native(method, args)
+        self.ext.call = call
+        with patch('agent_restart_inbox.capture', return_value={'source':'r1'}), \
+             patch('agent_restart_inbox.pending', return_value=[{'delivery':'d:pending'}]), \
+             patch('agent_restart_inbox.finish', return_value={'state':'moved','moved':1}) as finish:
+            result = self.flow.restart_one(row)
+            finish.assert_not_called()
+            self.assertEqual(result['inbox_notice'], '1 pending messages for r1 were not moved')
+            row.update(result)
+            self.flow.move_inbox({'job': plan['job'], 'resource': 'r1'})
+            self.assertEqual(finish.call_count, 1)
+            with self.assertRaises(VqroError): self.flow.move_inbox({'job':plan['job'], 'resource':'r1'})
+
+    def test_older_runtime_bulk_confirmation_discloses_path_and_requires_explicit_acceptance(self):
+        original = self.ext.invoke
+        def older(name, args):
+            answer = original(name, args)
+            if name == 'pi.restart.prepare': answer.update(path='older runtime')
+            return answer
+        self.ext.invoke = older
+        plan = self.flow.prepare({})
+        self.assertIn('some other route', str(self.ext.live['agents-restart-confirm']))
+        with self.assertRaises(VqroError): self.flow.confirm({'job':plan['job']})
+        self.assertEqual(self.executed, [])
+        self.flow.confirm({'job': plan['job'], 'older_confirmed': True})
+        self.assertEqual(self.executed, ['r1'])
+
+    def test_failed_effect_is_a_per_agent_report_and_never_replayed(self):
+        def failure(_row): raise VqroError('effect unknown', 'indeterminate')
+        self.flow.executor = failure
+        plan = self.flow.prepare({})
+        self.flow.confirm({'job': plan['job']})
+        self.assertEqual(self.flow.report({'job': plan['job']})['agents'][0]['state'], 'failed')
+        self.flow.executor = self.execute
+        self.flow.pump()
+        self.assertEqual(self.executed, [])
+
+
+if __name__ == '__main__': unittest.main()

@@ -1244,3 +1244,21 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   no token passed to validation cores or receipts. A nonmatching running image and shutdown endpoint replacement have
   focused/private negative controls. Installer-class re-review and the lead's full merge gate remain separate; no live
   installation was run by this stream.
+
+## Confirmed agent restart, stage B (2026-12-19)
+
+- `agents.restart` / `agents.restart_all` provide pane/palette/Settings confirmation, a frozen agent list,
+  bounded independent replacements, busy/unknown waiting, cancellation and per-agent reports. Pi keeps native
+  history/session, account reference, observed model/thinking and the original pane via shared launch observation,
+  explicit native resume, readback and CAS binding. Deferred registration has an explicit finish; effects never replay.
+- A shipped native quiesce command checks idle/empty queue and exact session/model/thinking without a prior error;
+  the bridge retains its admission gate through exit. The separately risk-confirmed older path closes local UI
+  admission and checks external idle before stopping; other routes may still race it. Reports identify the path.
+- Stage B explicitly does not transfer launch-notice relations to/from a replacement. Relay-81 protected receipts
+  remain unchanged. Exact pending inbox handover/name binding uses existing public coordination under a live owner
+  callback; later completion offers an explicit owner move action in the pane/report. Claimed/inserted/unknown
+  input never moves or replays. Partial and uncertain handover is reported, not retried.
+- Full-install bridge/plugin fingerprints offer the bulk confirmation without automatically restarting agents.
+  RED-first native API/Pi/bulk/inbox/install fakes and real coordination-engine composition cover the boundaries;
+  private native-process admission and quick gates qualify the pin separately. No real session, core or install
+  was touched. Protected continuity remains a separate decision, not a promise from this stage.

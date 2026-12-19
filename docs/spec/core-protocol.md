@@ -2296,6 +2296,18 @@ Icons page.
 
 ## Default extensions
 
+Bundled agent restart is extension policy, not a core lifetime guarantee: `agents.restart` and
+`agents.restart_all` open owner confirmations; `agents.restart.confirm/cancel/report/finish/move_inbox` manage
+that frozen selection through public resource/command/view primitives. Pi owns native guarded stop, exact-session
+resume and original-view CAS binding via `pi.restart.prepare/inspect/cancel`, `pi.restart`, and
+`pi.restart.finish`. Busy/queued/unknown agents wait; no turn is interrupted automatically and no input is
+replayed. The explicitly confirmed older-runtime path closes agents UI admission but has only an external
+idle check, so other routes may race it. The report names that weaker path. Physical endpoint/host/epoch change;
+launch-notice relations to and from the old endpoint do not carry over and protected launch receipts stay
+unchanged. Existing `coord.handover` moves only exact pending intent under a still-live owner's authority; later
+completion offers an explicit owner inbox-move action, never retained callback authority. See
+`extensions/agents.md` and `extensions/pi.md` for qualification and loss/recovery limits.
+
 On first run the core declares the extensions listed in `<extensions dir>/defaults.json` (`VQRO_EXTENSIONS_DIR`,
 default: the per-platform extensions directory, `~/.local/share/vqro/extensions` on Unix and
 `%LOCALAPPDATA%\vqro\extensions` on Windows) and records `doc/vqro/defaults`, so removing one sticks. Bundled:

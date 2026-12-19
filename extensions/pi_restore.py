@@ -10,6 +10,48 @@ from agent_launch import launch
 from vqro_ext import VqroError
 
 
+def resume_parameters(ext, record):
+    """Read-only native resume construction, shared by reboot restore and confirmed restart."""
+    from pi import SETTINGS, DEFAULTS, runtimes, default_bridge
+    entry = ext.vqro.call('workspace.get', {'key': SETTINGS})
+    options = runtimes(entry['value'] if entry else DEFAULTS)
+    runtime = next((r for r in options if r['name'] == record.get('configuration')), None)
+    if runtime is None:
+        raise VqroError('recorded Pi configuration unavailable', 'unavailable')
+    require_fresh('pi', runtime['argv'])
+    account = None
+    binding = record.get('account')
+    if binding is not None:
+        accounts, revision = snapshot(ext)
+        account = next((r for r in accounts if r['id'] == binding.get('account')), None)
+        if revision != binding.get('revision') or account is None or account['runtime'] != 'pi' or selection_problem(account):
+            raise VqroError('recorded account binding unavailable or changed', 'stale')
+        ref = {k: account[k] for k in ('native_provider', 'login_ref', 'secret_ref', 'host') if k in account}
+        if ref != binding.get('ref'):
+            raise VqroError('recorded credential reference changed', 'stale')
+    with ext.cache_lock:
+        backend = dict(ext.providers.get(record['provider']) or {})
+    spawn = (backend.get('capabilities') or {}).get('terminal.spawn')
+    if backend.get('connected') is not True or not isinstance(spawn, dict) or spawn.get('env') is False:
+        raise VqroError('recorded backend cannot spawn required bridge environment', 'unavailable')
+    session = record['session']
+    argv = [*provider_argv(runtime['argv'], account), '--session', session['native']['file']]
+    model = record.get('model') or session.get('model') or {}
+    if isinstance(model.get('id'), str):
+        selector = model['id']
+        native_provider = (model.get('native') or {}).get('provider')
+        if account is None and isinstance(native_provider, str) and native_provider:
+            selector = native_provider + '/' + selector
+        argv += ['--model', selector]
+    if isinstance(model.get('effort'), str):
+        argv += ['--thinking', model['effort']]
+    env = environment(account, runtime_environment('pi', runtime))
+    env['VQRO_PRINCIPAL'] = record['principal']
+    return {'bridge': True, 'provider': record['provider'], 'name': 'pi-restore-' + uuid.uuid4().hex[:12],
+            'cwd': record['cwd'], 'env': env,
+            'argv': [*runtime.get('bridge_argv', default_bridge()), '--', *argv]}
+
+
 def restore(pi, args):
     ext = pi.ext
     try:
@@ -46,47 +88,7 @@ def restore(pi, args):
             same_session = (facts.get('session') or {}).get('id') == session['id']
             if may_be_live and (same_session or row.get('id') in original_ids):
                 raise VqroError('native session may still be running elsewhere; restore refused', 'conflict')
-        from pi import SETTINGS, DEFAULTS, runtimes, default_bridge
-        entry = ext.vqro.call('workspace.get', {'key': SETTINGS})
-        options = runtimes(entry['value'] if entry else DEFAULTS)
-        runtime = next((r for r in options if r['name'] == record.get('configuration')), None)
-        if runtime is None:
-            raise VqroError('recorded Pi configuration unavailable', 'unavailable')
-        # Reject startup prompts, existing resume flags and unrecognized options.
-        require_fresh('pi', runtime['argv'])
-        account = None
-        binding = record.get('account')
-        if binding is not None:
-            accounts, revision = snapshot(ext)
-            account = next((r for r in accounts if r['id'] == binding.get('account')), None)
-            if revision != binding.get('revision') or account is None or account['runtime'] != 'pi' or selection_problem(account):
-                raise VqroError('recorded account binding unavailable or changed', 'stale')
-            ref = {k: account[k] for k in ('native_provider', 'login_ref', 'secret_ref', 'host') if k in account}
-            if ref != binding.get('ref'):
-                raise VqroError('recorded credential reference changed', 'stale')
-        with ext.cache_lock:
-            backend = dict(ext.providers.get(record['provider']) or {})
-        spawn = (backend.get('capabilities') or {}).get('terminal.spawn')
-        if backend.get('connected') is not True or not isinstance(spawn, dict) or spawn.get('env') is False:
-            raise VqroError('recorded backend cannot spawn required bridge environment', 'unavailable')
-        argv = [*provider_argv(runtime['argv'], account), '--session', native_file]
-        model = record.get('model') or session.get('model') or {}
-        if isinstance(model.get('id'), str):
-            selector = model['id']
-            native_provider = (model.get('native') or {}).get('provider')
-            if account is None and isinstance(native_provider, str) and native_provider:
-                # A launch selector may have resolved outside the configured default provider.
-                # Keep observed provider identity for normal-login restore; bound account aliases
-                # remain owned by the existing provider/account path, including account cutovers.
-                selector = native_provider + '/' + selector
-            argv += ['--model', selector]
-        if isinstance(model.get('effort'), str):
-            argv += ['--thinking', model['effort']]
-        env = environment(account, runtime_environment('pi', runtime))
-        env['VQRO_PRINCIPAL'] = record['principal']
-        params = {'bridge': True, 'provider': record['provider'], 'name': 'pi-restore-' + uuid.uuid4().hex[:12],
-                  'cwd': record['cwd'], 'env': env,
-                  'argv': [*runtime.get('bridge_argv', default_bridge()), '--', *argv]}
+        params = resume_parameters(ext, record)
         # Fence concurrent commands and uncertain spawn replies for this extension life.
         # The generic pass also keeps the durable runtime:session reservation.
         with _launch_lock:

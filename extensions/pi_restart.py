@@ -1,0 +1,341 @@
+"""Confirmed exact-session Pi replacement; no turns, receipt transfer or effect replay.
+
+The launcher owns native execution. Owner-confirmed tickets are process-local;
+only the managed agents extension can consume them later for a waiting bulk job.
+The operational fence survives launcher loss, unlike callback/initiator authority.
+"""
+import copy
+import hashlib
+import json
+import threading
+import time
+import uuid
+
+from agent_launch import launch
+from agent_restore import account_observation, binding_conflicts
+from pi_restore import resume_parameters
+from vqro_ext import VqroError, command_payload
+
+PREFIX = 'doc/agent-restore/views/'
+COMMAND = 'vqro-restart-quiesce'
+LIMIT = 128
+from agent_restart_text import NOTICE, OLDER_RISK
+
+
+def facts(row):
+    return (row.get('data') or {}).get('agent') or {}
+
+
+def idle(row):
+    native = facts(row)
+    return (row.get('available') is True and row.get('state') == 'live' and native.get('lifecycle') == 'live'
+            and native.get('state') == 'idle' and native.get('queue') == [] and native.get('requests') == [])
+
+
+def identity(row):
+    native = facts(row)
+    return {**{key: copy.deepcopy(row.get(key)) for key in ('id', 'host', 'provider', 'instance', 'incarnation', 'principal')},
+            **{key: copy.deepcopy(native.get(key)) for key in ('epoch', 'session', 'tool_principal', 'account')}}
+
+
+class PiRestarts:
+    def __init__(self, pi):
+        self.pi, self.ext = pi, pi.ext
+        self.lock = threading.RLock()
+        self.tickets, self.pending, self.ended = {}, {}, {}
+        self.ext.on_event(self.event)
+        for name, fn, title in [('prepare', self.prepare, 'Prepare an owner-confirmed exact-session restart'),
+                                ('inspect', self.inspect, 'Inspect a waiting exact-session restart'),
+                                ('cancel', self.cancel, 'Cancel an unstarted exact-session restart'),
+                                ('finish', self.finish, 'Finish a delayed observed restart; never spawn or send input'),
+                                ('', self.restart, 'Consume a confirmed exact-session restart ticket')]:
+            self.ext.command('pi.restart' + ('.' + name if name else ''), title)(lambda args, fn=fn: fn(command_payload(args)))
+        self.registered = False
+
+    def owner(self, *, waiting=False):
+        entry = self.ext.vqro.call('workspace.get', {'key': 'doc/principals/owner'})
+        owner = (entry or {}).get('value')
+        caller = self.ext.caller() or {}
+        direct = isinstance(owner, str) and owner not in ('', 'undeclared', 'owner-unset') \
+            and caller.get('principal') == owner and caller.get('initiator') == owner
+        worker = waiting and caller.get('actor') == 'extension:agents' \
+            and caller.get('principal') == 'extension:agents' and caller.get('initiator') == 'extension:agents'
+        if not (direct or worker):
+            raise VqroError('Only the authenticated workspace owner can confirm agent restarts.', 'forbidden')
+        return entry
+
+    def resource(self, rid):
+        rows = self.ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
+        if len(rows) != 1:
+            raise VqroError('Original Pi endpoint is no longer observable; nothing stopped.', 'unavailable')
+        return rows[0]
+
+    def event(self, kind, data=None):
+        if kind != 'resource' or not isinstance(data, dict) or facts(data).get('lifecycle') != 'ended': return
+        with self.lock:
+            for plan in self.tickets.values():
+                if plan['core_epoch'] == self.ext.epoch and identity(data) == plan['source']:
+                    self.ended[plan['source']['id']] = copy.deepcopy(data)
+
+    def exit_source(self, plan):
+        rows = self.ext.vqro.call('resource.list', {'id': plan['source']['id']}).get('resources', [])
+        with self.lock:
+            witnessed = copy.deepcopy(self.ended.get(plan['source']['id']))
+        source = rows[0] if len(rows) == 1 else witnessed if not rows else None
+        if source is None or plan['core_epoch'] != self.ext.epoch or identity(source) != plan['source']:
+            raise VqroError('Exact old Pi exit evidence is unavailable; no replacement started.', 'indeterminate')
+        return source
+
+    def prepare(self, args):
+        owner = self.owner()
+        self.ext.fresh()
+        source = self.resource(args.get('resource'))
+        native = facts(source)
+        view = args.get('view')
+        if not isinstance(view, str) or not view or '/' in view:
+            raise VqroError('Restart requires the original agent pane.', 'invalid')
+        keys = ['view/' + view, PREFIX + view, 'doc/settings/pi', 'doc/settings/accounts']
+        entries = {key: self.ext.vqro.call('workspace.get', {'key': key}) for key in keys}
+        binding = (entries['view/' + view] or {}).get('value') or {}
+        record = (entries[PREFIX + view] or {}).get('value') or {}
+        provider = self.ext.providers.get(source.get('provider')) or {}
+        session = native.get('session') or {}
+        model = session.get('model') or {}
+        guarded = any(row.get('name') == COMMAND for row in native.get('commands') or [] if isinstance(row, dict))
+        older = not guarded and args.get('allow_older') is True and isinstance((native.get('caps') or {}).get('agent.stop'), dict)
+        valid = (source.get('kind') == 'agent' and source.get('available') is True
+                 and native.get('lifecycle') == 'live' and provider.get('role') == 'runtime'
+                 and provider.get('host') == source.get('host') and isinstance((provider.get('capabilities') or {}).get('agent.command'), dict)
+                 and (guarded or older)
+                 and binding.get('owner') == 'agents' and binding.get('kind') == 'panel'
+                 and binding.get('resource') == source['id'] and binding.get('publication_paused') is not True
+                 and record.get('runtime') == 'pi' and record.get('resource') == source['id']
+                 and record.get('host') == source.get('host') and not record.get('account_unknown')
+                 and record.get('session') == session and record.get('model') == model
+                 and record.get('principal') == native.get('tool_principal')
+                 and ((native.get('caps') or {}).get('agent') or {}).get('tool_principal') == 'env'
+                 and isinstance(native.get('epoch'), str) and bool(native['epoch'])
+                 and all(isinstance(value, str) and value and '\0' not in value for value in
+                         (record.get('principal'), session.get('id'), (session.get('native') or {}).get('file'),
+                          record.get('cwd'), model.get('id'), model.get('effort'), (model.get('native') or {}).get('provider')))
+                 and not binding_conflicts(record.get('account'), account_observation(source)))
+        if not valid:
+            raise VqroError('Exact Pi runtime/account/model/session/pane restart evidence is unavailable; not supported yet.', 'unsupported')
+        host = self.resource(source['host'])
+        if host.get('provider') != record.get('provider'):
+            raise VqroError('Recorded execution backend changed; nothing stopped.', 'conflict')
+        # Reject a bad configuration BEFORE stop. Reuse reboot restore's native argv and account checks.
+        params = resume_parameters(self.ext, record)
+        from pi import default_bridge, EXTENSIONS
+        from pi_testing import rpc_testing_launch
+        separator = len(params['argv']) - 1 - params['argv'][::-1].index('--')
+        launcher = params['argv'][:separator]
+        testing, env = rpc_testing_launch(self.ext, EXTENSIONS, launcher, default_bridge(), params['env'])
+        from agent_launch import pi_launch_argv
+        selector = model['id'] if record.get('account') else model['native']['provider'] + '/' + model['id']
+        native_argv = pi_launch_argv(params['argv'][separator + 1:], {'model': selector, 'thinking': model['effort']})
+        params['argv'] = [*launcher, *testing, '--', *native_argv]
+        params['env'] = env
+        with self.lock:
+            if len(self.tickets) >= LIMIT:
+                raise VqroError('Restart confirmation capacity reached; cancel older confirmations.', 'overloaded')
+            ticket = uuid.uuid4().hex
+            self.tickets[ticket] = {'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
+                                    'view': view, 'record': copy.deepcopy(record), 'params': params, 'state': 'prepared',
+                                    'path': 'older runtime' if older else 'native guarded', 'core_epoch': self.ext.epoch}
+        return {'ticket': ticket, 'resource': source['id'], 'view': view, 'state': 'ready' if idle(source) else 'waiting',
+                'path': 'older runtime' if older else 'native guarded', 'notice': NOTICE,
+                **({'risk': OLDER_RISK} if older else {})}
+
+    def current(self, ticket):
+        owner = self.owner(waiting=True)
+        with self.lock:
+            plan = self.tickets.get(ticket)
+            if plan is None or plan['state'] != 'prepared':
+                raise VqroError('Restart ticket is absent, cancelled or already attempted; never replay.', 'conflict')
+            plan = copy.deepcopy(plan)
+        if owner != plan['owner']:
+            raise VqroError('Workspace owner changed; restart cancelled.', 'conflict')
+        for key, expected in plan['entries'].items():
+            if self.ext.vqro.call('workspace.get', {'key': key}) != expected:
+                raise VqroError('Restart configuration or pane changed; nothing stopped.', 'conflict')
+        source = self.resource(plan['source']['id'])
+        if identity(source) != plan['source']:
+            raise VqroError('Native session/account/model or endpoint changed; nothing stopped.', 'conflict')
+        return plan, source
+
+    def inspect(self, args):
+        _, source = self.current(args.get('ticket'))
+        return {'resource': source['id'], 'state': 'ready' if idle(source) else 'waiting'}
+
+    def cancel(self, args):
+        self.owner(waiting=True)
+        with self.lock:
+            plan = self.tickets.get(args.get('ticket'))
+            if plan is not None and plan['state'] == 'prepared':
+                del self.tickets[args['ticket']]
+                return {'state': 'cancelled', 'stopped': False}
+        return {'state': 'already attempted', 'reason': 'Cancellation cannot recall a dispatched native stop.'}
+
+    def fence(self, plan):
+        # One protected domain owned by Pi. Persist BEFORE any native stop; a lost
+        # reply cannot authorize another attempt, including after launcher restart.
+        if not self.registered:
+            self.ext.vqro.call('operational.register', {'name': 'pi-restart'})
+            self.registered = True
+        source = plan['source']
+        key = 'operational/pi-restart/attempts/' + hashlib.sha256(json.dumps(
+            [source[key] for key in ('id', 'provider', 'instance', 'incarnation')], sort_keys=True).encode()).hexdigest()
+        existing = self.ext.vqro.call('operational.get', {'domain': 'pi-restart', 'key': key})
+        if not isinstance(existing, dict) or existing.get('epoch') != self.ext.epoch or 'entry' not in existing:
+            raise VqroError('Restart attempt fence is unavailable in this core epoch; nothing stopped.', 'unavailable')
+        if existing['entry'] is not None:
+            raise VqroError('This physical Pi restart was already attempted; inspect the outcome, never replay.', 'conflict')
+        self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
+            {'op': 'set', 'key': key, 'expect': 0, 'value': {'state': 'attempted', 'source': source, 'view': plan['view']}}],
+            'note': 'pi: exact-session restart attempt; no automatic replay'})
+
+    def complete(self, plan, source, answer, result):
+        if answer.get('outcome') != 'observed' or not answer.get('agent') or answer.get('ready') is False:
+            raise VqroError('Replacement startup is unconfirmed; inspect the host, never replay.', 'indeterminate')
+        native = facts(source)
+        session = native['session']
+        model = session['model']
+        resumed = self.resource(answer['agent'])
+        actual = facts(resumed)
+        actual_session = actual.get('session') or {}
+        actual_model = actual_session.get('model') or {}
+        provider = self.ext.providers.get(resumed.get('provider')) or {}
+        same_model = all(actual_model.get(key) == model.get(key) for key in ('id', 'effort')) and all(
+            (actual_model.get('native') or {}).get(key) == (model.get('native') or {}).get(key) for key in ('provider', 'api'))
+        if (not idle(resumed) or actual_session.get('id') != session['id'] or not same_model
+                or not (actual_session.get('native') or {}).get('file')
+                or actual.get('epoch') in (None, '', native['epoch'])
+                or actual.get('tool_principal') != native['tool_principal']
+                or account_observation(resumed) != account_observation(source)
+                or resumed.get('host') != answer['host'] or provider.get('role') != 'runtime'
+                or provider.get('host') != answer['host']):
+            raise VqroError('Replacement session/account/model/thinking readback did not match; no input sent.', 'indeterminate')
+        result.update(resumed=True, agent=resumed['id'], host=answer['host'], session=actual_session['id'],
+                      model={'id': actual_model['id'], 'provider': (actual_model.get('native') or {}).get('provider'),
+                             'thinking': actual_model['effort']},
+                      account=(plan['record'].get('account') or {}).get('account', 'shared native login'))
+        view = plan['view']
+        saved = plan['entries'][PREFIX + view]
+        binding = plan['entries']['view/' + view]
+        record = dict(plan['record'], resource=resumed['id'], host=answer['host'], session=actual_session,
+                      model=actual_model, notice_parent=None)
+        presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
+                            agent_notice=[{'type': 'text', 'style': 'warn', 'text': NOTICE}])
+        self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'expect': saved['version'], 'value': record},
+                        {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': presentation}],
+                       'pi: exact-session restart in original pane')
+        result.update(state='restarted', bound=True)
+        result.pop('finish_host', None)
+
+    def finish(self, args):
+        owner = self.owner()
+        host = args.get('host')
+        with self.lock:
+            saved = self.pending.get(host)
+            if saved is None: raise VqroError('No delayed restart in this launcher lifetime; inspect the host, never respawn.', 'not_found')
+            plan, source, result = copy.deepcopy(saved)
+        if owner != plan['owner']: raise VqroError('Workspace owner changed; inspect the restart explicitly.', 'conflict')
+        answer = self.ext._agent_launches.finish({'host': host})
+        if answer.get('ready') is False:
+            return dict(result, reason=answer.get('notice', 'Replacement registration is still pending.'))
+        with self.lock:
+            if self.pending.pop(host, None) is None: raise VqroError('Restart finish was already claimed; inspect current binding.', 'conflict')
+        try:
+            self.complete(plan, source, answer, result)
+        except Exception as error:
+            result.update(state='failed', reason=str(error), error=getattr(error, 'kind', 'unknown'))
+        return result
+
+    def restart(self, args):
+        ticket = args.get('ticket')
+        plan, source = self.current(ticket)
+        if plan['path'] == 'older runtime' and args.get('older_confirmed') is not True:
+            raise VqroError('The older-runtime risk requires a separate explicit confirmation for this run.', 'forbidden')
+        if not idle(source):
+            raise VqroError('Pi is busy, queued or native idle is unknown; waiting without stopping.', 'busy')
+        # Revalidate account/runtime/backend before the irreversible one-shot fence.
+        resume_parameters(self.ext, plan['record'])
+        with self.lock:
+            if self.tickets.get(ticket, {}).get('state') != 'prepared':
+                raise VqroError('Restart already attempted; never replay.', 'conflict')
+            self.tickets[ticket]['state'] = 'attempted'
+        result = {'state': 'failed', 'resource': source['id'], 'view': plan['view'], 'stopped': False,
+                  'resumed': False, 'bound': False, 'notice': NOTICE, 'path': plan['path']}
+        try:
+            self.fence(plan)
+            if plan['path'] == 'older runtime':
+                admission = self.ext.invoke('agents.restart.admission', {'resource': source['id']})
+                if admission.get('closed') is not True:
+                    raise VqroError('Local vqro input admission did not close; nothing stopped.', 'unavailable')
+            # The fence write can wait. Recheck the pinned state and idle after it.
+            source = self.resource(source['id'])
+            if identity(source) != plan['source'] or not idle(source):
+                raise VqroError('Pi changed before native stop; nothing stopped.', 'busy')
+            native = facts(source)
+            session = native['session']
+            model = session['model']
+            request = {'session': session['id'], 'file': session['native']['file'],
+                       'provider': model['native']['provider'], 'model': model['id'], 'thinking': model['effort']}
+            result['stop_requested'] = True
+            wire = {'v': 0, 'caps_rev': native['caps']['rev'], 'epoch': native['epoch'], 'guard': {'session': session['id']}}
+            if plan['path'] == 'older runtime':
+                wire['covers'] = ['foreground', 'queued']
+                operation = 'agent.stop'
+            else:
+                wire.update(name=COMMAND, args=json.dumps(request, separators=(',', ':')))
+                operation = 'agent.command'
+            try:
+                stopped = self.ext.vqro.call('resource.invoke', {'resource': source['id'], 'op': operation, 'args': wire})
+            except Exception as error:
+                # Native shutdown can close the RPC before its slash-command ACK.
+                # A separate exact successful exit observation may still prove end;
+                # never resend the command to resolve the missing acknowledgement.
+                result.update(stop_reply='unconfirmed', stop_reply_reason=str(error))
+                stopped = {}
+            if stopped.get('outcome') == 'rejected':
+                result.update(stop_requested=False, stop_reply='rejected')
+                raise VqroError('Native restart admission refused; nothing stopped by this request.', 'busy')
+            if stopped.get('outcome') in ('accepted', 'observed', 'dispatched'):
+                result['stop_reply'] = stopped['outcome']
+            else:
+                result['stop_reply'] = 'unconfirmed'
+            deadline = time.monotonic() + 8
+            while True:
+                ended = self.exit_source(plan)
+                exit_info = ended.get('exit') or {}
+                if facts(ended).get('lifecycle') == 'ended':
+                    if plan['path'] != 'older runtime' and (exit_info.get('success') is not True or type(exit_info.get('code')) is not int or exit_info['code'] != 0):
+                        raise VqroError('Old Pi did not confirm successful shutdown; no replacement started.', 'indeterminate')
+                    result.update(stopped=True, old_exit=copy.deepcopy(exit_info))
+                    break
+                if time.monotonic() >= deadline:
+                    raise VqroError('Old Pi exit remains unconfirmed; no replacement started; never retry automatically.', 'indeterminate')
+                time.sleep(.1)
+            from agent_restore import elsewhere_refusal
+            inventory = self.ext.vqro.call('resource.list', {}).get('resources', [])
+            if elsewhere_refusal(plan['record'], inventory, self.ext.entries):
+                raise VqroError('Another observed native writer uses this session; old Pi stopped but no replacement started.', 'conflict')
+            # No custom presenter can create a new pane. Shared launch observation
+            # still owns exactly one spawn and reports delayed registration honestly.
+            answer = launch(self.ext, plan['params'], brand='Pi restart', initialize_route=self.pi.initialize_request_route,
+                            show_agent=lambda _: {}, show_terminal=lambda _: {}, expected_agents=1)
+            result.update({key: answer[key] for key in ('host', 'agent') if key in answer})
+            if answer.get('outcome') == 'observed' and answer.get('host') and (not answer.get('agent') or answer.get('ready') is False):
+                result['finish_host'] = answer['host']
+                with self.lock:
+                    self.pending[answer['host']] = (copy.deepcopy(plan), copy.deepcopy(source), copy.deepcopy(result))
+                raise VqroError('Old Pi stopped; replacement registration is pending. Finish this restart explicitly; never spawn again.', 'indeterminate')
+            self.complete(plan, source, answer, result)
+        except Exception as error:
+            result.update(reason=str(error), error=getattr(error, 'kind', 'unknown'))
+        finally:
+            with self.lock:
+                self.tickets.pop(ticket, None)
+                self.ended.pop(plan['source']['id'], None)
+        return result

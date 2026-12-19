@@ -1,0 +1,419 @@
+"""Owner-confirmed restart UI and event-driven waiting policy; no input replay.
+
+Runtime launchers own stop/resume. Waiting jobs use their real extension identity,
+not a retained or fabricated owner callback. Inbox transfer is an explicit owner
+finish action when the original callback did not finish it.
+"""
+import copy
+import threading
+import time
+import uuid
+
+from agent_restart_text import NOTICE, OLDER_RISK
+from vqro_ext import VqroError
+from vqro_display import label
+
+LIMIT = 128
+
+
+class AgentRestarts:
+    def __init__(self, ext, *, asynchronous=True, executor=None):
+        self.ext, self.asynchronous = ext, asynchronous
+        self.executor = executor or self.restart_one
+        self.jobs, self.blocked = {}, set()
+        self.lock = threading.RLock()
+        self.admissions = threading.Condition(self.lock)
+        self.in_flight = {}
+        self.wake, self.finished = threading.Event(), threading.Event()
+        self.slots = threading.BoundedSemaphore(8)
+        self.worker_started = False
+        ext.command('agents.restart', 'Restart agent…')(self.single)
+        ext.command('agents.restart_all', 'Restart all agents…')(self.prepare)
+        ext.command('agents.restart.confirm', 'Confirm the listed agent restarts')(self.confirm)
+        ext.command('agents.restart.cancel', 'Cancel waiting agent restarts')(self.cancel)
+        ext.command('agents.restart.report', 'Show the per-agent restart report')(self.report)
+        ext.command('agents.restart.finish', 'Finish an observed delayed restart in its original pane')(self.finish)
+        ext.command('agents.restart.move_inbox', 'Move pending inbox messages to a restarted agent')(self.move_inbox)
+        ext.command('agents.restart.admission', 'Close local UI admission for a Pi restart')(self.admission)
+        ext.contribute({
+            'view/agents-restart-confirm': {'kind': 'panel', 'title': 'Restart agents', 'items': []},
+            'view/agents-restart-report': {'kind': 'panel', 'title': 'Agent restart report', 'items': [
+                {'type': 'text', 'style': 'warn', 'text': 'No restart report in this extension lifetime. Older effects were not replayed; inspect the agents.'}]},
+        }, exclusive=False)
+        ext.publish('settings.page.agents', {'title': 'Agents', 'items': [
+            {'text': 'Restart all agents…', 'command': 'agents.restart_all'},
+            {'type': 'text', 'text': 'One confirmation. Busy agents wait until settled; waiting restarts can be cancelled.'}]})
+        ext.on_event(self.event)
+
+    def owner(self):
+        entry = self.ext.vqro.call('workspace.get', {'key': 'doc/principals/owner'})
+        caller = self.ext.caller() or {}
+        owner = (entry or {}).get('value')
+        if not isinstance(owner, str) or owner in ('', 'undeclared', 'owner-unset') \
+                or caller.get('principal') != owner or caller.get('initiator') != owner:
+            raise VqroError('Only the authenticated workspace owner can confirm agent restarts.', 'forbidden')
+        return entry
+
+    def single(self, args):
+        self.ext.fresh()
+        context = args.get('context') or {}
+        rid, view = args.get('resource') or context.get('resource'), context.get('view')
+        if view and args.get('selected_resource') != args.get('resource'):
+            binding = self.ext.vqro.call('workspace.get', {'key': 'view/' + view})
+            value = (binding or {}).get('value') or {}
+            if value.get('owner') == 'agents': rid = value.get('resource')
+        if not rid:
+            raise VqroError('Choose the agent pane to restart.', 'invalid')
+        return self.prepare(dict(args, resource=rid, **({'view': view} if view else {})))
+
+    def prepare(self, args):
+        owner = self.owner()
+        # Opening a new preview supersedes only earlier unconfirmed previews,
+        # never a confirmed waiting job or an already-dispatched effect.
+        with self.lock:
+            previews = [job['job'] for job in self.jobs.values() if job['state'] == 'confirm']
+        for previous in previews: self.cancel({'job': previous})
+        self.ext.fresh()
+        resources = [row for row in self.ext.resources.values() if row.get('kind') == 'agent'
+                     and (not args.get('resource') or row['id'] == args['resource'])]
+        if len(resources) > LIMIT:
+            raise VqroError('More than 128 agents; select an agent individually. Nothing restarted.', 'too_large')
+        rows = []
+        for resource in sorted(resources, key=lambda row: row['id']):
+            rid = resource['id']
+            row = {'resource': rid, 'label': label(resource.get('name') or rid), 'state': 'skipped'}
+            try:
+                views = [key[5:] for key, entry in self.ext.entries.items() if key.startswith('view/')
+                         and isinstance(entry.get('value'), dict) and entry['value'].get('owner') == 'agents'
+                         and entry['value'].get('resource') == rid
+                         and self.ext.value('doc/agent-restore/views/' + key[5:])]
+                requested = args.get('view')
+                view = requested if requested in views else views[0] if len(views) == 1 else None
+                if view is None:
+                    raise VqroError('Original pane is absent or ambiguous; not supported yet.', 'unsupported')
+                record = self.ext.value('doc/agent-restore/views/' + view) or {}
+                if record.get('runtime') != 'pi':
+                    raise VqroError('Native restart for this runtime is not supported yet.', 'unsupported')
+                plan = self.ext.invoke('pi.restart.prepare', {'resource': rid, 'view': view, 'allow_older': True})
+                row.update(plan, view=view, state='waiting', readiness=plan['state'])
+            except Exception as error:
+                row['reason'] = str(error)
+            rows.append(row)
+        with self.lock:
+            # Keep completed reports bounded; never evict a live job or its tickets.
+            if len(self.jobs) >= 8:
+                done = next((key for key, job in self.jobs.items() if all(row['state'] not in ('waiting', 'restarting') for row in job['agents'])), None)
+                if done: del self.jobs[done]
+                else: raise VqroError('Restart job capacity reached; cancel older jobs first.', 'overloaded')
+            job_id = uuid.uuid4().hex
+            self.jobs[job_id] = {'owner': owner, 'agents': rows, 'state': 'confirm', 'job': job_id}
+        items = [{'type': 'text', 'text': 'Restart the listed agents in their existing panes. No earlier input is replayed.'},
+                 {'type': 'text', 'style': 'warn', 'text': NOTICE},
+                 {'type': 'text', 'text': 'Busy agents wait until settled; cancel waiting work in the report. Later restarts may need an explicit inbox move.'}]
+        for row in rows:
+            items.append({'type': 'text', 'text': row['label'] + ' · ' + row['resource'] + ' · ' + row.get('view', 'no pane')
+                          + ' · ' + (row.get('path', 'native guarded') + ' · ' + row.get('readiness', 'waiting')
+                                     if row['state'] != 'skipped' else 'skipped: ' + row['reason'])})
+        older = [row['resource'] for row in rows if row.get('path') == 'older runtime']
+        if older:
+            items += [{'type': 'text', 'style': 'warn', 'text': 'Older-runtime path: ' + ', '.join(older)},
+                      {'type': 'text', 'style': 'warn', 'text': OLDER_RISK}]
+        confirmation = 'Restart (older runtime)' if older and args.get('resource') else 'Confirm restart' + (' including the listed older runtimes' if older else '')
+        items += [{'text': confirmation,
+                   'command': 'agents.restart.confirm', 'args': {'job': job_id, 'older_confirmed': bool(older)}},
+                  {'text': 'Cancel; restart nothing', 'command': 'agents.restart.cancel', 'args': {'job': job_id}}]
+        self.ext.publish('agents-restart-confirm', {'title': 'Restart agent' if args.get('resource') else 'Restart all agents', 'items': items})
+        return {'job': job_id, 'client': {'popup': {'view': 'agents-restart-confirm', 'width': 100}}}
+
+    def confirm(self, args):
+        owner = self.owner()
+        with self.lock:
+            job = self.jobs.get(args.get('job'))
+            if job is None or job['state'] != 'confirm' or job['owner'] != owner:
+                raise VqroError('Restart confirmation is stale or already used; nothing repeated.', 'conflict')
+            if any(row.get('path') == 'older runtime' for row in job['agents']) and args.get('older_confirmed') is not True:
+                raise VqroError('Confirm the disclosed older-runtime risk for this run.', 'forbidden')
+            job.update(state='confirmed', older_confirmed=args.get('older_confirmed') is True)
+        # Idle work starts in the still-live callback while its owner authority is
+        # valid. Remaining work is event-driven and never borrows that authority.
+        if self.asynchronous:
+            with self.lock:
+                if not self.worker_started:
+                    self.worker_started = True
+                    threading.Thread(target=self.worker, daemon=True, name='agents-restarts').start()
+            self.pump()
+            self.harvest(job['job'])
+            self.wake.set()
+        else:
+            self.pump(in_callback=True)
+        return self.report({'job': job['job']})
+
+    def event(self, kind, _data=None):
+        if kind in ('resource', 'resource.removed', 'entries', 'provider', 'missed'):
+            self.wake.set()
+
+    def worker(self):
+        while True:
+            self.wake.wait()
+            self.wake.clear()
+            self.pump()
+
+    def pump(self, *, in_callback=False):
+        with self.lock:
+            waiting = [(job['job'], row) for job in self.jobs.values() if job['state'] == 'confirmed'
+                       for row in job['agents'] if row['state'] == 'waiting']
+        deadline = self.ext.command_deadline(default_ms=30000) if in_callback and hasattr(self.ext, 'command_deadline') else None
+        for job_id, row in waiting:
+            if deadline is not None and deadline - time.monotonic() < 12:
+                break  # no stop with an exhausted spawn/readback/report budget
+            try:
+                owner = self.ext.vqro.call('workspace.get', {'key': 'doc/principals/owner'})
+                if owner != self.jobs[job_id]['owner']:
+                    raise VqroError('Workspace owner changed; waiting restart cancelled.', 'conflict')
+                readiness = self.ext.invoke('pi.restart.inspect', {'ticket': row['ticket']})
+                if readiness.get('state') != 'ready': continue
+                with self.lock:
+                    if row['state'] != 'waiting': continue
+                    if self.asynchronous and not self.slots.acquire(blocking=False): continue
+                    row.update(state='restarting', in_callback=in_callback, job=job_id,
+                               older_confirmed=self.jobs[job_id].get('older_confirmed', False))
+                    self.blocked.add(row['resource'])
+                if self.asynchronous:
+                    threading.Thread(target=self.run_row, args=(job_id, row), daemon=True, name='agent-restart-' + row['resource']).start()
+                else:
+                    self.run_row(job_id, row)
+            except Exception as error:
+                with self.lock:
+                    if row['state'] == 'waiting': row.update(state='skipped', reason=str(error))
+            self.publish(job_id)
+
+    def run_row(self, job_id, row):
+        try:
+            try:
+                result = self.executor(copy.deepcopy(row))
+            except Exception as error:
+                result = {'state': 'failed', 'reason': str(error), 'error': getattr(error, 'kind', 'unknown')}
+            with self.lock:
+                row.update(result)
+                if not result.get('stop_requested') or result.get('stopped'):
+                    self.blocked.discard(row['resource'])
+            self.publish(job_id)
+        finally:
+            if self.asynchronous: self.slots.release()
+            self.finished.set()
+            self.wake.set()
+
+    def harvest(self, job_id):
+        # Native workers never borrow the owner's proof. While this real callback
+        # is alive, it can finish their exact inbox moves using its own authority.
+        deadline = self.ext.command_deadline(default_ms=30000) if hasattr(self.ext, 'command_deadline') else time.monotonic() + 30
+        deadline = (deadline or time.monotonic() + 30) - 2
+        while time.monotonic() < deadline:
+            self.finished.clear()
+            with self.lock:
+                job = self.jobs[job_id]
+                completed = [row for row in job['agents'] if row.get('resumed') and row.get('inbox_notice')
+                             and 'pending' in row.get('inbox', {}) and not row.get('inbox_move_attempted')]
+                active = any(row['state'] == 'restarting' for row in job['agents'])
+            for row in completed:
+                if deadline - time.monotonic() < 2: break
+                self.owner()
+                self.move_inbox({'job': job_id, 'resource': row['resource']})
+            if not active: return
+            self.finished.wait(max(0, deadline - time.monotonic()))
+
+    def admission(self, args):
+        caller = self.ext.caller() or {}
+        if caller.get('actor') != 'extension:pi': self.owner()
+        rid = args.get('resource')
+        if not isinstance(rid, str): raise VqroError('Exact source resource required.', 'invalid')
+        deadline = self.ext.command_deadline(default_ms=30000) if hasattr(self.ext, 'command_deadline') else None
+        deadline = deadline or time.monotonic() + 30
+        with self.admissions:
+            self.blocked.add(rid)
+            while self.in_flight.get(rid, 0):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise VqroError('Local input is still settling; restarting admission stays closed, nothing stopped.', 'timeout')
+                self.admissions.wait(remaining)
+        return {'closed': True, 'resource': rid}
+
+    def dispatch(self, params):
+        rid = params['resource']
+        with self.admissions:
+            if rid in self.blocked:
+                raise VqroError('Agent is restarting; local input and queue controls are closed.', 'busy')
+            self.in_flight[rid] = self.in_flight.get(rid, 0) + 1
+        try:
+            return self.ext.vqro.call('resource.invoke', params)
+        finally:
+            with self.admissions:
+                self.in_flight[rid] -= 1
+                if not self.in_flight[rid]: self.in_flight.pop(rid)
+                self.admissions.notify_all()
+
+    def restart_one(self, row):
+        # Save pre-stop inbox/identity facts, not authority. The clicking owner
+        # alone can finish handover if this call is running in the worker.
+        from agent_restart_inbox import capture
+        binding = capture(self.ext, row['resource'])
+        result = self.ext.vqro.call('command.invoke', {'name': 'pi.restart', 'deadline_ms': 30000,
+            'args': {'ticket': row['ticket'], 'older_confirmed': row.get('older_confirmed') is True}})
+        result['inbox'] = binding
+        if not result.get('resumed') or not result.get('agent'): return result
+        return self.after_resume(row, result, binding)
+
+    def after_resume(self, row, result, binding):
+        from agent_restart_inbox import finish, pending
+        binding['destination'] = result['agent']
+        try:
+            binding['pending'] = pending(self.ext, row['resource'])
+        except Exception as error:
+            result.update(inbox_error=str(error), inbox_notice='Pending message count is unknown; no inbox messages were moved. Inspect coordination explicitly.')
+            self.pane_notice(row, result)
+            return result
+        result['inbox'] = binding
+        if row.get('in_callback'):
+            try:
+                result['inbox_result'] = finish(self.ext, binding)
+                self.pane_notice(row, result)
+                return result
+            except Exception as error:
+                self.handover_failure(result, error)
+        result.setdefault('inbox_notice', str(len(binding['pending'])) + ' pending messages for ' + row['resource'] + ' were not moved')
+        self.pane_notice(row, result)
+        return result
+
+    @staticmethod
+    def handover_failure(result, error):
+        result['inbox_error'] = str(error)
+        progress = (getattr(error, 'data', None) or {}).get('handover') or {}
+        if progress.get('attempted'):
+            result['inbox_move_attempted'] = True
+            result['inbox_progress'] = progress
+            result['inbox_notice'] = (str(progress['completed']) + ' of ' + str(progress['selected'])
+                + ' pending-message handovers confirmed complete; remaining binding/outcome is unconfirmed. '
+                  'Inspect coordination plans; no automatic retry.')
+
+    def pane_notice(self, row, result):
+        try:
+            binding = self.ext.vqro.call('workspace.get', {'key': 'view/' + row['view']})
+            if (binding or {}).get('value', {}).get('resource') != result.get('agent'):
+                return  # a newer human binding wins
+            items = [{'type': 'text', 'style': 'warn', 'text': NOTICE}]
+            if result.get('inbox_notice'):
+                items.append({'type': 'text', 'style': 'warn', 'text': result['inbox_notice']})
+                if 'pending' in result.get('inbox', {}) and not result.get('inbox_move_attempted'):
+                    items.append({'type': 'button', 'label': 'Move pending messages to this restarted agent',
+                                  'command': 'agents.restart.move_inbox', 'args': {'job': row['job'], 'resource': row['resource']}})
+            self.ext.invoke('agents.bind', {'view': row['view'], 'resource': result['agent'], 'expect': binding['version'],
+                                           'notice_items': items})
+        except Exception as error:
+            result['pane_notice_error'] = str(error)
+
+    def finish(self, args):
+        self.owner()
+        with self.lock:
+            job = self.jobs.get(args.get('job'))
+            row = next((row for row in (job or {}).get('agents', []) if row['resource'] == args.get('resource')), None)
+            if row is None or not row.get('finish_host'):
+                raise VqroError('No delayed restart can be finished here.', 'not_found')
+            host = row['finish_host']
+        result = self.ext.vqro.call('command.invoke', {'name': 'pi.restart.finish', 'deadline_ms': 30000, 'args': {'host': host}})
+        if result.get('resumed') and result.get('agent'):
+            result = self.after_resume(dict(row, in_callback=True), result, row['inbox'])
+        with self.lock:
+            row.update(result)
+            if result.get('state') == 'restarted':
+                row.pop('reason', None)
+                row.pop('error', None)
+            if not result.get('finish_host'): row.pop('finish_host', None)
+        return self.report({'job': args['job']})
+
+    def move_inbox(self, args):
+        self.owner()
+        with self.lock:
+            job = self.jobs.get(args.get('job'))
+            row = next((row for row in (job or {}).get('agents', []) if row['resource'] == args.get('resource')), None)
+            if row is None or not row.get('inbox') or row.get('inbox_move_attempted'):
+                raise VqroError('No unattempted inbox move remains. Inspect coordination state; never replay.', 'conflict')
+            row['inbox_move_attempted'] = True
+        from agent_restart_inbox import finish
+        try:
+            result = finish(self.ext, row['inbox'])
+            with self.lock:
+                row.update(inbox_result=result)
+                row.pop('inbox_notice', None)
+                row.pop('inbox_error', None)
+            self.pane_notice(row, row)
+        except Exception as error:
+            with self.lock: self.handover_failure(row, error)
+            self.pane_notice(row, row)
+        return self.report({'job': args['job']})
+
+    def cancel(self, args):
+        self.owner()
+        with self.lock:
+            job = self.jobs.get(args.get('job'))
+            if job is None: raise VqroError('Restart job is no longer available.', 'not_found')
+            if job['state'] == 'confirm': job['state'] = 'cancelled'
+            tickets = []
+            for row in job['agents']:
+                if row['state'] == 'waiting' and (not args.get('resource') or row['resource'] == args['resource']):
+                    row.update(state='skipped', reason='Waiting restart cancelled; nothing stopped.')
+                    tickets.append(row['ticket'])
+        for ticket in tickets:
+            try: self.ext.invoke('pi.restart.cancel', {'ticket': ticket})
+            except VqroError: pass  # no stop can be dispatched from this cancelled row
+        return self.report({'job': job['job']})
+
+    def publish(self, job_id):
+        with self.lock:
+            job = copy.deepcopy(self.jobs[job_id])
+        items = [{'type': 'text', 'style': 'warn', 'text': NOTICE}]
+        for row in job['agents']:
+            items.append({'type': 'text', 'text': row['label'] + ' · ' + row['resource'] + ': ' + row['state']
+                          + (' (' + row['path'] + ')' if row.get('path') else '')
+                          + (' — ' + row['reason'] if row.get('reason') else '')})
+            if 'stop_requested' in row or row.get('stopped'):
+                items.append({'type': 'text', 'text': 'Stop reply: ' + row.get('stop_reply', 'not observed')
+                    + '; old native exit: ' + ('observed ' + str(row.get('old_exit', {})) if row.get('stopped') else 'not confirmed')
+                    + '; same-session readback: ' + ('confirmed' if row.get('resumed') else 'not confirmed')
+                    + '; original pane: ' + ('bound' if row.get('bound') else 'not rebound')})
+            if row.get('model'):
+                model = row['model']
+                items.append({'type': 'text', 'text': 'Observed model: ' + str(model.get('provider')) + '/' + str(model.get('id'))
+                    + '; thinking: ' + str(model.get('thinking')) + '; account context: ' + str(row.get('account'))})
+            if row.get('finish_host'):
+                items.append({'text': 'Finish this observed restart (no new spawn)', 'command': 'agents.restart.finish',
+                              'args': {'job': job_id, 'resource': row['resource']}})
+            if row.get('inbox_notice'):
+                items.append({'type': 'text', 'style': 'warn', 'text': row['inbox_notice']})
+                if 'pending' in row.get('inbox', {}) and not row.get('inbox_move_attempted'):
+                    items.append({'text': 'Move ' + str(len(row['inbox']['pending'])) + ' pending messages to the restarted agent',
+                                  'command': 'agents.restart.move_inbox', 'args': {'job': job_id, 'resource': row['resource']}})
+            if row.get('inbox_error'):
+                items.append({'type': 'text', 'style': 'warn', 'text': 'Inbox binding/move unconfirmed: ' + row['inbox_error']})
+            if row['state'] == 'waiting':
+                items.append({'text': 'Cancel waiting restart for ' + row['label'], 'command': 'agents.restart.cancel',
+                              'args': {'job': job_id, 'resource': row['resource']}})
+            elif row['state'] == 'restarting':
+                items.append({'type': 'text', 'text': 'Native stop/resume may already be dispatched; cancellation cannot recall it.'})
+        items.append({'text': 'Cancel all waiting restarts', 'command': 'agents.restart.cancel', 'args': {'job': job_id}})
+        with self.lock:
+            others = [(key, other['state']) for key, other in self.jobs.items() if key != job_id]
+        for key, state in others:
+            items.append({'text': 'Another restart report (' + state + ')', 'command': 'agents.restart.report', 'args': {'job': key}})
+        self.ext.publish('agents-restart-report', {'title': 'Agent restart report', 'items': items})
+        return job
+
+    def report(self, args):
+        self.owner()
+        job_id = args.get('job')
+        if job_id is None:
+            with self.lock: job_id = next(reversed(self.jobs), None)
+        if job_id not in self.jobs: raise VqroError('No restart report in this extension lifetime.', 'not_found')
+        job = self.publish(job_id)
+        # Tickets are launcher-local references, not a public report field.
+        agents = [{key: value for key, value in row.items() if key not in ('ticket', 'inbox')} for row in job['agents']]
+        return {'job': job_id, 'agents': agents, 'client': {'popup': {'view': 'agents-restart-report', 'width': 100}}}

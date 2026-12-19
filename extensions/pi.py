@@ -8,7 +8,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError, command_payload
-from pi_testing import testing_notice, testing_environment, rpc_testing_args
+from pi_testing import testing_notice, rpc_testing_launch
 from pi_restore import restore as restore_pi
 from vqro_display import label
 from vqro_placement import prepare as prepare_placement, forwarded
@@ -57,6 +57,8 @@ class Pi:
             "view/pi-runtimes": {"kind": "panel", "title": "Pi runtimes", "items": []},
             "view/pi-settings": {"kind": "panel", "title": "Pi runtime settings", "items": []},
         })
+        from pi_restart import PiRestarts
+        self.restarts = PiRestarts(self)
 
     def guarded(self, fn):
         def command(args):
@@ -90,20 +92,7 @@ class Pi:
         # The local isolated launcher locates its installed package itself. Neither it nor
         # a configured host launcher injects a module path into the agent environment.
         env = account_environment(account, runtime_environment('pi', runtime))
-        testing = []
-        if len(launcher) >= 3 and launcher[-1] == default_bridge()[-1] and "-I" in launcher[1:-1]:
-            testing = rpc_testing_args(EXTENSIONS, self.ext)
-        else:
-            testing_notice(self.ext, "testing plugin unsupported for configured RPC launcher; launching without testing hooks (NOT VERIFIED)")
-        selectors = {key: value for key, value in testing_environment(self.ext, EXTENSIONS).items()
-                     if key in ("VQRO_TESTING_SOCKET", "VQRO_TESTING_STATE_DIR")}
-        for key in ("VQRO_TESTING_SOCKET", "VQRO_TESTING_STATE_DIR"):
-            env.pop(key, None)  # A configured/ambient selector is not managed binding evidence.
-        if testing and len(selectors) == 2:
-            env.update(selectors)
-        elif testing:
-            testing = []
-            testing_notice(self.ext, "testing plugin unavailable: managed socket/state selectors missing; launching without testing hooks (NOT VERIFIED)")
+        testing, env = rpc_testing_launch(self.ext, EXTENSIONS, launcher, default_bridge(), env)
         # A new agent owns its own logical work, not its launching TUI's undo scope.
         env.setdefault("VQRO_PRINCIPAL", "p:"+uuid.uuid4().hex)
         params = {"bridge": True, "name": "pi-bridge-"+uuid.uuid4().hex[:12], "argv": [*launcher, *testing, "--", *native_argv], "env": env}

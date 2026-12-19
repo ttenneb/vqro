@@ -41,6 +41,26 @@ def rpc_testing_args(extensions_dir, ext=None):
     return []
 
 
+def rpc_testing_launch(ext, extensions_dir, launcher, default_launcher, env):
+    """Select current installed testing assets for either a new launch or an exact resume."""
+    env = dict(env)
+    testing = []
+    if len(launcher) >= 3 and launcher[-1] == default_launcher[-1] and '-I' in launcher[1:-1]:
+        testing = rpc_testing_args(extensions_dir, ext)
+    else:
+        testing_notice(ext, 'testing plugin unsupported for configured RPC launcher; launching without testing hooks (NOT VERIFIED)')
+    selectors = {key: value for key, value in testing_environment(ext, extensions_dir).items()
+                 if key in ('VQRO_TESTING_SOCKET', 'VQRO_TESTING_STATE_DIR')}
+    for key in ('VQRO_TESTING_SOCKET', 'VQRO_TESTING_STATE_DIR'):
+        env.pop(key, None)
+    if testing and len(selectors) == 2:
+        env.update(selectors)
+    elif testing:
+        testing = []
+        testing_notice(ext, 'testing plugin unavailable: managed socket/state selectors missing; launching without testing hooks (NOT VERIFIED)')
+    return testing, env
+
+
 def testing_notice(ext, message):
     """A per-extension-lifetime notice, never a native launch veto."""
     if ext is not None and not getattr(ext, "_testing_unavailable_notified", False):
