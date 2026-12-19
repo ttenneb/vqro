@@ -16,6 +16,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError
 from coordination_policy import Policy, PolicyError, OWNER, GRANTS, MEMBERS, NAMES, MEMBERSHIP_REVISION, TERMINALS
+from agent_notices_setup import CONFIG, RESTORE
 
 MAX_ARMS = 32
 MAX_QUEUE = 32
@@ -63,6 +64,8 @@ class AgentNotices:
         for name in ('arm', 'disarm', 'status'):
             ext.command('agent-notices.' + name, 'Optional runtime notice: ' + name)(getattr(self, name))
         ext.on_event(self.on_event)
+        from agent_notices_auto import AutomaticNotices
+        self.auto = AutomaticNotices(self)
 
     def capture(self):
         with self.ext.cache_lock:
@@ -82,7 +85,7 @@ class AgentNotices:
                 row['_notice_core_epoch'] = self.ext.epoch
                 resources[rid] = row
             entries = {key: copy.deepcopy(value) for key, value in self.ext.entries.items()
-                       if key in (OWNER, MEMBERSHIP_REVISION) or key.startswith((GRANTS, MEMBERS, NAMES, TERMINALS))}
+                       if key in (OWNER, MEMBERSHIP_REVISION) or key.startswith((GRANTS, MEMBERS, NAMES, TERMINALS, CONFIG, RESTORE))}
             return resources, entries
 
     def authorize(self, target, resources, entries):
@@ -111,11 +114,16 @@ class AgentNotices:
                 or set(to) != {'agent', 'incarnation', 'session'}
                 or any(not isinstance(to[key], str) or len(to[key].encode()) > 128 for key in to)):
             raise VqroError('to must pin agent, incarnation and session', 'invalid')
-        # Arming reloads the entire SDK cache and advances its event watermark.
-        # Fence EVERY existing arm across that snapshot, not just the new source.
+        resources, entries = self.capture()
+        self.authorize(to['agent'], resources, entries)
+        resources, entries = self.refresh_cut()
+        self.authorize(to['agent'], resources, entries)
+        return self.activate(args, resources, entries)
+
+    def refresh_cut(self):
+        # EVERY cache refresh advances the SDK event watermark. Baseline all arms,
+        # including unrelated sources, before any future live event can offer.
         with self.lock:
-            resources, entries = self.capture()
-            self.authorize(to['agent'], resources, entries)
             if getattr(self.ext, 'degraded', None):
                 self.skip_gap()
                 raise VqroError('notice skipped: event stream gap; re-arm after recovery', 'unavailable')
@@ -133,11 +141,16 @@ class AgentNotices:
                         arm['outcome'] = 'snapshot baseline advanced; pending observations skipped; no replay'
                     except VqroError as error:
                         arm.update(active=False, outcome=error.kind + ': ' + str(error))
+                return resources, entries
             except Exception:
                 self.skip_gap()
                 raise
+
+    def activate(self, args, resources, entries):
+        # Manual commands authorize their caller; automatic policy reaches this
+        # only through recorded parent/preference configuration, never impersonation.
+        to = args['to']
         source, target = resources.get(args['agent'], {}), resources.get(to['agent'], {})
-        self.authorize(to['agent'], resources, entries)
         source_pin, target_pin = pin(source), pin(target)
         if (to['incarnation'], to['session']) != (target_pin[1], target_pin[5]):
             raise VqroError('parent address changed', 'conflict')
@@ -197,7 +210,10 @@ class AgentNotices:
                     continue
                 result.append({'agent': rid, 'to': copy.deepcopy(arm['to']), 'active': arm['active'],
                                'after_seq': arm['seq'], 'outcome': arm['outcome']})
-        return {'arms': result, 'capacity': MAX_ARMS, 'queued': len(self.queue), 'persistent': False}
+        return {'arms': result, 'agents': {rid: self.auto.detail(rid) for rid in self.auto.states
+                                          if args.get('agent') in (None, rid)},
+                'capacity': MAX_ARMS, 'queued': len(self.queue), 'persistent': False,
+                'preferences_persistent': True}
 
     def valid(self, rid, arm, resources):
         return (pin(resources.get(rid, {})) == arm['source']
@@ -206,17 +222,26 @@ class AgentNotices:
     def skip_gap(self):
         """Idempotent status notice, even before the SDK can deliver its missed callback."""
         self.queue.clear()
-        for arm in self.arms.values():
+        for rid, arm in self.arms.items():
             if arm['active']:
-                arm.update(active=False, outcome='notice skipped: event stream gap; re-arm explicitly')
+                arm.update(active=False, outcome='notice skipped: event stream gap; awaiting fresh baseline')
+                if hasattr(self, 'auto'):
+                    self.auto.log('notice skipped: event stream gap', rid)
+        if hasattr(self, 'auto'):
+            self.auto.publish()
 
     def on_event(self, kind, data):
+        if kind == 'entries':
+            self.auto.reconcile('configuration changed')
+            return
         if kind not in ('resource', 'resource.removed', 'provider', 'missed'):
             return
         resources, _ = self.capture()
         with self.lock:
             if kind == 'missed' or getattr(self.ext, 'degraded', None):
                 self.skip_gap()
+                if kind == 'missed' and not getattr(self.ext, 'degraded', None):
+                    self.auto.reconcile('event stream gap', force=True)
                 return
             for rid, arm in self.arms.items():
                 if not arm['active']:
@@ -241,6 +266,7 @@ class AgentNotices:
                     self.wake.set()
                 except VqroError as error:
                     arm.update(active=False, outcome=error.kind + ': ' + str(error))
+        self.auto.reconcile('live resource identity changed')
 
     def pump(self):
         # Only called by the single autonomous worker, never from command context.
@@ -285,6 +311,7 @@ class AgentNotices:
                     arm.update(active=False, outcome={'state': getattr(error, 'kind', 'unknown'),
                                'op': arm['outcome'].get('op') if isinstance(arm['outcome'], dict) else None,
                                'meaning': 'no retry; inspect original operation; re-arm discards history'})
+                self.auto.publish()
 
     def run_worker(self):
         while True:
@@ -296,7 +323,10 @@ class AgentNotices:
 def main():
     ext = Extension('agent-notices', event_types=['entries', 'resource', 'resource.removed', 'provider'])
     service = AgentNotices(ext)
-    ext.run(on_ready=lambda: threading.Thread(target=service.run_worker, daemon=True, name='agent-notices').start())
+    def ready():
+        service.auto.start()
+        threading.Thread(target=service.run_worker, daemon=True, name='agent-notices').start()
+    ext.run(on_ready=ready)
 
 
 if __name__ == '__main__':

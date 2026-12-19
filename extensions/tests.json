@@ -19,7 +19,7 @@
       "tests/test_coordination_requests.py"
     ],
     "session-observer": ["tests/test_session_observer_policy.py", "tests/test_session_observer_consumer.py", "tests/agent_fixture.py"],
-    "agent-notices": ["tests/test_agent_notices.py", "tests/test_agent_notices_setup.py", "tests/test_agent_notices_launch.py", "tests/agent_fixture.py"],
+    "agent-notices": ["tests/test_agent_notices.py", "tests/test_agent_notices_setup.py", "tests/test_agent_notices_launch.py", "tests/test_agent_notices_auto.py", "tests/agent_fixture.py"],
     "agents": ["tests/test_agents.py", "tests/agent_fixture.py"],
     "agent-restore": ["tests/test_agent_restore.py", "tests/test_agent_restore_handback.py", "tests/agent_fixture.py"],
     "pi": ["tests/test_pi.py", "tests/agent_fixture.py"],
