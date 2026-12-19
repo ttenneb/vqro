@@ -431,10 +431,11 @@ async fn next_input(
 ) -> Result<UiInput> {
     Ok(tokio::select! {
         biased;
+        // A due local animation tick must not sit behind an indefinitely nonempty wheel queue.
+        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.spinner.deadline.unwrap_or_else(std::time::Instant::now))), if app.spinner.deadline.is_some() => UiInput::Spinner,
         Some(ev) = keys.recv() => UiInput::Key(ev),
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(redraw.unwrap_or_else(std::time::Instant::now))), if redraw.is_some() => UiInput::Frame,
         result = async { reconnecting.as_mut().unwrap().await }, if reconnecting.is_some() => UiInput::Reconnected(result?),
-        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.spinner.deadline.unwrap_or_else(std::time::Instant::now))), if app.spinner.deadline.is_some() => UiInput::Spinner,
         // An absolute deadline ahead of incoming events cannot be reset/starved by a storm.
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.retry_snapshot.unwrap_or_else(std::time::Instant::now))), if app.retry_snapshot.is_some() => UiInput::Tick,
         Some(m) = messages.recv() => UiInput::Message(m),

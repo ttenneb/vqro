@@ -180,7 +180,7 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
             + usize::from(message && frame) + usize::from(!inline_fold(&r.item) && fold_label(&r.item, total, open).is_some());
         return height.clamp(1, u16::MAX as usize) as u16;
     }
-    if kind(&r.item) == "text" {
+    if kind(&r.item) == "text" && (r.item["format"] == "markdown" || r.item["wrap"] == true) {
         return body_lines(r, text_layout(r, width).width).len().clamp(1, u16::MAX as usize) as u16;
     }
     lines(&r.item, width, icons)
@@ -1052,7 +1052,7 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     // Paint first, then patch each text span so markdown styles cannot punch holes in the fill.
     // Eligibility uses the whole laid-out body, before folding or viewport clipping.
     // Genuinely one-line bodies keep their original span-only selection.
-    if selected && kind(&r.item) == "text" && body_lines(r, text.width).len() > 1 { buf.set_style(row, pal.selected()); }
+    if selected && kind(&r.item) == "text" && (r.item["format"] == "markdown" || r.item["wrap"] == true) && body_lines(r, text.width).len() > 1 { buf.set_style(row, pal.selected()); }
     draw_row_inner(buf, row, r, selected, chip, i, skip, hits, pal, icons, comp, open);
     let item = &r.item;
     let kind = kind(item);
@@ -1080,7 +1080,7 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
     let joins = if kind == "text" && item["wrap"] == true && item["format"] != "markdown" {
         super::panel_selection::wrapped_joins(item["text"].as_str().unwrap_or(""), text.width)
     } else { Vec::new() };
-    let drawn = if kind == "text" {
+    let drawn = if kind == "text" && (item["format"] == "markdown" || item["wrap"] == true) {
         body_lines(r, text.width).len().min(u16::MAX as usize) as u16
     } else { lines(item, row.width, icons) };
     for dy in 0..row.height.min(drawn.saturating_sub(skip)) {
@@ -1179,9 +1179,13 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
             let style=if selected {pal.selected()}else if item["style"].is_string(){text_style(item,pal)}else{pal.style(Some("muted"))};
             if selectable(item) || passive_text(item) { hits.rows.push((row, i)); }
             let layout = text_layout(r, row.width);
-            let lines=body_lines(r,layout.width);
-            for (dy,line) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){
-                if let Some((text, _)) = line.first() { buf.set_string(row.x+layout.indent+layout.marker,y+dy as u16,truncate(text,layout.width as usize),style); }
+            if item["wrap"] == true {
+                let lines=body_lines(r,layout.width);
+                for (dy,line) in lines.iter().skip(skip as usize).take(row.height as usize).enumerate(){
+                    if let Some((text, _)) = line.first() { buf.set_string(row.x+layout.indent+layout.marker,y+dy as u16,truncate(text,layout.width as usize),style); }
+                }
+            } else if skip == 0 {
+                buf.set_string(row.x+layout.indent+layout.marker,y,truncate(text,layout.width as usize),style);
             }
         },
         k => {
