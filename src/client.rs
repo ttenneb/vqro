@@ -132,9 +132,13 @@ pub async fn ensure_core() -> Result<()> {
 }
 
 
-/// Kept separate so exit/reaping can be tested with an owned inert process, never a live core.
-fn spawn_core_process(mut command: std::process::Command) -> std::io::Result<u32> {
-    Ok(command.spawn()?.id())
+/// The client can outlive several installed cores. Process-group/console detachment does not
+/// release its obligation to wait: retain the handle on a nonblocking task until that core exits.
+fn spawn_core_process(command: std::process::Command) -> std::io::Result<u32> {
+    let mut child = tokio::process::Command::from(command).spawn()?;
+    let pid = child.id().expect("newly spawned core has a process id");
+    tokio::spawn(async move { let _ = child.wait().await; });
+    Ok(pid)
 }
 
 /// Installed path, not the running inode: Linux appends ` (deleted)` after atomic replacement.
