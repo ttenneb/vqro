@@ -120,6 +120,36 @@ class QualificationTests(unittest.TestCase):
         affected = release.qualification(ROOT, '0a3d2941', '92e72e15')
         self.assertIn('agents', affected)
 
+    def test_historical_pair_ignores_later_head_install_map_sources(self):
+        self.put('extensions/one.py', 'import shared\n# candidate\n')
+        candidate = self.commit()
+        mapping = json.loads((self.root / release.packages.MAP).read_bytes())
+        mapping['files'].append({'source': 'extensions/later.py', 'destination': 'later.py'})
+        self.put(release.packages.MAP, json.dumps(mapping))
+        self.put('extensions/later.py', '# added only after the historical pair\n')
+        self.commit()
+        self.assertEqual(set(release.qualification(self.root, self.base, candidate)), {'one'})
+
+    def test_historical_pair_validates_new_tests_not_later_head_tests(self):
+        self.put('extensions/tests.json', json.dumps({'suites': {'one': ['tests/test_one.py']}}))
+        self.put('tests/test_one.py', '# baseline\n')
+        self.base = self.commit()
+        self.put('tests/test_one.py', '# candidate test\n')
+        candidate = self.commit()
+        self.put('extensions/tests.json', json.dumps({'suites': {'not-a-bundled-owner': ['tests/test_later.py']}}))
+        self.put('tests/test_later.py', '# later metadata must not be inspected\n')
+        self.commit()
+        self.assertEqual(set(release.qualification(self.root, self.base, candidate)), {'one'})
+
+    def test_historical_pair_uses_new_defaults_not_later_head_defaults(self):
+        self.put('extensions/one.py', 'import shared\n# candidate\n')
+        candidate = self.commit()
+        defaults = json.loads((self.root / 'extensions/defaults.json').read_bytes())
+        defaults['extensions'][0]['argv'] = ['python3', 'two.py']
+        self.put('extensions/defaults.json', json.dumps(defaults))
+        self.commit()
+        self.assertEqual(set(release.qualification(self.root, self.base, candidate)), {'one'})
+
     def test_dynamic_dependency_refuses(self):
         self.put('extensions/one.py', 'exec("import shared")\n')
         with self.assertRaisesRegex(release.Refused, 'dynamic'):
