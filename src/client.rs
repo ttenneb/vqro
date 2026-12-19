@@ -136,14 +136,35 @@ pub async fn ensure_core() -> Result<()> {
 }
 
 
-/// The client can outlive several installed cores. Process-group/console detachment does not
-/// release its obligation to wait: retain the handle on a nonblocking task until that core exits.
+/// Internal launch boundary, also exercised across exec by the inert-process integration test.
+/// Unix waits only for a short-lived intermediate: the core is never a child of the TUI,
+/// including when the TUI execs a new image. Windows process handles do not create zombies.
 #[doc(hidden)]
-pub async fn spawn_core_process(command: std::process::Command, _intermediate: std::process::Command) -> std::io::Result<u32> {
-    let mut child = tokio::process::Command::from(command).spawn()?;
-    let pid = child.id().expect("newly spawned core has a process id");
-    tokio::spawn(async move { let _ = child.wait().await; });
-    Ok(pid)
+pub async fn spawn_core_process(command: std::process::Command, intermediate: std::process::Command) -> std::io::Result<u32> {
+    #[cfg(unix)] {
+        drop(command);
+        let mut child = tokio::process::Command::from(intermediate).spawn()?;
+        let pid = child.id().expect("newly spawned intermediate has a process id");
+        let status = child.wait().await?;
+        if !status.success() { return Err(std::io::Error::other(format!("core launch intermediate exited with {status}; see serve.log"))); }
+        Ok(pid)
+    }
+    #[cfg(not(unix))] {
+        let _ = intermediate;
+        let mut command = command;
+        Ok(command.spawn()?.id())
+    }
+}
+
+/// Internal Unix intermediate. Stdio/environment are already selected by the caller; arguments
+/// remain literal OS strings, never shell code. Its caller waits for this process before exec.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn run_detached(argv: Vec<std::ffi::OsString>) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let (program, args) = argv.split_first().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing detached program"))?;
+    std::process::Command::new(program).args(args).process_group(0).spawn()?;
+    Ok(()) // Exit now: init/the session subreaper owns the core before the TUI can exec.
 }
 
 /// Installed path, not the running inode: Linux appends ` (deleted)` after atomic replacement.

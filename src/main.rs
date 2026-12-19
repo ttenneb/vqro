@@ -14,6 +14,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    #[cfg(unix)]
+    #[command(name = "__detach", hide = true)]
+    Detach {
+        #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
+        argv: Vec<std::ffi::OsString>,
+    },
     /// Run the core.
     Serve {
         /// Start with all extensions stopped.
@@ -86,6 +92,8 @@ async fn main() -> Result<()> {
 
 async fn run() -> Result<()> {
     match Cli::parse().cmd {
+        #[cfg(unix)]
+        Cmd::Detach { argv } => Ok(client::run_detached(argv)?),
         Cmd::Serve { safe, fake } => serve(safe, fake).await,
         Cmd::Tui => {
             client::ensure_core().await?;
