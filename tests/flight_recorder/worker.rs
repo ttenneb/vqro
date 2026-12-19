@@ -23,7 +23,8 @@ async fn transaction_returns_before_the_actual_recorder_file_append_is_released(
     let (release_tx, release_rx) = mpsc::channel();
     let (written_tx, written_rx) = mpsc::channel();
     let mut first = true;
-    core.lock().unwrap().recorder = Recorder::test_writer(&epoch, move |bytes| {
+    let (initialize, start) = mpsc::channel();
+    core.lock().unwrap().recorder = Recorder::test_paused_writer(&epoch, start, move |bytes| {
         if first {
             first = false;
             entered_tx.send(()).unwrap();
@@ -43,6 +44,7 @@ async fn transaction_returns_before_the_actual_recorder_file_append_is_released(
             .recorder
             .offer(Event::new(Kind::SlowStep), "core", "system")
     );
+    initialize.send(()).unwrap();
     entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(!disk_path.exists(), "append is still behind its barrier");
     let (peer, _incoming, _) = client::connect_as(&socket, "recorder-barrier", "fixture-principal")
@@ -112,6 +114,34 @@ fn small_cap_rotation_and_pruning_preserve_private_bounded_generations() {
         }
         assert!(generations <= 4);
     }
+    let retained_sequences = |name: &str| -> Vec<u64> {
+        assert!(root.path().join(name).is_file(),"rotation must positively retain generation {name}");
+        std::fs::read(root.path().join(name))
+            .unwrap()
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let record: Value = serde_json::from_slice(line).unwrap();
+                record["event_id"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit_once(':')
+                    .unwrap()
+                    .1
+                    .parse()
+                    .unwrap()
+            })
+            .collect()
+    };
+    assert_eq!(retained_sequences("events.jsonl.3"), vec![13, 14]);
+    assert_eq!(retained_sequences("events.jsonl.2"), vec![15, 16]);
+    assert_eq!(retained_sequences("events.jsonl.1"), vec![17, 18]);
+    assert_eq!(retained_sequences("events.jsonl"), vec![19, 20]);
+    assert_eq!(
+        std::fs::read_dir(root.path()).unwrap().count(),
+        5,
+        "four positively observed generations plus stable lock"
+    );
     for name in FILE_NAMES {
         let path = root.path().join(name);
         if path.exists() {

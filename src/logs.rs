@@ -434,6 +434,9 @@ impl Filter {
 }
 
 #[cfg(test)]
+#[path = "../tests/flight_recorder/admission.rs"]
+mod integrated_admission_tests;
+#[cfg(test)]
 #[path = "logs_review_tests.rs"]
 mod review_tests;
 #[cfg(test)]

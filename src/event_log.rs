@@ -224,6 +224,19 @@ impl Recorder {
         queue.records_rate.tokens-=1.0;queue.bytes_rate.tokens-=bytes as f64;
         queue.records.push_back(record);i.queued.store(queue.records.len() as u64,Ordering::Relaxed);drop(queue);i.wake.notify_one();true
     }
+    #[cfg(test)] pub(crate) fn test_paused_disk(root:&Path,epoch:&str,start:std::sync::mpsc::Receiver<()>,written:std::sync::mpsc::Sender<Value>)->Self {
+        let root=root.to_path_buf();
+        Self::spawn(epoch,true,move || {
+            start.recv().map_err(|_|io::Error::other("fixture cancelled"))?;
+            let mut disk=Disk::open(&root,FILE_BYTES,now_ms())?;
+            Ok(Box::new(move |bytes:&[u8]| {
+                if bytes.is_empty(){return disk.maintain_if_due(now_ms());}
+                let record:Value=serde_json::from_slice(bytes)?;
+                disk.append(bytes,record["received_unix_ms"].as_u64().unwrap())?;
+                let _=written.send(record);Ok(())
+            }) as Writer)
+        })
+    }
     #[cfg(test)] pub(crate) fn test_writer(epoch:&str,write:impl FnMut(&[u8])->io::Result<()>+Send+'static)->Self {Self::spawn(epoch,true,move ||Ok(Box::new(write)))}
     #[cfg(test)] pub(crate) fn test_paused_writer(epoch:&str,start:std::sync::mpsc::Receiver<()>,write:impl FnMut(&[u8])->io::Result<()>+Send+'static)->Self {
         Self::spawn(epoch,true,move || {start.recv().map_err(|_|io::Error::other("fixture cancelled"))?;Ok(Box::new(write))})

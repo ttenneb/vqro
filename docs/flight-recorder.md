@@ -149,18 +149,27 @@ inherited `HERDR_*` variables; serialize shared Cargo targets with their lock):
 
 ```sh
 env -i HOME="$HOME" PATH="$PATH" cargo test --lib event_log::integrated_worker_tests
+env -i HOME="$HOME" PATH="$PATH" cargo test --lib logs::integrated_admission_tests
 env -i HOME="$HOME" PATH="$PATH" cargo test --test flight_recorder_smoke
 ```
 
 `tests/flight_recorder_smoke.rs` starts only a fresh fake core with empty extension
-catalogue and private endpoint, home, runtime and state roots. It observes a transaction,
-fake effect, real fixture-extension start/exit and `logs.emit` through the actual
-file writer and CLI, including live following and time/id/kind filters. Its child
-fixture exercises the actual bridge/client timing workers, not a copied log line.
-A denied diagnostic payload and planted transaction key/value/path/note must be
-absent from **every diagnostic/output file**, while remaining present in the
-**authoritative workspace store/history**. The new recorder/bridge permission
-checks and the older client sink's private-root confinement are separate claims.
+catalogue and private endpoint, home, runtime and state roots. Domain outcomes and
+extension readiness/exit come from RPC/native evidence, not assumed diagnostic
+admission. CLI queries inspect whatever best-effort records were retained; they do
+not require a once-off producer offer to succeed. Its subprocess child exercises
+actual bridge/client timing workers, and the real CLI follows their complete
+persisted legacy lines. A denied diagnostic payload and planted transaction
+key/value/path/note must be absent from **every diagnostic/output file**, while
+remaining present in the **authoritative workspace store/history**. New
+recorder/bridge permission checks and older client sink confinement are separate.
+
+`tests/flight_recorder/admission.rs` supplies positive structured-event coverage:
+a fresh in-process core uses one async producer thread and a paused real Disk
+worker. All domain operations run once, zero drops/suppression is asserted before
+worker release, then actual transaction/effect/extension start/exit/`logs.emit`
+records reach disk and the reader follows and filters them by time/id/kind.
+This fixture uses only cfg(test) helpers, never a production test RPC or replay.
 
 `tests/flight_recorder/worker.rs` is included only in library tests. It places the
 actual recorder file append behind an explicit channel barrier, observes a real
