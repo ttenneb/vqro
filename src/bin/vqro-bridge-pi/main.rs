@@ -14,6 +14,7 @@ mod views;
 mod origins;
 mod startup;
 mod testing;
+mod termination;
 mod account_alias;
 #[cfg(test)]
 mod error_episode_tests;
@@ -98,7 +99,13 @@ fn controlled(mut argv:Vec<String>)->Result<Vec<String>> {
     Ok(argv)
 }
 #[tokio::main(flavor="current_thread")]
-async fn main()->Result<()> {
+async fn main()->std::process::ExitCode {
+    match run().await {
+        Ok(code)=>code,
+        Err(error)=>{eprintln!("Error: {error}");std::process::ExitCode::FAILURE}
+    }
+}
+async fn run()->Result<std::process::ExitCode> {
     let args=Args::parse();
     let endpoint=std::env::var("VQRO_SOCKET").context("VQRO_SOCKET is required")?;
     let token=std::env::var("VQRO_BRIDGE_TOKEN").context("runtime bootstrap credential is required")?;
@@ -131,7 +138,9 @@ async fn main()->Result<()> {
     let shared=Arc::new(Shared {agent:Mutex::new(agent),fallback:panel::Fallback::tty(),connected:std::sync::atomic::AtomicBool::new(false),native:OnceLock::new(),starts:OnceLock::new(),changed:Notify::new(),metadata_refresh:Notify::new(),cwd:cwd.to_string_lossy().into_owned(),provider_name:name.clone(),instance:instance.clone(),ui_slots:Arc::new(tokio::sync::Semaphore::new(24))});
     shared.agent.lock().unwrap().expanders_on=expanders_on;
     let weak=Arc::downgrade(&shared);
+    let native_failures=termination::Failures::default();let observed_failures=native_failures.clone();
     let native=Native::spawn(&argv,&cwd,&std::env::vars().collect::<HashMap<_,_>>(),Arc::new(move|event|{
+        observed_failures.observe(&event);
         if let Some(shared)=weak.upgrade(){
             if let native::Event::ProtocolError(message)=&event {eprintln!("Pi native protocol: {message}");}
             let mut agent=shared.agent.lock().unwrap();agent.signals.observe(&event);agent.observe(&event);
@@ -144,8 +153,8 @@ async fn main()->Result<()> {
     let startup=native.call("get_state",json!({}),Duration::from_secs(5)).await;
     if !matches!(startup,Ok(ref reply) if reply.success && reply.data.is_object()
         && account_alias::ready(expected_alias.as_deref(),&reply.data)) {
-        native.stop();let _=tokio::time::timeout(Duration::from_secs(2),native.exited()).await;
-        anyhow::bail!("native Pi did not confirm startup/account binding; no agent endpoint registered");
+        eprintln!("native Pi did not confirm startup/account binding; no agent endpoint registered");
+        return Ok(termination::finish(&native,&native_failures,true).await);
     }
     if resuming {
         // Pi get_messages has no paging and can kill the native transport at MAX_RECORD.
@@ -166,10 +175,17 @@ async fn main()->Result<()> {
         }
     }
     // Real Pi uses a commands/models container, older fixtures may return the array directly.
-    match native.call("get_commands",json!({}),Duration::from_secs(3)).await {
+    let commands=native.call("get_commands",json!({}),Duration::from_secs(3)).await;
+    let transport_ended=matches!(&commands,Err(error) if matches!(error.kind,"unavailable"|"protocol"));
+    match commands {
         Ok(reply)=>{if !reply.success || contract::rows(&reply.data,"commands").is_none(){shared.agent.lock().unwrap().incomplete.insert("commands".into());}}
         // No reply at all (timeout, protocol): the startup inventories are unknown, named incomplete.
         Err(_)=>shared.agent.lock().unwrap().startup_failed(&["skills","prompts","commands"]),
+    }
+    // EOF can fail a pending metadata call just before wait reports natural exit. Do not
+    // race it with more optional writes and misdiagnose their broken pipe as the cause.
+    if transport_ended && (tokio::time::timeout(Duration::from_millis(100),native.exited()).await.is_ok() || !native.alive()) {
+        return Ok(termination::finish(&native,&native_failures,false).await);
     }
     tokio::spawn(startup_version(shared.clone(),version_argv,cwd.clone(),std::env::vars().collect()));
     tokio::spawn(refresh_usage(shared.clone(),native.clone()));
@@ -248,9 +264,7 @@ async fn main()->Result<()> {
         let mut bytes=[0u8;8];getrandom::fill(&mut bytes).ok();let fraction=u64::from_ne_bytes(bytes) as f64/u64::MAX as f64;
         tokio::select! {_=tokio::time::sleep(Duration::from_secs_f64(ceiling*(0.5+fraction*0.5)))=>{},_=life.notified()=>{native.stop();break;},_=native.exited()=>break}
     }
-    native.stop();let _=tokio::time::timeout(Duration::from_secs(2),native.exited()).await;
-    let (tail,total)=native.stderr_tail();eprintln!("Pi bridge ended; native pending {}; stderr retained {} of {total} bytes",native.pending(),tail.len());
-    Ok(())
+    Ok(termination::finish(&native,&native_failures,false).await)
 }
 // Coalesced read-only observations: one bounded call at a time; no input, retry loop or native lifetime ownership.
 async fn refresh_usage(shared:Arc<Shared>,native:Native){

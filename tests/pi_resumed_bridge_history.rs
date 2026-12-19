@@ -147,5 +147,6 @@ async fn resumed_bridge_with_over_cap_session_registers_projects_tail_and_contro
     assert!(after.iter().all(|r|allowed.contains(&r["type"].as_str().unwrap())),"unexpected history/input/model command: {after:?}");
     let latest=core.fact();let native=&latest["data"]["agent"];
     core.effect("cleanup","agent.stop",json!({"v":0,"caps_rev":native["caps"]["rev"],"epoch":native["epoch"],"covers":["foreground","queued"]})).await;
-    assert!(tokio::time::timeout(Duration::from_secs(5),bridge.wait()).await.unwrap().unwrap().success());
+    // agent.stop kills the owned native child: the host must not disguise that signal as success.
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5),bridge.wait()).await.unwrap().unwrap().code(),Some(71));
 }
