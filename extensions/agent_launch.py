@@ -158,7 +158,7 @@ def initialize_request_route(ext, agent, *, brand):
         return {'configured': route['configured'], 'route': route['route'], 'confirmed': True,
                 **({'fallback_reason': route['fallback_reason']} if route.get('fallback_reason') else {})}
     except VqroError as error:
-        ext.notify(brand + ' agent ' + agent + ' exists; request route initialization unconfirmed (' + error.kind
+        ext.notify(brand + ' agent ' + agent + ' exists; request route initialization unconfirmed (' + ('coordination command is unavailable' if error.kind == 'not_found' and 'window' not in locals() else error.kind)
                    + '); use human Control and do not replay the launch.', 'warn')
         return {'confirmed': False}
 

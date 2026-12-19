@@ -152,7 +152,10 @@ class E2E:
 
     def extension_ready(self):
         names = {c['name'] for c in self.call('command.list')['commands'] if c.get('available')}
-        return {'pi.new', 'agents.answer', 'tabs.show', 'panes.close', 'sidebar.show'} <= names
+        ready = {'pi.new', 'agents.answer', 'tabs.show', 'panes.close', 'sidebar.show'} <= names
+        if getattr(self.args, 'with_coordination', False):
+            return ready and 'coord.status' in names and self.call('command.invoke', {'name': 'coord.status'})['state'] == 'ready'
+        return ready
 
     def stop(self, crash=False):
         if self.core and self.core.poll() is None:
@@ -363,7 +366,7 @@ class E2E:
         self.ui('send-keys', '-t', 'ui:0.0', 'C-g')
         self.ui_frame('new-binding', 'new Pi agent')
         self.ui('send-keys', '-t', 'ui:0.0', 'a')
-        agents = {}
+        agents, reasons, completion = {}, {}, {}
         def launched(kind, data):
             if kind == 'resource' and data.get('kind') == 'agent':
                 agents[data['id']] = data
@@ -371,7 +374,17 @@ class E2E:
                 agents.pop(data.get('id'), None)
             elif kind == 'notify':
                 for agent in agents.values():
-                    if agent.get('available') and data.get('text') == f"Pi agent {agent['id']} created (observed); no prompt sent.":
+                    prefix, text = f"Pi agent {agent['id']}", data.get('text', '')
+                    if text.startswith(prefix + ' exists;'):
+                        reasons[agent['id']] = text
+                    confirmed = text == prefix + ' set up (observed); no prompt sent.'
+                    unconfirmed = text == prefix + ' observed; setup unconfirmed; no prompt sent.'
+                    if agent.get('available') and (confirmed or unconfirmed):
+                        reason = reasons.get(agent['id'])
+                        assert confirmed or reason, 'unconfirmed launcher completion has no reason'
+                        completion.update(agent=agent['id'], setup_confirmed=confirmed,
+                                          **({'reason': reason} if not confirmed else {}))
+                        self.log.append({'ui_launch_completion': dict(completion)})
                         return agent
             return None
         # Registration precedes route/view/layout creation. Use the same existing 15-second startup
@@ -379,6 +392,16 @@ class E2E:
         # The notice is still asserted, but its four-second toast need not overlap the durable frame.
         event, agent = self.audit_error(cursor, 'observed', 'resource.spawn', ready=launched, timeout=15)
         rid = agent['id']
+        if getattr(self.args, 'with_coordination', False):
+            assert completion['setup_confirmed'], completion
+            route = self.call('command.invoke', {'name': 'coord.request_route', 'args': {'action': 'inspect', 'agent': rid}})
+            assert route.get('configured') == route.get('route') == 'human', 'request route is not confirmed: ' + repr(route)
+            native_session = (self.resource(rid).get('data', {}).get('agent') or {}).get('session') or {}
+            saved = self.snapshot()['entries']['doc/agent-restore/views/agents-' + rid]['value']['session']
+            assert isinstance(native_session.get('id'), str) and native_session['id'], 'no observed native session'
+            assert saved.get('id') == native_session['id'], 'restore record does not name the observed native session'
+            assert not any(row.get('type') == 'prompt' for row in self.trace()), 'UI startup sent native input'
+            self.log.append({'ui_setup_verified': {'agent': rid, 'route': 'human', 'session': native_session['id'], 'prompts': 0}})
         if args_rust(self.args):
             # The structured pane has a startup card and composer, not the legacy bridge's prose status.
             # Keep this an untouched-session UI startup smoke before rust_default_checks below; the
@@ -739,6 +762,9 @@ class E2E:
             ops += [{'op': 'set', 'key': 'extension/'+name, 'value': {'enabled': True,
                     'argv': [python(), str(self.root/'ext'/(name+'.py'))]}}
                     for name in ('tabs', 'panes', 'agents', 'pi', 'sidebar')]
+            if self.args.with_coordination:
+                ops.append({'op': 'set', 'key': 'extension/coord', 'value': {'enabled': True, 'kind': 'management',
+                    'argv': [python(), str(self.root/'ext/coordination.py')]}})
             self.call('workspace.apply', {'ops': ops, 'note': 'Private agents extension conformance'})
             self.wait(self.extension_ready, 'agents/tabs/panes command registration')
             created = self.ui_launch() if self.args.agents_ui else self.call('command.invoke', {'name': 'pi.new', 'args': {'runtime': 'fake', 'cwd': str(self.root/'work')}})
@@ -906,6 +932,7 @@ def main():
     parser.add_argument('--rust-bridge', action='store_true', help='test the actual default Rust launcher/v0 profile, not the explicit legacy Python profile')
     parser.add_argument('--agents-extension', action='store_true', help='drive agents extension commands with fake Pi')
     parser.add_argument('--agents-ui', action='store_true', help='also drive a real TUI in private tmux with fake Pi')
+    parser.add_argument('--with-coordination', action='store_true', help='with --agents-ui --rust-bridge, verify real request routing and the recorded native session')
     parser.add_argument('--probe-terminal-invoke', action='store_true', help='assert declared stream-only input rejects an unsupported effect')
     parser.add_argument('--large-workspace', action='store_true', help='exercise startup and resume with a workspace snapshot above the provider record cap')
     parser.add_argument('--bridge-program', type=Path, help='private staged bridge implementation for deterministic old/new regression checks (agents extension only)')
@@ -915,6 +942,8 @@ def main():
     args = parser.parse_args()
     if args.agents_ui:
         args.agents_extension = True
+    if args.with_coordination and not (args.agents_ui and args.rust_bridge):
+        parser.error('--with-coordination requires --agents-ui --rust-bridge')
     if not args.isolated_root:
         if not args.run:
             parser.error('requires --run; never part of ordinary unit discovery')
@@ -936,6 +965,8 @@ def main():
             command.append('--agents-extension')
         if args.agents_ui:
             command.append('--agents-ui')
+        if args.with_coordination:
+            command.append('--with-coordination')
         if args.large_workspace:
             command.append('--large-workspace')
         if args.bridge_program:
