@@ -325,7 +325,10 @@ Adapters publish only what the runtime reports, including estimates labelled as 
   reporting only the context window publishes `context: {window}` with `used` absent: occupancy stays unknown,
   never derived from last-turn token totals. `at_ms` is the sample observation time (Unix milliseconds), not
   proof that counts are live; optional `source` names the native observation path. Missing source/time means
-  unknown. Pi stamps successful, session/revision-fenced `get_session_stats` observations with adapter receipt
+  unknown. These fields are additive optional v0 facts: older consumers ignore unfamiliar `source`/`at_ms`
+  fields and continue showing the counts/context/cost they already understand, without a freshness claim.
+  Consumers must also ignore future unknown usage fields; absent provenance remains unknown, not live.
+  Pi stamps successful, session/revision-fenced `get_session_stats` observations with adapter receipt
   time and `source:"pi.get_session_stats"`; running/tools do not refresh that stamp or invent counts. The generic
   agent pane shows absolute observation time, age **at render**, source and “may update after the turn” separately
   from native Working/tool activity. Zero tokens never establishes inactivity. No busy refresh timer is added.

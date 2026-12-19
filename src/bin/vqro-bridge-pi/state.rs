@@ -101,6 +101,10 @@ impl Agent {
     pub fn usage_revision(&self)->u64{self.usage_revision}
     fn invalidate_usage(&mut self){self.usage_revision=self.usage_revision.wrapping_add(1);self.usage=None;}
     pub fn usage_result(&mut self,epoch:&str,revision:u64,data:Option<&Value>){
+        self.usage_result_with_clock(epoch,revision,data,vqro::store::now_ms);
+    }
+    /// Inject the adapter observation clock; never consulted for rejected or unavailable samples.
+    pub fn usage_result_with_clock(&mut self,epoch:&str,revision:u64,data:Option<&Value>,clock:impl FnOnce()->u64){
         if self.epoch()!=epoch || self.usage_revision!=revision{return;}
         self.usage=None;self.incomplete.insert("usage".into());
         if self.configuration.pending || self.session_pending{return;}
@@ -108,7 +112,7 @@ impl Agent {
             self.usage=project_usage(data,&self.signals.current().metadata);
             if let Some(usage)=self.usage.as_mut(){
                 // Adapter observation time, not native token-generation time. Working/tool events never refresh it.
-                usage["at_ms"]=json!(vqro::store::now_ms());
+                usage["at_ms"]=json!(clock());
                 usage["source"]=json!("pi.get_session_stats");
                 self.incomplete.remove("usage");
             }

@@ -928,6 +928,8 @@ Session usage in `data.agent.usage` (agent-v0 §2.3) may carry `at_ms` and `sour
 clock and native path, not live progress. The bundled generic agent pane renders “last observed” time/age at render,
 source (unknown when absent), and “may update after the turn”, separately from observed Working/tool activity.
 Zero token counts never establish inactivity; core does not synthesize counts or poll native stats.
+`source`/`at_ms` are additive optional facts: older consumers ignore unfamiliar fields and retain their previous
+counts/context/cost display without claiming freshness. Missing provenance and future unknown fields degrade gracefully.
 
 Agent resources may also carry read-only `data.agent.usage_limits` observations (agent-v0 §2.3): native-scoped
 limits with provenance and millisecond observation/reset times, not session token totals or inferred availability.
