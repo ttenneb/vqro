@@ -68,7 +68,7 @@ class AutoTests(unittest.TestCase):
         self.ext.resources.pop('r1')
         self.ext.resources['r3'] = resource('r3', 'p:restored')
         self.ext.providers['pi-r3'] = {'generation': 1, 'connected': True}
-        self.ext.entries['doc/agent-restore/views/agents-r1']['value']['resource'] = 'r3'
+        self.ext.entries['doc/agent-restore/views/agents-r1']['value'].update(resource='r3', pause_reason='restart')
         self.ext.receipt_rows = [receipt('r3')]
         self.service = AgentNotices(self.ext); self.baseline()
         self.assertEqual(self.service.auto.detail('r3')['state'], 'off')
@@ -78,6 +78,7 @@ class AutoTests(unittest.TestCase):
         self.ext.receipt_rows = []
         self.baseline()
         self.assertEqual(self.service.auto.detail('r3')['state'], 'not set up')
+        self.assertEqual(self.service.auto.detail('r3')['reason'], 'after restore: no launch evidence for r3')
         self.assertNotIn('r3', self.service.arms)
     def test_no_receipt_is_plain_failure_without_grant_or_allow_workaround(self):
         self.ext.receipt_rows = []; self.baseline()

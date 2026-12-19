@@ -76,6 +76,9 @@ class AutomaticNotices:
             parent = (launcher.get('agent') or {}).get('id') if launcher.get('kind') == 'agent' else None
             routes[rid] = {'key': key, 'parent': parent, 'owner': launcher.get('kind') == 'owner',
                            'receipt': receipt.get('receipt') if receipt else None,
+                           # Restore documents affect only explanatory presentation,
+                           # never the recipient or permission to arm a notice.
+                           'restored': any(record.get('pause_reason') == 'restart' for _, record in bound),
                            'enabled': preference.get('enabled', True) is not False,
                            'version': (entries.get(CONFIG + key) or {}).get('version', 0)}
         return routes
@@ -227,7 +230,10 @@ class AutomaticNotices:
                         state.update(state='off', reason='off')
                         if route['receipt']: self.revoke(route['receipt'])
                     elif not route['receipt']:
-                        if self.receipts_error: state['reason'] = 'protected launch receipt unavailable (' + self.receipts_error + ')'
+                        if self.receipts_error:
+                            state['reason'] = 'protected launch receipt unavailable (' + self.receipts_error + ')'
+                        elif route['restored']:
+                            state['reason'] = 'after restore: no launch evidence for ' + rid
                     elif self.receipts_error:
                         state['reason'] = 'protected launch receipt read unconfirmed (' + self.receipts_error + ')'
                     else:

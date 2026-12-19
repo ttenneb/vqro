@@ -46,6 +46,11 @@ class NoticeUITests(unittest.TestCase):
         self.agents.event('view.content', {'view': 'agent-notices'})
         self.assertTrue(any('no protected launch receipt' in row.get('text', '')
                             for row in self.ext.live['agents-settings-r1']['items']))
+    def test_missing_restore_evidence_is_plainly_visible_in_settings(self):
+        self.ext.live['agent-notices']['data']['agents']['r1'].update(
+            state='not set up', reason='after restore: no launch evidence for r1')
+        self.assertTrue(any(row.get('text') == 'Parent notice: not set up after restore: no launch evidence for r1'
+                            for row in self.items()))
     def test_extension_off_or_unsupported_runtime_never_claims_armed(self):
         del self.resource['data']['agent']['caps']['agent.settled']
         self.assertTrue(any('not supported' in row.get('text', '') for row in self.items()))

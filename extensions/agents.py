@@ -343,7 +343,8 @@ def parent_notice(ext, resource):
     if state not in ('armed', 'not set up', 'off', 'skipped: gap', 'skipped: parent busy',
                       'skipped: parent state unknown', 'skipped: native refusal'):
         state, reason = 'not set up', 'unknown notice status'
-    text = state + (': ' + label(str(reason), 256) if state == 'not set up' else '')
+    separator = ' ' if str(reason).startswith('after restore: ') else ': '
+    text = state + (separator + label(str(reason), 256) if state == 'not set up' else '')
     if row.get('skipped') == 'gap' and state == 'armed':
         text += '; skipped: gap before this baseline'
     if state == 'off' and reason != 'off':

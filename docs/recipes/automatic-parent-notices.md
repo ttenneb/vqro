@@ -22,7 +22,10 @@ or Allow click is created or needed.
   new trusted launch receipt, not a copied/rebound document.
 - Pi RPC first. Claude/Codex settled observations are explicitly unsupported.
   Autonomous restore with no evidenced agent/owner initiator cannot borrow one;
-  it plainly reports not set up. See [qualification and limits](../../extensions/agent-notices.md).
+  it reports **not set up after restore: no launch evidence for <agent>**. This is
+  a known limit; a protected restore-receipt chain remains a separate decision.
+  Same-incarnation restart/session/epoch changes still re-arm with a fresh baseline.
+  See [qualification and limits](../../extensions/agent-notices.md).
 
 To inspect, substitute the observed source id:
 

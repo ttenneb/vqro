@@ -134,4 +134,5 @@ class AgentPaneMenu(unittest.TestCase):
         # App/error hints are live content too, never workspace menu mutations.
         self.assertEqual(self.agents.panel(self.r)['menu_context'],
                          {'agent_working': False, 'agent_queued': False, 'agent_forgettable': False,
-                          'agent_error': False, 'agent_app': None})
+                          'agent_error': False, 'agent_app': None,
+                          'notify_parent_on': False, 'notify_parent_off': False})
