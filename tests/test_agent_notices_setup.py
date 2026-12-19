@@ -6,7 +6,7 @@ import sys
 import unittest
 sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))))
 from vqro_ext import VqroError
-from agent_notices_setup import migrate_default, MIGRATION, allow_parent, recorded_parent
+from agent_notices_setup import migrate_default, MIGRATION, recorded_parent
 
 
 class Ext:
@@ -78,27 +78,9 @@ class MigrationTests(unittest.TestCase):
         self.assertNotIn('extension/agent-notices', ext.entries)
 
 
-class ProvisionTests(unittest.TestCase):
-    def test_agent_cannot_mint_even_if_it_has_generic_grant_rights(self):
-        ext = Ext(); ext.context = dict.fromkeys(('principal', 'actor', 'initiator'), 'p:parent')
-        ext.entries['doc/agents/grants/admin'] = {'value': {'who': 'p:parent', 'can': ['grants.manage', 'send:start'], 'on': '*'}}
-        with self.assertRaises(VqroError): allow_parent(ext, 'r1')
-        self.assertFalse(any(name.endswith('grants') for name, _ in ext.calls))
-    def test_owner_writes_only_exact_row_once_through_public_coordination(self):
-        ext = Ext(); allow_parent(ext, 'r1')
-        grants = [args for name, args in ext.calls if name.endswith('grants')]
-        self.assertEqual(len(grants), 1)
-        self.assertEqual(grants[0]['value'], {'who': 'extension:agent-notices', 'can': ['send:start'], 'on': 'agent:r1'})
-        self.assertEqual(grants[0]['expect'], 0)
-        self.assertFalse(any(name == 'apply' for name, _ in ext.calls))
-        ext.entries['doc/agents/grants/' + grants[0]['id']] = {'version': 1, 'value': grants[0]['value']}
-        allow_parent(ext, 'r1')
-        self.assertEqual(len([1 for name, _ in ext.calls if name.endswith('grants')]), 1)
-    def test_conflict_refusal_or_unknown_is_one_attempt_never_overwritten(self):
-        for failure in ('conflict', 'no_grant', 'timeout'):
-            ext = Ext(); ext.fail_grant = failure
-            with self.assertRaises(VqroError): allow_parent(ext, 'r1')
-            self.assertEqual(len([1 for name, _ in ext.calls if name.endswith('grants')]), 1)
+class PresentationHintTests(unittest.TestCase):
+    # These hints deliberately confer no authority; the public coordination tests
+    # prove that mutable restore hints never substitute for a protected receipt.
     def test_unique_launcher_is_recorded_not_guessed_for_owner_or_shared_identity(self):
         ext = Ext(); self.assertIsNone(recorded_parent(ext, ext.resources['r2']))
         ext.context = dict.fromkeys(('principal', 'actor', 'initiator'), 'p:parent')

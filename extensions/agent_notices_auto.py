@@ -1,21 +1,38 @@
-"""Default-on notice policy over recorded parents. Recovery creates baselines, never sends.
+"""Automatic notice policy consumes ONLY protected coordination launch receipts.
 
-Only owner actions call allow_parent(). Automatic reconciliation is read-only
-apart from ephemeral arms and live status; it cannot issue grants or replay work.
+Mutable restore documents select preference presentation keys, never recipients or
+permission. Every new arm discards history; coordination owns the immutable launch
+relation, current endpoint fences and constructed settlement wording.
 """
 import copy
 import json
 from vqro_ext import VqroError
-from agent_notices_setup import CONFIG, RESTORE, allow_parent, direct_caller, is_owner
+from agent_notices_setup import CONFIG, RESTORE, OWNER
 
 
 class AutomaticNotices:
     def __init__(self, service):
         self.service, self.ext = service, service.ext
-        self.states, self.signatures = {}, {}
+        self.states, self.signatures, self.receipts = {}, {}, {}
+        self.discovery = None
+        self.receipts_error = None
         self.last_publication, self.publish_failed = None, False
-        for name in ('setup', 'toggle', 'allow'):
+        for name in ('setup', 'toggle'):
             self.ext.command('agent-notices.' + name, 'Parent runtime notices: ' + name)(getattr(self, name))
+
+    def own_invoke(self, name, args):
+        # Same mechanism as CoordinationService.rpc: deliberately act as this
+        # verified extension, not on behalf of an owner/agent callback. This can
+        # invoke ONLY coordination's narrow, receipt-checked notifier operations.
+        context = getattr(getattr(self.ext, 'vqro', None), '_command_context', None)
+        proof = getattr(context, 'invocation', None)
+        if context is not None:
+            context.invocation = None
+        try:
+            return self.ext.invoke(name, args)
+        finally:
+            if context is not None:
+                context.invocation = proof
 
     def log(self, *args):
         log = getattr(self.ext, 'log', None)
@@ -24,76 +41,82 @@ class AutomaticNotices:
 
     def start(self):
         self.ext.contribute({'view/agent-notices': {'kind': 'panel', 'title': 'Parent runtime notices', 'items': []}})
-        self.reconcile('restart baseline', force=True)
+        self.reconcile('restart baseline', force=True, refresh=True)
+
+    def refresh_receipts(self, resources):
+        try:
+            response = self.own_invoke('coordination.notice.list', {'children': sorted(resources)[:32]})
+            rows = response.get('receipts')
+            if not isinstance(rows, list) or len(rows) > 32:
+                raise VqroError('protected launch receipt projection unavailable', 'unavailable')
+            receipts = {}
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get('child'), dict) or not isinstance(row.get('launcher'), dict):
+                    raise VqroError('protected launch receipt is malformed', 'unavailable')
+                rid = row['child']['id']
+                if rid in receipts:
+                    raise VqroError('multiple current launch receipts for one child', 'conflict')
+                receipts[rid] = copy.deepcopy(row)
+            self.receipts, self.receipts_error = receipts, None
+            return True
+        except Exception as error:
+            self.receipts_error = getattr(error, 'kind', 'unknown')
+            return False
 
     def routes(self, resources, entries):
         routes = {}
         records = [(key[len(RESTORE):], row['value']) for key, row in entries.items()
                    if key.startswith(RESTORE) and isinstance(row.get('value'), dict)]
-        records.sort()
         for rid in sorted(resources)[:32]:
             bound = [(view, record) for view, record in records if record.get('resource') == rid]
-            # Multiple conflicting records are not a guessed canonical parent.
-            unique = len(bound) == 1
-            key, record = bound[0] if unique else ('resource-' + rid, {})
-            membership = (entries.get('doc/agents/members/' + rid) or {}).get('value') or {}
-            parent = membership.get('reports_to')
-            descriptor = record.get('notice_parent')
-            if not parent and isinstance(descriptor, dict):
-                parent = descriptor.get('agent')
-                if descriptor.get('view'):
-                    replacement = (entries.get(RESTORE + descriptor['view']) or {}).get('value') or {}
-                    if replacement:
-                        parent = replacement.get('resource')
+            key = bound[0][0] if len(bound) == 1 else 'resource-' + rid
             preference = (entries.get(CONFIG + key) or {}).get('value') or {}
-            routes[rid] = {'key': key, 'parent': parent, 'enabled': preference.get('enabled', True) is not False,
-                           'recorded': bool(parent), 'ambiguous': len(bound) > 1,
+            receipt = self.receipts.get(rid)
+            launcher = receipt['launcher'] if receipt else {}
+            parent = (launcher.get('agent') or {}).get('id') if launcher.get('kind') == 'agent' else None
+            routes[rid] = {'key': key, 'parent': parent, 'owner': launcher.get('kind') == 'owner',
+                           'receipt': receipt.get('receipt') if receipt else None,
+                           'enabled': preference.get('enabled', True) is not False,
                            'version': (entries.get(CONFIG + key) or {}).get('version', 0)}
         return routes
 
-    def authorized(self, rid, route, resources, entries):
-        if route.get('parent'):
-            self.service.authorize(route['parent'], resources, entries)
-        else:
-            caller = direct_caller(self.ext)
-            if not caller or caller != (entries.get('doc/principals/owner') or {}).get('value'):
-                raise VqroError('only owner or recorded parent may change notices', 'forbidden')
+    def authorized(self, rid, resources, entries):
+        context = self.ext.caller() or {}
+        # Forwarded controls retain their managed actor, just like launch callbacks.
+        # The original initiator is core-stamped; never a command argument.
+        caller = context.get('initiator')
+        receipt = self.receipts.get(rid)
+        owner = (entries.get(OWNER) or {}).get('value')
+        if (not isinstance(caller, str) or caller in ('', 'undeclared', 'owner-unset')
+                or not context.get('actor') or not context.get('principal')
+                or (caller != owner and (not receipt or caller != receipt.get('initiator')))):
+            raise VqroError('only owner or protected receipt launcher may change notices', 'forbidden')
 
     def setup(self, args):
         rid = args.get('resource')
         with self.service.lock:
-            # A read does not advance the SDK watermark. Check the just-recorded
-            # launch parent before a snapshot can baseline unrelated sources.
             resources, entries = self.service.capture()
-            view = args.get('view', 'agents-' + str(rid))
-            saved = self.ext.vqro.call('workspace.get', {'key': RESTORE + view})
-            if saved and isinstance(saved.get('value'), dict) and saved['value'].get('resource') == rid:
-                entries[RESTORE + view] = saved
-            member = self.ext.vqro.call('workspace.get', {'key': 'doc/agents/members/' + str(rid)})
-            if member:
-                entries['doc/agents/members/' + rid] = member
-            # Source may not have reached this extension's inventory yet, but its
-            # parent's identity must already be uniquely evidenced or owner-bound.
-            routes = self.routes(dict(resources, **({rid: {'id': rid}} if isinstance(rid, str) else {})), entries)
-            route = routes.get(rid, {'parent': None})
-            self.authorized(rid, route, resources, entries)
+            # Include the just-spawned resource in the bounded receipt query even
+            # before its inventory notification reaches this extension.
+            query = dict(resources)
+            if isinstance(rid, str): query.setdefault(rid, {'id': rid})
+            self.refresh_receipts(query)
+            self.authorized(rid, resources, entries)
             self.service.refresh_cut()
-            self.reconcile('launch baseline', force=True, only=rid)
+            self.reconcile('launch baseline', force=True, only=rid, refresh=True)
             return self.detail(rid)
 
     def toggle(self, args):
         rid = args.get('resource')
         with self.service.lock:
             resources, entries = self.service.capture()
-            route = self.routes(resources, entries).get(rid)
-            if route is None:
-                raise VqroError('agent notice capacity or resource unavailable', 'unavailable')
-            self.authorized(rid, route, resources, entries)
+            self.refresh_receipts(resources)
+            self.authorized(rid, resources, entries)
             resources, entries = self.service.refresh_cut()
             route = self.routes(resources, entries).get(rid)
             if route is None:
-                raise VqroError('agent changed before toggle', 'conflict')
-            self.authorized(rid, route, resources, entries)
+                raise VqroError('agent notice capacity or resource unavailable', 'unavailable')
+            self.authorized(rid, resources, entries)
             enabled = args.get('value', not route['enabled'])
             if type(enabled) is not bool:
                 raise VqroError('notice toggle value must be boolean', 'invalid')
@@ -104,116 +127,117 @@ class AutomaticNotices:
                 value = {'enabled': enabled}
                 self.ext.apply([{'op': 'set', 'key': key, 'expect': route['version'], 'value': value}],
                                'agent-notices: Notify parent when idle ' + ('on' if enabled else 'off'))
-                # Confirmed local adoption before the corresponding SDK event.
                 with self.ext.cache_lock:
                     self.ext.entries[key] = {'version': route['version'] + 1, 'value': value}
             self.service.arms.pop(rid, None)
             self.service.queue = type(self.service.queue)(job for job in self.service.queue if job[0] != rid)
-            self.reconcile('explicit toggle baseline', force=True, only=rid)
+            self.reconcile('explicit toggle baseline', force=True, only=rid, refresh=True)
             return self.detail(rid)
 
-    def allow(self, args):
-        if not is_owner(self.ext):
-            raise VqroError('Allow notices is owner-only', 'no_grant')
+    def report_skip(self, rid, arm, seq, reason):
+        if type(seq) is not int or seq <= arm.get('_skip_seq', 0):
+            return
+        arm['_skip_seq'] = seq
+        arm['last_skip'] = reason
+        self.log(rid, reason, 'seq', seq, 'one attempt; never retried')
+
+    def observe_outcomes(self, event):
+        if event.get('domain') != 'coord':
+            return
         with self.service.lock:
-            resources, entries = self.service.refresh_cut()
-            route = self.routes(resources, entries).get(args.get('resource'))
-            if not route or not route.get('parent'):
-                raise VqroError('no recorded parent; no grant created', 'not_found')
-            result = allow_parent(self.ext, route['parent'])  # one isolated, owner-authorized grant source
-            self.service.refresh_cut()
-            self.reconcile('owner Allow baseline', force=True, only=args['resource'])
-            return dict(self.detail(args['resource']), permission=result)
+            for change in event.get('changes', []):
+                if not isinstance(change, dict) or not str(change.get('key', '')).startswith('operational/coord/message/'):
+                    continue
+                value = change.get('value')
+                if not isinstance(value, dict) or (value.get('from') or {}).get('principal') != 'extension:agent-notices':
+                    continue
+                notice, result = value.get('launch_notice') or {}, value.get('result') or {}
+                reason = result.get('notice') or ('notice skipped: parent busy' if value.get('reason') == 'notice_skipped_parent_busy' else None)
+                if not isinstance(reason, str) or not reason.startswith('notice skipped:'):
+                    continue
+                for rid, arm in self.service.arms.items():
+                    if notice.get('receipt') == arm.get('receipt') and notice.get('arm') == arm.get('arm'):
+                        self.report_skip(rid, arm, (notice.get('observation') or {}).get('seq'), reason)
+            self.publish()
 
     def detail(self, rid):
-        result = copy.deepcopy(self.states.get(rid, {'state': 'not set up', 'reason': 'no recorded parent or notice capacity reached',
-                                                    'enabled': True}))
+        result = copy.deepcopy(self.states.get(rid, {'state': 'not set up', 'reason': 'no protected launch receipt or notice capacity reached', 'enabled': True}))
         arm = self.service.arms.get(rid)
-        if arm and arm.get('automatic') and not arm.get('active') and result.get('enabled'):
+        if arm and arm.get('last_skip') and result.get('enabled'):
+            result.update(state=arm['last_skip'].removeprefix('notice '), reason=arm['last_skip'])
+        elif arm and not arm.get('active') and result.get('enabled'):
             outcome = arm.get('outcome')
-            gap = 'gap' in str(outcome)
-            result.update(state='skipped: gap' if gap else 'not set up', reason=str(outcome)[:512])
+            result.update(state='skipped: gap' if 'gap' in str(outcome) else 'not set up', reason=str(outcome)[:512])
         return result
 
     def publish(self):
         publish = getattr(self.ext, 'publish', None)
-        if publish:
-            content = {'data': {'default': True, 'agents': {rid: self.detail(rid) for rid in self.states}},
-                       'items': [{'type': 'text', 'text': 'Runtime settlement observations; never work completion.'}]}
-            if content == self.last_publication:
-                return
-            try:
-                publish('agent-notices', content)
-                self.last_publication, self.publish_failed = content, False
-            except Exception:
-                if not self.publish_failed:
-                    self.log('live notice status unavailable; native delivery unchanged')
-                self.publish_failed = True
+        if not publish: return
+        content = {'data': {'default': True, 'agents': {rid: self.detail(rid) for rid in self.states}},
+                   'items': [{'type': 'text', 'text': 'Runtime settlement observations; never work completion.'}]}
+        if content == self.last_publication: return
+        try:
+            publish('agent-notices', content)
+            self.last_publication, self.publish_failed = content, False
+        except Exception:
+            if not self.publish_failed: self.log('live notice status unavailable; native delivery unchanged')
+            self.publish_failed = True
 
-    def reconcile(self, reason, *, force=False, only=None):
-        # Called only at startup, a real event or an explicit owner/parent action.
-        # No timer, grant creation, native operation or replay is performed here.
+    def revoke(self, receipt):
+        window = self.own_invoke('coordination.inbox.window', {})
+        import uuid
+        return self.own_invoke('coordination.notice.arm', {'op': window['epoch'] + ':notice-off:' + uuid.uuid4().hex,
+                                                         'receipt': receipt, 'off': True})
+
+    def reconcile(self, reason, *, force=False, only=None, refresh=False):
         from agent_notices import pin
         with self.service.lock:
             if getattr(self.ext, 'degraded', None):
-                self.service.skip_gap()
-                self.publish()
-                return
+                self.service.skip_gap(); self.publish(); return
             resources, entries = self.service.capture()
+            discovery = tuple((rid, resource.get('available'), resource.get('_notice_provider_generation'),
+                               tuple((resource.get('data') or {}).get('agent', {}).get('session', {}).items()),
+                               (resource.get('data') or {}).get('agent', {}).get('epoch'), resource.get('_notice_core_epoch'))
+                              for rid, resource in sorted(resources.items())[:32])
+            if refresh or self.discovery != discovery:
+                if self.refresh_receipts(resources): self.discovery = discovery
             routes = self.routes(resources, entries)
             for rid in list(self.signatures):
                 if rid not in routes:
-                    arm = self.service.arms.get(rid)
-                    if arm and arm.get('automatic'):
-                        self.service.arms.pop(rid, None)
-                    self.signatures.pop(rid, None)
-                    self.states.pop(rid, None)
+                    self.service.arms.pop(rid, None); self.signatures.pop(rid, None); self.states.pop(rid, None)
             for rid, route in routes.items():
                 arm = self.service.arms.get(rid)
-                if arm and not arm.get('automatic'):
-                    continue  # explicit manual arms retain their own original contract
-                parent = route.get('parent')
                 try:
-                    identity = (pin(resources.get(rid, {})), pin(resources.get(parent, {})))
+                    identity = (pin(resources.get(rid, {})), pin(resources.get(route['parent'], {})) if not route['owner'] else None)
                 except VqroError:
-                    identity = tuple((r.get('available'), r.get('_notice_provider_connected'), r.get('_notice_provider_generation'),
-                                      ((r.get('data') or {}).get('agent') or {}).get('epoch'),
-                                      (((r.get('data') or {}).get('agent') or {}).get('session') or {}).get('id'))
-                                     for r in (resources.get(rid, {}), resources.get(parent, {})))
-                grants = [(key, row.get('version'), row.get('value')) for key, row in entries.items()
-                          if key.startswith('doc/agents/grants/') and isinstance(row.get('value'), dict)
-                          and row['value'].get('on') == 'agent:' + str(parent)]
-                signature = json.dumps([route, identity, sorted(grants)], sort_keys=True, default=str)
+                    identity = discovery
+                signature = json.dumps([route, identity], sort_keys=True, default=str)
                 transition_gap = arm and not arm.get('active') and isinstance(arm.get('outcome'), str) and 'transition gap' in arm['outcome']
+                needs_baseline = arm and arm.get('_needs_baseline')
                 reset = force and (only is None or only == rid)
-                if not reset and not transition_gap and self.signatures.get(rid) == signature:
-                    continue  # especially: no re-arm/retry after a failed send on the same identity
+                if not reset and not transition_gap and not needs_baseline and self.signatures.get(rid) == signature:
+                    continue  # in particular, do not retry an unknown send on unchanged pins
                 self.signatures[rid] = signature
                 self.service.queue = type(self.service.queue)(job for job in self.service.queue if job[0] != rid)
                 self.service.arms.pop(rid, None)
-                state = {'enabled': route['enabled'], 'parent': parent, 'state': 'not set up', 'reason': 'no recorded parent'}
+                state = {'enabled': route['enabled'], 'parent': route['parent'], 'owner': route['owner'],
+                         'state': 'not set up', 'reason': 'no protected launch receipt'}
                 try:
                     if not route['enabled']:
                         state.update(state='off', reason='off')
-                    elif route['ambiguous']:
-                        state['reason'] = 'ambiguous launch records; no parent guessed'
-                    elif not parent:
-                        pass
+                        if route['receipt']: self.revoke(route['receipt'])
+                    elif not route['receipt']:
+                        if self.receipts_error: state['reason'] = 'protected launch receipt unavailable (' + self.receipts_error + ')'
+                    elif self.receipts_error:
+                        state['reason'] = 'protected launch receipt read unconfirmed (' + self.receipts_error + ')'
                     else:
-                        target = resources.get(parent, {})
-                        native = (target.get('data') or {}).get('agent') or {}
-                        self.service.activate({'agent': rid, 'to': {'agent': parent, 'incarnation': target.get('incarnation', ''),
-                                                                  'session': (native.get('session') or {}).get('id')}}, resources, entries)
-                        self.service.arms[rid]['automatic'] = True
+                        self.service.activate({'agent': rid}, resources, entries)
                         state.update(state='armed', reason='baseline; no replay', after_seq=self.service.arms[rid]['seq'])
-                        if 'gap' in reason or transition_gap:
-                            state['skipped'] = 'gap'
-                        self.log('auto-arm baseline', rid, 'parent', parent, reason, 'after_seq', state['after_seq'])
-                except VqroError as error:
-                    state['reason'] = ('notices to ' + str(parent) + ' not allowed yet' if error.kind == 'no_grant'
-                                       else str(error)[:256])
-                    state['allow'] = error.kind == 'no_grant'
+                        if 'gap' in reason or transition_gap: state['skipped'] = 'gap'
+                        self.log('auto-arm baseline', rid, 'launcher', route['parent'] or 'owner/every open window', reason, 'after_seq', state['after_seq'])
+                except Exception as error:
+                    state['reason'] = getattr(error, 'kind', 'unknown') + ': ' + str(error)[:256]
+                    if not route['enabled']: state['reason'] = 'off; prior offer revocation unconfirmed; not retried'
                 self.states[rid] = state
-                if state['state'] != 'armed':
-                    self.log(rid, state['state'] + ': ' + state['reason'])
+                if state['state'] != 'armed': self.log(rid, state['state'] + ': ' + state['reason'])
             self.publish()

@@ -189,6 +189,7 @@ class CoordinationService:
             # Every Coordinator boot write has confirmed before this publication.
             engine.notice_principal = self.ext.info.get("principal")
             engine.launch_notices.notify = lambda args: self.rpc('ui.notify', args)
+            engine.launch_notices.current_inventory = lambda: not getattr(self.ext, 'degraded', None)
             engine.notice_fence_capacity = self.identity_cache()['capacity']
             self.engine = engine
             self.bootstrap_state = "ready"
@@ -293,6 +294,9 @@ class CoordinationService:
         self.event.set()
 
     def on_event(self, event_type, data):
+        if event_type == 'resource.removed' and self.engine:
+            reason = data.get('reason') or {}
+            self.engine.launch_notices.departure(data.get('id'), reason.get('reason') if isinstance(reason, dict) else None)
         if event_type == "missed":
             self.items.gap()
         if event_type in ("resource", "resource.removed", "entries", "provider", "missed"):

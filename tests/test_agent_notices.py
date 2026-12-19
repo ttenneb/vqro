@@ -1,201 +1,159 @@
-"""Opt-in extension observations, not work reports. No processes or real sessions."""
+"""Notifier consumer controls; trusted receipt/security checks live in the public coordination suite."""
 import copy
 import os
+from pathlib import Path
 import sys
 import threading
 import unittest
-from pathlib import Path
 sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))))
 from agent_notices import AgentNotices, MAX_ARMS, MAX_QUEUE
 from vqro_ext import VqroError
 
 
 def resource(rid, principal):
-    return {'id': rid, 'kind': 'agent', 'principal': principal, 'available': True,
-            'provider': 'pi-' + rid, 'provider_generation': 1, 'incarnation': 'i-' + rid,
+    return {'id': rid, 'kind': 'agent', 'principal': principal, 'available': True, 'instance': 'runtime-' + rid,
+            'provider': 'pi-' + rid, 'provider_generation': 1, 'incarnation': 'i-' + rid, 'state': 'live',
             'data': {'agent': {'v': 0, 'epoch': 'e-' + rid, 'session': {'id': 's-' + rid},
                                'caps': {'agent.settled': {'v': 0}}, 'settled': None}}}
+
+
+def receipt(child='r1', parent='r2', initiator='p:parent'):
+    return {'receipt': 'l:' + child, 'child': {'id': child, 'incarnation': 'i-' + child},
+            'launcher': {'kind': 'agent', 'agent': {'id': parent}}, 'initiator': initiator,
+            'writer': 'client:boot:pi', 'extension': 'pi'}
 
 
 class Ext:
     def __init__(self):
         self.cache_lock = threading.RLock()
         self.resources = {'r1': resource('r1', 'p:child'), 'r2': resource('r2', 'p:parent')}
-        self.providers = {row['provider']: {'generation': 1, 'connected': True} for row in self.resources.values()}
-        self.entries = {'doc/principals/owner': {'value': 'p:owner'},
-                        'doc/agents/grants/notice': {'value': {'who': 'extension:agent-notices',
-                            'can': ['send:start'], 'on': 'agent:r2'}}}
-        self.info = {'principal': 'extension:agent-notices'}
-        self.degraded = None
-        self.epoch = 'core-boot'
-        self.refresh = None
-        self.context = {'principal': 'p:parent', 'actor': 'p:parent', 'initiator': 'p:parent'}
+        self.providers = {r['provider']: {'generation': 1, 'connected': True} for r in self.resources.values()}
+        self.entries = {'doc/principals/owner': {'version': 1, 'value': 'p:owner'}}
+        self.info, self.epoch = {'principal': 'extension:agent-notices'}, 'core-boot'
+        self.degraded, self.refresh, self.fail = None, None, None
+        self.context = dict.fromkeys(('principal', 'actor', 'initiator'), 'p:parent')
         self.handlers, self.calls, self.listeners = {}, [], []
-        self.fail = None
-    def command(self, name, title):
-        return lambda fn: self.handlers.setdefault(name, fn)
+        self.receipt_rows = [receipt()]
+        self.arm_serial = 0
+        self.vqro = self
+    def command(self, name, title): return lambda fn: self.handlers.setdefault(name, fn)
     def on_event(self, fn): self.listeners.append(fn)
     def caller(self): return self.context
     def fresh(self):
         if self.refresh: self.refresh()
+    def call(self, method, args):
+        if method == 'workspace.get': return copy.deepcopy(self.entries.get(args['key']))
+        raise AssertionError(method)
+    def apply(self, ops, note):
+        for op in ops:
+            assert op['expect'] == self.entries.get(op['key'], {}).get('version', 0)
+            self.entries[op['key']] = {'version': op['expect'] + 1, 'value': copy.deepcopy(op['value'])}
+        return {}
     def invoke(self, name, args):
         self.calls.append((name, copy.deepcopy(args)))
         if name.endswith('window'): return {'epoch': 'window'}
-        if self.fail: raise VqroError('uncertain', self.fail)
-        return {'state': 'held', 'delivery': 'd:notice'}
+        if name == 'coordination.notice.list':
+            return {'receipts': copy.deepcopy([r for r in self.receipt_rows if r['child']['id'] in args['children']])}
+        if name == 'coordination.notice.arm':
+            if args.get('off'): return {'state': 'off'}
+            self.arm_serial += 1
+            record = next(r for r in self.receipt_rows if r['receipt'] == args['receipt'])
+            settled = self.resources[record['child']['id']]['data']['agent'].get('settled') or {}
+            return {'state': 'armed', 'arm': 'arm:' + str(self.arm_serial), 'after_seq': settled.get('seq', 0)}
+        if name == 'coordination.notice.settled':
+            if self.fail: raise VqroError('uncertain', self.fail)
+            return {'state': 'held', 'delivery': 'd:notice'}
+        raise AssertionError(name)
 
 
 class NoticesTests(unittest.TestCase):
     def setUp(self):
-        self.ext = Ext()
-        self.service = AgentNotices(self.ext)
+        self.ext = Ext(); self.service = AgentNotices(self.ext)
         self.args = {'agent': 'r1', 'to': {'agent': 'r2', 'incarnation': 'i-r2', 'session': 's-r2'}}
     def settle(self, seq=1, reason='end_turn', state='idle'):
-        self.ext.resources['r1']['data']['agent']['settled'] = {
-            'seq': seq, 'run': 'run' + str(seq), 'reason': reason, 'state': state,
-            'session': 's-r1', 'native': 'agent_settled'}
+        n = self.ext.resources['r1']['data']['agent']
+        n['settled'] = {'seq': seq, 'run': 'run' + str(seq), 'reason': reason, 'state': state,
+                        'session': n['session']['id'], 'native': 'agent_settled'}
         self.service.on_event('resource', copy.deepcopy(self.ext.resources['r1']))
-    def send_calls(self): return [args for name, args in self.ext.calls if name.endswith('send')]
-    def test_off_and_arm_baseline_never_replay(self):
-        self.settle(); self.service.pump(); self.assertFalse(self.ext.calls)
-        self.service.arm(self.args); self.settle(); self.service.pump(); self.assertFalse(self.ext.calls)
+    def send_calls(self): return [args for name, args in self.ext.calls if name == 'coordination.notice.settled']
+    def test_no_receipt_never_arms_and_baseline_never_replays(self):
+        self.ext.receipt_rows = []; self.settle(); self.service.pump(); self.assertFalse(self.send_calls())
+        self.ext.receipt_rows = [receipt()]; self.service.arm(self.args)
+        self.settle(); self.service.pump(); self.assertFalse(self.send_calls())
         self.settle(2); self.service.pump(); self.assertEqual(len(self.send_calls()), 1)
-    def test_one_extension_observation_pinned_evidence_and_no_completion_claim(self):
+    def test_one_typed_observation_per_transition_without_arbitrary_body_or_target(self):
         self.service.arm(self.args)
-        for reason, state in [('cancelled', 'idle'), ('error', 'unknown'), ('unknown', 'unknown')]:
-            seq = len(self.send_calls()) + 1
+        for seq, reason, state in ((1, 'cancelled', 'idle'), (2, 'error', 'unknown'), (3, 'unknown', 'unknown')):
             self.settle(seq, reason, state); self.settle(seq, reason, state); self.service.pump()
             args = self.send_calls()[-1]
-            self.assertEqual(args['to'], self.args['to']); self.assertEqual(args['mode'], 'start')
-            self.assertEqual(args['priority'], 'low'); self.assertNotIn('origin', args); self.assertNotIn('from', args)
-            text = args['content'][0]['text']
-            for evidence in ('agent-notices:', 'r1', 'e-r1', 's-r1', 'settled/run' + str(seq), reason, state,
-                             'work completion not asserted'):
-                self.assertIn(evidence, text)
-            self.assertLess(len(text.encode()), 2048)
+            self.assertEqual(set(args), {'op', 'submission', 'receipt', 'arm', 'seq'})
+            self.assertEqual(args['receipt'], 'l:r1'); self.assertEqual(args['seq'], seq)
         self.assertEqual(len(self.send_calls()), 3)
-    def test_authorized_arm_only_owner_or_unique_parent_without_forwarding(self):
+    def test_only_owner_or_core_bound_receipt_initiator_controls_setup(self):
         for principal in ('p:child', 'undeclared', 'p:other'):
             self.ext.context = dict.fromkeys(('principal', 'actor', 'initiator'), principal)
             with self.assertRaises(VqroError): self.service.arm(self.args)
-        self.ext.context = {'principal': 'p:parent', 'actor': 'p:other', 'initiator': 'p:parent'}
+        self.ext.context = {'principal': 'p:parent', 'actor': 'p:other', 'initiator': 'p:other'}
         with self.assertRaises(VqroError): self.service.arm(self.args)
         self.ext.context = dict.fromkeys(('principal', 'actor', 'initiator'), 'p:owner')
         self.service.arm(self.args)
-    def test_existing_exact_extension_grant_required_no_new_authority(self):
-        del self.ext.entries['doc/agents/grants/notice']
+    def test_grants_and_mutable_restore_hints_never_substitute_for_receipt(self):
+        self.ext.receipt_rows = []
+        self.ext.entries['doc/agents/grants/broad'] = {'value': {'who': '*', 'can': ['send:*'], 'on': '*'}}
+        self.ext.entries['doc/agent-restore/views/child'] = {'value': {'resource': 'r1', 'notice_parent': {'agent': 'r2'}}}
+        self.ext.context = dict.fromkeys(('principal', 'actor', 'initiator'), 'p:owner')
         with self.assertRaises(VqroError): self.service.arm(self.args)
-        self.assertFalse(self.ext.calls)
-    def test_unsupported_runtimes_explicitly_refused(self):
-        del self.ext.resources['r1']['data']['agent']['caps']['agent.settled']
-        with self.assertRaises(VqroError) as caught: self.service.arm(self.args)
-        self.assertEqual(caught.exception.kind, 'unsupported')
-    def test_gap_unavailable_and_identity_changes_disarm_without_replay(self):
-        for change in ('gap', 'epoch', 'incarnation', 'provider_generation', 'session', 'available'):
-            self.setUp(); self.service.arm(self.args); self.settle()
-            if change == 'gap': self.service.on_event('missed', {})
-            elif change == 'epoch': self.ext.resources['r1']['data']['agent']['epoch'] = 'new'
-            elif change == 'session': self.ext.resources['r2']['data']['agent']['session']['id'] = 'new'
-            elif change == 'available': self.ext.resources['r1']['available'] = False
-            elif change == 'provider_generation': self.ext.providers['pi-r1']['generation'] = 2
-            else: self.ext.resources['r1'][change] = 'new'
-            self.service.pump(); self.settle(2); self.service.pump()
-            self.assertFalse(self.send_calls(), change)
-    def test_unknown_outcome_or_pending_exists_is_not_retried(self):
+        self.settle(); self.service.pump(); self.assertFalse(self.send_calls())
+    def test_unknown_outcome_and_pending_exists_are_not_retried(self):
         for failure in ('timeout', 'indeterminate', 'pending_exists'):
             self.setUp(); self.service.arm(self.args); self.ext.fail = failure
             self.settle(); self.service.pump(); self.settle(); self.service.pump()
             self.assertEqual(len(self.send_calls()), 1)
-            self.assertIn(failure, str(self.service.status({})))
-    def test_missing_sequence_disarms_rather_than_reconstructing_history(self):
-        self.service.arm(self.args); self.settle(2); self.service.pump()
-        self.assertFalse(self.send_calls())
-    def test_restart_has_no_arms_and_disarm_cancels_queued_notice(self):
-        self.service.arm(self.args); self.settle(); self.service.disarm({'agent': 'r1'})
-        self.service.pump(); self.assertFalse(self.send_calls())
-        restarted = AgentNotices(self.ext); restarted.on_event('resource', {'id': 'r1'}); restarted.pump()
-        self.assertFalse(self.send_calls())
-    def test_snapshot_advance_during_other_arm_is_baselined_never_promoted(self):
+            status = str(self.service.status({}))
+            self.assertIn(failure, status); self.assertIn(self.send_calls()[0]['op'], status)
+    def test_known_degradation_drops_offers_once_then_fresh_gap_baselines(self):
+        self.service.arm(self.args); self.settle(); self.ext.degraded = 'missed snapshot'
+        self.service.pump(); self.assertFalse(self.send_calls()); self.assertFalse(self.service.queue)
+        status = self.service.status({}); self.service.pump(); self.assertEqual(status, self.service.status({}))
+        self.ext.degraded = None; self.service.on_event('missed', {}); self.service.pump()
+        self.assertFalse(self.send_calls()); self.settle(2); self.service.pump(); self.assertEqual(len(self.send_calls()), 1)
+    def test_other_source_snapshot_cannot_promote_historical_metadata(self):
         self.service.arm(self.args)
         self.ext.resources['r3'] = resource('r3', 'p:other-child')
         self.ext.providers['pi-r3'] = {'generation': 1, 'connected': True}
+        self.ext.receipt_rows.append(receipt('r3'))
         def refresh():
-            self.ext.resources['r1']['data']['agent']['settled'] = {
-                'seq': 1, 'run': 'run1', 'reason': 'end_turn', 'state': 'idle',
-                'session': 's-r1', 'native': 'agent_settled'}
+            self.ext.resources['r1']['data']['agent']['settled'] = {'seq': 1, 'run': 'run1', 'reason': 'end_turn',
+                'state': 'idle', 'session': 's-r1', 'native': 'agent_settled'}
         self.ext.refresh = refresh
         self.service.arm(dict(self.args, agent='r3'))
         self.ext.refresh = None
         self.service.on_event('provider', {'name': 'unrelated'})
         self.service.pump(); self.assertFalse(self.send_calls())
-        self.service.on_event('resource', {'id': 'r1', 'status': {'state': 'idle'}})
-        self.service.pump(); self.assertFalse(self.send_calls())
         self.settle(2); self.service.pump(); self.assertEqual(len(self.send_calls()), 1)
-    def test_unrelated_event_cannot_offer_snapshot_only_metadata(self):
+    def test_unrelated_event_never_offers_an_unobserved_snapshot_transition(self):
         self.service.arm(self.args)
-        self.ext.resources['r1']['data']['agent']['settled'] = {
-            'seq': 1, 'run': 'run1', 'reason': 'end_turn', 'state': 'idle',
-            'session': 's-r1', 'native': 'agent_settled'}
-        self.service.on_event('provider', {'name': 'unrelated'})
-        self.service.on_event('resource', {'id': 'r2'})
+        self.ext.resources['r1']['data']['agent']['settled'] = {'seq': 1, 'run': 'run1', 'reason': 'end_turn',
+            'state': 'idle', 'session': 's-r1', 'native': 'agent_settled'}
+        self.service.on_event('provider', {'name': 'other'}); self.service.on_event('resource', {'id': 'r2'})
         self.service.pump(); self.assertFalse(self.send_calls())
-    def test_sdk_degraded_discards_queued_offers_once_without_waiting_for_recovery(self):
-        self.service.arm(self.args); self.settle()
-        self.ext.degraded = 'timeout reloading missed snapshot'
+    def test_off_persists_and_cancels_pending_local_offers(self):
+        self.service.arm(self.args); self.settle(); self.service.disarm({'agent': 'r1'})
         self.service.pump(); self.assertFalse(self.send_calls())
-        self.assertEqual(len(self.service.queue), 0)
-        status = self.service.status({})
-        self.assertIn('notice skipped: event stream gap', str(status))
-        self.service.pump(); self.assertEqual(self.service.status({}), status)
-        self.ext.degraded = None
+        self.service = AgentNotices(self.ext); self.service.auto.reconcile('restart', force=True)
         self.settle(2); self.service.pump(); self.assertFalse(self.send_calls())
-    def test_broad_or_mismatched_grants_never_substitute_for_exact_opt_in(self):
-        for who, right, target in [('*', 'send:start', 'agent:r2'),
-                                  ('extension:agent-notices', 'send:*', 'agent:r2'),
-                                  ('extension:agent-notices', 'send:start', '*'),
-                                  ('extension:other', 'send:start', 'agent:r2'),
-                                  ('extension:agent-notices', 'send:start', 'agent:r1')]:
-            self.setUp()
-            self.ext.entries['doc/agents/grants/notice']['value'] = {'who': who, 'can': [right], 'on': target}
-            with self.assertRaises(VqroError, msg=str((who, right, target))): self.service.arm(self.args)
-        self.assertFalse(self.ext.calls)
-    def test_real_coordination_records_extension_not_source_agent_as_sender(self):
-        from coordination_store import MemoryStore
-        from coordination_engine import Coordinator
-        engine = Coordinator(MemoryStore(), config=lambda: self.ext.entries, resources=lambda: self.ext.resources)
-        def invoke(name, args):
-            if name.endswith('window'): return engine.window()
-            return engine.send(args, {'principal': 'extension:agent-notices', 'actor': 'extension:agent-notices',
-                                     'author': 'ext:agent-notices', 'initiator': 'extension:agent-notices', 'kind': 'tool'})
-        self.ext.invoke = invoke
-        self.service.arm(self.args); self.settle(); self.service.pump()
-        records = engine.records(); self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]['from']['principal'], 'extension:agent-notices')
-        self.assertEqual(records[0]['from']['actor'], 'extension:agent-notices')
-        self.assertNotEqual(records[0]['from']['kind'], 'agent')
-        self.assertNotIn('agent', records[0]['from'])
-        self.assertIn('r1 settled', records[0]['content'][0]['text'])
-        self.assertEqual(records[0]['state'], 'held')  # NOT native arrival
-    def test_parent_shared_identity_cycle_and_revoked_grant_fail_closed(self):
-        self.ext.resources['r3'] = resource('r3', 'p:parent')
-        with self.assertRaises(VqroError): self.service.arm(self.args)
-        del self.ext.resources['r3']
-        self.ext.context = dict.fromkeys(('principal', 'actor', 'initiator'), 'p:owner')
-        self.service.arm(self.args)
-        self.ext.entries['doc/agents/grants/reverse'] = {'value': {'who': 'extension:agent-notices',
-            'can': ['send:start'], 'on': 'agent:r1'}}
-        with self.assertRaises(VqroError):
-            self.service.arm({'agent': 'r2', 'to': {'agent': 'r1', 'incarnation': 'i-r1', 'session': 's-r1'}})
-    def test_unknown_send_keeps_original_operation_for_inspection(self):
-        self.service.arm(self.args); self.ext.fail = 'timeout'; self.settle(); self.service.pump()
-        self.assertEqual(self.service.status({})['arms'][0]['outcome']['op'], self.send_calls()[0]['op'])
-    def test_queues_and_arms_have_fixed_bounds(self):
-        self.assertLessEqual(MAX_ARMS, 64); self.assertLessEqual(MAX_QUEUE, 64)
+    def test_unsupported_runtime_is_declared_not_inferred_from_status(self):
+        del self.ext.resources['r1']['data']['agent']['caps']['agent.settled']
+        with self.assertRaises(VqroError) as caught: self.service.arm(self.args)
+        self.assertEqual(caught.exception.kind, 'unsupported')
+    def test_fixed_bounds_and_no_idle_detector(self):
+        self.assertLessEqual(MAX_ARMS, 32); self.assertLessEqual(MAX_QUEUE, 32)
         self.service.arm(self.args)
         for seq in range(1, MAX_QUEUE + 4): self.settle(seq)
         self.assertLessEqual(len(self.service.queue), MAX_QUEUE)
-        self.service.pump(); before = len(self.send_calls())
-        self.service.pump(); self.assertEqual(len(self.send_calls()), before)
+        self.service.pump(); count = len(self.send_calls()); self.service.pump()
+        self.assertEqual(len(self.send_calls()), count)
+        self.assertFalse(any(name.endswith('grants') for name, _ in self.ext.calls))
 
 
 if __name__ == '__main__': unittest.main()

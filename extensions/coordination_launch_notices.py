@@ -6,13 +6,16 @@ No messaging grants are created and no arbitrary content enters this path.
 """
 import copy
 from coordination_policy import PolicyError
-from coordination_engine import Working, digest, nonce
+from coordination_engine import Working, digest, nonce, OPEN
 
 LAUNCHERS = frozenset(('pi', 'codex', 'claude-code'))
 NOTIFIER = 'agent-notices'
 RECEIPTS = 'launch-receipts/'
 ARMS = 'launch-notice-arms/'
 MAX_RECEIPTS = 128
+MAX_PER_LAUNCHER = 32
+MAX_NOTICE_ARMS = 32
+RETIRED = 'launch-retired/'
 
 
 def fail(kind, message):
@@ -89,6 +92,8 @@ class LaunchNotices:
     def __init__(self, engine):
         self.engine = engine
         self.notify = lambda args: fail('unavailable', 'workspace notice publication unavailable')
+        self.current_inventory = lambda: True
+        self.seen, self.removed = set(), {}
 
     @staticmethod
     def notifier(context):
@@ -96,6 +101,74 @@ class LaunchNotices:
         if (context.get('verified_extension') != NOTIFIER or context.get('principal') != principal
                 or context.get('actor') != principal or context.get('initiator') != principal):
             fail('no_grant', 'only the verified notifier may report a launch settlement')
+
+    def departure(self, rid, reason):
+        # Only tracked endpoints/hosts matter; keep this observation bounded.
+        if rid in self.seen:
+            self.removed[rid] = reason in ('closed', 'replaced')
+
+    def retired_proof(self, resources, descriptor):
+        rid = descriptor['id']
+        row = resources.get(rid)
+        if self.removed.get(rid) is True:
+            return True  # core retired this id; unlike cache-forget it cannot revive
+        if row:
+            if (row.get('incarnation', '') != descriptor.get('incarnation', '')
+                    or row.get('provider') != descriptor.get('provider') or row.get('instance') != descriptor.get('instance')
+                    or row.get('state') == 'finished' or native(row).get('lifecycle') == 'ended'):
+                return True
+        host = descriptor.get('host')
+        return bool(host and self.retired_proof(resources, host))
+
+    def departed(self, resources, descriptor):
+        if self.retired_proof(resources, descriptor):
+            return True
+        if descriptor['id'] not in resources and (descriptor['id'] in self.seen or descriptor['id'] in self.removed):
+            return True
+        host = descriptor.get('host')
+        return bool(host and host['id'] not in resources and (host['id'] in self.seen or host['id'] in self.removed))
+
+    def sweep(self):
+        if not self.current_inventory():
+            return
+        with self.engine.lock:
+            resources = self.engine.resources()
+            work = Working(self.engine)
+            for key, row in list(work.rows.items()):
+                if not key.startswith(RECEIPTS) or len(work.changes) >= 45:
+                    continue
+                receipt = row['value']
+                child, parent = receipt['child'], receipt['launcher'].get('agent')
+                if self.departed(resources, child) or parent and self.departed(resources, parent):
+                    work.delete(key)
+                    if work.get(ARMS + receipt['receipt']) is not None:
+                        work.delete(ARMS + receipt['receipt'])
+                    # While the old child could return from an explicit cache-forget,
+                    # retain a compact non-transfer fence, not the receipt or arm.
+                    # Native retirement/replacement later reclaims the fence too.
+                    if not self.retired_proof(resources, child):
+                        work.put(RETIRED + receipt['receipt'], {'child': child, 'initiator': receipt['initiator']})
+            for key, row in list(work.rows.items()):
+                if len(work.changes) >= 60:
+                    break
+                if key.startswith(RETIRED) and self.retired_proof(resources, row['value']['child']):
+                    work.delete(key)
+                elif key.startswith(ARMS) and work.get(RECEIPTS + key[len(ARMS):]) is None:
+                    work.delete(key)
+            if work.changes:
+                work.commit(control=True)
+            referenced = set()
+            for key, row in self.engine.store.view().items():
+                if key.startswith((RECEIPTS, RETIRED)):
+                    descriptors = [row['value']['child']]
+                    if key.startswith(RECEIPTS) and row['value']['launcher'].get('agent'):
+                        descriptors.append(row['value']['launcher']['agent'])
+                    for descriptor in descriptors:
+                        referenced.add(descriptor['id'])
+                        if descriptor.get('host'): referenced.add(descriptor['host']['id'])
+            self.seen.intersection_update(referenced)
+            self.seen.update(referenced & resources.keys())
+            self.removed = {rid: value for rid, value in self.removed.items() if rid in referenced}
 
     def get(self, receipt):
         text(receipt, 'receipt')
@@ -139,9 +212,10 @@ class LaunchNotices:
             fail('no_grant', 'only a verified launcher callback may register a launch')
         initiator = context.get('initiator')
         if (not isinstance(initiator, str) or initiator in ('', 'undeclared', 'owner-unset')
-                or context.get('principal') != initiator or context.get('actor') != initiator):
-            fail('no_grant', 'launch initiator must be directly authenticated, never supplied or delegated')
+                or context.get('actor') != 'extension:' + context['verified_extension']):
+            fail('no_grant', 'launch requires its verified extension actor and core-stamped original initiator')
         text(args.get('effect'), 'spawn effect')
+        self.sweep()
         def write(work, policy):
             resources = self.engine.resources()
             child = binding(resources, args['child'])
@@ -167,24 +241,51 @@ class LaunchNotices:
                 if len(matches) != 1:
                     fail('no_grant', 'launch initiator has no unique current endpoint binding')
                 launcher = {'kind': 'agent', 'agent': binding(resources, next(iter(matches)))}
+            if launcher['kind'] == 'agent':
+                cursor, seen = launcher['agent']['id'], {child['id']}
+                parents = {row['value']['child']['id']: row['value']['launcher']['agent']['id']
+                           for key, row in work.rows.items() if key.startswith(RECEIPTS)
+                           and row['value'].get('launcher', {}).get('kind') == 'agent'}
+                while cursor in parents or cursor in seen:
+                    if cursor in seen:
+                        fail('invalid', 'launch notice cycle refused')
+                    seen.add(cursor)
+                    cursor = parents[cursor]
             receipt = 'l:' + digest([child['id'], child['incarnation']])
-            if work.get(RECEIPTS + receipt) is not None:
-                fail('conflict', 'launch receipt is immutable for this child incarnation')
-            if sum(key.startswith(RECEIPTS) for key in work.rows) >= MAX_RECEIPTS:
-                fail('quota', 'launch receipt capacity reached; no implicit eviction')
+            if work.get(RECEIPTS + receipt) is not None or work.get(RETIRED + receipt) is not None:
+                fail('conflict', 'launch receipt is immutable or retired for this child incarnation')
+            retained = [row['value'] for key, row in work.rows.items() if key.startswith((RECEIPTS, RETIRED))]
+            if len(retained) >= MAX_RECEIPTS:
+                fail('quota', 'current launch receipt/fence capacity reached')
+            if sum(row.get('initiator') == initiator for row in retained) >= MAX_PER_LAUNCHER:
+                fail('quota', 'per-launcher current receipt capacity reached')
+            observed_ids = {child['id'], child['host']['id']}
+            if launcher.get('agent'):
+                observed_ids.add(launcher['agent']['id'])
+                if launcher['agent'].get('host'): observed_ids.add(launcher['agent']['host']['id'])
+            self.seen.update(observed_ids)  # bounded live registration, including a removal during persistence
             record = {'v': 0, 'receipt': receipt, 'child': child, 'launcher': launcher,
                       'writer': context['author'], 'extension': context['verified_extension'], 'initiator': initiator,
                       'core_epoch': self.engine.core_epoch, 'effect': args['effect']}
             work.put(RECEIPTS + receipt, record)
             return {'state': 'recorded', 'receipt': receipt}
-        return self.engine._mutate('coord.notice.launch', args, context, write)
+        try:
+            return self.engine._mutate('coord.notice.launch', args, context, write)
+        finally:
+            self.sweep()  # prune temporary observations even after a refused/uncertain registration
 
     def arm(self, args, context):
-        if set(args) != {'op', 'receipt'}:
-            fail('invalid', 'notice.arm accepts only a protected receipt')
+        if set(args) not in ({'op', 'receipt'}, {'op', 'receipt', 'off'}) or ('off' in args and args['off'] is not True):
+            fail('invalid', 'notice.arm accepts only a protected receipt and optional off:true')
         self.notifier(context)
         def write(work, policy):
             receipt = self.get(args['receipt'])
+            if args.get('off') is True:
+                if work.get(ARMS + receipt['receipt']) is not None:
+                    work.delete(ARMS + receipt['receipt'])
+                return {'state': 'off', 'receipt': receipt['receipt']}
+            if not self.current_inventory():
+                fail('unavailable', 'notice inventory is degraded')
             resources = self.engine.resources()
             child_pin = pin(resources, receipt['child'], self.engine.core_epoch)
             n = native(resources[receipt['child']['id']])
@@ -193,14 +294,18 @@ class LaunchNotices:
             launcher = receipt['launcher']
             parent_pin = pin(resources, launcher['agent'], self.engine.core_epoch) if launcher['kind'] == 'agent' else None
             seq, _ = observation(resources, receipt['child']['id'])
+            if work.get(ARMS + receipt['receipt']) is None and sum(k.startswith(ARMS) for k in work.rows) >= MAX_NOTICE_ARMS:
+                fail('quota', 'protected active notice arm capacity reached')
             token = nonce('arm:')
             work.put(ARMS + receipt['receipt'], {'arm': token, 'child': child_pin, 'parent': parent_pin, 'seq': seq})
             return {'state': 'armed', 'receipt': receipt['receipt'], 'arm': token, 'after_seq': seq,
                     'child': child_pin, 'parent': parent_pin, 'launcher': launcher['kind']}
-        return self.engine._mutate('coord.notice.arm', args, context, write)
+        return self.engine._mutate('coord.notice.arm', args, context, write, control=args.get('off') is True)
 
     def validate(self, work, notice, context, *, advance=False):
         self.notifier(context)
+        if not self.current_inventory():
+            fail('unavailable', 'notice inventory is degraded')
         receipt = self.get(notice['receipt'])
         arm = work.get(ARMS + receipt['receipt'])
         if not arm or arm['arm'] != notice['arm']:
@@ -240,6 +345,8 @@ class LaunchNotices:
 
     def dispatch_allowed(self, record):
         try:
+            if not self.current_inventory():
+                return False
             notice = record['launch_notice']
             receipt = self.get(notice['receipt'])
             current = (self.engine.store.get(ARMS + receipt['receipt']) or {}).get('value') or {}
@@ -273,6 +380,17 @@ class LaunchNotices:
                         observed['publication'] = 'unknown; not retried'
                 return {'state': 'recorded', 'receipt': receipt['receipt'], '_after': after, '_first': observed}
             return self.engine._mutate('coord.notice.settled', args, context, publish)
+        parent = native(self.engine.resources().get(arm['parent']['agent'], {}))
+        state = parent.get('state')
+        pending = any(r['to']['agent'] == arm['parent']['agent'] and r['from']['principal'] == 'extension:' + NOTIFIER
+                      and r['state'] in OPEN for r in self.engine.records())
+        queue = parent.get('queue')
+        if state != 'idle' or pending or isinstance(queue, list) and bool(queue):
+            why = 'notice skipped: parent state unknown' if state not in ('idle', 'running', 'requires_action') else 'notice skipped: parent busy'
+            def skip(work, policy):
+                self.validate(work, args, context, advance=True)
+                return {'state': 'skipped', 'reason': why, 'receipt': receipt['receipt']}
+            return self.engine._mutate('coord.notice.settled', args, context, skip)
         window_args = {'op': args['op'], 'submission': args['submission'], 'mode': 'start', 'priority': 'low',
                        'expires_at_ms': self.engine.clock() + 60000,
                        'to': {'agent': arm['parent']['agent'], 'incarnation': arm['parent']['incarnation'], 'session': arm['parent']['session']},

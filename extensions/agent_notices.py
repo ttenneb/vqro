@@ -10,13 +10,11 @@ from collections import deque
 from pathlib import Path
 import sys
 import threading
-import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_ext import Extension, VqroError
-from coordination_policy import Policy, PolicyError, OWNER, GRANTS, MEMBERS, NAMES, MEMBERSHIP_REVISION, TERMINALS
-from agent_notices_setup import CONFIG, RESTORE
+from agent_notices_setup import OWNER, CONFIG, RESTORE
 
 MAX_ARMS = 32
 MAX_QUEUE = 32
@@ -85,22 +83,8 @@ class AgentNotices:
                 row['_notice_core_epoch'] = self.ext.epoch
                 resources[rid] = row
             entries = {key: copy.deepcopy(value) for key, value in self.ext.entries.items()
-                       if key in (OWNER, MEMBERSHIP_REVISION) or key.startswith((GRANTS, MEMBERS, NAMES, TERMINALS, CONFIG, RESTORE))}
+                       if key == OWNER or key.startswith((CONFIG, RESTORE))}
             return resources, entries
-
-    def authorize(self, target, resources, entries):
-        caller = self.ext.caller() or {}
-        principal = caller.get('principal')
-        # Same evidence rule as agents.send_origin: forwarding/delegation/shared
-        # bindings never establish that this caller is the parent or owner.
-        if (not principal or principal in ('undeclared', 'owner-unset')
-                or caller.get('actor') != principal or caller.get('initiator') != principal):
-            raise VqroError('owner or uniquely bound parent must arm notices directly', 'forbidden')
-        owner = (entries.get('doc/principals/owner') or {}).get('value')
-        associated = [rid for rid, row in resources.items() if row.get('kind') == 'agent'
-                      and (row.get('principal') or facts(row).get('principal')) == principal]
-        if principal != owner and associated != [target]:
-            raise VqroError('only owner or exact parent may configure this notice', 'forbidden')
 
     def arm(self, args):
         with self.lock:
@@ -115,10 +99,22 @@ class AgentNotices:
                 or any(not isinstance(to[key], str) or len(to[key].encode()) > 128 for key in to)):
             raise VqroError('to must pin agent, incarnation and session', 'invalid')
         resources, entries = self.capture()
-        self.authorize(to['agent'], resources, entries)
+        self.auto.refresh_receipts(resources)
+        self.auto.authorized(args['agent'], resources, entries)
         resources, entries = self.refresh_cut()
-        self.authorize(to['agent'], resources, entries)
-        return self.activate(args, resources, entries)
+        self.auto.refresh_receipts(resources)
+        receipt = self.auto.receipts.get(args['agent'])
+        target = ((receipt or {}).get('launcher') or {}).get('agent') or {}
+        if to['agent'] != target.get('id'):
+            raise VqroError('recipient must be the protected receipt launcher', 'forbidden')
+        target_pin = pin(resources.get(to['agent'], {}))
+        if (to['incarnation'], to['session']) != (target_pin[1], target_pin[5]):
+            raise VqroError('parent address changed', 'conflict')
+        self.auto.reconcile('explicit arm baseline', force=True, only=args['agent'])
+        detail = self.auto.detail(args['agent'])
+        if detail['state'] != 'armed':
+            raise VqroError(detail.get('reason', 'notice arm unavailable'), 'unsupported' if 'not supported' in detail.get('reason', '') else 'unavailable')
+        return dict(detail, agent=args['agent'], to=copy.deepcopy(to))
 
     def refresh_cut(self):
         # EVERY cache refresh advances the SDK event watermark. Baseline all arms,
@@ -137,8 +133,11 @@ class AgentNotices:
                     try:
                         if not self.valid(rid, arm, resources):
                             raise VqroError('identity changed at snapshot', 'conflict')
-                        arm['seq'], _ = transition(facts(resources[rid]))
-                        arm['outcome'] = 'snapshot baseline advanced; pending observations skipped; no replay'
+                        seq, _ = transition(facts(resources[rid]))
+                        if seq > arm['seq']:
+                            arm['seq'] = seq
+                            arm['_needs_baseline'] = True
+                            arm['outcome'] = 'snapshot baseline advanced; pending observations skipped; no replay'
                     except VqroError as error:
                         arm.update(active=False, outcome=error.kind + ': ' + str(error))
                 return resources, entries
@@ -147,54 +146,41 @@ class AgentNotices:
                 raise
 
     def activate(self, args, resources, entries):
-        # Manual commands authorize their caller; automatic policy reaches this
-        # only through recorded parent/preference configuration, never impersonation.
-        to = args['to']
-        source, target = resources.get(args['agent'], {}), resources.get(to['agent'], {})
-        source_pin, target_pin = pin(source), pin(target)
-        if (to['incarnation'], to['session']) != (target_pin[1], target_pin[5]):
-            raise VqroError('parent address changed', 'conflict')
-        capability = facts(source).get('caps', {}).get('agent.settled')
+        rid = args['agent']
+        receipt = self.auto.receipts.get(rid)
+        if not receipt:
+            raise VqroError('no protected launch receipt', 'not_found')
+        launcher = receipt['launcher']
+        parent = (launcher.get('agent') or {}).get('id')
+        source_pin = pin(resources.get(rid, {}))
+        target_pin = pin(resources.get(parent, {})) if parent else None
+        capability = facts(resources[rid]).get('caps', {}).get('agent.settled')
         if not isinstance(capability, dict) or capability.get('v') != 0:
-            raise VqroError('runtime settled observation not supported (Pi first; Claude/Codex unsupported)', 'unsupported')
-        seq, _ = transition(facts(source))
-        # Opt-in provisioning is deliberately narrower than generic grant containment:
-        # no wildcard subject/right, workspace/project/team scope, or borrowed identity.
-        principal = self.ext.info['principal']
-        if not any(isinstance(entry.get('value'), dict)
-                   and entry['value'].get('who') == principal
-                   and entry['value'].get('on') == 'agent:' + to['agent']
-                   and entry['value'].get('can') == ['send:start']
-                   for key, entry in entries.items() if key.startswith(GRANTS)):
-            raise VqroError('an exact extension-to-parent send:start grant is required', 'no_grant')
-        try:
-            Policy(entries, resources, int(time.time() * 1000)).require(
-                self.ext.info['principal'], 'send:start', to['agent'])
-        except PolicyError as error:
-            raise VqroError(str(error), error.kind) from error
+            raise VqroError('runtime settled transition not supported (Pi first; Claude/Codex unsupported)', 'unsupported')
         with self.lock:
-            if args['agent'] not in self.arms and len(self.arms) >= MAX_ARMS:
+            if rid not in self.arms and len(self.arms) >= MAX_ARMS:
                 raise VqroError('notice arm capacity reached', 'overloaded')
-            # Prevent notification-generated parent turns from forming a cycle.
-            seen, cursor = {args['agent']}, to['agent']
+            seen, cursor = {rid}, parent
             while cursor in self.arms or cursor in seen:
                 if cursor in seen:
                     raise VqroError('notice routing cycle refused', 'invalid')
                 seen.add(cursor)
-                cursor = self.arms[cursor]['to']['agent']
-            self.queue = deque(job for job in self.queue if job[0] != args['agent'])
-            self.arms[args['agent']] = {'source': source_pin, 'target': target_pin, 'to': copy.deepcopy(to),
-                                      'seq': seq, 'active': True, 'outcome': 'armed; no history replay'}
-        return {'state': 'armed', 'agent': args['agent'], 'to': copy.deepcopy(to), 'after_seq': seq}
+                cursor = self.arms[cursor]['to'].get('agent')
+            window = self.auto.own_invoke('coordination.inbox.window', {})
+            result = self.auto.own_invoke('coordination.notice.arm', {
+                'op': window['epoch'] + ':notice-arm:' + uuid.uuid4().hex, 'receipt': receipt['receipt']})
+            if (result.get('state') != 'armed' or not isinstance(result.get('arm'), str)
+                    or type(result.get('after_seq')) is not int):
+                raise VqroError('protected notice baseline unconfirmed; no retry', 'indeterminate')
+            to = {'agent': parent, 'incarnation': target_pin[1], 'session': target_pin[5]} if parent else {'kind': 'owner'}
+            self.queue = deque(job for job in self.queue if job[0] != rid)
+            self.arms[rid] = {'source': source_pin, 'target': target_pin, 'to': to, 'automatic': True,
+                              'receipt': receipt['receipt'], 'arm': result['arm'], 'seq': result['after_seq'],
+                              'active': True, 'outcome': 'armed; no history replay'}
+        return {'state': 'armed', 'agent': rid, 'to': copy.deepcopy(to), 'after_seq': result['after_seq']}
 
     def disarm(self, args):
-        resources, entries = self.capture()
-        with self.lock:
-            arm = self.arms.get(args.get('agent'))
-            if arm:
-                self.authorize(arm['to']['agent'], resources, entries)
-                del self.arms[args['agent']]
-                self.queue = deque(job for job in self.queue if job[0] != args['agent'])
+        self.auto.toggle({'resource': args.get('agent'), 'value': False})
         return {'state': 'disarmed'}
 
     def status(self, args):
@@ -205,7 +191,7 @@ class AgentNotices:
                 if args.get('agent') not in (None, rid):
                     continue
                 try:
-                    self.authorize(arm['to']['agent'], resources, entries)
+                    self.auto.authorized(rid, resources, entries)
                 except VqroError:
                     continue
                 result.append({'agent': rid, 'to': copy.deepcopy(arm['to']), 'active': arm['active'],
@@ -217,7 +203,7 @@ class AgentNotices:
 
     def valid(self, rid, arm, resources):
         return (pin(resources.get(rid, {})) == arm['source']
-                and pin(resources.get(arm['to']['agent'], {})) == arm['target'])
+                and (pin(resources.get(arm['to'].get('agent'), {})) if arm['target'] is not None else None) == arm['target'])
 
     def skip_gap(self):
         """Idempotent status notice, even before the SDK can deliver its missed callback."""
@@ -231,6 +217,12 @@ class AgentNotices:
             self.auto.publish()
 
     def on_event(self, kind, data):
+        if kind == 'operational':
+            self.auto.observe_outcomes(data)
+            if data.get('domain') == 'coord' and any(str(change.get('key', '')).startswith('operational/coord/launch-receipts/')
+                                                    for change in data.get('changes', []) if isinstance(change, dict)):
+                self.auto.reconcile('protected launch receipt observed', refresh=True)
+            return
         if kind == 'entries':
             self.auto.reconcile('configuration changed')
             return
@@ -241,10 +233,10 @@ class AgentNotices:
             if kind == 'missed' or getattr(self.ext, 'degraded', None):
                 self.skip_gap()
                 if kind == 'missed' and not getattr(self.ext, 'degraded', None):
-                    self.auto.reconcile('event stream gap', force=True)
+                    self.auto.reconcile('event stream gap', force=True, refresh=True)
                 return
             for rid, arm in self.arms.items():
-                if not arm['active']:
+                if not arm['active'] or arm.get('_needs_baseline'):
                     continue
                 try:
                     if not self.valid(rid, arm, resources):
@@ -255,7 +247,7 @@ class AgentNotices:
                             or 'settled' not in facts(data)):
                         continue
                     seq, row = transition(facts(data))
-                    if seq == arm['seq']:
+                    if seq <= arm['seq']:
                         continue
                     if seq != arm['seq'] + 1:
                         raise VqroError('transition gap; re-arm explicitly', 'conflict')
@@ -266,7 +258,7 @@ class AgentNotices:
                     self.wake.set()
                 except VqroError as error:
                     arm.update(active=False, outcome=error.kind + ': ' + str(error))
-        self.auto.reconcile('live resource identity changed')
+        self.auto.reconcile('live resource identity changed', refresh=data.get('kind') == 'terminal')
 
     def pump(self):
         # Only called by the single autonomous worker, never from command context.
@@ -285,27 +277,21 @@ class AgentNotices:
                 try:
                     if not self.valid(rid, arm, resources):
                         raise VqroError('identity changed before send', 'conflict')
-                    source = captured['source']
-                    text = (f"agent-notices: {rid} settled after {row['run']}; observed state {row['state']}; "
-                            f"reason {row['reason']}; work completion not asserted. "
-                            f"Evidence: resource {rid}, incarnation {source[1]}, epoch {source[4]}, "
-                            f"session {source[5]}, item settled/{row['run']}, seq {row['seq']} "
-                            f"(native {row['native']}); native queue/background work may be unknown. "
-                            "This is an extension observation, not the agent's return report.")
-                    if len(text.encode()) > 2048:
-                        raise VqroError('notice evidence exceeds bound', 'too_large')
-                    window = self.ext.invoke('coordination.inbox.window', {})
+                    window = self.auto.own_invoke('coordination.inbox.window', {})
                     op = window['epoch'] + ':agent-notice:' + uuid.uuid4().hex
                     if getattr(self.ext, 'degraded', None):
                         self.skip_gap()
                         return
                     arm['outcome'] = {'state': 'unknown', 'op': op, 'meaning': 'single send attempt; inspect, never replay'}
-                    result = self.ext.invoke('coordination.inbox.send', {
-                        'op': op, 'submission': op, 'to': captured['to'], 'mode': 'start', 'priority': 'low',
-                        'expires_at_ms': int(time.time() * 1000) + EXPIRY_MS,
-                        'content': [{'type': 'text', 'text': text}]})
+                    result = self.auto.own_invoke('coordination.notice.settled', {
+                        'op': op, 'submission': op, 'receipt': captured['receipt'], 'arm': captured['arm'], 'seq': row['seq']})
                     arm['outcome'] = {'state': result.get('state', 'unknown'), 'delivery': result.get('delivery'),
-                                      'op': op, 'meaning': 'inbox observation only; not arrival or work completion'}
+                                      'op': op, 'publication': result.get('publication'), 'reason': result.get('reason'),
+                                      'meaning': 'workspace offer or inbox admission only; not arrival or work completion'}
+                    if result.get('state') == 'skipped':
+                        self.auto.report_skip(rid, arm, row['seq'], result.get('reason', 'notice skipped: native refusal'))
+                    elif row['seq'] > arm.get('_skip_seq', 0):
+                        arm.pop('last_skip', None)
                 except Exception as error:
                     # NO automatic retry, including clean refusal and unknown effect.
                     arm.update(active=False, outcome={'state': getattr(error, 'kind', 'unknown'),
@@ -321,7 +307,7 @@ class AgentNotices:
 
 
 def main():
-    ext = Extension('agent-notices', event_types=['entries', 'resource', 'resource.removed', 'provider'])
+    ext = Extension('agent-notices', event_types=['entries', 'operational', 'resource', 'resource.removed', 'provider'])
     service = AgentNotices(ext)
     def ready():
         service.auto.start()

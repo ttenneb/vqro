@@ -252,11 +252,11 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
                             # updates arriving after this read. Never erase them.
             except VqroError as error:
                 ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
-            # Owner-only grant issuance and notifier setup are each a single public operation.
-            # They cannot be combined with record_launch through the existing coordination API;
-            # never bypass it with a raw grant write or turn a partial setup into another spawn.
+            # Attest ONLY the function-local observed spawn reply in this authenticated
+            # launch callback. No caller argument or mutable restore record selects a parent.
+            # A failed receipt/setup never repeats or invalidates the already observed spawn.
             from agent_notices_setup import finish_launch
-            notice_setup = finish_launch(ext, resource)
+            notice_setup = finish_launch(ext, resource, result)
             ext.notify(brand + ' agent ' + resource['id'] + ' created (observed); no prompt sent.', 'ok')
             answer = {'outcome': result['outcome'], 'host': host, 'agent': resource['id'],
                       **notice_setup, 'client': dict((shown or {}).get('client') or {})}

@@ -823,6 +823,9 @@ class Coordinator:
     def _visible_ordering(record, heads):
         result = dict(record)
         result.pop("ordering_predecessor", None)
+        if record.get('reason') == 'notice_skipped_parent_busy':
+            # Fixed public explanation survives bounded historical compaction.
+            result['result'] = dict(record.get('result') or {}, notice='notice skipped: parent busy')
         if record["state"] in PENDING:
             predecessor = Coordinator._ordering_predecessor(record, heads)
             if predecessor:
@@ -1354,6 +1357,15 @@ class Coordinator:
             kind = (native.get("error") or {}).get("kind")
             if outcome == "indeterminate" or partial:
                 record.update(state="unknown" if outcome == "indeterminate" else "partial", reason="partial_recipe" if partial else "native_unknown")
+            elif record.get('launch_notice') is not None and outcome == 'rejected' and not observed_receipt:
+                # Typed observations have one native attempt, NEVER the generic
+                # busy/recovery retry policy used for deliberate team input.
+                notice = ('notice skipped: parent busy' if kind in ('busy', 'pending', 'agent_busy', 'agent_blocked')
+                          else 'notice skipped: native refusal')
+                record.update(state='rejected', reason='notice_skipped_parent_busy' if 'parent busy' in notice else kind)
+                record.pop('retry_wait', None)
+                record['result']['notice'] = notice
+                result.update(state='rejected', notice=notice)
             elif outcome == "rejected" and kind in ("busy", "stale", "paused", "no_grant", "stale_guard", "awaiting_route", "agent_blocked"):
                 record.update(state="held", reason={"busy": "agent_busy", "stale": "stale_guard"}.get(kind, kind))
                 if kind in ("stale", "stale_guard"):
@@ -1997,6 +2009,8 @@ class Coordinator:
 
     def lifecycle_sweep(self, *, forget=None, grace_ms=60000):
         """Observe native evidence; silence creates unavailable, never ended."""
+        if hasattr(self, 'launch_notices'):
+            self.launch_notices.sweep()
         forgotten = []
         with self.lock:
             resources, config, records = self.resources(), self.config(), self.records()
@@ -2209,6 +2223,10 @@ class Coordinator:
             compact = {name: copy.deepcopy(value.get(name)) for name in ("v", "delivery", "submission", "intent", "mode", "priority", "order", "state", "reason")}
             if "request_notice" in value:
                 compact["request_notice"] = copy.deepcopy(value["request_notice"])
+            if value.get('launch_notice') is not None:
+                notice = value['launch_notice']
+                compact['launch_notice'] = {'receipt': notice.get('receipt'), 'arm': notice.get('arm'),
+                                            'observation': {'seq': (notice.get('observation') or {}).get('seq')}}
             compact.update(to={"agent": value["to"]["agent"]}, **{"from": {"principal": value["from"]["principal"]}},
                            incomplete=True, final_seq=value.get("final_seq", row["version"]),
                            content_hash=digest(value.get("content", [])),
@@ -2217,6 +2235,8 @@ class Coordinator:
                                               for step in (value.get("attempt") or {}).get("steps", [])]},
                            result={"state": result.get("state", value["state"]), "native": result.get("native"),
                                    "receipt": result.get("receipt"), "incomplete": True})
+            if result.get('notice') in ('notice skipped: parent busy', 'notice skipped: native refusal'):
+                compact['result']['notice'] = result['notice']
             if value.get("handed_over_from"):
                 compact["handed_over_from"] = {"agent": value["handed_over_from"]["agent"]}
             if encoded(compact) > 1024:

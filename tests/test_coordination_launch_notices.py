@@ -33,8 +33,12 @@ class LaunchNoticeTests(unittest.TestCase):
         self.service = fixture.CoordinationService(self.ext)
         self.serial = 0
     def command(self, name, args, principal='p:lead', author='client:boot:pi'):
+        # Match real core forwarding: a managed launch actor remains extension:pi;
+        # principal/initiator represent the original command. notice_forwarding.rs
+        # also drives this path with the actual Rust Attribution implementation.
+        actor = 'extension:pi' if name == 'notice.launch' and author == 'client:boot:pi' else principal
         return self.service.handle('command.invoke', {'name': 'coordination.' + name, 'args': args,
-            'principal': principal, 'actor': principal, 'initiator': principal, 'author': author, 'caller': author})
+            'principal': principal, 'actor': actor, 'initiator': principal, 'author': author, 'caller': author})
     def fresh(self, **extra):
         self.serial += 1
         window = self.command('inbox.window', {})['epoch']
@@ -138,6 +142,95 @@ class LaunchNoticeTests(unittest.TestCase):
         self.assertFalse(self.service.engine.records())
         with self.assertRaises(fixture.PolicyError): self.settled(receipt, arm, 1)
         self.assertEqual(len([1 for method, _ in self.ext.vqro.calls if method == 'ui.notify']), 1)
+    def test_native_busy_is_one_attempt_only_after_later_idle_events(self):
+        receipt = self.launch()['receipt']; arm = self.arm(receipt)['arm']; self.native(1)
+        sent = self.settled(receipt, arm, 1)
+        call = self.ext.vqro.call
+        attempts = []
+        def busy(method, args=None):
+            if method == 'resource.invoke':
+                attempts.append(copy.deepcopy(args)); return {'outcome': 'rejected', 'error': {'kind': 'busy'}}
+            return call(method, args)
+        self.ext.vqro.call = busy
+        preview = self.service.engine.scope_preview('workspace')
+        self.command('scope', self.fresh(action='resume', scope='workspace', expect=preview['expect']), 'p:owner')
+        self.service.engine.dispatch_one('r1')
+        for n in range(3):
+            self.ext.resources['r1']['data']['agent'].update(state='idle', completion={'id': 'later' + str(n)})
+            self.service.engine.dispatch_one('r1')
+        self.assertEqual(len(attempts), 1)
+        row = self.service.engine.get(sent['delivery'])
+        self.assertEqual(row['state'], 'rejected')
+        self.assertIn('parent busy', row['result']['notice'])
+    def test_observed_busy_or_pending_parent_is_skipped_not_queued(self):
+        receipt = self.launch()['receipt']; arm = self.arm(receipt)['arm']; self.native(1)
+        self.ext.resources['r1']['data']['agent']['state'] = 'running'
+        result = self.settled(receipt, arm, 1)
+        self.assertEqual(result['state'], 'skipped')
+        self.assertEqual(result['reason'], 'notice skipped: parent busy')
+        self.assertFalse(self.service.engine.records())
+    def test_departure_removes_receipt_and_arm_and_fences_stale_registration(self):
+        receipt = self.launch()['receipt']; self.arm(receipt)
+        self.ext.resources['r1']['data']['agent']['lifecycle'] = 'ended'
+        self.service.engine.lifecycle_sweep()
+        rows = self.service.engine.store.view()
+        self.assertNotIn('launch-receipts/' + receipt, rows)
+        self.assertNotIn('launch-notice-arms/' + receipt, rows)
+        # Another endpoint reusing the principal cannot retarget the existing child incarnation.
+        self.ext.resources['r1']['data']['agent']['lifecycle'] = 'live'
+        with self.assertRaises(fixture.PolicyError): self.launch(effect='e:stale-result')
+    def test_child_incarnation_cleanup_frees_capacity_for_a_real_new_incarnation(self):
+        receipt = self.launch()['receipt']; self.arm(receipt)
+        self.ext.resources['r2']['incarnation'] = 'new-incarnation'
+        self.service.engine.lifecycle_sweep()
+        self.assertNotIn('launch-receipts/' + receipt, self.service.engine.store.view())
+        fresh = self.launch(effect='e:fresh-result')['receipt']
+        self.assertNotEqual(receipt, fresh)
+    def test_receipt_and_arm_caps_apply_per_launcher_and_in_total(self):
+        from unittest.mock import patch
+        self.launch()
+        self.ext.resources['r4'] = endpoint('r4', 'p:four', 'r12')
+        self.ext.resources['r12'] = dict(self.ext.resources['r10'], id='r12', incarnation='host-r12', principal='p:four')
+        with patch('coordination_launch_notices.MAX_PER_LAUNCHER', 1, create=True):
+            with self.assertRaises(fixture.PolicyError): self.launch(child='r4', spawn='r12')
+        second = self.launch(child='r4', spawn='r12')['receipt']
+        first = self.service.engine.launch_notices.listing({'children': ['r2']})['receipts'][0]['receipt']
+        self.arm(first)
+        with patch('coordination_launch_notices.MAX_NOTICE_ARMS', 1, create=True):
+            with self.assertRaises(fixture.PolicyError): self.arm(second)
+    def test_total_cap_and_confirmed_departure_reclaim_compact_fences(self):
+        from unittest.mock import patch
+        receipt = self.launch()['receipt']; self.arm(receipt)
+        self.ext.resources['r4'] = endpoint('r4', 'p:four', 'r12')
+        self.ext.resources['r12'] = dict(self.ext.resources['r10'], id='r12', incarnation='host-r12', principal='p:four')
+        with patch('coordination_launch_notices.MAX_RECEIPTS', 1):
+            with self.assertRaises(fixture.PolicyError): self.launch(child='r4', spawn='r12')
+        self.ext.resources.pop('r1')
+        self.service.on_event('resource.removed', {'id': 'r1', 'reason': {'reason': 'closed'}})
+        self.service.engine.lifecycle_sweep()
+        self.assertNotIn('launch-receipts/' + receipt, self.service.engine.store.view())
+        self.assertIn('launch-retired/' + receipt, self.service.engine.store.view())
+        self.ext.resources.pop('r2')
+        self.service.on_event('resource.removed', {'id': 'r2', 'reason': {'reason': 'closed'}})
+        self.service.engine.lifecycle_sweep()
+        self.assertNotIn('launch-retired/' + receipt, self.service.engine.store.view())
+    def test_restart_inventory_absence_is_unknown_not_departure(self):
+        from coordination_engine import Coordinator
+        receipt = self.launch()['receipt']
+        resources = self.ext.resources
+        restarted = Coordinator(self.service.engine.store, config=lambda: self.ext.entries,
+                                resources=lambda: {}, core_epoch='new-core')
+        restarted.launch_notices.sweep()
+        self.assertIn('launch-receipts/' + receipt, restarted.store.view())
+        self.assertTrue(resources)  # the prior inventory was not destroyed to infer an end
+    def test_off_revokes_held_delivery_and_no_native_attempt_is_made(self):
+        receipt = self.launch()['receipt']; arm = self.arm(receipt)['arm']; self.native(1)
+        self.settled(receipt, arm, 1)
+        self.command('notice.arm', self.fresh(receipt=receipt, off=True), 'extension:agent-notices', 'client:boot:notices')
+        preview = self.service.engine.scope_preview('workspace')
+        self.command('scope', self.fresh(action='resume', scope='workspace', expect=preview['expect']), 'p:owner')
+        self.service.engine.dispatch_one('r1')
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.vqro.calls))
     def test_protected_child_principal_can_identify_the_next_launcher_without_guessing(self):
         # Pi's endpoint may carry the launch principal only on its owned bridge host.
         self.ext.resources['r2']['principal'] = None

@@ -1,7 +1,8 @@
-"""Notice setup policy: one default migration, recorded parents, OWNER-only exact grants.
+"""Default migration, presentation hints and one-shot trusted launch attestation.
 
-These helpers run in the caller's extension/command context. They never select
-an owner identity, borrow one, write a raw grant, or retry an uncertain effect.
+No grant is minted. The coordination owner independently verifies the managed
+launcher connection and the original core-stamped initiator, then stores authority
+in its protected domain. Ordinary restore records are only presentation metadata.
 """
 import copy
 import uuid
@@ -11,8 +12,6 @@ MIGRATION = 'doc/agent-notices/default-on-migration'
 CONFIG = 'doc/agent-notices/config/'
 RESTORE = 'doc/agent-restore/views/'
 OWNER = 'doc/principals/owner'
-GRANTS = 'doc/agents/grants/'
-NOTICE_PRINCIPAL = 'extension:agent-notices'
 
 
 def migration_notice(ext, text, style='warn'):
@@ -20,7 +19,7 @@ def migration_notice(ext, text, style='warn'):
     try:
         ext.notify('agent-notices: ' + text, style)
     except Exception:
-        pass  # reporting cannot replay either migration transaction
+        pass
 
 
 def migrate_default(ext):
@@ -60,67 +59,42 @@ def direct_caller(ext):
     return principal
 
 
-def is_owner(ext):
-    principal = direct_caller(ext)
-    entry = ext.vqro.call('workspace.get', {'key': OWNER})
-    return principal is not None and principal == (entry or {}).get('value')
+def finish_launch(ext, resource, spawn_result):
+    """Called ONLY with launch()'s local observed resource.spawn reply, in that callback.
 
-
-def allow_parent(ext, parent):
-    """Exactly option A: only actual owner actions may issue this grant, once."""
-    if not is_owner(ext):
-        raise VqroError('only the owner may allow notices to this parent', 'no_grant')
-    rows = ext.vqro.call('resource.list', {'id': parent}).get('resources', [])
-    if not any(row.get('id') == parent and row.get('kind') == 'agent' for row in rows):
-        raise VqroError('recorded parent agent unavailable', 'not_found')
-    identifier = 'agent-notices-' + parent
-    value = {'who': NOTICE_PRINCIPAL, 'can': ['send:start'], 'on': 'agent:' + parent}
-    entry = ext.vqro.call('workspace.get', {'key': GRANTS + identifier})
-    if entry is not None:
-        if entry.get('value') != value:
-            raise VqroError('existing parent notice grant changed; not overwritten', 'conflict')
-        return {'state': 'allowed', 'parent': parent, 'existing': True}
-    window = ext.invoke('coordination.inbox.window', {})
-    op = window['epoch'] + ':allow-notices:' + uuid.uuid4().hex
+    Child and host come from the local return values, never a parent/receipt/spawn
+    argument supplied to pi.new, restore or another launch command. The public
+    coordination handler rejects callers not verified as the managed launcher.
+    """
+    op = None
     try:
-        result = ext.invoke('coordination.grants', {'op': op, 'id': identifier, 'expect': 0, 'value': value})
-    except VqroError as error:
-        error.data = dict(error.data or {}, op=op)
-        raise
-    if not isinstance(result, dict) or result.get('state') != 'accepted':
-        raise VqroError('parent notice grant unconfirmed; inspect original operation', 'indeterminate', {'op': op})
-    return {'state': 'allowed', 'parent': parent, 'op': op}
-
-
-def finish_launch(ext, resource):
-    """Best-effort ONLY: notice setup cannot replay or fail an observed launch."""
-    permission = {'state': 'not applicable', 'reason': 'agent launch; only owner actions issue grants'}
-    try:
-        if is_owner(ext):
-            permission = allow_parent(ext, resource['id'])
-    except Exception as error:
-        permission = {'state': 'not set up', 'reason': 'parent notice permission ' + getattr(error, 'kind', 'unknown'),
-                      **({'op': error.data['op']} if isinstance(getattr(error, 'data', None), dict) and error.data.get('op') else {})}
-        try:
-            ext.notify('agent-notices: not set up: ' + permission['reason'] + '; launch still exists; no retry', 'warn')
-        except Exception:
-            pass
-    try:
+        host = (spawn_result.get('resource') or {}).get('id')
+        effect = spawn_result.get('effect')
+        if (spawn_result.get('outcome') != 'observed' or resource.get('host') != host
+                or not isinstance(effect, str) or not effect):
+            raise VqroError('observed spawn result does not bind this child', 'indeterminate')
+        window = ext.invoke('coordination.inbox.window', {})
+        op = window['epoch'] + ':launch-notice:' + uuid.uuid4().hex
+        registered = ext.invoke('coordination.notice.launch', {'op': op, 'child': resource['id'], 'spawn': host, 'effect': effect})
+        if not isinstance(registered, dict) or registered.get('state') != 'recorded':
+            raise VqroError('protected launch receipt unconfirmed', 'indeterminate')
+        receipt = registered['receipt']
         result = ext.invoke('agent-notices.setup', {'resource': resource['id']})
         if not isinstance(result, dict) or result.get('state') not in ('armed', 'off', 'not set up', 'skipped: gap'):
-            raise VqroError('notice setup unconfirmed', 'indeterminate')
+            raise VqroError('notifier baseline unconfirmed', 'indeterminate')
+        return {'notices': dict(result, receipt=receipt)}
     except Exception as error:
-        result = {'state': 'not set up', 'reason': getattr(error, 'kind', 'unknown') + '; no automatic setup retry'}
-    if result.get('state') == 'not set up':
+        result = {'state': 'not set up', 'reason': getattr(error, 'kind', 'unknown') + '; no automatic launch-receipt retry',
+                  **({'op': op} if op else {})}
         try:
-            ext.notify('agent-notices: not set up: ' + str(result.get('reason', 'unknown')) + '; launch still exists', 'warn')
+            ext.notify('agent-notices: not set up: ' + result['reason'] + '; launch still exists', 'warn')
         except Exception:
             pass
-    return {'notices': result, 'notice_permission': permission}
+        return {'notices': result}
 
 
 def recorded_parent(ext, resource):
-    """Recorded membership first, otherwise one direct evidenced launcher. No membership writes."""
+    """Presentation hint ONLY. It cannot authorize any notice or protected receipt."""
     row = ext.vqro.call('workspace.get', {'key': 'doc/agents/members/' + resource['id']})
     parent = ((row or {}).get('value') or {}).get('reports_to')
     via = 'reports_to'
