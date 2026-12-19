@@ -69,6 +69,72 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(manager.index_confirmed, set())
                 self.assertEqual(store, {})
 
+    def test_hint_dispatch_precedes_publication_and_late_locator_is_cleaned(self):
+        core = EventCore()
+        Codex(core)
+        manager = core._agent_launches
+        entered, release = threading.Event(), threading.Event()
+        original_apply, original_invoke = core.apply, core.invoke
+        key = waiting.PREFIX + 'r1'
+        def apply(ops, note, **kwargs):
+            if any(op['key'] == key and op['op'] == 'set' for op in ops):
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError('publication release barrier was not opened')
+            return original_apply(ops, note, **kwargs)
+        def invoke(name, args=None, **kwargs):
+            if name == 'codex.finish_launch':
+                self.assertIsNone(core.value(key), 'dispatch must work before the locator is published')
+                self.assertEqual(kwargs.get('owner'), 'ext:codex')
+                release.set()
+            return original_invoke(name, args, **kwargs)
+        with patch.object(core, 'apply', side_effect=apply), patch.object(core, 'invoke', side_effect=invoke):
+            core.command_deadline = lambda **_: waiting.time.monotonic() + 5
+            starting = core.handlers['codex.new']({})
+            del core.command_deadline
+            self.assertEqual(starting['state'], 'starting')
+            self.assertTrue(entered.wait(5))
+            core.register_agent()
+            try:
+                finished = waiting.finish(core, starting['finish_launch']['args'])
+                self.assertTrue(finished['ready'], finished)
+            finally:
+                release.set()
+            with manager.changed:
+                self.assertTrue(manager.changed.wait_for(lambda: 'r1' not in manager.retiring, 5))
+            self.assertIsNone(core.value(key))
+            sessions = [args for method, args in core.calls if method == 'resource.invoke' and args.get('op') == 'agent.session']
+            self.assertEqual(len(sessions), 1)
+
+    def test_delayed_starting_notice_is_labeled_as_a_reply_observation(self):
+        core = EventCore()
+        Codex(core)
+        entered, release, delivered = threading.Event(), threading.Event(), threading.Event()
+        original_notify = core.notify
+        def notify(text, style=None):
+            if 'starting:' in text and threading.current_thread() is not threading.main_thread():
+                entered.set()
+                if not release.wait(5):
+                    raise AssertionError('delayed notification release barrier was not opened')
+                original_notify(text, style)
+                delivered.set()
+            else:
+                original_notify(text, style)
+        with patch.object(core, 'notify', side_effect=notify):
+            core.command_deadline = lambda **_: waiting.time.monotonic() + 5
+            starting = core.handlers['codex.new']({})
+            del core.command_deadline
+            self.assertTrue(entered.wait(5), 'notification reply is withheld, not the command reply')
+            core.register_agent()
+            try:
+                finished = waiting.finish(core, starting['finish_launch']['args'])
+                self.assertTrue(finished['ready'], finished)
+            finally:
+                release.set()
+            self.assertTrue(delivered.wait(5))
+            notices = [text for text, _ in core.notices if 'starting:' in text]
+            self.assertTrue(notices and all(text.startswith('Launch reply observation: ') for text in notices), notices)
+
     def test_real_launcher_subscriptions_deliver_positive_inventory_evidence(self):
         class Subscribed(Exception): pass
         for name, module_name in (('pi', 'pi'), ('codex', 'codex'), ('claude-code', 'claude_code')):
