@@ -129,7 +129,8 @@ The recorder, `bridge-timing.log` and `client-timing.log` all write through the 
 shared safe-file mechanism (`src/diagnostic_files.rs`): one verified private directory
 handle, no symlink or reparse-point following, user-only creation, and existing
 permissions only ever tightened (an older umask-created `client-timing.log` becomes
-0600 on its next write). A group- or world-writable state directory is refused, not
+0600 on its next write on Unix; Windows ACLs are verified and never replaced). A group- or world-writable
+state directory, or one reached through a symlinked ancestor, is refused, not
 repaired. The reader itself never changes permissions.
 
 ## Basic trial friction recipe
@@ -169,8 +170,8 @@ not require a once-off producer offer to succeed. Its subprocess child exercises
 actual bridge/client timing workers, and the real CLI follows their complete
 persisted legacy lines. A denied diagnostic payload and planted transaction
 key/value/path/note must be absent from **every diagnostic/output file**, while
-remaining present in the **authoritative workspace store/history**. New
-recorder/bridge permission checks and older client sink confinement are separate.
+remaining present in the **authoritative workspace store/history**. The
+recorder, bridge and client timing files are all checked for user-only permissions.
 
 `tests/flight_recorder/admission.rs` supplies positive structured-event coverage:
 a fresh in-process core uses one async producer thread and a paused real Disk
