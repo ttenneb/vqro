@@ -235,7 +235,13 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     show_terminal = show_terminal or (lambda rid: terminal(ext, rid, presentation))
     if presentation:
         show_terminal = lambda rid: terminal(ext, rid, presentation)
+    def checkpoint():
+        import agent_launch_wait as waiting
+        if record['cancel'].is_set() or record.get('setup_deadline', deadline) - waiting.time.monotonic() <= waiting.REPLY_MARGIN:
+            raise VqroError('setup callback budget expired or host became unavailable', 'timeout')
+
     def complete(resource, *, deferred):
+        checkpoint()
         placement_result = {}
         record_confirmed = True
         route = initialize_route(resource['id'])
@@ -243,6 +249,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             record['progress']['request_route'] = copy.deepcopy(route)
         if setup_fields is not None:
             record['progress'].update(copy.deepcopy(setup_fields()))
+        checkpoint()
         try:
             shown = show_agent(resource['id']) if show_agent else ext.invoke('agents.show', dict(presentation, resource=resource['id']))
         except VqroError as error:
@@ -253,6 +260,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                 if error.kind not in ('unavailable', 'not_found'):
                     ext.notify(brand + ' agent ' + resource['id'] + ' exists; view unavailable (' + error.kind + ').', 'warn')
                 shown = show_terminal(host)
+        checkpoint()
         # Persist only observed launches, using THIS authenticated command caller.
         # Recording failure must never replay spawn, routing or native session setup.
         try:
@@ -284,6 +292,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
         except VqroError as error:
             record_confirmed = False
             ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
+        checkpoint()
         if deferred:
             # A finish caller did not spawn this host. Never reattest the saved
             # spawn as that caller's launch, or replay a protected launch receipt.
@@ -307,7 +316,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                                      and (answer.get('session') or {}).get('confirmed') is not False)
         import agent_launch_wait as waiting
         record['progress'].update({key: copy.deepcopy(answer[key]) for key in ('request_route', 'session') if key in answer})
-        if deadline - waiting.time.monotonic() > waiting.REPLY_MARGIN + 1:
+        if record.get('setup_deadline', deadline) - waiting.time.monotonic() > waiting.REPLY_MARGIN + 1:
             ext.notify(brand + ' agent ' + resource['id'] + (' set up (observed)' if answer['setup_confirmed']
                        else ' observed; setup unconfirmed') + '; no prompt sent.', 'ok' if answer['setup_confirmed'] else 'warn')
         return answer

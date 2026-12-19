@@ -454,6 +454,7 @@ class Launches:
                             return self.starting(record, registered=state == 'ready', unknown=state == 'unknown')
                         if state == 'ready':
                             record['cancel'].clear()
+                            record['setup_deadline'] = record['deadline']
                             record['stage'] = 'setting_up'
                             break
                         self.changed.wait(left)
@@ -561,6 +562,7 @@ class Launches:
                 if deadline - time.monotonic() < SETUP_RESERVE + REPLY_MARGIN:
                     return self.starting(record, registered=True)
                 record['stage'] = 'setting_up'
+                record['setup_deadline'] = deadline
                 record['cancel'].clear()
             with rpc_budget(self.ext, deadline, record['cancel']):
                 return self.complete(record, found[0], deferred=True)
