@@ -73,6 +73,103 @@ The relevant publish/replay/broadcast/transport/history code is unchanged betwee
 `79f9a9d8` and `7bcc0318`; the newer baseline adds bounded metadata recording and unrelated
 command-discovery accounting. This does not establish equal native-provider state or workload.
 
+## Source-only receiver inventory (19 December, before further runs)
+
+**Only one production site creates a `Core.events` receiver:** `subscribe()` at
+`src/server.rs:976-1031`, once for each successful `events.subscribe` connection. The
+`conn.subscribed` guard refuses a second subscription on the same connection. The initial
+receiver from `broadcast::channel(4096)` is discarded immediately (`src/core.rs:252`), not
+retained as an internal subscriber. A repository-wide search of `.events.subscribe()` finds
+only this site, one unit-test fixture, and this research example.
+
+This inventory is what the source can create, **not an assertion about which connections
+exist in the daily-use core**. No live client list, state or sessions were inspected.
+
+| Category | Does it own a `Core.events` receiver? |
+|---|---|
+| Each TUI/text/OpenTUI connection | Yes, after explicit subscribe. TUI initial/reconnect paths: `src/tui/mod.rs:502,669`; text: `extensions/clients/text.py:72`; OpenTUI: `extensions/clients/opentui/src/app.ts:152`. Each gets a server-side pumping task. |
+| Each running Python `Extension.run()` connection | Yes, even if its type filter is empty (`extensions/vqro_ext.py:692-711`). Coordination's explicit early-subscribe path uses that same connection and avoids registering a second receiver (`extensions/coordination.py:144-154,662-668`). |
+| Pi pull plugin / Claude idle-hook waiter | One per connected plugin/waiter, filtered to `view.content` for `coord-status` (`integrations/pi/vqro-pull.ts:47,188`, `src/bin/vqro-claude-hook.rs:814`). These are external connections with the same server pump, not direct in-process receivers. |
+| Generic CLI, Rust/Python client, bridge or provider connection | No automatic receiver. Only an explicit `events.subscribe` adds one. Runtime bridges/native providers normally register resources and use separate streams; merely having an agent pane does not create another `Core.events` receiver. Testing facades can explicitly subscribe (`extensions/vqro_testing.py:699`). |
+| Workspace replay/event log | **No receiver.** `Core.emit` directly pushes a separate deep copy into its bounded VecDeque before broadcasting (`src/core.rs:354-380`). |
+| Metadata flight recorder / disk-log worker | **No receiver.** Explicit `Recorder.offer` calls enqueue sanitized fixed records into its independent queue (`src/event_log.rs:177-225`), not panel payloads. |
+| Transaction history / commit writer / snapshots | **No receiver.** History stores `Arc<Txn>`; the committer has independent admission queues/progress watches; snapshots capture current Arcs. |
+| Extension supervisors | **No receiver.** They observe native child lifetime and private oneshot stop channels, then emit extension events (`src/ext.rs:87-299`). The only `events_since` use there is a unit test. |
+| Herdr/tmux native adapter subscriptions | Not this ring. `src/adapter/herdr.rs:222` subscribes to the underlying herdr-core protocol; tmux's broadcast channels are separate native notification/pane channels (`src/tmux/client.rs:198,272`). |
+
+### Bundled extension connections, individually
+
+The defaults catalogue (`extensions/defaults.json:8-228`) declares the following extension
+connections. Each enabled extension reaching `run()` owns one server receiver, regardless of
+which event types it ultimately receives. Defaults are not proof of installed/active state.
+
+| Extensions | Requested events / live-view scope |
+|---|---|
+| `tabs`, `panes`, `tier1`, `accounts`, `links` | Entries, resources, resource removals (`extensions/tabs.py:16`, `panes.py:20`, `tier1.py:935`, `accounts.py:504`, `links.py:34`). |
+| `gestures`, `themes`, `icons`, `keys`, `tmux-server` | Entries only (`extensions/gestures/main.py:15`, `themes/main.py:22`, `icons/main.py:24`, `keys/main.py:23`, `tmux_server.py:207`). |
+| `workspaces` | Entries/providers (`extensions/workspaces.py:39`). |
+| `pi`, `codex` | Entries/resources (`extensions/pi.py:255`, `codex.py:195`). |
+| `claude-code` | Entries/resources/providers (`extensions/claude_code.py:232`). |
+| `sidebar` | Entries/resources/removals/providers plus only `workspaces` and `agents.terminal_status` live views (`extensions/sidebar.py:52-53`). |
+| `agents` | Entries/resources/removals/providers plus `agent-` and `coord-requests-` live-view prefixes (`extensions/agents.py:2622-2623`). This one normally accepts the large agent panels. |
+| `settings` | Entries/extensions/providers/safe-mode/commands plus `themes`, `icons`, `keys` and its page prefix (`extensions/settings.py:34-35`). |
+| `agent-integrations` | Entries plus `agent-integrations-status` live view (`extensions/agent_integrations.py:39,466`). |
+| `agent-restore` | Entries/resources/removals/providers/commands plus `restore.pass` live view (`extensions/agent_restore.py:24,2306-2307`). |
+| `restore` | Entries/resources/removals/providers plus `agents.terminal_status` live view (`extensions/restore.py:417-418`). |
+| `coord` | Entries/resources/removals/providers/missed/operational (`extensions/coordination.py:668`). |
+| `retention` | Entries/resources/removals/providers (`extensions/retention.py:39`). |
+| `logs` | Entries/extensions (`extensions/logs.py:36`). |
+| `test-unit` | Entries plus `test-integration.report` / `test-perf.report` live views (`extensions/testing_unit.py:455-456`). |
+| `test-integration`, `test-perf` | Empty event-type filter, but still subscribe (`extensions/testing_integration.py:232`, `testing_perf.py:593`). |
+| `session-observer` | Terminal observations/entries/resources/removals (`extensions/session_observer.py:311`). |
+| `agent-notices`, `tasking` (both disabled by default) | Respectively entries/resources/removals/providers, and entries/resources/removals/operational/missed (`extensions/agent_notices.py:297`, `tasking.py:136`). |
+| `herdr`, `tmux` provider entries (`tmux` disabled by default) | Provider registration/stream connections, not automatic workspace-event subscriptions. |
+
+### Payload ownership and when a receiver can really pin the ring
+
+1. Live content is one `Arc<Value>` per view, but its payload is **not shared with emitted
+   events**. `view.publish` clones content into live state and constructs an owned event
+   (`src/server.rs:888,911-916`).
+2. `Core.emit` owns another raw event tree; `Event: Clone` deep-clones that `Value` for the
+   replay log. `BroadcastEvent::from` moves the remaining raw tree into the broadcast ring;
+   only its namespace index is a Weak reference (`src/core.rs:360-380`,
+   `src/extension_names.rs:140-168`). It is **not `Arc<Value>` broadcast**.
+3. Tokio clones the entire tuple/`BroadcastEvent`/raw Value per receiver on `recv`. Its
+   `RecvGuard` decrements the slot's remaining-reader count and drops the slot value only
+   at zero. See pinned Tokio 1.54.1 `src/sync/broadcast.rs:1757-1773` and
+   `Cargo.lock:1661-1662`. The ring has one raw copy per pending event, **not one pending
+   ring copy per receiver**, plus each receiver's temporary clone.
+4. `BroadcastEvent::project()` deep-clones that receiver's raw Value again. **Only then**
+   does `EventFilter::shape` discard unwanted event types/views (`src/server.rs:1010-1020`,
+   `src/extension_names.rs:160-168`, `src/events.rs:61-74`). Consequently even every
+   entries-only/empty-filter extension currently deep-copies a large panel twice before
+   discarding it. Accepted events also pass through `Peer::notify`'s JSON envelope and
+   string serialization (`src/rpc.rs:536-539`). This is a separate fan-out/churn hypothesis
+   for large RSS with many extensions; the three-subscriber measurements do not cover it.
+
+**A paused external client/extension is not a paused Core broadcast receiver.** The receiver
+is held by an independent server-side task. Its loop has no socket-write await and no credit
+wait: it calls nonblocking `peer.notify`, then returns to `rx.recv`. A blocked socket writer
+retains its bounded queue charge; after about four 960 KiB control events the next admission
+closes the peer (`src/rpc.rs:19-22,192-204,297-326,500-507`). The subscription task's next
+biased select observes `peer.closed()` and drops its receiver (`src/server.rs:1006-1009`).
+View events are not governed by provider `stream.credit`; the explicit `slow_consumer` stream
+path is separate. Thus a remote process being suspended, or a client writer being blocked,
+does **not by itself** explain thousands of pinned broadcast events.
+
+A ring-pinning receiver would instead require the **in-core pump itself** to stop getting
+polled, be suspended/held by instrumentation, or spend a long time in synchronous
+clone/projection/filter/serialization work while other workers keep publishing. There is no
+identified production receiver intentionally waiting on a remote ACK/credit or polling
+rarely. Every type/view filter shares the same raw ring and is applied after reception;
+filtering does not exempt a lagging pump from pinning large payloads. Task starvation or
+fan-out CPU/allocator pressure remains possible, but source alone does not establish the
+real session had it. Lag of more than 4,096 records leads to normal `missed` recovery.
+
+A deliberately held **in-process** receiver is therefore the right conditional memory-risk
+experiment, but it is not equivalent to another socket client that simply stops reading.
+No such experiment has yet run; it awaits the owner's explicit QUICK-slot release.
+
 ## Measurements so far
 
 Both runs used the same allocator-counted server binary built from `588e8e85`, containing the
