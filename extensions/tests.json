@@ -16,6 +16,7 @@
       "tests/test_coordination_receipts.py",
       "tests/test_coordination_engine.py",
       "tests/test_coordination_service.py",
+      "tests/test_coordination_launch_notices.py",
       "tests/test_coordination_requests.py"
     ],
     "session-observer": ["tests/test_session_observer_policy.py", "tests/test_session_observer_consumer.py", "tests/agent_fixture.py"],

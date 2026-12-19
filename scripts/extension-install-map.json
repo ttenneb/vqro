@@ -162,6 +162,10 @@
       "destination": "coordination_engine.py"
     },
     {
+      "source": "extensions/coordination_launch_notices.py",
+      "destination": "coordination_launch_notices.py"
+    },
+    {
       "source": "extensions/coordination_policy.py",
       "destination": "coordination_policy.py"
     },

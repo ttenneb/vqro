@@ -1,0 +1,281 @@
+"""Narrow launch-relation authority in the existing protected coordination domain.
+
+Restore documents are never authority. Only a verified managed launcher callback
+may attest its local observed spawn result; only the notifier may arm/report it.
+No messaging grants are created and no arbitrary content enters this path.
+"""
+import copy
+from coordination_policy import PolicyError
+from coordination_engine import Working, digest, nonce
+
+LAUNCHERS = frozenset(('pi', 'codex', 'claude-code'))
+NOTIFIER = 'agent-notices'
+RECEIPTS = 'launch-receipts/'
+ARMS = 'launch-notice-arms/'
+MAX_RECEIPTS = 128
+
+
+def fail(kind, message):
+    raise PolicyError(kind, message)
+
+
+def native(resource):
+    value = (resource.get('data') or {}).get('agent')
+    return value if isinstance(value, dict) else {}
+
+
+def text(value, name, empty=False):
+    if (not isinstance(value, str) or not empty and not value or len(value.encode()) > 256
+            or any(c.isspace() or ord(c) < 32 for c in value)):
+        fail('invalid', name + ' is not a bounded identity')
+    return value
+
+
+def binding(resources, rid):
+    row = resources.get(rid, {})
+    n = native(row)
+    if row.get('kind') != 'agent' or row.get('available') is not True or row.get('state') == 'finished' or n.get('lifecycle') == 'ended':
+        fail('unavailable', 'agent identity is not currently observable')
+    host_id = row.get('host')
+    host = resources.get(host_id, {}) if host_id else {}
+    if host_id and (host.get('available') is not True or host.get('state') == 'finished'):
+        fail('unavailable', 'launch host is not currently observable')
+    # Explicit endpoint, core spawn marker or declared native tool-env evidence,
+    # never a process/title/cwd guess. Contradictions do not establish a binding.
+    principals = {p for p in (row.get('principal'), n.get('principal'), host.get('principal'),
+        n.get('tool_principal') if (n.get('caps') or {}).get('agent', {}).get('tool_principal') == 'env' else None)
+        if isinstance(p, str) and p not in ('', 'undeclared', 'owner-unset')}
+    if len(principals) > 1:
+        fail('conflict', 'contradictory launch principal evidence')
+    return {'id': text(rid, 'agent'), 'incarnation': text(row.get('incarnation', ''), 'incarnation', True),
+            'provider': text(row.get('provider'), 'provider'), 'instance': text(row.get('instance'), 'instance'),
+            'principal': next(iter(principals), None),
+            'host': ({'id': text(host_id, 'host'), 'incarnation': text(host.get('incarnation', ''), 'host incarnation', True),
+                      'provider': text(host.get('provider'), 'host provider'), 'instance': text(host.get('instance'), 'host instance')}
+                     if host_id else None)}
+
+
+def pin(resources, descriptor, core_epoch):
+    rid = descriptor['id']
+    current = binding(resources, rid)
+    if current != descriptor:
+        fail('conflict', 'launch incarnation/host/principal changed; a new trusted launch receipt is required')
+    row, n = resources[rid], native(resources[rid])
+    epoch = text(n.get('epoch'), 'epoch')
+    session = text((n.get('session') or {}).get('id'), 'session')
+    generation = row.get('provider_generation')
+    if type(generation) is not int or generation < 0:
+        fail('unavailable', 'provider generation unknown')
+    return {'agent': rid, 'incarnation': current['incarnation'], 'epoch': epoch, 'session': session,
+            'generation': generation, 'core_epoch': core_epoch}
+
+
+def observation(resources, child):
+    n = native(resources.get(child, {}))
+    row = n.get('settled')
+    if row is None:
+        return 0, None
+    if (not isinstance(row, dict) or type(row.get('seq')) is not int or not 0 < row['seq'] < 2**64
+            or row.get('session') != (n.get('session') or {}).get('id')
+            or row.get('reason') not in ('end_turn', 'cancelled', 'error', 'max_tokens', 'unknown')
+            or row.get('state') not in ('idle', 'running', 'requires_action', 'unknown')
+            or row.get('native') != 'agent_settled'):
+        fail('unsupported', 'settled transition is not evidenced')
+    text(row.get('run'), 'run')
+    return row['seq'], row
+
+
+class LaunchNotices:
+    def __init__(self, engine):
+        self.engine = engine
+        self.notify = lambda args: fail('unavailable', 'workspace notice publication unavailable')
+
+    @staticmethod
+    def notifier(context):
+        principal = 'extension:' + NOTIFIER
+        if (context.get('verified_extension') != NOTIFIER or context.get('principal') != principal
+                or context.get('actor') != principal or context.get('initiator') != principal):
+            fail('no_grant', 'only the verified notifier may report a launch settlement')
+
+    def get(self, receipt):
+        text(receipt, 'receipt')
+        row = self.engine.store.get(RECEIPTS + receipt)
+        if not row:
+            fail('not_found', 'no protected launch receipt')
+        record = copy.deepcopy(row['value'])
+        if record.get('extension') not in LAUNCHERS or not isinstance(record.get('writer'), str) or not record['writer'].startswith('client:'):
+            fail('unavailable', 'launch receipt provenance unknown')
+        return record
+
+    def listing(self, args):
+        if set(args) - {'children'}:
+            fail('invalid', 'notice.list accepts only bounded children')
+        children = args.get('children')
+        if children is not None and (not isinstance(children, list) or len(children) > 32 or any(not isinstance(r, str) for r in children)):
+            fail('invalid', 'at most 32 child resource ids')
+        resources = self.engine.resources()
+        result = []
+        for key, row in self.engine.store.view().items():
+            if not key.startswith(RECEIPTS):
+                continue
+            record = row['value']
+            child = record.get('child', {}).get('id')
+            if children is not None and child not in children:
+                continue
+            try:
+                if binding(resources, child) != record['child']:
+                    continue
+            except PolicyError:
+                continue
+            result.append(copy.deepcopy(record))
+        if len(result) > 32:
+            fail('too_large', 'select at most 32 current launch children')
+        return {'receipts': sorted(result, key=lambda r: r['receipt']), 'capacity': MAX_RECEIPTS}
+
+    def register(self, args, context):
+        if set(args) != {'op', 'child', 'spawn', 'effect'}:
+            fail('invalid', 'launch receipt accepts only the local child/spawn result and effect')
+        if context.get('verified_extension') not in LAUNCHERS:
+            fail('no_grant', 'only a verified launcher callback may register a launch')
+        initiator = context.get('initiator')
+        if (not isinstance(initiator, str) or initiator in ('', 'undeclared', 'owner-unset')
+                or context.get('principal') != initiator or context.get('actor') != initiator):
+            fail('no_grant', 'launch initiator must be directly authenticated, never supplied or delegated')
+        text(args.get('effect'), 'spawn effect')
+        def write(work, policy):
+            resources = self.engine.resources()
+            child = binding(resources, args['child'])
+            host = resources.get(args['spawn'], {})
+            if child['host'] is None or child['host']['id'] != args['spawn'] or host.get('kind') != 'terminal' or host.get('bridge') is not True:
+                fail('no_grant', 'child is not hosted by this callback\'s observed bridge spawn result')
+            # The local spawn-result id comes only from the managed launcher code;
+            # caller/initiator come only from core callback metadata. No parent argument.
+            if initiator == policy.owner:
+                launcher = {'kind': 'owner', 'principal': initiator}
+            else:
+                matches = set(policy._principal_agents.get(initiator, set()))
+                for key, row in work.rows.items():
+                    if not key.startswith(RECEIPTS) or row['value'].get('child', {}).get('principal') != initiator:
+                        continue
+                    prior = row['value']['child']
+                    try:
+                        if binding(resources, prior['id']) == prior:
+                            matches.add(prior['id'])
+                    except PolicyError:
+                        pass
+                matches.discard(child['id'])
+                if len(matches) != 1:
+                    fail('no_grant', 'launch initiator has no unique current endpoint binding')
+                launcher = {'kind': 'agent', 'agent': binding(resources, next(iter(matches)))}
+            receipt = 'l:' + digest([child['id'], child['incarnation']])
+            if work.get(RECEIPTS + receipt) is not None:
+                fail('conflict', 'launch receipt is immutable for this child incarnation')
+            if sum(key.startswith(RECEIPTS) for key in work.rows) >= MAX_RECEIPTS:
+                fail('quota', 'launch receipt capacity reached; no implicit eviction')
+            record = {'v': 0, 'receipt': receipt, 'child': child, 'launcher': launcher,
+                      'writer': context['author'], 'extension': context['verified_extension'], 'initiator': initiator,
+                      'core_epoch': self.engine.core_epoch, 'effect': args['effect']}
+            work.put(RECEIPTS + receipt, record)
+            return {'state': 'recorded', 'receipt': receipt}
+        return self.engine._mutate('coord.notice.launch', args, context, write)
+
+    def arm(self, args, context):
+        if set(args) != {'op', 'receipt'}:
+            fail('invalid', 'notice.arm accepts only a protected receipt')
+        self.notifier(context)
+        def write(work, policy):
+            receipt = self.get(args['receipt'])
+            resources = self.engine.resources()
+            child_pin = pin(resources, receipt['child'], self.engine.core_epoch)
+            n = native(resources[receipt['child']['id']])
+            if (n.get('caps') or {}).get('agent.settled', {}).get('v') != 0:
+                fail('unsupported', 'runtime settled transition not supported (Pi first)')
+            launcher = receipt['launcher']
+            parent_pin = pin(resources, launcher['agent'], self.engine.core_epoch) if launcher['kind'] == 'agent' else None
+            seq, _ = observation(resources, receipt['child']['id'])
+            token = nonce('arm:')
+            work.put(ARMS + receipt['receipt'], {'arm': token, 'child': child_pin, 'parent': parent_pin, 'seq': seq})
+            return {'state': 'armed', 'receipt': receipt['receipt'], 'arm': token, 'after_seq': seq,
+                    'child': child_pin, 'parent': parent_pin, 'launcher': launcher['kind']}
+        return self.engine._mutate('coord.notice.arm', args, context, write)
+
+    def validate(self, work, notice, context, *, advance=False):
+        self.notifier(context)
+        receipt = self.get(notice['receipt'])
+        arm = work.get(ARMS + receipt['receipt'])
+        if not arm or arm['arm'] != notice['arm']:
+            fail('conflict', 'notice arm is no longer current')
+        resources = self.engine.resources()
+        launcher = receipt['launcher']
+        if (pin(resources, receipt['child'], self.engine.core_epoch) != arm['child']
+                or (pin(resources, launcher['agent'], self.engine.core_epoch) if launcher['kind'] == 'agent' else None) != arm['parent']):
+            fail('conflict', 'notice epoch/session/provider pins changed; a new baseline is required')
+        seq, observed = observation(resources, receipt['child']['id'])
+        if type(notice['seq']) is not int or seq != notice['seq'] or seq != arm['seq'] + 1:
+            fail('conflict', 'settlement already observed or gap; never replay snapshot history')
+        if advance:
+            arm['seq'] = seq
+            work.put(ARMS + receipt['receipt'], arm)
+        arm = dict(arm, _observation=copy.deepcopy(observed))
+        return receipt, arm, self.render(receipt, arm, observed)
+
+    @staticmethod
+    def render(receipt, arm, observed):
+        seq = observed['seq']
+        message = (f"agent-notices: {receipt['child']['id']} settled after {observed['run']}; observed state {observed['state']}; "
+                   f"reason {observed['reason']}; work completion not asserted. Evidence: resource {receipt['child']['id']}, "
+                   f"incarnation {arm['child']['incarnation']}, epoch {arm['child']['epoch']}, session {arm['child']['session']}, "
+                   f"item settled/{observed['run']}, seq {seq} (native agent_settled); native queue/background work may be unknown. "
+                   "This is an extension observation, not the agent's return report.")
+        if receipt['launcher']['kind'] == 'owner':
+            message += ' Owner launch: visible in every open window, not private.'
+        if len(message.encode()) > 2048:
+            fail('too_large', 'settled notice evidence exceeds bound')
+        return message
+
+    @staticmethod
+    def delivery_record(notice, arm):
+        return {'receipt': notice['receipt'], 'arm': notice['arm'], 'source': copy.deepcopy(arm['child']),
+                'target': copy.deepcopy(arm['parent']), 'observation': copy.deepcopy(arm['_observation'])}
+
+    def dispatch_allowed(self, record):
+        try:
+            notice = record['launch_notice']
+            receipt = self.get(notice['receipt'])
+            current = (self.engine.store.get(ARMS + receipt['receipt']) or {}).get('value') or {}
+            resources = self.engine.resources()
+            target = receipt['launcher'].get('agent')
+            return (record['from']['principal'] == 'extension:' + NOTIFIER and receipt['launcher']['kind'] == 'agent'
+                    and record['mode'] == 'start' and record.get('strategy') is None
+                    and current.get('arm') == notice['arm']
+                    and pin(resources, receipt['child'], self.engine.core_epoch) == notice['source']
+                    and pin(resources, target, self.engine.core_epoch) == notice['target']
+                    and record['to']['agent'] == target['id']
+                    and record['content'] == [{'type': 'text', 'text': self.render(receipt, {'child': notice['source']}, notice['observation'])}])
+        except (PolicyError, KeyError, TypeError):
+            return False
+
+    def settled(self, args, context):
+        if set(args) != {'op', 'submission', 'receipt', 'arm', 'seq'}:
+            fail('invalid', 'typed settlement accepts no content, sender or target arguments')
+        self.notifier(context)
+        with self.engine.lock:
+            receipt, arm, message = self.validate(Working(self.engine), args, context)
+        if receipt['launcher']['kind'] == 'owner':
+            def publish(work, policy):
+                _, _, text_value = self.validate(work, args, context, advance=True)
+                observed = {}
+                def after():
+                    try:
+                        self.notify({'text': text_value, 'style': 'dim'})
+                        observed['publication'] = 'offered to every open window; not rendering acknowledgement'
+                    except Exception:
+                        observed['publication'] = 'unknown; not retried'
+                return {'state': 'recorded', 'receipt': receipt['receipt'], '_after': after, '_first': observed}
+            return self.engine._mutate('coord.notice.settled', args, context, publish)
+        window_args = {'op': args['op'], 'submission': args['submission'], 'mode': 'start', 'priority': 'low',
+                       'expires_at_ms': self.engine.clock() + 60000,
+                       'to': {'agent': arm['parent']['agent'], 'incarnation': arm['parent']['incarnation'], 'session': arm['parent']['session']},
+                       'content': [{'type': 'text', 'text': message}],
+                       'guard': {'epoch': arm['parent']['epoch'], 'session': arm['parent']['session']}}
+        return self.engine.send(window_args, context, launch_notice=dict(args))

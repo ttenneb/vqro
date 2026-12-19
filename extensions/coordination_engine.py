@@ -110,6 +110,8 @@ class Coordinator:
         self.maintenance_error = None
         self._boot()
         self._safe_maintain()
+        from coordination_launch_notices import LaunchNotices
+        self.launch_notices = LaunchNotices(self)
 
     def policy(self, entries=None, resources=None):
         limits = QuotaLimits(domain_bytes=self.store.byte_limit, domain_records=min(self.store.record_limit, 1024), scope_capacity=SCOPE_CAPACITY)
@@ -647,7 +649,7 @@ class Coordinator:
         meta['notice_fences'] = dict(header, capacity=capacity, next=order + 1, overflow=overflow)
         work.put('meta', meta)
 
-    def send(self, args, context, *, request_notice=None, notice_after_gap=False, notice_generation=None):
+    def send(self, args, context, *, request_notice=None, notice_after_gap=False, notice_generation=None, launch_notice=None):
         def admit(work, policy):
             principal = context["principal"]
             submission = args.get("submission")
@@ -672,7 +674,15 @@ class Coordinator:
             if not isinstance(address, (str, dict)):
                 raise CoordinationError("invalid", "send needs an exact address or readable handle")
             agent = policy.resolve_target(address if isinstance(address, str) else address.get("agent"))
-            if request_notice is None:
+            launch_record = None
+            if launch_notice is not None:
+                receipt, arm, message = self.launch_notices.validate(work, launch_notice, context, advance=True)
+                if (normalized['mode'] != 'start' or normalized.get('strategy') is not None
+                        or receipt['launcher'].get('kind') != 'agent' or receipt['launcher']['agent']['id'] != agent
+                        or normalized['content'] != [{'type': 'text', 'text': message}]):
+                    raise CoordinationError('no_grant', 'launch relation authorizes only its constructed settled observation')
+                launch_record = self.launch_notices.delivery_record(launch_notice, arm)
+            elif request_notice is None:
                 policy.require(principal, "send:" + (args.get("strategy") or normalized["mode"]), agent)
             elif (normalized["mode"] != "admit" or normalized.get("strategy") is not None
                     or not self._notice_authorized(request_notice, agent, principal, policy)):
@@ -730,6 +740,8 @@ class Coordinator:
             record["outcome_steps"] = outcome_steps
             if request_notice is not None:
                 record["request_notice"] = copy.deepcopy(request_notice)
+            if launch_record is not None:
+                record['launch_notice'] = launch_record
             cause = copy.deepcopy(args.get("cause"))
             if cause:
                 cause["provenance"] = "asserted"
@@ -755,6 +767,8 @@ class Coordinator:
         def change(work, policy):
             record = self._record(work, args.get("delivery"))
             self._pending_access(record, policy, context["principal"])
+            if record.get('launch_notice') is not None and not withdraw:
+                raise CoordinationError('invalid', 'constructed launch settlement notices are immutable; withdraw instead')
             before = copy.deepcopy(record)
             key = "message/" + record["delivery"]
             if args.get("expect") != work.version(key):
@@ -1050,7 +1064,10 @@ class Coordinator:
         if self._ordering_predecessor(record, heads):
             return "ordering_unknown"
         right = "send:" + (record.get("strategy") or record["mode"])
-        if record.get("request_notice") is not None:
+        if record.get('launch_notice') is not None:
+            if not self.launch_notices.dispatch_allowed(record):
+                return 'launch_relation_changed'
+        elif record.get("request_notice") is not None:
             if not self._notice_authorized(record["request_notice"], agent, record["from"]["principal"], policy):
                 return "request_route_changed"
         elif not policy.allowed(record["from"]["principal"], right, agent):
@@ -1233,7 +1250,8 @@ class Coordinator:
                 elif ((record.get("guard") or {}).get("run") is not None and facts.get("run") is not None
                       and record["guard"]["run"] != facts["run"]):
                     reason = "stale_guard"
-                elif (not self._notice_authorized(record['request_notice'], target, record['from']['principal'], self.policy())
+                elif (not self.launch_notices.dispatch_allowed(record) if record.get('launch_notice') is not None else
+                      not self._notice_authorized(record['request_notice'], target, record['from']['principal'], self.policy())
                       if record.get('request_notice') is not None else
                       not self.policy().allowed(record["from"]["principal"], right, target)):
                     reason = "no_grant"

@@ -25,6 +25,7 @@ COMMANDS = (
     "inbox.window", "inbox.send", "inbox.edit", "inbox.withdraw", "inbox.take", "inbox.report",
     "inbox.reconcile", "inbox.peek", "inbox.resolve", "inbox.list", "inbox.get", "inbox.op",
     "inbox.archive", "handover", "scope", "control", "names", "grants", "membership.set", "request_route", "status",
+    "notice.launch", "notice.list", "notice.arm", "notice.settled",
 )
 
 
@@ -187,6 +188,7 @@ class CoordinationService:
             # Do not expose a partially recovered engine or any of its permits.
             # Every Coordinator boot write has confirmed before this publication.
             engine.notice_principal = self.ext.info.get("principal")
+            engine.launch_notices.notify = lambda args: self.rpc('ui.notify', args)
             engine.notice_fence_capacity = self.identity_cache()['capacity']
             self.engine = engine
             self.bootstrap_state = "ready"
@@ -382,6 +384,19 @@ class CoordinationService:
         if self.engine is None:
             raise VqroError("coordination unavailable; no input was invoked: " + str(self.unavailable), "unavailable")
         context = callback_context(params)
+        if command in ('notice.launch', 'notice.arm', 'notice.settled'):
+            # Labels are not proof. Join the core-stamped actual connection to
+            # its authenticated supervision actor, never fields in command args.
+            clients = self.rpc('client.list', {}).get('clients', [])
+            source = next((row for row in clients if row.get('actual_author') == context.get('author')
+                           and params.get('caller') == context.get('author')), None)
+            actor = source.get('actor') if isinstance(source, dict) else None
+            if (isinstance(actor, str) and actor.startswith('extension:')
+                    and source.get('author') == 'ext:' + actor[len('extension:'):]):
+                context['verified_extension'] = actor[len('extension:'):]
+            self.ext.fresh()
+            if getattr(self.ext, 'degraded', None):
+                raise PolicyError('unavailable', 'launch observation inventory is degraded')
         # Derive endpoint origin only from an explicit principal association in core
         # facts/configuration. Shared hosts are never guessed to be the first child.
         matches = []
@@ -455,6 +470,14 @@ class CoordinationService:
             result = engine.reset_notice_fences(args, context)
             self.event.set()
             return result
+        if command == 'notice.launch':
+            return engine.launch_notices.register(args, context)
+        if command == 'notice.list':
+            return engine.launch_notices.listing(args)
+        if command == 'notice.arm':
+            return engine.launch_notices.arm(args, context)
+        if command == 'notice.settled':
+            return engine.launch_notices.settled(args, context)
         if command == "inbox.window":
             return engine.window()
         if command == "inbox.op":
