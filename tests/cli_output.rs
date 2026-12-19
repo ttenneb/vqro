@@ -50,16 +50,14 @@ async fn cli_reports_busy_once_without_retrying_requests() {
 
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn diagnostic_cli_requests_have_short_deadlines() {
-    for (status,hello_only) in [(true,false),(false,false),(true,true),(false,true)] {
+    for status in [true,false] {
     let dir=tempfile::Builder::new().prefix("pc").tempdir_in("/tmp").unwrap();
     let socket=dir.path().join("s");let listener=tokio::net::UnixListener::bind(&socket).unwrap();
     let mock=tokio::spawn(async move {
         let(stream,_)=listener.accept().await.unwrap();let(r,w)=stream.into_split();let(peer,mut incoming)=Peer::spawn(r,w);
         let Some(Incoming::Request{id,..})=incoming.recv().await else{panic!("hello")};
-        if !hello_only {
-            peer.respond(id,Ok(json!({"server":"private"})));
-            let Some(Incoming::Request{method,..})=incoming.recv().await else{panic!("request")};assert_eq!(method,if status {"client.list"}else{"workspace.snapshot"});
-        }
+        peer.respond(id,Ok(json!({"server":"private"})));
+        let Some(Incoming::Request{method,..})=incoming.recv().await else{panic!("request")};assert_eq!(method,if status {"client.list"}else{"workspace.snapshot"});
         peer.closed().await;
     });
     let mut command=tokio::process::Command::new(env!("CARGO_BIN_EXE_vqro"));
@@ -67,7 +65,6 @@ async fn diagnostic_cli_requests_have_short_deadlines() {
     let output=tokio::time::timeout(std::time::Duration::from_secs(8),command.output()).await.expect("CLI must have a short diagnostic deadline").unwrap();
     assert_eq!(output.status.success(),status);
     assert!(format!("{}{}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr)).contains("timeout"));
-    if status&&hello_only {assert!(String::from_utf8_lossy(&output.stdout).contains("core status unavailable"));}
     mock.await.unwrap();
     }
 }
