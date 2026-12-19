@@ -12,7 +12,7 @@ CAP = 2048
 KINDS = frozenset(("client.action", "message.send", "message.admit", "message.deliver", "message.report", "launch.request", "launch.result", "agent.idle", "agent.done", "agent.epoch", "slow.step"))
 IDS = frozenset(("workspace", "agent", "resource", "provider", "effect", "operation", "delivery", "run", "trace", "agent_epoch"))
 STAGES = frozenset(("unknown", "command", "submit", "focus_workspace", "requested", "admitted", "inserted", "delivered", "reported", "idle", "done", "start", "stop", "restart", "exit", "connect", "disconnect", "queue", "persist", "adopt", "hook", "receipt", "snapshot", "inventory", "lock_wait", "lock_hold", "second_snapshot", "invoke", "notify", "owner", "preflight", "write", "ack", "reply", "other"))
-OUTCOMES = frozenset(("unknown", "recorded", "dispatched", "accepted", "observed", "indeterminate", "rejected", "failed", "unconfirmed", "durability_unconfirmed", "deferred", "running", "stopped", "restarting", "connected", "disconnected"))
+OUTCOMES = frozenset(("unknown", "requested", "recorded", "dispatched", "accepted", "observed", "indeterminate", "rejected", "failed", "unconfirmed", "durability_unconfirmed", "deferred", "running", "stopped", "restarting", "connected", "disconnected"))
 ERRORS = frozenset(("unknown", "invalid", "conflict", "not_found", "unavailable", "forbidden", "backend", "disconnected", "io", "durability_unconfirmed", "timeout", "overloaded", "unsupported", "stale_generation", "too_large", "startup", "crash_budget", "shutdown"))
 DURATIONS = frozenset(("queue", "persist", "temp_sync", "rename", "dir_sync", "adopt", "hook", "receipt", "snapshot", "inventory", "invoke", "notify", "owner", "preflight", "write", "ack"))
 

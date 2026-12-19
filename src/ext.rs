@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 use crate::core::Shared;
+#[cfg(test)]
+#[path="event_log_ext_tests.rs"]
+mod event_log_ext_tests;
 
 const BUDGET: usize = 3;
 pub(crate) const CRASH_WINDOW: Duration = Duration::from_secs(300);
@@ -286,11 +289,11 @@ pub fn reconcile(core: &Shared) {
                             break;
                         }
                         status = child.wait() => {
-                            let why = match status {
-                                Ok(s) => format!("exited: {s}"),
-                                Err(e) => format!("wait failed: {e}"),
+                            let (why,evidence) = match status {
+                                Ok(s) => (format!("exited: {s}"),ExitEvidence::Observed),
+                                Err(e) => (format!("wait failed: {e}"),ExitEvidence::Unconfirmed),
                             };
-                            let restart = on_exit(&core, &name, generation, why);
+                            let restart = on_exit(&core, &name, generation, why,evidence);
                             if restart {
                                 tokio::time::sleep(RESTART_DELAY).await;
                                 reconcile(&core);
@@ -307,8 +310,10 @@ pub fn reconcile(core: &Shared) {
     c.fence_retired_extensions();
 }
 
-/// An extension exited on its own. Returns whether to restart it.
-fn on_exit(core: &Shared, name: &str, generation: u64, why: String) -> bool {
+#[derive(Clone,Copy)]
+enum ExitEvidence {Observed,Unconfirmed}
+/// Existing supervisor retirement/retry policy; only a successful native wait proves exit.
+fn on_exit(core: &Shared, name: &str, generation: u64, why: String,evidence:ExitEvidence) -> bool {
     let mut c = core.lock().unwrap();
     let shutting_down = c.shutdown.is_requested();
     let Some(rt) = c.exts.get_mut(name) else { return false };
@@ -333,7 +338,9 @@ fn on_exit(core: &Shared, name: &str, generation: u64, why: String) -> bool {
     else if rt.crashes.len()>=BUDGET {rt.fail("crash_budget",format!("{} exits in {} seconds; stopped until explicit restart",rt.crashes.len(),CRASH_WINDOW.as_secs()));}
     else {rt.fail("shutdown","core stopping; exit was not retried".into());}
     let j = rt.to_json();
-    let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ExtensionExit).id(crate::event_log::Id::Extension,name).outcome("observed");diagnostic.generation=Some(generation);c.recorder.offer(diagnostic,"core","system");
+    let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ExtensionExit).id(crate::event_log::Id::Extension,name).outcome(match evidence {ExitEvidence::Observed=>"observed",ExitEvidence::Unconfirmed=>"unconfirmed"});
+    if matches!(evidence,ExitEvidence::Unconfirmed) {diagnostic=diagnostic.error("io");diagnostic.level=crate::event_log::Level::Warn;}
+    diagnostic.generation=Some(generation);c.recorder.offer(diagnostic,"core","system");
     if restart {let mut diagnostic=crate::event_log::Event::new(crate::event_log::Kind::ExtensionRestart).id(crate::event_log::Id::Extension,name).stage("restart").outcome("requested");diagnostic.generation=Some(generation);c.recorder.offer(diagnostic,"core","system");}
     c.emit("extension", json!({"name": name, "state": j}));
     c.fence_retired_extensions();
@@ -436,9 +443,9 @@ mod qa2_tests {
         rt.crashes_total = 1; // An older, already expired crash still belongs in the total.
         c.exts.insert("fixture".into(), rt);
         let core = std::sync::Arc::new(std::sync::Mutex::new(c));
-        assert!(on_exit(&core, "fixture", 7, "first recent exit".into()));
-        assert!(on_exit(&core, "fixture", 7, "second recent exit".into()));
-        assert!(!on_exit(&core, "fixture", 7, "third recent exit".into()));
+        assert!(on_exit(&core, "fixture", 7, "first recent exit".into(),ExitEvidence::Observed));
+        assert!(on_exit(&core, "fixture", 7, "second recent exit".into(),ExitEvidence::Observed));
+        assert!(!on_exit(&core, "fixture", 7, "third recent exit".into(),ExitEvidence::Observed));
         let c = core.lock().unwrap();
         let state = c.exts["fixture"].to_json();
         assert_eq!(state["crashes"], 3);
