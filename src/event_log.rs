@@ -192,14 +192,15 @@ impl Recorder {
         });
         if enabled {log.offer(Event::new(Kind::CoreStart).outcome("previous_tail_may_be_incomplete"),"core","system");}log
     }
-    fn spawn(epoch:&str,enabled:bool,init:impl FnOnce()->io::Result<Writer>+Send+'static)->Self {
+    fn spawn(epoch:&str,enabled:bool,init:impl FnOnce()->io::Result<Writer>+Send+'static)->Self {Self::spawn_with_idle(epoch,enabled,MAINTENANCE,init)}
+    fn spawn_with_idle(epoch:&str,enabled:bool,idle:Duration,init:impl FnOnce()->io::Result<Writer>+Send+'static)->Self {
         let now=Instant::now();let inner=Arc::new(Inner {queue:Mutex::new(Queue {records:VecDeque::with_capacity(QUEUE_CAP),records_rate:Rate::new(128,now),bytes_rate:Rate::new(256*1024,now)}),wake:Condvar::new(),epoch:Epoch::parse(epoch).expect("core generated epoch"),seq:AtomicU64::new(0),source_seq:AtomicU64::new(0),dropped:AtomicU64::new(0),suppressed:AtomicU64::new(0),queued:AtomicU64::new(0),disabled:AtomicBool::new(!enabled),closed:AtomicBool::new(false)});
         let log=Self {inner:inner.clone(),_lifetime:Arc::new(Lifetime(Arc::downgrade(&inner)))};
         if enabled {
-            let worker=inner.clone();if std::thread::Builder::new().name("vqro-events".into()).spawn(move ||run(worker,init)).is_err() {inner.disabled.store(true,Ordering::Release);}
+            let worker=inner.clone();if std::thread::Builder::new().name("vqro-events".into()).spawn(move ||run(worker,init,idle)).is_err() {inner.disabled.store(true,Ordering::Release);}
         }log
     }
-    pub fn stats(&self)->Stats {Stats {dropped:self.inner.dropped.load(Ordering::Relaxed),suppressed:self.inner.suppressed.load(Ordering::Relaxed),queued:self.inner.queued.load(Ordering::Relaxed) as usize,disabled:self.inner.disabled.load(Ordering::Relaxed)}}
+    pub fn stats(&self)->Stats {let disabled=self.inner.disabled.load(Ordering::Acquire);Stats {dropped:self.inner.dropped.load(Ordering::Relaxed),suppressed:self.inner.suppressed.load(Ordering::Relaxed),queued:self.inner.queued.load(Ordering::Relaxed) as usize,disabled}}
     pub fn discard(&self) {increment(&self.inner.dropped,1);}
     pub fn offer(&self,mut event:Event,writer:&str,actor:&str)->bool {
         let i=&self.inner;let seq=next_sequence(&i.seq);
@@ -208,6 +209,9 @@ impl Recorder {
         let record=Record::new(event,i.epoch,seq,now_ms(),writer,actor);let bytes=record.encoded_bound();
         if bytes>MAX_LINE_BYTES||record.writer.is_none() {self.discard();return false;}
         let Ok(mut queue)=i.queue.try_lock() else {self.discard();return false;};
+        // Failure publishes while owning this same lock. An offer that raced the precheck is
+        // either included in that failure's pending count or refused here, never orphaned.
+        if i.disabled.load(Ordering::Acquire)||i.closed.load(Ordering::Acquire) {self.discard();return false;}
         let cap=if event.source==Source::Core&&event.kind.reserved() {QUEUE_CAP}else {QUEUE_CAP-RESERVED};
         if queue.records.len()>=cap {self.discard();return false;}
         let now=Instant::now();
@@ -223,18 +227,24 @@ impl Recorder {
     #[cfg(test)] pub(crate) fn test_writer(epoch:&str,write:impl FnMut(&[u8])->io::Result<()>+Send+'static)->Self {Self::spawn(epoch,true,move ||Ok(Box::new(write)))}
 }
 type Writer=Box<dyn FnMut(&[u8])->io::Result<()>+Send>;
-fn run(inner:Arc<Inner>,init:impl FnOnce()->io::Result<Writer>) {
-    let Ok(mut write)=init() else {inner.disabled.store(true,Ordering::Release);return;};
+fn disable(inner:&Inner,inflight:bool) {
+    let mut queue=inner.queue.lock().unwrap_or_else(|e|e.into_inner());
+    let lost=(queue.records.len() as u64).saturating_add(u64::from(inflight));
+    queue.records.clear();inner.queued.store(0,Ordering::Relaxed);increment(&inner.dropped,lost);
+    inner.disabled.store(true,Ordering::Release); // Publish only after every accepted record is accounted.
+}
+fn run(inner:Arc<Inner>,init:impl FnOnce()->io::Result<Writer>,idle:Duration) {
+    let Ok(mut write)=init() else {disable(&inner,false);return;};
     let mut reported=(0u64,0u64);
     loop {
         let record={
             let mut q=inner.queue.lock().unwrap_or_else(|e|e.into_inner());
-            if q.records.is_empty()&&!inner.closed.load(Ordering::Acquire) {q=inner.wake.wait_timeout(q,MAINTENANCE).unwrap_or_else(|e|e.into_inner()).0;}
+            if q.records.is_empty()&&!inner.closed.load(Ordering::Acquire) {q=inner.wake.wait_timeout(q,idle).unwrap_or_else(|e|e.into_inner()).0;}
             if inner.closed.load(Ordering::Acquire) {return;}
             let r=q.records.pop_front();inner.queued.store(q.records.len() as u64,Ordering::Relaxed);r
         };
         let result=if let Some(record)=record {match record.line() {Ok(bytes)=>write(&bytes),Err(_)=>{increment(&inner.dropped,1);Ok(())}}}else {write(&[])};
-        if result.is_err() {inner.disabled.store(true,Ordering::Release);let lost={let mut q=inner.queue.lock().unwrap_or_else(|e|e.into_inner());let lost=q.records.len() as u64;q.records.clear();inner.queued.store(0,Ordering::Relaxed);lost};increment(&inner.dropped,1u64.saturating_add(lost));return;}
+        if result.is_err() {disable(&inner,record.is_some());return;}
         let totals=(inner.dropped.load(Ordering::Relaxed),inner.suppressed.load(Ordering::Relaxed));
         if totals!=reported {
             let mut e=Event::new(Kind::RecorderLoss);e.dropped=Some(totals.0.saturating_sub(reported.0));e.suppressed=Some(totals.1.saturating_sub(reported.1));
@@ -301,6 +311,9 @@ pub mod client;
 #[cfg(test)]
 #[path="event_log_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path="event_log_failure_tests.rs"]
+mod failure_tests;
 #[cfg(test)]
 #[path="event_log_storage_tests.rs"]
 mod storage_tests;
