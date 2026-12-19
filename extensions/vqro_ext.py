@@ -66,6 +66,8 @@ if os.environ.get("VQRO_EXTENSION_LIFETIME") == "stdin":
 CALL_DEADLINE = float(os.environ.get("VQRO_EXT_DEADLINE_S") or 60)
 TRANSIENT = ("timeout", "overloaded")  # no answer yet / not admitted: retry later, never a crash
 RESEND_SAFE = {"hello", "workspace.snapshot", "command.register", "events.subscribe", "view.publish"}
+DEADLINE_METHODS = {'command.invoke', 'resource.spawn', 'resource.kill', 'resource.invoke',
+                    'resource.attach', 'resource.forget', 'resource.forget_cached'}
 
 
 def _resend_safe(method, params):
@@ -245,13 +247,52 @@ class Vqro:
         finally:
             sock.close()
 
+    @contextlib.contextmanager
+    def _locked(self, *, budgeted=True):
+        # Slot admission and wire serialization share this lock. Never wait past
+        # a command's budget and then dispatch using its expired authority.
+        acquired = self.lock.acquire(timeout=self._budget_remaining()) if budgeted else self.lock.acquire()
+        if not acquired:
+            raise VqroError('request admission deadline; request not sent', 'timeout',
+                            data={'outcome': 'rejected', 'sent': False, 'reason': 'callback_admission_deadline'})
+        try:
+            if budgeted:
+                self._budget_remaining()  # lock contention may have consumed it
+            yield
+        finally:
+            self.lock.release()
+
     def _send(self, msg):
-        with self.lock:
-            wire = (json.dumps(msg) + "\n").encode()
-            cap = MAX_REQUEST_BYTES if "method" in msg else MAX_RECORD_BYTES
-            if len(wire) > cap:
-                raise VqroError("request exceeds 4 MiB; not sent" if "method" in msg else "reply exceeds recovery envelope; handler may have already run", "too_large")
-            self.sock.sendall(wire)
+        request = 'method' in msg
+        wire = (json.dumps(msg) + "\n").encode()
+        cap = MAX_REQUEST_BYTES if request else MAX_RECORD_BYTES
+        if len(wire) > cap:
+            raise VqroError("request exceeds 4 MiB; not sent" if request else "reply exceeds recovery envelope; handler may have already run", "too_large")
+        # Do not alter the shared reader socket's timeout. Once sendall begins,
+        # failure/expiry is indeterminate; it must never become a retry.
+        with self._locked(budgeted=request):
+            if request:
+                remaining = self._budget_remaining()
+                params = msg.get('params')
+                if self._budget_deadline() is not None and msg['method'] in DEADLINE_METHODS and isinstance(params, dict):
+                    requested = params.get('deadline_ms', 30000)
+                    if type(requested) is int and 1 <= requested <= 300000:
+                        millis = int(remaining * 1000)
+                        if millis < 1:
+                            raise VqroError('callback budget expired before write; request not sent', 'timeout',
+                                            data={'outcome': 'rejected', 'sent': False})
+                        msg = dict(msg, params=dict(params, deadline_ms=min(requested, millis)))
+                        wire = (json.dumps(msg) + "\n").encode()
+                        if len(wire) > cap:
+                            raise VqroError('request exceeds 4 MiB; not sent', 'too_large')
+                self._budget_remaining()  # serialization/contention must not admit an expired write
+            try:
+                self.sock.sendall(wire)
+            except OSError:
+                raise VqroError('transport write failed after admission; outcome indeterminate, never replay', 'disconnected',
+                                data={'outcome': 'indeterminate', 'sent': True}) from None
+            if request:
+                self._budget_remaining(sent=True)
 
     def _budget_deadline(self):
         context = getattr(self, '_command_context', None)
@@ -330,8 +371,7 @@ class Vqro:
                 and "context" not in (params.get("args") or {}):
             params = dict(params, args=dict(params.get("args") or {}, context={"layout": layout}))
         remaining = self._budget_remaining()
-        if self._budget_deadline() is not None and method in ('command.invoke', 'resource.spawn', 'resource.kill',
-                'resource.invoke', 'resource.attach', 'resource.forget', 'resource.forget_cached') and isinstance(params, dict):
+        if self._budget_deadline() is not None and method in DEADLINE_METHODS and isinstance(params, dict):
             requested = params.get('deadline_ms', 30000)
             if type(requested) is int and 1 <= requested <= 300000:
                 millis = int(remaining * 1000)
@@ -340,7 +380,7 @@ class Vqro:
                                     data={'outcome': 'rejected', 'sent': False, 'reason': 'callback_budget_expired'})
                 params = dict(params, deadline_ms=min(requested, millis))
         ev = threading.Event()
-        with self.lock:
+        with self._locked():
             if len(self.waiting) >= MAX_PENDING:
                 raise VqroError("pending request limit; not sent", "overloaded")
             i = self.next
@@ -367,8 +407,10 @@ class Vqro:
                     raise VqroError("core did not verify pane observation binding; no fallback authentication", "unsupported")
             return result
         finally:
-            with self.lock:
-                self.waiting.pop(i, None)
+            # Single-key deletion is atomic in our CPython transport runtime.
+            # Compound allocation/limit checks still use the lock. Cleanup must
+            # not wait behind a blocked writer after the caller has timed out.
+            self.waiting.pop(i, None)
 
     def _queue_note(self, msg, wire_bytes):
         charge = max(64, wire_bytes)
@@ -836,8 +878,13 @@ class Extension:
         """A short message every client shows briefly (style: ok, warn, error)."""
         return self.vqro.call("ui.notify", {"text": text, "style": style})
 
-    def invoke(self, name, args=None):
-        return self.vqro.call("command.invoke", {"name": name, "args": args or {}})
+    def invoke(self, name, args=None, *, owner=None):
+        params = {"name": name, "args": args or {}}
+        if owner is not None:
+            if 'ability/vqro.command-owner@1' not in getattr(self, 'info', {}).get('provides', []):
+                raise VqroError('core does not support atomic command-owner preconditions; nothing invoked', 'unsupported')
+            params['owner'] = owner
+        return self.vqro.call("command.invoke", params)
 
     def caller(self):
         """The core's record of the command being handled, `{author, actor, principal, initiator}` (D24), or None

@@ -616,6 +616,7 @@ struct Invoke {
     #[serde(default)]
     args: Value,
     deadline_ms: Option<u64>,
+    owner: Option<String>,
 }
 
 fn attribution(core:&Shared,conn:&Conn,params:&mut Value)->Result<crate::invocation::Context,RpcError> {
@@ -734,7 +735,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             c.clients.insert(conn.id, me);
             let mut reply=json!({
                 "server": "vqro", "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL, "you": conn.author(),
-                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1",crate::extension_names::ABILITY,crate::event_log::ABILITY],
+                "provides":["ability/vqro.operational-domains@1","ability/vqro.principals@1","ability/vqro.terminal-observation@1","ability/vqro.command-owner@1",crate::extension_names::ABILITY,crate::event_log::ABILITY],
                 "extension_names":if projection==2{"canonical"}else{"legacy"},
                 "epoch": c.epoch, "seq": c.seq, "machine":c.machine, "actual_author":conn.actual_author,"actor":conn.actor(),"principal":conn.actor(),"owner_unset":conn.actor()==principal::OWNER_UNSET,"owner_notice":(conn.actor()==principal::OWNER_UNSET).then_some(principal::OWNER_NOTICE),"backend_notice":c.backend_notice(), "safe_mode": c.safe_mode, "socket": c.socket, "state_dir": c.state_dir,
             });
@@ -872,7 +873,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
             let i: Invoke = params(p)?;
             // Built-in replies project at their action/observation cut. Never reinterpret
             // copied evidence through an index that may have changed after that action.
-            invoke_deadline(core, &caller, context, &i.name, i.args, i.deadline_ms).await
+            invoke_deadline(core, &caller, context, &i.name, i.args, i.deadline_ms, i.owner.as_deref()).await
         }
         "ui.notify" => {
             // A transient message for every client (toast). Not state.
@@ -1537,15 +1538,21 @@ pub async fn invoke_as(core:&Shared,author:&str,principal:&str,name:&str,args:Va
     if principal!=principal::UNDECLARED{principal::validate(principal)?;}
     let attribution=Attribution::for_actor(principal,&mut json!({}))?;
     let context=crate::invocation::Context {attribution,..Default::default()};
-    invoke_deadline(core,&Caller{canonical:false,author:actual,owner:None,host:None,diagnostic:Default::default()},context,name,args,None).await
+    invoke_deadline(core,&Caller{canonical:false,author:actual,owner:None,host:None,diagnostic:Default::default()},context,name,args,None,None).await
 }
 
 fn safe_mode_reply(core:&Shared,author:&Caller)->Value {
     let c=core.lock().unwrap();let mut reply=json!({"safe_mode":c.safe_mode,"safe_mode_allow":c.safe_mode_allow});
     c.extension_names.reply("command.invoke",&mut reply,author.canonical);reply
 }
-async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocation::Context, name: &str, args: Value, deadline_ms: Option<u64>) -> RpcResult {
+async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocation::Context, name: &str, args: Value, deadline_ms: Option<u64>, expected_owner: Option<&str>) -> RpcResult {
     crate::limits::json_depth(&args,crate::limits::JSON_DEPTH)?;
+    if expected_owner.is_some_and(|owner|owner.is_empty() || owner.len()>256) {return Err(RpcError::invalid("command owner must be 1..256 UTF-8 bytes"));}
+    // Built-in registrations are immutable/core-owned. Forwarded commands must
+    // check the precondition IN the selection lock below, not at discovery.
+    if crate::core::BUILTINS.iter().any(|(builtin,_)|*builtin==name) && expected_owner.is_some_and(|owner|owner!="core") {
+        return Err(provider::rejected("conflict","command owner changed; nothing forwarded"));
+    }
     let deadline = provider::deadline(deadline_ms)?;
     author.check(&core.lock().unwrap())?;
     let arg = |k: &str| args.get(k).cloned().unwrap_or(Value::Null);
@@ -1643,6 +1650,9 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
             let (peer, connection, invocations, lifetime) = {
                 let c = core.lock().unwrap();
                 let cmd = c.commands.get(name).ok_or_else(|| RpcError::new("not_found", format!("no command {name}")))?;
+                if expected_owner.is_some_and(|owner|owner!=cmd.owner) {
+                    return Err(provider::rejected("conflict","command owner changed; nothing forwarded"));
+                }
                 author.check(&c)?;
                 ext::check_owner(&c,cmd.lifetime.as_ref())?;
                 if !cmd.available {

@@ -907,7 +907,8 @@ is pending; it still uses **the same registry-verified dispatcher**, never a dir
 `agents.finish_launch {host, launcher?}` accepts only the launch's captured authenticated **effective principal**
 or the current workspace owner; initiator is provenance only. Others are refused before claiming setup. The
 ordinary pending row/hint is not authority: the dispatcher requires exactly `<launcher>.finish_launch` with
-CURRENT core command owner `ext:<launcher>`, and the handler checks its original full host identity. Setup runs
+CURRENT core command owner `ext:<launcher>`, pins that owner through the atomic invoke precondition, and the
+handler checks its original full host identity. Setup runs
 under that NEW authorized callback and performs route/session/view/restart work at most once, never spawn or
 prompt. A second call reports `already set up`; partial/indeterminate attempts are reported as such and never
 replayed. Expired budgets start no further RPC; already-sent effects may remain indeterminate, not cancelled.
@@ -1232,7 +1233,7 @@ load/pruning/forget/no-reconnect regression is `tests/e2e_herdr_drift.py`. No po
 |---|---|---|
 | `command.register` | `name`, `title?`, `input?` (nonblank prompt, at most 256 UTF-8 bytes), optional discovery `description?`, `args_schema?`, `examples?` (below) | the **lean** command (`name`, `title`, `owner`, `available`, optional `input`); `vqro.*` is reserved for the core |
 | `command.list` | omitted/null/empty for legacy inventory; opt-in `{paged:true, name?, extension?, prefix?, text?, after?, limit?, summary?}` (below) | legacy `commands` (lean rows); paged `commands`, `total`, `next_after` |
-| `command.invoke` | `name`, `args?`, `deadline_ms?`, `invocation?` (proof), `on_behalf_of?` (target principal) | whatever the owner returns; closing owners can be unavailable/disconnected, removed names are `not_found` |
+| `command.invoke` | `name`, `args?`, `deadline_ms?`, `owner?` (expected registry owner), `invocation?` (proof), `on_behalf_of?` (target principal) | whatever the owner returns; closing owners can be unavailable/disconnected, removed names are `not_found` |
 
 Built-in, non-replaceable commands (recovery surface, D15): `vqro.layout.reset`, `vqro.revert`
 (default: latest transaction for the presser's effective connection-known principal), `vqro.safe_mode`, `vqro.extension.disable|enable|restart`, and
@@ -1321,6 +1322,16 @@ pass serialized JSON as one argument using the caller's shell rules, or use a su
 integer; strings, floats, booleans, objects and explicit null are `invalid` before any undo selection or mutation,
 never silently treated as latest.
 
+### Atomic command-owner precondition
+
+`hello.provides` includes `ability/vqro.command-owner@1` when supported. Optional `command.invoke.owner` is an
+opaque expected registration owner (1–256 UTF-8 bytes, exactly as observed in `command.list`). The core compares
+it with the registration it actually selects **in the dispatch selection lock**, not during earlier discovery.
+A mismatch returns `conflict` / `outcome:rejected` without forwarding. Core built-ins have immutable owner `core`.
+Omitting it preserves ordinary invocation. Python `Extension.invoke(name, args, owner=...)` checks this ability
+first and refuses `unsupported` on an older core, rather than trusting a core that would ignore the new field.
+The owner precondition is not principal delegation, does not grant authority and does not resend a rejected call.
+
 ### Command attribution and undo (D24)
 
 A forwarded command receives flat `command.invoke {name,args,caller,author,actor,principal,initiator,label,invocation,deadline_ms?}`.
@@ -1332,7 +1343,10 @@ Older clients/SDKs ignore unknown fields and older cores may omit it. The Python
 when omitted or outside that callback. An explicit `command_deadline(default_ms=30000)` assumes the documented
 older-core default when omitted, still anchored at receipt rather than after slow callback work; it cannot know an
 older core's custom/ancestor deadline. Event callbacks and detached threads do not inherit it.
-Python SDK RPC reply waits share the remaining callback budget; nested `command.invoke` and resource effects
+Python SDK request-slot and send-lock admission plus RPC reply waits share the remaining callback budget.
+The budget is revalidated after lock contention and immediately before a write; the wire deadline is reclamped
+at send admission. Once a transport write may have begun, failure/expiry is indeterminate and never replayed;
+the shared reader socket's timeout is not changed. Nested `command.invoke` and resource effects
 receive `deadline_ms` no greater than that remaining budget or their own requested deadline. Expired callbacks
 send no new requests. `Vqro.budget(local_deadline, cancel=event?)` can further shorten a thread's RPC scope (and
 cancel requests not yet sent), never extend its proof; detached work inherits neither budget nor authority.
