@@ -42,9 +42,18 @@ class EventCore(Core):
         self.events_delivered = []
         self.clock_reads = 0
         self.legacy_expired = False
+        self.index_published = threading.Event()
+        self.index_deleted = threading.Event()
         self.host = {'id': 'r1', 'kind': 'terminal', 'state': 'live', 'available': True,
                      'provider': 'fixture', 'instance': 'one', 'backend_ref': 'host-one',
                      'incarnation': 'inc-one'}
+
+    def apply(self, ops, note, **kwargs):
+        result = super().apply(ops, note, **kwargs)
+        for op in ops:
+            if op['key'].startswith('doc/agent-launch/pending/'):
+                (self.index_deleted if op['op'] == 'delete' else self.index_published).set()
+        return result
 
     def invoke(self, name, args=None):
         if name == self.name + '.finish_launch':
@@ -75,8 +84,8 @@ class EventCore(Core):
         args = args or {}
         if method == 'resource.spawn':
             self.calls.append((method, copy.deepcopy(args)))
-            self.inventory['r1'] = copy.deepcopy(self.host)
-            self.resources['r1'] = copy.deepcopy(self.host)
+            self.inventory[self.host['id']] = copy.deepcopy(self.host)
+            self.resources[self.host['id']] = copy.deepcopy(self.host)
             self.spawned.set()
             if self.listeners:
                 self.publish_allowed.set()
@@ -108,11 +117,14 @@ class EventCore(Core):
         self.events_delivered.append(kind)
 
     def register_agent(self, *, missed=False, duplicate=False):
-        # Reuse the session-capable Codex fixture's observed agent facts.
-        self.add_agent()
-        row = self.resources.pop('r2')
+        # Build authoritative facts away from the LIVE SDK cache. Nothing is
+        # visible to the launcher until emit()/missed actually adopts the row.
+        source = Core()
+        source.add_agent()
+        row = copy.deepcopy(source.resources['r2'])
+        row.update(id=getattr(self, 'agent_id', 'r2'), host=self.host['id'])
         if missed:
-            self.inventory['r2'] = row
+            self.inventory[row['id']] = row
             self.event_seq += 1
             self._handle('missed', {'reason': 'controlled-gap'})
             self.events_delivered.append('missed')

@@ -174,6 +174,30 @@ class InvocationAttribution(unittest.TestCase):
         self.assertEqual(seen, [None, None, None], 'old cores do not invent a deadline')
         self.assertEqual(assumed, [40.0, None], 'explicit old-core fallback is anchored at receipt too')
 
+    def test_nested_invokes_and_effects_receive_only_the_remaining_callback_budget(self):
+        from unittest.mock import patch
+        def handler(method, args):
+            vqro.call('command.invoke', {'name': 'nested', 'deadline_ms': 9000})
+            vqro.call('resource.invoke', {'resource': 'r1', 'op': 'agent.session', 'deadline_ms': 8000})
+        vqro, messages = self.vqro(handler)
+        with patch('vqro_ext.time.monotonic', return_value=10.5):
+            vqro._dispatch({'id': 100, 'method': 'command.invoke', '_received_at': 10.0,
+                           'params': {'invocation': 'proof', 'deadline_ms': 1250}})
+        calls = [message for message in messages if 'method' in message]
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(0 < message['params']['deadline_ms'] <= 750 for message in calls), calls)
+
+    def test_expired_callback_sends_no_nested_request(self):
+        from unittest.mock import patch
+        def handler(method, args):
+            vqro.call('command.invoke', {'name': 'too-late'})
+        vqro, messages = self.vqro(handler)
+        with patch('vqro_ext.time.monotonic', return_value=12.0):
+            vqro._dispatch({'id': 100, 'method': 'command.invoke', '_received_at': 10.0,
+                           'params': {'invocation': 'proof', 'deadline_ms': 1250}})
+        self.assertFalse(any('method' in message for message in messages))
+        self.assertEqual(messages[-1]['error']['data']['kind'], 'timeout')
+
     def test_nested_commands_inherit_the_invoking_window_layout_unless_given_one(self):
         def handler(method, args):
             vqro.call("command.invoke", {"name": "nested", "args": {"x": 1}})
