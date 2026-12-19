@@ -159,7 +159,8 @@ async fn run()->Result<std::process::ExitCode> {
         && account_alias::ready(expected_alias.as_deref(),&reply.data)) {
         let phase=if matches!(&startup,Ok(reply) if reply.success && reply.data.is_object()) {"account_binding"} else {"startup_get_state"};
         eprintln!("Native Pi {phase} unconfirmed; no agent endpoint registered");
-        return Ok(termination::finish(&native,&native_failures,true,phase).await);
+        let startup_unconfirmed=native.alive() && !matches!(&startup,Err(error) if matches!(error.kind,"unavailable"|"protocol"));
+        return Ok(termination::finish(&native,&native_failures,startup_unconfirmed,phase).await);
     }
     if resuming {
         // Pi get_messages has no paging and can kill the native transport at MAX_RECORD.
@@ -189,7 +190,7 @@ async fn run()->Result<std::process::ExitCode> {
     }
     // EOF can fail a pending metadata call just before wait reports natural exit. Do not
     // race it with more optional writes and misdiagnose their broken pipe as the cause.
-    if transport_ended && (tokio::time::timeout(Duration::from_millis(100),native.exited()).await.is_ok() || !native.alive()) {
+    if transport_ended {
         return Ok(termination::finish(&native,&native_failures,false,"command_inventory").await);
     }
     tokio::spawn(startup_version(shared.clone(),version_argv,cwd.clone(),std::env::vars().collect()));

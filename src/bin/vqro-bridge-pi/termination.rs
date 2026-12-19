@@ -34,28 +34,31 @@ impl Failures {
     }
 }
 
+async fn observe_end(native: &Native, stop_now: bool) -> Option<Exit> {
+    if stop_now { native.stop(); }
+    // Join the existing process/reader observations, not a second OS wait or EOF grace.
+    // The original overall shutdown bound covers both together, never sequential budgets.
+    let observed = tokio::time::timeout(Duration::from_secs(2), async {
+        let (exit, _) = tokio::join!(native.exited(), native.drained());
+        exit
+    }).await.ok();
+    if observed.is_none() { native.stop(); }
+    observed
+}
+
 pub async fn refused(native: &Native, phase: &'static str) -> std::process::ExitCode {
-    native.stop();
-    let _ = tokio::time::timeout(Duration::from_secs(2), native.exited()).await;
+    let _ = observe_end(native,true).await;
     super::diagnostics::native_tail(native);
     // The cleanup kill is not evidence of what caused registration to fail.
     eprintln!("Pi bridge exit: classification=bridge_error native_exit=unavailable phase={phase}");
     std::process::ExitCode::FAILURE
 }
 
-pub async fn finish(native: &Native, failures: &Failures, startup: bool, phase: &'static str) -> std::process::ExitCode {
-    // Remember whether startup failed before we deliberately stop its still-live child.
-    // A signal caused by this cleanup is not the cause of the startup failure.
-    // The stdout reader already allows 100 ms for EOF to meet natural process exit.
-    // Join that observation before a cleanup kill can be mistaken for the native cause.
-    let natural_exit = if startup && native.alive() {
-        tokio::time::timeout(Duration::from_millis(100), native.exited()).await.ok()
-    } else { None };
-    let startup_unconfirmed = startup && native.alive() && natural_exit.is_none();
-    native.stop();
-    let exit = tokio::time::timeout(Duration::from_secs(2), native.exited()).await.ok();
-    // Protocol/EOF observation can follow process wait; let the owned stdout reader finish.
-    let _ = tokio::time::timeout(Duration::from_secs(1), native.drained()).await;
+pub async fn finish(native: &Native, failures: &Failures, startup_unconfirmed: bool, phase: &'static str) -> std::process::ExitCode {
+    // When transport ended, its reader owns EOF-to-exit arbitration and stop. Do not
+    // race it with a cleanup kill or extra native metadata writes. A live unconfirmed
+    // startup is stopped immediately, with cleanup never diagnosed as its cause.
+    let exit = observe_end(native,startup_unconfirmed).await;
     let (class, code) = failures.classify(exit.as_ref(), startup_unconfirmed);
     let native_code = exit.as_ref().filter(|exit|exit.observed).and_then(|exit|exit.code)
         .map(|code|code.to_string()).unwrap_or_else(||"unavailable".into());

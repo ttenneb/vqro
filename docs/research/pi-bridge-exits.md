@@ -54,3 +54,14 @@ uncertainty in the old sanitizer. New controls withhold every uncertain line, in
 terminal escapes. Launcher RED controls demonstrate the default 80×24 attach geometry mutation; GREEN preserves
 a live host's 132×47 geometry and performs no attach at all. Later settled/ended launcher notices belong to the
 separate notifier work.
+
+## One event-driven termination observation
+
+The bridge joins the existing `Native::exited()` and `Native::drained()` watches inside the original overall
+2-second shutdown bound. Only the shared process task calls OS child wait; only the shared reader arbitrates
+EOF versus process exit. There is no bridge-owned 100-ms EOF grace, extra 1-second drain timer, polling, or
+sequential shutdown budget. Transport loss joins that existing observation before any cleanup kill or optional
+metadata writes. A still-live startup timeout/binding refusal stops immediately; its cleanup signal is not the
+reported cause. If the joint observation is unavailable at the bound, classification remains nonzero/unknown.
+Two structural controls fail on the independent timers and pass on the joint observation; credential-free
+runtime fixtures cover native exit, signal, protocol and live EOF behavior.
