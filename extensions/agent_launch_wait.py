@@ -394,7 +394,9 @@ class Launches:
             for record, _ in notices:
                 record['notification'] = None
         for _, notice in notices:
-            self.ext.notify(notice, 'warn')
+            # Delivery can lag an explicit finish. This is the launch reply's
+            # observation, not a new claim about the agent's current readiness.
+            self.ext.notify('Launch reply observation: ' + notice, 'warn')
         with self.changed:
             self.index_confirmed.intersection_update(set(self.records) | self.retiring | self.index_pending)
             self.changed.notify_all()
