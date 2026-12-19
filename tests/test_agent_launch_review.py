@@ -80,6 +80,29 @@ class LaunchReviewTests(unittest.TestCase):
         self.assertIn('NOT set up yet', answer['notice'])
         self.assertEqual(self.setup_effects(), [])
 
+    def test_budget_expiry_during_setup_reports_partial_and_is_never_replayed(self):
+        now = [0.0]
+        self.core.command_deadline = lambda **_: 30.0
+        self.core.before_spawn_reply = self.core.register_agent
+        original = self.core.call
+        def call(method, args=None):
+            result = original(method, args)
+            if method == 'resource.invoke' and (args or {}).get('op') == 'agent.session':
+                now[0] = 30.0  # session reply is evidence; no budget remains for later phases
+            return result
+        with patch.object(launch_wait, 'time', types.SimpleNamespace(monotonic=lambda: now[0])), \
+             patch.object(self.core, 'call', side_effect=call):
+            answer = self.core.handlers['codex.new']({})
+            self.assertEqual(answer['state'], 'partial')
+            self.assertFalse(answer['ready'])
+            self.assertEqual(answer['session'], {'confirmed': True, 'created': True})
+            self.assertFalse(any(method == 'agents.show' for method, _ in self.core.calls))
+            before = copy.deepcopy(self.setup_effects())
+            now[0] = 0.0  # a new callback has a fresh budget, NOT permission to replay
+            again = launch_wait.finish(self.core, {'host': 'r1', 'launcher': 'codex'})
+            self.assertEqual(again['state'], 'partial')
+            self.assertEqual(self.setup_effects(), before)
+
     def test_exhausted_post_spawn_reply_does_not_call_status_or_notify(self):
         now, forbidden = [0.0], []
         self.core.command_deadline = lambda **_: 10.0

@@ -65,8 +65,9 @@ class Restore(unittest.TestCase):
 
     def test_real_launch_helper_accepts_restore_presenter_without_opening_ui(self):
         from agent_fixture import FakeCore
-        call = self.call
+        call, providers = self.call, self.ext.providers
         self.ext = FakeCore('pi')
+        self.ext.providers = providers
         self.pi.ext = self.ext
         self.ext.resources = {'terminal': {'id': 'terminal', 'kind': 'terminal', 'available': True, 'state': 'live'},
                               'new': {'id': 'new', 'kind': 'agent', 'host': 'terminal', 'available': True}}

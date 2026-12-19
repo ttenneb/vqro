@@ -142,8 +142,13 @@ class FakeCore:
         if method == "resource.forget_cached":
             return {"outcome": "observed", "effect": "e3", "data": {"scope": "cached_facts", "backend_effect": "none"}}
         if method == "resource.spawn":
-            self.launch_count += 1
-            host, agent = 'r' + str(self.launch_count * 2 - 1), 'r' + str(self.launch_count * 2)
+            # Shared bridge launch records use immutable host identities. The
+            # separate tier-1 fixture retains its deliberately reset r1/r2 lane.
+            if params.get('bridge'):
+                self.launch_count += 1
+                host, agent = 'r' + str(self.launch_count * 2 - 1), 'r' + str(self.launch_count * 2)
+            else:
+                host, agent = 'r1', 'r2'
             self.resources.setdefault(host, {'id': host, 'kind': 'terminal', 'state': 'live', 'available': True})
             if self.make_agent:
                 previous = self.resources.get('r2')
