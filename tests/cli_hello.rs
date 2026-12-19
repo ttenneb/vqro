@@ -71,7 +71,7 @@ async fn every_cli_entry_waits_for_hello_until_progress_releases_the_peer() {
 
 #[tokio::test]
 async fn eof_before_hello_is_a_plain_error_without_a_deadline_or_retry() {
-    for delayed in [false, true] {
+    for (delayed, observe_progress) in [(false, false), (true, true), (false, true)] {
         let root = tempfile::Builder::new().prefix("vh").tempdir_in("/tmp").unwrap();
         let socket = root.path().join("s");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -82,11 +82,26 @@ async fn eof_before_hello_is_a_plain_error_without_a_deadline_or_retry() {
         reader.read_line(&mut hello).await.unwrap();
         assert_eq!(serde_json::from_str::<Value>(&hello).unwrap()["method"], "hello");
         let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
-        if delayed { assert_eq!(stderr.next_line().await.unwrap().as_deref(), Some(WAITING)); }
+        let mut notices = 0;
+        let mut early_line = None;
+        if observe_progress {
+            let line = stderr.next_line().await.unwrap().unwrap();
+            assert_eq!(line, WAITING);
+            if delayed { notices += 1; } else { early_line = Some(line); }
+        }
         drop(reader); // EOF, not an elapsed deadline, ends the wait.
         let output = child.wait_with_output().await.unwrap();
         assert!(!output.status.success());
-        let error = stderr.next_line().await.unwrap().unwrap();
+        let mut error = match early_line {
+            Some(line) => line, // Event-controlled model of progress preceding an immediate close.
+            None => stderr.next_line().await.unwrap().unwrap(),
+        };
+        // Even an immediate fixture close may follow progress if this task was descheduled.
+        if error == WAITING {
+            notices += 1;
+            error = stderr.next_line().await.unwrap().unwrap();
+        }
+        assert!(notices <= 1, "at most one progress line, even before an immediate close");
         assert!(error.contains("disconnected") && error.contains("connection closed"), "{error}");
         assert!(!error.contains("timeout") && !error.contains("deadline"));
         assert!(stderr.next_line().await.unwrap().is_none());

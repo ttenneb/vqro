@@ -181,7 +181,8 @@ async fn await_cli_hello<T>(connection: impl std::future::Future<Output = Result
         biased;
         result = &mut connection => result,
         _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
-            writeln!(progress, "vqro: still waiting for the core…")?;
+            // Progress is best effort: a closed stderr must not cancel hello or skip the command.
+            let _ = writeln!(progress, "vqro: still waiting for the core…");
             connection.await
         }
     }
