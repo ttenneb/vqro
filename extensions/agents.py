@@ -819,7 +819,8 @@ class Agents:
         # remain valid across extension disable/re-enable and core restart.
         for key, entry in ext.entries.items():
             if panel_key(key) and entry["value"].get("owner") == "agents":
-                declarations.setdefault(key, {k: v for k, v in entry["value"].items() if k != "owner"} | {"resource": key[len("view/agents-"):]})
+                declarations.setdefault(key, self.declaration_fallback(key,
+                    {k: v for k, v in entry["value"].items() if k != "owner"} | {"resource": key[len("view/agents-"):]}))
         ext.contribute(declarations)  # reconciles removed/moved launcher entries
         ext.on_event(self.event)
         self.publish_panels()
@@ -2615,8 +2616,24 @@ class Agents:
         self.ext.publish("agents-list", {"title": "Agents", "requires": ["menu"],
                                          "items": rows or [{"type": "text", "text": "No agents observed."}]})
 
+    def declaration_fallback(self, key, value):
+        # Live cards disappear on core restart. A persisted publication hold is
+        # not evidence that this extension stopped, and must not be unpaused here.
+        paused = value.get('publication_paused') is True
+        items = [{'type': 'text', 'text': 'This agent pane is paused.' if paused else 'Loading this agent…'}]
+        if paused:
+            for menu_key, menu in self.ext.entries.items():
+                action = menu.get('value')
+                if (menu_key.startswith('menu/') and isinstance(action, dict)
+                        and action.get('where') == 'pane' and action.get('when') == {'view': key[5:]}
+                        and action.get('command') in ('agent-restore.unpause', 'agents.show')):
+                    items.append({'type': 'button', 'label': action['label'], 'command': action['command'],
+                                  'args': copy.deepcopy(action.get('args') or {})})
+                    break  # reuse one existing action, not an unbounded menu copy
+        return dict(value, items=items)
+
     def declarations(self, resources=None):
-        entries = {key: dict(entry['value']) for key, entry in self.ext.entries.items()
+        entries = {key: self.declaration_fallback(key, entry['value']) for key, entry in self.ext.entries.items()
                    if key.startswith('view/') and isinstance(entry.get('value'), dict)
                    and entry['value'].get('owner') == 'agents'
                    and (entry['value'].get('agent_binding') is True or entry['value'].get('publication_paused') is True)}
@@ -2625,7 +2642,7 @@ class Agents:
                 continue
             rid = r["id"]
             # `resource` names the agent this pane shows: context.resource / resource_kind for keys and menus.
-            entries.setdefault("view/"+view(rid), {"kind": "panel", "title": "Agent "+rid, "resource": rid, "items": [{"type": "text", "text": "Agents extension is not running."}]})
+            entries.setdefault("view/"+view(rid), self.declaration_fallback("view/"+view(rid), {"kind": "panel", "title": "Agent "+rid, "resource": rid}))
             # Every popup this agent can open is declared with the agent, not on click. A popup reply names a view the
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
@@ -2684,7 +2701,7 @@ class Agents:
                     raise
                 # A layout can reference a view after our scan; atomic validation refused the
                 # delete. Leave it intact and let the subsequent entries event re-evaluate.
-            if changed:
+            if changed or prune_views:
                 self.ext.contribute(entries)
             self.signature = signature
 

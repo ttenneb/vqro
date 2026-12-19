@@ -227,6 +227,53 @@ class AgentsTests(unittest.TestCase):
         Agents(self.core)
         self.assertTrue(self.core.value('view/agents-r3')['publication_paused'])
 
+    def test_paused_binding_reconstructs_truthful_fallback_after_restart(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        self.core.resources['r3'] = dict(self.core.resources['r2'], id='r3')
+        self.command('bind', view='agents-r2', resource='r3')
+        self.command('bind', view='agents-r2', resource=None)
+        self.core.live.clear()  # core restart loses derived content, not persisted bindings
+        replacement = Agents(self.core)
+        declaration = self.core.value('view/agents-r2')
+        self.assertEqual(declaration['resource'], 'r3')
+        self.assertTrue(declaration['publication_paused'])
+        self.assertEqual(declaration['items'], [{'type': 'text', 'text':
+            'This agent pane is paused.'}])
+        self.assertNotIn('agents-r2', self.core.live)
+        replacement.bind({'view': 'agents-r2', 'resource': 'r3'})
+        self.assertFalse(self.core.value('view/agents-r2')['publication_paused'])
+        self.assertEqual(self.core.live['agents-r2'], self.core.live['agents-r3'])
+
+    def test_paused_fallback_refresh_reuses_existing_recovery_action(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        self.command('bind', view='agents-r2', resource=None)
+        key = 'menu/fixture.resume'
+        action = {'where': 'pane', 'when': {'view': 'agents-r2'}, 'label': 'Unpause',
+                  'command': 'agent-restore.unpause', 'args': {'view': 'agents-r2'}}
+        self.core.apply([{'op': 'set', 'key': key, 'value': action}], 'fixture')
+        self.agents.event('entries', {'changes': [{'key': key}]})
+        declaration = self.core.value('view/agents-r2')
+        self.assertEqual(declaration['items'][-1], {'type': 'button', 'label': 'Unpause',
+            'command': 'agent-restore.unpause', 'args': {'view': 'agents-r2'}})
+        self.assertTrue(declaration['publication_paused'])
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+        writes = len(self.core.transactions)
+        self.agents.event('entries', {'changes': []})
+        self.assertEqual(len(self.core.transactions), writes)
+        self.core.apply([{'op': 'delete', 'key': key}], 'fixture')
+        self.agents.event('entries', {'changes': [{'key': key}]})
+        self.assertEqual(self.core.value('view/agents-r2')['items'],
+                         [{'type': 'text', 'text': 'This agent pane is paused.'}])
+
+    def test_loading_fallback_does_not_assert_extension_health(self):
+        self.core.add_agent()
+        self.agents.event('resource', {'id': 'r2'})
+        declaration = self.core.value('view/agents-r2')
+        self.assertEqual(declaration['items'], [{'type': 'text', 'text':
+            'Loading this agent…'}])
+
     def test_retained_old_endpoint_cannot_publish_over_rebound_canonical(self):
         self.core.add_agent()
         self.agents.event('resource', {'id': 'r2'})
