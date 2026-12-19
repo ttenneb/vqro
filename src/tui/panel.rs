@@ -75,6 +75,17 @@ pub struct Hits {
 }
 
 impl Hits {
+    fn record_spinner(&mut self, buf: &Buffer, clip: Rect, x: u16, y: u16) {
+        let pos = ratatui::layout::Position::new(x, y);
+        if clip.contains(pos) && buf.area.contains(pos) && buf[(x,y)].symbol() == crate::ui_model::spinner::FRAMES[self.spinner_frame] {
+            self.spinners.push((x,y));
+        }
+    }
+    pub(super) fn cover_spinners(&mut self, area: Rect) {
+        self.spinners.retain(|&(x,y)| !area.contains(ratatui::layout::Position::new(x,y)));
+        if let Some(detail) = self.detail.as_deref_mut() { detail.cover_spinners(area); }
+    }
+
     /// Animation-only frame: patch just cells that were actually painted and not covered by an overlay.
     pub(super) fn paint_spinners(&mut self, buf: &mut Buffer, previous: &str, frame: usize) -> usize {
         let mut painted = 0;
@@ -1018,6 +1029,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
                 let own = if item["style"].is_string() { text_style(item, pal) } else { Style::new().fg(pal.text) };
                 let style = if selected { pal.selected() } else { own.add_modifier(Modifier::BOLD) };
                 buf.set_string(x, y, truncate(title, w as usize), style);
+                if item["spinner"] == true { hits.record_spinner(buf, row, x, y); }
                 hits.text.capture(buf, Rect::new(x, y, w, 1), "\n");
                 continue;
             }
@@ -1026,6 +1038,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
                 let t = truncate(&format!("┏━ {title} "), w as usize);
                 let style = if selected { pal.selected() } else { frame.add_modifier(Modifier::BOLD) };
                 buf.set_string(x, y, &t, style);
+                if item["spinner"] == true { hits.record_spinner(buf, row, x.saturating_add(3), y); }
                 let used = icons::width(&t);
                 if used < w { buf.set_string(x + used, y, "━".repeat((w - used) as usize), frame); }
                 let title_width = if icons::width(title).saturating_add(4) > w { w.saturating_sub(3) } else { icons::width(title) };
@@ -1055,6 +1068,9 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
             x = x.saturating_add(icons::width(&t));
         }
         let body_line = (skip as usize + dy).saturating_sub(body_start);
+        if !message && item["spinner"] == true && skip as usize + dy == body_start {
+            hits.record_spinner(buf, row, text_x, y);
+        }
         hits.text.capture(buf, Rect::new(text_x, y, right.saturating_sub(text_x), 1), joins.get(body_line).copied().unwrap_or("\n"));
     }
 }
@@ -1085,13 +1101,15 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
         if text.marker > 1 { buf.set_string(x + 1, row.y, " ", style); }
         hits.expanders.push((Rect::new(x, row.y, text.marker, 1), i));
     }
-    if animated {
-        let glyph = crate::ui_model::spinner::FRAMES[hits.spinner_frame % crate::ui_model::spinner::FRAMES.len()];
-        for y in row.y..row.bottom() {
-            for x in row.x..row.right() {
-                if buf[(x, y)].symbol() == glyph { hits.spinners.push((x, y)); }
-            }
-        }
+    if item["spinner"] == true && skip == 0 && fold(item).is_none() && kind != "message" {
+        let offset = match kind {
+            "text" => Some(text.indent + text.marker),
+            "header" => Some(text.indent),
+            "select" => Some(text.indent + 1),
+            "chips" | "composer" | "separator" => None,
+            _ => Some(prefix_width(r, icons)),
+        };
+        if let Some(offset) = offset { hits.record_spinner(buf, row, row.x.saturating_add(offset), row.y); }
     }
     if kind == "message" || fold(item).is_some() || kind == "separator" || kind == "composer" {
         hits.text.identify(row, &r.id, skip);
@@ -1273,24 +1291,24 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                     right = right.saturating_sub(1);
                 }
             }
-            let badges: Vec<(String, Style)> = item["badges"]
+            let badges: Vec<(String, Style, bool)> = item["badges"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|b| Some((format!(" {} ", b["text"].as_str()?), badge_style(b, pal))))
+                .filter_map(|b| Some((format!(" {} ", b["text"].as_str()?), badge_style(b, pal), b["spinner"] == true)))
                 .collect();
             let room_for_text = |right: u16| right.saturating_sub(x) as usize;
             let mut bx = right;
             let mut placed = Vec::new();
             // The name keeps some room before badges get any.
             let keep = icons::width(text).min(12) + 1;
-            for (t, s) in badges.iter().rev() {
+            for (t, s, spinner) in badges.iter().rev() {
                 let bw = icons::width(t);
                 if bx < x + bw + keep {
                     break;
                 }
                 bx -= bw;
-                placed.push((bx, t.clone(), *s));
+                placed.push((bx, t.clone(), *s, *spinner));
                 bx = bx.saturating_sub(1);
             }
             buf.set_string(x, y, truncate(text, room_for_text(bx)), ink(text_style(item, pal)));
@@ -1309,8 +1327,9 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
                 let cw = cw.min((room_for_text(bx) as u64).saturating_sub(off));
                 if cw > 0 { hits.column_actions.push((Rect::new(x + off as u16, y, cw as u16, 1), i, column as usize)); }
             }
-            for (bx, t, s) in placed {
+            for (bx, t, s, spinner) in placed {
                 buf.set_string(bx, y, t, s);
+                if spinner { hits.record_spinner(buf, row, bx.saturating_add(1), y); }
             }
             if let Some(d) = item["description"].as_str() {
                 if y + 1 < row.bottom() {

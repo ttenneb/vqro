@@ -396,6 +396,10 @@ fn exe_stamp() -> Option<(std::path::PathBuf, std::time::SystemTime)> {
 
 type Connection = (Peer, crate::rpc::IncomingReceiver, Value);
 
+fn cover_panel_spinners(panels: &mut HashMap<String, panel::Hits>, area: Rect) {
+    for hits in panels.values_mut() { hits.cover_spinners(area); }
+}
+
 enum UiInput {
     Incoming(Option<Incoming>),
     Message(Msg),
@@ -435,17 +439,18 @@ async fn next_input(
     reconnecting: &mut Option<tokio::task::JoinHandle<Connection>>,
     redraw: Option<std::time::Instant>,
 ) -> Result<UiInput> {
+    let maintenance = app.maintenance_deadline();
     Ok(tokio::select! {
         biased;
         Some(ev) = keys.recv() => UiInput::Key(ev),
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(redraw.unwrap_or_else(std::time::Instant::now))), if redraw.is_some() => UiInput::Frame,
         result = async { reconnecting.as_mut().unwrap().await }, if reconnecting.is_some() => UiInput::Reconnected(result?),
+        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(maintenance.unwrap_or_else(std::time::Instant::now))), if maintenance.is_some() => UiInput::Tick,
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.spinner.deadline.unwrap_or_else(std::time::Instant::now))), if app.spinner.deadline.is_some() => UiInput::Spinner,
         // An absolute deadline ahead of incoming events cannot be reset/starved by a storm.
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.retry_snapshot.unwrap_or_else(std::time::Instant::now))), if app.retry_snapshot.is_some() => UiInput::Tick,
         Some(m) = messages.recv() => UiInput::Message(m),
         m = incoming.recv(), if app.connected => UiInput::Incoming(m),
-        _ = tokio::time::sleep(std::time::Duration::from_millis(500)), if app.toast.is_some() || app.terms.values().any(|t| t.retry_at.is_some()) => UiInput::Tick,
         else => UiInput::Closed,
     })
 }
@@ -622,7 +627,9 @@ pub async fn run(socket: &Path) -> Result<()> {
             }
             // Dispatch a due local timer once after every bounded input/event batch. Keys retain
             // priority even on slow frames, while a continuous key stream cannot starve animation.
-            let tick = app.spinner.tick(std::time::Instant::now());
+            let now = std::time::Instant::now();
+            if app.maintenance_deadline().is_some_and(|at| now >= at) { animation_only = false; dirty = true; }
+            let tick = app.spinner.tick(now);
             if tick && !dirty { animation_only = true; }
             dirty |= tick;
             interactive = (key_input || echo) && dirty;
@@ -3836,8 +3843,18 @@ impl App {
 
     // ---- drawing -----------------------------------------------------------------------------
 
+    fn maintenance_deadline(&self) -> Option<std::time::Instant> {
+        let toast = self.toast.as_ref().map(|(_, _, until)| *until);
+        let retry = self.terms.values().filter(|term| self.connected && term.stream.is_none() && !term.attaching
+            && self.ws.resources.get(&term.resource).is_some_and(|r| r["state"] == "live" && r["available"] != false))
+            .filter_map(|term| term.retry_at).min();
+        toast.into_iter().chain(retry).min()
+    }
+
     fn draw_spinner_frame(&mut self, f: &mut Frame, previous: &Buffer, previous_frame: usize) {
-        if previous.area != f.area() { self.draw(f); return; }
+        if previous.area != f.area() || self.maintenance_deadline().is_some_and(|at| std::time::Instant::now() >= at) {
+            self.draw(f); return;
+        }
         f.buffer_mut().clone_from(previous);
         let glyph = crate::ui_model::spinner::FRAMES[previous_frame];
         let painted: usize = self.hit.panels.values_mut().map(|hits|
@@ -4256,7 +4273,7 @@ impl App {
 
     fn draw_toast(&mut self, f: &mut Frame, area: Rect, pal: &Palette) {
         let Some((text, style, until)) = &self.toast else { return };
-        if std::time::Instant::now() > *until {
+        if std::time::Instant::now() >= *until {
             self.toast = None;
             return;
         }
@@ -4266,6 +4283,7 @@ impl App {
             Some(s @ ("error" | "warn" | "ok")) => pal.style(Some(s)),
             _ => pal.style(Some("info")),
         };
+        cover_panel_spinners(&mut self.hit.panels, rect);
         f.render_widget(Clear, rect);
         let block = Block::bordered().border_type(ratatui::widgets::BorderType::Rounded).border_style(edge);
         let inner = block.inner(rect);
@@ -4296,6 +4314,7 @@ impl App {
         let w = area.width.saturating_sub(4).clamp(10, 100);
         let rows = (lines.len() as u16).clamp(3, 10);
         let r = Rect { x: area.x + (area.width.saturating_sub(w)) / 2, y: area.bottom().saturating_sub(rows + 3), width: w, height: rows + 2 };
+        cover_panel_spinners(&mut self.hit.panels, r);
         f.render_widget(Clear, r);
         let block = Block::bordered().title(format!(" {prompt} ")).title_bottom(if keys::shift_enter_reported() { " Enter send · Shift-Enter new line · Escape cancel " } else { " Enter send · Alt-Enter new line · Escape cancel " }).border_style(Style::new().fg(pal.prompt));
         let inner = block.inner(r);
@@ -4325,6 +4344,7 @@ impl App {
                 .unwrap_or(1);
             let h = (tallest + 4 + (!st.filter.is_empty()) as u16).min(area.height);
             let rect = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height.saturating_sub(h)) / 3, width: w, height: h };
+            cover_panel_spinners(&mut self.hit.panels, rect);
             f.render_widget(Clear, rect);
             let title = v["title"].as_str().unwrap_or(&view).to_string();
             let block = Block::bordered()
@@ -4414,6 +4434,7 @@ impl App {
         } else {
             Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 3, width: w, height: h }
         };
+        cover_panel_spinners(&mut self.hit.panels, rect);
         f.render_widget(Clear, rect);
         let block = Block::bordered().title(title).border_style(pal.border(true));
         let inner = block.inner(rect);
