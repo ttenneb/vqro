@@ -162,6 +162,78 @@ class ReceiptTests(unittest.TestCase):
             release.repin_ops(snapshot, state)
 
 
+class ReviewRegressions(unittest.TestCase):
+    def test_stopped_baseline_does_not_block_full_recovery(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            (state / 'workspace.json').write_text(json.dumps({'entries': {
+                release.INSTALL_KEY: {'version': 1, 'value': {'commit': 'old'}}}}))
+            with patch.dict(os.environ, {'VQRO_STATE_DIR': str(state)}):
+                release.offline_full_check()  # Read-only/offline recovery must not require the old executable.
+
+    def test_installer_hello_uses_the_same_owner_identity_as_tui(self):
+        class Stream:
+            def __init__(self):
+                self.writes = []
+            def write(self, data):
+                self.writes.append(json.loads(data))
+            def flush(self):
+                pass
+            def readline(self, *_):
+                return b'{"jsonrpc":"2.0","id":1,"result":{"principal":"owner"}}\n'
+            def close(self):
+                pass
+        stream = Stream()
+        with patch.object(release.socket, 'socket') as socket:
+            socket.return_value.makefile.return_value = stream
+            with release.Peer('/private-fixture.sock'):
+                pass
+        self.assertEqual(stream.writes[0]['params'].get('identity'), {'kind': 'owner'})
+
+    def test_confirmed_conflict_has_a_definite_rejection_type(self):
+        class Stream:
+            def write(self, _):
+                pass
+            def flush(self):
+                pass
+            def readline(self, *_):
+                return b'{"jsonrpc":"2.0","id":1,"error":{"code":"conflict","message":"changed"}}\n'
+        peer = object.__new__(release.Peer)
+        peer.sequence = 0
+        peer.stream = Stream()
+        with self.assertRaises(release.Rejected) as caught:
+            peer.call('workspace.apply', {'ops': []})
+        self.assertEqual(caught.exception.code, 'conflict')
+
+    def test_normal_installer_does_not_ignore_failed_shutdown(self):
+        script = (ROOT / 'scripts/dev-install.sh').read_text()
+        self.assertNotIn('stop || true', script)
+        self.assertNotIn('--full-check', script)
+
+    def test_prune_defaults_to_no_deletion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            parent = root / 'extension-releases'
+            parent.mkdir()
+            directories = []
+            for index in range(3):
+                path = parent / str(index)
+                path.mkdir()
+                (path / 'entry.py').write_text('# snapshot\n')
+                release.freeze(path, 'fixture')
+                directories.append(path)
+            class FakePeer:
+                def call(self, *_):
+                    return {}
+            try:
+                release.prune_unreferenced(root / 'extensions', FakePeer())
+                self.assertTrue(all(path.exists() for path in directories))
+            finally:
+                for path in directories:
+                    if path.exists():
+                        release.remove_closure(path)
+
+
 class RetentionTests(unittest.TestCase):
     def test_history_resources_unicode_and_one_unused_backup_are_preserved(self):
         with tempfile.TemporaryDirectory() as temporary:
