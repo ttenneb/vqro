@@ -32,13 +32,6 @@ unsafe impl GlobalAlloc for Counted {
 }
 #[global_allocator] static ALLOCATOR: Counted = Counted;
 
-#[cfg(all(target_os="linux", target_env="gnu"))]
-mod glibc {
-    #[repr(C)] #[derive(Default)]
-    pub struct Info { pub arena:usize, ordblks:usize, smblks:usize, hblks:usize, pub hblkhd:usize, usmblks:usize, fsmblks:usize, pub uordblks:usize, pub fordblks:usize, keepcost:usize }
-    extern "C" { pub fn mallinfo2() -> Info; pub fn malloc_trim(pad:usize) -> i32; }
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Refuse implicit default state/endpoint: accidentally inspecting a real core is not useful.
@@ -71,9 +64,9 @@ async fn main() -> anyhow::Result<()> {
         #[cfg(all(target_os="linux", target_env="gnu"))] {
             if state.join("probe-trim").exists() {
                 std::fs::remove_file(state.join("probe-trim"))?;
-                row["malloc_trim"] = json!(unsafe { glibc::malloc_trim(0) });
+                row["malloc_trim"] = json!(unsafe { libc::malloc_trim(0) });
             }
-            let info = unsafe { glibc::mallinfo2() };
+            let info = unsafe { libc::mallinfo2() };
             row["glibc"] = json!({"arena":info.arena,"in_use":info.uordblks,"free":info.fordblks,"mmap":info.hblkhd});
         }
         println!("{row}");
