@@ -1297,7 +1297,13 @@ never silently treated as latest.
 
 ### Command attribution and undo (D24)
 
-A forwarded command receives flat `command.invoke {name,args,caller,author,actor,principal,initiator,label,invocation}`.
+A forwarded command receives flat `command.invoke {name,args,caller,author,actor,principal,initiator,label,invocation,deadline_ms?}`.
+The optional `deadline_ms` is the remaining callback budget in whole milliseconds at forwarding time, already
+limited by the command's own expiry and every ancestor's expiry (zero means no whole millisecond remains).
+It is an observation, not an extension of the proof's lifetime; transport/scheduling consumes budget too.
+Older clients/SDKs ignore unknown fields and older cores may omit it. The Python SDK's
+`Extension.command_deadline()` returns a local monotonic deadline anchored at request receipt, or `None`
+when omitted or outside that callback. Event callbacks and detached threads do not inherit it.
 `caller`/`author` identify its immediate actual invoking connection; `actor` is that connection's known principal,
 `principal` its effective principal, and `initiator` its original logical invoker. `label` is diagnostic only;
 `invocation` is an opaque live callback proof. Extensions read context from this core envelope, never `args`.

@@ -36,6 +36,12 @@ pub(crate) struct Scope {
 }
 impl Scope {
     pub fn token(&self) -> &str { &self.token }
+    /// The callback cannot advertise time beyond any live ancestor's expiry.
+    pub fn remaining(&self) -> Result<Duration, RpcError> {
+        let state = self.shared.lock().unwrap();
+        let (expires, _) = state.chain(&self.token)?;
+        Ok(expires.saturating_duration_since(Instant::now()))
+    }
 }
 impl Drop for Scope {
     fn drop(&mut self) {

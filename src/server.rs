@@ -1655,8 +1655,10 @@ async fn invoke_deadline(core: &Shared, author: &Caller, context: crate::invocat
             if lifetime.as_ref().is_some_and(|o|!o.is_live()) || author.lifetime().as_ref().is_some_and(|o|!o.is_live()) {
                 return Err(provider::rejected("stale_generation","command owner or caller retired before dispatch"));
             }
+            let remaining = scope.remaining()?;
             let result = peer.call_with_timeout("command.invoke", json!({"name": name, "args": args, "caller": author,
-                "principal":context.attribution.effective().unwrap_or(principal::UNDECLARED),"actor":context.attribution.actor,"initiator":context.attribution.initiator.as_deref().or(context.attribution.effective()),"author":author,"label":context.attribution.label, "invocation":scope.token()}), deadline).await;
+                "principal":context.attribution.effective().unwrap_or(principal::UNDECLARED),"actor":context.attribution.actor,"initiator":context.attribution.initiator.as_deref().or(context.attribution.effective()),"author":author,"label":context.attribution.label, "invocation":scope.token(),
+                "deadline_ms":remaining.as_millis() as u64}), deadline).await;
             drop(scope);
             result
         }

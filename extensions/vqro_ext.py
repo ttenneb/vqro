@@ -369,6 +369,9 @@ class Vqro:
                 if not self._queue_note(msg, size):
                     return False  # explicit disconnect/gap, never silent cache divergence
             elif self.handlers.acquire(blocking=False):
+                # Anchor optional command budgets at receipt, not when the worker
+                # eventually gets scheduled. This is local metadata, never wire input.
+                msg['_received_at'] = time.monotonic()
                 threading.Thread(target=self._request, args=(msg,), daemon=True).start()
             else:
                 self._send({"jsonrpc":"2.0", "id":msg["id"], "error":{"code":-32000,"message":"handler limit; not dispatched","data":{"kind":"overloaded"}}})
@@ -490,11 +493,15 @@ class Vqro:
         previous = getattr(context, "invocation", None)
         previous_layout = getattr(context, "layout", None)
         previous_caller = getattr(context, "caller", None)
+        previous_deadline = getattr(context, "deadline", None)
         params = msg.get("params") or {}
         command = msg.get("method") == "command.invoke" and isinstance(params, dict)
         context.invocation = params.get("invocation") if command else None
         # The core's record of who invoked this command (D24 envelope): never read from args.
         context.caller = {k: params.get(k) for k in ("author", "actor", "principal", "initiator")} if command else None
+        budget = params.get('deadline_ms') if command else None
+        context.deadline = (msg.get('_received_at', time.monotonic()) + budget / 1000
+                            if type(budget) is int and 0 <= budget <= 300000 else None)
         # The layout the invoking window shows (`args.context.layout`), for nested commands and helpers.
         ctx = ((params.get("args") or {}) if command and isinstance(params.get("args"), dict) else {}).get("context")
         context.layout = ctx.get("layout") if isinstance(ctx, dict) and isinstance(ctx.get("layout"), str) else None
@@ -540,6 +547,7 @@ class Vqro:
             context.invocation = previous
             context.layout = previous_layout
             context.caller = previous_caller
+            context.deadline = previous_deadline
 
 
 # Namespaces an activation's contribute() reconciles (owner-tagged entries only).
@@ -779,6 +787,16 @@ class Extension:
         outside a command. `principal` is the effective principal. Never taken from the command's args."""
         context = getattr(self.vqro, "_command_context", None)
         return getattr(context, "caller", None) if context is not None else None
+
+    def command_deadline(self):
+        """Local monotonic callback deadline, or None outside commands/on older cores.
+
+        The optional core budget already includes ancestor expiry. It is anchored
+        when the SDK receives the request; transport delay is not measurable here.
+        This observation never extends the invocation proof's actual lifetime.
+        """
+        context = getattr(self.vqro, '_command_context', None)
+        return getattr(context, 'deadline', None) if context is not None else None
 
     def owner(self):
         """The workspace owner principal (`doc/principals/owner`), or None when it is unset or not a valid assertable
