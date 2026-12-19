@@ -361,6 +361,144 @@ class SecondReviewRegressions(unittest.TestCase):
         self.assertEqual(stream.sent['params']['identity'], {'kind': 'principal', 'principal': 'configured-agent'})
 
 
+class NarrowReviewControls(unittest.TestCase):
+    def test_missing_core_home_is_unknown_not_the_installer_home(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            process, cwd, releases = root / 'proc', root / 'core-cwd', root / 'extension-releases'
+            process.mkdir(); cwd.mkdir(); releases.mkdir()
+            live = releases / 'live'
+            live.mkdir()
+            default = cwd / '.local/share/vqro/extensions'
+            default.parent.mkdir(parents=True)
+            default.symlink_to(live)
+            (process / 'cwd').symlink_to(cwd)
+            (process / 'environ').write_bytes(b'UNRELATED=value\0')
+            class Peer:
+                def call(self, *_):
+                    return {}
+            with patch.object(release, 'local_core_process', return_value=(7, process)):
+                with self.assertRaises(release.Refused):
+                    release.core_package_root(Peer())
+                plan = release.prune_unreferenced(root / 'extensions', Peer())
+                self.assertEqual(plan['candidates'], [])
+                with self.assertRaisesRegex(release.Refused, 'unidentifiable'):
+                    release.prune_unreferenced(root / 'extensions', Peer(), apply=True, quiescent=True)
+
+    def test_cli_host_context_valid_retired_and_principal_precedence(self):
+        token = 'synthetic-fixture-host-context'
+        class Stream:
+            def __init__(self, retired):
+                self.retired = retired
+                self.writes = []
+            def write(self, data):
+                self.writes.append(json.loads(data))
+            def flush(self):
+                pass
+            def readline(self, *_):
+                sent = self.writes[-1]
+                if sent['method'] == 'client.list':
+                    return release.encoded({'id': sent['id'], 'result': {'clients': []}}) + b'\n'
+                if sent['params'].get('host_context') == token and self.retired:
+                    return release.encoded({'id': sent['id'], 'error': {'code': -32000,
+                        'data': {'kind': 'forbidden'}, 'message': 'retired host context'}}) + b'\n'
+                principal = sent['params'].get('identity', {}).get('principal') or (
+                    'host:fixture' if sent['params'].get('host_context') == token else 'undeclared')
+                return release.encoded({'id': sent['id'], 'result': {'principal': principal}}) + b'\n'
+            def close(self):
+                pass
+        for principal, retired in ((None, False), ('undeclared', False), (None, True), ('agent', True)):
+            with self.subTest(principal=principal, retired=retired):
+                env = {'VQRO_HOST_CONTEXT': token}
+                if principal is not None:
+                    env['VQRO_PRINCIPAL'] = principal
+                stream = Stream(retired)
+                with patch.dict(os.environ, env, clear=True), patch.object(release.socket, 'socket') as socket:
+                    socket.return_value.makefile.return_value = stream
+                    if retired and principal is None:
+                        with self.assertRaises(release.Rejected):
+                            release.Peer('/synthetic-fixture.sock')
+                        self.assertEqual(len(stream.writes), 1, 'retired context must not downgrade/retry')
+                    else:
+                        with release.Peer('/synthetic-fixture.sock') as peer:
+                            expected = 'agent' if principal == 'agent' else 'host:fixture'
+                            self.assertEqual(peer.hello['principal'], expected)
+                            report = release.attribution(peer, {'entries': {}})
+                            self.assertNotIn(token, json.dumps(report))
+                    sent = stream.writes[0]['params']
+                    self.assertEqual(sent.get('host_context'), None if principal == 'agent' else token)
+
+    def test_private_validation_never_selects_ambient_tool_host_context(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'p.sock').touch()
+            class Context:
+                def __enter__(self):
+                    return str(root)
+                def __exit__(self, *_):
+                    pass
+            class Child:
+                returncode = None
+                def poll(self):
+                    return self.returncode
+                def wait(self, **_):
+                    self.returncode = 0
+            class Peer:
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_):
+                    pass
+                def call(self, method, params=None):
+                    if method == 'extension.list':
+                        return {'extensions': {'one': {'running': True, 'manifest': None}}}
+                    return {'commands': []} if method == 'workspace.snapshot' else {}
+            with patch.dict(os.environ, {'VQRO_HOST_CONTEXT': 'ambient-must-not-reach-private-core'}, clear=True), \
+                 patch.object(release.tempfile, 'TemporaryDirectory', return_value=Context()), \
+                 patch.object(release.subprocess, 'Popen', return_value=Child()) as launch, \
+                 patch.object(release, 'Peer', return_value=Peer()) as connect:
+                release.private_load(root / 'not-executed', root, {'one': {}})
+                self.assertNotIn('VQRO_HOST_CONTEXT', launch.call_args.kwargs['env'])
+                self.assertIsNotNone(connect.call_args.kwargs.get('identity'))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux runtime proof controls')
+    def test_old_image_and_peer_pid_mismatch_cannot_qualify(self):
+        import struct
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / 'vqro'
+            binary.write_bytes(b'deliberately not the running Python image')
+            class Socket:
+                def getsockopt(self, *_):
+                    return struct.pack('3i', os.getpid(), os.getuid(), os.getgid())
+            class Peer:
+                socket = Socket()
+                hello = {'state_dir': str(root), 'epoch': 'new'}
+            (root / 'serve.pid').write_text(str(os.getpid()))
+            with self.assertRaisesRegex(release.Refused, 'not the NEW installed binary'):
+                release.verify_runtime(Peer(), binary, root)
+            (root / 'serve.pid').write_text(str(os.getpid() + 1))
+            with self.assertRaisesRegex(release.Refused, 'not the connected core'):
+                release.verify_runtime(Peer(), binary, root)
+
+    def test_endpoint_replaced_during_shutdown_is_not_stopped_again(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            endpoint = Path(temporary) / 'socket'
+            endpoint.touch()
+            calls = []
+            class Peer:
+                def __init__(self, epoch):
+                    self.hello = {'epoch': epoch, 'state_dir': 'same-locked-state'}
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_):
+                    pass
+                def call(self, method, params=None):
+                    calls.append((self.hello['epoch'], method))
+            with patch.object(release, 'Peer', side_effect=[Peer('old'), Peer('new')]):
+                self.assertEqual(full_install.stop_core(release, endpoint), 'old')
+            self.assertEqual(calls, [('old', 'core.shutdown')])
+
+
 class MaintenancePruneTests(unittest.TestCase):
     def test_rename_recheck_restores_a_new_reference_and_refuses_retiring_lifetime(self):
         for boundary in ('new_reference', 'retiring', 'other_writer', 'quiet'):
