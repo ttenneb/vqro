@@ -259,6 +259,8 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
                 answer['client']['close'] = True
             if placement_result:
                 answer['placement'] = placement_result['placement']
+            if shown and 'replaced' in shown:
+                answer['replaced'] = shown['replaced']
             if route is not None: answer['request_route'] = route
             return answer
         if time.monotonic() >= end:

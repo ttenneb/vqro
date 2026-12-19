@@ -7,6 +7,7 @@ import copy
 
 from vqro_ext import VqroError, first_tabs, replace_at
 from vqro_command_args import node_at
+from vqro_views import ended, view_resource
 
 
 def forwarded(args):
@@ -60,6 +61,33 @@ def prepare(ext, args, *, terminal=False):
     return args
 
 
+def replaced_program(ext, view):
+    """A view reference is not execution ownership. Inspect, never stop what replace hides."""
+    rid = view_resource(ext, view)
+    result = {'view': view, 'stopped': False}
+    if not rid:
+        return result
+    result.update(resource=rid, execution='unknown')
+    try:
+        rows = ext.vqro.call('resource.list', {'id': rid}).get('resources', [])
+        resource = next((row for row in rows if row.get('id') == rid), None)
+        data = (resource or {}).get('data')
+        native = data.get('agent') if isinstance(data, dict) else None
+        native = native if isinstance(native, dict) else {}
+        if resource and (ended(resource) or native.get('lifecycle') == 'ended'):
+            result['execution'] = 'ended'
+        elif resource and resource.get('available') is True and (
+                resource.get('state') == 'live' or native.get('lifecycle') == 'live'):
+            result['execution'] = 'running'
+    except VqroError:
+        pass  # Unknown execution is not stopped; placement still does not own it.
+    if result['execution'] != 'ended':
+        result['notice'] = "the replaced pane's program " + (
+            'is still running' if result['execution'] == 'running' else 'may still be running (execution unknown)'
+        ) + '; reach it from the resource picker'
+    return result
+
+
 def place(ext, view, title, view_value, args):
     """Place an already existing resource/view; no execution effects or absolute-path retry."""
     args = prepare(ext, args, terminal=(view_value or ext.value('view/' + view) or {}).get('kind') == 'terminal')
@@ -76,6 +104,7 @@ def place(ext, view, title, view_value, args):
     path = choice.get('path')
     node = {'view': view}
     where = choice['where']
+    replaced = None
     if where == 'tab':
         group = node_at(root, path) if path is not None else first_tabs(root)
         tab = {'title': title, 'node': node}
@@ -85,6 +114,9 @@ def place(ext, view, title, view_value, args):
             group['tabs'].append(tab)
             group['active'] = len(group['tabs']) - 1
     elif where == 'replace':
+        old_view = node_at(root, path)['view']
+        if old_view != view:
+            replaced = replaced_program(ext, old_view)
         root = replace_at(root, path, node)
     else:
         old = node_at(root, path)
@@ -99,8 +131,12 @@ def place(ext, view, title, view_value, args):
         else:
             parent = parent['children'][index]
     ops.append({'op': 'set', 'key': key, 'value': root, 'expect': choice['expect']})
-    result = ext.apply(ops, 'placement: ' + where + ' ' + view)
-    return dict(result or {}, view=view, client={'layout': choice['layout'], 'focus': {'view': view}})
+    result = dict(ext.apply(ops, 'placement: ' + where + ' ' + view) or {})
+    if replaced:
+        result['replaced'] = replaced
+        if replaced.get('notice'):
+            ext.notify(replaced['notice'], 'warn')
+    return dict(result, view=view, client={'layout': choice['layout'], 'focus': {'view': view}})
 
 
 def failed(ext, resource, error):

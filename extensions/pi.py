@@ -37,7 +37,7 @@ def runtimes(value):
 class Pi:
     def __init__(self, ext):
         self.ext = ext
-        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","thinking":"high"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
+        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None)(self.guarded(fn))
         def initialize():

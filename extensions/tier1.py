@@ -205,6 +205,7 @@ class Tier1:
             self.ext.notify(f"{name} agent {rid} started with its inbox open; no prompt sent.", "ok")
         return {"outcome": result["outcome"], "resource": rid, "principal": principal,
                 **({'placement': shown['placement']} if shown and 'placement' in shown else {}),
+                **({'replaced': shown['replaced']} if shown and 'replaced' in shown else {}),
                 **({'configuration': pi_launch_observation(self.ext, rid, requested, terminal=True)} if requested else {}),
                 "client": (shown or {}).get("client", {})}
 

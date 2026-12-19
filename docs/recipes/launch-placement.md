@@ -32,7 +32,13 @@ launch; a concurrent change after launch can still make placement fail. No
 absolute path is silently rebased onto a different layout version.
 
 `replace` removes only the selected view reference, never stops its resource or
-deletes its declaration. Other references to that view remain unchanged.
+deletes its declaration. Other references to that view remain unchanged. The
+result includes `replaced:{view,resource,execution,stopped:false}` when a resource
+was hidden, with `execution` = `running`, `ended` or `unknown` from a scoped read.
+A still-running program produces both a result notice and a visible warning:
+“the replaced pane's program is still running; reach it from the resource picker”.
+Unknown execution says it **may** still be running, never that it stopped. A
+failed placement does not claim the old pane was replaced.
 Placement is one durable, undoable transaction. Undo does not undo execution.
 Restore repoints the original view in its current positions; it never repeats a
 saved split/tab choice or creates a second agent because placement failed.

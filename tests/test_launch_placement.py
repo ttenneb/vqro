@@ -46,6 +46,45 @@ class PlacementTests(unittest.TestCase):
                     self.assertEqual(node['children'], [{'view':'old'},{'view':'new'}])
                 self.assertIsNotNone(self.core.value('view/old'))
 
+    def test_replace_reports_hidden_running_program_without_stopping_it(self):
+        self.core.apply([{'op':'set','key':'view/old','value':{'kind':'terminal','resource':'old-resource'}}], 'fixture')
+        args = prepare(self.core, {'placement':{'where':'replace','layout':'main','path':[1,0],'expect':1}})
+        original = self.core.call
+        def call(method, params=None):
+            if method == 'resource.list':
+                self.core.calls.append((method, params))
+                return {'resources':[{'id':'old-resource','kind':'terminal','state':'live','available':True}]}
+            return original(method, params)
+        with mock.patch.object(self.core, 'call', side_effect=call), mock.patch.object(self.core, 'notify') as notice:
+            result = place(self.core, 'new', 'new', {'kind':'panel'}, args)
+        self.assertEqual(result['replaced']['resource'], 'old-resource')
+        self.assertEqual(result['replaced']['execution'], 'running')
+        self.assertFalse(result['replaced']['stopped'])
+        text = "the replaced pane's program is still running; reach it from the resource picker"
+        self.assertEqual(result['replaced']['notice'], text)
+        notice.assert_called_once_with(text, 'warn')
+        self.assertEqual(self.core.value('view/old')['resource'], 'old-resource')
+        self.assertFalse(any(method in ('resource.kill','resource.invoke') for method, _ in self.core.calls))
+
+    def test_replace_execution_unknown_is_not_reported_as_stopped(self):
+        self.core.apply([{'op':'set','key':'view/old','value':{
+            'kind':'panel','owner':'agents','resource':'old-agent'}}], 'fixture')
+        args = prepare(self.core, {'placement':{'where':'replace','layout':'main','path':[1,0],'expect':1}})
+        with mock.patch.object(self.core, 'call', side_effect=VqroError('read failed','disconnected')), \
+             mock.patch.object(self.core, 'notify') as notice:
+            result = place(self.core, 'new', 'new', {'kind':'panel'}, args)
+        self.assertEqual(result['replaced']['execution'], 'unknown')
+        self.assertFalse(result['replaced']['stopped'])
+        self.assertIn('may still be running', notice.call_args.args[0])
+
+    def test_failed_replace_does_not_claim_a_pane_was_hidden(self):
+        self.core.apply([{'op':'set','key':'view/old','value':{'kind':'terminal','resource':'old-resource'}}], 'fixture')
+        args = prepare(self.core, {'placement':{'where':'replace','layout':'main','path':[1,0],'expect':1}})
+        with mock.patch.object(self.core, 'apply', side_effect=VqroError('churn','conflict')), \
+             mock.patch.object(self.core, 'notify') as notice, self.assertRaises(VqroError):
+            place(self.core, 'new', 'new', {'kind':'panel'}, args)
+        notice.assert_not_called()
+
     def test_stale_or_invalid_selection_rejected_before_spawn(self):
         for placement in ({'where':'tab','layout':'main','path':[1],'expect':0},
                           {'where':'right','layout':'main','path':[99]},
@@ -175,6 +214,19 @@ class LauncherPlacementTests(unittest.TestCase):
         self.assertEqual(sum(m == 'resource.spawn' for m, _ in core.calls), 1)
         self.assertFalse(any(m == 'tabs.show' for m, _ in core.calls))
         self.assertIn('do not replay', core.notices[0][0])
+
+    def test_agent_launch_result_carries_replace_execution_notice(self):
+        from agent_launch import launch
+        core = self.fixture()
+        replaced = {'view':'old','resource':'old-resource','execution':'running','stopped':False,
+                    'notice':"the replaced pane's program is still running; reach it from the resource picker"}
+        original = core.invoke
+        def invoke(name, args=None):
+            return {'replaced':replaced} if name == 'agents.show' else original(name, args)
+        with mock.patch.object(core, 'invoke', side_effect=invoke), mock.patch('agent_restore.record_launch'):
+            result = launch(core, {'argv':['native']}, brand='Pi', initialize_route=lambda _: None)
+        self.assertEqual(result['replaced'], replaced)
+        self.assertEqual(sum(m == 'resource.spawn' for m, _ in core.calls), 1)
 
     def test_restore_custom_presenter_does_not_reapply_launch_choice(self):
         from agent_launch import launch

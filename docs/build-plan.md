@@ -1123,7 +1123,8 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   late placement conflicts report the existing resource without replay. Restore keeps original view references.
 - Terminal popups remain an explicit current-client capability refusal before spawn. RED-first policy tests
   cover nested placement, fences, popups, chooser retention, one-spawn failure recovery and restore consistency.
-  Checked arguments and recovery: `recipes/launch-placement.md`.
+  Replace reports hidden resource execution separately and warns when its program is still running (or
+  execution is unknown), without stopping it. Checked arguments and recovery: `recipes/launch-placement.md`.
 
 ## Relay-78 Pi launch model/thinking (2026-12-18)
 

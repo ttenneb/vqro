@@ -1323,6 +1323,7 @@ class Agents:
         from vqro_placement import forwarded
         result = self.ext.invoke("tabs.show", dict(forwarded(args), view=view(r['id']), title=label(r.get('name') or 'Agent')+' '+r['id']))
         return {"resource": r["id"], "view": view(r["id"]), "tab": result,
+                **({'replaced': result['replaced']} if 'replaced' in result else {}),
                 "client": dict(result.get('client') or {}, **({} if (result.get('client') or {}).get('popup') else {'close': True}))}
 
     def write_binding(self, target, value, expected):
