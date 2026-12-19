@@ -1493,9 +1493,8 @@ impl App {
             let value = self.panel_value(&view);
             let mut state = self.pstate.get(&key).cloned().unwrap_or_default();
             state.prepared = None;
-            self.hold_panel_selection(&key, &mut state);
-            let hits = panel::render(&mut Buffer::empty(area), area, &value, &mut state, false,
-                &Palette::default(), &icons, self.ws.entries.get("doc/settings/tui").and_then(|s| s["key_labels"].as_str()));
+            let hits = self.render_panel(&key, &mut Buffer::empty(area), area, &value, &mut state, false,
+                &Palette::default(), &icons);
             self.refresh_panel_selection(&key, &hits);
         }
         affected
@@ -3397,6 +3396,26 @@ impl App {
         }
     }
 
+    /// Selection's viewport hold is a render-only projection, not evidence of wheel scrolling.
+    /// Persist the renderer's geometry/drafts, but retain the real input state so a clicked control's
+    /// synthetic Enter is not consumed by the keyboard's reveal-before-activation guard.
+    fn render_panel(&self, key: &str, buf: &mut Buffer, area: Rect, value: &Arc<Value>, state: &mut panel::State,
+        focused: bool, pal: &Palette, icons: &Icons) -> panel::Hits {
+        let holding = self.panel_selections.contains_key(key);
+        let scrolling = state.manual_scroll;
+        let detail_scrolling = state.detail.as_ref().map(|detail| (state.detail_for.clone(), detail.manual_scroll));
+        self.hold_panel_selection(key, state);
+        let hits = panel::render(buf, area, value, state, focused, pal, icons,
+            self.ws.entries.get("doc/settings/tui").and_then(|s| s["key_labels"].as_str()));
+        if holding {
+            state.manual_scroll = scrolling;
+            if let Some((_, scrolling)) = detail_scrolling.filter(|(owner, _)| owner == &state.detail_for) {
+                if let Some(detail) = state.detail.as_deref_mut() { detail.manual_scroll = scrolling; }
+            }
+        }
+        hits
+    }
+
     fn refresh_panel_selection(&mut self, key: &str, hits: &panel::Hits) {
         let Some(selected) = self.panel_selections.get_mut(key) else { return };
         let hits = if selected.detail { hits.detail.as_deref() } else { Some(hits) };
@@ -4063,9 +4082,8 @@ impl App {
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
                 let mut st = self.pstate.remove(view).unwrap_or_default();
-                self.hold_panel_selection(view, &mut st);
                 st.spinner_frame = self.spinner.frame;
-                let hits = panel::render(f.buffer_mut(), inner, &v, &mut st, focused, pal, icons, self.ws.entries.get("doc/settings/tui").and_then(|s|s["key_labels"].as_str()));
+                let hits = self.render_panel(view, f.buffer_mut(), inner, &v, &mut st, focused, pal, icons);
                 self.highlight_panel(view, &hits, f.buffer_mut());
                 self.pstate.insert(view.to_string(), st);
                 self.hit.panels.insert(view.to_string(), hits);
@@ -4240,7 +4258,6 @@ impl App {
             let view = view.to_string();
             let v = self.panel_value(&view);
             let mut st = self.pstate.remove("@popup").unwrap_or_default();
-            self.hold_panel_selection("@popup", &mut st);
             let w = width.max(20).min(area.width);
             // Size to the largest page so switching pages doesn't jump.
             let tallest = (0..panel::page_titles(&v).len().max(1))
@@ -4263,7 +4280,7 @@ impl App {
             f.render_widget(block, rect);
             let body = Rect { x: inner.x + 1, y: inner.y + 1, width: inner.width.saturating_sub(2), height: inner.height.saturating_sub(1) };
             st.spinner_frame = self.spinner.frame;
-            let hits = panel::render(f.buffer_mut(), body, &v, &mut st, true, pal, icons, self.ws.entries.get("doc/settings/tui").and_then(|s|s["key_labels"].as_str()));
+            let hits = self.render_panel("@popup", f.buffer_mut(), body, &v, &mut st, true, pal, icons);
             self.highlight_panel("@popup", &hits, f.buffer_mut());
             self.pstate.insert("@popup".into(), st);
             self.hit.panels.insert("@popup".into(), hits);
@@ -5359,6 +5376,38 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    #[tokio::test]
+    async fn toolbar_prompt_click_is_not_consumed_by_selection_viewport_hold() {
+        for popup in [false, true] {
+            let (mut app, _) = app();
+            app.load(&json!({"epoch":"e","seq":0,"entries":{
+                "view/p":{"value":{"kind":"panel","toolbar":[{"type":"chips","chips":[
+                    {"text":"Show: all","command":"client.none"},
+                    {"text":"/","command":"client.copy","input":"Search the sidebar"}
+                ]}],"items":[{"type":"text","text":"sidebar rows"}]}}
+            }}));
+            app.leaves = vec!["p".into()];
+            if popup { app.overlay = Some(Overlay::Popup { view: "p".into(), width: 60, ctx: json!({}) }); }
+            let draw = |app: &mut App| { if popup { draw_test_workspace(app) } else { draw_test_panel(app) } };
+            draw(&mut app);
+            let key = if popup { "@popup" } else { "p" };
+            let rect = app.hit.panels[key].chips.iter().find(|(_, _, chip)| *chip == 1).unwrap().0;
+            panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), rect.x, rect.y);
+            // A real TUI can paint the pressed selection before mouse release. Holding that viewport must
+            // not masquerade as wheel scrolling and swallow the chip's synthetic Enter activation.
+            draw(&mut app);
+            assert!(!app.pstate[key].manual_scroll, "holding a selection is not wheel input");
+            panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), rect.x, rect.y);
+            assert!(matches!(&app.overlay, Some(Overlay::Input { prompt, text, .. })
+                if prompt == "Search the sidebar" && text.is_empty()), "the click must open the prompt, not just focus the chip");
+            for c in "loose".chars() { app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)); }
+            assert!(matches!(&app.overlay, Some(Overlay::Input { text, .. }) if text == "loose"));
+            app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            assert!(app.overlay.is_none());
+            assert_eq!(app.copied, b"\x1b]52;c;bG9vc2U=\x07");
+        }
     }
 
     fn live_selection_app() -> App {
