@@ -11,29 +11,59 @@ const ENTRY_OVERHEAD: usize = 256;
 #[cfg(test)]
 thread_local! { pub(crate) static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
+// These fixtures model one TUI process each; do not make parallel clients evict one another's
+// large-body residency while asserting zero-layout warm frames. Budget pressure has its own test.
+#[cfg(test)]
+pub(crate) fn large_fixture() -> std::sync::MutexGuard<'static, ()> {
+    static FIXTURE: Mutex<()> = Mutex::new(());
+    FIXTURE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(crate) struct Cache { id: u64, store: Arc<Mutex<Store>> }
 struct Store { entries: BTreeMap<u64, Cached>, bytes: usize, limit: usize, clock: u64 }
-struct Cached { source: Source, widths: Vec<(u16, Arc<Vec<markdown::Line>>)>, touched: u64, bytes: usize }
+struct Cached { source: Option<Source>, widths: Vec<(u16, Arc<Vec<markdown::Line>>)>, heights: Vec<(u16, usize)>, touched: u64, bytes: usize }
 struct Source { text: String, markdown: bool, wrap: bool }
 impl Store {
     fn new(limit: usize) -> Self { Self { entries: BTreeMap::new(), bytes: 0, limit, clock: 0 } }
     fn remove(&mut self, id: u64) {
         if let Some(entry) = self.entries.remove(&id) { self.bytes -= entry.bytes; }
     }
-    fn admit(&mut self, id: u64, entry: Cached) {
+    fn admit(&mut self, id: u64, mut entry: Cached) {
         self.remove(id);
-        if entry.bytes > self.limit { return; } // Oversized layouts are usable for this draw, not retained.
+        if entry.bytes > self.limit {
+            entry.discard_payload(); // A large body remains usable for this draw, but only geometry is retained.
+            if entry.bytes > self.limit { return; }
+        }
         self.bytes += entry.bytes;
         self.entries.insert(id, entry);
         while self.bytes > self.limit {
-            let oldest = *self.entries.iter().min_by_key(|(_, entry)| entry.touched).unwrap().0;
-            self.remove(oldest);
+            // Evict full bodies first. Compact, exact heights keep offscreen rows from being
+            // reparsed on a wheel step when several panels exceed the body-payload budget.
+            let payload = self.entries.iter().filter(|(_, e)| e.source.is_some())
+                .min_by_key(|(_, e)| e.touched).map(|(id, _)| *id);
+            if let Some(id) = payload {
+                let entry = self.entries.get_mut(&id).unwrap();
+                self.bytes -= entry.bytes;
+                entry.discard_payload();
+                self.bytes += entry.bytes;
+                if entry.heights.is_empty() { self.remove(id); }
+            } else {
+                let oldest = *self.entries.iter().min_by_key(|(_, entry)| entry.touched).unwrap().0;
+                self.remove(oldest);
+            }
         }
     }
 }
 impl Cached {
+    fn empty(touched: u64) -> Self { Self { source: None, widths: Vec::new(), heights: Vec::new(), touched, bytes: 0 } }
+    fn discard_payload(&mut self) {
+        self.source = None;
+        self.widths = Vec::new();
+        self.bytes = self.charge();
+    }
     fn charge(&self) -> usize {
-        ENTRY_OVERHEAD + self.source.text.capacity()
+        ENTRY_OVERHEAD + self.source.as_ref().map_or(0, |s| s.text.capacity())
+            + self.heights.capacity() * std::mem::size_of::<(u16, usize)>()
             + self.widths.capacity() * std::mem::size_of::<(u16, Arc<Vec<markdown::Line>>)>()
             + self.widths.iter().map(|(_, lines)| {
                 std::mem::size_of::<Vec<markdown::Line>>() + 2 * std::mem::size_of::<usize>()
@@ -48,6 +78,8 @@ fn source(item: &Value) -> (&str, bool, bool) {
     let text = if message { item["body"].as_str().or(item["text"].as_str()) } else { item["text"].as_str() }.unwrap_or("");
     (text, item["format"] == "markdown", message || item["wrap"] == true)
 }
+pub(crate) fn same_source(a: &Value, b: &Value) -> bool { source(a) == source(b) }
+
 impl Default for Cache {
     fn default() -> Self {
         static STORE: OnceLock<Arc<Mutex<Store>>> = OnceLock::new();
@@ -65,12 +97,36 @@ impl Cache {
     #[cfg(test)]
     fn retained_bytes(&self) -> usize { self.store.lock().unwrap().entries.get(&self.id).map_or(0, |entry| entry.bytes) }
 
+    /// Exact body height for the source bound to this row identity. Callers transfer a Cache
+    /// only after exact source equality; render-only transformed rows use lines() instead.
+    pub(crate) fn len(&self, item: &Value, width: u16) -> usize {
+        {
+            let mut store = self.store.lock().unwrap();
+            store.clock = store.clock.saturating_add(1);
+            let touched = store.clock;
+            if let Some(entry) = store.entries.get_mut(&self.id) {
+                entry.touched = touched;
+                if let Some((_, height)) = entry.heights.iter().find(|(w, _)| *w == width) { return *height; }
+            }
+        }
+        let height = self.lines(item, width).len();
+        let mut store = self.store.lock().unwrap();
+        let mut entry = store.entries.remove(&self.id).map(|entry| { store.bytes -= entry.bytes; entry })
+            .unwrap_or_else(|| Cached::empty(store.clock));
+        if entry.heights.len() == 2 { entry.heights.remove(0); }
+        entry.heights.push((width, height));
+        entry.bytes = entry.charge();
+        store.admit(self.id, entry);
+        height
+    }
+
     pub(crate) fn lines(&self, item: &Value, width: u16) -> Arc<Vec<markdown::Line>> {
         let (text, markdown, wrap) = source(item);
         let mut store = self.store.lock().unwrap();
         store.clock = store.clock.saturating_add(1);
         let touched = store.clock;
-        let matches = store.entries.get(&self.id).is_some_and(|e| e.source.text == text && e.source.markdown == markdown && e.source.wrap == wrap);
+        let matches = store.entries.get(&self.id).and_then(|e| e.source.as_ref())
+            .is_some_and(|s| s.text == text && s.markdown == markdown && s.wrap == wrap);
         if matches {
             let entry = store.entries.get_mut(&self.id).unwrap();
             entry.touched = touched;
@@ -81,14 +137,13 @@ impl Cache {
         let lines = Arc::new(if markdown { super::markdown::lines(text, width as usize) }
             else if wrap { wrap_text(text, width).into_iter().map(|line| vec![(line, "")]).collect() }
             else { vec![vec![(text.into(), "")]] });
-        let mut entry = if matches {
-            let entry = store.entries.remove(&self.id).unwrap();
-            store.bytes -= entry.bytes;
-            entry
-        } else {
-            store.remove(self.id);
-            Cached { source: Source { text: text.into(), markdown, wrap }, widths: Vec::new(), touched, bytes: 0 }
-        };
+        let mut entry = store.entries.remove(&self.id).map(|entry| { store.bytes -= entry.bytes; entry })
+            .unwrap_or_else(|| Cached::empty(touched));
+        if !matches {
+            entry.widths = Vec::new();
+            entry.source = Some(Source { text: text.into(), markdown, wrap });
+        }
+        entry.touched = touched;
         if entry.widths.len() == 2 { entry.widths.remove(0); }
         entry.widths.push((width, lines.clone()));
         entry.bytes = entry.charge();
@@ -133,6 +188,22 @@ mod tests {
         for cache in &caches { cache.lines(&item, 80); cache.lines(&item, 81); }
         let retained: usize = caches.iter().map(Cache::retained_bytes).sum();
         assert!(retained <= BUDGET, "all panels retained {retained} bytes: per-row width counts are not a total budget");
+    }
+
+    #[test]
+    fn evicting_body_payloads_keeps_exact_offscreen_geometry_without_relayout() {
+        let store = Arc::new(Mutex::new(Store::new(48 * 1024)));
+        let caches: Vec<_> = (0..64).map(|_| Cache::with_store(store.clone())).collect();
+        let item = json!({"type":"text","text":"x".repeat(2048)});
+        for cache in &caches { assert_eq!(cache.len(&item, 80), 1); assert_eq!(cache.len(&item, 81), 1); }
+        assert!(store.lock().unwrap().entries[&caches[0].id].source.is_none(), "old full payload was evicted");
+        LAYOUTS.with(|n| n.set(0));
+        for cache in &caches { assert_eq!(cache.len(&item, 80), 1); assert_eq!(cache.len(&item, 81), 1); }
+        assert_eq!(LAYOUTS.with(|n| n.get()), 0, "scroll geometry never lays out evicted offscreen bodies");
+        caches[0].lines(&item, 81); // Only a visible row needs its payload back.
+        assert_eq!(LAYOUTS.with(|n| n.get()), 1);
+        let store = store.lock().unwrap();
+        assert!(store.bytes <= store.limit);
     }
 
     #[test]

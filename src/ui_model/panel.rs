@@ -155,7 +155,7 @@ impl State {
                 if let Some(old) = by_id.get(row.id.as_str()) {
                     // The body cache validates its source as well as width. Changes to title,
                     // depth, folding or surrounding controls do not invalidate body wrapping.
-                    row.body = old.body.clone();
+                    if super::panel_body::same_source(&row.item, &old.item) { row.body = old.body.clone(); }
                 }
             }
         }
@@ -170,6 +170,7 @@ impl State {
 pub struct Flat {
     pub item: Value,
     pub(crate) body: Arc<super::panel_body::Cache>,
+    pub(crate) body_bound: bool,
     pub depth: usize,
     pub id: String,
     pub parent: Option<usize>,
@@ -654,7 +655,7 @@ pub fn rows_for(v: &Value, st: &State, features: &[&str]) -> Vec<Flat> {
             o.remove("children");
         }
         let me = out.len();
-        out.push(Flat { item: row, body: Arc::default(), depth, id: id.clone(), parent, has_children, expanded, pinned: false, bottom });
+        out.push(Flat { item: row, body: Arc::default(), body_bound: true, depth, id: id.clone(), parent, has_children, expanded, pinned: false, bottom });
         if expanded {
             let list = sorted(shown(&children, &format!("{id}/"), features), c.by);
             let by = if bottom { None } else { table_sort(c.v, st, features, Some((&item, &id))) };
@@ -666,7 +667,7 @@ pub fn rows_for(v: &Value, st: &State, features: &[&str]) -> Vec<Flat> {
     let c = Ctx { v, st, features, chosen: &chosen, by: &by };
     let toolbar = v["toolbar"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
     for (n, (item, _)) in shown(toolbar, "toolbar/", features).into_iter().enumerate() {
-        out.push(Flat { item, body: Arc::default(), depth: 0, id: format!("toolbar/{n}"), parent: None, has_children: false, expanded: false, pinned: true, bottom: false });
+        out.push(Flat { item, body: Arc::default(), body_bound: true, depth: 0, id: format!("toolbar/{n}"), parent: None, has_children: false, expanded: false, pinned: true, bottom: false });
     }
     let pin = features.contains(&"pin");
     let (bottom, list): (Vec<_>, Vec<_>) = shown(page_items(v, st), "", features).into_iter().partition(|(item, _)| pin && item["pin"] == "bottom");

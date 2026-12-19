@@ -321,6 +321,7 @@ struct App {
     /// The cursor shape the focused terminal's program asked for, and the one last sent to the outer terminal.
     cursor_style: CursorShape,
     cursor_sent: CursorShape,
+    frame_cursor: Option<(u16, u16)>,
     /// Merged immutable panel values; invalidate only on this view's entry/live update or snapshot.
     panel_values: Mutex<HashMap<String, Arc<Value>>>,
     panel_dependencies: Mutex<HashMap<String, HashSet<String>>>,
@@ -555,11 +556,19 @@ pub async fn run(socket: &Path) -> Result<()> {
         let mut dirty = true;
         let mut interactive = false;
         let mut pending_key = None;
+        let mut animation_only = false;
+        let mut previous_frame: Option<(Buffer, usize)> = None;
         let mut frames = frame_budget::FrameBudget::new();
         loop {
             let now = std::time::Instant::now();
             if frames.ready(dirty, interactive, now) {
-                probe.draw(interactive, || terminal.draw(|f| app.draw(f)))?;
+                let frame = probe.draw(interactive, || terminal.draw(|f| {
+                    if let Some((buffer, frame)) = previous_frame.as_ref().filter(|_| animation_only) {
+                        app.draw_spinner_frame(f, buffer, *frame);
+                    } else { app.draw(f); }
+                }))?;
+                previous_frame = app.spinner.deadline.map(|_| (frame.buffer.clone(), app.spinner.frame));
+                animation_only = false;
                 app.sync_cursor_style();
                 frames.drawn(now);
                 dirty = false;
@@ -571,7 +580,7 @@ pub async fn run(socket: &Path) -> Result<()> {
                 else { next_input(&app, &mut incoming, &mut rx, &mut keys, &mut reconnecting, frames.deadline(dirty)).await? };
             let key_input = matches!(input, UiInput::Key(_));
             let echo = matches!(&input, UiInput::Incoming(Some(m)) if app.echo(m));
-            dirty |= match input {
+            let changed = match input {
                 UiInput::Incoming(m) => match m {
                     Some(m) => { probe.incoming(&m, app.connection); app.on_incoming(m); true }
                     None => {
@@ -600,18 +609,22 @@ pub async fn run(socket: &Path) -> Result<()> {
                 UiInput::Frame => false,
                 UiInput::Closed => return Ok(()),
             };
-            dirty |= app.restore_under();
+            if changed { animation_only = false; dirty = true; }
+            if app.restore_under() { animation_only = false; dirty = true; }
             // Drain whatever else is ready before redrawing.
             for _ in 0..if key_input { 0 } else { 64 } {
-                if !keys.is_empty() { break; }
+                if !keys.is_empty() || app.spinner.deadline.is_some_and(|at| std::time::Instant::now() >= at) { break; }
                 let Ok(m) = incoming.try_recv() else { break };
                 probe.incoming(&m, app.connection);
                 app.on_incoming(m);
+                animation_only = false;
                 dirty = true;
             }
             // Dispatch a due local timer once after every bounded input/event batch. Keys retain
             // priority even on slow frames, while a continuous key stream cannot starve animation.
-            dirty |= app.spinner.tick(std::time::Instant::now());
+            let tick = app.spinner.tick(std::time::Instant::now());
+            if tick && !dirty { animation_only = true; }
+            dirty |= tick;
             interactive = (key_input || echo) && dirty;
             // Richer key reports while the prefix menu is open; "disambiguate" only while the focused
             // program asked for extended keys (so Shift-Enter and the like can reach it). Otherwise the
@@ -712,7 +725,7 @@ impl App {
             leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
-            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
+            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
             under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None, spinner: Default::default(),
@@ -1536,12 +1549,10 @@ impl App {
             affected.is_none_or(|views| views.contains(&view)).then(|| (key.clone(), view))
         }).collect();
         for (key, view) in panels {
-            if self.view_kind(&view) != "panel" {
-                if let Some(state) = self.pstate.get_mut(&key) { state.release_presentation(); }
-                continue;
-            }
-            let value = self.panel_value(&view);
+            let drawable = self.view_kind(&view) == "panel";
+            let value = if drawable { self.panel_value(&view) } else { Arc::new(Value::Null) };
             if let Some(state) = self.pstate.get_mut(&key) {
+                if !drawable { state.release_presentation(); }
                 state.resync_lazy(&value);
                 if let Some(notice) = state.retire_composers(&value).last() { self.composer_closed = Some(notice.clone()); }
             }
@@ -3825,12 +3836,18 @@ impl App {
 
     // ---- drawing -----------------------------------------------------------------------------
 
-    #[cfg(test)]
-    fn draw_spinner_frame(&mut self, f: &mut Frame, _previous: &Buffer, _previous_frame: usize) {
-        self.draw(f);
+    fn draw_spinner_frame(&mut self, f: &mut Frame, previous: &Buffer, previous_frame: usize) {
+        if previous.area != f.area() { self.draw(f); return; }
+        f.buffer_mut().clone_from(previous);
+        let glyph = crate::ui_model::spinner::FRAMES[previous_frame];
+        let painted: usize = self.hit.panels.values_mut().map(|hits|
+            hits.paint_spinners(f.buffer_mut(), glyph, self.spinner.frame)).sum();
+        self.spinner.visible(painted > 0, std::time::Instant::now());
+        if let Some(cursor) = self.frame_cursor { f.set_cursor_position(cursor); }
     }
 
     fn draw(&mut self, f: &mut Frame) {
+        self.frame_cursor = None;
         // Resolved every frame, so a theme or icon set change shows on the next redraw. Safe mode uses
         // the built-in palette and no icon set, so neither can lock anyone out.
         let pal = if self.ws.safe_mode { Palette::default() } else { Palette::from_theme(self.ws.entries.get(theme::ENTRY)) };
@@ -3911,6 +3928,7 @@ impl App {
         let visible = self.hit.panels.values().any(|hits| hits.spinner_visible(f.buffer_mut(), glyph));
         self.spinner.visible(visible, std::time::Instant::now());
         if let (Some(c), None) = (cursor, &self.overlay) {
+            self.frame_cursor = Some(c);
             f.set_cursor_position(c);
         } else {
             self.cursor_style = CursorShape::Default;
@@ -4164,7 +4182,9 @@ impl App {
             spans.push(Span::styled(text, text_style));
             let x = area.x + spans.iter().map(|s| s.content.chars().count() as u16).sum::<u16>();
             f.render_widget(Paragraph::new(Line::from(spans)), area);
-            f.set_cursor_position((x.min(area.right().saturating_sub(1)), area.y));
+            let cursor = (x.min(area.right().saturating_sub(1)), area.y);
+            self.frame_cursor = Some(cursor);
+            f.set_cursor_position(cursor);
             return;
         }
         if self.ws.safe_mode {
@@ -5567,6 +5587,7 @@ mod tests {
 
     #[tokio::test]
     async fn spinner_only_popup_frames_do_not_remeasure_any_page() {
+        let _fixture = crate::ui_model::panel_body::large_fixture();
         let (mut app, _) = app();
         let body = "Long **synthetic** reply with `code`. ".repeat(100);
         let items: Vec<_> = (0..240).map(|i| json!({"id":format!("r{i}"),"type":"message","body":body,"format":"markdown","look":"card"})).collect();
@@ -5589,6 +5610,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_selection_layout_work_is_bounded_by_visible_rows() {
+        let _fixture = crate::ui_model::panel_body::large_fixture();
         let body = "Long **synthetic** reply with `code`. ".repeat(100);
         let mut items: Vec<Value> = (0..240).map(|i| json!({"id":format!("reply-{i}"),"type":"message",
             "title":"Assistant","body":body,"format":"markdown","look":"card"})).collect();

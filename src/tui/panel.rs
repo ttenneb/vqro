@@ -75,6 +75,20 @@ pub struct Hits {
 }
 
 impl Hits {
+    /// Animation-only frame: patch just cells that were actually painted and not covered by an overlay.
+    pub(super) fn paint_spinners(&mut self, buf: &mut Buffer, previous: &str, frame: usize) -> usize {
+        let mut painted = 0;
+        self.spinner_frame = frame;
+        for &pos in &self.spinners {
+            if buf.area.contains(ratatui::layout::Position::new(pos.0, pos.1)) && buf[pos].symbol() == previous {
+                buf[pos].set_symbol(crate::ui_model::spinner::FRAMES[frame]);
+                painted += 1;
+            }
+        }
+        if let Some(detail) = self.detail.as_deref_mut() { painted += detail.paint_spinners(buf, previous, frame); }
+        painted
+    }
+
     pub fn spinner_visible(&self, buf: &Buffer, glyph: &str) -> bool {
         self.spinners.iter().any(|&pos| buf[pos].symbol() == glyph)
             || self.detail.as_ref().is_some_and(|hits| hits.spinner_visible(buf, glyph))
@@ -171,7 +185,7 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
         return crate::ui_model::panel::composer_height_for(&r.item, draft) + 2; // TUI box rules
     }
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
-        let total = body_lines(r, block_width(r, width)).len();
+        let total = body_len(r, block_width(r, width));
         let open = unfolded(r, st);
         let shown = match (fold(&r.item), open) { (Some(n), false) => n.min(total), _ => total };
         let (card, frame) = message_look(&r.item, SUPPORTED);
@@ -181,7 +195,7 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
         return height.clamp(1, u16::MAX as usize) as u16;
     }
     if kind(&r.item) == "text" && (r.item["format"] == "markdown" || r.item["wrap"] == true) {
-        return body_lines(r, text_layout(r, width).width).len().clamp(1, u16::MAX as usize) as u16;
+        return body_len(r, text_layout(r, width).width).clamp(1, u16::MAX as usize) as u16;
     }
     lines(&r.item, width, icons)
 }
@@ -193,6 +207,11 @@ use crate::ui_model::panel_body::LAYOUTS as BODY_LAYOUTS;
 /// unchanged offscreen rows reuse their width-keyed layout, including on live publications.
 fn body_lines(r: &Flat, width: u16) -> Arc<Vec<crate::ui_model::markdown::Line>> {
     r.body.lines(&r.item, width)
+}
+
+fn body_len(r: &Flat, width: u16) -> usize {
+    if r.body_bound && !crate::ui_model::spinner::requested(&r.item) { r.body.len(&r.item, width) }
+        else { body_lines(r, width).len() }
 }
 
 fn block_width(r: &Flat, width: u16) -> u16 {
@@ -797,6 +816,7 @@ impl ColumnLayout {
         let lead = self.start.saturating_sub(prefix_width(r, icons)) as usize;
         let (line, spans) = join_cell_spans(cells, &self.widths, &self.aligns);
         let mut out = r.clone();
+        out.body_bound = false;
         out.item["text"] = Value::String(format!("{}{line}", " ".repeat(lead)));
         // Client-internal padded column extent: after_text suffixes align even when the last cell is short.
         out.item["_column_extent"] = Value::from(lead + self.widths.iter().sum::<usize>()
@@ -1322,6 +1342,7 @@ mod tests {
     // Counts expensive body layout, not machine speed. Publications must preserve unchanged rows too.
     #[test]
     fn scroll_layout_work_is_bounded_by_visible_rows() {
+        let _fixture = crate::ui_model::panel_body::large_fixture();
         for live in [false, true] {
             let mut value = long_conversation();
             assert!((900_000..983_040).contains(&value.to_string().len()));
@@ -1355,6 +1376,7 @@ mod tests {
     #[test]
     #[ignore = "release diagnostic: prints before/after timings without a wall-clock threshold"]
     fn scroll_layout_release_measurement() {
+        let _fixture = crate::ui_model::panel_body::large_fixture();
         for live in [false, true] {
             let mut value = long_conversation();
             let area = Rect::new(0, 0, 120, 36);
@@ -1382,6 +1404,7 @@ mod tests {
 
     #[test]
     fn spinner_ticks_do_not_layout_large_history() {
+        let _fixture = crate::ui_model::panel_body::large_fixture();
         let mut value = (*long_conversation()).clone();
         value["toolbar"] = json!([{"id":"working","type":"text","text":"Working","spinner":true}]);
         let value = Arc::new(value);
