@@ -745,7 +745,8 @@ impl App {
         fn end_sends(st: &mut panel::State) -> bool {
             let mut pending = false;
             for c in st.composers.values_mut().chain(st.detail_composers.values_mut().flat_map(|rows| rows.values_mut())) {
-                if c.sending.take().is_some() { c.notice = Some(COMPOSER_UNKNOWN.into()); pending = true; }
+                let queued = c.sending.as_ref().is_some_and(|row| row["clear_on_submit"] == true);
+                if c.sending.take().is_some() { c.notice = if queued { None } else { Some(COMPOSER_UNKNOWN.into()) }; pending |= !queued; }
             }
             if let Some(detail) = st.detail.as_deref_mut() { pending |= end_sends(detail); }
             pending
@@ -1091,20 +1092,23 @@ impl App {
                     let Some(root) = self.pstate.get_mut(&sent.key) else { return };
                     let Some(c) = root.composer_mut(sent.detail_for.as_deref(), &sent.row) else { return };
                     if c.send_id != sent.send_id || c.sending.is_none() { return; }
-                    c.sending = None;
+                    let queued = c.sending.take().is_some_and(|row| row["clear_on_submit"] == true);
                     match &result {
                         Ok(reply) => {
-                            if c.editor.string() == sent.text { c.editor.text.clear(); c.editor.cursor = 0; }
-                            c.notice = crate::ui_model::composer::reply_text(reply);
+                            if !queued && c.editor.string() == sent.text { c.editor.text.clear(); c.editor.cursor = 0; }
+                            c.notice = if queued { None } else { crate::ui_model::composer::reply_text(reply) };
+                            if queued { c.recovery = None; }
+                            if queued && self.message == format!("running {name}…") { self.message.clear(); }
                             if self.message == "still sending…" || self.message == format!("running {name}…") {
                                 self.message = format!("{name}: {}", c.notice.as_deref().unwrap_or("done"));
                             }
                         }
                         Err(e) => {
-                            c.notice = Some(if matches!(e.kind(), "disconnected" | "timeout" | "io") {
+                            c.notice = if queued { None } else { Some(if matches!(e.kind(), "disconnected" | "timeout" | "io") {
                                 format!("{COMPOSER_UNKNOWN}: {e}")
-                            } else { e.to_string() });
-                            self.message = format!("{name}: {}", c.notice.as_deref().unwrap_or(""));
+                            } else { e.to_string() }) };
+                            self.message = if queued { "Check the message queue; nothing resent. Use composer recover to edit the submitted text.".into() }
+                                else { format!("{name}: {}", c.notice.as_deref().unwrap_or("")) };
                             return;
                         }
                     }
@@ -1113,8 +1117,9 @@ impl App {
                     Ok(r) => {
                         if let Some(view) = r["client"]["popup"]["view"].as_str() {
                             self.on_msg(Msg::Popup { view: view.into(), width: r["client"]["popup"]["width"].as_u64().unwrap_or(60) as u16,
-                                ctx, reveal: r["client"]["popup"]["reveal"].as_str().map(String::from) });
+                                ctx: ctx.clone(), reveal: r["client"]["popup"]["reveal"].as_str().map(String::from) });
                         }
+                        if r["client"]["composer"].is_object() { self.composer_command(&r["client"]["composer"], &ctx); }
                         if r["client"]["close"] == true { self.on_msg(Msg::ClosePopup); }
                         if let Some(layout) = window::reply_layout(&name, &r) { self.on_msg(Msg::ShowLayout(layout)); }
                         if let Some(view) = r["client"]["focus"]["view"].as_str() { self.on_msg(Msg::FocusView(view.into())); }
@@ -1699,9 +1704,9 @@ impl App {
                     .map(|(r, _, _)| r.width as usize);
                 let comp = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
                 let mut send = None;
-                if comp.sending.is_none() { comp.notice = None; }
+                if !comp.blocked() { comp.notice = None; }
                 if name == "Tab" { st.editing = None; st.chip = 1; }
-                else if comp.sending.is_some() {
+                else if comp.blocked() {
                     if name == "Esc" { st.editing = None; }
                     else { self.message = "still sending…".into(); }
                 } else {
@@ -1722,7 +1727,7 @@ impl App {
             let (item, id) = (r.item.clone(), r.id.clone());
             let buttons = crate::ui_model::composer::buttons(&item);
             let c = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
-            if c.sending.is_none() { c.notice = None; }
+            if !c.blocked() { c.notice = None; }
             let mut handled = true;
             match k.code {
                 KeyCode::Left => st.chip = st.chip.saturating_sub(1),
@@ -1733,7 +1738,7 @@ impl App {
                     let Some(pressed) = buttons.get(st.chip - 1).cloned() else { return true };
                     let pos = self.row_position(key, st.sel);
                     let comp = st.composers.get_mut(&id).unwrap();
-                    if comp.sending.is_some() {
+                    if comp.blocked() {
                         self.message = "still sending…".into();
                         self.pstate.insert(key.to_string(), save(container, st));
                         return true;
@@ -1835,11 +1840,10 @@ impl App {
             let Some(detail) = root.detail.as_deref_mut() else { return }; detail
         } else { root };
         let c = st.composers.entry(id.into()).or_insert_with(|| Composer::new(item));
-        if c.sending.is_some() { self.message = "still sending…".into(); return; }
+        if c.blocked() { self.message = "still sending…".into(); return; }
         self.next_composer_send += 1;
         c.send_id = self.next_composer_send;
-        c.sending = Some(item.clone());
-        c.notice = None;
+        c.begin_send(item);
         let sent = ComposerSend { key: key.into(), row: id.into(), text: args["text"].as_str().unwrap_or("").into(), send_id: c.send_id, detail_for };
         let mut ctx = ctx;
         if let Some(context) = ctx.as_object_mut() { context.remove("send_id"); }
@@ -1867,11 +1871,18 @@ impl App {
         };
         let (item, id) = (r.item.clone(), r.id.clone());
         let comp = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
-        if comp.sending.is_some() { self.message = "still sending…".into(); return; }
+        if comp.blocked() { self.message = "still sending…".into(); return; }
         comp.notice = None;
         for (k, v) in args["set"].as_object().into_iter().flatten() { comp.values.insert(k.clone(), v.clone()); }
         let mut send = None;
         match args["action"].as_str().unwrap_or("focus") {
+            "edit" | "recover" => {
+                let text = if args["action"] == "recover" { comp.recovery.clone() } else { args["text"].as_str().map(String::from) };
+                match text.as_deref().ok_or("no submitted text retained").and_then(|text| comp.edit_text(text)) {
+                    Ok(()) => { st.sel = at; st.editing = Some(id.clone()); st.chip = 0; }
+                    Err(message) => { self.message = message.into(); }
+                }
+            }
             "set" => { if let Some(arg) = args["arg"].as_str() { comp.values.insert(arg.into(), args["value"].clone()); } }
             "send" => { if comp.editor.string().trim().is_empty() { self.message = "nothing to send".into(); } else { send = Some(comp.submit_args(&item)); } }
             _ => { st.sel = at; st.editing = Some(id.clone()); st.chip = 0; }
@@ -1913,7 +1924,7 @@ impl App {
         let Some(id) = st.editing.clone() else { return false };
         match st.composers.get_mut(&id) {
             Some(c) => {
-                if c.sending.is_some() { self.message = "still sending…".into(); }
+                if c.blocked() { self.message = "still sending…".into(); }
                 else {
                     c.notice = None;
                     if c.editor.insert(text) == Outcome::Refused { self.message = "paste refused: over the composer's size limit".into(); }
@@ -3591,7 +3602,7 @@ impl App {
                 let st = if in_detail { root.detail.get_or_insert_with(Box::default).as_mut() } else { root };
                 if let Some(row) = panel::rows(&value, st).get(i) {
                     let c = st.composers.entry(row.id.clone()).or_insert_with(|| Composer::new(&row.item));
-                    if c.sending.is_none() {
+                    if !c.blocked() {
                         c.editor.cursor = c.editor.layout(rect.width as usize).offset(first + (pos.y - rect.y) as usize, (pos.x - rect.x) as usize);
                     }
                     st.sel = i; st.chip = 0; st.editing = Some(row.id.clone());
@@ -7634,6 +7645,40 @@ mod tests {
         assert!(completed.expect("bounded slow composer workflow expired").is_ok());
         assert!(started.elapsed()>std::time::Duration::from_secs(1));
         assert!(crate::send_timing::unit_global_client_sink_disabled());
+    }
+
+    #[tokio::test]
+    async fn queue_first_composer_clears_before_reply_and_keeps_newer_input() {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a); let (br, bw) = tokio::io::split(b);
+        let (client, _) = Peer::spawn(ar, aw); let (server, mut incoming) = Peer::spawn(br, bw);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut app = App::new(client, tx);
+        let item = json!({"type":"composer","id":"c","command":"fixture.queue","clear_on_submit":true,"prefill":"first"});
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[item]}}}}));
+        app.leaves = vec!["p".into()];
+        app.composer_command(&json!({"panel":"p"}), &json!({}));
+        let args = app.pstate["p"].composers["c"].submit_args(&item);
+        app.send_composer("p", "c", &item, args, json!({}), None);
+        assert_eq!(app.pstate["p"].composers["c"].editor.string(), "");
+        assert!(!app.pstate["p"].composers["c"].blocked());
+        app.on_event(Event::Paste("newer".into()));
+        app.composer_command(&json!({"panel":"p","action":"edit","text":"first"}), &json!({}));
+        assert_eq!(app.pstate["p"].composers["c"].editor.string(), "newer");
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+        let request = tokio::time::timeout(WAIT, incoming.recv()).await.unwrap().unwrap();
+        let Incoming::Request {id,params,..} = request else {panic!("expected submission")};
+        assert_eq!(params["args"]["text"], "first");
+        server.respond(id, Ok(json!({"outcome":"recorded","delivery":"d:fixture"})));
+        loop {
+            let message = tokio::time::timeout(WAIT, rx.recv()).await.unwrap().unwrap();
+            let reply = matches!(message, Msg::CommandReply {..});
+            app.on_msg(message);
+            if reply {break;}
+        }
+        assert_eq!(app.pstate["p"].composers["c"].editor.string(), "newer");
+        assert!(app.pstate["p"].composers["c"].notice.is_none());
+        assert!(!app.message.contains("recorded"));
     }
 
     /// Composer to wire, through the real key/paste path and a local peer that holds each reply until the test

@@ -263,6 +263,8 @@ pub struct Composer {
     pub send_id: u64,
     /// Reply text or a failed/unknown outcome stays beside the draft until the next composer key.
     pub notice: Option<String>,
+    /// Last submitted text for explicit local recovery if queue admission could not be confirmed. Never replayed.
+    pub recovery: Option<String>,
 }
 
 impl Composer {
@@ -287,8 +289,28 @@ impl Composer {
         Some(format!("{}: {outcome} (its input box closed)", self.label))
     }
 
+    pub fn blocked(&self) -> bool { self.sending.as_ref().is_some_and(|row| row["clear_on_submit"] != true) }
+
+    pub fn begin_send(&mut self, row: &Value) {
+        self.sending = Some(row.clone());
+        self.notice = None;
+        if row["clear_on_submit"] == true {
+            self.recovery = Some(self.editor.string());
+            self.editor.text.clear(); self.editor.cursor = 0;
+        }
+    }
+
+    pub fn edit_text(&mut self, text: &str) -> Result<(), &'static str> {
+        if self.blocked() { return Err("still sending…"); }
+        if !self.editor.text.is_empty() { return Err("input already has a newer draft; keep or clear it first"); }
+        let mut editor = Editor::new("", Some(self.editor.max_bytes as u64), Some(if self.editor.submit_ctrl { "C-Enter" } else { "Enter" }));
+        if editor.insert(text) == Outcome::Refused { return Err("text exceeds the input size limit"); }
+        self.editor = editor; self.notice = None;
+        Ok(())
+    }
+
     pub fn status(&self) -> Option<&str> {
-        if self.sending.is_some() { Some("Sending…") } else { self.notice.as_deref() }
+        if self.blocked() { Some("Sending…") } else { self.notice.as_deref() }
     }
 
     /// The arguments Send invokes the row's command with: its `args`, the controls' values, then `text`.
@@ -348,6 +370,22 @@ pub fn buttons(row: &Value) -> Vec<Button> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_first_submission_clears_immediately_and_edit_preserves_a_newer_draft() {
+        let row = json!({"clear_on_submit":true,"type":"composer","prefill":"first"});
+        let mut c = Composer::new(&row);
+        c.begin_send(&row);
+        assert_eq!(c.editor.string(), "");
+        assert!(!c.blocked());
+        assert_eq!(c.status(), None);
+        c.editor.insert("newer");
+        assert!(c.edit_text("first").is_err());
+        assert_eq!(c.editor.string(), "newer");
+        c.editor.text.clear(); c.editor.cursor = 0;
+        assert!(c.edit_text("first").is_ok());
+        assert_eq!(c.editor.string(), "first");
+    }
 
     #[test]
     fn reply_status_is_supplied_text_not_an_inferred_delivery_claim() {

@@ -441,6 +441,8 @@ class TextClient:
                 self.focus = 0
                 out.append(f"showing layout {layout}")
         if isinstance(hints, dict):
+            if isinstance(hints.get('composer'), dict):
+                out += self.client_command('client.composer', hints['composer'], ctx)
             if hints.get("close"):
                 self.popup = None
             popup = (hints.get("popup") or {}).get("view") if isinstance(hints.get("popup"), dict) else None
@@ -458,6 +460,29 @@ class TextClient:
         return out
 
     def client_command(self, name, args, ctx):
+        if name == 'client.composer':
+            target = args.get('panel') or ctx.get('panel') or self.shown
+            panel = self.panel_value(target) if target else {}
+            rows = model.rows(panel, features=FEATURES)
+            row = next((r for r in rows if r['item'].get('type') == 'composer'
+                        and (args.get('row') is None or r['id'] == args['row'])), None)
+            if row is None:
+                return ['no composer here']
+            key = (target, row['id'])
+            state = self.composers.setdefault(key, {'values': model.Composer(row['item']).values,
+                                                    'editor': model.Composer(row['item']).editor})
+            editor = state.setdefault('editor', model.Composer(row['item']).editor)
+            if args.get('action') in ('edit', 'recover'):
+                value = state.get('recovery') if args.get('action') == 'recover' else args.get('text')
+                if editor.string():
+                    return ['input already has a newer draft; keep or clear it first']
+                if not isinstance(value, str):
+                    return ['no submitted text retained']
+                if editor.insert(value) == 'refused':
+                    return ['text exceeds the input size limit']
+                self.shown = target
+                return ['draft ready in input (use do on its row to send): ' + editor.string()]
+            return ['composer action is not supported by this client']
         if name == "client.quit":
             raise SystemExit(0)
         if name == "client.palette":
@@ -558,22 +583,30 @@ class TextClient:
         state = self.composers.get(key)
         if state is None:
             c = model.Composer(r["item"])
-            state = self.composers[key] = {"values": c.values}
+            state = self.composers[key] = {"values": c.values, "editor": c.editor}
         return state
 
     def compose(self, r, rest):
         """Send a composer row's text (with its controls' current values); nothing is sent without text."""
         item = r["item"]
-        if not rest.strip():
-            return [f"composer: give the text after the row number (`\\n` for a new line); `set` chooses {', '.join(c['arg'] for c in model.composer_controls(item)) or 'controls'}"]
+        state = self.composer(r)
         c = model.Composer(item)
-        c.values.update(self.composer(r)["values"])
-        if c.editor.insert(rest.replace("\\n", "\n")) == "refused":
+        c.values.update(state['values'])
+        c.editor = state.setdefault('editor', c.editor)
+        if not rest.strip() and not c.editor.string().strip():
+            return [f"composer: give the text after the row number (`\\n` for a new line); `set` chooses {', '.join(c['arg'] for c in model.composer_controls(item)) or 'controls'}"]
+        if rest and c.editor.insert(rest.replace("\\n", "\n")) == "refused":
             return ["too long: over the composer's size limit; nothing sent"]
         if not isinstance(item.get("command"), str):
             return ["this composer has no command"]
-        ctx = self.ctx()
-        return self.invoke(item["command"], c.submit_args(item), ctx)
+        ctx, args = self.ctx(), c.submit_args(item)
+        if item.get('clear_on_submit') is True:
+            state['recovery'] = c.editor.string()
+            state['editor'] = model.Editor('', c.editor.max_bytes, 'C-Enter' if c.editor.submit_ctrl else 'Enter')
+        result = self.invoke(item["command"], args, ctx)
+        if item.get('clear_on_submit') is not True and result[:1] == [item['command'] + ': done']:
+            state['editor'] = model.Editor('', c.editor.max_bytes, 'C-Enter' if c.editor.submit_ctrl else 'Enter')
+        return result
 
     def menu_lines(self, place, run=None):
         ctx = self.ctx()

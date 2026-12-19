@@ -23,6 +23,7 @@ from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
 import agent_work
 import agent_context
+from agent_send_queue import SendQueue
 import vqro_send_timing
 
 EFFECTS = {"prompt": "Prompt (start)", "steer": "Steer (boundary)", "follow_up": "Queue (settle)", "abort": "Abort",
@@ -754,6 +755,7 @@ class Agents:
     def __init__(self, ext):
         self.ext, self.lock = ext, threading.RLock()
         self.send_timing = vqro_send_timing.Reporter.extension(ext)
+        self.send_queue = SendQueue(ext.live, ext.entries)
         # strict: a render failure raises instead of becoming that pane's error row (tests set it, so a masked render
         # bug still fails them); logged: the last failure logged per (agent, step), to log each distinct one once.
         self.strict, self.logged, self.log_lock = bool(getattr(ext, "strict_render", False)), {}, threading.Lock()
@@ -790,7 +792,11 @@ class Agents:
                                 ("configure", self.configure, 'Change a declared agent setting (args: resource, id, value; inspect agents.config first). Example: {"resource":"r2","id":"model","value":"p/b"}'),
                                 ("command", self.command, "Run an agent command (args: name, text?)"),
                                 ("send", self.send, 'Send literal data in a declared delivery mode (args: resource, mode?, text?; omitted mode opens chooser; inspect caps first). Example: {"resource":"r2","mode":"start","text":"Hello"}'),
-                                ("compose", self.compose, "Submit the message box, including explicit slash invocation intent"),
+                                ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
+                                ("send_retry", self.send_retry, "Explicitly send retained text again (a new delivery)"),
+                                ("send_edit", self.send_edit, "Copy retained submission into the input without sending"),
+                                ("send_choose", self.send_choose, "Choose a retained submission's native delivery mode"),
+                                ("send_cancel", self.send_cancel, "Cancel a submission awaiting a mode choice"),
                                 ("view", self.set_view, "Show, summarise or hide parts of an agent pane (args: set, value)"),
                                 ("stop", self.stop, "Stop an agent: kill its bridge terminal and the runtime in it (asks first)"),
                                 ("pane", self.pane_menu, "The agent pane's ⚙ popup: view filters, settings, bridge terminal, stop"),
@@ -1287,7 +1293,7 @@ class Agents:
         """Pinned under the conversation (feature `pin`; otherwise simply last): what the runtime holds, what waits
         for you, the composer. The facts line follows."""
         rid, name = r["id"], plain(str(r.get("name") or r["id"]))
-        rows = []
+        rows = self.send_queue.rows(rid, self.modes(r))
         queue = agent_facts(r).get("queue")
         if isinstance(queue, list) and queue:  # null: the runtime doesn't show its queue; nothing claimed
             held = [q for q in queue[:64] if isinstance(q, dict)]
@@ -1326,7 +1332,7 @@ class Agents:
                                                                    "inventory_rev": self.invocation_inventory(r)[0],
                                                                    "inventory_epoch": self.invocation_inventory(r)[3]},
                          "placeholder": f"Message {name}…", "rows": COMPOSER_ROWS, "max_bytes": 65536, "submit": "Enter",
-                         "autofocus": True, "requires": ["composer"], "send_button": False,  # Enter sends (the human, relay-11)
+                         "autofocus": True, "clear_on_submit": True, "requires": ["composer"], "send_button": False,  # Enter sends (the human, relay-11)
                          # One input-settings button (the human, relay-11): the delivery mode now, more input options later.
                          # Then the pane's ⚙ (the human, 17:00: no top bar; the settings button at the bottom).
                          "controls": [{"type": "select", "arg": "mode", "text": "Input", "value": "auto", "options": options},
@@ -1511,7 +1517,8 @@ class Agents:
             try:
                 return fn(args)
             except VqroError as error:
-                self.ext.notify(label(f"Agents: {error} ({error.kind}); no automatic retry."), "warn" if error.kind in ("timeout", "indeterminate") else "error")
+                if not (error.data or {}).get('queue_entry'):
+                    self.ext.notify(label(f"Agents: {error} ({error.kind}); no automatic retry."), "warn" if error.kind in ("timeout", "indeterminate") else "error")
                 raise
         return command
 
@@ -1968,12 +1975,23 @@ class Agents:
     def _send_mode(self, r, mode, text, timing):
         if mode not in self.modes(r):
             raise VqroError("this agent does not declare that delivery mode; nothing sent", "unsupported")
-        timing.delivery = "d:"+uuid.uuid4().hex
+        timing.delivery = timing.delivery or "d:"+uuid.uuid4().hex
+        queued = self.send_queue.records.get(timing.delivery)
+        if queued is not None:
+            with self.lock:
+                if not self.send_queue.matches(queued, r):
+                    raise VqroError('target session changed before dispatch; nothing sent', 'stale')
+                queued['mode'] = mode
         native = {**self.v0_args(r), "mode": mode, "content": [{"type": "text", "text": text}],
                   "delivery": timing.delivery, "correlation": timing.correlation,
                   # Allow the runtime's declared user/attributed rendering. Owner classification is not a human
                   # assertion and does not request bypassing the adapter's provenance/framing rules.
                   "render": ["user", "attributed_user"]}
+        if queued is not None:
+            if queued.get('epoch') is not None:
+                native['epoch'] = queued['epoch']
+            if queued.get('session') is not None:
+                native['guard'] = {'session': queued['session']}
         with timing.stage("invoke"):
             # Include classification in the measured send path, including failures before dispatch.
             # Identity is core-bound; kind/agent are qualified extension classifications, never body claims.
@@ -1986,10 +2004,11 @@ class Agents:
                                   "no runtime acknowledgement" if outcome == "dispatched" else "")
         evidence = mode_evidence(mode, self.modes(r)[mode], stage)
         with timing.stage("notify"):
-            self.ext.notify(label(mode_label(mode, self.modes(r)[mode])+": "+outcome
-                                  +"; receipt="+(str(stage) if stage is not None else "unknown")
-                                  +("; "+detail if detail else ""), 600),
-                            "ok" if outcome in ("accepted", "observed") else "warn")
+            if queued is None:
+                self.ext.notify(label(mode_label(mode, self.modes(r)[mode])+": "+outcome
+                                      +"; receipt="+(str(stage) if stage is not None else "unknown")
+                                      +("; "+detail if detail else ""), 600),
+                                "ok" if outcome in ("accepted", "observed") else "warn")
         return {**result, "delivery_evidence": evidence, "client": {"close": True}}
 
     def choose_mode(self, r, text=None):
@@ -2038,9 +2057,115 @@ class Agents:
         raise VqroError(pi_terminal_message(name), "unsupported")
 
     def compose(self, args):
-        """Explicit message-box intent, distinct from the public literal-data send command."""
+        """Publish admission before invoking; the bridge, not a detached extension thread, owns native waiting."""
         with self.send_timing.trace(args) as timing:
-            return self._compose(args, timing)
+            with timing.stage('inventory'):
+                r = self.agent(args, inspect=True)
+            with timing.held(self.lock):
+                before = dict(self.send_queue.pruned)
+                record = self.send_queue.admit(r, args.get('text'), args.get('mode'))
+                for rid, count in self.send_queue.pruned.items():
+                    if count != before.get(rid) and rid != r['id'] and rid in self.ext.resources:
+                        self.publish_panel(self.ext.resources[rid])
+                self.publish_panel(r)
+            return self.compose_record(args, r, record, _timing=timing)
+
+    def compose_record(self, args, r, record, _timing=None):
+        with self.send_timing.trace(args, inherited=_timing) as timing:
+            timing.delivery = record['delivery']
+            try:
+                result = self._compose(args, timing)
+                receipt = (result.get('data') or {}).get('receipt') or {}
+                operation = (result.get('data') or {}).get('operation')
+                with self.lock:
+                    if result.get('client', {}).get('popup'):
+                        self.send_queue.update(record, 'choosing')
+                        # Existing chooser is rewritten to settle this same entry, not create an untracked send.
+                        self.queue_mode_picker(r, record)
+                    else:
+                        if operation:
+                            record['operation'] = operation
+                        stage = receipt.get('stage') or ('rejected' if result.get('outcome') == 'rejected' else
+                                'admitted' if result.get('outcome') in ('accepted', 'observed') else 'dispatched')
+                        self.send_queue.update(record, stage, (result.get('error') or {}).get('message'))
+            except VqroError as error:
+                with self.lock:
+                    self.send_queue.update(record, 'unknown' if error.kind in
+                                           ('timeout', 'indeterminate', 'io', 'disconnected', 'backend', 'extension')
+                                           else 'rejected', str(error))
+                if record['stage'] == 'rejected':
+                    with self.lock:
+                        self.publish_panel(r)
+                    error.data = {**(error.data or {}), 'queue_entry': record['delivery']}
+                    raise
+                result = {}
+            with self.lock:
+                self.publish_panel(r)
+            # Per-delivery outcome lives only in the shared row, never a sticky client toast/footer.
+            return {'delivery': record['delivery'], 'outcome': 'recorded',
+                    **({'client': result['client']} if 'client' in result else {})}
+
+    def queue_mode_picker(self, r, record):
+        items = [{'text': 'Choose how this queued message joins the agent’s work:'}]
+        items += [{'text': mode_label(mode, descriptor), 'command': 'agents.send_choose',
+                   'args': {'resource': r['id'], 'delivery': record['delivery'], 'mode': mode}}
+                  for mode, descriptor in self.modes(r).items()]
+        self.ext.publish('agents-send-' + r['id'], selected_panel({'title': 'Choose delivery', 'items': items}))
+
+    def queued_submission(self, args):
+        r = self.agent(args, inspect=True)
+        with self.lock:
+            record = self.send_queue.get(r['id'], args.get('delivery'))
+        return r, record
+
+    def send_choose(self, args):
+        self.ext.fresh()
+        r, record = self.queued_submission(args)
+        with self.lock:
+            if record['stage'] != 'choosing' or not self.send_queue.matches(record, r):
+                raise VqroError('submission changed or its session ended; nothing sent', 'conflict')
+            mode = args.get('mode')
+            if mode not in self.modes(r):
+                raise VqroError('delivery mode changed; nothing sent', 'stale')
+            record['mode'], record['stage'] = mode, 'recorded'
+            self.publish_panel(r)
+        stamp, _, _, epoch, _ = self.invocation_inventory(r)
+        return self.compose_record({'resource': r['id'], 'text': record['text'], 'mode': mode,
+                                    'caps_rev': caps(r).get('rev'), 'inventory_rev': stamp,
+                                    'inventory_epoch': epoch}, r, record)
+
+    def send_retry(self, args):
+        self.ext.fresh()
+        r, record = self.queued_submission(args)
+        with self.lock:
+            if record['stage'] not in ('rejected', 'unknown'):
+                raise VqroError('only a failed or uncertain submission can be retried', 'conflict')
+            if record['stage'] == 'unknown' and args.get('confirm') is not True:
+                self.ext.publish('agents-retry-' + r['id'], {'title': 'Send again?', 'items': [
+                    {'type': 'text', 'text': 'The previous send may have arrived. Sending again may run it twice.'},
+                    {'text': 'Send again explicitly', 'command': 'agents.send_retry',
+                     'args': {'resource': r['id'], 'delivery': record['delivery'], 'confirm': True}}]})
+                return {'client': {'popup': {'view': 'agents-retry-' + r['id']}}}
+            text, mode = record['text'], record['mode']
+        stamp, _, _, epoch, _ = self.invocation_inventory(r)
+        return self.compose({'resource': r['id'], 'text': text, 'mode': mode, 'caps_rev': caps(r).get('rev'),
+                             'inventory_rev': stamp, 'inventory_epoch': epoch})
+
+    def send_edit(self, args):
+        r, record = self.queued_submission(args)
+        if record['stage'] not in ('rejected', 'unknown', 'choosing', 'cancelled'):
+            raise VqroError('this submission is not editable; nothing sent', 'conflict')
+        target = context_fields(args).get('view') or view(r['id'])
+        return {'client': {'composer': {'panel': target, 'row': 'compose', 'action': 'edit', 'text': record['text']}}}
+
+    def send_cancel(self, args):
+        r, record = self.queued_submission(args)
+        with self.lock:
+            if record['stage'] != 'choosing':
+                raise VqroError('only an unsent mode choice can be cancelled', 'conflict')
+            self.send_queue.update(record, 'cancelled')
+            self.publish_panel(r)
+        return {'client': {'close': True}}
 
     def _compose(self, args, timing):
         with timing.stage("snapshot"):
@@ -2082,7 +2207,8 @@ class Agents:
                 with timing.stage("invoke"):
                     result = self.ext.vqro.call("resource.invoke", {"resource": r["id"], "op": "agent.command", "args": native})
                 with timing.stage("notify"):
-                    self.ext.notify(label("/" + name + ": " + str(result.get("outcome", "unknown"))), "dim")
+                    if timing.delivery not in self.send_queue.records:
+                        self.ext.notify(label("/" + name + ": " + str(result.get("outcome", "unknown"))), "dim")
                 return {**result, "client": {"close": True}}
             runtime = startup.get("runtime")
             if (ready and isinstance(runtime, dict) and runtime.get("name") == "Pi"
@@ -2492,6 +2618,12 @@ class Agents:
 
     def panel(self, r):
         title = label(r.get("name") or r.get("title") or "Agent")+" "+r["id"]
+        c = self.conversations.get(r['id'])
+        if c is not None:
+            with c.lock:
+                self.send_queue.reconcile(r, c.view.entities, self.view_ready(c, r))
+        else:
+            self.send_queue.reconcile(r, {}, False)
         declared = data(r).get("views")
         if isinstance(declared, list):
             sources = list(dict.fromkeys(v for v in declared[:8] if isinstance(v, str) and v))
@@ -2523,6 +2655,10 @@ class Agents:
             items.append({"type": "text", "text": "Pending requests: "+(str(len(requests)) if isinstance(requests, list) else "unknown")})
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
+        content['send_queue'] = self.send_queue.export(r['id'])
+        content['send_queue_pruned'] = self.send_queue.pruned.get(r['id'], 0)
+        if conversation is None:
+            content['items'].extend(self.send_queue.rows(r['id'], self.modes(r)))
         if conversation is None:
             # Waiting is agent state, not a transcript feature; keep it visible
             # for runtimes without an item stream or with an embedded view too.

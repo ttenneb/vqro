@@ -446,6 +446,31 @@ test("reveal opens nested rows, switches pages and reports hidden or unknown tar
   expect(JSON.stringify(st)).toBe(before); expect(a.message).toContain("not shown");
 });
 
+test("queue-first composer clears before admission reply and never erases a newer draft", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  const item = { type: "composer", id: "c", command: "fixture.queue", clear_on_submit: true };
+  a.ws.entries.set("view/p", { kind: "panel", items: [item] });
+  a.leaves = [{ view: "p" }] as any;
+  a.composerCommand({ panel: "p" }, {});
+  const c = a.state("p").composers.get("c")!;
+  c.editor.insert("first");
+  let release: (value: any) => void = () => {};
+  a.peer = { closed: false, call: () => new Promise(resolve => { release = resolve; }) } as any;
+  a.sendComposer("p", m.rows({items:[item]})[0], c, {});
+  expect(c.editor.string()).toBe("");
+  expect(c.blocked()).toBe(false);
+  c.editor.insert("newer");
+  a.composerCommand({panel:"p", action:"edit", text:"first"}, {});
+  expect(c.editor.string()).toBe("newer");
+  release({outcome:"recorded", delivery:"delivery-1"});
+  await Promise.resolve(); await Promise.resolve();
+  expect(c.editor.string()).toBe("newer");
+  expect(c.notice).toBeNull();
+  expect(a.message).not.toContain("recorded");
+});
+
 test("composer sending is immediate, read-only, single-flight and reply-driven", async () => {
   mockRenderer();
   const { App, Screen, drawRow } = await import("./app");

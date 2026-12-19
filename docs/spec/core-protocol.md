@@ -1838,7 +1838,7 @@ New row types, components and view kinds are progressive enhancements: every cli
 - **`multiline: true`** on anything with `input` (feature `multiline`), with optional `max_bytes` (default 16 KiB,
   at most 64 KiB): clients with the feature open a multi-line editor; others their one-line prompt.
 - **A composer row** (feature `composer`): `{type: "composer", id, text, command, args?, placeholder?, prefill?, rows?
-  (1-12, default 3), max_bytes?, submit?: "Enter" | "C-Enter", autofocus?, controls?: [select | chips row with an
+  (1-12, default 3), max_bytes?, submit?: "Enter" | "C-Enter", autofocus?, clear_on_submit?, controls?: [select | chips row with an
   `arg` | button], send_button?, fallback?}`. `send_button: false` hides the drawn Send (Enter still sends). A
   **`button` control** (feature `composer_buttons`) is `{type: "button", text?, icon?, style?, command, args?,
   input?}`: one `[icon text]` button on the control line, in order; a click or Enter runs `command` in the panel's
@@ -1847,7 +1847,15 @@ New row types, components and view kinds are progressive enhancements: every cli
   `multiline: true`) so they can still send. Clients draw the draft (or placeholder) and a control line: each
   control's choices (a select opens its options; a chips row shows each chip, the checked one is the default) and
   Send. Choices and the draft are client-local per row `id` until Send, which invokes `command` with `args`, the
-  controls' values (by `arg`) and `text`; the draft clears only after a successful command reply.
+  controls' values (by `arg`) and `text`; by default the draft clears only after a successful command reply.
+  **Queue-first opt-in:** `clear_on_submit:true` clears the editor immediately on submit, before a reply, and
+  leaves it editable for another draft. The command owner publishes its actual queue/outcomes through live content;
+  clients never invent a shared queue or infer delivery from an OK reply. Replies cannot erase a newer draft.
+  No per-message reply/unknown status is retained in this composer's footer or command bar: outcomes belong to
+  the owner's live queue entry and can change with late evidence. On a failed queue-admission transport, retain
+  the last submitted text only for explicit `client.composer {action:"recover"}`; never automatically restore or
+  resend it. A successful command reply releases that local recovery copy. This is bounded local recovery, not
+  durable send history. Other composers keep the following default behaviour.
   Sending is client-local, with no wire change: on submit immediately show **Sending…** in the composer's dim
   hint/controls line, retaining the draft, target and control values. That composer is read-only until the reply;
   repeat Enter, Send clicks and `client.composer send` are refused with “still sending…”, never another invoke.
@@ -1886,8 +1894,12 @@ New row types, components and view kinds are progressive enhancements: every cli
   the wheel and PgUp/PgDn scroll the rows above the composer (the conversation); scrolling stops `follow` until a
   key is typed or the view is back at the end.
 - **`client.composer {action, panel?, row?, ...}`** (client-local): `focus` (start typing in the panel's composer),
-  `set {arg, value}`, `send {set?: {arg: value}}` (set values, then send the draft). Bindings use it (for example
-  send as steer).
+  `set {arg, value}`, `send {set?: {arg: value}}` (set values, then send the draft),
+  `edit {text}` (copy text into an empty input and focus it, no send), `recover` (explicitly edit the last
+  queue-first submission whose admission reply was not confirmed). Edit/recover refuse to replace a nonempty
+  newer draft, a closed input or text over its limit. A command can return the same arguments in
+  `client.composer` as a reply hint; it acts only in the invoking client and grants no authority. Bindings use
+  send (for example, send as steer).
 - While typing in a composer every key edits the draft: `/`, `[`, `]` and Tab-to-detail are text, not panel keys.
   `follow` tracks the last selectable list row, never toolbar or `pin: "bottom"` rows; a selection on a pinned row
   (the composer) stays there while the list keeps its end in view.

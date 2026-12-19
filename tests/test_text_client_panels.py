@@ -27,6 +27,20 @@ PANEL = {"title": "Provides", "facets": [{"key": "kind", "label": "Show"}], "sor
 
 
 class TextPanels(unittest.TestCase):
+    def test_queue_edit_preserves_a_newer_draft_and_clear_happens_before_invoke(self):
+        panel = {'items': [{'type': 'composer', 'id': 'c', 'command': 'fixture.queue', 'clear_on_submit': True}]}
+        c = client(panel)
+        c.handle('view p')
+        c.ctx = lambda: {'panel': 'p'}
+        self.assertIn('ready', ' '.join(c.client_command('client.composer',
+            {'action': 'edit', 'panel': 'p', 'row': 'c', 'text': 'edited'}, {})))
+        self.assertIn('newer draft', ' '.join(c.client_command('client.composer',
+            {'action': 'edit', 'panel': 'p', 'row': 'c', 'text': 'replace'}, {})))
+        observed = []
+        c.invoke = lambda *_: observed.append(c.composers[('p', 'c')]['editor'].string()) or ['queued']
+        self.assertEqual(c.compose(c.listed[0], ''), ['queued'])
+        self.assertEqual(observed, [''])
+
     def test_compact_hints_and_sort_default_degrade_to_ordinary_readable_controls(self):
         import copy
         panel=copy.deepcopy(PANEL)

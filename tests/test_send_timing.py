@@ -69,7 +69,9 @@ class SendTiming(unittest.TestCase):
                 elif stage == 'notify':
                     core.notify = lambda *a: advance()
                 with mock.patch.object(timing.time, 'monotonic', side_effect=lambda: clock[0]):
-                    agent.compose(args)
+                    # Isolate synchronous send stages from queue admission/publication (which has its own tests).
+                    with agent.send_timing.trace(args) as trace:
+                        agent._compose(args, trace)
                 self.assertEqual(len(lines), 1, lines)
                 line = lines[0]
                 self.assertIn(f'{stage}_ms=1500', line)
@@ -102,7 +104,8 @@ class SendTiming(unittest.TestCase):
         core.call = fail
         with mock.patch.object(timing.time, 'monotonic', side_effect=lambda: now[0]):
             with self.assertRaises(ValueError):
-                agent.compose(args)
+                with agent.send_timing.trace(args) as trace:
+                    agent._compose(args, trace)
         self.assertEqual(len(lines), 1)
         self.assertIn('invoke_ms=2000', lines[0])
         self.assertNotIn('SECRET', lines[0])

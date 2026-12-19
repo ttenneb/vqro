@@ -1332,7 +1332,24 @@ export class Composer {
   sending: Json | null = null;
   sendId = 0;
   notice: string | null = null;
-  status(): string | null { return this.sending ? "Sending…" : this.notice; }
+  recovery: string | null = null;
+  blocked(): boolean { return this.sending != null && this.sending.clear_on_submit !== true; }
+  beginSend(row: Json) {
+    this.sending = structuredClone(row); this.notice = null;
+    if (row.clear_on_submit === true) {
+      this.recovery = this.editor.string();
+      this.editor = new Editor("", this.editor.maxBytes, this.editor.submitCtrl ? "C-Enter" : "Enter");
+    }
+  }
+  editText(text: string): string | null {
+    if (this.blocked()) return "still sending…";
+    if (this.editor.string()) return "input already has a newer draft; keep or clear it first";
+    const editor = new Editor("", this.editor.maxBytes, this.editor.submitCtrl ? "C-Enter" : "Enter");
+    if (editor.insert(text) === "refused") return "text exceeds the input size limit";
+    this.editor = editor; this.notice = null;
+    return null;
+  }
+  status(): string | null { return this.blocked() ? "Sending…" : this.notice; }
   constructor(row: Json) {
     this.label = isStr(row.text) ? row.text : isStr(row.id) ? row.id : "composer";
     for (const c of composerControls(row)) {

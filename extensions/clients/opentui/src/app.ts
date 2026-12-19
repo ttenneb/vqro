@@ -109,7 +109,7 @@ export class App {
     this.connection++;
     let pending = false;
     for (const st of this.pstate.values()) for (const composers of [st.composers, ...st.detailComposers.values()]) for (const c of composers.values()) {
-      if (c.sending) { c.sending = null; c.notice = "Outcome unknown — not resent"; pending = true; }
+      if (c.sending) { const queued = c.sending.clear_on_submit === true; c.sending = null; c.notice = queued ? null : "Outcome unknown — not resent"; pending ||= !queued; }
     }
     this.message = "core disconnected, reconnecting…" + (pending ? "; Outcome unknown — not resent" : "");
   }
@@ -349,15 +349,18 @@ export class App {
       if (!current()) return false;
       if (send) {
         const c = send.composer;
+        const queued = c.sending?.clear_on_submit === true;
         c.sending = null;
-        if (c.editor.string() === send.text) c.editor = new m.Editor("", c.editor.maxBytes, c.editor.submitCtrl ? "C-Enter" : "Enter");
-        c.notice = m.composerReplyText(reply);
+        if (!queued && c.editor.string() === send.text) c.editor = new m.Editor("", c.editor.maxBytes, c.editor.submitCtrl ? "C-Enter" : "Enter");
+        c.notice = queued ? null : m.composerReplyText(reply);
+        if (queued) { c.recovery = null; if (this.message === `running ${name}…`) this.message = ""; }
         if (this.message === "still sending…" || this.message === `running ${name}…`) this.message = `${name}: ${c.notice ?? "done"}`;
       }
       const hints = reply?.client;
       const layout = m.replyLayout(name, reply);
       if (layout) this.win.show(this.ws, layout);
       if (isObj(hints)) {
+        if (isObj(hints.composer)) this.composerCommand(hints.composer, ctx);
         if (hints.close === true) { this.pendingPopup = null; this.dropPopupReveal(); if (this.overlay?.kind === "popup") this.overlay = null; }
         if (isObj(hints.popup) && typeof hints.popup.view === "string") this.openPopup(hints.popup.view, hints.popup.width ?? 60, ctx, typeof hints.popup.reveal === "string" ? hints.popup.reveal : undefined);
         if (isObj(hints.focus) && typeof hints.focus.view === "string") {
@@ -372,9 +375,11 @@ export class App {
       let message = error.message;
       if (send) {
         const c = send.composer;
+        const queued = c.sending?.clear_on_submit === true;
         c.sending = null;
-        if (["disconnected", "timeout", "io"].includes(error.kind ?? "")) message = `Outcome unknown — not resent: ${message}`;
-        c.notice = message;
+        if (queued) message = "Check the message queue; nothing resent. Use composer recover to edit the submitted text.";
+        else if (["disconnected", "timeout", "io"].includes(error.kind ?? "")) message = `Outcome unknown — not resent: ${message}`;
+        c.notice = queued ? null : message;
       }
       this.message = `${name}: ${message}`;
       this.redraw();
@@ -576,7 +581,7 @@ export class App {
     } else if (!this.overlay && leaf) {
       const st = this.pstate.get(leaf.view);
       const c = st?.editing ? st.composers.get(st.editing) : undefined;
-      if (c?.sending) this.message = "still sending…";
+      if (c?.blocked()) this.message = "still sending…";
       else if (c) { c.notice = null; if (c.editor.insert(new TextDecoder().decode(e.bytes)) === "refused") this.message = "paste refused: over the composer's size limit"; }
       this.redraw();
     }
@@ -807,13 +812,14 @@ export class App {
 
   /** Mark pending before invoking, retaining the draft and target until the actual command reply. */
   sendComposer(key: string, row: m.Row, c: m.Composer, ctx: Json) {
-    if (c.sending) { this.message = "still sending…"; return; }
+    if (c.blocked()) { this.message = "still sending…"; return; }
     if (typeof row.item.command !== "string") { this.message = "composer has no command"; return; }
     if (this.peer.closed) { this.message = "core disconnected; nothing sent"; return; }
-    c.sending = structuredClone(row.item); c.sendId++; c.notice = null;
+    const args = c.submitArgs(row.item), text = c.editor.string();
+    c.beginSend(row.item); c.sendId++;
     const detail = key.endsWith("#detail"), root = detail ? key.slice(0, -"#detail".length) : key;
-    void this.run(row.item.command, c.submitArgs(row.item), ctx, { composer: c, key: root, row: row.id,
-      owner: detail ? this.state(root).detailFor : undefined, id: c.sendId, text: c.editor.string() });
+    void this.run(row.item.command, args, ctx, { composer: c, key: root, row: row.id,
+      owner: detail ? this.state(root).detailFor : undefined, id: c.sendId, text });
   }
 
   /** `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local). */
@@ -829,8 +835,15 @@ export class App {
     const at = rows.findIndex((r) => m.kind(r.item) === "composer" && (args.row == null || args.row === r.id));
     if (at < 0) { this.message = "no composer here"; return; }
     const c = this.composerOf(st, rows[at]);
-    if (c.sending) { this.message = "still sending…"; return; }
+    if (c.blocked()) { this.message = "still sending…"; return; }
     c.notice = null;
+    if (args.action === "edit" || args.action === "recover") {
+      const text = args.action === "recover" ? c.recovery : args.text;
+      const error = typeof text === "string" ? c.editText(text) : "no submitted text retained";
+      if (error) this.message = error;
+      else { st.sel = at; st.editing = rows[at].id; st.chip = 0; }
+      return;
+    }
     if (isObj(args.set)) Object.assign(c.values, args.set);
     if (args.action === "set") c.values[args.arg] = args.value;
     else if (args.action === "send") { if (c.editor.string().trim()) this.sendComposer(key, rows[at], c, ctx); else this.message = "nothing to send"; }
@@ -866,9 +879,9 @@ export class App {
       const r = rows.find((x) => x.id === st.editing && m.kind(x.item) === "composer");
       if (r) {
         const c = this.composerOf(st, r);
-        if (!c.sending) c.notice = null;
+        if (!c.blocked()) c.notice = null;
         if (name === "Tab") { st.editing = null; st.chip = 1; return; }
-        if (c.sending) { if (name === "Esc") st.editing = null; else this.message = "still sending…"; return; }
+        if (c.blocked()) { if (name === "Esc") st.editing = null; else this.message = "still sending…"; return; }
         const draft = this.listed.get(key)?.hits.find(h => h.visual !== undefined && rows[h.i]?.id === r.id);
         const outcome = draft ? c.editor.keyWrapped(name, draft.w) : c.editor.key(name);
         if (outcome === "submit") this.sendComposer(key, r, c, ctx);
@@ -887,7 +900,7 @@ export class App {
     const row = rows[st.sel];
     if (row && m.kind(row.item) === "composer") {
       const c = this.composerOf(st, row);
-      if (!c.sending) c.notice = null;
+      if (!c.blocked()) c.notice = null;
       const buttons = composerButtons(row.item);
       if (name === "Left") { st.chip = Math.max(0, st.chip - 1); return; }
       if (name === "Right") { st.chip = Math.min(buttons.length, st.chip + 1); return; }
@@ -895,7 +908,7 @@ export class App {
       if (name === "Enter" || name === "Space") {
         const b = buttons[st.chip - 1];
         if (!b) return;
-        if (c.sending) { this.message = "still sending…"; return; }
+        if (c.blocked()) { this.message = "still sending…"; return; }
         if (b.send) { if (c.editor.string().trim()) this.sendComposer(key, row, c, ctx); else this.message = "nothing to send"; }
         else if (b.value !== undefined) c.values[b.arg] = b.value;
         else {  // a select control: pick a value for this composer only (client-local until Send)
@@ -1177,7 +1190,7 @@ export class Screen extends Renderable {
   private draftClick(key: string, row: m.Row, hit: RowHit, e: MouseEvent): boolean {
     if (e.button !== 0 || hit.visual === undefined) return false;
     const a = this.app, st = a.state(key), c = a.composerOf(st, row);
-    if (!c.sending) c.editor.cursor = c.editor.layout(hit.w).offset(hit.visual, Math.max(0, e.x - hit.x));
+    if (!c.blocked()) c.editor.cursor = c.editor.layout(hit.w).offset(hit.visual, Math.max(0, e.x - hit.x));
     st.editing = row.id; st.chip = 0;
     return true;
   }
@@ -1735,7 +1748,7 @@ function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected:
   const p = a.pal;
   const [c, focused] = comp ?? [new m.Composer(it), false];
   it = c.sending ?? it;
-  const editing = focused && !c.sending;
+  const editing = focused && !c.blocked();
   if (r.w < 2 || r.h <= 0) return 0;
   const height = Math.min(r.h, composerHeight(it, r.w, c));
   const rowsN = Math.min(Math.max(1, height - 3), Math.max(0, height - 1));

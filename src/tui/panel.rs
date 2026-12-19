@@ -868,7 +868,7 @@ fn draw_composer(buf: &mut Buffer, row: Rect, item: &Value, selected: bool, chip
     let fresh;
     let (c, editing) = match comp { Some(c) => c, None => { fresh = composer::Composer::new(item); (&fresh, false) } };
     let item = c.sending.as_ref().unwrap_or(item);
-    let editing = editing && c.sending.is_none();
+    let editing = editing && !c.blocked();
     if row.width < 2 || row.height == 0 { return; }
     // In a clipped/tiny area prefer one draft line to controls, but never draw
     // beyond the supplied rectangle. Normally: top + draft + bottom + controls.

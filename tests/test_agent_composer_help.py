@@ -59,7 +59,7 @@ class ComposerHelp(unittest.TestCase):
     def test_no_draft_hook_or_unagreed_conditional_hint_field_is_emitted(self):
         row = self.composer()
         self.assertEqual(set(row), {'type', 'id', 'pin', 'text', 'command', 'args', 'placeholder', 'rows',
-                                    'max_bytes', 'submit', 'autofocus', 'requires', 'send_button', 'controls', 'fallback'})
+                                    'max_bytes', 'submit', 'autofocus', 'clear_on_submit', 'requires', 'send_button', 'controls', 'fallback'})
         self.assertNotIn(HELP, json.dumps(row))
 
     def test_existing_composer_submission_modes_limits_and_recovery_stay_unchanged(self):
