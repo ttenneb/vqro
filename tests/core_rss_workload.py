@@ -111,8 +111,13 @@ async def run(args):
             for round_number in range(args.rounds):
                 content["revision"] = round_number
                 # Content is the same size; only a few bytes change each publish.
-                for index, publisher in enumerate(publishers):
+                async def publish_one(index, publisher):
                     await publisher.call("view.publish", {"view": f"agent-fixture-{index}", "content": content})
+                if args.concurrent:
+                    await asyncio.gather(*(publish_one(i, p) for i, p in enumerate(publishers)))
+                else:
+                    for index, publisher in enumerate(publishers):
+                        await publish_one(index, publisher)
                 if round_number % args.txn_every == 0:
                     await control.call("workspace.apply", {"ops": [{"op": "set", "key": "doc/fixture",
                         "value": {"revision": round_number, "padding": "t" * (64 * 1024)}}]})
@@ -179,6 +184,7 @@ def main():
     parser.add_argument("--txn-every", type=int, default=8)
     parser.add_argument("--snapshot-every", type=int, default=20)
     parser.add_argument("--interval", type=float, default=0)
+    parser.add_argument("--concurrent", action="store_true", help="publish all panes together each round")
     asyncio.run(run(parser.parse_args()))
 
 
