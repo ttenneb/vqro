@@ -2141,14 +2141,17 @@ class Agents:
     def queued_submission(self, args):
         with self.lock:
             record = self.send_queue.get(args.get('resource'), args.get('delivery'))
-        r = self.agent(args, inspect=True)
+        try:
+            r = self.agent(args, inspect=True)
+        except VqroError as error:
+            if error.kind not in ('conflict', 'unavailable'):
+                raise
+            raise VqroError('this entry changed; nothing was sent or changed', 'stale',
+                            data={'queue_entry': record['delivery']}) from error
         if not self.send_queue.matches(record, r):
-            with self.lock:
-                self.send_queue.update(record, 'rejected', 'not sent: the agent changed')
-                old = self.ext.resources.get(record['resource'])
-                if old is not None:
-                    self.publish_panel(old)
-            raise VqroError('not sent: the agent changed', 'stale', data={'queue_entry': record['delivery']})
+            # Refusing a new action is not evidence that this older delivery never acted.
+            raise VqroError('this entry changed; nothing was sent or changed', 'stale',
+                            data={'queue_entry': record['delivery']})
         return r, record
 
     def send_choose(self, args):
@@ -2156,7 +2159,7 @@ class Agents:
         r, record = self.queued_submission(args)
         with self.lock:
             if record['stage'] != 'choosing' or not self.send_queue.matches(record, r):
-                raise VqroError('submission changed or its session ended; nothing sent', 'conflict')
+                raise VqroError('this entry changed; nothing was sent or changed', 'stale')
             if args.get('caps_rev') != record.get('choice_caps_rev') or args.get('caps_rev') != caps(r).get('rev'):
                 self.queue_mode_picker(r, record)
                 self.publish_panel(r)
@@ -2176,7 +2179,7 @@ class Agents:
         r, record = self.queued_submission(args)
         with self.lock:
             if record['stage'] not in ('rejected', 'unknown'):
-                raise VqroError('only a failed or uncertain submission can be retried', 'conflict')
+                raise VqroError('this entry changed; nothing was sent or changed', 'stale')
             if record['stage'] == 'unknown' and args.get('confirm') is not True:
                 self.ext.publish('agents-retry-' + r['id'], selected_panel({'title': 'Send again?', 'items': [
                     {'type': 'text', 'text': 'The previous send may have arrived. Sending again may run it twice.'},
@@ -2193,7 +2196,7 @@ class Agents:
     def send_edit(self, args):
         r, record = self.queued_submission(args)
         if record['stage'] not in ('rejected', 'unknown', 'choosing', 'cancelled'):
-            raise VqroError('this submission is not editable; nothing sent', 'conflict')
+            raise VqroError('this entry changed; nothing was sent or changed', 'stale')
         target = record['panel']
         binding = (self.ext.vqro.call('workspace.get', {'key': 'view/' + target}) or {}).get('value') or {}
         if binding.get('resource') != record['resource'] or binding.get('publication_paused') is True:
@@ -2204,7 +2207,7 @@ class Agents:
         r, record = self.queued_submission(args)
         with self.lock:
             if record['stage'] != 'choosing':
-                raise VqroError('only an unsent mode choice can be cancelled', 'conflict')
+                raise VqroError('this entry changed; nothing was sent or changed', 'stale')
             self.send_queue.update(record, 'cancelled')
             self.publish_panel(r)
         return {'client': {'close': True}}

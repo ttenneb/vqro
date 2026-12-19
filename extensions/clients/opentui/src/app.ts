@@ -839,10 +839,18 @@ export class App {
 
   /** `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local). */
   composerCommand(args: Json, ctx: Json) {
-    let key = args.panel ?? ctx.panel ?? this.leaves[this.focus]?.view;
-    if (!key) return;
-    const view = args.panel != null ? (key === "@popup" && this.overlay?.kind === "popup" ? this.overlay.view : key)
-      : ctx.panel_view ?? (key === "@popup" && this.overlay?.kind === "popup" ? this.overlay.view : key);
+    const requested = args.panel ?? ctx.panel ?? this.leaves[this.focus]?.view;
+    if (!requested) return;
+    const popup = this.overlay?.kind === "popup" ? this.overlay : this.under?.kind === "popup" ? this.under : null;
+    let key = requested === "@popup" || popup?.view === requested ? "@popup" : requested;
+    if (key === "@popup" && (!popup || args.panel == null && ctx.panel_view != null && ctx.panel_view !== popup.view)) {
+      this.message="input target is not available";return;
+    }
+    const view = key === "@popup" ? popup!.view : args.panel != null ? key : ctx.panel_view ?? key;
+    if (["edit","recover","forget"].includes(args.action) && key !== "@popup" && !this.leaves.some(leaf=>leaf.view===key)) {
+      this.message="input target is not available";return;
+    }
+    const rootKey=key;
     const value = this.panelValue(view);
     const detail = this.state(key).detailFocus ? this.selectedDetail(key, value) : null;
     if (detail) key = `${key}#detail`;
@@ -872,7 +880,12 @@ export class App {
       if (error) this.message = error;
       else {
         st.sel = at; st.editing = rows[at].id; st.chip = 0;
-        const target=this.leaves.findIndex(leaf=>leaf.view===key);if(target>=0)this.focus=target;
+        this.pendingPopup=null;this.dropPopupReveal();this.under=null;
+        if(rootKey==="@popup") this.overlay=popup;
+        else {
+          this.overlay=null;this.zoomed=null;
+          const target=this.leaves.findIndex(leaf=>leaf.view===rootKey);if(target>=0)this.focus=target;
+        }
       }
       return;
     }

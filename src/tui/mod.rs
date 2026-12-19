@@ -1868,8 +1868,20 @@ impl App {
 
     /// `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local).
     fn composer_command(&mut self, args: &Value, ctx: &Value) {
-        let key = args["panel"].as_str().or_else(|| ctx["panel"].as_str()).or_else(|| self.leaves.get(self.focus).map(String::as_str)).unwrap_or("").to_string();
-        let view = if args["panel"].is_string() { key.clone() } else { ctx["panel_view"].as_str().unwrap_or(&key).to_string() };
+        let requested = args["panel"].as_str().or_else(|| ctx["panel"].as_str()).or_else(|| self.leaves.get(self.focus).map(String::as_str)).unwrap_or("").to_string();
+        let popup = self.overlay.clone_popup().or_else(|| self.under.clone_popup());
+        let popup_view = match &popup { Some(Overlay::Popup {view,..}) => Some(view.as_str()), _ => None };
+        let key = if requested == "@popup" || popup_view == Some(requested.as_str()) { "@popup".to_string() } else { requested };
+        let view = if key == "@popup" {
+            let Some(view) = popup_view else { self.message = "input target is not available".into(); return; };
+            if !args["panel"].is_string() && ctx["panel_view"].as_str().is_some_and(|old| old != view) {
+                self.message = "input target is not available".into(); return;
+            }
+            view.to_string()
+        } else if args["panel"].is_string() { key.clone() } else { ctx["panel_view"].as_str().unwrap_or(&key).to_string() };
+        if matches!(args["action"].as_str(),Some("edit"|"recover"|"forget")) && key != "@popup" && !self.leaves.contains(&key) {
+            self.message = "input target is not available".into(); return;
+        }
         let value = self.panel_value(&view);
         let mut root = self.pstate.get(&key).cloned().unwrap_or_default();
         let detail = root.detail_focus.then(|| panel::selected_detail(&value, &root)).flatten();
@@ -1929,7 +1941,15 @@ impl App {
         if let Some(items) = recovery_menu {
             self.open_over(Overlay::Menu {items,ctx:ctx.clone(),sel:0,at:Position::default(),query:String::new(),mouse:false});
         }
-        if focus_target { self.pending_focus = Some(key.clone()); }
+        if focus_target {
+            self.pending_popup = None; self.drop_popup_reveal(false); self.under = None;
+            if key == "@popup" { self.overlay = popup; self.pending_focus = None; }
+            else {
+                self.overlay = None; self.zoomed = None;
+                if let Some(at) = self.leaves.iter().position(|view| view == &key) { self.focus = at; }
+                self.pending_focus = Some(key.clone());
+            }
+        }
         if let Some(a) = send { self.send_composer(&key, &id, &item, a, ctx.clone(), owner); }
     }
 
@@ -2123,7 +2143,11 @@ impl App {
 
     /// The view a panel state key shows (the key itself, or the popup's view).
     fn panel_view_for(&self, key: &str) -> String {
-        if key == "@popup" { if let Some(Overlay::Popup { view, .. }) = &self.overlay { return view.clone(); } }
+        if key == "@popup" {
+            if let Some(view) = [&self.overlay,&self.under].into_iter().find_map(|o| match o {
+                Some(Overlay::Popup {view,..}) => Some(view.clone()), _ => None,
+            }) { return view; }
+        }
         key.to_string()
     }
 
@@ -7707,9 +7731,54 @@ mod tests {
             let (mut app,_) = app();
             app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[{"type":"composer","id":"c","max_bytes":65536}]}}}}));
             if let Some(maximum)=maximum {app.ws.entries.insert("view/q".into(),json!({"kind":"panel","items":[{"type":"composer","id":"c","max_bytes":maximum}]}));}
+            app.leaves=vec!["p".into(),"q".into()];
             app.composer_command(&json!({"panel":"q","row":"c","action":"edit","text":"four"}),&json!({"panel_view":"p"}));
             if maximum.is_none() {assert!(!app.pstate.contains_key("q"));}
             else {assert_eq!(app.pstate["q"].composers["c"].editor.string(),if maximum==Some(3){""}else{"four"});}
+        }
+    }
+
+    #[tokio::test]
+    async fn popup_edit_uses_the_displayed_input_for_declared_view_and_popup_key() {
+        for target in ["q","@popup"] {
+            let (mut app,_) = app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{
+                "view/p":{"value":{"kind":"panel","items":[]}},
+                "view/q":{"value":{"kind":"panel","items":[{"type":"composer","id":"c","command":"fixture.queue"}]}}
+            }}));
+            app.leaves=vec!["p".into()];
+            app.overlay=Some(Overlay::Popup {view:"q".into(),width:70,ctx:json!({})});
+            app.composer_command(&json!({"panel":"@popup","row":"c"}),&json!({"panel_view":"q"}));
+            app.composer_command(&json!({"panel":target,"row":"c","action":"edit","text":"popup draft"}),&json!({"panel":"@popup","panel_view":"q"}));
+            assert_eq!(app.pstate["@popup"].composers["c"].editor.string(),"popup draft");
+            assert!(!app.pstate.contains_key("q"));
+            assert!(matches!(&app.overlay,Some(Overlay::Popup{view,..}) if view=="q"));
+            app.on_event(Event::Key(KeyEvent::new(KeyCode::Char('x'),KeyModifiers::NONE)));
+            assert_eq!(app.pstate["@popup"].composers["c"].editor.string(),"popup draftx");
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_popup_edit_transfers_keyboard_focus_only_after_success() {
+        for newer in [false,true] {
+            let (mut app,_) = app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{
+                "view/p":{"value":{"kind":"panel","items":[{"type":"composer","id":"c","command":"fixture.queue"}]}},
+                "view/queue":{"value":{"kind":"panel","items":[{"text":"Edit","command":"agents.send_edit"}]}}
+            }}));
+            app.leaves=vec!["p".into()];
+            app.composer_command(&json!({"panel":"p","row":"c"}),&json!({}));
+            if newer {app.pstate.get_mut("p").unwrap().composers.get_mut("c").unwrap().editor.insert("newer");}
+            app.overlay=Some(Overlay::Popup {view:"queue".into(),width:70,ctx:json!({})});
+            app.on_msg(Msg::CommandReply {connection:app.connection,name:"agents.send_edit".into(),ctx:json!({"panel":"@popup","panel_view":"queue"}),composer:None,
+                result:Ok(json!({"client":{"composer":{"panel":"p","row":"c","action":"edit","text":"restored"}}}))});
+            assert_eq!(app.pstate["p"].composers["c"].editor.string(),if newer {"newer"}else{"restored"});
+            if newer {assert!(matches!(app.overlay,Some(Overlay::Popup{..})));}
+            else {
+                assert!(app.overlay.is_none());
+                app.on_event(Event::Key(KeyEvent::new(KeyCode::Char('x'),KeyModifiers::NONE)));
+                assert_eq!(app.pstate["p"].composers["c"].editor.string(),"restoredx");
+            }
         }
     }
 
@@ -7720,6 +7789,7 @@ mod tests {
             let row=json!({"type":"composer","id":"c","command":"fixture.queue","clear_on_submit":true});
             app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[row]}}}}));
             app.composer_command(&json!({"panel":"p"}),&json!({}));
+            app.leaves=vec!["p".into()];
             let c=app.pstate.get_mut("p").unwrap().composers.get_mut("c").unwrap();
             c.send_id=1;c.editor.insert("A");c.begin_send(&row).unwrap();
             c.send_id=2;c.editor.insert("B");c.begin_send(&row).unwrap();

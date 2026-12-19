@@ -47,6 +47,57 @@ class QueueReview(queue_tests.SendQueueTests):
         action = self.core.live[reply['client']['popup']['view']]['items'][-1]
         self.assertEqual(action['args']['selected_resource'], 'r2')
 
+    def test_acknowledged_command_with_unknown_state_evidence_is_not_reported_handled(self):
+        record = self.agents.send_queue.admit(self.resource, '/new_session', 'start')
+        self.agents.send_queue.set_operation(record, 'command-fixture')
+        entities = {('_control', 'command-fixture'): (1, {'command': 'new_session', 'native_success': True,
+                    'source_epoch': 'e1', 'outcome': 'unknown', 'value_evidence': 'unknown'})}
+        self.agents.send_queue.reconcile(self.resource, entities, True)
+        self.assertEqual(record['stage'], 'unknown')
+
+    def test_stale_actions_preserve_an_old_uncertain_delivery(self):
+        for action in ('send_retry', 'send_edit', 'send_choose', 'send_cancel'):
+            for target in ('epoch', 'rebind', 'unbound', 'retired'):
+                for stage in ('unknown', 'admitted', 'queued'):
+                    with self.subTest(action=action, target=target, stage=stage):
+                        self.setUp()
+                        reply = self.agents.compose(self.args())
+                        record = self.agents.send_queue.records[reply['delivery']]
+                        self.agents.send_queue.update(record, stage)
+                        args = {'resource': 'r2', 'delivery': reply['delivery'], 'mode': 'boundary', 'caps_rev': 7}
+                        if target in ('rebind', 'unbound'):
+                            self.core.resources['r8'] = copy.deepcopy(self.resource)
+                            self.core.resources['r8']['id'] = 'r8'
+                            self.core.entries['view/alias'] = {'version': 1, 'value': {
+                                'owner': 'agents', 'kind': 'panel', 'agent_binding': True,
+                                'resource': 'r8' if target == 'rebind' else None}}
+                            args['context'] = {'view': 'alias', 'resource': 'r8', 'resource_kind': 'agent'}
+                        elif target == 'retired':
+                            del self.core.resources['r2']
+                        else:
+                            self.resource['data']['agent']['epoch'] = 'e2'
+                        before = copy.deepcopy(record)
+                        self.core.calls.clear()
+                        with self.assertRaises(VqroError) as error:
+                            self.core.handlers['agents.' + action](args)
+                        self.assertEqual(record, before)
+                        self.assertEqual(error.exception.kind, 'stale')
+                        self.assertEqual(str(error.exception), 'this entry changed; nothing was sent or changed')
+                        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+
+    def test_consumed_mode_and_cancel_actions_refuse_without_rewriting_the_entry(self):
+        self.resource['data']['agent']['state'] = 'running'
+        self.agents.compose(self.args())
+        choice = next(action['args'] for action in self.queue()[0]['actions'] if action.get('args', {}).get('mode') == 'boundary')
+        record = self.agents.send_queue.records[choice['delivery']]
+        self.agents.send_queue.update(record, 'admitted')
+        before = copy.deepcopy(record)
+        for command in ('send_choose', 'send_cancel'):
+            with self.assertRaises(VqroError) as error:
+                self.core.handlers['agents.' + command](choice)
+            self.assertEqual(str(error.exception), 'this entry changed; nothing was sent or changed')
+            self.assertEqual(record, before)
+
     def test_stale_mode_consent_cannot_send_and_republishes_current_choices(self):
         self.resource['data']['agent']['state'] = 'running'
         self.agents.compose(self.args())

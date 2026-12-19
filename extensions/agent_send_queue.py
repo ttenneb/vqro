@@ -28,6 +28,14 @@ def size(value):
     return len(json.dumps(value, ensure_ascii=False).encode())
 
 
+def control_stage(value):
+    # An operation ACK can coexist with failed state readback; it does not prove the requested change.
+    if value.get('outcome') in ('unknown', 'indeterminate') or value.get('value_evidence') == 'unknown':
+        return 'unknown'
+    return ('handled' if value.get('native_success') is True else
+            'rejected' if value.get('native_success') is False or value.get('outcome') == 'rejected' else 'unknown')
+
+
 class SendQueue:
     def __init__(self, live, entries):
         self.records, self.pruned = {}, {}
@@ -116,8 +124,7 @@ class SendQueue:
             if (isinstance(control, dict) and isinstance(record.get('epoch'), str)
                     and control.get('source_epoch') == record['epoch']
                     and record.get('incarnation') in (None, resource.get('incarnation'))):
-                self.update(record, 'handled' if control.get('native_success') is True else
-                            'rejected' if control.get('native_success') is False or control.get('outcome') == 'rejected' else 'unknown')
+                self.update(record, control_stage(control))
             if not self.matches(record, resource) or resource.get('available') is False:
                 if record['stage'] == 'choosing' and not self.matches(record, resource):
                     self.update(record, 'cancelled', 'target session changed; nothing sent')
@@ -135,8 +142,7 @@ class SendQueue:
             if record['echoed']:
                 self.update(record, 'inserted')  # Exact adapter-proved linkage, never text resemblance.
             if isinstance(control, dict):
-                self.update(record, 'handled' if control.get('native_success') is True else
-                            'rejected' if control.get('native_success') is False or control.get('outcome') == 'rejected' else 'unknown')
+                self.update(record, control_stage(control))
 
     def export(self, rid):
         return [copy.deepcopy(value) for value in self.records.values() if value['resource'] == rid]

@@ -1903,8 +1903,10 @@ New row types, components and view kinds are progressive enhancements: every cli
   `edit {text}` (copy text into an empty input and focus it, no send), `recover {submission?}` (explicitly edit
   a queue-first submission whose admission reply was not confirmed; omitted id opens its local chooser),
   `forget {submission}` (discard only that recovery copy, never cancel/retry input). Edit/recover refuse to replace a nonempty
-  newer draft, a closed input or text over its limit. A command can return the same arguments in
-  `client.composer` as a reply hint; it acts only in the invoking client and grants no authority. Bindings use
+  newer draft, a closed input or text over its limit. TUI/OpenTUI resolve a popup's declared view or `@popup`
+  to its displayed input state, not an invisible second editor. Successful Edit/recover transfers keyboard
+  focus to that input (leaving a history popup for a pane); refusal leaves existing drafts and overlays alone.
+  A command can return the same arguments in `client.composer` as a reply hint; it acts only in the invoking client and grants no authority. Bindings use
   send (for example, send as steer).
 - While typing in a composer every key edits the draft: `/`, `[`, `]` and Tab-to-detail are text, not panel keys.
   `follow` tracks the last selectable list row, never toolbar or `pin: "bottom"` rows; a selection on a pinned row

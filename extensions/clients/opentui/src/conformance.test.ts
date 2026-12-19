@@ -932,6 +932,40 @@ test("explicit composer Edit uses the target panel content, limit and lifetime",
   }
 });
 
+test("popup Edit resolves both declared view and popup key into the displayed input", async () => {
+  mockRenderer();const {App}=await import("./app");
+  for(const panel of ["q","@popup"]) {
+    const a=new App({requestRender(){}} as any,{} as any,"unused");
+    a.ws.entries.set("view/p",{kind:"panel",items:[]});
+    a.ws.entries.set("view/q",{kind:"panel",items:[{type:"composer",id:"c",command:"fixture.queue"}]});
+    a.leaves=[{view:"p"}] as any;a.overlay={kind:"popup",view:"q",width:70,ctx:{}};
+    a.composerCommand({panel:"@popup",row:"c",action:"focus"},{panel_view:"q"});
+    a.composerCommand({panel,row:"c",action:"edit",text:"popup draft"},{panel:"@popup",panel_view:"q"});
+    expect(a.state("@popup").composers.get("c")!.editor.string()).toBe("popup draft");
+    expect(a.pstate.get("q")?.composers.size ?? 0).toBe(0);
+    expect(a.overlay?.kind).toBe("popup");
+    a.onKey({name:"x",sequence:"x"} as any);
+    expect(a.state("@popup").composers.get("c")!.editor.string()).toBe("popup draftx");
+  }
+});
+
+test("Edit from queue history transfers keyboard focus only after successful input restoration", async () => {
+  mockRenderer();const {App}=await import("./app");
+  for(const newer of [false,true]) {
+    const a=new App({requestRender(){}} as any,{} as any,"unused");
+    a.ws.entries.set("view/p",{kind:"panel",items:[{type:"composer",id:"c",command:"fixture.queue"}]});
+    a.ws.entries.set("view/queue",{kind:"panel",items:[{text:"Edit",command:"agents.send_edit"}]});
+    a.leaves=[{view:"p",path:[]}] as any;a.composerCommand({panel:"p",row:"c"},{});
+    if(newer)a.state("p").composers.get("c")!.editor.insert("newer");
+    a.overlay={kind:"popup",view:"queue",width:70,ctx:{}};
+    a.peer={call:async()=>({client:{composer:{panel:"p",row:"c",action:"edit",text:"restored"}}})} as any;
+    await a.run("agents.send_edit",{}, {panel:"@popup",panel_view:"queue"});
+    expect(a.state("p").composers.get("c")!.editor.string()).toBe(newer ? "newer" : "restored");
+    expect(a.overlay?.kind ?? null).toBe(newer ? "popup" : null);
+    if(!newer) {a.onKey({name:"x",sequence:"x"} as any);expect(a.state("p").composers.get("c")!.editor.string()).toBe("restoredx");}
+  }
+});
+
 test("crowded message statuses never hide the composer controls in a short pane", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");
