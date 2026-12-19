@@ -125,11 +125,12 @@ root (or its explicit `VQRO_BRIDGE_TIMING_DIR` override via `logs --state-dir`).
 fetches nor copies its log. Size retention is bounded but historical Pi stderr
 that was never persisted cannot be recovered by the reader.
 
-The new recorder and bridge files enforce user-only permissions. The older
-`client-timing.log` sink still follows the process umask: it is metadata-only, but
-its file permissions are not independently tightened by this batch. Keep its state
-root private. Moving that sink to the shared safe-file mechanism is a follow-up;
-the reader does not change permissions or imply that legacy policy is fixed.
+The recorder, `bridge-timing.log` and `client-timing.log` all write through the same
+shared safe-file mechanism (`src/diagnostic_files.rs`): one verified private directory
+handle, no symlink or reparse-point following, user-only creation, and existing
+permissions only ever tightened (an older umask-created `client-timing.log` becomes
+0600 on its next write). A group- or world-writable state directory is refused, not
+repaired. The reader itself never changes permissions.
 
 ## Basic trial friction recipe
 

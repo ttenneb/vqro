@@ -140,6 +140,31 @@ fn client_log_reuses_existing_rotation_without_renaming_the_core_log() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn client_log_is_user_only_and_refuses_a_linked_destination() {
+    use std::os::unix::fs::{PermissionsExt,symlink};
+    let root=tempfile::tempdir().unwrap();let state=root.path().join("state");
+    std::fs::create_dir(&state).unwrap();std::fs::set_permissions(&state,std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path=state.join("client-timing.log");
+    // A legacy umask-created log is tightened (bits only removed), never broadened.
+    std::fs::write(&path,b"older line\n").unwrap();std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o644)).unwrap();
+    write_client(&path,"vqro: slow_send_client fixture").unwrap();
+    for file in [path.clone(),state.join("client-timing.log.lock")] {
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode()&0o777,0o600,"{}",file.display());
+    }
+    assert_eq!(std::fs::read(&path).unwrap(),b"older line\nvqro: slow_send_client fixture\n");
+    // A linked active log is refused; its target is never written.
+    let target=root.path().join("elsewhere.log");std::fs::write(&target,b"target").unwrap();
+    std::fs::remove_file(&path).unwrap();symlink(&target,&path).unwrap();
+    assert!(write_client(&path,"vqro: slow_send_client fixture").is_err());
+    assert_eq!(std::fs::read(&target).unwrap(),b"target");
+    // A group-writable state directory is refused rather than repaired.
+    std::fs::remove_file(&path).unwrap();std::fs::set_permissions(&state,std::fs::Permissions::from_mode(0o770)).unwrap();
+    assert!(write_client(&path,"vqro: slow_send_client fixture").is_err());
+    assert!(!path.exists());
+}
+
 #[test]
 fn bridge_directory_swap_keeps_all_operations_on_the_verified_directory() {
     let root=tempfile::tempdir().unwrap();let selected=root.path().join("selected");std::fs::create_dir(&selected).unwrap();

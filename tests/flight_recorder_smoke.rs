@@ -347,6 +347,7 @@ async fn integrated_core_cli_privacy_and_legacy_smoke() {
         if name.starts_with("events.jsonl")
             || name == ".events.lock"
             || name.starts_with("bridge-timing.log")
+            || name.starts_with("client-timing.log")
         {
             assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         }
@@ -354,6 +355,6 @@ async fn integrated_core_cli_privacy_and_legacy_smoke() {
     assert_eq!(
         root.path().metadata().unwrap().permissions().mode() & 0o077,
         0,
-        "legacy outputs stay in a private root, not reclassified as explicit 0600"
+        "other outputs stay in a private root"
     );
 }

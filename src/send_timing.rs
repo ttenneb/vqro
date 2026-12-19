@@ -69,7 +69,7 @@ impl Sink {
         #[cfg(not(test))]
         let mut warned=false;
         #[cfg(not(test))]
-        let mut bridge=None;
+        let mut directory=None;
         #[cfg(not(test))]
         Self::spawn(move |line| {
             // Resolve on this execution host, on the detached worker. A core-host state override
@@ -81,13 +81,14 @@ impl Sink {
                     .map(|p|p.join("bridge-timing.log")),
             };
             let Some(path) = path else { return Ok(()); };
-            let result=match layer {
-                Layer::Client=>write_client(&path,line),
-                Layer::Pi=>(|| {
-                    if bridge.is_none(){bridge=Some(private_file::Directory::new(&path)?);}
-                    write_bridge_directory(bridge.as_ref().unwrap(),line)
-                })(),
-            };
+            // Both sinks bind to one verified private directory handle (src/diagnostic_files.rs).
+            let result=(|| {
+                if directory.is_none(){directory=Some(match layer {
+                    Layer::Client=>private_file::Directory::client(&path)?,
+                    Layer::Pi=>private_file::Directory::new(&path)?,
+                });}
+                write_bridge_directory(directory.as_ref().unwrap(),line)
+            })();
             if matches!(layer,Layer::Pi) && !warned && result.is_err() {
                 // One fixed warning on this detached worker, never path/exception contents or a timing tee.
                 warned=true;eprintln!("vqro: bridge timing unavailable; diagnostic path or storage refused");
@@ -96,12 +97,9 @@ impl Sink {
         })
     }
 }
+#[cfg(test)]
 fn write_client(path:&std::path::Path,line:&str)->std::io::Result<()> {
-    // Like the existing hook/store file-lock convention, a stable lock file fences separate processes even
-    // when the data file is rotated. ext_log's existing process mutex still serializes in-process appends.
-    let lock=std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("log.lock"))?;
-    lock.lock()?;
-    crate::ext_log::append(path,format!("{line}\n").as_bytes())
+    write_bridge_directory(&private_file::Directory::client(path)?,line)
 }
 #[cfg(test)]
 fn write_bridge(path:&std::path::Path,line:&str)->std::io::Result<()> {write_bridge_after_prepare(path,line,||{})}
@@ -109,6 +107,8 @@ fn write_bridge(path:&std::path::Path,line:&str)->std::io::Result<()> {write_bri
 fn write_bridge_after_prepare(path:&std::path::Path,line:&str,prepared:impl FnOnce())->std::io::Result<()> {
     let directory=private_file::Directory::new(path)?;prepared();write_bridge_directory(&directory,line)
 }
+/// A stable lock file fences separate processes even when the data file is rotated; ext_log's
+/// process mutex still serializes in-process appends. Used by both the client and bridge logs.
 fn write_bridge_directory(directory:&private_file::Directory,line:&str)->std::io::Result<()> {
     directory.validate()?;
     let lock=directory.lock_file()?;lock.lock()?;
