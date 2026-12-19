@@ -1,249 +1,566 @@
-"""Event-driven launch completion. Events wake callers; they never run effects.
+"""Caller-owned launch completion; events signal, one worker maintains locators.
 
-Only a live command callback performs setup. A later explicit finish call has
-its own caller authority, never a copied or retained invocation proof.
+Neither recovery nor the worker can spawn, initialize routes/sessions or prompt.
+Only a live, authorized command callback can consume the in-memory setup record.
 """
 import collections
+import contextlib
 import copy
 import threading
 import time
+import weakref
 
 from vqro_ext import VqroError
 
 PREFIX = 'doc/agent-launch/pending/'
 IDENTITY = ('id', 'provider', 'instance', 'backend_ref', 'incarnation')
 LIMIT = 128
-# Leave time to serialize/send the command reply, not a readiness timeout.
-REPLY_MARGIN = 0.25
+REPLY_MARGIN = 0.25  # serialize/send the reply, not a readiness timeout
+SETUP_RESERVE = 10.0  # Codex session's existing 8 s fence plus route/view/record work
+JOURNAL_LIMIT = 256
 
 
 def identity(resource):
     return {key: resource.get(key) for key in IDENTITY}
 
 
+def command_deadline(ext):
+    if hasattr(ext, 'command_deadline'):
+        value = ext.command_deadline(default_ms=30000)
+        if value is not None:
+            return value
+    # Older SDK/core compatibility: assume the documented default, never an
+    # unlimited callback. The current SDK anchors this fallback at receipt.
+    return time.monotonic() + 30
+
+
+def rpc_budget(ext, deadline, cancel=None):
+    budget = getattr(ext.vqro, 'budget', None)
+    return budget(deadline - REPLY_MARGIN, cancel=cancel) if budget else contextlib.nullcontext()
+
+
 def install(ext):
-    """Called before Extension.run(), so the setup-only command is registered."""
     if not hasattr(ext, '_agent_launches'):
         ext._agent_launches = Launches(ext)
     return ext._agent_launches
 
 
+def locator(value, host):
+    if not isinstance(value, dict) or not isinstance(value.get('host'), dict):
+        return None
+    launcher, command = value.get('launcher'), value.get('command')
+    if (not isinstance(launcher, str) or not launcher or len(launcher) > 128
+            or command != launcher + '.finish_launch' or value['host'].get('id') != host):
+        return None
+    return {'launcher': launcher, 'command': command, 'host': identity(value['host'])}
+
+
+def remember(ext, kind='missed', data=None):
+    """Bounded, untrusted routing hints survive locator cleanup in this lifetime.
+
+    Every dispatch still verifies the CURRENT core command owner. A cache hit is
+    never authority and cannot reconstruct a launcher's missing callbacks.
+    """
+    if kind not in ('entries', 'missed'):
+        return
+    with ext.cache_lock:
+        cache = ext.__dict__.setdefault('_launch_addresses', collections.OrderedDict())
+        rows = ((change['key'], change.get('value')) for change in (data or {}).get('changes', [])) if kind == 'entries' else (
+            (key, entry.get('value')) for key, entry in ext.entries.items())
+        for key, value in rows:
+            if key.startswith(PREFIX) and value is not None:
+                host = key[len(PREFIX):]
+                address = locator(value, host)
+                if address is not None:
+                    cache[host] = address
+                    cache.move_to_end(host)
+                    while len(cache) > LIMIT:
+                        cache.popitem(last=False)
+
+
 def finish(ext, args):
-    """Generic agents.finish_launch dispatcher; no runtime-specific knowledge."""
     host = args.get('host')
     if not isinstance(host, str) or not host or len(host) > 256:
         raise VqroError('finish_launch needs a host resource id', 'invalid')
-    row = ext.vqro.call('workspace.get', {'key': PREFIX + host})
-    value = row.get('value') if isinstance(row, dict) else None
-    value = value if isinstance(value, dict) else {}
-    stored_host = value.get('host') if isinstance(value.get('host'), dict) else {}
-    launcher, command = value.get('launcher'), value.get('command')
-    if (not isinstance(launcher, str) or not launcher or len(launcher) > 128
-            or command != launcher + '.finish_launch' or stored_host.get('id') != host):
-        rows = ext.vqro.call('resource.list', {'id': host}).get('resources', [])
-        current = next((resource for resource in rows if resource.get('id') == host), None)
-        state = 'ended' if current and current.get('state') == 'finished' else 'unknown'
-        notice = ('Host ' + host + ' has ended; nothing was set up.' if state == 'ended'
-                  else 'Unknown launch host ' + host + '; no launch record is available; nothing was set up.')
-        ext.notify(notice, 'warn')
-        return {'host': host, 'ready': False, 'state': state, 'notice': notice}
-    try:
+    deadline = command_deadline(ext)
+    if deadline - time.monotonic() <= REPLY_MARGIN:
+        return {'host': host, 'ready': False, 'state': 'starting',
+                'notice': 'Callback budget exhausted; no completion was attempted.'}
+    with rpc_budget(ext, deadline):
+        row = ext.vqro.call('workspace.get', {'key': PREFIX + host})
+        if row is not None:
+            address = locator(row.get('value') if isinstance(row, dict) else None, host)
+            if address is None:
+                raise VqroError('launch setup address is malformed; nothing invoked', 'forbidden')
+        else:
+            with ext.cache_lock:
+                address = copy.deepcopy(ext.__dict__.get('_launch_addresses', {}).get(host))
+        if address is None and isinstance(args.get('launcher'), str):
+            # An optional locator hint is no more trusted than the ordinary row.
+            # It still goes through the CURRENT core ownership check below; the
+            # genuine handler alone can authorize/claim its in-memory record.
+            hint = args['launcher']
+            address = locator({'launcher': hint, 'command': hint + '.finish_launch', 'host': {'id': host}}, host)
+        if address is None:
+            rows = ext.vqro.call('resource.list', {'id': host}).get('resources', [])
+            current = next((row for row in rows if row.get('id') == host), None)
+            state = 'ended' if current and current.get('state') == 'finished' else 'unknown'
+            return {'host': host, 'ready': False, 'state': state,
+                    'notice': ('Host ' + host + ' has ended; nothing was set up by this call.' if state == 'ended' else
+                               'No launch record for ' + host + ' is available; nothing was set up by this call.')}
+        command, launcher = address['command'], address['launcher']
+        rows = ext.vqro.call('command.list', {'paged': True, 'name': command, 'limit': 1, 'summary': True}).get('commands', [])
+        registered = next((row for row in rows if row.get('name') == command), None)
+        if registered is None or registered.get('owner') != 'ext:' + launcher:
+            raise VqroError('launch setup command is not registered to its recorded launcher; nothing invoked', 'forbidden')
+        if registered.get('available') is False:
+            return {'host': host, 'ready': False, 'state': 'unavailable',
+                    'notice': 'The launcher ' + launcher + ' is unavailable; nothing was set up by this call.'}
+        with ext.cache_lock:
+            cache = ext.__dict__.setdefault('_launch_addresses', collections.OrderedDict())
+            cache[host] = address
+            cache.move_to_end(host)
+            while len(cache) > LIMIT:
+                cache.popitem(last=False)
         return ext.invoke(command, {'host': host})
-    except VqroError as error:
-        if error.kind not in ('not_found', 'unavailable', 'disconnected'):
-            raise
-        notice = 'The launcher ' + launcher + ' for ' + host + ' is unavailable; nothing was set up by this call.'
-        ext.notify(notice, 'warn')
-        return {'host': host, 'ready': False, 'state': 'unavailable', 'notice': notice}
 
 
 class Launches:
     def __init__(self, ext):
-        self.ext = ext
-        self.command = ext.name + '.finish_launch'
+        self.ext, self.command = ext, ext.name + '.finish_launch'
         self.changed = threading.Condition()
-        self.records = collections.OrderedDict()
-        self.reserved = 0
-        self.removed = set()
-        ext.command(self.command, 'Finish setup for an observed launch host (host); never spawn or send a prompt')(self.finish)
+        self.records, self.completed = collections.OrderedDict(), collections.OrderedDict()
+        self.tickets = set()
+        self.retiring, self.index_pending, self.index_confirmed, self.index_gone = set(), set(), set(), set()
+        self.serial = self.snapshot_generation = self.journal_floor = 0
+        self.removals = collections.deque(maxlen=JOURNAL_LIMIT)
+        self.work_generation = 0
+        self.wake = threading.Event()
+        ext.command(self.command, 'Finish your observed launch (host); never spawn or send a prompt')(self.finish)
         ext.on_event(self.event)
+        # The idle worker holds no strong reference to an abandoned test facade.
+        weakref.finalize(self, self.wake.set)
+        threading.Thread(target=self._worker, args=(weakref.ref(self), self.wake), daemon=True,
+                         name='launch-locators-' + ext.name).start()
+        self.wake.set()  # reconcile previous-lifetime rows using positive facts only
+
+    @staticmethod
+    def _worker(reference, wake):
+        while True:
+            wake.wait()
+            wake.clear()
+            manager = reference()
+            if manager is None:
+                return
+            try:
+                manager.reconcile()
+            except Exception as error:
+                # No timer/retry loop and no native effect: a subsequent resource,
+                # provider or index event provides the next reconciliation chance.
+                log = getattr(manager.ext, 'log', lambda *_: None)
+                log('launch locator reconciliation unconfirmed:', getattr(error, 'kind', 'extension'))
+            finally:
+                del manager
 
     def event(self, kind, data):
-        if kind not in ('resource', 'resource.removed', 'missed'):
+        if kind not in ('resource', 'resource.removed', 'provider', 'entries', 'missed'):
             return
-        # SDK listeners run after cache adoption and outside cache_lock. Never
-        # call the core or perform setup on that serial notification thread.
+        if kind == 'entries' and not any(row.get('key', '').startswith(PREFIX) for row in data.get('changes', [])):
+            return
+        # Only bounded admission knowledge/signals here. RPC, retirement and
+        # durable cleanup stay on the worker, never the serial event thread.
         with self.changed:
+            self.serial += 1
             if kind == 'resource.removed':
-                self.removed.add(data['id'])
-                # Keep pre-reply removals too: a very short-lived host can end
-                # before its observed spawn reply reaches the command worker.
-                if len(self.removed) > LIMIT * 2:
-                    self.removed.intersection_update(self.records)
-            elif kind == 'missed':
-                with self.ext.cache_lock:
-                    self.removed.update(host for host in self.records if host not in self.ext.resources)
+                if len(self.removals) == self.removals.maxlen:
+                    self.journal_floor = self.removals[0][0]
+                self.removals.append((self.serial, data['id']))
+            if kind == 'missed':
+                self.snapshot_generation += 1
+            if kind == 'entries':
+                self.index_gone.update(row['key'][len(PREFIX):] for row in data.get('changes', [])
+                                       if row.get('key', '').startswith(PREFIX) and row.get('value') is None
+                                       and row['key'][len(PREFIX):] in (self.index_pending | self.retiring))
+            self.work_generation += 1
             self.changed.notify_all()
+        self.wake.set()
+
+    def addresses(self):
+        with self.ext.cache_lock:
+            return {key[len(PREFIX):]: (copy.deepcopy(entry), locator(entry.get('value'), key[len(PREFIX):]))
+                    for key, entry in self.ext.entries.items() if key.startswith(PREFIX)
+                    and isinstance(entry.get('value'), dict) and entry['value'].get('launcher') == self.ext.name}
 
     def reserve(self):
         with self.changed:
-            # Bound retained callbacks/results. Never evict an unfinished launch.
-            while len(self.records) + self.reserved >= LIMIT:
-                old = next((host for host, record in self.records.items() if record['stage'] != 'waiting'
-                            and record['stage'] != 'setting_up'), None)
-                if old is None:
-                    raise VqroError('unfinished launch limit; finish existing launches first; nothing spawned', 'overloaded')
-                del self.records[old]
-                self.removed.discard(old)
-            self.reserved += 1
+            durable = set(self.addresses())
+            if len(durable | set(self.records) | self.retiring) + len(self.tickets) >= LIMIT:
+                raise VqroError('unfinished launch/index capacity; wait for lifecycle cleanup; nothing spawned', 'overloaded')
+            caller = self.ext.caller() or {}
+            ticket = (self.serial, self.snapshot_generation, object(), caller.get('principal'), caller.get('initiator'))
+            self.tickets.add(ticket)
+            return ticket
 
-    def cancel_reservation(self):
+    def cancel_reservation(self, ticket):
         with self.changed:
-            self.reserved -= 1
+            self.tickets.discard(ticket)
 
-    def add(self, spawned, complete, failure):
+    def add(self, spawned, complete, failure, *, ticket, deadline, outcome):
         host = spawned['id']
         with self.changed:
-            self.reserved -= 1
-            record = {'host': copy.deepcopy(spawned), 'stage': 'waiting', 'callback_active': True,
-                      'complete': complete, 'failure': failure}
+            self.tickets.discard(ticket)
+            if host in self.records or host in self.completed:
+                raise VqroError('host already has launch setup state; inspect it, never replay launch', 'indeterminate')
+            record = {'host': copy.deepcopy(spawned), 'principal': ticket[3], 'initiator': ticket[4], 'stage': 'waiting',
+                      'callback_active': True, 'complete': complete, 'failure': failure, 'deadline': deadline,
+                      'outcome': outcome, 'cancel': threading.Event(), 'terminal': None, 'notification': None,
+                      'ticket_serial': ticket[0], 'snapshot_generation': ticket[1], 'probed_generation': -1,
+                      'uncertain': ticket[0] < self.journal_floor or ticket[1] != self.snapshot_generation,
+                      'observation_error': None, 'observed_host': copy.deepcopy(spawned), 'progress': {}}
+            if any(rid == host for _, rid in self.removals):
+                record['terminal'] = 'ended'
+                record['cancel'].set()
             self.records[host] = record
-        # Publish the dispatch address while the ORIGINAL callback is live, before
-        # waiting. This is a locator, not authority: only the launcher's exact
-        # in-memory host/incarnation record can select any setup callbacks.
-        value = {'host': identity(spawned), 'launcher': self.ext.name, 'command': self.command}
-        try:
-            self.ext.apply([{'op': 'set', 'key': PREFIX + host, 'expect': 0, 'value': value}], 'agent launch: setup address')
-        except VqroError as error:
-            record['index_error'] = error.kind
-            self.ext.notify('Launch ' + host + ' exists; finish address unconfirmed (' + error.kind + '); '
-                            'use ' + self.command + ' with this host if agents.finish_launch is unavailable. Never replay launch.', 'warn')
+            self.work_generation += 1
+        self.wake.set()
         return record
 
-    def observe(self, record, host, agents):
-        expected = record['host']
-        if host is None:
+    @staticmethod
+    def host_state(expected, current):
+        if current is None:
+            return 'ended'
+        if identity(current) != identity(expected):
+            return 'replaced'
+        if current.get('state') == 'finished':
+            return 'ended'
+        if current.get('available') is False:
+            return 'unavailable'
+        return 'live'
+
+    def _archive(self, record, answer):
+        host = record['host']['id']
+        self.records.pop(host, None)
+        self.retiring.add(host)
+        self.completed[host] = {'host': copy.deepcopy(record['host']), 'principal': record['principal'], 'initiator': record['initiator'],
+                                'stage': record['stage'], 'terminal': record['terminal'], 'answer': copy.deepcopy(answer)}
+        self.completed.move_to_end(host)
+        while len(self.completed) > LIMIT:
+            self.completed.popitem(last=False)
+
+    def reconcile(self):
+        addresses = self.addresses()
+        with self.ext.cache_lock:
+            resources, providers = dict(self.ext.resources), copy.deepcopy(self.ext.providers)
+        probes = []
+        with self.changed:
+            generation = self.work_generation
+            self.index_pending.difference_update(self.index_gone)
+            self.index_confirmed.difference_update(self.index_gone)
+            self.retiring.difference_update(self.index_gone)
+            self.index_gone.clear()
+            for host, record in list(self.records.items()):
+                if record['snapshot_generation'] != self.snapshot_generation or record['ticket_serial'] < self.journal_floor:
+                    record['uncertain'] = True
+                if any(rid == host for _, rid in self.removals):
+                    record['terminal'] = 'ended'
+                current = resources.get(host)
+                if current is not None:
+                    state = self.host_state(record['host'], current)
+                    record['observed_host'] = copy.deepcopy(current)
+                    if state in ('ended', 'replaced'):
+                        record['terminal'] = state
+                    if state == 'unavailable':
+                        record['cancel'].set()
+                    elif record['stage'] == 'waiting' and not record['terminal']:
+                        record['cancel'].clear()
+                if record['terminal']:
+                    record['cancel'].set()
+                    record['stage'] = 'retired'
+                    self._archive(record, {'host': host, 'ready': False, 'state': record['terminal'],
+                                          'notice': 'Host ' + host + ' ' + record['terminal'] + '; setup was not replayed.'})
+                elif record['uncertain'] and record['probed_generation'] != generation:
+                    record['probed_generation'] = generation
+                    probes.append((record, self.snapshot_generation, self.journal_floor))
+            self.changed.notify_all()
+        for record, probe_snapshot, probe_floor in probes:
+            host = record['host']['id']
+            try:
+                rows = self.ext.vqro.call('resource.list', {'id': host}).get('resources', [])
+                current = next((row for row in rows if row.get('id') == host), None)
+                state = self.host_state(record['host'], current)
+                with self.changed:
+                    if host not in self.records:
+                        continue
+                    record['observed_host'] = copy.deepcopy(current)
+                    if (state == 'live' and (probe_snapshot != self.snapshot_generation or probe_floor != self.journal_floor)):
+                        continue  # newer recovery knowledge must get its own causal probe
+                    if any(rid == host for _, rid in self.removals):
+                        state = 'ended'
+                    record['uncertain'] = False
+                    record['snapshot_generation'] = self.snapshot_generation
+                    record['ticket_serial'] = self.serial
+                    record['observation_error'] = None
+                    if state in ('ended', 'replaced'):
+                        record['terminal'] = state
+                        record['cancel'].set()
+                        record['stage'] = 'retired'
+                        self._archive(record, {'host': host, 'ready': False, 'state': state,
+                                              'notice': 'Host ' + host + ' ' + state + '; setup was not replayed.'})
+                    self.changed.notify_all()
+            except VqroError as error:
+                with self.changed:
+                    record['observation_error'] = error.kind
+                    self.changed.notify_all()
+        # A successful publication can precede its cache event. Resolve cleanup
+        # with a causal key read, never mistake an older recovered cache for proof
+        # that a locator was deleted. Uncertain original sets are NOT resent.
+        with self.changed:
+            self.index_confirmed.update(host for host, (_, address) in addresses.items() if address is not None)
+            lagging = self.retiring & self.index_confirmed - set(addresses)
+        for host in lagging:
+            try:
+                row = self.ext.vqro.call('workspace.get', {'key': PREFIX + host})
+            except VqroError:
+                continue
+            if row is None:
+                with self.changed:
+                    self.retiring.discard(host)
+                    self.index_pending.discard(host)
+                    self.index_confirmed.discard(host)
+            else:
+                address = locator(row.get('value'), host)
+                if address is not None and address['launcher'] == self.ext.name:
+                    addresses[host] = (row, address)
+                else:
+                    # An unrelated newer edit is not our locator to erase.
+                    with self.changed:
+                        self.retiring.discard(host)
+                        self.index_pending.discard(host)
+                        self.index_confirmed.discard(host)
+        # Locators are ordinary metadata, not delegated authority. Publishing and
+        # deleting them autonomously cannot perform any route/session/native work.
+        with self.changed:
+            active = dict(self.records)
+            retiring = set(self.retiring)
+            unpublished = retiring - self.index_pending - set(addresses)
+            self.retiring.difference_update(unpublished)
+        ops = []
+        for host, (entry, address) in addresses.items():
+            current = resources.get(host)
+            provider = providers.get((address or {}).get('host', {}).get('provider'), {})
+            synced = provider.get('connected') is True and provider.get('synced') is True
+            stale = address is not None and (current is not None and self.host_state(address['host'], current) in ('ended', 'replaced')
+                                             or current is None and synced)
+            if host in retiring or (host not in active and stale):
+                ops.append({'op': 'delete', 'key': PREFIX + host, 'expect': entry['version']})
+        for host, record in active.items():
+            if host not in addresses and host not in self.index_pending and host not in retiring:
+                ops.append({'op': 'set', 'key': PREFIX + host, 'expect': 0,
+                            'value': {'host': identity(record['host']), 'launcher': self.ext.name, 'command': self.command,
+                                      'principal': record['principal'], 'initiator': record['initiator']}})
+        if ops:
+            more_ops = len(ops) > LIMIT
+            ops = ops[:LIMIT]
+            with self.changed:
+                self.index_pending.update(op['key'][len(PREFIX):] for op in ops if op['op'] == 'set')
+            try:
+                self.ext.apply(ops, 'agent launch: reconcile setup addresses')
+            except VqroError as error:
+                # Keep uncertain publication/cleanup in the bounded capacity
+                # ledger. In particular, never resend an uncertain set after a
+                # later absent read; its original commit may still arrive.
+                data = error.data if isinstance(error.data, dict) else {}
+                if error.kind == 'conflict' or data.get('outcome') == 'rejected' or data.get('sent') is False:
+                    rejected = {op['key'][len(PREFIX):] for op in ops if op['op'] == 'set'}
+                    with self.changed:
+                        self.index_pending.difference_update(rejected)
+                        self.retiring.difference_update(rejected - set(self.records) - set(addresses))
+                        self.changed.notify_all()
+            else:
+                with self.changed:
+                    deleted = {op['key'][len(PREFIX):] for op in ops if op['op'] == 'delete'}
+                    self.index_confirmed.update(op['key'][len(PREFIX):] for op in ops if op['op'] == 'set')
+                    self.index_confirmed.difference_update(deleted)
+                    self.index_pending.difference_update(deleted)
+                    self.retiring.difference_update(deleted)
+                    self.changed.notify_all()
+                if more_ops:
+                    self.wake.set()
+        with self.changed:
+            notices = [(record, record['notification']) for record in self.records.values()
+                       if record['notification'] and not record['callback_active'] and record['stage'] == 'waiting']
+            for record, _ in notices:
+                record['notification'] = None
+        for _, notice in notices:
+            self.ext.notify(notice, 'warn')
+        with self.changed:
+            self.changed.notify_all()
+
+    def state(self, record):
+        if record['terminal']:
+            return record['terminal'], None
+        if any(rid == record['host']['id'] for _, rid in self.removals):
             return 'ended', None
-        if identity(host) != identity(expected):
-            return 'replaced', None
-        if host.get('state') == 'finished':
-            return 'ended', None
-        if host.get('available') is False:
-            return 'unavailable', None
-        found = [row for row in agents if row.get('kind') == 'agent'
-                 and row.get('host') == expected['id'] and row.get('available')]
-        expected_agents = record.get('expected_agents')
-        if found and expected_agents is not None and len(found) != expected_agents:
+        if (record['uncertain'] or record['snapshot_generation'] != self.snapshot_generation
+                or record['ticket_serial'] < self.journal_floor):
+            return 'unknown', None
+        with self.ext.cache_lock:
+            current = self.ext.resources.get(record['host']['id'], record['observed_host'])
+            # A causal probe can prove absence after a recovered snapshot that
+            # predates admission. Never resurrect it from the creation receipt.
+            if record['observed_host'] is None:
+                current = None
+            elif current is not None:
+                record['observed_host'] = copy.deepcopy(current)
+            state = self.host_state(record['host'], current)
+            rows = list(self.ext.resources.values())
+        if state != 'live':
+            return state, None
+        found = [row for row in rows if row.get('kind') == 'agent' and row.get('host') == record['host']['id'] and row.get('available')]
+        if found and record.get('expected_agents') is not None and len(found) != record['expected_agents']:
             return 'ambiguous', None
         return ('ready', copy.deepcopy(found[0])) if found else ('starting', None)
 
+    def starting(self, record, *, registered=False, unknown=False):
+        host = record['host']['id']
+        observed = ('host observation is unavailable' if unknown else 'the agent registered, but setup has not started'
+                    if registered else 'the agent has not registered yet')
+        notice = ('starting: ' + observed + '; its request route and session are NOT set up yet; '
+                  'run agents.finish_launch {"host":"' + host + '"} when it appears')
+        # No RPC on this return path, even for Pi diagnostics/notifications. The
+        # worker publishes the locator/notice. The optional launcher hint lets
+        # the SAME registry-verified dispatcher work before that write is seen.
+        fields = record.get('starting_fields', lambda _: {})(record['observed_host'])
+        if fields.get('launch_error'):
+            notice += '; ' + fields['launch_error']['message']
+        notice += '; if its address is not available yet, include launcher:"' + self.ext.name + '" from finish_launch.args'
+        record['notification'] = notice
+        self.wake.set()
+        return {'host': host, 'outcome': record['outcome'], 'ready': False, 'state': 'starting', 'notice': notice, **fields,
+                'host_state': 'unknown' if unknown else 'observed',
+                'finish_launch': {'command': 'agents.finish_launch', 'args': {'host': host, 'launcher': self.ext.name}}}
+
     def wait(self, record):
         try:
-            return self._wait(record)
+            with rpc_budget(self.ext, record['deadline']):
+                with self.changed:
+                    while True:
+                        state, resource = self.state(record)
+                        if state not in ('starting', 'ready', 'unknown'):
+                            return record['failure'](state, record['observed_host'],
+                                report=record['deadline'] - time.monotonic() > REPLY_MARGIN + 1)
+                        left = record['deadline'] - REPLY_MARGIN - SETUP_RESERVE - time.monotonic()
+                        if left <= 0 or (state == 'unknown' and record['observation_error']):
+                            return self.starting(record, registered=state == 'ready', unknown=state == 'unknown')
+                        if state == 'ready':
+                            record['cancel'].clear()
+                            record['stage'] = 'setting_up'
+                            break
+                        self.changed.wait(left)
+                with rpc_budget(self.ext, record['deadline'], record['cancel']):
+                    return self.complete(record, resource, deferred=False)
         finally:
             with self.changed:
                 record['callback_active'] = False
-
-    def _wait(self, record):
-        # One scoped seed read covers a host that vanished before the spawn
-        # reply, including a missed/snapshot recovery before add(). Subsequent
-        # readiness/liveness waits are exclusively resource-event driven.
-        try:
-            rows = self.ext.vqro.call('resource.list', {'id': record['host']['id']}).get('resources', [])
-            current = next((row for row in rows if row.get('id') == record['host']['id']), None)
-            state, _ = self.observe(record, current, [])
-            if state not in ('starting', 'ready'):
-                record['stage'] = state
-                return record['failure'](state)
-        except VqroError:
-            pass  # Unknown read status is not a reason to replay spawn/setup.
-        # An older core's documented default must start at SDK receipt too,
-        # not after resource.spawn or the setup-address transaction completes.
-        deadline = self.ext.command_deadline(default_ms=30000) if hasattr(self.ext, 'command_deadline') else None
-        if deadline is None:
-            # Compatibility with an older SDK without command_deadline(); its
-            # core's documented default is 30 seconds, never an unlimited wait.
-            deadline = time.monotonic() + 30
-        with self.changed:
-            while True:
-                with self.ext.cache_lock:
-                    host = self.ext.resources.get(record['host']['id'], record['host'])
-                    if record['host']['id'] in self.removed:
-                        host = None
-                    state, resource = self.observe(record, host, self.ext.resources.values())
-                if state not in ('starting', 'ready'):
-                    record['stage'] = state
-                    return record['failure'](state)
-                left = deadline - REPLY_MARGIN - time.monotonic()
-                if left <= 0:
-                    return self.starting(record, registered=state == 'ready')
-                if state == 'ready':
-                    record['stage'] = 'setting_up'
-                    break
-                # Cache inspection and wait share this condition with the event
-                # listener: an event before/during admission cannot be lost.
-                self.changed.wait(left)
-        return self.complete(record, resource, deferred=False)
-
-    def starting(self, record, *, registered=False):
-        host = record['host']['id']
-        observation = 'the agent registered, but setup has not started' if registered else 'the agent has not registered yet'
-        notice = ('starting: ' + observation + '; its request route and session are NOT set up yet; '
-                  'run agents.finish_launch {"host":"' + host + '"} when it appears')
-        fields = record.get('starting_fields', lambda: {})()
-        if fields.get('launch_error'):
-            notice += '; ' + fields['launch_error']['message']
-        self.ext.notify(notice, 'warn')
-        return {'host': host, 'outcome': record['outcome'], 'ready': False, 'state': 'starting', 'notice': notice,
-                **fields, 'finish_launch': {'command': 'agents.finish_launch', 'args': {'host': host}}}
+            self.wake.set()
 
     def complete(self, record, resource, *, deferred):
         try:
             answer = record['complete'](resource, deferred=deferred)
-        except Exception:
-            # Effects may have happened. No second call may replay route/session
-            # setup even when the first callback failed or its receipt was lost.
+            if record['cancel'].is_set() or not answer.get('setup_confirmed', True):
+                raise VqroError('setup confirmation unavailable', 'unavailable')
+            record['stage'] = 'set_up'
+        except Exception as error:
+            record['stage'] = 'partial'
+            answer = {'host': record['host']['id'], 'agent': resource['id'], 'outcome': record['outcome'],
+                      'ready': False, 'setup_confirmed': False, 'state': 'partial',
+                      'notice': 'Setup cut short (' + str(getattr(error, 'kind', 'extension'))
+                                + '); some steps may have happened. No setup effect will be replayed.',
+                      **copy.deepcopy(record['progress'])}
             with self.changed:
-                record['stage'] = 'unconfirmed'
-            raise
+                self._archive(record, answer)
+            self.wake.set()
+            if not isinstance(error, VqroError) or error.kind not in ('timeout', 'unavailable', 'disconnected'):
+                raise
+            return answer
         with self.changed:
-            record['answer'] = copy.deepcopy(answer)
-            record['stage'] = 'set_up' if answer.get('setup_confirmed', True) else 'unconfirmed'
+            self._archive(record, answer)
+        self.wake.set()
+        return answer
+
+    def completed_reply(self, record, host, deadline):
+        answer = copy.deepcopy(record['answer'])
+        if deadline - time.monotonic() <= REPLY_MARGIN:
+            return dict(answer, ready=False, notice='Already attempted; callback budget exhausted before host status read.')
+        try:
+            with rpc_budget(self.ext, deadline):
+                rows = self.ext.vqro.call('resource.list', {'id': host}).get('resources', [])
+            current = next((row for row in rows if row.get('id') == host), None)
+        except VqroError:
+            return dict(answer, ready=False, notice='Already attempted; current host status is unconfirmed; nothing repeated.')
+        state = self.host_state(record['host'], current)
+        if state != 'live':
+            return dict(answer, ready=False, state=state, notice='Host ' + host + ' ' + state + '; nothing repeated.')
+        if record['stage'] == 'set_up':
+            answer.update(state='already_set_up', notice='already set up')
         return answer
 
     def finish(self, args):
         host = args.get('host')
         if not isinstance(host, str) or not host or len(host) > 256:
             raise VqroError('finish_launch needs a host resource id', 'invalid')
+        deadline = command_deadline(self.ext)
         with self.changed:
-            record = self.records.get(host)
+            record = self.records.get(host) or self.completed.get(host)
             if record is None:
-                notice = ('The launch record for ' + host + ' was lost when ' + self.ext.name
-                          + ' restarted or was retired; nothing was set up by this call.')
-                self.ext.notify(notice, 'warn')
-                return {'host': host, 'ready': False, 'state': 'lost', 'notice': notice}
-            if record['callback_active']:
-                return {'host': host, 'ready': False, 'state': 'starting',
-                        'notice': 'The original launch callback is still waiting or setting up; nothing repeated.'}
-        # One explicit read per finish call, never a polling loop or spawn. Do
-        # not trust a known-stale event cache to authorize a different host.
-        rows = self.ext.vqro.call('resource.list', {'id': host}).get('resources', [])
-        current = next((row for row in rows if row.get('id') == host), None)
-        observed_state, _ = self.observe(record, current, [])
-        agents = (self.ext.vqro.call('resource.list', {'host': host}).get('resources', [])
-                  if observed_state == 'starting' else [])
+                return {'host': host, 'ready': False, 'state': 'lost', 'notice': 'The launch record for ' + host
+                        + ' was lost when ' + self.ext.name + ' restarted or was retired; nothing was set up by this call.'}
+            caller = (self.ext.caller() or {}).get('principal')
+            original = record['principal']
+            if not caller or caller == 'undeclared' or (caller != self.ext.owner() and
+                    (not original or original == 'undeclared' or caller != original)):
+                raise VqroError('only the authenticated launching principal or workspace owner may finish this launch', 'forbidden')
+            completed = copy.deepcopy(record) if host in self.completed else None
+            if completed is None and (record['callback_active'] or record['stage'] == 'setting_up'):
+                return {'host': host, 'ready': False, 'state': 'setting_up', 'notice': 'The launch callback is still active; nothing repeated.'}
+            if completed is None and deadline - time.monotonic() < SETUP_RESERVE + REPLY_MARGIN:
+                return self.starting(record, unknown=record['uncertain'])
+        if completed is not None:
+            return self.completed_reply(completed, host, deadline)
         with self.changed:
-            state, resource = self.observe(record, current, agents)
-            if state not in ('starting', 'ready'):
-                return record['failure'](state)
-            stage = record['stage']
-            if stage == 'set_up':
-                return dict(copy.deepcopy(record['answer']), state='already_set_up', notice='already set up')
-            if stage != 'waiting':
-                notice = ('Setup is in progress; nothing repeated.' if stage == 'setting_up' else
-                          'Setup was already attempted but is unconfirmed; no setup effects were repeated.')
-                return {'host': host, 'ready': False, 'state': stage, 'notice': notice}
-            if state == 'starting':
-                return self.starting(record)
-            record['stage'] = 'setting_up'
-        return self.complete(record, resource, deferred=True)
+            read_snapshot, read_floor = self.snapshot_generation, self.journal_floor
+        with rpc_budget(self.ext, deadline):
+            rows = self.ext.vqro.call('resource.list', {'id': host}).get('resources', [])
+            current = next((row for row in rows if row.get('id') == host), None)
+            state = self.host_state(record['host'], current)
+            if state != 'live':
+                with self.changed:
+                    record['observed_host'] = copy.deepcopy(current)
+                    if state in ('ended', 'replaced'):
+                        record['terminal'] = state
+                        record['cancel'].set()
+                self.wake.set()
+                return record['failure'](state, current, report=deadline - time.monotonic() > REPLY_MARGIN + 1)
+            agents = self.ext.vqro.call('resource.list', {'host': host}).get('resources', [])
+            with self.changed:
+                if record['stage'] != 'waiting' or host not in self.records:
+                    return {'host': host, 'ready': False, 'state': record['stage'], 'notice': 'Setup already claimed; nothing repeated.'}
+                if read_snapshot != self.snapshot_generation or read_floor != self.journal_floor:
+                    return self.starting(record, unknown=True)
+                if record['terminal'] or any(rid == host for _, rid in self.removals):
+                    return record['failure'](record['terminal'] or 'ended', record['observed_host'], report=False)
+                with self.ext.cache_lock:
+                    cached = self.ext.resources.get(host)
+                if cached is not None and self.host_state(record['host'], cached) != 'live':
+                    return record['failure'](self.host_state(record['host'], cached), cached, report=False)
+                found = [row for row in agents if row.get('kind') == 'agent' and row.get('host') == host and row.get('available')]
+                if not found:
+                    return self.starting(record)
+                if record.get('expected_agents') is not None and len(found) != record['expected_agents']:
+                    return record['failure']('ambiguous', current, report=False)
+                if deadline - time.monotonic() < SETUP_RESERVE + REPLY_MARGIN:
+                    return self.starting(record, registered=True)
+                record['stage'] = 'setting_up'
+                record['cancel'].clear()
+            with rpc_budget(self.ext, deadline, record['cancel']):
+                return self.complete(record, found[0], deferred=True)

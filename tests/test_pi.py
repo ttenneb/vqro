@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -223,7 +224,7 @@ class PiTests(unittest.TestCase):
 
     def test_late_agent_retains_observed_terminal_and_never_repeats_spawn(self):
         self.core.make_agent = False
-        self.core.command_deadline = lambda **_: 0
+        self.core.command_deadline = lambda **_: time.monotonic() + 5
         result = self.command("new")
         self.assertFalse(result["ready"])
         self.assertEqual(result["outcome"], "observed")

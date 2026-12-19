@@ -111,6 +111,15 @@ class Pi:
             params["cwd"] = cwd
         answer = launch(self.ext, params, brand="Pi", initialize_route=self.initialize_request_route,
                         show_terminal=self.terminal, restore=launch_metadata(self.ext, runtime, account), placement_args=args)
+        if not answer.get('agent') or answer.get('ready') is False:
+            # The shared launcher has already budgeted its reply. Do not spend
+            # the exhausted callback on readback/notifications after starting.
+            if testing:
+                answer['testing_plugin'] = {'state': 'unverified'}
+            if requested:
+                answer['configuration'] = {'requested': requested, 'observed': {},
+                    'comparison': {key: 'unknown' for key in requested}, 'state': 'unconfirmed', 'source': 'runtime-session'}
+            return answer
         if testing:
             try:
                 rows = self.ext.vqro.call("resource.list", {"id": answer.get("agent")})["resources"] if answer.get("agent") else []

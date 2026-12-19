@@ -780,7 +780,8 @@ class Agents:
         self.tier1_dirty = self.tier1_publishing = False
         ext.command("agents.status", "Report a tier-1 agent's state for its terminal (args: terminal, app, state, seq, facts?)")(self.report_status)
         ext.command("agents.context", 'Read your bound identity and all evidenced resource/view/layout associations (read-only). Example: {}')(lambda args: agent_context.query(ext))
-        from agent_launch_wait import finish
+        from agent_launch_wait import finish, remember
+        remember(ext)
         ext.command('agents.finish_launch', 'Finish an observed launch under your authority (host); never spawn or send a prompt')(lambda args: finish(ext, args))
         for name, fn, title in [("list", self.list_agents, "Show agents"), ("show", self.show, 'Show an agent in a tab (resource or context.resource). Example: {"resource":"r2"}'),
                                 ("bind", self.bind, "Bind an agent to an existing agent view (args: view, resource)"),
@@ -2815,6 +2816,8 @@ class Agents:
                     self.publish_gone(key[12:])
 
     def event(self, kind, event):
+        from agent_launch_wait import remember
+        remember(self.ext, kind, event)
         if kind in ("entries", "resource", "resource.removed", "provider", "missed"):
             self.refresh(prune_views=kind in ("entries", "resource.removed", "missed"))
             if kind != "entries":

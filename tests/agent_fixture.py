@@ -15,6 +15,8 @@ class FakeCore:
         self.inputs, self.titles = {}, {}
         self.providers = {"other": {"name": "other", "capabilities": {"agent."+op: {} for op in OPS}}}
         self.calls, self.notices, self.transactions = [], [], []
+        self.notice_changed = threading.Condition()
+        self.launch_count = 0
         self.vqro = self
         self.fail_agents, self.fail_tabs, self.fail_effect, self.make_agent = False, False, None, True
         self.shells = []  # ids for plain shell spawns (resource.spawn without argv), consumed in order
@@ -44,15 +46,16 @@ class FakeCore:
         return copy.deepcopy(self.entries.get(key, {}).get("value", default))
 
     def apply(self, ops, note, *, durability=None):
-        for op in ops:
-            if "expect" in op and op["expect"] != self.version(op["key"]):
-                raise VqroError("changed", "conflict")
-        self.transactions.append(copy.deepcopy(ops))
-        for op in ops:
-            if op["op"] == "delete":
-                self.entries.pop(op["key"], None)
-            else:
-                self.entries[op["key"]] = {"value": copy.deepcopy(op["value"]), "version": self.version(op["key"])+1}
+        with self.cache_lock:
+            for op in ops:
+                if "expect" in op and op["expect"] != self.version(op["key"]):
+                    raise VqroError("changed", "conflict")
+            self.transactions.append(copy.deepcopy(ops))
+            for op in ops:
+                if op["op"] == "delete":
+                    self.entries.pop(op["key"], None)
+                else:
+                    self.entries[op["key"]] = {"value": copy.deepcopy(op["value"]), "version": self.version(op["key"])+1}
         return {}
 
     def contribute(self, entries, exclusive=None):
@@ -74,7 +77,9 @@ class FakeCore:
         self.listener = fn
 
     def notify(self, text, style=None):
-        self.notices.append((text, style))
+        with self.notice_changed:
+            self.notices.append((text, style))
+            self.notice_changed.notify_all()
 
     def publish(self, view, content):
         self.live[view] = copy.deepcopy(content)
@@ -105,7 +110,8 @@ class FakeCore:
         if name == 'coord.request_route':
             key = 'doc/agents/request-routes/' + args['agent']
             if args.get('action') == 'initialize':
-                self.entries[key] = {'version': 1, 'value': {'route': 'human'}}
+                with self.cache_lock:
+                    self.entries[key] = {'version': 1, 'value': {'route': 'human'}}
                 return {'state': 'accepted'}
             return {'configured': self.value(key, {}).get('route'), 'route': 'human', 'human': True, 'fallback_reason': None}
         if name == "agents.show" and self.fail_agents or name == "tabs.show" and self.fail_tabs:
@@ -136,10 +142,19 @@ class FakeCore:
         if method == "resource.forget_cached":
             return {"outcome": "observed", "effect": "e3", "data": {"scope": "cached_facts", "backend_effect": "none"}}
         if method == "resource.spawn":
-            self.resources.setdefault('r1', {'id': 'r1', 'kind': 'terminal', 'state': 'live', 'available': True})
+            self.launch_count += 1
+            host, agent = 'r' + str(self.launch_count * 2 - 1), 'r' + str(self.launch_count * 2)
+            self.resources.setdefault(host, {'id': host, 'kind': 'terminal', 'state': 'live', 'available': True})
             if self.make_agent:
+                previous = self.resources.get('r2')
                 self.add_agent()
-            return {"outcome": "observed", "resource": {"id": "r1"}}
+                if agent != 'r2':
+                    self.resources[agent] = dict(self.resources['r2'], id=agent, host=host)
+                    if previous is None:
+                        self.resources.pop('r2', None)
+                    else:
+                        self.resources['r2'] = previous
+            return {"outcome": "observed", "resource": {"id": host}}
         if self.fail_effect:
             raise VqroError("native outcome unknown", self.fail_effect)
         return {"outcome": "dispatched" if params["op"] == "agent.answer" else "accepted", "effect": "e1"}

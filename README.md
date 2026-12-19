@@ -63,8 +63,10 @@ coordinator starts, with human fallback), creates one empty session and opens a 
 gets its own `p:<uuid>` identity. No prompt is sent; Codex's native `admit` delivery remains an explicit choice,
 not a fabricated strict start mode. If registration outlasts that command budget, the reply plainly says
 `starting`: its route and session are **not set up yet**. Once it appears, explicitly run
-`vqro run agents.finish_launch '{"host":"<host from the launch reply>"}'` under your own authority. This finishes
-setup only; it never spawns or sends a prompt. Repeating it reports `already set up` without repeating effects.
+`vqro run agents.finish_launch '{"host":"<host from the launch reply>"}'` as the original launching principal or
+workspace owner. Use the optional `launcher` hint from `finish_launch.args` if locator publication is still pending;
+the dispatcher verifies the current command owner either way. This finishes setup only; it never spawns or sends
+a prompt. Repeating it reports `already set up` without repeating effects; a partial attempt is never replayed.
 A launcher restart loses its in-memory callbacks and reports that loss instead of guessing or replaying.
 
 `codex.settings` / `doc/settings/codex` configure a list of literal `{name, argv, bridge_argv?, bridge_env?,

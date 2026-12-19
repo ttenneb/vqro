@@ -1,6 +1,8 @@
 """Failed-launch diagnostics are read-only status, never terminal/native output."""
 from pathlib import Path
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
@@ -40,17 +42,22 @@ class Ext(FakeCore):
     def __init__(self, **kwargs):
         super().__init__('pi')
         self.vqro, self.notices = Core(**kwargs), []
+        self.notice_seen = threading.Event()
         self.resources['bridge-fixture'] = {'id': 'bridge-fixture', 'kind': 'terminal',
             'state': self.vqro.state, 'available': self.vqro.available, 'exit': self.vqro.exit}
-    def command_deadline(self, **kwargs): return 0
-    def notify(self, text, style): self.notices.append(text)
+    def command_deadline(self, **kwargs): return time.monotonic() + 5
+    def notify(self, text, style):
+        self.notices.append(text)
+        self.notice_seen.set()
     def close_stream(self, stream): pass
     def invoke(self, command, args): return {}
 
 
 class LaunchError(unittest.TestCase):
     def launch(self, ext):
-        return agent_launch.launch(ext, {}, brand='Pi', initialize_route=lambda _: self.fail('no agent'))
+        answer = agent_launch.launch(ext, {}, brand='Pi', initialize_route=lambda _: self.fail('no agent'))
+        self.assertTrue(ext.notice_seen.wait(5), 'notice worker barrier')
+        return answer
     def assert_readonly_failure(self, ext, result):
         self.assertFalse(result['ready'])
         methods = [method for method, _ in ext.vqro.calls]

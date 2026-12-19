@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sys
 import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -19,8 +20,8 @@ sys.path.insert(0, str(EXT))
 import agent_launch
 from codex import Codex
 from test_codex_launcher import Core
-from vqro_ext import Extension
-from agent_launch_wait import finish
+from vqro_ext import Extension, VqroError
+from agent_launch_wait import finish, remember
 
 
 class EventCore(Core):
@@ -50,9 +51,13 @@ class EventCore(Core):
 
     def apply(self, ops, note, **kwargs):
         result = super().apply(ops, note, **kwargs)
+        changes = []
         for op in ops:
             if op['key'].startswith('doc/agent-launch/pending/'):
+                changes.append({'key': op['key'], 'value': None if op['op'] == 'delete' else copy.deepcopy(op['value'])})
                 (self.index_deleted if op['op'] == 'delete' else self.index_published).set()
+        if changes:
+            remember(self, 'entries', {'changes': changes})  # the generic agents cache sees the same locator events
         return result
 
     def invoke(self, name, args=None):
@@ -82,6 +87,9 @@ class EventCore(Core):
 
     def call(self, method, args=None):
         args = args or {}
+        if method == 'command.list' and args.get('name') in self.handlers:
+            self.calls.append((method, copy.deepcopy(args)))
+            return {'commands': [{'name': args['name'], 'owner': 'ext:' + self.name, 'available': True}]}
         if method == 'resource.spawn':
             self.calls.append((method, copy.deepcopy(args)))
             self.inventory[self.host['id']] = copy.deepcopy(self.host)
@@ -186,11 +194,13 @@ class LaunchEventTests(unittest.TestCase):
         self.assertEqual(sum(method == 'resource.spawn' for method, _ in self.core.calls), 1)
 
     def starting_launch(self):
-        self.core.command_deadline = lambda **_: 0
+        self.core.command_deadline = lambda **_: time.monotonic() + 5
+        self.core.index_published.clear()
         try:
             answer = self.core.handlers['codex.new']({})
         finally:
             del self.core.command_deadline
+        self.assertTrue(self.core.index_published.wait(5), 'locator publication barrier')
         self.assertEqual(answer['state'], 'starting')
         self.assertFalse(answer['ready'])
         self.assertIn('NOT set up yet', answer['notice'])
@@ -199,18 +209,21 @@ class LaunchEventTests(unittest.TestCase):
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
         return answer
 
-    def test_early_reply_is_explicit_then_generic_finish_sets_up_once_as_its_caller(self):
+    def test_early_reply_denies_other_principal_then_generic_finish_sets_up_once(self):
         self.starting_launch()
         still_starting = finish(self.core, {'host': 'r1'})
         self.assertEqual(still_starting['state'], 'starting')
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
         self.core.register_agent()
         self.core.caller_record = {'principal': 'coordinator:finish', 'actor': 'coordinator:finish'}
-        self.core.resources['r77'] = {'id': 'r77', 'kind': 'agent', 'host': 'other',
-            'data': {'agent': {'principal': 'coordinator:finish'}}}
+        with self.assertRaises(VqroError) as denied:
+            finish(self.core, {'host': 'r1'})
+        self.assertEqual(denied.exception.kind, 'forbidden')
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
+        self.core.caller_record = {'principal': 'owner', 'actor': 'owner', 'initiator': 'owner'}
         answer = finish(self.core, {'host': 'r1'})
         self.assertEqual(answer['agent'], 'r2')
-        self.assertEqual(answer['request_route']['route'], 'coordinator')
+        self.assertEqual(answer['request_route']['route'], 'human')
         self.assertEqual(answer['session'], {'confirmed': True, 'created': True})
         before = copy.deepcopy(self.core.calls)
         again = finish(self.core, {'host': 'r1'})
@@ -255,8 +268,9 @@ class LaunchEventTests(unittest.TestCase):
         self.starting_launch()
         key = 'doc/agent-launch/pending/r1'
         self.core.entries[key]['value']['command'] = 'codex.new'
-        answer = finish(self.core, {'host': 'r1'})
-        self.assertEqual(answer['state'], 'unknown')
+        with self.assertRaises(VqroError) as denied:
+            finish(self.core, {'host': 'r1'})
+        self.assertEqual(denied.exception.kind, 'forbidden')
         self.assertEqual(sum(method == 'resource.spawn' for method, _ in self.core.calls), 1)
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 

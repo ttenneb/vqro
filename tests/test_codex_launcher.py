@@ -3,6 +3,7 @@ import copy
 import os
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -150,19 +151,21 @@ class CodexLauncherTests(unittest.TestCase):
 
     def test_observed_not_ready_does_not_repeat_spawn(self):
         self.core.make_agent = False
-        self.core.command_deadline = lambda **_: 0  # caller's budget is already exhausted; no real-time wait
+        self.core.command_deadline = lambda **_: time.monotonic() + 5  # less than the setup reserve; no real-time wait
         result = self.new()
         self.assertEqual((result['outcome'], result['host'], result['ready']), ('observed', 'r1', False))
         self.assertEqual(len(self.spawns()), 1)
-        self.assertTrue(any('NOT set up yet' in text for text, _ in self.core.notices))
+        with self.core.notice_changed:
+            self.assertTrue(self.core.notice_changed.wait_for(
+                lambda: any('NOT set up yet' in text for text, _ in self.core.notices), 5))
 
     def test_unrelated_or_ambiguous_agent_is_not_chosen(self):
         self.core.make_agent = False
         self.core.resources['r9'] = {'id': 'r9', 'kind': 'agent', 'available': True, 'host': 'unrelated'}
-        self.core.command_deadline = lambda **_: 0
+        self.core.command_deadline = lambda **_: time.monotonic() + 5
         self.assertFalse(self.new()['ready'])
         del self.core.command_deadline
-        self.core.make_agent = True; self.core.resources['r9']['host'] = 'r1'
+        self.core.make_agent = True; self.core.resources['r9']['host'] = 'r3'
         self.assertFalse(self.new()['ready']); self.assertEqual(len(self.spawns()), 2)
 
     def test_wait_uses_resource_events_not_repeated_status_reads(self):

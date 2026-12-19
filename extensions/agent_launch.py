@@ -181,6 +181,11 @@ def launch_error(ext, host, launched):
         if current is not None: resource, source = current, 'resource.list'
     except VqroError:
         pass  # A missing status reply never replays the spawn.
+    return describe_launch_error(resource, host, source)
+
+
+def describe_launch_error(resource, host, source='resource-event'):
+    """Classify already observed facts; never look up status on an exhausted reply."""
     raw = resource.get('exit')
     exit = ({key: raw[key] for key in ('code', 'success')
              if type(raw.get(key)) is (int if key == 'code' else bool)} if isinstance(raw, dict) else {})
@@ -200,17 +205,30 @@ def launch_error(ext, host, launched):
 
 def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None, restore=None,
            show_agent=None, placement_args=None, setup_fields=None):
+    import agent_launch_wait as waiting
+    deadline = waiting.command_deadline(ext)
+    if deadline - waiting.time.monotonic() <= waiting.REPLY_MARGIN:
+        raise VqroError('callback budget exhausted before spawn; nothing launched', 'timeout',
+                        data={'outcome': 'rejected', 'sent': False})
+    with waiting.rpc_budget(ext, deadline):
+        return _launch(ext, params, brand=brand, initialize_route=initialize_route, show_terminal=show_terminal,
+                       expected_agents=expected_agents, restore=restore, show_agent=show_agent,
+                       placement_args=placement_args, setup_fields=setup_fields, deadline=deadline)
+
+
+def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=None, expected_agents=None, restore=None,
+            show_agent=None, placement_args=None, setup_fields=None):
     prepared = prepare_placement(ext, placement_args or {})
     presentation = {k: prepared[k] for k in ('placement', 'context') if k in prepared}
     from agent_launch_wait import install
     launches = install(ext)
-    launches.reserve()
+    ticket = launches.reserve()
     try:
         result = ext.vqro.call('resource.spawn', params)  # exactly once; never retried
         if not isinstance(result, dict) or not isinstance(result.get('resource'), dict) or not isinstance(result['resource'].get('id'), str):
             raise VqroError('Launch result is unconfirmed; do not blindly retry.', 'indeterminate')
     except Exception:
-        launches.cancel_reservation()
+        launches.cancel_reservation(ticket)
         raise
     host = result['resource']['id']
     # A custom restore presenter keeps its original view. Only new launches carry a choice.
@@ -221,6 +239,10 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
         placement_result = {}
         record_confirmed = True
         route = initialize_route(resource['id'])
+        if route is not None:
+            record['progress']['request_route'] = copy.deepcopy(route)
+        if setup_fields is not None:
+            record['progress'].update(copy.deepcopy(setup_fields()))
         try:
             shown = show_agent(resource['id']) if show_agent else ext.invoke('agents.show', dict(presentation, resource=resource['id']))
         except VqroError as error:
@@ -283,27 +305,43 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
             answer.update(setup_fields())
         answer['setup_confirmed'] = (record_confirmed and (route or {}).get('confirmed') is not False
                                      and (answer.get('session') or {}).get('confirmed') is not False)
-        ext.notify(brand + ' agent ' + resource['id'] + (' set up (observed)' if answer['setup_confirmed']
-                   else ' observed; setup unconfirmed') + '; no prompt sent.', 'ok' if answer['setup_confirmed'] else 'warn')
+        import agent_launch_wait as waiting
+        record['progress'].update({key: copy.deepcopy(answer[key]) for key in ('request_route', 'session') if key in answer})
+        if deadline - waiting.time.monotonic() > waiting.REPLY_MARGIN + 1:
+            ext.notify(brand + ' agent ' + resource['id'] + (' set up (observed)' if answer['setup_confirmed']
+                       else ' observed; setup unconfirmed') + '; no prompt sent.', 'ok' if answer['setup_confirmed'] else 'warn')
         return answer
 
-    def failure(state):
+    def known_error(observed_host):
+        observed = observed_host or result['resource']
+        source = 'resource-event' if observed_host is not None else 'launch-result'
+        if not observed.get('exit') and result['resource'].get('exit'):
+            observed = dict(observed, exit=result['resource']['exit'])
+            source = 'launch-result'
+        return describe_launch_error(observed, host, source) if brand == 'Pi' else None
+
+    def failure(state, observed_host=None, *, report=True):
         detail = ('Unexpected number of hosted agents; select the terminal explicitly' if state == 'ambiguous'
                   else 'host ' + state)
-        error = launch_error(ext, host, result['resource']) if brand == 'Pi' else None
+        error = known_error(observed_host)
         code = (error.get('bridge_exit') or {}).get('code') if error else None
         diagnostic = (' ' + error['classification'] + '; bridge exit ' + (str(code) if type(code) is int else 'unavailable')
                       + '; ' + error['message'] + '.' if error else '')
         notice = ('Terminal ' + host + ' spawned; ' + brand + ' agent not ready (' + detail + ').'
                   + diagnostic + ' Do not blindly retry.')
-        ext.notify(notice, 'warn')
-        shown = show_terminal(host)
+        shown = None
+        if report:
+            try:
+                ext.notify(notice, 'warn')
+                shown = show_terminal(host)
+            except VqroError:
+                pass  # Known failure is still returned; never block/replay to show it.
         return {'outcome': result['outcome'], 'host': host, 'ready': False, 'state': state, 'notice': notice,
                 **({'launch_error': error} if error else {}),
                 **({'placement': shown['placement']} if shown and 'placement' in shown else {}),
                 'client': (shown or {}).get('client', {})}
 
-    record = launches.add(result['resource'], complete, failure)
-    record.update(expected_agents=expected_agents, outcome=result['outcome'],
-                  starting_fields=lambda: {'launch_error': launch_error(ext, host, result['resource'])} if brand == 'Pi' else {})
+    record = launches.add(result['resource'], complete, failure, ticket=ticket, deadline=deadline, outcome=result['outcome'])
+    record['expected_agents'] = expected_agents
+    record['starting_fields'] = lambda observed: {'launch_error': known_error(observed)} if brand == 'Pi' else {}
     return launches.wait(record)

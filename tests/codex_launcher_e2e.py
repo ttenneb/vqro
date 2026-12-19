@@ -156,10 +156,11 @@ class CodexLaunch(E2E):
                          'adapter_profile_writes': False, 'bridge_sha256': hashlib.sha256(self.args.bridge.read_bytes()).hexdigest()})
 
     def delayed_finish(self, parent):
-        """Register only after starting replies; finish as a DIFFERENT real caller.
+        """Late registration: deny an unrelated caller, then allow owner recovery.
 
-        A 15 s command budget exceeds the removed 12 s launch cutoff and stays
-        inside this harness's existing 20 s call guard. No timeout is increased.
+        A 25 s callback budget minus the launcher's 10 s setup reserve keeps
+        this controlled reply after the removed 12 s cutoff and inside the
+        harness's existing 20 s call guard. No test timeout is increased.
         A FIFO event, not a sleep or status poll, releases bridge registration.
         """
         gate = self.root / 'bridge-registration.fifo'
@@ -183,8 +184,12 @@ class CodexLaunch(E2E):
                     if message.get('id') == ident:
                         assert 'error' not in message, message
                         break
-            starting = self.call('command.invoke', {'name': 'codex.new', 'deadline_ms': 15000,
-                                 'args': {'runtime': 'late', 'cwd': str(self.root / 'work')}})
+            self.env['VQRO_PRINCIPAL'] = parent['principal']
+            try:
+                starting = self.call('command.invoke', {'name': 'codex.new', 'deadline_ms': 25000,
+                                     'args': {'runtime': 'late', 'cwd': str(self.root / 'work')}})
+            finally:
+                self.env['VQRO_PRINCIPAL'] = 'owner'
             host = starting['host']
             terminal = self.hc('get', self.resource(host)['backend_ref'])
             self.tracked.append(identity(terminal['pid']))
@@ -207,20 +212,25 @@ class CodexLaunch(E2E):
         snapshot = self.snapshot()
         assert 'doc/agents/request-routes/' + rid not in snapshot['entries'], snapshot['entries'].keys()
         assert resource['data']['agent'].get('session') is None, resource
-        self.env['VQRO_PRINCIPAL'] = parent['principal']
+        self.env['VQRO_PRINCIPAL'] = 'p:unrelated-finisher'
         try:
-            finished = self.call('command.invoke', {'name': 'agents.finish_launch', 'args': {'host': host}})
-            route_version = self.snapshot()['entries']['doc/agents/request-routes/' + rid]['version']
-            again = self.call('command.invoke', {'name': 'agents.finish_launch', 'args': {'host': host}})
+            denied = self.call('command.invoke', {'name': 'agents.finish_launch', 'args': starting['finish_launch']['args']}, allow_error=True)
         finally:
             self.env['VQRO_PRINCIPAL'] = 'owner'
+        assert denied.returncode != 0 and 'forbidden' in denied.stdout + denied.stderr, (denied.stdout, denied.stderr)
+        messages = [json.loads(line) for line in ledger.read_text().splitlines()]
+        assert not any(row.get('method') in ('thread/start', 'turn/start', 'turn/steer') for row in messages), messages
+        assert 'doc/agents/request-routes/' + rid not in self.snapshot()['entries']
+        finished = self.call('command.invoke', {'name': 'agents.finish_launch', 'args': starting['finish_launch']['args']})
+        route_version = self.snapshot()['entries']['doc/agents/request-routes/' + rid]['version']
+        again = self.call('command.invoke', {'name': 'agents.finish_launch', 'args': {'host': host}})
         assert finished['agent'] == rid and finished['setup_confirmed'] is True, finished
-        assert finished['request_route'] == {'configured': 'coordinator', 'route': 'coordinator', 'confirmed': True}, finished
+        assert finished['request_route'] == {'configured': 'human', 'route': 'human', 'confirmed': True}, finished
         assert finished['session'] == {'confirmed': True, 'created': True}, finished
         assert again['state'] == 'already_set_up' and again['notice'] == 'already set up', again
         snapshot = self.snapshot()
         assert snapshot['entries']['doc/agents/request-routes/' + rid]['version'] == route_version, snapshot['entries']
-        assert snapshot['entries']['doc/agents/members/' + rid]['value']['reports_to'] == parent['agent'], snapshot['entries']
+        assert 'doc/agents/members/' + rid not in snapshot['entries'], snapshot['entries']
         assert snapshot['entries']['doc/agent-restore/views/agents-' + rid]['value']['session']['id'], snapshot['entries']
         messages = [json.loads(line) for line in ledger.read_text().splitlines()]
         assert sum(row.get('method') == 'thread/start' for row in messages) == 1, messages
@@ -228,7 +238,8 @@ class CodexLaunch(E2E):
         observed = json.loads(observation.read_text())
         self.tracked.append(identity(observed['pid']))
         self.log.append({'event_controlled_late_registration': True, 'starting': starting,
-                         'finish_actual_caller': parent['principal'], 'finished': finished, 'again': again,
+                         'launch_actual_caller': parent['principal'], 'unrelated_finish_denied': True,
+                         'finish_actual_caller': 'owner', 'finished': finished, 'again': again,
                          'one_empty_session': True, 'no_prompt': True})
 
 

@@ -895,18 +895,33 @@ empty list. These scoped reads are generic, read-only, and retain normal reply c
 can still be too large. Runtime bridges read their own provider/ref records; launchers read a source id and the
 new host's agents without full snapshots. Pi/Codex/Claude launchers wait for resource events after one observed
 spawn, stopping on host finish, removal, replacement or unavailability. They do not poll or retry spawn. Their
-wait ends 250 ms before the caller's observed command deadline to leave room for a reply (older cores that omit
-the budget use the documented 30-second default). A late registration returns and notifies plainly: `starting:
-the agent has not registered yet; its request route and session are NOT set up yet; run agents.finish_launch
-{host} when it appears`. `agents.finish_launch {host}` dispatches via the recorded launcher setup address and
-runs under its NEW caller's authority. It checks the exact host/incarnation, performs route/session/view/restart
-setup at most once, and never spawns or sends a prompt; another call reports `already set up`. Unknown, ended,
-unavailable or replaced hosts report that fact. Callback loss on launcher restart/retirement is explicit; no
-callback, spawn or setup is reconstructed/replayed. The dispatch address under `doc/agent-launch/pending/<host>`
-is ordinary extension metadata, not authority. In-memory callbacks/results are bounded to 128 per launcher;
-unfinished launches are not evicted. Deferred finish does not reattest/replay the original protected launch-notice
-receipt as its new caller. Tier-1/terminal-agents keeps its separate immediate terminal declaration/route path.
-UI failure retains the observed host/result and offers terminal recovery, not an apparent failed launch.
+wait leaves a 10-second setup reserve (the existing Codex 8-second session fence plus route/view/record work)
+and 250 ms to serialize/send a reply. The **whole** callback shares its remaining budget; no setup starts without
+that reserve. Older cores omitting the budget use the documented 30-second default, anchored at SDK receipt.
+A late registration returns plainly: `starting: the agent has not registered yet; its request route and session
+are NOT set up yet; run agents.finish_launch {host} when it appears`. This return path performs no blocking
+status/notification/index RPC. One event-driven worker publishes the locator and notice without inheriting the
+caller's proof. The reply's `finish_launch.args` may include an optional `launcher` locator hint while publication
+is pending; it still uses **the same registry-verified dispatcher**, never a direct unverified target.
+
+`agents.finish_launch {host, launcher?}` accepts only the launch's captured authenticated **effective principal**
+or the current workspace owner; initiator is provenance only. Others are refused before claiming setup. The
+ordinary pending row/hint is not authority: the dispatcher requires exactly `<launcher>.finish_launch` with
+CURRENT core command owner `ext:<launcher>`, and the handler checks its original full host identity. Setup runs
+under that NEW authorized callback and performs route/session/view/restart work at most once, never spawn or
+prompt. A second call reports `already set up`; partial/indeterminate attempts are reported as such and never
+replayed. Expired budgets start no further RPC; already-sent effects may remain indeterminate, not cancelled.
+
+Callbacks, completed results and pending durable rows are bounded to 128 per launcher. Ended/removed/replaced
+hosts retire outside the event thread; locators are deleted on retirement and completed setup. Startup cleanup
+uses positive host facts or a connected **and synced** provider's authoritative absence; unknown inventory stays.
+A bounded removal journal plus snapshot generations fences pre-reply admission; lost history requires a causal
+read-only probe, never resurrection from a creation receipt. Callback loss on launcher restart is explicit and
+never reconstructs/replays spawn or setup. Bounded, untrusted routing hints let repeated completion reach the
+same handler after locator deletion in this dispatcher lifetime; ownership is rechecked every time. Deferred
+finish does not reattest/replay the original protected launch-notice receipt as its new caller. Tier-1/terminal-
+agents keeps its separate immediate declaration/route path. UI failure retains the observed host/result and
+offers terminal recovery, not an apparent failed launch.
 Pi RPC and tier-1 launch commands accept independent bounded `model` and `thinking` choices, passed as
 Pi-native literal argv flags within the selected configured runtime. Results separate `configuration.requested`
 from runtime-session `observed` facts, with partial/unconfirmed observations and matches/differs/unknown

@@ -21,6 +21,7 @@ class LaunchReviewTests(unittest.TestCase):
         self.core.caller_record = {'principal': principal, 'actor': principal, 'initiator': principal}
         now = [0.0]
         self.core.command_deadline = lambda **_: 20.0
+        self.core.index_published.clear()
         previous = getattr(self.core, 'before_spawn_reply', None)
         def spawned():
             if previous is not None:
@@ -29,7 +30,9 @@ class LaunchReviewTests(unittest.TestCase):
         self.core.before_spawn_reply = spawned
         try:
             with patch.object(launch_wait, 'time', types.SimpleNamespace(monotonic=lambda: now[0])):
-                return self.core.handlers['codex.new']({})
+                answer = self.core.handlers['codex.new']({})
+            self.assertTrue(self.core.index_published.wait(5), 'locator publication barrier')
+            return answer
         finally:
             del self.core.command_deadline
             if previous is None:
@@ -117,11 +120,17 @@ class LaunchReviewTests(unittest.TestCase):
             self.core.emit('resource', dict(self.core.host, state='finished', exit={'code': 0}))
             self.assertTrue(deleted.wait(5), 'the event-driven worker must retire ended pending hosts')
             self.assertIsNone(self.core.value(launch_wait.PREFIX + 'r1'))
+            manager = self.core._agent_launches
+            with manager.changed:
+                self.assertTrue(manager.changed.wait_for(lambda: 'r1' not in manager.retiring, 5))
             self.core.host['id'] = 'next-host'
             self.core.host['incarnation'] = 'next-incarnation'
             self.assertEqual(self.start()['host'], 'next-host')
 
     def test_pre_reply_removal_under_tombstone_pressure_never_uses_creation_as_liveness(self):
+        with patch.object(launch_wait, 'JOURNAL_LIMIT', 4, create=True):
+            self.core = EventCore()
+            self.launcher = Codex(self.core)
         def gone():
             self.core.register_agent()
             self.core.emit('resource.removed', {'id': 'r1', 'reason': {'reason': 'closed'}})
@@ -137,6 +146,57 @@ class LaunchReviewTests(unittest.TestCase):
             answer = self.core.handlers['codex.new']({})
         self.assertFalse(answer['ready'])
         self.assertEqual(self.setup_effects(), [])
+
+    def test_completed_launches_leave_bounded_memory_and_no_durable_pending_rows(self):
+        with patch.object(launch_wait, 'LIMIT', 3):
+            self.core = EventCore()
+            self.launcher = Codex(self.core)
+            manager = self.core._agent_launches
+            self.core.before_spawn_reply = self.core.register_agent
+            for index in range(9):
+                host = 'host-' + str(index)
+                self.core.host.update(id=host, backend_ref=host, incarnation='inc-' + str(index))
+                self.core.agent_id = 'agent-' + str(index)
+                answer = self.core.handlers['codex.new']({})
+                self.assertTrue(answer['ready'], answer)
+                with manager.changed:
+                    self.assertTrue(manager.changed.wait_for(lambda: host not in manager.retiring, 5))
+                self.assertIsNone(self.core.value(launch_wait.PREFIX + host))
+                self.assertLessEqual(len(manager.completed), 3)
+                self.assertLessEqual(len(manager.addresses()), 3)
+            self.assertEqual(manager.addresses(), {})
+
+    def test_restart_cleanup_waits_for_positive_provider_inventory(self):
+        self.start()
+        key = launch_wait.PREFIX + 'r1'
+        saved = copy.deepcopy(self.core.entries[key])
+        with patch.object(launch_wait, 'LIMIT', 1):
+            self.core = EventCore()
+            self.core.entries[key] = saved
+            self.core.providers['fixture'] = {'connected': True, 'synced': False}
+            self.launcher = Codex(self.core)
+            manager = self.core._agent_launches
+            manager.reconcile()  # deterministic unknown-state pass; no native/setup work
+            self.assertIsNotNone(self.core.value(key))
+            with self.assertRaises(VqroError) as full:
+                manager.reserve()
+            self.assertEqual(full.exception.kind, 'overloaded')
+            self.core.emit('provider', {'name': 'fixture', 'state': {'connected': True, 'synced': True}})
+            self.assertTrue(self.core.index_deleted.wait(5), 'positive synced absence retires the old row')
+            self.assertIsNone(self.core.value(key))
+            self.assertEqual(self.setup_effects(), [])
+
+    def test_snapshot_captured_before_creation_does_not_mean_the_later_host_ended(self):
+        def older_snapshot():
+            self.core.inventory.clear()
+            self.core.event_seq += 1
+            self.core._handle('missed', {'reason': 'snapshot-before-host-creation'})
+            self.core.inventory['r1'] = copy.deepcopy(self.core.host)
+            self.core.register_agent()
+        self.core.before_spawn_reply = older_snapshot
+        answer = self.core.handlers['codex.new']({})
+        self.assertTrue(answer['ready'], answer)
+        self.assertEqual(answer['agent'], 'r2')
 
     def test_pre_reply_authoritative_absence_is_not_a_not_yet_observed_host(self):
         def absent():
