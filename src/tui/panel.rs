@@ -1426,6 +1426,27 @@ mod tests {
     }
 
     #[test]
+    fn animation_preserves_literal_frame_glyphs_in_rows_titles_and_badges() {
+        for item in [
+            json!({"type":"text","text":"⠋ literal","spinner":true}),
+            json!({"text":"⠋ literal","spinner":true}),
+            json!({"type":"message","title":"⠋ literal","body":"body","spinner":true}),
+            json!({"text":"Activity","badges":[{"text":"⠋ literal","spinner":true}]})
+        ] {
+            let value = Arc::new(json!({"items":[item]}));
+            let area = Rect::new(0,0,60,8);
+            let mut before = Buffer::empty(area);
+            let mut state = State::default();
+            let mut hits = render(&mut before, area, &value, &mut state, false, &Palette::default(), &Icons::default(), None);
+            state.spinner_frame = 1;
+            let mut expected = Buffer::empty(area);
+            render(&mut expected, area, &value, &mut state, false, &Palette::default(), &Icons::default(), None);
+            hits.paint_spinners(&mut before, "⠋", 1);
+            assert_eq!(before, expected, "only the injected marker may change: {}", value);
+        }
+    }
+
+    #[test]
     fn spinner_row_and_badge_keep_text_and_palette() {
         let value = json!({"items":[
             {"type":"text","text":"Pi","style":"agent","badges":[],"spinner":true},

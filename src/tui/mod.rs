@@ -4759,8 +4759,9 @@ mod tests {
                 Some(std::time::Instant::now())).await.unwrap();
             assert!(matches!(input, UiInput::Key(_)), "due animation cannot preempt queued input");
             assert_eq!(keys.len(), 99 - batch);
-            assert!(app.spinner.tick(std::time::Instant::now()), "the batch also dispatches a due local tick");
-            assert!(!app.spinner.tick(std::time::Instant::now()), "one tick at most per batch");
+            let dispatch = std::time::Instant::now();
+            assert!(app.spinner.tick(dispatch), "the batch also dispatches a due local tick");
+            assert!(!app.spinner.tick(dispatch), "one tick at most per batch");
         }
     }
 
@@ -5583,6 +5584,67 @@ mod tests {
                 {"type":"text","text":format!("streaming {seq}")}
             ]}
         }}));
+    }
+
+    #[tokio::test]
+    async fn animation_does_not_patch_an_ordinary_overlay_over_a_marker() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":0,"entries":{
+            "layout/main":{"value":{"view":"p"}},"view/p":{"value":{"kind":"panel","items":[
+                {"type":"text","text":"one"},{"type":"text","text":"two"},
+                {"text":"group","expanded":true,"children":[{"type":"text","text":"Working","spinner":true}]}]}}
+        }}));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60,12)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let (x,y) = app.hit.panels["p"].spinners[0];
+        app.overlay = Some(Overlay::Menu {items:vec![Item::from_entry(&json!({"label":"⠋ literal","command":"client.none"}))],
+            ctx:json!({}),sel:0,at:Position::new(x-1,y-1),query:String::new(),mouse:true});
+        let before = terminal.draw(|f| app.draw(f)).unwrap().buffer.clone();
+        assert_eq!(before[(x,y)].symbol(), "⠋");
+        app.spinner.frame = 1;
+        let animated = terminal.draw(|f| app.draw_spinner_frame(f,&before,0)).unwrap().buffer.clone();
+        let expected = terminal.draw(|f| app.draw(f)).unwrap().buffer.clone();
+        assert_eq!(animated, expected, "the overlay owns the covering literal glyph");
+    }
+
+    #[tokio::test]
+    async fn due_toast_maintenance_precedes_animation_and_expires_on_a_fast_frame() {
+        let mut app = live_selection_app();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60,12)).unwrap();
+        app.toast = Some(("temporary".into(),None,std::time::Instant::now() + std::time::Duration::from_secs(4)));
+        let before = terminal.draw(|f| app.draw(f)).unwrap().buffer.clone();
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        app.toast.as_mut().unwrap().2 = past;
+        app.spinner.deadline = Some(past + std::time::Duration::from_millis(100));
+        let (peer, mut incoming) = Peer::spawn(tokio::io::empty(), tokio::io::sink());
+        let (_tx, mut messages) = mpsc::unbounded_channel();
+        let (_tx, mut keys) = mpsc::unbounded_channel();
+        let mut reconnecting = None;
+        let input = next_input(&app,&mut incoming,&mut messages,&mut keys,&mut reconnecting,None).await.unwrap();
+        drop(peer);
+        assert!(matches!(input,UiInput::Tick), "past toast expiry cannot be postponed by another animation wakeup");
+        app.spinner.frame = 1;
+        terminal.draw(|f| app.draw_spinner_frame(f,&before,0)).unwrap();
+        assert!(app.toast.is_none(), "expired maintenance invalidates animation-only reuse");
+    }
+
+    #[tokio::test]
+    async fn due_terminal_retry_invalidates_animation_only_reuse() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":0,"entries":{
+            "layout/main":{"value":{"split":"h","children":[{"view":"term"},{"view":"p"}]}},
+            "view/term":{"value":{"kind":"terminal","resource":"r1"}},
+            "view/p":{"value":{"kind":"panel","items":[{"type":"text","text":"Working","spinner":true}]}}
+        }}));
+        app.ws.resources.insert("r1".into(), json!({"id":"r1","state":"live","available":true}));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100,20)).unwrap();
+        let before = terminal.draw(|f| app.draw(f)).unwrap().buffer.clone();
+        let term = app.terms.get_mut("term").unwrap();
+        term.stream = None; term.attaching = false; term.closed = Some("fixture".into());
+        term.retry_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        app.spinner.frame = 1;
+        terminal.draw(|f| app.draw_spinner_frame(f,&before,0)).unwrap();
+        assert!(app.terms["term"].attaching, "a due reattach must run despite continuous animation");
     }
 
     #[tokio::test]
