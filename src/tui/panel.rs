@@ -1377,6 +1377,26 @@ mod tests {
     }
 
     #[test]
+    fn spinner_ticks_do_not_layout_large_history() {
+        let mut value = (*long_conversation()).clone();
+        value["toolbar"] = json!([{"id":"working","type":"text","text":"Working","spinner":true}]);
+        let value = Arc::new(value);
+        let area = Rect::new(0, 0, 120, 36);
+        let mut state = State::default();
+        let mut buf = Buffer::empty(area);
+        let pal = Palette::default();
+        let icons = Icons::default();
+        render(&mut buf, area, &value, &mut state, false, &pal, &icons, None);
+        for frame in 1..10 {
+            state.spinner_frame = frame;
+            BODY_LAYOUTS.with(|n| n.set(0));
+            let hits = render(&mut buf, area, &value, &mut state, false, &pal, &icons, None);
+            assert!(hits.spinner_visible(&buf, crate::ui_model::spinner::FRAMES[frame]));
+            assert_eq!(BODY_LAYOUTS.with(|n| n.get()), 0, "spinner tick must only paint, never lay out body text");
+        }
+    }
+
+    #[test]
     fn spinner_row_and_badge_keep_text_and_palette() {
         let value = json!({"items":[
             {"type":"text","text":"Pi","style":"agent","badges":[],"spinner":true},
