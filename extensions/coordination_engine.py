@@ -122,6 +122,8 @@ class Coordinator:
         self._boot()
         self._safe_maintain()
         from coordination_launch_notices import LaunchNotices
+        from coordination_restart_continuity import RestartContinuity
+        self.restart_continuity = RestartContinuity(self)
         self.launch_notices = LaunchNotices(self)
 
     def policy(self, entries=None, resources=None):
@@ -149,6 +151,11 @@ class Coordinator:
                     charge += base + remaining * 1024 - encoded(value)
                 elif state in ("accepted", "dispatched", "admitted", "queued", "inserted", "supplied", "read"):
                     charge += max(0, 1024 - encoded(value))
+            elif key.startswith('restart-reservations/'):
+                from coordination_restart_continuity import future_cost
+                future_bytes, future_records = future_cost(value)
+                charge += future_bytes
+                records += future_records
             elif key.startswith("external/") and value.get("state") == "claimed":
                 charge += 1024
             elif key == "settled":

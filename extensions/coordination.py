@@ -26,6 +26,8 @@ COMMANDS = (
     "inbox.reconcile", "inbox.peek", "inbox.resolve", "inbox.list", "inbox.get", "inbox.op",
     "inbox.archive", "handover", "scope", "control", "names", "grants", "membership.set", "request_route", "status",
     "notice.launch", "notice.list", "notice.arm", "notice.settled",
+    "notice.restart.prepare", "notice.restart.reserve", "notice.restart.stop_admitted",
+    "notice.restart.spawn_observed", "notice.restart.attest", "notice.restart.cancel", "notice.restart.get",
 )
 
 
@@ -478,7 +480,7 @@ class CoordinationService:
         if self.engine is None:
             raise VqroError("coordination unavailable; no input was invoked: " + str(self.unavailable), "unavailable")
         context = callback_context(params)
-        if command in ('notice.launch', 'notice.arm', 'notice.settled'):
+        if command in ('notice.launch', 'notice.arm', 'notice.settled') or command.startswith('notice.restart.'):
             # Labels are not proof. Join the core-stamped actual connection to
             # its authenticated supervision actor, never fields in command args.
             clients = self.rpc('client.list', {}).get('clients', [])
@@ -564,6 +566,8 @@ class CoordinationService:
             result = engine.reset_notice_fences(args, context)
             self.event.set()
             return result
+        if command.startswith('notice.restart.'):
+            return engine.restart_continuity.handle(command.removeprefix('notice.restart.'), args, context)
         if command == 'notice.launch':
             return engine.launch_notices.register(args, context)
         if command == 'notice.list':

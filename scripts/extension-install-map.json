@@ -222,6 +222,10 @@
       "destination": "coordination_requests.py"
     },
     {
+      "source": "extensions/coordination_restart_continuity.py",
+      "destination": "coordination_restart_continuity.py"
+    },
+    {
       "source": "extensions/coordination_store.py",
       "destination": "coordination_store.py"
     },

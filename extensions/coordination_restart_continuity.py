@@ -1,0 +1,349 @@
+"""Protected, source-scoped notice continuity. No native effects or generic grants.
+
+Only a live owner creates intent. A verified managed Pi may reserve its exact
+then-current incident set and attest one locally witnessed replacement. Original
+receipts remain immutable; a source hop applies only to its reserved slots.
+"""
+import copy
+
+from coordination_engine import digest, nonce
+from coordination_policy import PolicyError
+from coordination_launch_notices import binding, pin, text, fail
+
+INTENTS = 'restart-intents/'
+RESERVATIONS = 'restart-reservations/'
+SOURCES = 'restart-sources/'
+HEADS = 'restart-heads/'
+LINEAGE = 'launch-lineage/'
+HOLDING = frozenset(('reserved', 'stopping', 'witnessed', 'unknown', 'failed'))
+COMMANDS = ('prepare', 'reserve', 'stop_admitted', 'spawn_observed', 'attest', 'cancel', 'get')
+
+
+def future_cost(value):
+    # Fund bounded witness/lineage/outcome growth before stopping. Later phases
+    # spend that funding, rather than needing fresh unreserved quota after exit.
+    costs = {'reserved': (96 * 1024, 12), 'stopping': (92 * 1024, 11),
+             'witnessed': (64 * 1024, 10), 'active': (0, 0), 'cancelled': (0, 0)}
+    return costs.get(value.get('state'), (96 * 1024, 12))
+
+
+def source_key(descriptor):
+    return digest(descriptor)
+
+
+class RestartContinuity:
+    def __init__(self, engine):
+        self.engine = engine
+
+    @staticmethod
+    def launcher(context, expected='pi'):
+        identity = 'extension:' + expected
+        if (expected != 'pi' or context.get('verified_extension') != expected
+                or context.get('actor') != identity):
+            fail('no_grant', 'only the verified admitted Pi launcher may continue this restart')
+
+    @staticmethod
+    def owner(context, policy):
+        forwarded = (context.get('verified_extension') == 'pi'
+                     and context.get('actor') == 'extension:pi')
+        if (context.get('principal') != policy.owner or context.get('initiator') != policy.owner
+                or context.get('actor') != policy.owner and not forwarded):
+            fail('no_grant', 'restart intent requires the live owner callback, direct or verified Pi forwarding')
+
+    @staticmethod
+    def runtime(descriptor, providers):
+        provider = providers.get(descriptor['provider'], {})
+        software = provider.get('software')
+        name = software.get('name') if isinstance(software, dict) else None
+        if provider.get('role') != 'runtime' or name not in ('vqro-bridge-pi', 'pi-rpc'):
+            fail('unsupported', 'continuity requires an observed Pi runtime provider (Pi first)')
+
+    def inventory(self):
+        notices = self.engine.launch_notices
+        if not notices.current_inventory():
+            fail('unavailable', 'restart continuity inventory is degraded')
+        return notices.inventory()
+
+    def get(self, key, prefix=RESERVATIONS, work=None):
+        text(key, 'protected restart record')
+        row = work.get(prefix + key) if work else (self.engine.store.get(prefix + key) or {}).get('value')
+        if not isinstance(row, dict) or row.get('v') != 1:
+            fail('not_found', 'no protected restart record')
+        if row.get('core_epoch') != self.engine.core_epoch:
+            fail('conflict', 'restart belongs to another core epoch; inspect without replay')
+        return copy.deepcopy(row)
+
+    def _rows(self, work=None):
+        return work.rows if work else self.engine.store.view()
+
+    def resolve(self, descriptor, receipt, role, work=None):
+        """One source hop covers exactly its captured receipt/role whitelist."""
+        current = copy.deepcopy(descriptor)
+        rows = self._rows(work)
+        seen = set()
+        for _ in range(128):
+            key = source_key(current)
+            head = (rows.get(HEADS + key) or {}).get('value')
+            if not head:
+                return current
+            link = (rows.get(LINEAGE + head.get('lineage', '')) or {}).get('value')
+            if (not link or link.get('v') != 1 or link.get('state') != 'active'
+                    or link.get('core_epoch') != self.engine.core_epoch
+                    or link.get('before') != current):
+                fail('unavailable', 'lineage head is not a confirmed active successor')
+            if [receipt, role] not in link['slots']:
+                return current
+            if key in seen:
+                fail('conflict', 'restart lineage cycle')
+            seen.add(key)
+            current = copy.deepcopy(link['after'])
+        fail('too_large', 'restart lineage exceeds its bounded traversal')
+
+    def association(self, rid, principal, resources, work=None):
+        """Resolve an existing parent identity for a NEW authenticated launch.
+
+        This creates no edge/grant and does not add that new edge to an old
+        reservation's slot whitelist. The ordinary launch verifier still owns it.
+        """
+        rows, seen = self._rows(work), set()
+        descriptor = None
+        for _ in range(128):
+            if rid in seen:
+                fail('conflict', 'parent association lineage cycle')
+            seen.add(rid)
+            candidates = [row['value'] for key, row in rows.items() if key.startswith(LINEAGE)
+                          and row['value'].get('state') == 'active'
+                          and row['value'].get('core_epoch') == self.engine.core_epoch
+                          and row['value']['before']['id'] == rid
+                          and row['value']['before']['principal'] == principal
+                          and (rows.get(HEADS + source_key(row['value']['before'])) or {}).get('value')
+                              == {'lineage': row['value']['lineage']}]
+            if not candidates:
+                if descriptor is not None and binding(resources, rid) != descriptor:
+                    fail('conflict', 'attested parent is not currently observable')
+                return rid
+            if len(candidates) != 1:
+                fail('conflict', 'parent association has contradictory successors')
+            descriptor = candidates[0]['after']
+            rid = descriptor['id']
+        fail('too_large', 'parent association exceeds bounded lineage traversal')
+
+    def effective(self, original, work=None):
+        result = copy.deepcopy(original)
+        receipt = original['receipt']
+        result['child'] = self.resolve(original['child'], receipt, 'child', work)
+        if original['launcher'].get('kind') == 'agent':
+            result['launcher']['agent'] = self.resolve(original['launcher']['agent'], receipt, 'launcher', work)
+        return result
+
+    def holding(self, receipt, role=None):
+        for key, row in self.engine.store.view().items():
+            value = row['value']
+            if key.startswith(RESERVATIONS) and value.get('state') in HOLDING:
+                if any(slot[0] == receipt and (role is None or slot[1] == role) for slot in value.get('slots', [])):
+                    return True
+        return False
+
+    def source_held(self, descriptor, work=None):
+        rows = self._rows(work)
+        index = (rows.get(SOURCES + source_key(descriptor)) or {}).get('value')
+        if not index:
+            return False
+        record = (rows.get(RESERVATIONS + index.get('reservation', '')) or {}).get('value')
+        return bool(record and record.get('state') in HOLDING)
+
+    def _exact(self, args, required, optional=()):
+        if set(args) != set(required) and not (set(required) <= set(args) <= set(required) | set(optional)):
+            fail('invalid', 'restart command has unexpected or missing semantic fields')
+
+    def handle(self, action, args, context):
+        if action not in COMMANDS:
+            fail('invalid', 'unknown restart continuity command')
+        if action == 'get':
+            self._exact(args, ('reservation',))
+            return self.get(args['reservation'])
+        # Check live authority before operation-cache lookup as well as in the
+        # atomic writer: cached success is not a substitute for a verified actor.
+        if action == 'prepare':
+            self.owner(context, self.engine.policy())
+        else:
+            self.launcher(context)
+        return getattr(self, action)(args, context)
+
+    def prepare(self, args, context):
+        self._exact(args, ('op', 'source', 'attempt', 'launcher'))
+        if args['launcher'] != 'pi':
+            fail('unsupported', 'notice restart continuity supports Pi first')
+        text(args['attempt'], 'restart attempt')
+        def write(work, policy):
+            self.owner(context, policy)
+            resources, providers = self.inventory()
+            source = binding(resources, args['source'])
+            self.runtime(source, providers)
+            if not source.get('principal'):
+                fail('unavailable', 'source principal is not evidenced')
+            intent = nonce('restart:')
+            owner = (self.engine.config().get('doc/principals/owner') or {}).get('version', 0)
+            value = {'v': 1, 'state': 'prepared', 'intent': intent, 'source': source,
+                     'pin': pin(resources, source, self.engine.core_epoch), 'launcher': 'pi',
+                     'attempt': args['attempt'], 'owner': policy.owner, 'owner_revision': owner,
+                     'authorizer': context['author'], 'core_epoch': self.engine.core_epoch}
+            work.put(INTENTS + intent, value)
+            return {'state': 'prepared', 'intent': intent}
+        return self.engine._mutate('coord.notice.restart.prepare', args, context, write)
+
+    def reserve(self, args, context):
+        self._exact(args, ('op', 'intent'))
+        def write(work, policy):
+            intent = self.get(args['intent'], INTENTS, work)
+            self.launcher(context, intent['launcher'])
+            if intent['state'] != 'prepared':
+                fail('conflict', 'restart intent was already consumed')
+            owner = (self.engine.config().get('doc/principals/owner') or {}).get('version', 0)
+            if intent['owner'] != policy.owner or owner != intent['owner_revision']:
+                fail('conflict', 'confirmed owner changed before restart reservation')
+            resources, providers = self.inventory()
+            source = intent['source']
+            self.runtime(source, providers)
+            if pin(resources, source, self.engine.core_epoch) != intent['pin']:
+                fail('conflict', 'source changed before continuity reservation')
+            if self.source_held(source, work):
+                fail('conflict', 'source already has a protected restart reservation')
+            if self.engine.native_inflight.get(source['id']):
+                fail('busy', 'notice input is still in flight; nothing stopped')
+            slots, receipt_versions = [], {}
+            for key, row in work.rows.items():
+                if not key.startswith('launch-receipts/'):
+                    continue
+                receipt = self.effective(row['value'], work)
+                if receipt['child'] == source:
+                    slots.append([receipt['receipt'], 'child'])
+                    receipt_versions[receipt['receipt']] = row['version']
+                if receipt['launcher'].get('agent') == source:
+                    slots.append([receipt['receipt'], 'launcher'])
+                    receipt_versions[receipt['receipt']] = row['version']
+            if len(slots) > 128:
+                fail('too_large', 'entire incident relation set exceeds bounded continuity capacity')
+            reservation = nonce('reserved:')
+            value = dict(intent, state='reserved', reservation=reservation, slots=sorted(slots),
+                         reserved_by=context['author'], receipt_versions=receipt_versions)
+            work.put(RESERVATIONS + reservation, value)
+            work.put(SOURCES + source_key(source), {'reservation': reservation})
+            intent.update(state='consumed', reservation=reservation)
+            work.put(INTENTS + intent['intent'], intent)
+            return {'state': 'reserved', 'reservation': reservation, 'relations': len(slots)}
+        return self.engine._mutate('coord.notice.restart.reserve', args, context, write)
+
+    def stop_admitted(self, args, context):
+        self._exact(args, ('op', 'reservation'))
+        def write(work, policy):
+            row = self.get(args['reservation'], work=work)
+            self.launcher(context, row['launcher'])
+            if row['state'] != 'reserved':
+                fail('conflict', 'native stop was already admitted or is uncertain')
+            resources, providers = self.inventory()
+            self.runtime(row['source'], providers)
+            if pin(resources, row['source'], self.engine.core_epoch) != row['pin']:
+                fail('conflict', 'source changed before native stop admission')
+            owner = (self.engine.config().get('doc/principals/owner') or {}).get('version', 0)
+            if row['owner'] != policy.owner or owner != row['owner_revision']:
+                fail('conflict', 'confirmed owner changed before native stop admission')
+            row['state'] = 'stopping'
+            work.put(RESERVATIONS + row['reservation'], row)
+            return {'state': 'stopping', 'reservation': row['reservation']}
+        return self.engine._mutate('coord.notice.restart.stop_admitted', args, context, write)
+
+    def spawn_observed(self, args, context):
+        self._exact(args, ('op', 'reservation', 'spawn', 'effect'))
+        text(args['effect'], 'observed spawn effect')
+        def write(work, policy):
+            row = self.get(args['reservation'], work=work)
+            self.launcher(context, row['launcher'])
+            if row['state'] != 'stopping':
+                fail('conflict', 'spawn needs the admitted stop; no repeated or unadmitted witness')
+            resources, providers = self.inventory()
+            if not self.engine.launch_notices.retired_proof(resources, row['source'], providers):
+                fail('conflict', 'the exact original endpoint is not positively retired')
+            host = resources.get(args['spawn'], {})
+            if (host.get('kind') != 'terminal' or host.get('bridge') is not True
+                    or host.get('available') is not True or host.get('state') == 'finished'
+                    or args['spawn'] == (row['source'].get('host') or {}).get('id')):
+                fail('no_grant', 'spawn witness does not describe a fresh live bridge host')
+            row.update(state='witnessed', witness={'host': args['spawn'], 'effect': args['effect'],
+                       'writer': context['author'], 'core_epoch': self.engine.core_epoch},
+                       retirement={'source': row['source'], 'pin': row['pin'],
+                                   'core_epoch': self.engine.core_epoch, 'observed': True})
+            work.put(RESERVATIONS + row['reservation'], row)
+            return {'state': 'witnessed', 'reservation': row['reservation']}
+        return self.engine._mutate('coord.notice.restart.spawn_observed', args, context, write)
+
+    def attest(self, args, context):
+        self._exact(args, ('op', 'reservation', 'child'))
+        def write(work, policy):
+            row = self.get(args['reservation'], work=work)
+            self.launcher(context, row['launcher'])
+            if row['state'] != 'witnessed':
+                fail('conflict', 'no immediate local observed-spawn witness exists')
+            resources, providers = self.inventory()
+            if not self.engine.launch_notices.retired_proof(resources, row['source'], providers):
+                proof = row.get('retirement')
+                expected = {'source': row['source'], 'pin': row['pin'],
+                            'core_epoch': self.engine.core_epoch, 'observed': True}
+                if proof != expected:
+                    fail('conflict', 'no protected positive original-retirement witness')
+                try:
+                    binding(resources, row['source']['id'])
+                except PolicyError as error:
+                    if error.kind != 'unavailable':
+                        raise
+                else:
+                    fail('conflict', 'original endpoint returned despite its retirement witness')
+            after = binding(resources, args['child'])
+            self.runtime(after, providers)
+            if (after['id'] == row['source']['id'] or not after.get('host')
+                    or after['host']['id'] != row['witness']['host']
+                    or after['principal'] != row['source']['principal']):
+                fail('no_grant', 'successor is not the witnessed same-principal replacement')
+            after_pin = pin(resources, after, self.engine.core_epoch)
+            if after_pin['session'] != row['pin']['session'] or after_pin['epoch'] == row['pin']['epoch']:
+                fail('conflict', 'successor native session or new epoch is not evidenced')
+            for receipt, version in row['receipt_versions'].items():
+                if work.version('launch-receipts/' + receipt) != version:
+                    fail('conflict', 'a reserved immutable original relation changed or was removed')
+            key = source_key(row['source'])
+            index = work.get(SOURCES + key)
+            if index != {'reservation': row['reservation']} or work.get(HEADS + key) is not None:
+                fail('conflict', 'continuity source ownership or head changed')
+            # Observe a removal during persistence, as ordinary launch does.
+            self.engine.launch_notices.tracked.update((after['id'], after['host']['id']))
+            lineage = nonce('lineage:')
+            link = {'v': 1, 'state': 'active', 'lineage': lineage, 'before': row['source'], 'after': after,
+                    'before_pin': row['pin'], 'after_pin': after_pin, 'slots': row['slots'],
+                    'reservation': row['reservation'], 'witness': row['witness'],
+                    'writer': context['author'], 'core_epoch': self.engine.core_epoch}
+            work.put(LINEAGE + lineage, link)
+            work.put(HEADS + key, {'lineage': lineage})
+            work.delete(SOURCES + key)
+            row.update(state='active', lineage=lineage)
+            work.put(RESERVATIONS + row['reservation'], row)
+            return {'state': 'active', 'reservation': row['reservation'], 'lineage': lineage,
+                    'relations': len(row['slots'])}
+        return self.engine._mutate('coord.notice.restart.attest', args, context, write)
+
+    def cancel(self, args, context):
+        self._exact(args, ('op', 'reservation'), ('no_effect',))
+        def write(work, policy):
+            row = self.get(args['reservation'], work=work)
+            self.launcher(context, row['launcher'])
+            if row['state'] == 'stopping' and (args.get('no_effect') or {}).get('outcome') != 'rejected':
+                fail('indeterminate', 'stop is uncertain; continuity remains held, nothing is retried')
+            if row['state'] not in ('reserved', 'stopping'):
+                fail('conflict', 'cannot cancel a witnessed or final replacement')
+            key = SOURCES + source_key(row['source'])
+            if work.get(key) != {'reservation': row['reservation']}:
+                fail('conflict', 'reservation does not own this continuity hold')
+            work.delete(key)
+            row['state'] = 'cancelled'
+            work.put(RESERVATIONS + row['reservation'], row)
+            return {'state': 'cancelled', 'reservation': row['reservation']}
+        return self.engine._mutate('coord.notice.restart.cancel', args, context, write, control=True)

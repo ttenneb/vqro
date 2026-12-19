@@ -104,9 +104,10 @@ class LaunchNotices:
         referenced = set()
         for key, row in self.engine.store.view().items():
             if key.startswith((RECEIPTS, RETIRED)):
-                descriptors = [row['value']['child']]
-                if key.startswith(RECEIPTS) and row['value']['launcher'].get('agent'):
-                    descriptors.append(row['value']['launcher']['agent'])
+                value = self.engine.restart_continuity.effective(row['value']) if key.startswith(RECEIPTS) else row['value']
+                descriptors = [value['child']]
+                if key.startswith(RECEIPTS) and value['launcher'].get('agent'):
+                    descriptors.append(value['launcher']['agent'])
                 for descriptor in descriptors:
                     referenced.add(descriptor['id'])
                     if descriptor.get('host'): referenced.add(descriptor['host']['id'])
@@ -163,7 +164,9 @@ class LaunchNotices:
             for key, row in list(work.rows.items()):
                 if not key.startswith(RECEIPTS) or len(work.changes) >= 45:
                     continue
-                receipt = row['value']
+                if self.engine.restart_continuity.holding(row['value']['receipt']):
+                    continue  # pre-stop reservation retains immutable originals
+                receipt = self.engine.restart_continuity.effective(row['value'], work)
                 child, parent = receipt['child'], receipt['launcher'].get('agent')
                 if self.departed(resources, child, providers) or parent and self.departed(resources, parent, providers):
                     work.delete(key)
@@ -197,6 +200,9 @@ class LaunchNotices:
             fail('unavailable', 'launch receipt provenance unknown')
         return record
 
+    def effective(self, receipt):
+        return self.engine.restart_continuity.effective(self.get(receipt))
+
     def listing(self, args):
         if set(args) - {'children'}:
             fail('invalid', 'notice.list accepts only bounded children')
@@ -208,7 +214,7 @@ class LaunchNotices:
         for key, row in self.engine.store.view().items():
             if not key.startswith(RECEIPTS):
                 continue
-            record = row['value']
+            record = self.engine.restart_continuity.effective(row['value'])
             child = record.get('child', {}).get('id')
             if children is not None and child not in children:
                 continue
@@ -236,6 +242,12 @@ class LaunchNotices:
         def write(work, policy):
             resources = self.engine.resources()
             child = binding(resources, args['child'])
+            if self.engine.restart_continuity.source_held(child, work):
+                fail('busy', 'child has an exact restart-continuity hold')
+            if (any(self.engine.restart_continuity.effective(row['value'], work)['child'] == child
+                    for key, row in work.rows.items() if key.startswith(RECEIPTS))
+                    or any(row['value']['child'] == child for key, row in work.rows.items() if key.startswith(RETIRED))):
+                fail('conflict', 'child already has an immutable original launch relation')
             host = resources.get(args['spawn'], {})
             if child['host'] is None or child['host']['id'] != args['spawn'] or host.get('kind') != 'terminal' or host.get('bridge') is not True:
                 fail('no_grant', 'child is not hosted by this callback\'s observed bridge spawn result')
@@ -244,11 +256,12 @@ class LaunchNotices:
             if initiator == policy.owner:
                 launcher = {'kind': 'owner', 'principal': initiator}
             else:
-                matches = set(policy._principal_agents.get(initiator, set()))
+                matches = {self.engine.restart_continuity.association(rid, initiator, resources, work)
+                           for rid in policy._principal_agents.get(initiator, set())}
                 for key, row in work.rows.items():
                     if not key.startswith(RECEIPTS) or row['value'].get('child', {}).get('principal') != initiator:
                         continue
-                    prior = row['value']['child']
+                    prior = self.engine.restart_continuity.effective(row['value'], work)['child']
                     try:
                         if binding(resources, prior['id']) == prior:
                             matches.add(prior['id'])
@@ -259,10 +272,13 @@ class LaunchNotices:
                     fail('no_grant', 'launch initiator has no unique current endpoint binding')
                 launcher = {'kind': 'agent', 'agent': binding(resources, next(iter(matches)))}
             if launcher['kind'] == 'agent':
+                if self.engine.restart_continuity.source_held(launcher['agent'], work):
+                    fail('busy', 'launcher has an exact restart-continuity hold')
                 cursor, seen = launcher['agent']['id'], {child['id']}
-                parents = {row['value']['child']['id']: row['value']['launcher']['agent']['id']
-                           for key, row in work.rows.items() if key.startswith(RECEIPTS)
-                           and row['value'].get('launcher', {}).get('kind') == 'agent'}
+                current = [self.engine.restart_continuity.effective(row['value'], work)
+                           for key, row in work.rows.items() if key.startswith(RECEIPTS)]
+                parents = {row['child']['id']: row['launcher']['agent']['id']
+                           for row in current if row.get('launcher', {}).get('kind') == 'agent'}
                 while cursor in parents or cursor in seen:
                     if cursor in seen:
                         fail('invalid', 'launch notice cycle refused')
@@ -296,7 +312,7 @@ class LaunchNotices:
             fail('invalid', 'notice.arm accepts only a protected receipt and optional off:true')
         self.notifier(context)
         def write(work, policy):
-            receipt = self.get(args['receipt'])
+            receipt = self.effective(args['receipt'])
             if args.get('off') is True:
                 if work.get(ARMS + receipt['receipt']) is not None:
                     work.delete(ARMS + receipt['receipt'])
@@ -323,7 +339,7 @@ class LaunchNotices:
         self.notifier(context)
         if not self.current_inventory():
             fail('unavailable', 'notice inventory is degraded')
-        receipt = self.get(notice['receipt'])
+        receipt = self.effective(notice['receipt'])
         arm = work.get(ARMS + receipt['receipt'])
         if not arm or arm['arm'] != notice['arm']:
             fail('conflict', 'notice arm is no longer current')
@@ -365,7 +381,9 @@ class LaunchNotices:
             if not self.current_inventory():
                 return False
             notice = record['launch_notice']
-            receipt = self.get(notice['receipt'])
+            if self.engine.restart_continuity.holding(notice['receipt']):
+                return False
+            receipt = self.effective(notice['receipt'])
             current = (self.engine.store.get(ARMS + receipt['receipt']) or {}).get('value') or {}
             resources = self.engine.resources()
             target = receipt['launcher'].get('agent')
