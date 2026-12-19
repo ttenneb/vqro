@@ -34,10 +34,12 @@ def finish(ext, args):
     if not isinstance(host, str) or not host or len(host) > 256:
         raise VqroError('finish_launch needs a host resource id', 'invalid')
     row = ext.vqro.call('workspace.get', {'key': PREFIX + host})
-    value = (row or {}).get('value') or {}
+    value = row.get('value') if isinstance(row, dict) else None
+    value = value if isinstance(value, dict) else {}
+    stored_host = value.get('host') if isinstance(value.get('host'), dict) else {}
     launcher, command = value.get('launcher'), value.get('command')
     if (not isinstance(launcher, str) or not launcher or len(launcher) > 128
-            or command != launcher + '.finish_launch' or (value.get('host') or {}).get('id') != host):
+            or command != launcher + '.finish_launch' or stored_host.get('id') != host):
         rows = ext.vqro.call('resource.list', {'id': host}).get('resources', [])
         current = next((resource for resource in rows if resource.get('id') == host), None)
         state = 'ended' if current and current.get('state') == 'finished' else 'unknown'
@@ -143,10 +145,24 @@ class Launches:
                 record['callback_active'] = False
 
     def _wait(self, record):
-        deadline = self.ext.command_deadline() if hasattr(self.ext, 'command_deadline') else None
+        # One scoped seed read covers a host that vanished before the spawn
+        # reply, including a missed/snapshot recovery before add(). Subsequent
+        # readiness/liveness waits are exclusively resource-event driven.
+        try:
+            rows = self.ext.vqro.call('resource.list', {'id': record['host']['id']}).get('resources', [])
+            current = next((row for row in rows if row.get('id') == record['host']['id']), None)
+            state, _ = self.observe(record, current, [])
+            if state not in ('starting', 'ready'):
+                record['stage'] = state
+                return record['failure'](state)
+        except VqroError:
+            pass  # Unknown read status is not a reason to replay spawn/setup.
+        # An older core's documented default must start at SDK receipt too,
+        # not after resource.spawn or the setup-address transaction completes.
+        deadline = self.ext.command_deadline(default_ms=30000) if hasattr(self.ext, 'command_deadline') else None
         if deadline is None:
-            # Older cores omit the budget; their documented forwarding default
-            # is 30 seconds. Do not raise it or invent an unlimited callback.
+            # Compatibility with an older SDK without command_deadline(); its
+            # core's documented default is 30 seconds, never an unlimited wait.
             deadline = time.monotonic() + 30
         with self.changed:
             while True:
@@ -160,7 +176,7 @@ class Launches:
                     return record['failure'](state)
                 left = deadline - REPLY_MARGIN - time.monotonic()
                 if left <= 0:
-                    return self.starting(record)
+                    return self.starting(record, registered=state == 'ready')
                 if state == 'ready':
                     record['stage'] = 'setting_up'
                     break
@@ -169,9 +185,10 @@ class Launches:
                 self.changed.wait(left)
         return self.complete(record, resource, deferred=False)
 
-    def starting(self, record):
+    def starting(self, record, *, registered=False):
         host = record['host']['id']
-        notice = ('starting: the agent has not registered yet; its request route and session are NOT set up yet; '
+        observation = 'the agent registered, but setup has not started' if registered else 'the agent has not registered yet'
+        notice = ('starting: ' + observation + '; its request route and session are NOT set up yet; '
                   'run agents.finish_launch {"host":"' + host + '"} when it appears')
         fields = record.get('starting_fields', lambda: {})()
         if fields.get('launch_error'):
@@ -191,7 +208,7 @@ class Launches:
             raise
         with self.changed:
             record['answer'] = copy.deepcopy(answer)
-            record['stage'] = 'set_up'
+            record['stage'] = 'set_up' if answer.get('setup_confirmed', True) else 'unconfirmed'
         return answer
 
     def finish(self, args):

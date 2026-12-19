@@ -219,6 +219,7 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
         show_terminal = lambda rid: terminal(ext, rid, presentation)
     def complete(resource, *, deferred):
         placement_result = {}
+        record_confirmed = True
         route = initialize_route(resource['id'])
         try:
             shown = show_agent(resource['id']) if show_agent else ext.invoke('agents.show', dict(presentation, resource=resource['id']))
@@ -259,6 +260,7 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
                             # replay an adopted or newer record.
                             raise
         except VqroError as error:
+            record_confirmed = False
             ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
         if deferred:
             # A finish caller did not spawn this host. Never reattest the saved
@@ -267,7 +269,6 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
         else:
             from agent_notices_setup import finish_launch
             notice_setup = finish_launch(ext, resource, result)
-        ext.notify(brand + ' agent ' + resource['id'] + ' set up (observed); no prompt sent.', 'ok')
         answer = {'outcome': result['outcome'], 'host': host, 'agent': resource['id'], 'ready': True,
                   **notice_setup, 'client': dict((shown or {}).get('client') or {})}
         if not answer['client'].get('popup'):
@@ -280,6 +281,10 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
             answer['request_route'] = route
         if setup_fields is not None:
             answer.update(setup_fields())
+        answer['setup_confirmed'] = (record_confirmed and (route or {}).get('confirmed') is not False
+                                     and (answer.get('session') or {}).get('confirmed') is not False)
+        ext.notify(brand + ' agent ' + resource['id'] + (' set up (observed)' if answer['setup_confirmed']
+                   else ' observed; setup unconfirmed') + '; no prompt sent.', 'ok' if answer['setup_confirmed'] else 'warn')
         return answer
 
     def failure(state):

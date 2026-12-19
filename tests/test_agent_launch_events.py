@@ -80,6 +80,8 @@ class EventCore(Core):
             self.spawned.set()
             if self.listeners:
                 self.publish_allowed.set()
+            if hasattr(self, 'before_spawn_reply'):
+                self.before_spawn_reply()
             return {'outcome': 'observed', 'resource': copy.deepcopy(self.host)}
         if method == 'workspace.snapshot':
             self.calls.append((method, copy.deepcopy(args)))
@@ -172,7 +174,7 @@ class LaunchEventTests(unittest.TestCase):
         self.assertEqual(sum(method == 'resource.spawn' for method, _ in self.core.calls), 1)
 
     def starting_launch(self):
-        self.core.command_deadline = lambda: 0
+        self.core.command_deadline = lambda **_: 0
         try:
             answer = self.core.handlers['codex.new']({})
         finally:
@@ -221,6 +223,17 @@ class LaunchEventTests(unittest.TestCase):
         self.assertFalse(answer['ready'])
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
         self.assertEqual(sum(method == 'resource.spawn' for method, _ in self.core.calls), 1)
+
+    def test_host_loss_and_missed_recovery_before_spawn_reply_are_not_lost(self):
+        def gone():
+            self.core.inventory.clear()
+            self.core.event_seq += 1
+            self.core._handle('missed', {'reason': 'host-ended-before-reply'})
+        self.core.before_spawn_reply = gone
+        answer = self.core.handlers['codex.new']({})
+        self.assertEqual(answer['state'], 'ended')
+        self.assertFalse(answer['ready'])
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_finish_unknown_or_ended_host_is_plain(self):
         unknown = finish(self.core, {'host': 'unknown'})

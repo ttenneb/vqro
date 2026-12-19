@@ -136,9 +136,10 @@ class FakeCore:
         if method == "resource.forget_cached":
             return {"outcome": "observed", "effect": "e3", "data": {"scope": "cached_facts", "backend_effect": "none"}}
         if method == "resource.spawn":
+            self.resources['r1'] = {'id': 'r1', 'kind': 'terminal', 'state': 'live', 'available': True}
             if self.make_agent:
                 self.add_agent()
-            return {"outcome": "observed", "resource": {"id": "r1"}}
+            return {"outcome": "observed", "resource": copy.deepcopy(self.resources['r1'])}
         if self.fail_effect:
             raise VqroError("native outcome unknown", self.fail_effect)
         return {"outcome": "dispatched" if params["op"] == "agent.answer" else "accepted", "effect": "e1"}

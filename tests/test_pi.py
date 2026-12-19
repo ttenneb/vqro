@@ -119,30 +119,30 @@ class PiTests(unittest.TestCase):
             self.command("new",context={"resource":"r88"})
         self.assertIn(("workspace.get",{"key":SETTINGS}),self.core.calls)
         self.assertIn(("resource.list",{"id":"r88"}),self.core.calls)
-        self.assertIn(("resource.list",{"host":"r1"}),self.core.calls)
+        self.assertNotIn(("resource.list",{"host":"r1"}),self.core.calls, 'launch waits on its resource event cache')
         self.assertEqual(self.native()[0][1]["cwd"],"/private/source")
 
-    def test_transient_agent_lookup_retries_only_the_read_not_spawn(self):
+    def test_event_cache_wait_does_not_poll_or_repeat_spawn(self):
         original=self.core.call;reads=[]
         def call(method,params):
             if method=="resource.list" and "host" in params:
                 reads.append(params)
                 if len(reads)==1:raise VqroError("busy","overloaded")
             return original(method,params)
-        with patch.object(self.core,"call",side_effect=call),patch("pi.time.sleep"):
+        with patch.object(self.core,"call",side_effect=call):
             result=self.command("new")
-        self.assertEqual(result["agent"],"r2");self.assertEqual(len(reads),2);self.assertEqual(len(self.native()),1)
+        self.assertEqual(result["agent"],"r2");self.assertEqual(len(reads),0);self.assertEqual(len(self.native()),1)
 
-    def test_agent_lookup_failure_reports_already_observed_host_without_retrying_spawn(self):
+    def test_unavailable_status_poll_does_not_skip_setup_for_cached_registration(self):
         original=self.core.call
         def call(method,params):
             if method=="resource.list" and "host" in params:raise VqroError("busy","overloaded")
             return original(method,params)
-        with patch.object(self.core,"call",side_effect=call),patch("pi.time.monotonic",side_effect=[0,13]):
+        with patch.object(self.core,"call",side_effect=call):
             result=self.command("new")
-        self.assertEqual((result["outcome"],result["host"],result["ready"]),("observed","r1",False))
+        self.assertEqual((result["outcome"],result["host"],result["ready"]),("observed","r1",True))
         self.assertEqual(len(self.native()),1)
-        self.assertTrue(any("Do not blindly retry" in text and "spawned" in text for text,_ in self.core.notices))
+        self.assertTrue(result['request_route']['confirmed'])
 
     def test_post_spawn_ui_failure_preserves_host_and_agent_result(self):
         original=self.core.invoke
@@ -223,7 +223,7 @@ class PiTests(unittest.TestCase):
 
     def test_late_agent_retains_observed_terminal_and_never_repeats_spawn(self):
         self.core.make_agent = False
-        self.core.command_deadline = lambda: 0
+        self.core.command_deadline = lambda **_: 0
         result = self.command("new")
         self.assertFalse(result["ready"])
         self.assertEqual(result["outcome"], "observed")

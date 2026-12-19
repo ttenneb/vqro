@@ -42,7 +42,7 @@ class Ext(FakeCore):
         self.vqro, self.notices = Core(**kwargs), []
         self.resources['bridge-fixture'] = {'id': 'bridge-fixture', 'kind': 'terminal',
             'state': self.vqro.state, 'available': self.vqro.available, 'exit': self.vqro.exit}
-    def command_deadline(self): return 0
+    def command_deadline(self, **kwargs): return 0
     def notify(self, text, style): self.notices.append(text)
     def close_stream(self, stream): pass
     def invoke(self, command, args): return {}
