@@ -2,10 +2,13 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+import sys
 import unittest
 from unittest.mock import patch
 
 import pi_provider_e2e as e2e
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
 
 
 class StartupDone(Exception):
@@ -17,6 +20,8 @@ class StartupProbe(e2e.E2E):
         self.env, self.tracked, self.log = {}, [], []
         self.args = SimpleNamespace(vqro=Path('vqro'))
         self.completed = False
+        self.completion = 'set up (observed)'
+        self.reason = None
         self.agent_record = {'id': 'r2', 'kind': 'agent', 'host': 'r1', 'available': True}
 
     def snapshot(self):
@@ -33,8 +38,12 @@ class StartupProbe(e2e.E2E):
         assert ready is not None, 'startup must observe completion, not mere availability'
         assert ready('resource', self.agent_record) is None
         assert ready('notify', {'text': 'Pi agent r2 created (indeterminate)'}) is None
+        assert ready('notify', {'text': 'Pi agent r2 created (observed); no prompt sent.'}) is None, 'old unconditional creation is not setup evidence'
+        if self.reason:
+            assert ready('notify', {'text': self.reason}) is None
         self.completed = True
-        record = ready('notify', {'text': 'Pi agent r2 created (observed); no prompt sent.'})
+        record = ready('notify', {'text': 'Pi agent r2 ' + self.completion + '; no prompt sent.'})
+        assert record is not None, 'truthful launcher completion was not accepted'
         return {'outcome': 'observed'}, record
 
     def ui_frame(self, name, *texts):
@@ -52,6 +61,22 @@ class Readiness(unittest.TestCase):
         with patch.object(e2e, 'identity', return_value=None), self.assertRaises(StartupDone):
             probe.ui_launch()
         self.assertEqual(probe.assert_launch, ({'epoch': 'e', 'seq': 1}, 'observed', 'resource.spawn', 15))
+
+    def test_unconfirmed_setup_completion_retains_its_reason(self):
+        probe = StartupProbe()
+        probe.completion = 'observed; setup unconfirmed'
+        probe.reason = 'Pi agent r2 exists; request route initialization unconfirmed (coordination command is unavailable); use human Control and do not replay the launch.'
+        with patch.object(e2e, 'identity', return_value=None), self.assertRaises(StartupDone):
+            probe.ui_launch()
+        observed = next(row['ui_launch_completion'] for row in probe.log if 'ui_launch_completion' in row)
+        self.assertFalse(observed['setup_confirmed'])
+        self.assertIn('coordination command is unavailable', observed['reason'])
+
+    def test_unconfirmed_completion_without_a_reason_is_not_setup_evidence(self):
+        probe = StartupProbe()
+        probe.completion = 'observed; setup unconfirmed'
+        with patch.object(e2e, 'identity', return_value=None), self.assertRaisesRegex(AssertionError, 'unconfirmed launcher completion has no reason'):
+            probe.ui_launch()
 
     def test_rust_ui_checks_structured_startup_without_running_legacy_script(self):
         probe = StartupProbe()
@@ -82,6 +107,26 @@ class Readiness(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'No layout yet'):
             probe.ui_frame('agent-ready', 'Ready for a prompt')
         self.assertEqual(probe.log[-1]['missing'], ['Ready for a prompt'])
+
+
+class RouteDiagnostics(unittest.TestCase):
+    def test_missing_coordination_command_is_plain_but_missing_agent_is_not_mislabelled(self):
+        from agent_launch import initialize_request_route
+        from vqro_ext import VqroError
+        for missing_window in (True, False):
+            with self.subTest(missing_window=missing_window):
+                notices = []
+                def invoke(name, args):
+                    if name == 'coord.inbox.window' and not missing_window:
+                        return {'epoch': 'e'}
+                    raise VqroError('not present', 'not_found')
+                ext = SimpleNamespace(invoke=invoke, notify=lambda text, style: notices.append(text))
+                self.assertEqual(initialize_request_route(ext, 'r2', brand='Pi'), {'confirmed': False})
+                if missing_window:
+                    self.assertIn('coordination command is unavailable', notices[0])
+                else:
+                    self.assertNotIn('coordination command is unavailable', notices[0])
+                    self.assertIn('not_found', notices[0])
 
 
 class Wire:
