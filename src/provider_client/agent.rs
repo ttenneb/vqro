@@ -112,7 +112,8 @@ pub fn frame(args: &Value, attribution: &Attribution, owner: &Value) -> Result<F
         .as_str()
         .filter(|owner| crate::principal::validate_assertable(owner).is_ok())
         .is_some_and(|owner| attribution.principal.as_deref() == Some(owner));
-    let human_owner = proven_owner && origin["kind"] == "human";
+    // Owner is a configured identity, not a claim of personhood. Keep legacy human clients compatible.
+    let human_owner = proven_owner && matches!(origin["kind"].as_str(), Some("owner" | "human"));
     let default = json!(["participant", "attributed_user"]);
     let render = args
         .get("render")

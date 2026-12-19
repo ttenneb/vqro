@@ -6,7 +6,7 @@ const INPUT_BYTES:usize=768*1024;
 
 pub struct Context<'a> {
     pub caps_rev:u64,pub epoch:&'a str,pub session:Option<&'a str>,
-    /// True only when recorded caller identity proves this origin is the human owner.
+    /// True only when recorded caller identity matches the configured workspace owner, not personhood.
     pub owner_proven:bool,pub images:bool,pub literal:bool,
     /// The native slash names Pi would expand or run (prompt templates, extension commands, skills), from its
     /// get_commands; None while that inventory is unknown or incomplete (then any leading /name is refused).
@@ -136,7 +136,7 @@ pub fn send(args:&Value,context:&Context<'_>)->Result<Send,Refusal> {
     let render=args.get("render").unwrap_or(&default).as_array().ok_or_else(||invalid("render must be an ordered array"))?;
     if render.len()>16 || render.iter().any(|value|value.as_str().is_none()) {return Err(invalid("render entries must be bounded names"));}
     let rendering=render.iter().find_map(|value|match value.as_str() {
-        Some("user") if context.owner_proven && origin["kind"]=="human"=>Some("user"),
+        Some("user") if context.owner_proven && matches!(origin["kind"].as_str(),Some("owner"|"human"))=>Some("user"),
         Some("attributed_user")=>Some("attributed_user"),_=>None,
     }).ok_or_else(||reject("unsupported","none of the requested origin renderings is supported"))?;
     let blocks=args["content"].as_array().ok_or_else(||invalid("content must be an array of typed blocks"))?;
@@ -168,8 +168,8 @@ pub fn send(args:&Value,context:&Context<'_>)->Result<Send,Refusal> {
         }
     }
     let body=text.unwrap_or("");
-    let owner_human=context.owner_proven && origin["kind"]=="human";
-    // Keep provenance in the receipt. The human owner's native input is the literal typed body,
+    let owner_human=context.owner_proven && matches!(origin["kind"].as_str(),Some("owner"|"human"));
+    // Keep provenance in the receipt. The bound owner's native input is the literal typed body,
     // including when the default route is attributed_user; never serialize metadata into a prompt.
     let mut message=if rendering=="attributed_user" && !owner_human {
         let asserted_sender=origin.get("sender").and_then(|sender|sender.get("principal").and_then(Value::as_str).or_else(||sender.as_str()));

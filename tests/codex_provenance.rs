@@ -15,6 +15,29 @@ fn send() -> Value {
 }
 
 #[test]
+fn bound_owner_kind_keeps_literal_user_input() {
+    let mut args = send();
+    args["origin"]["kind"] = json!("owner");
+    let prepared = endpoint().prepare_send_with_context(&args, vqro::codex::SendContext { owner_proven: true }).unwrap();
+    assert_eq!(prepared.params["input"].as_array().unwrap().len(), 2);
+    assert_eq!(prepared.params["input"][0]["text"], "first");
+    // A caller's owner classification alone never bypasses attribution.
+    assert!(endpoint().prepare_send(&args).unwrap().params["input"][0]["text"].as_str().unwrap().starts_with("from p:sender via actor:sender"));
+}
+
+#[test]
+fn unknown_and_future_kinds_send_as_attributed_user_including_owner_unset() {
+    for kind in ["unknown", "future-kind"] {
+        let mut args = send();
+        args["origin"] = json!({"kind":kind,"principal":"owner-unset","actor":"extension:agents"});
+        args["render"] = json!(["user", "attributed_user"]);
+        let prepared = endpoint().prepare_send(&args).unwrap();
+        assert_eq!(prepared.params["input"][0]["text"], format!("from owner-unset via extension:agents\nasserted kind: {kind}"));
+        assert_eq!(prepared.params["input"][1]["text"], "first");
+    }
+}
+
+#[test]
 fn declared_topology_request_scopes_and_ordered_content_select_the_right_cases() {
     let c = capabilities();
     let provider = provider_capabilities();

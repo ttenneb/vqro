@@ -368,7 +368,7 @@ async fn serve(
                                 }
                             } else {request.args.clone()};
                             let mut context=vqro::codex::SendContext::default();
-                            if request.op=="agent.send" && args["origin"]["kind"]=="human" {
+                            if request.op=="agent.send" && matches!(args["origin"]["kind"].as_str(),Some("owner"|"human")) {
                                 // Same public owner proof as Pi; unknown/unavailable ownership stays framed.
                                 context.owner_proven=match tokio::time::timeout_at(request.deadline,
                                     connection.call("workspace.get",json!({"key":vqro::principal::OWNER_KEY}))).await {

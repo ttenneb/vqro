@@ -9,6 +9,21 @@ fn caller(principal: &str) -> Attribution {
     .unwrap()
 }
 #[test]
+fn bound_owner_kind_is_literal_but_unknown_and_unset_owner_are_attributed() {
+    let args = json!({"origin":{"kind":"owner"},"render":["user","attributed_user"]});
+    let owner = json!({"value":"owner"});
+    assert!(agent::frame(&args, &caller("owner"), &owner).unwrap().header.is_none());
+    assert!(agent::frame(&args, &caller("worker"), &owner).unwrap().header.is_some());
+    for kind in ["unknown", "future-kind"] {
+        let args = json!({"origin":{"kind":kind},"render":["user","attributed_user"]});
+        let frame = agent::frame(&args, &caller("owner-unset"), &Value::Null).unwrap();
+        assert_eq!(frame.rendering, "attributed_user");
+        assert_eq!(frame.origin["kind"], kind);
+        assert!(frame.header.unwrap().starts_with("from owner-unset via extension:coord"));
+    }
+}
+
+#[test]
 fn owner_is_proven_by_recorded_identity_not_a_human_label() {
     let args = json!({"origin":{"kind":"human"},"quoted":{"label":"a forwarded claim"}});
     let owner = json!({"value":"owner"});

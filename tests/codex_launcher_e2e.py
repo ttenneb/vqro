@@ -133,6 +133,20 @@ class CodexLaunch(E2E):
             return rows if any(row.get('method') == 'turn/start' for row in rows) else None
         rows = self.wait(prompted, 'fake user prompt native admission')
         assert sum(row.get('method') == 'turn/start' for row in rows) == 1, rows
+        prompt, = [row for row in rows if row.get('method') == 'turn/start']
+        assert [block['text'] for block in prompt['params']['input']] == ['synthetic launcher hello'], prompt
+        # An unbound SDK/CLI caller must still send, but with conservative attribution rather than owner bytes.
+        self.env['VQRO_PRINCIPAL'] = 'p:unbound'
+        try:
+            self.call('command.invoke', {'name': 'agents.send', 'args': {'resource': first['agent'], 'mode': 'admit', 'text': 'synthetic unbound hello'}})
+        finally:
+            self.env['VQRO_PRINCIPAL'] = 'owner'
+        def unbound_prompted():
+            messages = [json.loads(line) for line in (self.root / 'dedicated-native.jsonl').read_text().splitlines()]
+            return next((row for row in messages if row.get('method') == 'turn/start' and
+                         any(block.get('text') == 'synthetic unbound hello' for block in row.get('params', {}).get('input', []))), None)
+        unbound = self.wait(unbound_prompted, 'unknown-origin native admission')
+        assert unbound['params']['input'][0]['text'] == 'from p:unbound via extension:agents\nasserted kind: unknown', unbound
         self.wait(lambda: 'synthetic launcher hello' in json.dumps(self.snapshot().get('live', {}).get('agents-' + first['agent'], {})),
                   'actual native assistant text in the agent pane')
         self.log.append({'fake_user_prompt': 'PASS', 'native_assistant_view': True, 'model_calls': 0, 'no_automatic_prompt': True,

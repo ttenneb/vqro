@@ -12,6 +12,20 @@ fn image()->Value {json!({"type":"image","mime":"image/png","data":"AQ=="})}
 fn refusal(args:&Value,ctx:&Context<'_>,kind:&str) {assert_eq!(send(args,ctx).err().unwrap().kind,kind);}
 
 #[test]
+fn bound_owner_kind_is_literal_but_unknown_and_unset_owner_are_attributed() {
+    let mut args=input();args["origin"]["kind"]=json!("owner");
+    args["render"]=json!(["user","attributed_user"]);
+    assert_eq!(send(&args,&Context {owner_proven:true,..context()}).unwrap().args["message"],"/literal\nunchanged");
+    assert!(send(&args,&context()).unwrap().args["message"].as_str().unwrap().starts_with("from agent:a via worker"));
+    for kind in ["unknown","future-kind"] {
+        args["origin"]=json!({"kind":kind,"principal":"owner-unset","actor":"extension:agents"});
+        let sent=send(&args,&context()).unwrap();
+        assert_eq!(sent.rendering,"attributed_user");
+        assert_eq!(sent.args["message"],format!("from owner-unset via extension:agents\nasserted kind: {kind}\n\n/literal\nunchanged"));
+    }
+}
+
+#[test]
 fn untrusted_frame_metadata_rejects_cc_cf_zl_zp_without_filtering_body() {
     for (label,args) in frame_metadata::invalid_inputs(&input()) {
         assert_eq!(send(&args,&context()).err().unwrap().kind,"invalid","{label}");

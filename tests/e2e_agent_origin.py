@@ -4,7 +4,8 @@
 A private core (--fake, only the agents extension), a fake v0 agent provider that binds origin identity as an adapter
 must (any supplied principal/actor/initiator that differs from the effect's recorded attribution is `forbidden`
 before any native write), and one client that sends through `agents.send`. Passes when the adapter receives
-`origin: {kind: human}` (a claim) and the effect's recorded actor is the agents extension's connection identity.
+the bound owner/unique agent classification, or unknown for an undeclared/unbound/unset-owner sender.
+Kind is an extension classification, not personhood; the effect's actor remains the agents extension.
 Usage: e2e_agent_origin.py [--vqro target/debug/vqro]
 """
 import asyncio
@@ -30,7 +31,7 @@ sys.path.insert(0, sys.argv[1])
 from vqro_provider import Provider, ProviderError
 CAPS = {"agent": {"v": 0, "modules": {}}, "agent.send": {"modes": {"start": {"busy": ["reject"]}}}}
 FACTS = {"ref": "a1", "incarnation": "i1", "kind": "agent", "state": "live", "name": "origin-probe",
-         "data": {"agent": {"v": 0, "state": "idle", "lifecycle": "live", "epoch": "e1",
+         "data": {"agent": {"principal": "p:probe", "v": 0, "state": "idle", "lifecycle": "live", "epoch": "e1",
                             "caps": {"rev": 1, "agent.send": {"modes": {"start": {"busy": "reject"}}}}}}}
 async def main():
     provider = Provider("v0probe", "inst", CAPS, software={"name": "v0probe", "version": "0"})
@@ -53,12 +54,13 @@ asyncio.run(main())
 '''
 
 
-def rpc(path, calls):
+def rpc(path, calls, identity=None, expected_actor=None):
     s = socket.socket(socket.AF_UNIX)
     s.connect(str(path))
     f = s.makefile("rb")
     out = []
-    for i, (method, params) in enumerate([("hello", {"client": "origin-probe"}), *calls], 1):
+    hello = {"client": "tui", **({"identity": identity} if identity else {})}
+    for i, (method, params) in enumerate([("hello", hello), *calls], 1):
         s.sendall((json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n").encode())
         while True:
             msg = json.loads(f.readline())
@@ -66,6 +68,8 @@ def rpc(path, calls):
                 out.append(msg)
                 break
     s.close()
+    if expected_actor is not None:
+        assert out[0]["result"]["actor"] == expected_actor, out[0]
     return out[1:]
 
 
@@ -113,21 +117,35 @@ def main():
         if not rid:
             failures.append("agent resource, agents panel or available agents.send missing after startup deadline")
         else:
-            reply = rpc(sock, [("command.invoke", {"name": "agents.send", "args": {"resource": rid, "mode": "start", "text": "hello"}})])[0]
-            if "error" in reply:
-                failures.append(f"agents.send failed: {reply['error']}")
-            time.sleep(0.5)
-            lines = [json.loads(l) for l in (root / "provider.out").read_text().splitlines() if l.startswith("{")]
-            if not lines:
-                failures.append("the adapter received no agent.send")
-            else:
+            # The hello name deliberately claims tui in every case; only bound identity determines kind.
+            cases = [(None, "undeclared", {"kind": "unknown"}),
+                     ({"kind": "owner"}, "owner", {"kind": "owner"}),
+                     ({"kind": "principal", "principal": "p:probe"}, "p:probe", {"kind": "agent", "agent": rid}),
+                     ({"kind": "principal", "principal": "p:unbound"}, "p:unbound", {"kind": "unknown"})]
+            for identity, principal, expected in [*cases, ({"kind": "owner"}, "owner-unset", {"kind": "unknown"})]:
+                if principal == "owner-unset":
+                    deleted = rpc(sock, [("workspace.apply", {"ops": [{"op": "delete", "key": "doc/principals/owner"}]})], {"kind": "owner"})[0]
+                    if "error" in deleted:
+                        failures.append(f"owner-unset setup failed: {deleted}")
+                reply = rpc(sock, [("command.invoke", {"name": "agents.send", "args": {"resource": rid, "mode": "start", "text": "hello"}})], identity, expected_actor=principal)[0]
+                if "error" in reply:
+                    failures.append(f"{principal}: agents.send failed: {reply['error']}")
+                    continue
+                time.sleep(0.1)
+                lines = [json.loads(l) for l in (root / "provider.out").read_text().splitlines() if l.startswith("{")]
+                if not lines:
+                    failures.append(f"{principal}: the adapter received no agent.send")
+                    continue
                 seen = lines[-1]
                 if seen["verdict"] != "ok":
                     failures.append(seen["verdict"])
-                if seen["origin"] != {"kind": "human"}:
-                    failures.append(f"origin should carry only the claim, got {seen['origin']}")
-                if seen["recorded"]["actor"] != "extension:agents":
-                    failures.append(f"recorded actor {seen['recorded']['actor']!r}, expected 'extension:agents'")
+                if seen["origin"] != expected:
+                    failures.append(f"{principal}: expected {expected}, got {seen['origin']}")
+                # The core does not forward its reserved unset-owner sentinel as an assertable identity.
+                effective = "undeclared" if principal == "owner-unset" else principal
+                recorded = {"principal": effective, "actor": "extension:agents", "initiator": effective}
+                if seen["recorded"] != recorded:
+                    failures.append(f"{principal}: expected recorded {recorded}, got {seen['recorded']}")
                 print(json.dumps(seen))
         succeeded = not failures
     finally:

@@ -347,7 +347,7 @@ class Names:
             return ROLE_LABEL[role], "dim" if role in ("thought", "system") else None, role
         origin = value.get("origin") if isinstance(value.get("origin"), dict) else {}
         principal = origin.get("principal")
-        known = isinstance(principal, str) and principal != "undeclared"
+        known = isinstance(principal, str) and principal not in ("undeclared", "owner-unset")
         if known and self.owner is not None and principal == self.owner:
             return "You", "you", "you"  # the workspace owner's principal, as the core recorded it
         holder = self.by_principal(principal) if known else None

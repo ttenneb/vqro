@@ -562,7 +562,7 @@ of the declared types; `text_then_media` (Pi) accepts only zero or one text bloc
 blocks. Anything else is rejected `unsupported` before any native write; blocks are never reordered, flattened or
 concatenated.
 
-- **Origin.** `origin {principal, actor, initiator?, sender?, agent?, kind: human | agent | tool | _, claimed?}` separates core identity
+- **Origin.** `origin {principal, actor, initiator?, sender?, agent?, kind: owner | unknown | human | agent | tool | _, claimed?}` separates core identity
   from caller claims (`coordination-v0.md` §3). `principal` is the core's **effective principal**; `actor` is the
   recorded transport actor (for example `extension:coord`), not the original invoker. `initiator` carries the
   original invoker separately, exactly from the core's attribution. Missing core identity is `undeclared`, never
@@ -571,7 +571,9 @@ concatenated.
   write**. Caller-classified `kind` and `agent` are retained only as claims with **asserted provenance** (`claimed`
   lists those present classification fields), rendered
   as claimed rather than inferred or certified from a principal's spelling. Such a classification alone never
-  proves a human-owner rendering is authorized. For inbox dispatch, `sender` contains the record's unchanged
+  proves an owner rendering is authorized. The agents extension classifies only bound identity: a unique agent
+  binding takes precedence, then the configured owner principal, otherwise `unknown`; hello client names are not
+  evidence. `owner` denotes that principal, not personhood. For inbox dispatch, `sender` contains the record's unchanged
   admission-time `from` fields plus `provenance: "inbox-record"`: an assertion by the coordination extension from
   its protected record, **not a core attestation**. Show **from `<sender>` via `<actor>`**, keeping this original
   sender distinct from the current transport identity. Asynchronous dispatch has no end-to-end core proof of
@@ -579,9 +581,12 @@ concatenated.
   `quoted? {label, principal?, kind?}` is separately asserted provenance (a forwarded message's original author)
   and is rendered as a claim, never as core identity.
   Pi and Codex retain the core-bound origin in receipt metadata, never as serialized JSON metadata in model input.
-  For a core-recorded current owner with claimed kind `human`, its native content is exactly the typed content
+  For a core-recorded current owner with kind `owner` (or legacy `human`), its native content is exactly the typed content
   (including on the default attributed route: no sender or quoted-provenance metadata block). Ownership requires
   the current valid public owner entry to match the recorded principal; unknown/unprovable ownership stays framed.
+  Unknown and future kind names never by themselves refuse a send: use attributed user framing. This includes
+  `OWNER_UNSET` (`owner-unset`): sends still reach the native user role with framing, retain kind `unknown`, and the
+  transcript labels them `User`, never `You` or human. No implicit owner bootstrap or identity is invented.
   Every other sender uses the short plain-text `from <sender> via <actor>` header with labelled asserted `kind`
   and supplied `agent` claims, and a supplied inbox sender is explicitly extension-asserted. Any quoted label is
   plain text explicitly marked asserted. These labels do not upgrade the native user role or confer authority.
@@ -591,7 +596,7 @@ concatenated.
 - **Rendering** is declared per runtime, each with its native role and resulting authority:
   `"origin": [{"as": "user", "role": "user"}, {"as": "attributed_user", "role": "user", "frame": "sender_header"},
   {"as": "participant", "role": "<native>"}, {"as": "context", "role": "system_reminder", "authority":
-  "above_user"}]`. Plain `user` is only for content whose effective sender is the workspace owner acting as a human.
+  "above_user"}]`. Plain `user` is only for content whose effective sender is the configured workspace owner.
   Anything else is framed with its sender (`attributed_user`, `participant`) or, only if the call's `render` list
   names it, `context`; it is never placed in a system or developer role. The adapter uses the first rendering in
   `render` (default `[participant, attributed_user]`) that it declares, and rejects (`unsupported`) if none fits. The

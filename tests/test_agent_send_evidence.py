@@ -74,6 +74,17 @@ class SendEvidenceTests(unittest.TestCase):
         self.assertEqual(Names(self.core.resources, 'r2', 'owner').sender({'role': 'user', 'origin': origin}),
                          ('You', 'you', 'you'))
 
+    def test_unset_owner_still_sends_unknown_and_renders_user_not_you(self):
+        from agent_transcript import Names
+        self.core.entries.pop('doc/principals/owner')
+        self.core.caller_record = dict(principal='owner-unset', actor='owner-unset', initiator='owner-unset')
+        self.command('send', resource='r2', mode='start', text='hello')
+        origin = self.native()[-1][1]['args']['origin']
+        self.assertEqual(origin, {'kind': 'unknown'})
+        origin = dict(origin, principal='owner-unset', actor='extension:agents')
+        self.assertEqual(Names(self.core.resources, 'r2', None).sender({'role': 'user', 'origin': origin}),
+                         ('User', 'bold', 'user'))
+
     def test_binding_snapshot_is_locked_and_survives_notification_update_at_unlock(self):
         # A deterministic notification hook runs exactly when the cache lock is released: no sleeps or races.
         self.core.caller_record = dict(principal='p:worker', actor='p:worker', initiator='p:worker')

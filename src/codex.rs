@@ -628,10 +628,9 @@ impl Endpoint {
         frame_text(&principal)?;
         frame_text(&actor)?;
         frame_origin(&args["origin"])?;
-        let kind = id(&args["origin"], "kind")?;
-        if !matches!(kind.as_str(), "human" | "agent" | "tool") && !kind.starts_with('_') {
-            return Err(rejected("unsupported", "unknown origin rendering"));
-        }
+        // Kind is an open, asserted classification, not a rendering capability. Unknown/future kinds
+        // still use the same conservative attributed-user frame; they must not block native admission.
+        id(&args["origin"], "kind")?;
         optional_id(&args["origin"], "agent")?;
         if let Some(render) = args.get("render").filter(|v| !v.is_null()) {
             let render = render
@@ -678,9 +677,10 @@ impl Endpoint {
                     "content must be a nonempty array of typed blocks",
                 )
             })?;
-        // The owner's human input is byte-exact; a role claim or owner-looking ID cannot prove it.
-        // All other senders get a plain user-content frame, never serialized JSON or privileged role.
-        let owner_human = context.owner_proven && args["origin"]["kind"] == "human";
+        // A bound owner's input is byte-exact, without asserting personhood. Retain the legacy human
+        // classification for existing clients, but neither kind alone nor an owner-looking ID proves it.
+        // All other senders (including owner-unset) get a plain user-content frame.
+        let owner_human = context.owner_proven && matches!(args["origin"]["kind"].as_str(), Some("owner" | "human"));
         let mut input = Vec::new();
         if !owner_human {
             let origin = &args["origin"];
