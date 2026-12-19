@@ -30,6 +30,17 @@ fn linked_lock_and_each_generation_are_refused_before_any_permission_or_byte_mut
 
 #[cfg(unix)]
 #[test]
+fn startup_tightens_existing_generation_permissions_without_broadening_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("events.jsonl.1");let bytes=line();
+    std::fs::write(&path,&bytes).unwrap();std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o640)).unwrap();
+    let _disk=Disk::open(root.path(),1024,1000).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode()&0o777,0o600);
+    assert_eq!(std::fs::read(&path).unwrap(),bytes);
+}
+
+#[cfg(unix)]
+#[test]
 fn pruning_rechecks_entry_links_instead_of_removing_unverified_aliases() {
     use std::os::unix::fs::PermissionsExt;
     let root=tempfile::tempdir().unwrap();let directory=root.path().join("logs");std::fs::create_dir(&directory).unwrap();let mut disk=Disk::open(&directory,1024,1000).unwrap();

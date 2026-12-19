@@ -267,8 +267,11 @@ impl Disk {
         let mut disk=Self {directory,#[cfg(test)] root:root.into(),cap,_lock:lock,oldest:[None;GENERATIONS],last_maintenance:Instant::now()};
         for n in 0..GENERATIONS {
             let name=FILE_NAMES[n+1];
-            let mut file=match disk.directory.open_file(name,false,false){Ok(file)=>file,Err(e) if e.kind()==io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e)};
-            if file.metadata()?.len()>cap {drop(file);file=disk.directory.open_file(name,true,false)?;}
+            let existing=match disk.directory.open_file(name,false,false){Ok(file)=>file,Err(e) if e.kind()==io::ErrorKind::NotFound=>continue,Err(e)=>return Err(e)};
+            drop(existing);
+            // Apply the helper's tightening-only legacy policy to every retained generation,
+            // not just the active file or an oversized backup. Existing Windows ACLs stay unchanged.
+            let mut file=disk.directory.open_file(name,true,false)?;
             if file.metadata()?.len()>cap {file.set_len(cap)?;}
             let mut reader=std::io::BufReader::new((&mut file).take(MAX_LINE_BYTES as u64));let mut first=Vec::new();reader.read_until(b'\n',&mut first)?;
             disk.oldest[n]=serde_json::from_slice::<Value>(&first).ok().and_then(|v|v["received_unix_ms"].as_u64());
