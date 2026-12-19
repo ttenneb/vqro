@@ -97,6 +97,29 @@ class QualificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing install source|unqualified'):
             self.qualify()
 
+    def test_docs_unmapped_tests_and_uninstalled_scripts_do_not_mix_the_release(self):
+        self.put('extensions/one.py', 'import shared\n# extension change\n')
+        self.put('docs/spec/core-protocol.md', '# explanation only\n')
+        self.put('tests/unshipped_helper.py', '# not in tests.json\n')
+        self.put('scripts/uninstalled_check.py', '# not installed\n')
+        self.assertEqual(set(self.qualify()), {'one'})
+
+    def test_mapped_test_is_an_extension_input(self):
+        self.put('extensions/tests.json', json.dumps({'suites': {'one': ['tests/test_one.py']}}))
+        self.put('tests/test_one.py', '# old test\n')
+        self.base = self.commit()
+        self.put('tests/test_one.py', '# new test\n')
+        self.assertEqual(set(self.qualify()), {'one'})
+
+    def test_real_0a3d2941_to_92e72e15_shape_qualifies(self):
+        try:
+            release.git(ROOT, 'rev-parse', '--verify', '0a3d2941^{commit}')
+            release.git(ROOT, 'rev-parse', '--verify', '92e72e15^{commit}')
+        except Exception:
+            self.skipTest('requires the historical release commits in this repository')
+        affected = release.qualification(ROOT, '0a3d2941', '92e72e15')
+        self.assertIn('agents', affected)
+
     def test_dynamic_dependency_refuses(self):
         self.put('extensions/one.py', 'exec("import shared")\n')
         with self.assertRaisesRegex(release.Refused, 'dynamic'):
@@ -114,6 +137,47 @@ class QualificationTests(unittest.TestCase):
         self.put('extensions/one.py', '# dirty\n')
         with self.assertRaisesRegex(release.Refused, 'not clean'):
             release.clean_commit(self.root)
+
+
+class RetiredAssetTests(unittest.TestCase):
+    def test_known_predecessor_bytes_retire_but_edited_bytes_are_carried(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'source'
+            (root / 'extensions').mkdir(parents=True)
+            (root / 'scripts').mkdir()
+            old = b'# historical bundled account helper\n'
+            (root / 'extensions/account_profiles.py').write_bytes(old)
+            (root / 'scripts/dev-install.sh').write_text(
+                'cp extensions/*.py extensions/defaults.json "$HOME/.local/share/vqro/extensions/"\n')
+            for args in (('init', '-q'), ('config', 'user.name', 'Private fixture'),
+                         ('config', 'user.email', 'fixture@example.invalid')):
+                release.git(root, *args)
+            release.git(root, 'add', '.')
+            release.git(root, 'commit', '-qm', 'historical predecessor install selection')
+            historical = release.git(root, 'rev-parse', 'HEAD').decode().strip()
+            (root / 'extensions/account_profiles.py').unlink()
+            (root / 'scripts/extension-install-map.json').write_text(json.dumps(
+                {'version': 1, 'files': [], 'replace_directories': []}))
+            release.git(root, 'add', '.')
+            release.git(root, 'commit', '-qm', 'retire bundled helper')
+            for edited in (False, True):
+                with self.subTest(edited=edited):
+                    installed = Path(temporary) / ('edited' if edited else 'known')
+                    staged = Path(temporary) / ('edited-stage' if edited else 'known-stage')
+                    installed.mkdir(); staged.mkdir()
+                    data = old + (b'# user edit\n' if edited else b'')
+                    (installed / 'account_profiles.py').write_bytes(data)
+                    result = full_install.carry_extras(release, root, installed, staged)
+                    if edited:
+                        self.assertEqual(result['retired'], [])
+                        self.assertEqual(result['custom_hashes'], {'account_profiles.py': release.digest(data)})
+                        self.assertEqual((staged / 'account_profiles.py').read_bytes(), data)
+                    else:
+                        self.assertEqual(result['carried'], [])
+                        self.assertFalse((staged / 'account_profiles.py').exists())
+                        self.assertEqual(result['retired'][0]['commit'], historical)
+                        self.assertEqual(result['retired'][0]['sha256'], release.digest(old))
+                    self.assertEqual((installed / 'account_profiles.py').read_bytes(), data)
 
 
 class ReceiptTests(unittest.TestCase):
