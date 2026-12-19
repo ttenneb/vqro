@@ -66,6 +66,46 @@ class SetupTests(unittest.TestCase):
     def context(self):
         return self.store.context(self.store.observe(self.value(), self.snapshot))
 
+    def test_retired_installed_checker_is_refused_before_observing_or_dispatch(self):
+        self.snapshot['entries']['doc/vqro/extension-install'] = {
+            'version': 1, 'value': {'v': 2, 'base_closure': str(self.ext)}}
+        retired = self.root / 'retired'
+        retired.mkdir()
+        (retired / 'sample.py').write_text('# previous installed bytes\n')
+        current = self.store.observe(self.value(), self.snapshot)
+        before = self.store.path.read_bytes()
+        expected = {key: self.store.context(current)[key] for key in ('setup_id', 'generation', 'instance')}
+        status = unit.setup_status(self.state, retired, client=self.client, hello=self.hello)
+        self.assertEqual(status.get('kind'), 'vqro.setup-status-error')
+        self.assertIn('this agent was started before the last install; restart it to test the current setup', status['error'])
+        with patch.object(unit, 'tests_row', side_effect=AssertionError('no stale test dispatch')):
+            result = unit.collect(self.state, retired, client=self.client, hello=self.hello,
+                                  record=True, expected=expected)
+        self.assertEqual(result.get('kind'), 'vqro.test-admission')
+        self.assertEqual(result['outcome'], 'error')
+        self.assertIn('this agent was started before the last install', result['reason'])
+        self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_real_installed_closure_switch_changes_generation_once(self):
+        key = 'doc/vqro/extension-install'
+        self.snapshot['entries'][key] = {'version': 1, 'value': {'v': 2, 'base_closure': str(self.ext)}}
+        before = self.store.observe(self.value(), self.snapshot)
+        switched = self.root / 'next-installed'
+        switched.mkdir()
+        (switched / 'sample.py').write_text('# next installed extension\n')
+        self.snapshot['entries'][key] = {'version': 2, 'value': {'v': 2, 'base_closure': str(switched)}}
+        with self.assertRaisesRegex(ValueError, 'restart it to test the current setup'):
+            self.value()
+        for _ in range(12):
+            snapshot, value = setup.scan(self.client, self.hello, self.state, switched)
+            self.assertEqual(self.store.observe(value, snapshot)['generation'], before['generation'] + 1)
+
+    def test_malformed_installed_baseline_is_not_a_legacy_selection_fallback(self):
+        self.snapshot['entries']['doc/vqro/extension-install'] = {'version': 1, 'value': {'v': 2}}
+        with self.assertRaisesRegex(ValueError, 'installed extension closure'):
+            self.value()
+        self.assertFalse(self.store.path.exists())
+
     def coverage(self):
         directory = self.ext / "tests/sample"
         directory.mkdir(parents=True, exist_ok=True)

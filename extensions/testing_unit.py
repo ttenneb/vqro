@@ -14,7 +14,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_process import background_kwargs
 from vqro_testing import (EXIT_CODES, cli_parser, dependency_row, endpoints, fingerprint, is_settings_key, is_setup_key, print_result, receipt,
-                          resolve_program, row, save_receipt, script_path, text, utc_now, write_receipt, extension_label)
+                          resolve_program, row, save_receipt, script_path, text, utc_now, write_receipt, extension_label,
+                          check_setup_selection, SetupSelectionRefused)
 from testing_setup import SetupStore, POLICY_KEY, RPC_RULE_NOTICE, rpc_rule_notice, read_snapshot, scan as setup_scan, stamp_receipt
 
 LOG_BYTES = 64 * 1024
@@ -183,6 +184,7 @@ def collect(state_dir, extensions_dir, *, client=None, hello=None, offline=False
             not_covered.append(scope_notice)
         if hello.get("safe_mode") or snapshot.get("safe_mode") or any(f.get("safe_mode") for f in facts.values()):
             rows.append(row("core", "safe_mode", "warn", "core is in safe mode"))
+        check_setup_selection(extensions_dir, snapshot)
         info = dict(hello or {}, epoch=snapshot.get("epoch", (hello or {}).get("epoch")))
         fp = fingerprint(extensions_dir, declarations, info,
                          settings={key: entry["value"] for key, entry in snapshot.get("entries", {}).items() if is_settings_key(key)},
@@ -246,6 +248,12 @@ def collect(state_dir, extensions_dir, *, client=None, hello=None, offline=False
             if test["status"] in ("skip", "unverified"):
                 not_covered.append(test['evidence'] if " has no tests installed" in test['evidence']
                                    else f"{extension_label(name, declaration)}: {test['evidence']}")
+    except SetupSelectionRefused as error:
+        if expected is not None:
+            return {"kind": "vqro.test-admission", "version": 1, "suite": "unit", "outcome": "error",
+                    "context": expected, "reason": text(str(error))}
+        rows.append(row("error", "harness", "fail", str(error)))
+        harness_error = True
     except Exception as error:
         rows.append(row("error", "harness", "fail", f"{type(error).__name__}: {error}"))
         harness_error = True

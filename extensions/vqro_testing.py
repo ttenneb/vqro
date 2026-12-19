@@ -285,6 +285,36 @@ def relevant_entries(snapshot):
     return {key: entry for key, entry in snapshot.get("entries", {}).items() if is_setup_key(key)}
 
 
+class SetupSelectionRefused(ValueError):
+    pass
+
+
+def check_setup_selection(extensions_dir, snapshot):
+    """A sealed checker may assess only the current workspace's installed baseline.
+
+    Legacy/private setups without an installer record retain explicit selection.
+    Never substitute another tree or let a retired caller mutate shared evidence.
+    Extension-only releases retain this baseline; their declaration changes are
+    independently fingerprinted and still invalidate verification.
+    """
+    record = snapshot.get('entries', {}).get('doc/vqro/extension-install')
+    if record is None:
+        return
+    value = record.get('value') if isinstance(record, dict) else None
+    root = value.get('base_closure') if isinstance(value, dict) and value.get('v') == 2 else None
+    if not isinstance(root, str) or not root or not Path(root).is_absolute():
+        raise SetupSelectionRefused('current installed extension closure is unavailable; inspect the install before testing')
+    try:
+        current = Path(root).resolve(strict=True)
+        if not current.is_dir():
+            raise OSError('installed closure is not a directory')
+        selected = Path(extensions_dir).resolve()
+    except (OSError, RuntimeError) as failure:
+        raise SetupSelectionRefused('current installed extension closure is unavailable; inspect the install before testing') from failure
+    if selected != current:
+        raise SetupSelectionRefused('this agent was started before the last install; restart it to test the current setup')
+
+
 def core_program():
     """Configured CLI executable, not a claim about the running core image."""
     found = shutil.which("vqro")
@@ -842,7 +872,10 @@ class Sandbox:
             value = entry.get("value")
             if not key.startswith(("extension/", "doc/")):
                 continue
-            if (isinstance(value, dict) and "owner" in value) or contains_credentials({key: value}):
+            # These receipts qualify the live installer/runtime, not a copied
+            # private setup. Do not transfer that selection or qualification.
+            if (key in ('doc/vqro/extension-install', 'doc/vqro/extension-release')
+                    or (isinstance(value, dict) and "owner" in value) or contains_credentials({key: value})):
                 self.info["excluded"].append(key)
             else:
                 values[key] = json.loads(json.dumps(value))

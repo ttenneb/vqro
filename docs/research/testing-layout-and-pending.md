@@ -13,6 +13,30 @@ transitions explain unchanged-restart receipt carry-over. Receipt tested-at/setu
 check separately from current applicability; no receipt is rewritten. Legacy missing diagnostics remain unknown.
 Plain CLI, Testing page and Pi summaries expose these facts.
 
+## Retired checker selections after immutable installs (19 December)
+
+A read-only post-install investigation found no periodic workspace setup-key writer. The final persisted setup transaction
+was at 16:22:35.853 EST, author `client:612ab288cf8d1de09536bd718a348bf5:3`, touching `extension/*` and
+`doc/vqro/extension-install`; the following 16:22:36.388 transaction by connection 71 touched only agent views.
+The setup recorder reported no changed keys; its fingerprint changed at `setup_id`, `extensions` and `instance`.
+Recent Unit receipts differed from the managed observer only at `instance.extensions_dir`: a long-lived Pi had retained
+an old physical checker selection while the current observer assessed the new installed baseline. Both wrote one shared
+setup-evidence recorder. Agent declarations already compare values before writing, and `view/*` remains outside setup scope.
+
+The fix rejects a selected root that disagrees with a present installer's v2 baseline before fingerprint/admission/recording.
+It gives restart guidance rather than switching a sealed context to different code. Missing legacy baselines retain explicit
+selection; malformed present records refuse. Sandbox copies drop live installer receipts instead of transferring qualification.
+A private-core regression first accepted a retired observer and failed; GREEN alternates twelve retired/current observations
+without changing the current generation or evidence on refusal, then changes one real extension declaration and observes
+exactly one generation increase across twelve further refreshes. Unit controls also cover a full baseline switch and refusal
+before automatic test dispatch. No sleep or increased timeout establishes these results.
+
+Only backend checker Python helpers change, not the sealed eight-file Pi asset tree. The existing
+`plugin_testing_context.capture` producer remeasures the six helper snapshots; its byte-change refusal controls and the
+existing eight-file source census/staging controls remain exact. No native qualification or approved installed snapshot
+is rewritten or transferred. An already-running agent executing old immutable checker code still requires an approved
+context refresh/restart; installing this guard alone cannot rewrite that old program. No live action was taken.
+
 ## Bounded pending finish
 
 `vqro_setup_finish` accepts optional integer `wait_ms` from 0 through 30000; default 0 remains an immediate assessment.

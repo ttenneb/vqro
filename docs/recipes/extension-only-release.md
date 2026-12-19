@@ -39,6 +39,25 @@ The receipt binds the clean source commit, installed binary digests, complete im
 epoch**. A later unrelated core restart invalidates that qualification until another approved full cutover. No guessed
 installed commit, old-runtime assumption or offline protected-workspace edit establishes qualification.
 
+## Shared installer records and checker selection
+
+`doc/vqro/extension-install` and `doc/vqro/extension-release` are installer-owned shared conventions, not extension-owned
+capabilities or arbitrary `doc/vqro/*` keys. Other extensions may read them; only the installer/recovery workflow authors
+these receipts. The first record's v2 `base_closure` names the installed baseline assessment root. The second records
+selective declaration pins and retained physical closures; it does not replace that baseline or qualify released tests.
+The manifest dependency lint admits exactly these two shared keys without pretending an extension provides them.
+
+A checker with an explicit/sealed selection must match a present baseline before it can observe or persist setup evidence.
+A retired selection refuses plainly: this agent was started before the last install; restart it to test the current setup.
+There is no automatic closure switch or qualification transfer. A legacy/private setup without an installer record retains
+its explicit selection; a malformed present record is not treated as absence. Genuine declaration/closure changes remain
+fingerprinted, so a real release still invalidates prior evidence once. Private test copies exclude both live installer
+receipts rather than borrowing their runtime/installation qualification.
+
+Already-running agents can retain immutable checker code as well as a selected root. Installing a new guard does not patch
+those old bytes: refresh/restart their testing contexts through the approved launch workflow. No session is restarted or
+input resent automatically.
+
 ## Selective eligibility and switch
 
 The extension-only command requires clean committed source and compares the last installed/active release commit to HEAD.

@@ -28,6 +28,9 @@ COMMAND = re.compile(r"^[a-z][a-z0-9_-]*(\.[a-z0-9_-]+)+$")
 CORE_DOCS = {"doc/settings/tui", "doc/settings/theme", "doc/settings/icons", "doc/principals/owner", "doc/principals/delegations/*"}
 # Shared conventions documented in core-protocol.md that any extension may read and write.
 CORE_DOC_PREFIXES = ("doc/layout/",)  # layout settings `doc/layout/<name>` = {cwd?, title?}
+# Installer-owned shared receipts, documented in recipes/extension-only-release.md.
+# They have no extension owner; this exact set is not a doc/vqro/* exemption.
+INSTALLER_DOCS = {"doc/vqro/extension-install", "doc/vqro/extension-release"}
 ABILITY_METHODS = {"resource.spawn": "ability/vqro.terminals", "resource.forget": "ability/vqro.resource.forget"}
 # Programs that are part of an extension beyond its argv: the Pi launcher starts the bridge in a terminal.
 EXTRA_SOURCES = {"pi": ["pi_bridge"]}
@@ -173,6 +176,8 @@ def main(argv=None):
                 provided.setdefault(cap_key(cap), []).append(name)
 
     def owner_of(cap):
+        if cap in INSTALLER_DOCS:
+            return ["installer"]
         if cap in CORE_DOCS or any(family.endswith("*") and cap.startswith(family[:-1]) for family in CORE_DOCS) or cap.startswith(("command/vqro.",) + CORE_DOC_PREFIXES):
             return ["vqro"]
         if cap in provided:
@@ -229,7 +234,7 @@ def main(argv=None):
             if cap in own or any(o.endswith("*") and cap.startswith(o[:-1]) for o in own):
                 continue
             owners = owner_of(cap)
-            if owners == ["vqro"] or name in owners:
+            if owners in (["vqro"], ["installer"]) or name in owners:
                 continue
             if not owners:
                 if cap.startswith(("doc/", "view/")):

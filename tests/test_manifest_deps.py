@@ -57,6 +57,16 @@ class ManifestDepsLint(unittest.TestCase):
             rc = check_manifest_deps.main(["--extensions", os.path.join(check_manifest_deps.ROOT, "extensions")])
         self.assertEqual(rc, 0, out.getvalue())
 
+    def test_installer_receipts_are_explicit_shared_conventions(self):
+        reads = "keys = ('doc/vqro/extension-install', 'doc/vqro/extension-release')\n"
+        with patch.dict(globals(), {'AGENTS': reads}):
+            rc, output = self.run_lint({'agents': {}})
+        self.assertEqual(rc, 0, output)
+        with patch.dict(globals(), {'AGENTS': reads + "unknown = 'doc/vqro/not-a-shared-convention'\n"}):
+            rc, output = self.run_lint({'agents': {}})
+        self.assertEqual(rc, 1)
+        self.assertIn('doc/vqro/not-a-shared-convention', output)
+
     def assert_owner_scan(self, name, registered, published, references, *, strings=frozenset()):
         root = Path(check_manifest_deps.ROOT) / 'extensions'
         with patch.object(check_manifest_deps, 'EXT', str(root)):

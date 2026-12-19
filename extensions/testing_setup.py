@@ -10,7 +10,7 @@ import uuid
 
 from vqro_extension_names import backing_extension_snapshot
 from vqro_testing import (canonical, digest, fingerprint, process_identity, relevant_entries,
-                          is_settings_key, text, utc_now, write_receipt, RPC_RULE_NOTICE, extension_label)
+                          is_settings_key, check_setup_selection, text, utc_now, write_receipt, RPC_RULE_NOTICE, extension_label)
 
 POLICY_KEY = "doc/settings/testing.require_unit"
 
@@ -124,6 +124,7 @@ def scan(client, hello, state_dir, extensions_dir, endpoint=None, *, snapshot=No
     if snapshot is None:
         snapshot = read_snapshot(client, state_dir)
     snapshot = backing_extension_snapshot(snapshot)
+    check_setup_selection(extensions_dir, snapshot)
     entries = relevant_entries(snapshot)
     declarations = {key: entry["value"] for key, entry in entries.items() if key.startswith("extension/")}
     settings = {key: entry["value"] for key, entry in entries.items() if is_settings_key(key)}
@@ -200,6 +201,7 @@ class SetupStore:
 
     def preview(self, value, snapshot):
         """Read-only assessment: no recorder lock or state writes, even while ON."""
+        check_setup_selection(value['instance']['extensions_dir'], snapshot)
         entries = relevant_entries(snapshot)
         versions = {key: entry.get("version") for key, entry in entries.items()}
         signature = digest([canonical({key: value.get(key) for key in ("setup_id", "declarations", "settings", "extensions", "executables", "instance", "unknown")})])
@@ -248,6 +250,7 @@ class SetupStore:
         return state
 
     def observe(self, value, snapshot):
+        check_setup_selection(value['instance']['extensions_dir'], snapshot)
         with self.locked():
             state = self.preview(value, snapshot)
             write_receipt(state, self.path)

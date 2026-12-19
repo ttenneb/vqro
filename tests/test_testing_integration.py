@@ -54,6 +54,17 @@ class SandboxTests(unittest.TestCase):
         self.assertIn("doc/owned", sandbox.info["excluded"])
 
     @unittest.skipIf(sys.platform == "win32", "constructs the explicitly unsupported native Windows sandbox")
+    def test_sandbox_does_not_borrow_live_install_qualification(self):
+        keys = ('doc/vqro/extension-install', 'doc/vqro/extension-release')
+        for key in keys:
+            self.snapshot['entries'][key] = {'version': 1, 'value': {'v': 2, 'base_closure': str(self.source)}}
+        sandbox = self.sandbox().prepare()
+        for key in keys:
+            self.assertNotIn(key, sandbox.values)
+            self.assertIn(key, sandbox.info['excluded'])
+            self.assertIn(key, self.snapshot['entries'])
+
+    @unittest.skipIf(sys.platform == "win32", "constructs the explicitly unsupported native Windows sandbox")
     def test_whole_tree_preserves_scenario_names_and_links_without_dereferencing(self):
         external = self.root / "outside"
         external.write_text("private")
