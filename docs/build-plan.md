@@ -1178,3 +1178,14 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   admission. CLI regressions cover C1/bidi/format/separator escaping, error names and the post-escape output bound. Reuse
   the existing checked `tabs.close`/`workspaces.switch` trial arguments; source-only/private qualification, not
   installed-session evidence. Usage and limits: `recipes/command-discovery.md`, `spec/core-protocol.md`.
+
+## CLI hello follows connection liveness (#137, 2026-12-19)
+
+- Bound only connection establishment, not hello. An open connection waits for its hello reply and prints one
+  `vqro: still waiting for the core…` stderr line after about 2 s; closure reports a plain error and Ctrl-C works.
+  All tool CLI paths, including stop's previously separate hello deadline, use the same rule. Request deadlines
+  and no-replay behavior remain unchanged; generic SDK/UI connection defaults are unchanged.
+- Private fake-peer regression tests release hello only after the observed progress line, then complete every
+  CLI command path. EOF and interrupt are event-controlled too. A virtual-clock RPC test covers waiting beyond
+  the default RPC deadline, explicit caller cancellation, pending cleanup and connection closure. No live core
+  or real session was used; native Windows remains unverified.

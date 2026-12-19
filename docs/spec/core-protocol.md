@@ -514,10 +514,15 @@ subsumed by the next snapshot; in-flight deltas still use the captured epoch/seq
 be postponed by incoming event traffic, and keys/recovery remain responsive. `too_large` keeps its separate explicit
 recovery path; other failures still use normal error/disconnection handling.
 
-CLI diagnostics do not silently retry refusals. `vqro status`/`call` allow 2 s for connection/hello; status allows
-2 s for its optional client list and reports its failure rather than swallowing it. `vqro call workspace.snapshot`
-has a 5 s request deadline; arbitrary calls/commands retain the existing 60 s request deadline. A timeout reports
-what is known, never permission to replay a command/effect.
+CLI commands (`status`, `call`, `run`, `commands`, `help`, `stop`) allow 2 s only for establishing the local
+connection. Once connected, hello waits for a reply or connection closure, with no implicit deadline. After about
+2 s the CLI writes exactly one stderr line, `vqro: still waiting for the core…`; Ctrl-C interrupts the wait.
+Closure before hello reports an error, not a deadline expiry. An explicitly imposed caller timeout still applies.
+CLI diagnostics do not silently retry refusals. Status allows 2 s for its optional client list and reports its
+failure rather than swallowing it. `vqro call workspace.snapshot` has a 5 s request deadline; arbitrary
+calls/commands retain the existing 60 s request deadline. `stop` waits for hello the same way before its 1 s
+shutdown request deadline (and existing no-answer fallback). A timeout reports what is known, never permission
+to replay a command/effect.
 
 ## Size admission and recovery
 

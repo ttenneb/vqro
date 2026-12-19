@@ -13,9 +13,12 @@ use crate::rpc::{IncomingReceiver, Peer};
 pub async fn connect(socket: &Path, client: &str) -> Result<(Peer, IncomingReceiver, Value)> {
     connect_with(socket,json!({"client":client,"version":env!("CARGO_PKG_VERSION"),"build":build_stamp()})).await
 }
-/// CLI/tool entry point. Ordinary SDK/UI connections never adopt a host credential implicitly.
+/// CLI/tool entry point. Bound only transport establishment; an open connection's hello waits
+/// until reply or disconnect. The CLI reports progress; callers may impose an explicit deadline.
+/// Ordinary SDK/UI connections never adopt a host credential implicitly.
 pub async fn connect_tool(socket:&Path,client:&str)->Result<(Peer,IncomingReceiver,Value)>{
-    connect_with(socket,host_context_hello(json!({"client":client,"version":env!("CARGO_PKG_VERSION"),"build":build_stamp()}))).await
+    connect_with_deadlines(socket,host_context_hello(json!({"client":client,"version":env!("CARGO_PKG_VERSION"),"build":build_stamp()})),
+        Some(std::time::Duration::from_secs(2)),None).await
 }
 /// Explicitly use tool-host context only when no other configured identity is selected.
 pub fn host_context_hello(mut hello:Value)->Value{
@@ -66,15 +69,25 @@ pub fn observation_verified(hello:&Value)->bool{
         &&["resource","provider","terminal_incarnation","context_id","epoch"].iter().all(|key|hello["observation"][key].as_str().is_some_and(|s|!s.is_empty()))
 }
 /// Explicit hello retains rendering declarations; environment identity is not supervision authority.
-pub async fn connect_with(socket:&Path,mut hello:Value)->Result<(Peer,IncomingReceiver,Value)> {
+pub async fn connect_with(socket:&Path,hello:Value)->Result<(Peer,IncomingReceiver,Value)> {
+    connect_with_deadlines(socket,hello,None,Some(crate::rpc::DEFAULT_CALL_TIMEOUT)).await
+}
+async fn connect_with_deadlines(socket:&Path,mut hello:Value,connect_timeout:Option<std::time::Duration>,hello_timeout:Option<std::time::Duration>)->Result<(Peer,IncomingReceiver,Value)> {
     let observation=hello.get("observation_context").is_some();
     if !observation&&hello.get("identity").is_none(){if let Ok(principal)=std::env::var("VQRO_PRINCIPAL"){if principal!=crate::principal::UNDECLARED{hello["identity"]=json!({"kind":"principal","principal":principal});}}}
-    let stream = transport::connect(socket)
-        .await
-        .with_context(|| format!("cannot reach vqro at {} (is `vqro serve` running?)", socket.display()))?;
+    let connect = transport::connect(socket);
+    let stream = match connect_timeout {
+        Some(timeout) => tokio::time::timeout(timeout,connect).await
+            .map_err(|_| crate::rpc::RpcError::new("timeout","core connection deadline expired"))?,
+        None => connect.await,
+    }.with_context(|| format!("cannot reach vqro at {} (is `vqro serve` running?)", socket.display()))?;
     let (r, w) = tokio::io::split(stream);
     let (peer, incoming) = Peer::spawn(r, w);
-    let hello=match peer.call("hello",hello).await{Ok(hello)=>hello,Err(error)=>{if observation{peer.close();}return Err(error.into());}};
+    let reply = match hello_timeout {
+        Some(timeout) => peer.call_with_timeout("hello",hello,timeout).await,
+        None => peer.call_until_closed("hello",hello).await,
+    };
+    let hello=match reply{Ok(hello)=>hello,Err(error)=>{peer.close();return Err(error.into());}};
     if observation&&!observation_verified(&hello){peer.close();anyhow::bail!("core did not verify pane observation binding; unsupported, no fallback authentication");}
     Ok((peer, incoming, hello))
 }

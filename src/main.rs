@@ -172,8 +172,16 @@ async fn ui(name: Option<String>, list: bool, args: Vec<String>) -> Result<()> {
 
 async fn connect_cli() -> Result<(vqro::rpc::Peer, vqro::rpc::IncomingReceiver, Value)> {
     let socket = paths::socket_path()?;
-    tokio::time::timeout(std::time::Duration::from_secs(2), client::connect_tool(&socket, "cli")).await
-        .map_err(|_| vqro::rpc::RpcError::new("timeout", "core hello deadline expired"))?
+    let connection = client::connect_tool(&socket, "cli");
+    tokio::pin!(connection);
+    tokio::select! {
+        biased;
+        result = &mut connection => result,
+        _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
+            writeln!(std::io::stderr(), "vqro: still waiting for the core…")?;
+            connection.await
+        }
+    }
 }
 
 async fn call(method: &str, params: Value) -> Result<()> {
@@ -249,14 +257,14 @@ async fn command_help(name: &str) -> Result<()> {
 }
 
 async fn stop() -> Result<()> {
-    let request = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        let (peer, _incoming, _) = client::connect_tool(&paths::socket_path()?, "cli").await?;
+    let request = async {
+        let (peer, _incoming, _) = connect_cli().await?;
         peer.call_with_timeout("core.shutdown", Value::Null, std::time::Duration::from_secs(1)).await.map_err(anyhow::Error::from)
-    }).await;
+    }.await;
     match request {
-        Ok(Ok(value)) if value["outcome"] == "accepted" => { writeln!(std::io::stdout(), "core shutdown accepted")?; return Ok(()); }
-        Ok(Ok(_)) => bail!("core answered without accepting shutdown; pid fallback not used"),
-        Ok(Err(error)) if error.downcast_ref::<vqro::rpc::RpcError>().is_some_and(|e| !matches!(e.kind(), "timeout" | "disconnected")) => return Err(error),
+        Ok(value) if value["outcome"] == "accepted" => { writeln!(std::io::stdout(), "core shutdown accepted")?; return Ok(()); }
+        Ok(_) => bail!("core answered without accepting shutdown; pid fallback not used"),
+        Err(error) if error.downcast_ref::<vqro::rpc::RpcError>().is_some_and(|e| !matches!(e.kind(), "timeout" | "disconnected")) => return Err(error),
         _ => {} // No answer: legacy Unix fallback only; never bypass a protocol refusal.
     }
     #[cfg(unix)]

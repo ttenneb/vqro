@@ -420,6 +420,13 @@ impl Peer {
         self.call_admitted(method, params, deadline, false).await
     }
 
+    /// CLI hello has no implicit wall-clock deadline once connected. Retain ordinary admission,
+    /// disconnect handling and cancellation cleanup; callers can still impose an explicit timeout.
+    pub(crate) async fn call_until_closed(&self, method: &str, params: Value) -> RpcResult {
+        let _admission = self.admission.read().await;
+        self.call_admitted_raw(method, params, None, false, false).await
+    }
+
     /// A call admitted by the caller's own bounded budget (stream opens): it neither counts against
     /// nor is refused by MAX_PENDING_CALLS, so a burst of opens cannot starve effects or vice versa.
     /// It has **no bound of its own**: callers must hold a permit from their own semaphore.
@@ -449,7 +456,7 @@ impl Peer {
         tokio::spawn(async move {
             let _exclusive = exclusive;
             let _loading = OptionalRead { request: peer.optional_request.clone(), loading: peer.optional_loading.clone() };
-            let reply = peer.call_admitted_raw(&method, params, deadline, false, true).await;
+            let reply = peer.call_admitted_raw(&method, params, None, false, true).await;
             let _ = done.send(reply);
         });
         match tokio::time::timeout(deadline.saturating_sub(started.elapsed()), result).await {
@@ -465,10 +472,10 @@ impl Peer {
             if self.optional_loading.load(Ordering::Acquire) { RpcError::new("busy", "still loading earlier messages") }
             else { RpcError::new("timeout", "native admission deadline elapsed") }
         })?;
-        self.call_admitted_raw(method, params, deadline.saturating_sub(started.elapsed()), reserved, false).await
+        self.call_admitted_raw(method, params, Some(deadline.saturating_sub(started.elapsed())), reserved, false).await
     }
 
-    async fn call_admitted_raw(&self, method: &str, params: Value, deadline: Duration, reserved: bool, optional: bool) -> RpcResult {
+    async fn call_admitted_raw(&self, method: &str, params: Value, deadline: Option<Duration>, reserved: bool, optional: bool) -> RpcResult {
         let params=self.declare(params);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -494,7 +501,10 @@ impl Peer {
         let reply = async {
             rx.await.map(|reply| reply.result).unwrap_or_else(|_| Err(RpcError::new("disconnected", "connection closed")))
         };
-        if optional { reply.await } else { with_deadline(method, deadline, reply).await }
+        match deadline {
+            Some(deadline) => with_deadline(method, deadline, reply).await,
+            None => reply.await,
+        }
     }
 
     fn send_control(&self, line: String) -> bool {
@@ -1053,6 +1063,36 @@ mod tests {
         assert_eq!(data["method"], "stream.data");
         assert_eq!(gap["method"], "stream.gap");
         assert_eq!(gap["params"]["stream"], 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hello_until_closed_has_no_default_deadline_and_keeps_explicit_timeout_cleanup() {
+        let (a, b) = tokio::io::duplex(4096);
+        let (r, w) = tokio::io::split(a);
+        let (peer, _) = Peer::spawn(r, w);
+        let (r, w) = tokio::io::split(b);
+        let (other, mut incoming) = Peer::spawn(r, w);
+        let call = tokio::spawn({ let p = peer.clone(); async move { p.call_until_closed("hello", Value::Null).await } });
+        let Some(Incoming::Request { id, .. }) = incoming.recv().await else { panic!("missing hello") };
+        tokio::time::advance(DEFAULT_CALL_TIMEOUT * 2).await;
+        assert!(!call.is_finished(), "no hidden default RPC deadline");
+        other.respond(id, Ok(json!({"server":"private"})));
+        assert_eq!(call.await.unwrap().unwrap()["server"], "private");
+        assert!(peer.pending.lock().unwrap().is_empty());
+
+        let explicit = tokio::spawn({ let p = peer.clone(); async move {
+            tokio::time::timeout(Duration::from_secs(1), p.call_until_closed("hello", Value::Null)).await
+        } });
+        assert!(matches!(incoming.recv().await, Some(Incoming::Request { .. })));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(explicit.await.unwrap().is_err());
+        assert!(peer.pending.lock().unwrap().is_empty(), "explicit timeout cancels without replay");
+
+        let call = tokio::spawn({ let p = peer.clone(); async move { p.call_until_closed("hello", Value::Null).await } });
+        assert!(matches!(incoming.recv().await, Some(Incoming::Request { .. })));
+        other.close();
+        assert_eq!(call.await.unwrap().unwrap_err().kind(), "disconnected");
+        assert!(peer.pending.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
