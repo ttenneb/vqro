@@ -121,7 +121,7 @@ pub async fn ensure_core() -> Result<()> {
         // with DETACHED_PROCESS; supervised descendants request it independently at each launch.
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
-    cmd.spawn()?;
+    spawn_core_process(cmd)?;
     for _ in 0..50 {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         if core_probe_result(transport::connect(&socket).await)? {
@@ -131,6 +131,11 @@ pub async fn ensure_core() -> Result<()> {
     anyhow::bail!("started `vqro serve` but it isn't answering; see {}", state.join("serve.log").display())
 }
 
+
+/// Kept separate so exit/reaping can be tested with an owned inert process, never a live core.
+fn spawn_core_process(mut command: std::process::Command) -> std::io::Result<u32> {
+    Ok(command.spawn()?.id())
+}
 
 /// Installed path, not the running inode: Linux appends ` (deleted)` after atomic replacement.
 /// Preserve argv[0]'s symlink path so a new install can also replace the symlink's target.
@@ -189,6 +194,30 @@ pub fn build_stamp() -> Option<u64> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn exited_core_child_is_reaped_while_client_stays_alive() {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]).env_clear().stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        let pid = spawn_core_process(command).unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let reaped = loop {
+            // WNOWAIT observes our child's exit without doing the reaper's job for it.
+            // SAFETY: zeroed siginfo_t is a valid output buffer; pid is our exact spawned child.
+            let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+            let result = unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+            if result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) { break true; }
+            if tokio::time::Instant::now() >= deadline { break false; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
+        // RED must not leave the very zombie it detects in the test runner.
+        if !reaped {
+            // SAFETY: only our own child is signalled/waited; kill is harmless if it already exited.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL); libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), 0); }
+        }
+        assert!(reaped, "exited spawned core is still an unreaped child of the long-lived client");
+    }
+
     #[test]
     fn running_image_wins_over_shadowed_argv0_and_preserves_verified_symlink() {
         use std::os::unix::fs::{PermissionsExt,symlink};let root=tempfile::tempdir().unwrap();
