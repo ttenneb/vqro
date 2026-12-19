@@ -127,7 +127,8 @@ mod tests {
 
     #[test]
     fn aggregate_body_layout_memory_is_bounded_across_panels() {
-        let caches: Vec<_> = (0..256).map(|_| Cache::default()).collect();
+        let store = Arc::new(Mutex::new(Store::new(BUDGET)));
+        let caches: Vec<_> = (0..256).map(|_| Cache::with_store(store.clone())).collect();
         let item = json!({"type":"text","text":"x".repeat(64 * 1024)});
         for cache in &caches { cache.lines(&item, 80); cache.lines(&item, 81); }
         let retained: usize = caches.iter().map(Cache::retained_bytes).sum();
