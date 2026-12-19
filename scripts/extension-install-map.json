@@ -70,6 +70,10 @@
       "destination": "agent_integrations_store.py"
     },
     {
+      "source": "extensions/agent_context.py",
+      "destination": "agent_context.py"
+    },
+    {
       "source": "extensions/agent_launch.py",
       "destination": "agent_launch.py"
     },

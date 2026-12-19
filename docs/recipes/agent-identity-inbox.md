@@ -25,7 +25,18 @@ is inferred from args, environment or placement. `qualification` stays unknown:
 compare the session/incarnation with your approved launcher receipt, especially
 for owner inheritance, delegation or shared principals. No matches is not proof
 that a resource does not exist. No command changes workspace state or input.
-The checked example is covered by `tests/test_agent_context.py` (fake public core).
+Results are bounded to 64 KiB, with global caps of 64 resources, 128 views and
+256 locations. Each emitted parent's list reports its omitted count (`resources_more`,
+`views_more`, `locations_more`) and `truncated: N more …`; omitted parents' descendants
+are not expanded/counted. Multiplicity uses **all** matching resources/occurrences,
+not just emitted rows, so truncation never creates a false `unique`. Sessions project
+only their bounded opaque id; over-bound ids stay unknown, not shortened. Malformed
+layout subtrees are skipped and counted in `observation.layout_parts_unknown`;
+any potentially affected singular location remains unknown. Leaf extras are ignored
+just as in core layout validation. Use the narrow reads below to inspect omitted facts;
+there is no pagination/lease or automatic mutation/retry.
+The checked example and defensive/bound tests are in `tests/test_agent_context.py`
+(fake public core).
 
 For a direct SDK connection, retain its own hello; for narrow manual inspection:
 
