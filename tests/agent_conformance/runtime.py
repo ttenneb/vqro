@@ -573,6 +573,11 @@ class Runtime:
         reader = asyncio.StreamReader(limit=MAX_RECORD + 1)
         protocol = asyncio.StreamReaderProtocol(reader)
         transport, _ = await loop.connect_read_pipe(lambda: protocol, sys.stdin.buffer)
+        if self.args.ready_fd is not None:
+            # Readiness is an event the parent can wait on (control socket listening and native
+            # input attached), not a file appearing before a wall-clock deadline.
+            os.write(self.args.ready_fd, b"ready\n")
+            os.close(self.args.ready_fd)
         try:
             async def inputs():
                 while line := await reader.readline():
@@ -612,6 +617,7 @@ def main():
     parser.add_argument("--no-extensions", action="store_true")
     parser.add_argument("--no-skills", action="store_true")
     parser.add_argument("--no-prompt-templates", action="store_true")
+    parser.add_argument("--ready-fd", type=int, help="inherited descriptor that receives one 'ready' line")
     args = parser.parse_args()
     args.control = args.control or Path(os.environ.get("AGENT_CONFORMANCE_CONTROL", os.environ.get("PI_FIXTURE_CONTROL", "")))
     args.ledger = args.ledger or Path(os.environ.get("AGENT_CONFORMANCE_LEDGER", os.environ.get("PI_FIXTURE_LEDGER", "")))

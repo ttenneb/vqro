@@ -3,6 +3,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 import socket
 import struct
 import wave
@@ -905,23 +906,73 @@ class ClassificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.evidence[-1]["status"], "pass")
 
 
+async def start_native_fixture(root, control, ledger, prefix=()):
+    """Start the fake native runtime and wait for its readiness EVENT: one line on an inherited pipe,
+    written once its control socket listens and native input is attached. A slow start under load is
+    not a failure; the wait ends with the ready line or with the fixture's exit (EOF on the pipe)."""
+    ready_read, ready_write = os.pipe()
+    try:
+        process = await asyncio.create_subprocess_exec(*prefix, sys.executable, str(RUNTIME), "--control", str(control),
+            "--ledger", str(ledger), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates",
+            "--ready-fd", str(ready_write), pass_fds=(ready_write,),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            env={"HOME": str(root / "home"), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"})
+    finally:
+        os.close(ready_write)
+    try:
+        signal = await asyncio.to_thread(os.read, ready_read, 16)
+    finally:
+        os.close(ready_read)
+    return process, signal == b"ready\n"
+
+
+@unittest.skipIf(sys.platform == "win32", "native conformance control fixture uses Unix-domain endpoints")
+class NativeFixtureStartTests(unittest.IsolatedAsyncioTestCase):
+    async def started(self, prefix):
+        temp = tempfile.TemporaryDirectory(prefix="vq-k1-")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / "home").mkdir()
+        process, ready = await start_native_fixture(root, root / "c", root / "ledger.jsonl", prefix)
+        return root, process, ready
+
+    async def stop(self, process):
+        if process.returncode is None:
+            process.terminate()
+        code = await process.wait()
+        for stream in (process.stdout, process.stderr):
+            await stream.read()
+        process.stdin.close()
+        return code
+
+    async def test_slow_start_is_waited_for_by_its_ready_event(self):
+        # Injected start delay standing in for a loaded host; longer than the old 2 s ready deadline.
+        root, process, ready = await self.started(("/bin/sh", "-c", 'sleep 3; exec "$@"', "delayed"))
+        try:
+            self.assertTrue(ready)
+            self.assertTrue((root / "c").exists(), "ready is written only after the control socket listens")
+        finally:
+            await self.stop(process)
+
+    async def test_exit_before_ready_is_reported_not_awaited_forever(self):
+        _, process, ready = await self.started(("/bin/sh", "-c", "exit 3", "early"))
+        self.assertFalse(ready)
+        self.assertEqual(await self.stop(process), 3)
+
+
 @unittest.skipIf(sys.platform == "win32", "native conformance control fixture uses Unix-domain endpoints")
 class NativeFixtureTests(unittest.IsolatedAsyncioTestCase):
+    prefix = ()
+
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="vq-k1-")
         self.root = Path(self.temp.name)
         (self.root / "home").mkdir()
         self.control_path, self.ledger = self.root / "c", self.root / "ledger.jsonl"
-        self.process = await asyncio.create_subprocess_exec(sys.executable, str(RUNTIME), "--control", str(self.control_path),
-            "--ledger", str(self.ledger), "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates",
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env={"HOME": str(self.root / "home"), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"})
-        async def ready():
-            while not self.control_path.exists():
-                if self.process.returncode is not None:
-                    self.fail((await self.process.stderr.read()).decode())
-                await asyncio.sleep(.005)
-        await asyncio.wait_for(ready(), 2)
+        self.process, ready = await start_native_fixture(self.root, self.control_path, self.ledger, self.prefix)
+        if not ready:
+            await self.process.wait()
+            self.fail("native fixture exited before it was ready: " + (await self.process.stderr.read()).decode())
         self.command_serial = 0
 
     async def asyncTearDown(self):
