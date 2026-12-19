@@ -104,6 +104,27 @@ class Tier1Tests(unittest.TestCase):
     def configure(self, **value):
         self.core.apply([{"op": "set", "key": tier1.SETTINGS, "value": value}], "settings")
 
+    def test_pi_launch_overrides_are_literal_and_restore_keeps_selected_argv(self):
+        self.configure(pi=['pi', '--model', 'old', '--thinking', 'low'])
+        before = self.core.value(tier1.SETTINGS)
+        result = self.launch('pi', model='anthropic/sonnet', thinking='high')
+        spawn, = self.spawns()
+        self.assertIn('--model', spawn['argv'])
+        index = spawn['argv'].index('--model')
+        self.assertEqual(spawn['argv'][index:index+4], ['--model','anthropic/sonnet','--thinking','high'])
+        self.assertEqual(self.core.value(tier1.SETTINGS), before)
+        self.assertEqual(self.record_launch.call_args.args[4], ['pi','--model','anthropic/sonnet','--thinking','high'])
+        self.assertEqual(result['configuration']['state'], 'unconfirmed')
+        self.assertEqual(result['configuration']['observed'], {})
+        self.assertEqual(result['configuration']['source'], 'terminal-session')
+
+    def test_non_pi_override_and_invalid_pi_value_refuse_before_spawn(self):
+        for runtime, args in (('claude',{'model':'model'}), ('claude',{'thinking':'high'}),
+                              ('pi',{'model':'bad;value'}), ('pi',{'thinking':'unbounded'})):
+            with self.subTest(runtime=runtime, args=args), self.assertRaises(VqroError):
+                self.launch(runtime, **args)
+        self.assertEqual(self.spawns(), [])
+
     def test_pi_testing_selection_is_per_launch_and_no_profile_is_modified(self):
         self.core.info = {"socket": "/private/core.sock", "state_dir": "/private/core-state", "extension_token": "never-forward"}
         self.launch("pi")

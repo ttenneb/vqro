@@ -71,6 +71,8 @@ class Codex:
 
     def _new(self, args):
         from vqro_placement import prepare, forwarded
+        from agent_launch import unsupported_launch_settings
+        unsupported_launch_settings(args, 'Codex')
         args = prepare(self.ext, args)
         entry = self.ext.vqro.call('workspace.get', {'key': SETTINGS})
         options = runtimes(entry['value'] if entry else DEFAULTS)

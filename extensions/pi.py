@@ -16,7 +16,7 @@ from account_credentials import choose as choose_account, environment as account
 from accounts_pi import history_file, membership_revision
 import accounts_policy as policy
 from agent_restore import launch_metadata
-from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes, valid_argv
+from agent_launch import initialize_request_route, launch, launch_cwd, runtimes as validate_runtimes, valid_argv, pi_launch_settings, pi_launch_argv, pi_launch_observation
 
 SETTINGS = "doc/settings/pi"
 LEGACY = "doc/settings/agents"
@@ -37,7 +37,7 @@ def runtimes(value):
 class Pi:
     def __init__(self, ext):
         self.ext = ext
-        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime is a configured name; cwd defaults to the layout folder). Example: {"runtime":"pi","cwd":"./project"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
+        for name, fn, title in [("restore", self.restore, "Restore paused Pi session"), ("new", self.new, 'New Pi agent (runtime, cwd, independent model/thinking overrides, placement). Example: {"runtime":"pi","thinking":"high"}'), ("resume", self.resume, "Resume acknowledged Pi account cutover"), ("resume.prepare", self.prepare_resume, "Validate Pi resume before stopping"), ("resume.recover", self.recover_resume, "Recover stopped Pi on the intended account"), ("settings", self.settings, "Pi runtime settings"),
                                 ("configure", self.configure, "Configure Pi runtime argv")]:
             ext.command("pi."+name, title, input="JSON list of {name, argv}" if name == "configure" else None)(self.guarded(fn))
         def initialize():
@@ -66,6 +66,7 @@ class Pi:
         return command
 
     def new(self, args):
+        requested = pi_launch_settings(args)  # validate before chooser callbacks or any execution
         args = prepare_placement(self.ext, args)
         entry=self.ext.vqro.call("workspace.get",{"key":SETTINGS})
         options = runtimes(entry["value"] if entry else DEFAULTS)
@@ -82,7 +83,7 @@ class Pi:
         if args.get('fresh') is True: require_fresh('pi', runtime['argv'])
         account, popup = choose_account(self.ext, dict(args, runtime=runtime['name'], **({'cwd':cwd} if cwd else {})), 'pi', 'pi.new')
         if popup: return popup
-        native_argv = provider_argv(runtime['argv'], account)
+        native_argv = pi_launch_argv(provider_argv(runtime['argv'], account), requested)
         launcher = runtime.get("bridge_argv", default_bridge())
         # The local isolated launcher locates its installed package itself. Neither it nor
         # a configured host launcher injects a module path into the agent environment.
@@ -118,6 +119,8 @@ class Pi:
             answer["testing_plugin"] = fact or {"state": "unverified"}
             if not fact or fact.get("state") != "loaded":
                 testing_notice(self.ext, "testing plugin loading unconfirmed for this RPC launch (NOT VERIFIED); no launch retry")
+        if requested:
+            answer['configuration'] = pi_launch_observation(self.ext, answer.get('agent'), requested)
         return answer
 
     def restore(self, args):

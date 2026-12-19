@@ -862,6 +862,12 @@ can still be too large. Runtime bridges read their own provider/ref records; lau
 new host's agents without full snapshots. The Pi launcher reads its settings via `workspace.get` and polls only
 `resource.list {host}` after an observed spawn. Transient status-read failures may retry that read, never spawn;
 expiry/UI failure retains the observed host/result and offers the terminal fallback, not an apparent failed launch.
+Pi RPC and tier-1 launch commands accept independent bounded `model` and `thinking` choices, passed as
+Pi-native literal argv flags within the selected configured runtime. Results separate `configuration.requested`
+from runtime-session `observed` facts, with partial/unconfirmed observations and matches/differs/unknown
+comparisons; no native configuration or spawn is retried to force a match. Other runtimes explicitly report
+these launch overrides as not supported yet. The first-trial idle-configure fallback and its non-atomicity,
+flag qualification and current limits are in the [Pi launch-settings recipe](../recipes/pi-launch-settings.md).
 
 **Explicit effect causality** (generic). On `resource.invoke`, a caller may supply `cause` and
 `correlation` in root params or `args`; if either field appears in both, its JSON values must match or the call is

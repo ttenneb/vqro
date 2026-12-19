@@ -72,7 +72,14 @@ def restore(pi, args):
         argv = [*provider_argv(runtime['argv'], account), '--session', native_file]
         model = record.get('model') or session.get('model') or {}
         if isinstance(model.get('id'), str):
-            argv += ['--model', model['id']]
+            selector = model['id']
+            native_provider = (model.get('native') or {}).get('provider')
+            if account is None and isinstance(native_provider, str) and native_provider:
+                # A launch selector may have resolved outside the configured default provider.
+                # Keep observed provider identity for normal-login restore; bound account aliases
+                # remain owned by the existing provider/account path, including account cutovers.
+                selector = native_provider + '/' + selector
+            argv += ['--model', selector]
         if isinstance(model.get('effort'), str):
             argv += ['--thinking', model['effort']]
         env = environment(account, runtime_environment('pi', runtime))

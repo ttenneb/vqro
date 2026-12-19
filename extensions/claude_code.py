@@ -69,6 +69,8 @@ class ClaudeCode:
 
     def new(self, args):
         from vqro_placement import prepare, forwarded
+        from agent_launch import unsupported_launch_settings
+        unsupported_launch_settings(args, 'Claude Code')
         args = prepare(self.ext, args)
         entry = self.ext.vqro.call('workspace.get', {'key': SETTINGS})
         options = runtimes(entry['value'] if entry else DEFAULTS)

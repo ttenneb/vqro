@@ -1124,3 +1124,16 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Terminal popups remain an explicit current-client capability refusal before spawn. RED-first policy tests
   cover nested placement, fences, popups, chooser retention, one-spawn failure recovery and restore consistency.
   Checked arguments and recovery: `recipes/launch-placement.md`.
+
+## Relay-78 Pi launch model/thinking (2026-12-18)
+
+- Pi RPC and terminal launchers accept independent bounded model/thinking overrides as literal native argv,
+  preserving approved runtime configuration and both choice popups. Installed read-only help qualifies flags
+  for Pi 0.87.0 and Pi 1.5.2; native model/account availability remains separately qualified.
+- Results report requested settings separately from observed runtime session facts, including different,
+  partial and unknown observations. No automatic configure, prompt or launch replay forces a match.
+- RPC restore preserves the observed model/provider for normal login; bound account aliases/cutovers retain
+  their existing selection path. Non-Pi launch overrides explicitly remain unsupported yet, not emulated.
+- RED-first policy tests cover independent flags, validation before spawn, chooser retention, observed restore
+  metadata, tier-1 literal argv and unsupported runtimes. First-trial idle configure remains an explicit,
+  non-atomic fallback: `recipes/pi-launch-settings.md`.

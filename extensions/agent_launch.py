@@ -3,6 +3,7 @@
 Runtime selection, authentication and request-routing defaults remain launcher policy.
 """
 import copy
+import re
 import time
 import uuid
 
@@ -35,6 +36,95 @@ def runtimes(value, *, brand='Agent'):
             raise VqroError('bridge_env must map host environment names to strings', 'invalid')
         seen.add(row['name'])
     return rows
+
+
+def pi_launch_settings(args):
+    """Pi's native flags are independent; model shorthand cannot also change thinking."""
+    requested = {}
+    if 'model' in args:
+        model = args['model']
+        if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/\-]{0,255}', model):
+            raise VqroError('model must be 1–256 ASCII letters, digits, dot, underscore, slash or hyphen; set thinking separately', 'invalid')
+        requested['model'] = model
+    if 'thinking' in args:
+        level = args['thinking']
+        if not isinstance(level, str) or level not in ('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+            raise VqroError('thinking must be off, minimal, low, medium, high, xhigh or max', 'invalid')
+        requested['thinking'] = level
+    return requested
+
+
+def unsupported_launch_settings(args, brand):
+    if 'model' in args or 'thinking' in args:
+        raise VqroError(brand + ' model/thinking launch overrides are not supported yet; nothing launched', 'unsupported')
+
+
+def pi_launch_argv(argv, requested):
+    """Replace only explicitly overridden flags in fixed approved argv, never a shell command."""
+    if not valid_argv(argv):
+        raise VqroError('Pi runtime argv must be bounded literal argument strings', 'invalid')
+    if not requested:
+        return list(argv)
+    requested = pi_launch_settings(requested)
+    if '--' in argv:
+        raise VqroError('configured Pi argv ends option parsing; cannot apply launch overrides safely', 'invalid')
+    result = [argv[0]]
+    index = 1
+    while index < len(argv):
+        arg = argv[index]
+        key = next((key for key in requested if arg == '--' + key or arg.startswith('--' + key + '=')), None)
+        if key is not None:
+            if arg == '--' + key:
+                if index + 1 >= len(argv) or argv[index + 1].startswith('-'):
+                    raise VqroError('configured Pi --' + key + ' has no literal value', 'invalid')
+                index += 1
+        else:
+            result.append(arg)
+        index += 1
+    for key, value in requested.items():
+        result.extend(['--' + key, value])
+    if not valid_argv(result):
+        raise VqroError('Pi argv with launch overrides exceeds literal argv bounds', 'invalid')
+    return result
+
+
+def pi_launch_observation(ext, resource, requested, *, terminal=False):
+    """Last runtime-reported session facts, not a claim that passing flags applied them."""
+    observed, session, native = {}, {}, {}
+    mapping = lambda value: value if isinstance(value, dict) else {}
+    try:
+        if terminal:
+            entry = ext.vqro.call('workspace.get', {'key': 'doc/agents/terminals/' + resource})
+            session = mapping(mapping(entry).get('value')).get('session')
+        else:
+            rows = ext.vqro.call('resource.list', {'id': resource}).get('resources', []) if resource else []
+            row = next((row for row in rows if row.get('id') == resource and row.get('available') is True), {})
+            native = mapping(mapping(row.get('data')).get('agent'))
+            session = native.get('session')
+        session = mapping(session)
+        model = mapping(session.get('model'))
+        if isinstance(model.get('id'), str): observed['model'] = model['id']
+        provider = mapping(model.get('native')).get('provider')
+        if isinstance(provider, str): observed['provider'] = provider
+        if isinstance(model.get('effort'), str): observed['thinking'] = model['effort']
+    except VqroError:
+        pass  # A read failure never changes argv, configures a runtime or replays launch.
+    comparison = {}
+    for key, value in requested.items():
+        actual = observed.get(key)
+        if key == 'model' and '/' in value:
+            actual = observed['provider'] + '/' + actual if observed.get('provider') and actual else None
+        comparison[key] = 'unknown' if actual is None else 'matches' if actual == value else 'differs'
+    count = sum(key in observed for key in requested)
+    state = 'observed' if count == len(requested) else 'partial' if count else 'unconfirmed'
+    result = {'requested': copy.deepcopy(requested), 'observed': observed, 'comparison': comparison,
+              'state': state, 'source': 'terminal-session' if terminal else 'runtime-session'}
+    if isinstance(session.get('id'), str): result['session'] = session['id']
+    if isinstance(native.get('epoch'), str): result['epoch'] = native['epoch']
+    if state != 'observed' or any(value != 'matches' for value in comparison.values()):
+        ext.notify('Pi launch settings: ' + state + '; requested values are not proof of application. '
+                   'Inspect configuration.observed before sending a prompt; no automatic configure or launch retry.', 'warn')
+    return result
 
 
 def launch_cwd(ext, args):

@@ -156,6 +156,9 @@ class Tier1:
 
     def launch(self, runtime, args):
         from vqro_placement import prepare, failed as placement_failed
+        from agent_launch import pi_launch_settings, pi_launch_argv, pi_launch_observation, unsupported_launch_settings
+        requested = pi_launch_settings(args) if runtime == 'pi' else {}
+        if runtime != 'pi': unsupported_launch_settings(args, TITLES[runtime])
         args = prepare(self.ext, args, terminal=True)
         settings = self.ext.value(SETTINGS, DEFAULTS)
         argv = settings.get(runtime) if isinstance(settings, dict) else None
@@ -166,6 +169,10 @@ class Tier1:
         configured_argv = list(argv)
         descriptor = account_descriptor(self.ext, account)
         argv = provider_argv(argv, account)
+        if runtime == 'pi':
+            argv = pi_launch_argv(argv, requested)
+            # Restore keeps the literal selected options, never a placement action.
+            configured_argv = pi_launch_argv(configured_argv, requested)
         if runtime=='claude' and account is not None:
             raise VqroError('account choice is not available for this launcher yet','unsupported')
         cwd = args.get("cwd") or self.ext.layout_folder(args)
@@ -198,6 +205,7 @@ class Tier1:
             self.ext.notify(f"{name} agent {rid} started with its inbox open; no prompt sent.", "ok")
         return {"outcome": result["outcome"], "resource": rid, "principal": principal,
                 **({'placement': shown['placement']} if shown and 'placement' in shown else {}),
+                **({'configuration': pi_launch_observation(self.ext, rid, requested, terminal=True)} if requested else {}),
                 "client": (shown or {}).get("client", {})}
 
     def restore(self, args):

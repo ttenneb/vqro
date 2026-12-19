@@ -55,6 +55,14 @@ class Restore(unittest.TestCase):
         self.assertEqual(launch.call_args.kwargs['show_agent']('new'), {})
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.calls))
 
+    def test_normal_login_restore_qualifies_the_observed_model_provider(self):
+        self.record['model']['native'] = {'provider':'observed-provider'}
+        with patch('pi_restore.launch', return_value={'agent':'new','host':'terminal'}) as launch:
+            result = restore(self.pi, {'view':'agent-pane','record':self.record})
+        self.assertEqual(result['outcome'], 'resumed')
+        argv = launch.call_args.args[1]['argv']
+        self.assertEqual(argv[argv.index('--model') + 1], 'observed-provider/model')
+
     def test_real_launch_helper_accepts_restore_presenter_without_opening_ui(self):
         call = self.call
         self.ext.notify = lambda *args: None
