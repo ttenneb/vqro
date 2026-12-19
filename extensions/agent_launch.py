@@ -3,9 +3,7 @@
 Runtime selection, authentication and request-routing defaults remain launcher policy.
 """
 import copy
-import os
 import re
-import threading
 import time
 import uuid
 
@@ -176,78 +174,30 @@ def terminal(ext, host, args=None):
         ext.notify('Terminal ' + host + ' still exists; tabs unavailable. Use the resource picker.', 'warn')
 
 
-# Diagnostic reads use the existing backend history. No persistence guarantee, input, resize,
-# forget or process supervisor is introduced. This is terminal output (PTY merges streams).
-_ANSI = re.compile(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)|\x1b(?:[PX^_][\s\S]*?(?:\x1b\\|$)|[@-_])')
-_PRIVATE = re.compile(r'(?i)authorization|bearer\s|api[ _-]?key|token|secret|password|credential|cookie|\bprompt\b|\bmessages\b|\benvironment\b|\benv\s*[:=]|sk-[a-z0-9]|ghp_|github_pat_|glpat-|eyJ|://[^/\s]*@')
-
-
-def _terminal_text(data, environment):
-    text = _ANSI.sub('', data.decode('utf-8', 'replace'))
-    text = ''.join(c for c in text if c in '\n\t' or (ord(c) >= 32 and not 127 <= ord(c) <= 159))
-    secrets = [value for key, value in environment.items() if re.search(
-        r'(?i)key|token|secret|password|credential|auth|cookie', key) and isinstance(value, str) and len(value) >= 4]
-    for secret in sorted(secrets, key=len, reverse=True):
-        text = text.replace(secret, '[redacted]')
-    # Never return a labelled prompt/environment block: continuation lines can hold private data.
-    if re.search(r'(?i)\bprompt\b|\bmessages\b|\benvironment\b|\benv\s*[:=]', text):
-        return '[redacted private diagnostic block]'
-    return '\n'.join('[redacted private diagnostic line]' if _PRIVATE.search(line) else line
-                     for line in text.splitlines())
-
-
-def launch_error(ext, host, environment):
-    error = {'bridge_exit': None, 'native_exit_if_observed': None, 'output_tail': None,
-             'truncated': True, 'diagnostic_ref': {'resource': host, 'source': 'terminal-history',
-             'retention': 'backend-owned bounded history; may expire'}}
+def launch_error(ext, host, launched):
+    """Read-only host facts, never terminal attach/output or inferred native status."""
+    resource, source = launched, 'launch-result'
     try:
         rows = ext.vqro.call('resource.list', {'id': host}).get('resources', [])
-        resource = next((row for row in rows if row.get('id') == host), {})
-        exit = resource.get('exit')
-        if isinstance(exit, dict):
-            error['bridge_exit'] = {key: exit[key] for key in ('code', 'success')
-                                    if type(exit.get(key)) is (int if key == 'code' else bool)}
+        current = next((row for row in rows if row.get('id') == host), None)
+        if current is not None: resource, source = current, 'resource.list'
     except VqroError:
-        pass
-    class Tail:
-        def __init__(self):
-            self.lock, self.done, self.bytes = threading.Lock(), threading.Event(), bytearray()
-            self.total = 0
-        def data(self, data):
-            with self.lock:
-                # Copy only the suffix even if the SDK supplies a large legal frame.
-                self.total += len(data)
-                self.bytes.extend(data[-16384:])
-                del self.bytes[:-16384]
-        def error(self, _error): self.done.set()
-        def ended(self, _kind, _reason): self.done.set()
-    tail, stream = Tail(), None
-    try:
-        reply = ext.vqro.call('resource.attach', {'resource': host, 'history': 6, 'deadline_ms': 1000},
-            on_result=lambda reply: ext.vqro.register_stream(reply['stream'], tail) if 'stream' in reply else None)
-        stream = reply.get('stream')
-        if stream is not None:
-            tail.done.wait(.5)
-            with tail.lock:
-                data = bytes(tail.bytes)
-                if tail.total > len(data):
-                    # Discard a capped partial first line (its private label may be missing).
-                    data = data.partition(b'\n')[2]
-            text = _terminal_text(data, dict(os.environ, **environment))
-            if text:
-                # History may have omitted earlier output; never claim completeness.
-                text = '\n'.join(text.splitlines()[-5:])
-                error['output_tail'] = text.encode('utf-8')[-2048:].decode('utf-8', 'ignore')
-                match = re.search(r'Pi bridge exit: classification=(native_clean|native_nonzero|native_signal|native_protocol|native_stdout_eof|native_exit_unavailable|startup_unconfirmed|bridge_error) native_exit=(-?\d+|unavailable)', text)
-                if match:
-                    error['classification'] = match[1]
-                    error['native_exit_source'] = 'bridge-terminal-report; not independent process observation'
-                    if match[2] != 'unavailable': error['native_exit_if_observed'] = int(match[2])
-    except VqroError:
-        pass  # Missing/expired history is unavailable evidence, not a launch retry.
-    finally:
-        if stream is not None: ext.close_stream(stream)
-    return error
+        pass  # A missing status reply never replays the spawn.
+    raw = resource.get('exit')
+    exit = ({key: raw[key] for key in ('code', 'success')
+             if type(raw.get(key)) is (int if key == 'code' else bool)} if isinstance(raw, dict) else {})
+    classification = 'bridge_exit_unavailable'
+    if type(exit.get('code')) is int:
+        classification = 'bridge_clean' if exit['code'] == 0 else 'bridge_nonzero'
+    elif exit.get('success') is False:
+        classification = 'bridge_unsuccessful'
+    elif resource.get('state') == 'live':
+        classification = 'bridge_start_unconfirmed'
+    return {'classification': classification, 'bridge_exit': exit or None,
+            'native_exit_if_observed': None, 'status_source': source,
+            'message': 'open the launch terminal to see its last output',
+            'diagnostic_ref': {'resource': host, 'source': 'terminal-history',
+                               'retention': 'backend-owned bounded history; may expire'}}
 
 
 def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None, restore=None,
@@ -271,7 +221,7 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
             rows = scoped.get('resources', [])
             lookup_problem = None
         except VqroError as error:
-            lookup_problem = label(f'{error} ({error.kind})', 256)
+            lookup_problem = ('resource lookup unavailable' if brand == 'Pi' else label(f'{error} ({error.kind})', 256))
             rows = []
             if error.kind not in ('timeout', 'overloaded', 'unavailable', 'disconnected'):
                 break
@@ -347,10 +297,11 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
         if time.monotonic() >= end:
             break
         time.sleep(.1)
-    detail = ' Status unavailable: ' + _terminal_text(lookup_problem.encode(), dict(os.environ, **(params.get('env') or {}))) + '.' if lookup_problem else ''
-    failure = launch_error(ext, host, params.get('env') or {}) if brand == 'Pi' else None
-    diagnostic = (' Terminal output (bounded last 5 lines; truncated, history may expire):\n' + failure['output_tail']
-                  if failure and failure['output_tail'] else ' Terminal output unavailable.' if failure else '')
+    detail = ' Status unavailable: ' + lookup_problem + '.' if lookup_problem else ''
+    failure = launch_error(ext, host, result['resource']) if brand == 'Pi' else None
+    code = (failure.get('bridge_exit') or {}).get('code') if failure else None
+    diagnostic = (' ' + failure['classification'] + '; bridge exit ' + (str(code) if type(code) is int else 'unavailable')
+                  + '; ' + failure['message'] + '.' if failure else '')
     ext.notify('Terminal ' + host + ' spawned; ' + brand + ' agent not ready.' + detail + diagnostic + ' Do not blindly retry.', 'warn')
     shown = show_terminal(host)
     return {'outcome': result['outcome'], 'host': host, 'ready': False,

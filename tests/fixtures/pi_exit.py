@@ -10,7 +10,7 @@ if '--version' in sys.argv:
     sys.exit(0)
 mode = sys.argv[1]
 if mode in ('diagnostics', 'early-diagnostics'):
-    sys.stderr.write('earlier detail\n' * 10 + '\x1b[31mfixture native failure\x1b[0m\nAuthorization: Bearer fixture-credential\nAPI_KEY=fixture-key\n')
+    sys.stderr.write('earlier detail\n' * 10 + '\x1b[31mfixture native failure\x1b[0m\nAuthorization: Bearer fixture-credential\nAPI_KEY=fixture-key\ncredential:\nprofile-owned-value\nindented continuation\n')
     sys.stderr.flush()
 if mode == 'early-diagnostics':
     # A metadata roundtrip in the normal diagnostic mode is the capture barrier;

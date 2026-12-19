@@ -46,12 +46,14 @@ async fn stderr_diagnostic_is_bounded_redacted_and_present_at_startup_and_final_
         let output = bridge(mode).await;
         let text = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success());
-        assert!(text.contains("Native stderr tail (last <=5 lines, <=2048 bytes; truncated="), "{text}");
+        assert!(text.contains("Native stderr tail (last <=5 lines; truncated="), "{text}");
+        assert!(text.contains("lines withheld: could not verify they are free of private data"),"{text}");
         assert!(text.contains("drain=incomplete"), "{text}");
         assert!(!text.contains("fixture-credential"));
         assert!(!text.contains("fixture-key"));
         assert!(!text.contains('\u{1b}'));
-        if mode == "diagnostics" { assert!(text.contains("fixture native failure"), "{text}"); }
+        assert!(!text.contains("fixture native failure"), "{text}");
+        assert!(!text.contains("profile-owned-value"), "{text}");
     }
 }
 #[tokio::test]
@@ -59,4 +61,5 @@ async fn startup_exit_retains_native_status() {
     let output = bridge("early23").await;
     assert_eq!(output.status.code(), Some(23), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stderr).contains("classification=native_nonzero native_exit=23"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("phase=startup_get_state"));
 }

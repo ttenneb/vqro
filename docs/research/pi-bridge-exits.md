@@ -5,46 +5,52 @@ and the observed native numeric exit (or explicitly `unavailable`). A native `0`
 nonzero exit in 1–255 is returned unchanged. Other native numeric statuses map to bridge `70`. Signal termination
 (observed wait with no numeric exit) maps to `71`; a wait/status observation unavailable maps to `74`.
 
-Native transport failure takes precedence over the cleanup-induced child status: malformed/oversized JSON,
+Native transport failure takes precedence over a cleanup-induced child status: malformed/oversized JSON,
 invalid envelopes or write failures are `native_protocol` / bridge `72`; stdout EOF while the process remains alive
 is `native_stdout_eof` / bridge `73`. An ordinary EOF accompanying observed clean process exit is not a protocol
 failure. Startup/account binding unconfirmed while the child was still alive is `startup_unconfirmed` / bridge `75`,
-not a native signal diagnosis based on our cleanup kill. A native failure observed during startup retains its
-classification/status. Registration/configuration errors remain bridge `1`.
+not a signal diagnosis based on our cleanup kill. A native failure observed during startup retains its classification
+and status. Registration/configuration errors remain bridge `1`; native spawn failure is `native_spawn_failed` / `1`.
 
-These are classifications, not a reserved numeric namespace: a native application can itself exit 71–75, so the
-printed classification and native status distinguish it from a transport failure. Core reconnect alone is not
-classified as native exit. No timeout is raised, no native request is replayed and no new process supervisor exists.
+Fixed bridge-owned `phase` identifies `spawn`, `startup_get_state`, `account_binding`, `command_inventory`,
+`native_runtime`, `registration_setup`, `runtime_registration` or `bridge_configuration`. The optional version query
+reports `phase=native_version_check classification=version_unavailable` if it cannot observe a version; that is not a
+launch failure and never gates readiness. No argv, private error chain or free native text is included in these
+classifications. Numeric statuses are not a reserved classification namespace: native code 71 is still a native
+nonzero exit, not proof of a signal. Core reconnect alone is not classified as native exit.
 
-`tests/pi_bridge_exit.rs` drives a credential-free fake native without core/model/auth. The fixture emits a completed
-assistant turn before deliberate exit 23, clean exit, signal, malformed stdout or live EOF; it also exits 23 before
-startup. On the old bridge all five controls fail, including exit 23 becoming host success. These are synthetic
+`tests/pi_bridge_exit.rs` uses a credential-free fake native without core/model/auth. It emits a completed assistant
+turn before deliberate exit 23, clean exit, signal, malformed stdout or live EOF; it also exits 23 before startup.
+On the old bridge all five original controls fail, including exit 23 becoming host success. These are synthetic
 lifecycle controls, not a diagnosis of the original production incident.
 
-## Failed-launch diagnostics
+## Strict privacy / read-only launch observation (review correction)
 
-The bridge prints at most five lines / 2048 UTF-8 bytes of its existing 64-KiB native stderr tail before the exit
-classification, on both unconfirmed startup and final native termination. The presentation strips terminal control
-sequences, redacts known credential values and labelled credential lines, and suppresses an entire tail containing a
-prompt/messages/environment marker (including continuation lines). It never prints argv, environment maps or RPC
-records. A capped partial first line is discarded before redaction. The output labels truncation and always labels
-stderr drain `incomplete`: process wait/stdout drain do not prove complete stderr capture. Arbitrary unlabelled secrets
-cannot be perfectly identified in free text; these are best-effort diagnostics, not an arbitrary-output secrecy boundary.
+The initial best-effort native-text export was rejected. **No native/terminal text is copied into `pi.new` replies
+or notices, and the launcher never calls `resource.attach` for diagnostics.** A terminal attach is not generally
+read-only: supported execution backends can resize even when dimensions are omitted.
 
-On `pi.new` ready-false, the launcher reads the existing public `resource.attach` terminal output stream, requesting
-six history lines with a 1000-ms backend operation deadline, keeping at most 16 KiB, observing for at most 0.5 seconds
-after attach returns, and closing its stream. It sanitizes/redacts again and returns/notifies at most five lines /
-2048 UTF-8 bytes. The existing SDK transport deadline still bounds a missing attach reply; no global deadline is raised.
-No terminal input, explicit resize, history-forget, launch replay or new process supervisor is involved. Successful
-launches do not attach for diagnostics. Other runtime launchers retain their existing behavior.
+The bridge still uses its existing bounded in-memory native stderr tail (64 KiB). Native stderr is untrusted free
+text with no positively safe structured schema. A complete retained buffer does not prove unlabelled lines are
+outside a credential, prompt or environment block; a capped buffer can omit that block's label entirely. Therefore
+all uncertain native lines are withheld, including arbitrary unlabelled prose and continuation lines. The bridge's
+own terminal gets only the fixed two-line presentation and `(N lines withheld: could not verify they are free of
+private data)`. N counts retained tail lines, not unknown earlier data. Truncation and incomplete stderr drain stay
+explicit. No environment/profile credentials are read for heuristic redaction, no terminal escape sequence or native
+value can reach the presentation, and no new diagnostic store/supervisor or retention guarantee exists. A future
+positive-safe native diagnostic schema is separate follow-up work.
 
-`launch_error` contains `bridge_exit` (backend-observed numeric code/success when present),
-`native_exit_if_observed` (numeric status only if the bridge's terminal report is retained), `output_tail`,
-`truncated`, and `diagnostic_ref` identifying the backend resource and `terminal-history` source. Optional
-`classification` and `native_exit_source` qualify the bridge report: terminal text is not independent native process
-evidence and can be spoofed by child output. Unknown/expired output or status is null, never inferred from a missing
-resource. The tail is **terminal output**, not stderr-only: a PTY merges output streams. `truncated` is conservatively
-true because a history tail cannot prove earlier output was absent. The same bounded text appears in the failed-launch
-notice. A backend-owned diagnostic reference may expire under existing retention; no new retention guarantee, cached
-prompt transcript or supervisor store is introduced. The launcher reads before presenting the failed terminal and
-never calls `resource.forget`. Existing observed-agent lifecycle retirement remains unchanged.
+On ready-false, `launch_error` contains only read-only host exit evidence from `resource.list` or the observed launch
+result: `classification`, `bridge_exit`, `status_source`, `native_exit_if_observed: null`, a backend resource
+`diagnostic_ref`, and `message: open the launch terminal to see its last output`. Host classifications are
+`bridge_clean`, `bridge_nonzero`, `bridge_unsuccessful`, `bridge_start_unconfirmed` or `bridge_exit_unavailable`.
+A generic host exit cannot prove the native classification/phase; it is never inferred from ambiguous numeric
+codes or from missing resources. The failed-launch notice uses the same fixed classification, host status and
+open-terminal hint. Spawn is never replayed. Unknown/expired exit evidence remains explicitly unavailable. No
+terminal output, stream subscription, resize, input, history-forget or later-agent notice is added to the launcher.
+
+Privacy RED controls demonstrated multiline/profile-owned credential continuation leakage and omitted-label
+uncertainty in the old sanitizer. New controls withhold every uncertain line, including truncated prefixes and
+terminal escapes. Launcher RED controls demonstrate the default 80×24 attach geometry mutation; GREEN preserves
+a live host's 132×47 geometry and performs no attach at all. Later settled/ended launcher notices belong to the
+separate notifier work.

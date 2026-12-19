@@ -34,17 +34,16 @@ impl Failures {
     }
 }
 
-pub async fn refused(native: &Native, message: &str) -> std::process::ExitCode {
+pub async fn refused(native: &Native, phase: &'static str) -> std::process::ExitCode {
     native.stop();
     let _ = tokio::time::timeout(Duration::from_secs(2), native.exited()).await;
-    super::diagnostics::error(message);
     super::diagnostics::native_tail(native);
     // The cleanup kill is not evidence of what caused registration to fail.
-    eprintln!("Pi bridge exit: classification=bridge_error native_exit=unavailable");
+    eprintln!("Pi bridge exit: classification=bridge_error native_exit=unavailable phase={phase}");
     std::process::ExitCode::FAILURE
 }
 
-pub async fn finish(native: &Native, failures: &Failures, startup: bool) -> std::process::ExitCode {
+pub async fn finish(native: &Native, failures: &Failures, startup: bool, phase: &'static str) -> std::process::ExitCode {
     // Remember whether startup failed before we deliberately stop its still-live child.
     // A signal caused by this cleanup is not the cause of the startup failure.
     // The stdout reader already allows 100 ms for EOF to meet natural process exit.
@@ -61,6 +60,6 @@ pub async fn finish(native: &Native, failures: &Failures, startup: bool) -> std:
     let native_code = exit.as_ref().filter(|exit|exit.observed).and_then(|exit|exit.code)
         .map(|code|code.to_string()).unwrap_or_else(||"unavailable".into());
     super::diagnostics::native_tail(native);
-    eprintln!("Pi bridge exit: classification={class} native_exit={native_code}");
+    eprintln!("Pi bridge exit: classification={class} native_exit={native_code} phase={phase}");
     std::process::ExitCode::from(code)
 }

@@ -80,7 +80,7 @@ async fn startup_version(shared:Arc<Shared>,argv:Vec<String>,cwd:std::path::Path
     let mut agent=shared.agent.lock().unwrap();
     match output {
         Some(out)=>agent.startup_version(&String::from_utf8_lossy(&out)),
-        None=>agent.startup_failed(&["runtime"]),
+        None=>{agent.startup_failed(&["runtime"]);eprintln!("Pi bridge observation: phase=native_version_check classification=version_unavailable (optional; not a launch failure)");},
     }
     drop(agent);shared.wake();
 }
@@ -103,7 +103,7 @@ fn controlled(mut argv:Vec<String>)->Result<Vec<String>> {
 async fn main()->std::process::ExitCode {
     match run().await {
         Ok(code)=>code,
-        Err(error)=>{diagnostics::error(&format!("Error: {error}"));eprintln!("Pi bridge exit: classification=bridge_error native_exit=unavailable");std::process::ExitCode::FAILURE}
+        Err(_)=>{diagnostics::error();eprintln!("Pi bridge exit: classification=bridge_error native_exit=unavailable phase=bridge_configuration");std::process::ExitCode::FAILURE}
     }
 }
 async fn run()->Result<std::process::ExitCode> {
@@ -140,7 +140,7 @@ async fn run()->Result<std::process::ExitCode> {
     shared.agent.lock().unwrap().expanders_on=expanders_on;
     let weak=Arc::downgrade(&shared);
     let native_failures=termination::Failures::default();let observed_failures=native_failures.clone();
-    let native=Native::spawn(&argv,&cwd,&std::env::vars().collect::<HashMap<_,_>>(),Arc::new(move|event|{
+    let native=match Native::spawn(&argv,&cwd,&std::env::vars().collect::<HashMap<_,_>>(),Arc::new(move|event|{
         observed_failures.observe(&event);
         if let Some(shared)=weak.upgrade(){
             if let native::Event::ProtocolError(_)=&event {eprintln!("Pi native transport failed; see exit classification");}
@@ -148,14 +148,18 @@ async fn run()->Result<std::process::ExitCode> {
             drop(agent);shared.wake();drive_ui_cancels(&shared);
             if matches!(&event,native::Event::Record(record) if matches!(record["type"].as_str(),Some("agent_end"|"agent_settled"|"auto_compaction_end")) || (record["type"]=="response" && record["command"]=="get_state" && record["success"]==true)){shared.metadata_refresh.notify_one();}
         }
-    })).await?;
+    })).await {
+        Ok(native)=>native,
+        Err(_)=>{eprintln!("Pi bridge exit: classification=native_spawn_failed native_exit=unavailable phase=spawn");return Ok(std::process::ExitCode::FAILURE);}
+    };
     let _=shared.native.set(native.clone());let _=shared.starts.set(Starts::new(native.clone(),signals));
     if shared.fallback.enabled(){tokio::spawn(monitor(shared.clone()));}
     let startup=native.call("get_state",json!({}),Duration::from_secs(5)).await;
     if !matches!(startup,Ok(ref reply) if reply.success && reply.data.is_object()
         && account_alias::ready(expected_alias.as_deref(),&reply.data)) {
-        eprintln!("native Pi did not confirm startup/account binding; no agent endpoint registered");
-        return Ok(termination::finish(&native,&native_failures,true).await);
+        let phase=if matches!(&startup,Ok(reply) if reply.success && reply.data.is_object()) {"account_binding"} else {"startup_get_state"};
+        eprintln!("Native Pi {phase} unconfirmed; no agent endpoint registered");
+        return Ok(termination::finish(&native,&native_failures,true,phase).await);
     }
     if resuming {
         // Pi get_messages has no paging and can kill the native transport at MAX_RECORD.
@@ -186,7 +190,7 @@ async fn run()->Result<std::process::ExitCode> {
     // EOF can fail a pending metadata call just before wait reports natural exit. Do not
     // race it with more optional writes and misdiagnose their broken pipe as the cause.
     if transport_ended && (tokio::time::timeout(Duration::from_millis(100),native.exited()).await.is_ok() || !native.alive()) {
-        return Ok(termination::finish(&native,&native_failures,false).await);
+        return Ok(termination::finish(&native,&native_failures,false,"command_inventory").await);
     }
     tokio::spawn(startup_version(shared.clone(),version_argv,cwd.clone(),std::env::vars().collect()));
     tokio::spawn(refresh_usage(shared.clone(),native.clone()));
@@ -250,12 +254,12 @@ async fn run()->Result<std::process::ExitCode> {
                         }
                         publish.abort();
                     }
-                    Err(error)=>{if definitive(&error){return Ok(termination::refused(&native,&format!("registration setup refused: {error}")).await);}}
+                    Err(error)=>{if definitive(&error){return Ok(termination::refused(&native,"registration_setup").await);}}
                 }
                 shared.connected.store(false,std::sync::atomic::Ordering::Relaxed);shared.wake();provider.close();
             }
             Err(error)=>{
-                if definitive(&error){return Ok(termination::refused(&native,&format!("runtime registration refused: {error}")).await);}
+                if definitive(&error){return Ok(termination::refused(&native,"runtime_registration").await);}
                 eprintln!("Pi bridge core unavailable; no input is replayed ({})",error.kind);
             }
         }
@@ -265,7 +269,7 @@ async fn run()->Result<std::process::ExitCode> {
         let mut bytes=[0u8;8];getrandom::fill(&mut bytes).ok();let fraction=u64::from_ne_bytes(bytes) as f64/u64::MAX as f64;
         tokio::select! {_=tokio::time::sleep(Duration::from_secs_f64(ceiling*(0.5+fraction*0.5)))=>{},_=life.notified()=>{native.stop();break;},_=native.exited()=>break}
     }
-    Ok(termination::finish(&native,&native_failures,false).await)
+    Ok(termination::finish(&native,&native_failures,false,"native_runtime").await)
 }
 // Coalesced read-only observations: one bounded call at a time; no input, retry loop or native lifetime ownership.
 async fn refresh_usage(shared:Arc<Shared>,native:Native){
