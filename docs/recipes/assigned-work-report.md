@@ -4,7 +4,8 @@ A worker's final text in its own pane is **not a report to its parent**. Idle is
 completion. Every role (including helper) must send an explicit return message through
 public primitives and obtain a parent ACK. `reports_to` is membership only: it sends no
 message and grants no right. `inbox.report` is consumer delivery evidence, **not** this
-work report. No core completion inference or optional idle notifier is required here.
+work report. [Automatic parent settlement observations](automatic-parent-notices.md) supplement this recipe;
+they never replace the explicit report/ACK and create no core completion inference.
 
 ## Required assignment brief
 

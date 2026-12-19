@@ -1,77 +1,116 @@
-# Optional runtime notices
+# Automatic parent runtime notices
 
-`agent-notices` is **disabled by default**. Enable it explicitly through extension
-settings, then arm each source agent separately. These are extension-authored
-observations, **not messages from the source agent** and never work reports.
-Continue requiring the [explicit report and ACK](../docs/recipes/assigned-work-report.md).
+**On by default**, per the human's 18 December decision (relay-81): an agent receives
+settlement observations from an agent it started, without a grant or an Allow click.
+An owner launch uses `ui.notify`, **visible in every open window, not private**.
+These are extension observations, not the child's work report or proof of completion.
+Continue requiring the [explicit report and parent ACK](../docs/recipes/assigned-work-report.md).
 
-Only Pi currently declares `agent.settled {v:0}`. Claude/Codex are **not supported**;
-status/completion text is not a substitute for the native transition seam.
+**The notifier may report a child's settlement only to the launcher named by a protected, current launch receipt; it creates no messaging grant.**
 
-## Setup (owner or exact parent)
+## Use
 
-Use the existing coordination grant mechanism to provision the extension's exact
-`send:start` right to the observed parent, for example the ordinary configuration
-row `{who:"extension:agent-notices",can:["send:start"],on:"agent:r2"}` under
-`doc/agents/grants/<chosen-id>`. This is a configuration example, not permission for
-an agent to edit grants. No agent delegation, broad grant, identity borrowing or
-new authorization mechanism is needed. Scope/membership/gates still apply.
+Launch through a supported bundled launcher. **Notify parent when idle** is on in
+the agent pane menu and Agent settings; switch it off there to persist Off. The
+settings popup also shows armed / not set up: reason / off / skipped: gap or parent
+busy. “Idle” is the label for convenience: the observation explicitly says
+**settled**, includes the observed state/reason, and says **work completion not asserted**.
+Unknown native state stays unknown; no queue/background-work completion is implied.
 
-After qualifying the resource/epoch/session identities, the owner or uniquely
-bound parent invokes:
+For read-only inspection:
 
 ```sh
-vqro run agent-notices.arm '{"agent":"r1","to":{"agent":"r2","incarnation":"i2","session":"s2"}}'
-vqro run agent-notices.status '{"agent":"r1"}'
-vqro run agent-notices.disarm '{"agent":"r1"}'
+vqro run agent-notices.status '{"agent":"r2"}'
 ```
 
-Substitute current exact identities. The arm is per agent, not global; no launch
-or prompt is sent. It records the current transition watermark and source/parent
-resource, incarnation, provider generation, epoch and session. Owner/parent must
-call directly: a forwarded/delegated identity is not proof of setup authority.
-Arming requires that exact extension-to-parent row with `can:["send:start"]`;
-wildcard subjects/rights and broad team/project/workspace targets do not substitute.
-Generic coordination validation still applies; the command never grants a right.
+Use an observed resource id. No manually entered parent/incarnation/session ids
+are needed. Explicit `agent-notices.arm` can only re-baseline the recipient in an
+existing protected receipt, never choose another parent. `disarm` persists Off.
+A missing receipt, unsupported runtime, exhausted bound or uncertain setup is
+plainly **not set up**, never silently substituted with typing, a grant or owner
+identity. Launch still proceeds once; preserve the returned original operation
+reference and inspect instead of retrying an uncertain launch/registration.
 
-## Observations and limits
+## What authorizes an observation
 
-A new native Pi settlement after a witnessed run creates a single generic
-`settled/<run>` item plus `data.agent.settled` latest observation. Duplicate native
-settlement records do not create another transition. A notice quotes that
-observation: resource, incarnation, epoch, session, run/item, sequence, observed
-state and reason. It says **work completion not asserted**, keeps unknown state
-unknown, and never includes prompt, response, tool text, raw error or session path.
-“Cancelled” means native abort; “error” means the runtime reported an error, not
-that an assignment has failed or finished. Native queue/background work can remain
-unknown even while the observed foreground state is idle.
+The common `agent_launch.launch` path passes its **function-local observed
+resource.spawn result**, including host id and effect id, to registration in that
+same authenticated command. Parent/author/spawn overrides are not accepted from
+launch arguments or restore documents. Coordination joins the core-stamped actual
+connection to authenticated `client.list` supervision metadata, checks its managed
+launcher actor (`pi`, `codex`, `claude-code`), and selects the launcher solely from
+the original **core-stamped initiator**. Forwarding retains the managed actor;
+effective principal and original initiator are not confused.
 
-The extension sends as `extension:agent-notices` through
-`coordination.inbox.send`, low-priority **start**, expiring after 60 seconds. A busy
-parent's coordination inbox can hold it until eligible; an admitted/held record is
-not arrival. Inspect the original `op`/delivery from status with the report
-recipe. No fallback mode, resend or retry follows pending_exists, refusal,
-timeout or an indeterminate outcome. Explicitly inspect/re-arm when appropriate;
-re-arming discards history rather than retrying it. The actual author/actor remains
-the extension, never the observed agent or a claimed human.
+The managed launcher's code attests its own local spawn reply. Coordination checks
+the fresh child's host matches that reply. This is not a nonexistent independent
+core effect-history query. It is a trusted managed-launcher boundary, within vqro's
+ordinary public-API/same-user cooperative trust model.
 
-Arms are ephemeral (maximum 32); the pending worker queue holds at most 32 offers,
-with one bounded <=2 KiB content body per send. Each observed transition is consumed
-before offering/sending, not debounced by time. Repeated identical publications
-are ignored. Gaps in sequence, event loss, unavailable/replaced resources,
-identity/session/epoch/provider-generation changes and overflow revoke the arm;
-queued notices are discarded. Known SDK degradation also discards pending offers
-before a successful resync can deliver its missed-event callback; status records
-“notice skipped: event stream gap” once. Arming any source refreshes the SDK snapshot,
-so all existing arms advance their baselines to that cut and drop pending offers;
-snapshot metadata never becomes a new offer on an unrelated event. Only a live
-source publication carrying the settled seam past its baseline is eligible.
-Re-arm explicitly after a gap. Routing cycles are refused so
-notice-generated turns cannot continuously notify one another. Restart has no
-arms, no replay and no inferred completion. A fast sequence coalesced before a
-resource publication can be lost; a later sequence gap is exposed rather than
-reconstructed. This is a bounded convenience, not guaranteed delivery.
+The immutable receipt lives in the **existing protected coordination domain**.
+Ordinary `doc/agent-restore/*`, membership, titles, cwd, focus and editable parent
+hints confer **no notice authority**. Children/third parties cannot create/edit the
+protected receipt through public commands or workspace writes. Only the verified
+notifier can request a typed observation. Coordination constructs its bounded text
+from the Pi seam; no free content, sender or destination is accepted. Generic
+messaging grants/operations gain no permission from this rule.
 
-The generic seam is independent of this extension: flight-recorder consumers use
-the same epoch-qualified `settled` items/reference and ignore snapshots/history
-for fresh notifications. No second idle detector or core task lifecycle exists.
+The receipt binds both physical endpoint incarnations, provider instances,
+owned hosts and evidenced principals. A separate arm binds current observation
+core/provider generations, epochs and sessions of BOTH endpoints. Same-incarnation
+session/epoch changes get a new baseline tied to the same immutable receipt. A new
+child incarnation requires a **new trusted launch receipt**. A replacement parent
+cannot inherit the old relation through a mutable restore view; the old relation
+is reclaimed and the still-live child is fenced against stale registration.
+
+### Restore qualification
+
+Real new spawns through the shared path qualify: ordinary `pi.new`, `codex.new`,
+`claude-code.new`, and owner/agent-initiated `pi.restore`, Pi same-conversation
+resume/recovery, and `codex.restore` that actually spawn a new bridge in that
+callback. The authenticated initiator must still identify an agent or the owner.
+No receipt is fabricated by merely rebinding a view or loading a restore document.
+An autonomous restore initiated as `extension:agent-restore`, with no evidenced
+agent/owner initiator, does **not** borrow the old parent or owner: notice setup is
+not set up. Claude's separate reboot `resource.spawn` path and native-TUI tier-1
+paths do not currently register these receipts; their settled seam is unsupported
+anyway. A native runtime staying alive across core/extension restart is re-armed
+normally from its existing receipt, not relaunched.
+
+## Recovery, attempts and bounds
+
+Only Pi RPC currently declares `agent.settled {v:0}`. Claude/Codex settlement
+observations remain **not supported**, not inferred from their text/completion.
+The same once-consumed Pi `agent_settled`/`run.take()` seam supplies notices and the
+flight recorder. There is no second idle detector.
+
+Restart, recovered event gap and same-incarnation epoch/session/provider changes
+explicitly log a new baseline and discard missed transitions. While SDK continuity
+is degraded, no offer is sent. Snapshot metadata cannot become a new live notice.
+Off persists across restart. A new arm or Off revokes old still-held observations;
+accepted native input is not recalled or replayed.
+
+One offer per new live transition, at most **one native attempt**. Observed busy,
+unknown or pending parent state skips rather than queues another observation.
+A refused native busy/pending attempt is terminal: **notice skipped: parent busy**,
+reported once, never the generic inbox busy retry. Ordinary parent scope gates
+still apply; a gate-held first attempt has a 60-second expiry. Notices never
+interrupt, reopen gates, fall back to a different mode, or resend after uncertainty.
+
+Bounds: 32 local offers/active arms; 128 current protected receipts/compact
+non-transfer fences total, at most 32 per authenticated launcher; 2 KiB constructed
+notice content. Proven departure/replacement of either agent removes its receipt
+and arm. A compact fence survives only while the old child could still return
+from an explicit cache-forget; native retirement/replacement reclaims it. Unreported
+startup inventory or disconnection alone is **unknown**, not proof of departure.
+No timer infers an end or evicts authority. Capacity refusal is explicit.
+
+## Default migration and safe mode
+
+New declarations default to on. Existing declarations migrate once when Settings
+normally starts: a marker transaction commits **before** a separate enable CAS.
+Later user Off (including Undo of enable) is never overwritten. Removed declarations
+are not recreated; custom argv/settings survive. A conflict/unknown result is
+reported without replay. Settings-disabled setups migrate when Settings is normally
+activated. Safe mode skips this policy and remains usable without the notifier.
+Unix/Windows installers print a plain non-interactive notice of this change.

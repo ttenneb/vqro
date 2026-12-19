@@ -322,6 +322,35 @@ def pi_terminal_message(name):
         return prefix + "Use Agent settings for supported choices, or Pi's full-screen terminal. For sign-in, use Accounts → Sign in… Nothing was sent."
     return prefix + "It is available in Pi's full-screen terminal, not this agent pane. For sign-in, use Accounts → Sign in… Nothing was sent."
 
+def parent_notice(ext, resource):
+    """Shared live policy projection, never a fabricated native runtime setting."""
+    content = ext.live.get('agent-notices') or {}
+    projection = content.get('data') if isinstance(content, dict) else None
+    if not isinstance(projection, dict) or projection.get('default') is not True:
+        return None
+    rows = projection.get('agents') or {}
+    row = rows.get(resource['id']) if isinstance(rows, dict) else None
+    row = row if isinstance(row, dict) else {}
+    enabled = row.get('enabled', True) is not False
+    state, reason = row.get('state', 'not set up'), row.get('reason', 'no recorded parent or notice capacity reached')
+    capability = (agent_facts(resource).get('caps') or {}).get('agent.settled')
+    if not enabled:
+        state, reason = 'off', row.get('reason', 'off')
+    elif not isinstance(capability, dict) or capability.get('v') != 0:
+        state, reason = 'not set up', 'runtime settled transition not supported'
+    elif resource.get('available') is not True:
+        state, reason = 'not set up', 'agent unavailable'
+    if state not in ('armed', 'not set up', 'off', 'skipped: gap', 'skipped: parent busy',
+                      'skipped: parent state unknown', 'skipped: native refusal'):
+        state, reason = 'not set up', 'unknown notice status'
+    text = state + (': ' + label(str(reason), 256) if state == 'not set up' else '')
+    if row.get('skipped') == 'gap' and state == 'armed':
+        text += '; skipped: gap before this baseline'
+    if state == 'off' and reason != 'off':
+        text += '; ' + label(str(reason), 256)
+    return {'enabled': enabled, 'state': state, 'text': text}
+
+
 VIEW_DEFAULTS = "doc/settings/agents"  # {"view": {...}}: defaults for new agent panes (agent_transcript.view_settings)
 VIEW_PANE = "doc/agents/view/"  # + rid: this agent pane's own view settings (AS10d: per pane, workspace defaults)
 OWNED_PREFIXES = ("view/agents-requests-", "view/agents-settings-", "view/agents-stop-", "view/agents-send-", "view/agents-pane-",
@@ -1246,7 +1275,13 @@ class Agents:
                 "agent_working": available and working and self.supported(r, "abort"),
                 "agent_queued": available and queued and self.supported(r, "clear_queue"),
                 # Core resources declare availability as a boolean, exactly the Forget handler's guard.
-                "agent_forgettable": r.get("available") is False}
+                "agent_forgettable": r.get("available") is False,
+                **self.notice_flags(r)}
+
+    def notice_flags(self, resource):
+        notice = parent_notice(self.ext, resource)
+        return {'notify_parent_on': bool(notice and notice['enabled']),
+                'notify_parent_off': bool(notice and not notice['enabled'])}
 
     def current_signature(self):
         return tuple(sorted((r["id"], tuple(op for op in EFFECTS if self.supported(r, op)), tuple(self.modes(r)),
@@ -1270,7 +1305,7 @@ class Agents:
         return rows
 
     def has_settings(self, r):
-        return bool(self.customization_rows(r) or (self.supported(r, "configure") and advertised(r, "config")) or (self.supported(r, "command") and advertised(r, "commands")))
+        return bool(parent_notice(self.ext, r) or self.customization_rows(r) or (self.supported(r, "configure") and advertised(r, "config")) or (self.supported(r, "command") and advertised(r, "commands")))
 
     def guarded(self, fn):
         def command(args):
@@ -2161,6 +2196,17 @@ class Agents:
     def settings_panel(self, r):
         """Generic rows from the agent's own declarations; nothing is assumed about a runtime."""
         rid, items = r["id"], []
+        notice = parent_notice(self.ext, r)
+        if notice:
+            items.extend([
+                {'type': 'header', 'text': 'Parent notices', 'style': 'heading'},
+                {'type': 'select', 'text': 'Notify parent when idle', 'value': notice['enabled'],
+                 'options': [{'label': 'On', 'value': True}, {'label': 'Off', 'value': False}],
+                 'command': 'agent-notices.toggle', 'args': {'resource': rid},
+                 'description': 'Extension observation of settlement, never work completion.'},
+                {'type': 'text', 'text': 'Parent notice: ' + notice['text'],
+                 'style': 'dim' if notice['state'] in ('armed', 'off') else 'warn'},
+            ])
         config = advertised(r, "config") if self.supported(r, "configure") else []
         commands = advertised(r, "commands") if self.supported(r, "command") else []
         if config:
@@ -2400,6 +2446,8 @@ class Agents:
                        ("stop", "Stop agent…", "agents.stop", {"live": True}, self.can_stop(r)),
                        ("settings", "Agent settings…", "agents.config", {"live": True}, self.has_settings(r)),
                        ("pane", "Pane options…", "agents.pane", {"live": True}, True),
+                       ('notify_parent_on', 'Notify parent when idle: On', 'agent-notices.toggle', {'menu.notify_parent_on': True}, True),
+                       ('notify_parent_off', 'Notify parent when idle: Off', 'agent-notices.toggle', {'menu.notify_parent_off': True}, True),
                        ("forget", "Forget agent", "agents.forget", {"menu.agent_forgettable": True}, True)]
             for i, (key, title, command, condition, supported) in enumerate(actions):
                 if supported:
@@ -2617,6 +2665,13 @@ class Agents:
                 else:
                     self.ext.publish("agents-requests-"+rid, {"items": [{"type": "text", "text": "Agent is gone; nothing sent."}]})
                     self.open_requests.discard(rid)
+        elif kind == 'view.content' and event.get('view') == 'agent-notices':
+            self.refresh()  # only availability changes declarations; status stays live
+            self.publish_panels()
+            for rid in tuple(self.open_settings):
+                resource = self.ext.resources.get(rid)
+                if resource:
+                    self.ext.publish('agents-settings-' + rid, self.settings_panel(resource))
         elif kind == 'view.content' and str(event.get('view', '')).startswith('coord-requests-'):
             r = self.ext.resources.get(event['view'][len('coord-requests-'):])
             if r and r.get('kind') == 'agent':

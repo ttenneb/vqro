@@ -113,7 +113,7 @@
       "since": 19,
       "enabled": true,
       "argv": ["python3", "agent_notices.py"],
-      "description": "Automatic extension-authored settled-run observations to a recorded parent with an exact owner-issued notice grant. Per-agent Off is respected; no completion inference or replay. Pi first."
+      "description": "Automatic extension observations to a protected launcher's inbox, or every open window for owner launches. No grant or Allow click; per-agent Off is respected. Settled never means work done; no replay. Pi first."
     },
     {
       "name": "tasking",
