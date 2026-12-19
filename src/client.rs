@@ -107,7 +107,7 @@ pub async fn ensure_core() -> Result<()> {
     let mut cmd = std::process::Command::new(executable_path()?);
     // A UI's own window state never reaches the core it starts.
     cmd.env_remove("VQRO_TUI_LAYOUT").env_remove("VQRO_HOST_CONTEXT").env_remove("VQRO_OBSERVATION_CONTEXT");
-    cmd.arg("serve").stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    cmd.arg("serve").stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log.try_clone()?);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -121,7 +121,11 @@ pub async fn ensure_core() -> Result<()> {
         // with DETACHED_PROCESS; supervised descendants request it independently at each launch.
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
-    spawn_core_process(cmd)?;
+    let mut intermediate = std::process::Command::new(executable_path()?);
+    intermediate.arg("__detach").arg(executable_path()?).arg("serve")
+        .env_remove("VQRO_TUI_LAYOUT").env_remove("VQRO_HOST_CONTEXT").env_remove("VQRO_OBSERVATION_CONTEXT")
+        .stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    spawn_core_process(cmd, intermediate).await?;
     for _ in 0..50 {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         if core_probe_result(transport::connect(&socket).await)? {
@@ -134,7 +138,8 @@ pub async fn ensure_core() -> Result<()> {
 
 /// The client can outlive several installed cores. Process-group/console detachment does not
 /// release its obligation to wait: retain the handle on a nonblocking task until that core exits.
-fn spawn_core_process(command: std::process::Command) -> std::io::Result<u32> {
+#[doc(hidden)]
+pub async fn spawn_core_process(command: std::process::Command, _intermediate: std::process::Command) -> std::io::Result<u32> {
     let mut child = tokio::process::Command::from(command).spawn()?;
     let pid = child.id().expect("newly spawned core has a process id");
     tokio::spawn(async move { let _ = child.wait().await; });
@@ -203,7 +208,7 @@ mod tests {
         let mut command = std::process::Command::new("/bin/sh");
         command.args(["-c", "exit 0"]).env_clear().stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        let pid = spawn_core_process(command).unwrap();
+        let pid = spawn_core_process(command, std::process::Command::new("/bin/true")).await.unwrap();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         let reaped = loop {
             // WNOWAIT observes our child's exit without doing the reaper's job for it.

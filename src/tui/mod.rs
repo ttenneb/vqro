@@ -4704,7 +4704,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spinner_deadline_is_not_starved_by_queued_wheels_or_redraws() {
+    async fn spinner_and_input_batches_make_reciprocal_progress_when_always_due() {
         let (peer, mut incoming) = Peer::spawn(tokio::io::empty(), tokio::io::sink());
         let (tx, mut messages) = mpsc::unbounded_channel();
         let mut app = App::new(peer, tx);
@@ -4713,10 +4713,15 @@ mod tests {
         for _ in 0..100 { tx.send(Event::Mouse(MouseEvent { kind: MouseEventKind::ScrollUp,
             column: 10, row: 4, modifiers: KeyModifiers::NONE })).unwrap(); }
         let mut reconnecting = None;
-        let input = next_input(&app, &mut incoming, &mut messages, &mut keys, &mut reconnecting,
-            Some(std::time::Instant::now())).await.unwrap();
-        assert!(matches!(input, UiInput::Spinner), "a due local animation tick precedes queued wheel work");
-        assert_eq!(keys.len(), 100, "input is deferred, never dropped");
+        for batch in 0..100 {
+            app.spinner.deadline = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
+            let input = next_input(&app, &mut incoming, &mut messages, &mut keys, &mut reconnecting,
+                Some(std::time::Instant::now())).await.unwrap();
+            assert!(matches!(input, UiInput::Key(_)), "due animation cannot preempt queued input");
+            assert_eq!(keys.len(), 99 - batch);
+            assert!(app.spinner.tick(std::time::Instant::now()), "the batch also dispatches a due local tick");
+            assert!(!app.spinner.tick(std::time::Instant::now()), "one tick at most per batch");
+        }
     }
 
     #[test]
@@ -4738,6 +4743,54 @@ mod tests {
         assert!(pending.is_none());
         assert_eq!(wheel_batch(release.clone(), &mut keys, &mut pending), vec![release]);
         assert_eq!(keys.len(), 37);
+    }
+
+    #[tokio::test]
+    async fn wheel_reversal_at_bottom_matches_sequential_clamped_steps() {
+        for (popup, detail) in [(false, false), (true, false), (false, true)] {
+            let rows: Vec<_> = (0..120).map(|n| json!({"id":format!("r{n}"),"type":"text","text":format!("row {n}"),"focusable":true})).collect();
+            let panel = if detail { json!({"kind":"panel","list_detail":{"requires":["list_detail"]},"items":[{
+                "id":"owner","text":"Details","detail_panel":{"follow":true,"items":rows}}]}) }
+                else { json!({"kind":"panel","follow":true,"items":rows}) };
+            let (mut app, _) = app();
+            app.load(&json!({"epoch":"e","seq":0,"entries":{
+                "layout/main":{"value":{"view":"p"}},"view/p":{"value":panel}
+            }}));
+            if popup { app.overlay = Some(Overlay::Popup { view:"p".into(), width:60, ctx:json!({}) }); }
+            draw_test_workspace(&mut app);
+            let key = if popup { "@popup" } else { "p" };
+            let top = |app: &App| { let root = &app.pstate[key]; if detail { root.detail.as_ref().unwrap().top } else { root.top } };
+            let start = top(&app);
+            assert!(start > 3);
+            let area = if detail { app.hit.panels[key].detail_area.unwrap() } else { app.hit.panels[key].area };
+            let pos = Position::new(area.x + 1, area.y + 1);
+            let event = |kind| Event::Mouse(MouseEvent {kind,column:pos.x,row:pos.y,modifiers:KeyModifiers::NONE});
+            let (tx, mut keys) = mpsc::unbounded_channel();
+            tx.send(event(MouseEventKind::ScrollUp)).unwrap();
+            let mut pending = None;
+            let batch = wheel_batch(event(MouseEventKind::ScrollDown), &mut keys, &mut pending);
+            for ev in batch { if let Event::Mouse(m) = ev { app.panel_scroll(key,"p",pos,m.kind == MouseEventKind::ScrollUp,json!({})); } }
+            draw_test_workspace(&mut app);
+            if let Some(Event::Mouse(m)) = pending { app.panel_scroll(key,"p",pos,m.kind == MouseEventKind::ScrollUp,json!({})); draw_test_workspace(&mut app); }
+            assert_eq!(top(&app), start - 3, "popup={popup} detail={detail}: reversal must move up after downward clamp");
+        }
+    }
+
+    #[tokio::test]
+    async fn presentation_caches_retire_for_removed_and_undrawn_views() {
+        let (mut app, _) = app();
+        app.load(&json!({"epoch":"e","seq":0,"entries":{
+            "layout/main":{"value":{"view":"p"}},"view/p":{"value":{"kind":"panel","items":[{"text":"cached"}]}},
+            "view/q":{"value":{"kind":"panel","items":[{"text":"other"}]}}
+        }}));
+        draw_test_workspace(&mut app);
+        assert!(app.pstate["p"].prepared.is_some());
+        app.ws.entries.get_mut("layout/main").unwrap()["view"] = json!("q");
+        draw_test_workspace(&mut app);
+        assert!(app.pstate["p"].prepared.is_none(), "interaction state must not retain an undrawn presentation");
+        assert!(app.pstate["q"].prepared.is_some());
+        app.on_event_record(&json!({"epoch":"e","seq":1,"type":"entries","data":{"changes":[{"key":"view/q","value":null,"version":2}]}}));
+        assert!(app.pstate["q"].prepared.is_none(), "removed views retire before the next draw");
     }
 
     #[tokio::test]

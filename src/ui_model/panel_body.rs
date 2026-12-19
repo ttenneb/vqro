@@ -22,6 +22,13 @@ fn source(item: &Value) -> (&str, bool, bool) {
     (text, item["format"] == "markdown", message || item["wrap"] == true)
 }
 impl Cache {
+    #[cfg(test)]
+    fn retained_bytes(&self) -> usize {
+        let cached = self.0.lock().unwrap();
+        cached.source.as_ref().map_or(0, |s| s.text.capacity()) + cached.widths.iter()
+            .map(|(_, lines)| lines.iter().flatten().map(|(text, _)| text.capacity()).sum::<usize>()).sum::<usize>()
+    }
+
     pub(crate) fn lines(&self, item: &Value, width: u16) -> Arc<Vec<markdown::Line>> {
         let (text, markdown, wrap) = source(item);
         let mut cached = self.0.lock().unwrap();
@@ -68,6 +75,15 @@ pub(crate) fn wrap_text(text: &str, width: u16) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn aggregate_body_layout_memory_is_bounded_across_panels() {
+        let caches: Vec<_> = (0..256).map(|_| Cache::default()).collect();
+        let item = json!({"type":"text","text":"x".repeat(64 * 1024)});
+        for cache in &caches { cache.lines(&item, 80); cache.lines(&item, 81); }
+        let retained: usize = caches.iter().map(Cache::retained_bytes).sum();
+        assert!(retained <= 32 * 1024 * 1024, "all panels retained {retained} bytes: per-row width counts are not a total budget");
+    }
 
     #[test]
     fn body_cache_is_width_and_source_qualified_and_bounded() {
