@@ -3825,6 +3825,11 @@ impl App {
 
     // ---- drawing -----------------------------------------------------------------------------
 
+    #[cfg(test)]
+    fn draw_spinner_frame(&mut self, f: &mut Frame, _previous: &Buffer, _previous_frame: usize) {
+        self.draw(f);
+    }
+
     fn draw(&mut self, f: &mut Frame) {
         // Resolved every frame, so a theme or icon set change shows on the next redraw. Safe mode uses
         // the built-in palette and no icon set, so neither can lock anyone out.
@@ -5558,6 +5563,28 @@ mod tests {
                 {"type":"text","text":format!("streaming {seq}")}
             ]}
         }}));
+    }
+
+    #[tokio::test]
+    async fn spinner_only_popup_frames_do_not_remeasure_any_page() {
+        let (mut app, _) = app();
+        let body = "Long **synthetic** reply with `code`. ".repeat(100);
+        let items: Vec<_> = (0..240).map(|i| json!({"id":format!("r{i}"),"type":"message","body":body,"format":"markdown","look":"card"})).collect();
+        app.load(&json!({"epoch":"e","seq":0,"entries":{
+            "layout/main":{"value":{"view":"p"}},"view/p":{"value":{"kind":"panel","follow":true,"items":items,
+                "toolbar":[{"id":"working","type":"text","text":"Working","spinner":true}]}}
+        }}));
+        app.overlay = Some(Overlay::Popup {view:"p".into(),width:100,ctx:json!({})});
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120,36)).unwrap();
+        let before = terminal.draw(|f| app.draw(f)).unwrap().buffer.clone();
+        let previous_frame = app.spinner.frame;
+        assert!(app.spinner.tick(app.spinner.deadline.unwrap()));
+        crate::ui_model::panel_body::LAYOUTS.with(|n| n.set(0));
+        let after = terminal.draw(|f| app.draw_spinner_frame(f, &before, previous_frame)).unwrap().buffer.clone();
+        assert_eq!(crate::ui_model::panel_body::LAYOUTS.with(|n| n.get()), 0, "an animation-only frame must bypass popup sizing and all row layout");
+        let changes = before.diff(&after);
+        assert!(!changes.is_empty());
+        assert!(changes.iter().all(|(_, _, cell)| cell.symbol() == crate::ui_model::spinner::FRAMES[app.spinner.frame]));
     }
 
     #[tokio::test]
