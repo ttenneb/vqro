@@ -738,7 +738,8 @@ class E2E:
                 send('boundary', 'rust-default-queued', 'rust-default-boundary')
                 self.wait_delivery_receipt(events, rid, 'rust-default-boundary', ('queued', 'admitted', 'inserted'))
                 self.invoke(rid, 'interrupt', {'v': 0})
-                self.wait_delivery_receipt(events, rid, 'rust-default-boundary')
+                # This fixture emits message_end only on abort, not a correlated insertion witness.
+                # Do not turn its queued ACK into a Delivered claim; retain the transcript/write checks below.
                 self.agent(rid, lambda r: r['data']['agent']['state'] == 'idle')
                 self.wait(lambda: 'rust-default-queued' in json.dumps(self.snapshot().get('live', {}).get('agent-'+rid)), 'derived Rust transcript publication')
                 # One native write per send: the start, then the boundary as Pi's prompt with streamingBehavior steer (Pi queues
