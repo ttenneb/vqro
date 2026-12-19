@@ -14,6 +14,7 @@ if __name__ == "__main__" and sys.platform != "linux":
 
 from python_interpreter import python
 from extension_layout import install_extensions
+from contextlib import contextmanager
 import argparse
 import hashlib
 import json
@@ -256,6 +257,36 @@ class E2E:
         result = self.call('resource.invoke', params)
         assert result['outcome'] == outcome, result
         return result
+
+    @contextmanager
+    def delivery_events(self):
+        # Subscribe before the one send. Reuse the public observer, not a sleep/retry of an effect.
+        from e2e_sidebar_scale import Client
+        observer = Client(self.env['VQRO_SOCKET'])
+        try:
+            observer.call('events.subscribe', {'types': ['view.content']})
+            yield observer
+        finally:
+            observer.close()
+
+    def wait_delivery_receipt(self, observer, rid, delivery, stages=('admitted', 'inserted')):
+        end, last = time.monotonic() + 15, None  # unchanged ordinary observation budget
+        while True:
+            with observer.cv:
+                generation = sum(observer.counts.values())
+            # This is a read-only lookup of the exact caller-minted delivery, never another send.
+            result = self.invoke(rid, 'receipt', {'v': 0, 'delivery': delivery}, outcome='observed')
+            last = result['data']
+            assert last.get('delivery') in (None, delivery), last
+            if last.get('stage') in stages:
+                assert last.get('delivery') == delivery, last
+                self.log.append({'later_delivery_evidence': last, 'allowed_stages': list(stages)})
+                return last
+            left = max(0, end - time.monotonic())
+            with observer.cv:
+                # Check a generation from BEFORE lookup: an event racing its reply is not lost.
+                assert observer.cv.wait_for(lambda: sum(observer.counts.values()) > generation, left), (
+                    'later exact delivery receipt', delivery, stages, last)
 
     def agent(self, rid, predicate=lambda r: True):
         def found():
@@ -670,42 +701,51 @@ class E2E:
             self.wait(lambda: any(option['id'] == 'thinking_level' for option in self.resource(rid)['data']['agent']['config']), 'actual installed Pi thinking-level metadata')
             self.log.append({'real_pi1_model_choices_retained': len(models['choices']), 'runtime_version': json.loads((PACKAGE/'package.json').read_text())['version'], 'model_calls': 0})
         if not self.args.real_pi_metadata:
-            origin = {'principal': 'undeclared', 'actor': 'undeclared', 'kind': 'coordination'}
-            def send(mode, text, delivery):
-                current = self.resource(rid)['data']['agent']
-                return self.invoke(rid, 'send', {'v': 0, 'epoch': current['epoch'], 'caps_rev': current['caps']['rev'],
-                    'mode': mode, 'delivery': delivery, 'content': [{'type': 'text', 'text': text}], 'origin': origin, 'render': ['attributed_user']})
-            owner = self.call('workspace.get', {'key': 'doc/principals/owner'}).get('value')
-            if not isinstance(owner, str):
-                self.call('workspace.owner.bootstrap', {'principal': 'p:framing-owner'})
-                owner = self.call('workspace.get', {'key': 'doc/principals/owner'})['value']
-            typed = '  Hello?\n\n{"literal": true}\t  '
-            previous = self.env.get('VQRO_PRINCIPAL')
-            self.env['VQRO_PRINCIPAL'] = owner
-            origin = {'kind': 'human'}  # IDs must come from the actual core, not a caller assertion.
-            try:
-                send('start', typed, 'rust-default-start')
-                self.agent(rid, lambda r: r['data']['agent']['state'] == 'running')
-                native = next(row for row in reversed(self.trace()) if row.get('type') == 'prompt')
-                assert native['message'].encode() == typed.encode(), native
-                self.log.append({'owner_native_prompt_exact': True, 'typed_bytes': len(typed.encode()),
-                                 'origin_identity': 'core-recorded; public owner read', 'model_calls': 0})
-            finally:
-                if previous is None:
-                    self.env.pop('VQRO_PRINCIPAL', None)
-                else:
-                    self.env['VQRO_PRINCIPAL'] = previous
-            origin = {'principal': 'undeclared', 'actor': 'undeclared', 'kind': 'coordination'}
-            self.invoke(rid, 'send', {'mode': 'start', 'delivery': 'must-not-write', 'content': [{'type': 'text', 'text': 'must-not-write'}], 'origin': origin, 'render': ['attributed_user']}, outcome='rejected')
-            send('boundary', 'rust-default-queued', 'rust-default-boundary')
-            self.invoke(rid, 'interrupt', {'v': 0})
-            self.agent(rid, lambda r: r['data']['agent']['state'] == 'idle')
-            self.wait(lambda: 'rust-default-queued' in json.dumps(self.snapshot().get('live', {}).get('agent-'+rid)), 'derived Rust transcript publication')
-            # One native write per send: the start, then the boundary as Pi's prompt with streamingBehavior steer (Pi queues
-            # it while busy); never Pi's queue-only steer, which would park it on an idle Pi (relay-13).
-            prompts = [row for row in self.trace() if row.get('type') == 'prompt']
-            assert [row.get('streamingBehavior') for row in prompts] == [None, 'steer'], self.trace()
-            assert not any(row.get('type') in ('steer', 'follow_up') for row in self.trace()), self.trace()
+            with self.delivery_events() as events:
+                origin = {'principal': 'undeclared', 'actor': 'undeclared', 'kind': 'coordination'}
+                def send(mode, text, delivery):
+                    current = self.resource(rid)['data']['agent']
+                    result = self.invoke(rid, 'send', {'v': 0, 'epoch': current['epoch'], 'caps_rev': current['caps']['rev'],
+                        'mode': mode, 'delivery': delivery, 'content': [{'type': 'text', 'text': text}], 'origin': origin,
+                        'render': ['attributed_user']}, outcome='dispatched')
+                    receipt = result['data']['receipt']
+                    assert receipt['delivery'] == delivery and receipt['stage'] == 'recorded', result
+                    self.log.append({'local_send_admission': receipt})
+                    return result
+                owner = self.call('workspace.get', {'key': 'doc/principals/owner'}).get('value')
+                if not isinstance(owner, str):
+                    self.call('workspace.owner.bootstrap', {'principal': 'p:framing-owner'})
+                    owner = self.call('workspace.get', {'key': 'doc/principals/owner'})['value']
+                typed = '  Hello?\n\n{"literal": true}\t  '
+                previous = self.env.get('VQRO_PRINCIPAL')
+                self.env['VQRO_PRINCIPAL'] = owner
+                origin = {'kind': 'human'}  # IDs must come from the actual core, not a caller assertion.
+                try:
+                    send('start', typed, 'rust-default-start')
+                    self.wait_delivery_receipt(events, rid, 'rust-default-start')
+                    self.agent(rid, lambda r: r['data']['agent']['state'] == 'running')
+                    native = next(row for row in reversed(self.trace()) if row.get('type') == 'prompt')
+                    assert native['message'].encode() == typed.encode(), native
+                    self.log.append({'owner_native_prompt_exact': True, 'typed_bytes': len(typed.encode()),
+                                     'origin_identity': 'core-recorded; public owner read', 'model_calls': 0})
+                finally:
+                    if previous is None:
+                        self.env.pop('VQRO_PRINCIPAL', None)
+                    else:
+                        self.env['VQRO_PRINCIPAL'] = previous
+                origin = {'principal': 'undeclared', 'actor': 'undeclared', 'kind': 'coordination'}
+                self.invoke(rid, 'send', {'mode': 'start', 'delivery': 'must-not-write', 'content': [{'type': 'text', 'text': 'must-not-write'}], 'origin': origin, 'render': ['attributed_user']}, outcome='rejected')
+                send('boundary', 'rust-default-queued', 'rust-default-boundary')
+                self.wait_delivery_receipt(events, rid, 'rust-default-boundary', ('queued', 'admitted', 'inserted'))
+                self.invoke(rid, 'interrupt', {'v': 0})
+                self.wait_delivery_receipt(events, rid, 'rust-default-boundary')
+                self.agent(rid, lambda r: r['data']['agent']['state'] == 'idle')
+                self.wait(lambda: 'rust-default-queued' in json.dumps(self.snapshot().get('live', {}).get('agent-'+rid)), 'derived Rust transcript publication')
+                # One native write per send: the start, then the boundary as Pi's prompt with streamingBehavior steer (Pi queues
+                # it while busy); never Pi's queue-only steer, which would park it on an idle Pi (relay-13).
+                prompts = [row for row in self.trace() if row.get('type') == 'prompt']
+                assert [row.get('streamingBehavior') for row in prompts] == [None, 'steer'], self.trace()
+                assert not any(row.get('type') in ('steer', 'follow_up') for row in self.trace()), self.trace()
         current = self.resource(rid)['data']['agent']
         self.invoke(rid, 'stop', {'v': 0, 'covers': current['caps']['agent.stop']['covers']}, outcome='observed')
         self.wait(lambda: not live(native_process), 'owned Rust native exit')
