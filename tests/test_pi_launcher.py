@@ -19,7 +19,8 @@ class PiLauncherTests(unittest.TestCase):
             env={'HOME':name,'PATH':str(binary.parent),'PYTHONPATH':name,'CAPTURE':str(capture)}
             result=subprocess.run([sys.executable,'-I',str(LAUNCH),'--','/native path/pi','$(not-shell)','a\nb'],cwd=root,env=env,capture_output=True,text=True,timeout=5)
             self.assertEqual(result.returncode,0,result.stderr)
-            self.assertEqual(capture.read_text(),'--\n/native path/pi\n$(not-shell)\na\nb\n')
+            guard = LAUNCH.parent.parent/'pi_accounts/index.mjs'
+            self.assertEqual(capture.read_text(),'--account-extension\n'+str(guard)+'\n--\n/native path/pi\n$(not-shell)\na\nb\n')
 
     def test_missing_rust_binary_fails_explicitly_without_legacy_fallback(self):
         with tempfile.TemporaryDirectory(prefix='pi-no-rust-') as name:
