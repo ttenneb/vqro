@@ -326,3 +326,6 @@ mod storage_tests;
 #[cfg(test)]
 #[path="event_log_core_tests.rs"]
 mod core_tests;
+#[cfg(test)]
+#[path="../tests/flight_recorder/worker.rs"]
+mod integrated_worker_tests;

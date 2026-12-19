@@ -133,3 +133,31 @@ the reader does not change permissions or imply that legacy policy is fixed.
    test's gate receipt reference. For disputed outcomes compare authoritative
    transaction history/native receipts separately; do not automatically export
    native logs or transcripts. No replay, restart or resend follows from the log.
+
+## Repeatable private integration smoke
+
+Run on the current checkout through its normal isolated test/gate runner (clear
+inherited `HERDR_*` variables; serialize shared Cargo targets with their lock):
+
+```sh
+env -i HOME="$HOME" PATH="$PATH" cargo test --lib event_log::integrated_worker_tests
+env -i HOME="$HOME" PATH="$PATH" cargo test --test flight_recorder_smoke
+```
+
+`tests/flight_recorder_smoke.rs` starts only a fresh fake core with empty extension
+catalogue and private endpoint, home, runtime and state roots. It observes a transaction,
+fake effect, real fixture-extension start/exit and `logs.emit` through the actual
+file writer and CLI, including live following and time/id/kind filters. Its child
+fixture exercises the actual bridge/client timing workers, not a copied log line.
+A denied diagnostic payload and planted transaction key/value/path/note must be
+absent from **every diagnostic/output file**, while remaining present in the
+**authoritative workspace store/history**. The new recorder/bridge permission
+checks and the older client sink's private-root confinement are separate claims.
+
+`tests/flight_recorder/worker.rs` is included only in library tests. It places the
+actual recorder file append behind an explicit channel barrier, observes a real
+core transaction return **before releasing that barrier**, then checks the commit
+record reaches disk. Hang deadlines are guards, not latency proofs. It also runs
+the real disk writer's four-generation rotation and receive-time pruning at small
+caps. No production cap/retention overrides or test RPCs are added. These Linux
+fixtures and cross-compilation do not qualify native Windows/macOS file behaviour.

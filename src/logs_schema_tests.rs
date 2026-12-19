@@ -141,10 +141,21 @@ fn bounded_follow_overflow_is_explicit_and_epoch_change_is_not_replayed() {
 fn actual_recorder_metadata_round_trips_without_schema_loss() {
     use crate::event_log::{Event, Recorder};
     let root = tempfile::tempdir().unwrap();
-    let recorder = Recorder::open(Some(root.path()), EPOCH, true);
+    let path = root.path().join("events.jsonl");
+    let (release, start) = std::sync::mpsc::channel();
+    // Freeze worker initialization so one fixture offer is deterministically uncontended.
+    // Record admission/serialization is real; the end-to-end smoke covers actual Disk I/O.
+    let recorder = Recorder::test_paused_writer(EPOCH, start, move |line| {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        std::io::Write::write_all(&mut file, line)
+    });
     let mut observation=Event::parse(&json!({"kind":"slow.step","level":"info","source":"bridge","source_instance":EPOCH,"source_seq":7,"ts_unix_ms":1000,"extension":"fixture-extension","duration_ms":1234,"durations":{"queue":1,"persist":2,"temp_sync":3,"rename":4,"dir_sync":5,"adopt":6,"hook":7,"receipt":8,"snapshot":9,"inventory":10,"invoke":11,"notify":12,"owner":13,"preflight":14,"write":15,"ack":16}})).unwrap();
     observation.generation = Some(3);
     assert!(recorder.offer(observation, "core", "system"));
+    release.send(()).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let expected = loop {
         if let Ok(bytes) = fs::read(root.path().join("events.jsonl")) {
