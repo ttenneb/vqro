@@ -192,7 +192,12 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
 
 /// A text row's or message block's text as lines of (text, style tag), before folding: markdown through the shared
 /// layout (feature markdown), else wrapped (messages always wrap) or one line.
+#[cfg(test)]
+thread_local! { static BODY_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 fn body_lines(item: &Value, width: u16) -> Vec<crate::ui_model::markdown::Line> {
+    #[cfg(test)]
+    BODY_LAYOUTS.with(|n| n.set(n.get() + 1));
     let message = kind(item) == "message";
     let text = if message { item["body"].as_str().or(item["text"].as_str()) } else { item["text"].as_str() }.unwrap_or("");
     if item["format"] == "markdown" { return crate::ui_model::markdown::lines(text, width as usize); }
@@ -1290,6 +1295,78 @@ fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: u
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn long_conversation() -> Arc<Value> {
+        let paragraph = "A synthetic reply with **bold**, *emphasis*, `code`, and a [link](https://example.org). ".repeat(40);
+        let body = format!("## Reply\n\n{paragraph}\n\n```rust\nfn example() {{ println!(\"synthetic\"); }}\n```\n\n| Name | Value |\n| --- | ---: |\n| alpha | 42 |\n| beta | 123 |\n");
+        let mut items = Vec::new();
+        for i in 0..240 {
+            items.push(json!({"id":format!("reply-{i}"),"type":"message","title":"Assistant","body":body,"format":"markdown","look":"card"}));
+            items.push(json!({"id":format!("tool-{i}"),"text":"Read synthetic source","detail":"0.1 s","actions":[{"text":"open","command":"example.open"}]}));
+        }
+        Arc::new(json!({"follow":true,"items":items}))
+    }
+
+    // Counts expensive body layout, not machine speed. Publications must preserve unchanged rows too.
+    #[test]
+    fn scroll_layout_work_is_bounded_by_visible_rows() {
+        for live in [false, true] {
+            let mut value = long_conversation();
+            assert!((900_000..983_040).contains(&value.to_string().len()));
+            let area = Rect::new(0, 0, 120, 36);
+            let mut state = State::default();
+            let mut buf = Buffer::empty(area);
+            let pal = Palette::default();
+            let icons = Icons::default();
+            render(&mut buf, area, &value, &mut state, true, &pal, &icons, None);
+            state.manual_scroll = true;
+            let mut samples = Vec::new();
+            for tick in 0..8 {
+                if live {
+                    let mut updated = (*value).clone();
+                    updated["items"][478]["body"] = json!(format!("Running {tick}"));
+                    value = Arc::new(updated);
+                    state.resync_lazy(&value);
+                }
+                state.top = state.top.saturating_sub(3);
+                BODY_LAYOUTS.with(|n| n.set(0));
+                let start = std::time::Instant::now();
+                let hits = render(&mut buf, area, &value, &mut state, true, &pal, &icons, None);
+                let layouts = BODY_LAYOUTS.with(|n| n.get());
+                samples.push((start.elapsed().as_secs_f64() * 1000., layouts));
+                assert!(layouts <= hits.rows.len() + 2, "live={live}: {layouts} body layouts for {} visible rows", hits.rows.len());
+            }
+            eprintln!("scroll live={live} samples_ms_layouts={samples:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "release diagnostic: prints before/after timings without a wall-clock threshold"]
+    fn scroll_layout_release_measurement() {
+        for live in [false, true] {
+            let mut value = long_conversation();
+            let area = Rect::new(0, 0, 120, 36);
+            let mut state = State::default();
+            let mut buf = Buffer::empty(area);
+            let pal = Palette::default();
+            let icons = Icons::default();
+            render(&mut buf, area, &value, &mut state, true, &pal, &icons, None);
+            state.manual_scroll = true;
+            for tick in 0..12 {
+                if live {
+                    let mut updated = (*value).clone();
+                    updated["items"][478]["body"] = json!(format!("Running {tick}"));
+                    value = Arc::new(updated);
+                    state.resync_lazy(&value);
+                }
+                state.top = state.top.saturating_sub(3);
+                BODY_LAYOUTS.with(|n| n.set(0));
+                let start = std::time::Instant::now();
+                render(&mut buf, area, &value, &mut state, true, &pal, &icons, None);
+                eprintln!("scroll live={live} step={tick} ms={:.3} layouts={}", start.elapsed().as_secs_f64()*1000., BODY_LAYOUTS.with(|n| n.get()));
+            }
+        }
+    }
 
     #[test]
     fn spinner_row_and_badge_keep_text_and_palette() {
