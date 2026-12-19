@@ -75,7 +75,7 @@ fn scanner_bounds_line_size_skips_unknown_versions_and_retains_limited_tail() {
     assert!(!page.gap); // Selecting a historical tail is intentional, not unseen follow loss.
 }
 #[test]
-fn structured_follow_detects_sequence_gaps_before_filtering_and_preserves_clock_rollback() {
+fn structured_follow_preserves_clock_rollback_without_inventing_loss_from_sequence_gaps() {
     let root = tempfile::tempdir().unwrap();
     let active = root.path().join("events.jsonl");
     fs::write(&active, event_line(1)).unwrap();
@@ -93,7 +93,7 @@ fn structured_follow_detects_sequence_gaps_before_filtering_and_preserves_clock_
     fs::rename(&active, root.path().join("events.jsonl.1")).unwrap();
     fs::write(&active, event_line(5)).unwrap();
     let page = reader.poll().unwrap();
-    assert!(page.gap);
+    assert!(!page.gap);
     assert_eq!(page.records, vec![rollback, event(5)]);
     assert!(reader.poll().unwrap().records.is_empty());
 }
@@ -135,7 +135,7 @@ fn bounded_follow_overflow_is_explicit_and_epoch_change_is_not_replayed() {
     super::tests::append(&active, &format!("{}{next_epoch}\n", event_line(1003)));
     let page = reader.poll().unwrap();
     assert!(!page.gap);
-    assert_eq!(page.records, vec![next_epoch]);
+    assert_eq!(page.records, vec![event(1003), next_epoch]);
 }
 #[test]
 fn actual_recorder_metadata_round_trips_without_schema_loss() {

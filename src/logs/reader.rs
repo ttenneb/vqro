@@ -1,12 +1,12 @@
-//! Bounded file polling. No handles survive a poll (including on Windows).
+//! Bounded file polling. Retain only the selected directory handle between polls.
 use super::{Args, Filter, Source, valid_epoch};
 use anyhow::Result;
 use serde_json::{Map, Value};
 use std::{
     collections::{HashSet, VecDeque},
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 const MAX_LINE: usize = 2048; // includes LF
@@ -35,19 +35,6 @@ fn file_id(file: &File) -> io::Result<FileId> {
         u64::from(info.dwVolumeSerialNumber),
         (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
     ))
-}
-fn open(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        };
-        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
-    }
-    options.open(path)
 }
 struct Cursor {
     id: FileId,
@@ -86,25 +73,25 @@ pub(super) struct Page {
 }
 pub(super) struct Reader {
     root: PathBuf,
+    directory: Option<crate::diagnostic_files::Directory>,
     source: Source,
     pub filter: Filter,
     limit: usize,
     follow: bool,
     cursor: Option<Cursor>,
     initialized: bool,
-    last_event: Option<(String, u64)>,
 }
 impl Reader {
     pub fn new(root: PathBuf, args: &Args) -> Result<Self> {
         Ok(Self {
             root,
+            directory: None,
             source: args.source,
             filter: Filter::new(args)?,
             limit: usize::from(args.limit),
             follow: args.follow,
             cursor: None,
             initialized: false,
-            last_event: None,
         })
     }
     pub fn poll(&mut self) -> Result<Page> {
@@ -113,8 +100,17 @@ impl Reader {
             gap: false,
             skipped: 0,
         };
-        // Capture only generation identities and lengths; reopen for reading and verify identity.
-        // No reader handles remain open while waiting for producer rotation.
+        if self.directory.is_none() {
+            match crate::diagnostic_files::Directory::open_existing(&self.root, self.source.names())
+            {
+                Ok(directory) => self.directory = Some(directory),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(page),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let directory = self.directory.as_ref().unwrap();
+        // Capture generation identities and lengths; reopen relative to the retained directory.
+        // Regular-file handles close before waiting; directory replacement cannot redirect reads.
         let mut files = vec![];
         let mut seen = HashSet::new();
         for generation in (0..self.source.generations()).rev() {
@@ -123,15 +119,14 @@ impl Reader {
             } else {
                 format!("{}.{generation}", self.source.file())
             };
-            let path = self.root.join(name);
-            let file = match open(&path) {
+            let file = match directory.read_file(&name) {
                 Ok(f) => f,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.into()),
             };
             let id = file_id(&file)?;
             if seen.insert(id) {
-                files.push((path, id, file.metadata()?.len()));
+                files.push((name, id, file.metadata()?.len()));
             }
         }
         let start = self
@@ -146,8 +141,8 @@ impl Reader {
         let page_limit = if self.initialized { 1000 } else { self.limit };
         let mut records = VecDeque::with_capacity(page_limit);
         let mut budget = MAX_SCAN;
-        for (path, id, length) in files.into_iter().skip(start.unwrap_or(0)) {
-            let mut file = match open(&path) {
+        for (name, id, length) in files.into_iter().skip(start.unwrap_or(0)) {
+            let mut file = match directory.read_file(&name) {
                 Ok(f) => f,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     page.gap = true;
@@ -174,7 +169,6 @@ impl Reader {
             if !cursor.intact(&mut file, length)? {
                 page.gap = true;
                 cursor = Cursor::new(id);
-                self.last_event = None;
             }
             if length.saturating_sub(cursor.offset) > budget {
                 // serve.log is not writer-bounded. Read only its bounded tail, dropping a cut line.
@@ -204,22 +198,9 @@ impl Reader {
                         } else if !cursor.partial.is_empty() {
                             match parse_record(self.source, &cursor.partial) {
                                 Some(record) => {
-                                    let mut duplicate = false;
-                                    if let Some(event) = event_sequence(&record) {
-                                        if let Some((epoch, seq)) = &self.last_event {
-                                            if *epoch == event.0 {
-                                                if event.1 <= *seq {
-                                                    duplicate = true;
-                                                } else if event.1 > seq.saturating_add(1) {
-                                                    page.gap = true;
-                                                }
-                                            }
-                                        }
-                                        if !duplicate {
-                                            self.last_event = Some(event);
-                                        }
-                                    }
-                                    if !duplicate && self.filter.matches(&record) {
+                                    // Sequence is allocated before admission, not a disk ordering key.
+                                    // The retained file identity/byte cursor alone decides what is unread.
+                                    if self.filter.matches(&record) {
                                         if records.len() == page_limit {
                                             records.pop_front();
                                             if self.initialized {

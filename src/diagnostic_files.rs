@@ -1,4 +1,5 @@
-//! Private, directory-handle-bound diagnostic storage. Detached workers only.
+//! Private, directory-handle-bound diagnostic storage and offline readers.
+//! Mutations belong only to detached workers; open_existing/read_file never mutate.
 //! Shared from the reviewed bridge timing directory implementation; no pathname mutations after setup.
 //! Windows relative opens: learn.microsoft.com/windows/win32/api/winternl/nf-winternl-ntcreatefile
 //! Relative rename: learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_rename_info
@@ -15,6 +16,20 @@ fn linked(metadata:&std::fs::Metadata)->bool {
 
 pub(crate) struct Directory {handle:File,names:&'static [&'static str]}
 impl Directory {
+    /// Offline reader: no creation, permission repair, write access or pathname re-resolution.
+    pub(crate) fn open_existing(root:&Path,names:&'static [&'static str])->io::Result<Self> {
+        if names.iter().any(|name|name.is_empty()||name.contains(['/', '\\', '\0'])||*name=="."||*name=="..") {return Err(refused());}
+        let absolute=if root.is_absolute(){root.to_path_buf()}else{std::env::current_dir()?.join(root)};
+        let handle=open_directory_chain(&absolute)?;
+        #[cfg(unix)] {
+            use std::os::unix::fs::MetadataExt;
+            let metadata=handle.metadata()?;
+            if metadata.uid()!=unsafe{libc::geteuid()} || metadata.mode()&0o022!=0 {return Err(refused());}
+        }
+        #[cfg(windows)] windows_security(|descriptor|verify_windows(&handle,true,descriptor))?;
+        Ok(Self {handle,names})
+    }
+    pub(crate) fn read_file(&self,name:&str)->io::Result<File> {self.open_file(name,false,false)}
     pub(crate) fn new(root:&Path,names:&'static [&'static str])->io::Result<Self> {
         if names.iter().any(|name|name.is_empty()||name.contains(['/', '\\', '\0'])||*name=="."||*name=="..") {return Err(refused());}
         let parent=if root.is_absolute(){root.to_path_buf()}else{std::env::current_dir()?.join(root)};
@@ -154,6 +169,51 @@ impl Directory {
     }
 }
 
+#[cfg(unix)]
+fn open_directory_chain(path:&Path)->io::Result<File> {
+    use std::{ffi::CString,os::{fd::{AsRawFd,FromRawFd},unix::ffi::OsStrExt},os::unix::fs::OpenOptionsExt};
+    let flags=libc::O_RDONLY|libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_NONBLOCK|libc::O_CLOEXEC;
+    let mut directory=std::fs::OpenOptions::new().read(true).custom_flags(flags).open("/")?;
+    for component in path.components() {
+        match component {
+            Component::RootDir|Component::CurDir=>{},
+            Component::Normal(name)=>{
+                let name=CString::new(name.as_bytes()).map_err(|_|refused())?;
+                // Each ancestor is opened relative to the preceding verified directory handle.
+                let fd=unsafe{libc::openat(directory.as_raw_fd(),name.as_ptr(),flags)};
+                if fd<0{return Err(io::Error::last_os_error());}
+                directory=unsafe{File::from_raw_fd(fd)};
+            },
+            _=>return Err(refused()),
+        }
+    }
+    Ok(directory)
+}
+#[cfg(windows)]
+fn open_directory_chain(path:&Path)->io::Result<File> {
+    use std::{os::windows::{fs::OpenOptionsExt,ffi::OsStrExt,io::{AsRawHandle,FromRawHandle}},ptr};
+    use windows_sys::{Wdk::{Foundation::OBJECT_ATTRIBUTES,Storage::FileSystem::{NtCreateFile,FILE_OPEN,FILE_DIRECTORY_FILE,FILE_OPEN_REPARSE_POINT,FILE_SYNCHRONOUS_IO_NONALERT}},Win32::{Foundation::{UNICODE_STRING,OBJ_CASE_INSENSITIVE,RtlNtStatusToDosError},Storage::FileSystem::{FILE_GENERIC_READ,FILE_GENERIC_EXECUTE,FILE_SHARE_READ,FILE_SHARE_WRITE,FILE_SHARE_DELETE,FILE_FLAG_OPEN_REPARSE_POINT,FILE_FLAG_BACKUP_SEMANTICS,FILE_ATTRIBUTE_NORMAL},System::IO::IO_STATUS_BLOCK}};
+    let mut base=PathBuf::new();let mut leaves=Vec::new();
+    for component in path.components() {match component {
+        Component::Prefix(_) | Component::RootDir=>base.push(component.as_os_str()),
+        Component::CurDir=>{},Component::Normal(name)=>leaves.push(name),_=>return Err(refused()),
+    }}
+    let mut directory=std::fs::OpenOptions::new().access_mode(FILE_GENERIC_READ|FILE_GENERIC_EXECUTE)
+        .share_mode(FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS).open(base)?;
+    if linked(&directory.metadata()?)||!directory.metadata()?.is_dir(){return Err(refused());}
+    for leaf in leaves {
+        let mut units:Vec<u16>=leaf.encode_wide().collect();let length=u16::try_from(units.len()*2).map_err(|_|refused())?;
+        let name=UNICODE_STRING{Length:length,MaximumLength:length,Buffer:units.as_mut_ptr()};
+        let attributes=OBJECT_ATTRIBUTES{Length:std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,RootDirectory:directory.as_raw_handle(),ObjectName:&name,Attributes:OBJ_CASE_INSENSITIVE,SecurityDescriptor:ptr::null_mut(),SecurityQualityOfService:ptr::null()};
+        let mut status:IO_STATUS_BLOCK=unsafe{std::mem::zeroed()};let mut handle=ptr::null_mut();
+        let result=unsafe{NtCreateFile(&mut handle,FILE_GENERIC_READ|FILE_GENERIC_EXECUTE,&attributes,&mut status,ptr::null(),FILE_ATTRIBUTE_NORMAL,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,FILE_OPEN,FILE_DIRECTORY_FILE|FILE_OPEN_REPARSE_POINT|FILE_SYNCHRONOUS_IO_NONALERT,ptr::null(),0)};
+        if result<0{return Err(io::Error::from_raw_os_error(unsafe{RtlNtStatusToDosError(result)} as i32));}
+        directory=unsafe{File::from_raw_handle(handle)};
+        if linked(&directory.metadata()?)||!directory.metadata()?.is_dir(){return Err(refused());}
+    }
+    Ok(directory)
+}
 #[cfg(unix)]
 fn create_directory(path:&Path)->io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;

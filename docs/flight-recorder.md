@@ -69,17 +69,25 @@ warning, not a continuity promise. Warnings/gap markers go to stderr, never into
 JSON stdout. Interrupted active lines are retained only as one capped partial
 line; abandoned generation tails are reported as incomplete.
 
-Readers close every handle between polls, reopen after rotation and compare file
-identity, byte cursor/anchor and recorder event ids. Retained overlap is not
-replayed. Missing generations, truncation/replacement, sequence loss, scan-budget
-exhaustion or follow-page overflow produce a **gap / continuity unknown** warning.
+Readers open the selected directory once through the shared safe-file helper and
+retain that read-only directory handle. Every ancestor and entry is opened without
+following symlinks/reparse points; nonregular entries and hard-linked files are
+refused. No directory creation, permission repair or write access is requested.
+File handles close between polls; reopens are relative to that retained directory,
+so replacing the selected pathname cannot redirect a follower to another root.
+File identity plus byte cursor/anchor establishes the unread position after rotation.
+Recorder sequences are allocated before queue admission: interleaving, lower values
+and gaps are valid metadata, **not** duplicate or loss proofs. Each unread file
+position is rendered even when its event sequence repeats or moves backwards.
+Missing generations, truncation/replacement, scan-budget exhaustion or follow-page
+overflow produce a **gap / continuity unknown** warning.
 There is no atomic multi-file snapshot or guarantee against rotation faster than
 a poll, concurrent replacement during a read, producer loss, or a crash tail.
 Timestamps alone never establish continuity or causation. Stop following with
 Ctrl-C; this ends only the reader, not a core or backend.
 
-On Windows, opens explicitly share read/write/**delete**, and polling does not
-retain handles that block the writer's close/rename cycle. Handle-bound volume/file
+On Windows, opens explicitly share read/write/**delete**, and polling retains only
+the read-only directory handle, not file handles that block the writer's close/rename cycle. Handle-bound volume/file
 indices identify generations (device/inode on Unix); there is no watcher, flock,
 `/proc` or signal-number dependency in the reader. **Native Windows and macOS
 follow/rename behaviour is unverified in this slice.** Linux fixtures exercise

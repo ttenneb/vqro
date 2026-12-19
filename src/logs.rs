@@ -31,6 +31,19 @@ impl Source {
             Self::Serve => "serve.log",
         }
     }
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Events => &[
+                "events.jsonl",
+                "events.jsonl.1",
+                "events.jsonl.2",
+                "events.jsonl.3",
+            ],
+            Self::Bridge => &["bridge-timing.log", "bridge-timing.log.1"],
+            Self::Client => &["client-timing.log", "client-timing.log.1"],
+            Self::Serve => &["serve.log"],
+        }
+    }
     fn generations(self) -> usize {
         match self {
             Self::Events => 4,
@@ -99,7 +112,7 @@ pub fn run(args: Args) -> Result<()> {
         if page.gap {
             writeln!(
                 io::stderr(),
-                "vqro logs: gap: cursor/event sequence no longer retained, file replaced/truncated, or read budget exceeded; continuity unknown"
+                "vqro logs: gap: file cursor no longer retained, file replaced/truncated, or read budget exceeded; continuity unknown"
             )?;
         }
         if page.skipped > 0 && warnings < 8 {
@@ -184,7 +197,7 @@ fn safe_json(value: &Value) -> Result<String> {
     let json = serde_json::to_string(value)?;
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {
-        if c.is_ascii() {
+        if c.is_ascii() && c != '\u{007f}' {
             out.push(c);
         } else {
             for unit in c.encode_utf16(&mut [0; 2]) {
@@ -420,6 +433,9 @@ impl Filter {
     }
 }
 
+#[cfg(test)]
+#[path = "logs_review_tests.rs"]
+mod review_tests;
 #[cfg(test)]
 #[path = "logs_schema_tests.rs"]
 mod schema_tests;
