@@ -225,6 +225,9 @@ impl Recorder {
         queue.records.push_back(record);i.queued.store(queue.records.len() as u64,Ordering::Relaxed);drop(queue);i.wake.notify_one();true
     }
     #[cfg(test)] pub(crate) fn test_writer(epoch:&str,write:impl FnMut(&[u8])->io::Result<()>+Send+'static)->Self {Self::spawn(epoch,true,move ||Ok(Box::new(write)))}
+    #[cfg(test)] pub(crate) fn test_paused_writer(epoch:&str,start:std::sync::mpsc::Receiver<()>,write:impl FnMut(&[u8])->io::Result<()>+Send+'static)->Self {
+        Self::spawn(epoch,true,move || {start.recv().map_err(|_|io::Error::other("fixture cancelled"))?;Ok(Box::new(write))})
+    }
 }
 type Writer=Box<dyn FnMut(&[u8])->io::Result<()>+Send>;
 fn disable(inner:&Inner,inflight:bool) {
