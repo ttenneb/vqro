@@ -150,6 +150,13 @@ class QualificationTests(unittest.TestCase):
         self.commit()
         self.assertEqual(set(release.qualification(self.root, self.base, candidate)), {'one'})
 
+    def test_git_snapshot_still_refuses_linked_install_sources(self):
+        (self.root / 'extensions/one.py').unlink()
+        (self.root / 'extensions/one.py').symlink_to('shared.py')
+        candidate = self.commit()
+        with self.assertRaisesRegex(release.Refused, 'non-regular Git input'):
+            release.qualification(self.root, self.base, candidate)
+
     def test_dynamic_dependency_refuses(self):
         self.put('extensions/one.py', 'exec("import shared")\n')
         with self.assertRaisesRegex(release.Refused, 'dynamic'):

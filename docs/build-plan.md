@@ -1202,7 +1202,8 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 ## Qualified extension-only releases (2026-12-19)
 
 - `scripts/dev-install.sh --extensions-only` requires a clean qualified full-install baseline and an installed-input
-  extension diff. Uninstalled docs/research/tests/scripts are ignored; mapped suites count as extension inputs. Mixed
+  extension diff. Maps/defaults/suite inputs are read from the requested candidate Git commit, so historical pairs are
+  independent of later checkout additions. Uninstalled docs/research/tests/scripts are ignored; mapped suites count as extension inputs. Mixed
   Rust/native/client/bridge/defaults or installed non-extension assets, unknown ownership, modified installed bytes and
   customized affected declarations refuse before publication.
 - Existing package producers stage a complete read-only physical closure; manifest/syntax checks and a private fake

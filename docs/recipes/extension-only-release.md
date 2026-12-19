@@ -42,6 +42,9 @@ installed commit, old-runtime assumption or offline protected-workspace edit est
 ## Selective eligibility and switch
 
 The extension-only command requires clean committed source and compares the last installed/active release commit to HEAD.
+Qualification reads the map, defaults, suite metadata and selected files from the requested NEW commit in a disposable
+Git snapshot validated by the existing producers, never from a later checkout HEAD. Historical pairs therefore remain
+stable when subsequent commits add mapped files or change test/default metadata.
 Only installed inputs count: unchanged-map Python/manifest sources and unit-suite files selected by `extensions/tests.json`
 are extension inputs. Uninstalled documentation, research notes, tests and scripts are ignored, including additions/deletions
 of those uninstalled files. Mapped tests restart their declared extension owners. Install-map shape changes, unsupported

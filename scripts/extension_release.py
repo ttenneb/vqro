@@ -332,22 +332,63 @@ def read_baseline(installed, bin_dir):
     return baseline
 
 
+def revision_inputs(root, revision, mapping):
+    """Validate Git-selected inputs through the existing producers, not the checkout.
+
+    The private snapshot is discarded after inventory validation; it is never an
+    installation, and a historical symlink cannot masquerade as a regular input.
+    """
+    with tempfile.TemporaryDirectory(prefix='vqro-inputs-') as temporary:
+        snapshot = Path(temporary)
+        written = set()
+        def materialize(name, data=None):
+            relative = packages.relative(name)
+            if name in written:
+                return
+            records = git(root, 'ls-tree', '-z', revision, '--', name).split(b'\0')[:-1]
+            require(len(records) == 1 and records[0].split(b'\t', 1)[1] == os.fsencode(name)
+                    and records[0].split(b' ', 1)[0] in (b'100644', b'100755'),
+                    f'missing install source or non-regular Git input at {revision}: {name}')
+            target = snapshot / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(git(root, 'show', f'{revision}:{name}') if data is None else data)
+            written.add(name)
+        materialize(packages.MAP)
+        require(isinstance(mapping.get('files'), list), 'invalid install map files')
+        for row in mapping['files']:
+            require(isinstance(row, dict) and isinstance(row.get('platforms', []), list), 'invalid install map row')
+            if 'source' in row and 'unix' in row.get('platforms', ['unix', 'windows']):
+                materialize(row['source'])
+        materialize('extensions/defaults.json')
+        try:
+            test_data = git(root, 'show', f'{revision}:extensions/tests.json')
+        except subprocess.CalledProcessError:
+            test_data = None
+        if test_data is not None:
+            materialize('extensions/tests.json', test_data)
+            for files in json.loads(test_data)['suites'].values():
+                for name in files:
+                    materialize(name)
+        rows = packages.inventory(snapshot, platform='unix')
+        tests = suites.test_files(snapshot) if test_data is not None else {}
+        defaults_data = (snapshot / 'extensions/defaults.json').read_bytes()
+        return rows, tests, defaults_data
+
+
 def qualification(root, old, new):
     """Static ownership over the *installed* Python graph; unknown asset owners fail closed."""
     git(root, 'merge-base', '--is-ancestor', old, new)
-    rows = packages.inventory(root, platform='unix')
-    mapped = {row['source']: row['destination'] for row in rows if 'source' in row}
     old_map = json.loads(git(root, 'show', f'{old}:{packages.MAP}'))
     new_map = json.loads(git(root, 'show', f'{new}:{packages.MAP}'))
     require(old_map == new_map, 'install-map shape changed; a full install is required')
+    rows, new_tests, defaults_data = revision_inputs(root, new, new_map)
+    mapped = {row['source']: row['destination'] for row in rows if 'source' in row}
     def test_mapping(revision):
         try:
             return json.loads(git(root, 'show', f'{revision}:extensions/tests.json'))['suites']
         except subprocess.CalledProcessError:
             return {}
-    old_tests, new_tests = test_mapping(old), test_mapping(new)
-    if (root / 'extensions/tests.json').is_file():
-        suites.test_files(root)  # Validate current selections through the established producer.
+    old_tests = test_mapping(old)
     test_owners = {}
     for mapping in (old_tests, new_tests):
         for owner, files in mapping.items():
@@ -388,7 +429,7 @@ def qualification(root, old, new):
                 f'asset dependency ownership is not qualified: {source}')
         changed.add(destination)
     require(changed or tested, 'no installed extension changes to release')
-    defaults = json.loads((root / 'extensions/defaults.json').read_bytes())['extensions']
+    defaults = json.loads(defaults_data)['extensions']
     # Compare both import graphs so removing an old dependency still restarts its users.
     graphs = []
     for revision in (old, new):
