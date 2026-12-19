@@ -973,6 +973,15 @@ fn op_key(op: &Op) -> &str {
     }
 }
 
+#[cfg(test)]
+#[path="event_fanout_tests.rs"]
+mod event_fanout_tests;
+
+fn subscriber_event(event:&crate::extension_names::BroadcastEvent,filter:&mut crate::events::EventFilter,canonical:bool)->Result<Option<Value>,&'static str> {
+    let projected=event.project(canonical)?;
+    Ok(filter.shape(projected))
+}
+
 fn subscribe(core: &Shared, conn: &Arc<Conn>, opts: crate::events::SubscribeOptions) -> RpcResult {
     let (from, epoch) = (opts.from, opts.epoch.as_deref());
     let mut filter = crate::events::EventFilter::new(&opts);
@@ -1012,12 +1021,10 @@ fn subscribe(core: &Shared, conn: &Arc<Conn>, opts: crate::events::SubscribeOpti
             match received {
                 // The receiver was created under the same lock as `seq`, so everything here is newer.
                 Ok((_, ev)) => {
-                    let ev=match ev.project(canonical) {
-                        Ok(projected)=>projected,
-                        Err(reason)=>{filter.reset();peer.notify("missed",json!({"epoch":epoch,"seq":ev.raw["seq"],"reason":reason}));continue;},
-                    };
-                    if let Some(ev) = filter.shape(ev) {
-                        peer.notify("event", ev);
+                    match subscriber_event(&ev,&mut filter,canonical) {
+                        Ok(Some(projected))=>peer.notify("event",projected),
+                        Ok(None)=>{},
+                        Err(reason)=>{filter.reset();peer.notify("missed",json!({"epoch":epoch,"seq":ev.raw["seq"],"reason":reason}));},
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
