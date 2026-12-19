@@ -95,6 +95,7 @@ class LaunchNotices:
         self.current_inventory = lambda: True
         self.inventory = lambda: (self.engine.resources(), self.engine.providers())
         self.removed = {}
+        self.cleanup_degraded = None
         # Track retained identities before publication, without claiming an
         # initially absent endpoint was observed alive or positively retired.
         self.tracked = self.referenced()

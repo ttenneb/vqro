@@ -257,14 +257,31 @@ class LaunchNoticeTests(unittest.TestCase):
         self.assertNotIn('launch-receipts/' + receipt, rows)
         self.assertNotIn('launch-notice-arms/' + receipt, rows)
         self.assertNotIn('launch-retired/' + receipt, rows)
-    def test_bootstrap_removal_buffer_is_bounded_and_overflow_does_not_publish_engine(self):
+    def test_bootstrap_removal_overflow_degrades_only_notice_cleanup_not_coordination(self):
+        receipt = self.launch()['receipt']; self.arm(receipt)
         restarted = fixture.CoordinationService(self.ext, defer_bootstrap=True)
-        for number in range(513):
+        for number in range(512):
             restarted.on_event('resource.removed', {'id': 'gone-' + str(number), 'reason': {'reason': 'closed'}})
+        provider = self.ext.resources.pop('r2')['provider']
+        restarted.on_event('resource.removed', {'id': 'r2', 'reason': {'reason': 'closed'}})
         self.assertEqual(len(restarted._notice_boot_removed), 512)
         restarted._bootstrap()
-        self.assertIsNone(restarted.engine)
-        self.assertEqual(restarted.unavailable['kind'], 'overloaded')
+        self.assertIsNotNone(restarted.engine)
+        self.assertIsNone(restarted.unavailable)
+        status = restarted.handle('command.invoke', {'name': 'coordination.status', 'args': {}})
+        self.assertEqual(status['state'], 'ready')
+        warning = ('notice clean-up incomplete after restart: too many removals before load; '
+                   'stale receipts are cleared when their providers resync')
+        self.assertEqual(status['notice_cleanup'], {'state': 'degraded', 'reason': warning})
+        self.assertEqual(sum(warning in str(row) for row in self.ext.logs), 1)
+        restarted.engine.lifecycle_sweep()
+        self.assertIn('launch-receipts/' + receipt, restarted.engine.store.view())
+        self.ext.providers[provider] = {'connected': True, 'synced': True}
+        restarted.engine.lifecycle_sweep()
+        self.assertNotIn('launch-receipts/' + receipt, restarted.engine.store.view())
+        self.assertNotIn('launch-notice-arms/' + receipt, restarted.engine.store.view())
+        self.assertEqual(sum(warning in str(row) for row in self.ext.logs), 1)
+        self.assertTrue(restarted.handle('command.invoke', {'name': 'coordination.inbox.window', 'args': {}})['epoch'])
     def test_degraded_inventory_cannot_turn_absence_into_retirement(self):
         receipt = self.launch()['receipt']; self.arm(receipt)
         provider = self.ext.resources.pop('r2')['provider']

@@ -197,11 +197,20 @@ class CoordinationService:
             engine.notice_fence_capacity = self.identity_cache()['capacity']
             with self._notice_boot_lock:
                 if self._notice_boot_overflow:
-                    raise VqroError('bootstrap removal observations exceeded bounded capacity', 'overloaded')
+                    engine.launch_notices.cleanup_degraded = (
+                        'notice clean-up incomplete after restart: too many removals before load; '
+                        'stale receipts are cleared when their providers resync')
                 for rid, reason in self._notice_boot_removed.items():
                     engine.launch_notices.departure(rid, reason)
                 self._notice_boot_removed.clear()
                 self.engine = engine
+            if engine.launch_notices.cleanup_degraded:
+                warning = engine.launch_notices.cleanup_degraded
+                self.ext.log(warning)
+                try:
+                    self.rpc('ui.notify', {'text': warning, 'style': 'warn'})
+                except Exception:
+                    pass  # one publication attempt; status retains the warning
             self.bootstrap_state = "ready"
             self.inventory_dirty = self.dispatch_dirty = True
             self.event.set()
@@ -409,6 +418,8 @@ class CoordinationService:
                     "control_latency_conditions": copy.deepcopy(CONTROL_LATENCY_CONDITIONS),
                     "receipts": self.items.status(), "request_routing": self.request_routing_status(),
                     "maintenance": self.engine.maintenance_error if self.engine else None,
+                    "notice_cleanup": ({"state": "degraded", "reason": self.engine.launch_notices.cleanup_degraded}
+                                       if self.engine and self.engine.launch_notices.cleanup_degraded else None),
                     "limits_confirmed": self.engine is not None, "configuration": self.engine.configuration_status() if self.engine else None,
                     "attention": self.engine.attention_summary() if self.engine else None}
         if self.engine is None and command in ("inbox.get", "inbox.list", "inbox.peek", "inbox.op") and self.read_only_rows is not None:
