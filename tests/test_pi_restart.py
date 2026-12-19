@@ -46,10 +46,13 @@ class Restart(unittest.TestCase):
             if method == 'operational.register': return {}
             if method == 'operational.get': return {'epoch': self.ext.epoch, 'entry': copy.deepcopy(self.operational.get(args['key']))}
             if method == 'operational.apply':
+                changes = []
                 for op in args['ops']:
-                    if op.get('expect') == 0 and op['key'] in self.operational: raise VqroError('exists', 'conflict')
-                    self.operational[op['key']] = {'version': 1, 'value': copy.deepcopy(op['value'])}
-                return {}
+                    version = self.operational.get(op['key'], {}).get('version', 0)
+                    if op.get('expect') != version: raise VqroError('exists', 'conflict')
+                    self.operational[op['key']] = {'version': version + 1, 'value': copy.deepcopy(op['value'])}
+                    changes.append({'key': op['key'], 'version': version + 1})
+                return {'changes': changes}
             if method == 'resource.invoke':
                 self.ext.calls.append((method, copy.deepcopy(args)))
                 if self.stop_exit:
@@ -170,6 +173,30 @@ class Restart(unittest.TestCase):
         self.ext.call = retained
         plan = self.prepare()
         self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
+
+    def test_real_typed_rejected_envelope_reports_no_stop_and_allows_only_a_new_confirmation(self):
+        original = self.ext.call
+        reject = True
+        def envelope(method, args):
+            if method == 'resource.invoke' and reject:
+                self.ext.calls.append((method, copy.deepcopy(args)))
+                raise VqroError('native start preflight won the gate', 'busy',
+                                data={'kind':'busy', 'outcome':'rejected', 'sent':False})
+            return original(method, args)
+        self.ext.call = envelope
+        plan = self.prepare()
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'skipped')
+        self.assertIn('Not restarted: native start preflight', result['reason'])
+        self.assertFalse(result['stop_requested'])
+        self.assertFalse(result['stopped'])
+        self.assertFalse(result['resumed'])
+        self.assertEqual(self.native['lifecycle'], 'live')
+        self.assertFalse(any(method == 'fake.launch' for method, _ in self.ext.calls))
+        self.assertEqual(sum(method == 'resource.invoke' for method, _ in self.ext.calls), 1)
+        reject = False
+        fresh = self.prepare()  # explicitly new owner confirmation, not an automatic retry
+        self.assertEqual(self.execute(fresh['ticket'])['state'], 'restarted')
 
     def test_lost_shutdown_ack_requires_separate_positive_exit_not_stop_replay(self):
         original = self.ext.call

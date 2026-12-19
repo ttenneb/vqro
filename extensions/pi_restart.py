@@ -195,11 +195,30 @@ class PiRestarts:
         existing = self.ext.vqro.call('operational.get', {'domain': 'pi-restart', 'key': key})
         if not isinstance(existing, dict) or existing.get('epoch') != self.ext.epoch or 'entry' not in existing:
             raise VqroError('Restart attempt fence is unavailable in this core epoch; nothing stopped.', 'unavailable')
-        if existing['entry'] is not None:
+        entry = existing['entry']
+        if entry is not None and (entry.get('value') or {}).get('state') != 'rejected':
             raise VqroError('This physical Pi restart was already attempted; inspect the outcome, never replay.', 'conflict')
-        self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
-            {'op': 'set', 'key': key, 'expect': 0, 'value': {'state': 'attempted', 'source': source, 'view': plan['view']}}],
+        expected = entry['version'] if entry is not None else 0
+        value = {'state': 'attempted', 'source': source, 'view': plan['view'], 'reservation': plan['reservation']}
+        receipt = self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
+            {'op': 'set', 'key': key, 'expect': expected, 'value': value}],
             'note': 'pi: exact-session restart attempt; no automatic replay'})
+        version = next((row.get('version') for row in receipt.get('changes', []) if row.get('key') == key), None)
+        if type(version) is not int:
+            raise VqroError('Restart attempt fence receipt is unconfirmed; nothing stopped.', 'indeterminate')
+        return {'key': key, 'version': version, 'value': value}
+
+    def no_effect(self, result, fence, reason):
+        result.update(state='skipped', stop_requested=False, stop_reply='rejected', no_effect=True,
+                      reason='Not restarted: ' + reason)
+        try:
+            self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
+                {'op': 'set', 'key': fence['key'], 'expect': fence['version'],
+                 'value': dict(fence['value'], state='rejected', reason=reason)}],
+                 'note': 'pi: positively rejected stop; no native effect'})
+        except Exception as error:
+            result['fence_cleanup'] = 'Unconfirmed; another restart remains refused: ' + str(error)
+        return result
 
     def complete(self, plan, source, answer, result):
         if answer.get('outcome') != 'observed' or not answer.get('agent') or answer.get('ready') is False:
@@ -274,7 +293,7 @@ class PiRestarts:
         result = {'state': 'failed', 'resource': source['id'], 'view': plan['view'], 'stopped': False,
                   'resumed': False, 'bound': False, 'notice': NOTICE, 'path': plan['path']}
         try:
-            self.fence(plan)
+            fence = self.fence(plan)
             if plan['path'] == 'older runtime':
                 admission = self.ext.invoke('agents.restart.admission', {'resource': source['id'], 'reservation': plan['reservation']})
                 if admission.get('closed') is not True:
@@ -299,14 +318,15 @@ class PiRestarts:
             try:
                 stopped = self.ext.vqro.call('resource.invoke', {'resource': source['id'], 'op': operation, 'args': wire})
             except Exception as error:
+                if isinstance(error, VqroError) and (error.data or {}).get('outcome') == 'rejected':
+                    return self.no_effect(result, fence, str(error))
                 # Native shutdown can close the RPC before its slash-command ACK.
                 # A separate exact successful exit observation may still prove end;
                 # never resend the command to resolve the missing acknowledgement.
                 result.update(stop_reply='unconfirmed', stop_reply_reason=str(error))
                 stopped = {}
             if stopped.get('outcome') == 'rejected':
-                result.update(stop_requested=False, stop_reply='rejected')
-                raise VqroError('Native restart admission refused; nothing stopped by this request.', 'busy')
+                return self.no_effect(result, fence, 'Native restart admission refused; nothing stopped by this request.')
             if stopped.get('outcome') in ('accepted', 'observed', 'dispatched'):
                 result['stop_reply'] = stopped['outcome']
             else:
