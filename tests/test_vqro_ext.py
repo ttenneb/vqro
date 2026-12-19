@@ -297,6 +297,25 @@ class InvocationAttribution(unittest.TestCase):
         self.assertTrue(errors[0].data['sent'])
         self.assertNotIn(1, vqro.waiting)
 
+    def test_reply_arriving_during_an_admitted_write_is_not_lost_on_expiry(self):
+        from unittest.mock import patch
+        now = [0.0]
+        vqro, _ = self.vqro(lambda *_: None)
+        # Isolate receipt preservation from the independent-reader regression:
+        # reentrancy lets the old shared-lock implementation reach this case.
+        vqro.lock = threading.RLock()
+        class Socket:
+            def sendall(self, wire):
+                message = json.loads(wire)
+                vqro._line({'id': message['id'], 'result': {'observed': True}}, 64)
+                now[0] = 2.0
+        vqro.sock = Socket()
+        vqro._send = Vqro._send.__get__(vqro, Vqro)
+        with patch('vqro_ext.time.monotonic', side_effect=lambda: now[0]), vqro.budget(1.0):
+            result = vqro.call('resource.invoke', {'resource': 'r1', 'op': 'agent.session'})
+        self.assertEqual(result, {'observed': True})
+        self.assertEqual(vqro.waiting, {})
+
     def test_write_failure_after_admission_is_indeterminate_and_not_replayed(self):
         from unittest.mock import patch
         attempts = []
