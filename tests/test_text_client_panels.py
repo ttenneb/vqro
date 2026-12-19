@@ -78,6 +78,7 @@ class TextPanels(unittest.TestCase):
         c.on_message('event', {'epoch': c.ws.epoch, 'seq': c.ws.seq + 1, 'type': 'entries',
                                'data': {'changes': [{'key': 'view/p', 'value': None}]}})
         self.assertNotIn(('p', 'c'), c.composers)
+        self.assertEqual(c.listed, [])
         c.ws.entries['view/p'] = {'kind': 'panel', 'items': [{'type': 'composer', 'id': 'c'}]}
         self.assertIn('ready', ' '.join(c.client_command('client.composer',
             {'panel': 'p', 'row': 'c', 'action': 'edit', 'text': 'new'}, {})))

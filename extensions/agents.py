@@ -2178,10 +2178,10 @@ class Agents:
             if record['stage'] not in ('rejected', 'unknown'):
                 raise VqroError('only a failed or uncertain submission can be retried', 'conflict')
             if record['stage'] == 'unknown' and args.get('confirm') is not True:
-                self.ext.publish('agents-retry-' + r['id'], {'title': 'Send again?', 'items': [
+                self.ext.publish('agents-retry-' + r['id'], selected_panel({'title': 'Send again?', 'items': [
                     {'type': 'text', 'text': 'The previous send may have arrived. Sending again may run it twice.'},
                     {'text': 'Send again explicitly', 'command': 'agents.send_retry',
-                     'args': {'resource': r['id'], 'delivery': record['delivery'], 'confirm': True}}]})
+                     'args': {'resource': r['id'], 'delivery': record['delivery'], 'confirm': True}}]}))
                 return {'client': {'popup': {'view': 'agents-retry-' + r['id']}}}
             text, mode = record['text'], record['mode']
             changed = record.get('caps_rev') != caps(r).get('rev')

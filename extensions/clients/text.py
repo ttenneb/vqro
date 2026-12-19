@@ -592,6 +592,8 @@ class TextClient:
             elif state['editor'].string():
                 notices.append(f'{target}: unsent draft discarded (its input box closed)')
             del self.composers[key]
+            if self.shown == target:
+                self.listed = []  # old row numbers must not activate a retired input
         return notices
 
     def settle_submission(self, submission, admitted):

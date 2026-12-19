@@ -41,6 +41,11 @@ class QueueReview(queue_tests.SendQueueTests):
             view = self.core.value('view/agents-' + suffix + '-r2')
             self.assertIsNotNone(view)
             self.assertEqual(view['kind'], 'panel')
+        record = self.agents.send_queue.admit(self.resource, 'unknown retry', 'start')
+        self.agents.send_queue.update(record, 'unknown')
+        reply = self.agents.send_retry({'resource': 'r2', 'delivery': record['delivery']})
+        action = self.core.live[reply['client']['popup']['view']]['items'][-1]
+        self.assertEqual(action['args']['selected_resource'], 'r2')
 
     def test_stale_mode_consent_cannot_send_and_republishes_current_choices(self):
         self.resource['data']['agent']['state'] = 'running'
