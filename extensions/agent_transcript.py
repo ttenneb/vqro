@@ -1825,6 +1825,8 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             end_retries()
             if kind == "tool":
                 begin()
+                # Body omissions must be visible even with Activity/details folded.
+                result.extend(preview_notices(value))
                 if view["tools"] == "show":
                     shown = tool_by_id[eid]
                     row = tool_row(eid, value, cwd)

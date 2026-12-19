@@ -5,6 +5,7 @@ import binascii
 import collections
 import copy
 import hashlib
+import heapq
 import json
 from pathlib import Path
 import sys
@@ -391,7 +392,7 @@ class AgentItemView(ItemView):
     advance the display cursor without recreating that history. No evicted-id ledger grows
     with session length. Non-timeline loss revokes native inventory readiness.
     """
-    TIMELINE = frozenset(('message', 'tool', 'notice', 'receipt'))
+    TIMELINE = frozenset(('message', 'tool', 'plan', 'compaction'))
 
     def __init__(self, **bounds):
         super().__init__(**bounds)
@@ -400,7 +401,18 @@ class AgentItemView(ItemView):
 
     @staticmethod
     def _window():
-        return {'dropped': 0, 'clipped': set(), 'inventory_complete': True}
+        return {'dropped': 0, 'state_dropped': 0, 'unshown': 0, 'clipped': set(), 'inventory_complete': True,
+                'timeline': collections.OrderedDict(), 'state': collections.OrderedDict(),
+                'timeline_bytes': 0, 'state_bytes': 0, 'heap': [], 'serial': 0}
+
+    @classmethod
+    def timeline(cls, key, value):
+        return (isinstance(value, dict) and type(value.get('position')) is int
+                and (key[0] in cls.TIMELINE or agent_transcript.generic_kind(key[0])))
+
+    @property
+    def state_dropped(self):
+        return self.window['state_dropped']
 
     @property
     def dropped(self):
@@ -414,36 +426,92 @@ class AgentItemView(ItemView):
         super().stream_ended()
         self.pending_window = None
 
-    def _store(self, entities, total, key, rev, value):
-        window = self.pending_window if self._pending is not None else self.window
+    @staticmethod
+    def _forget(window, key):
+        for family in ('timeline', 'state'):
+            entry = window[family].pop(key, None)
+            if entry is not None:
+                window[family + '_bytes'] -= entry[-1]
         window['clipped'].discard(key)
-        if encoded_size(value) > self.max_entity_bytes:
-            # Use the existing display-only part-note shape; never truncate action arguments.
+
+    def _drop(self, window, entities, family, pending=False, unshown=False):
+        index = window[family]
+        if family == 'timeline' and pending:
+            while True:
+                position, serial, key = heapq.heappop(window['heap'])
+                if key in index and index[key][:2] == (position, serial):
+                    break
+        else:
+            key = next(iter(index))
+        self._forget(window, key)
+        entities.pop(key)
+        window['unshown' if unshown else 'dropped' if family == 'timeline' else 'state_dropped'] += 1
+        if family == 'state':
+            window['inventory_complete'] = False
+
+    @staticmethod
+    def _body_note(value, size):
+        # Preserve scope, attribution, position and every other envelope field.
+        # Remove whole body fields only, never truncate an action's arguments.
+        body = {'content', 'text', 'output', 'body', 'input', 'details', 'result', 'arguments'}
+        metadata = {field: item for field, item in value.items() if field not in body} if isinstance(value, dict) else {}
+        note = f'Content too long to show in full ({size} bytes); body not shown (view limit).'
+        metadata['content'] = [{'type': 'text', '_display_note': True, 'text': note}]
+        return metadata
+
+    def _store(self, entities, total, key, rev, value):
+        pending = self._pending is not None
+        window = self.pending_window if pending else self.window
+        family = 'timeline' if self.timeline(key, value) else 'state'
+        index = window[family]
+        window['clipped'].discard(key)
+        size = encoded_size(value)
+        limit = self.max_entity_bytes if family == 'timeline' else self.max_entity_bytes // 2
+        if size > limit:
+            value = self._body_note(value, size)
             size = encoded_size(value)
-            metadata = value if isinstance(value, dict) else {}
-            value = {field: metadata[field] for field in ('position', 'role', 'final', 'title', 'status') if field in metadata}
-            value['content'] = [{'type': 'text', '_display_note': True,
-                                 'text': f'Content too long to show in full ({size} bytes); body not shown (view limit).'}]
             window['clipped'].add(key)
-            if key[0] not in self.TIMELINE:
+            if family == 'state':
                 window['inventory_complete'] = False
-        old = entities.get(key)
-        total += encoded_size(value) - (encoded_size(old[1]) if old else 0)
+        other = 'state' if family == 'timeline' else 'timeline'
+        previous = window[other].pop(key, None)
+        if previous is not None:
+            window[other + '_bytes'] -= previous[-1]
+        old = index.get(key)
+        window[family + '_bytes'] += size - (old[-1] if old else 0)
+        window['serial'] += 1
+        position = value.get('position', 0) if isinstance(value, dict) else 0
+        entry = (position, window['serial'], size)
+        index[key] = entry  # updating a retained body preserves its live age
         entities[key] = (rev, value)
-        while len(entities) > self.max_entities or total > self.max_entity_bytes:
-            def oldest(candidate):
-                kind, _ = candidate
-                body = entities[candidate][1]
-                position = body.get('position') if isinstance(body, dict) else None
-                return (kind not in self.TIMELINE, position if type(position) in (int, float) else 0)
-            victim = min(entities, key=oldest)
-            _, removed = entities.pop(victim)
-            total -= encoded_size(removed)
-            window['clipped'].discard(victim)
-            window['dropped'] += 1
-            if victim[0] not in self.TIMELINE:
-                window['inventory_complete'] = False
-        return total
+        if family == 'timeline' and pending:
+            heapq.heappush(window['heap'], (position, entry[1], key))
+            # Duplicate snapshot puts cannot grow an unbounded stale-entry heap.
+            if len(window['heap']) > max(16, 2 * len(index)):
+                window['heap'] = [(item[0], item[1], eid) for eid, item in index.items()]
+                heapq.heapify(window['heap'])
+        elif family == 'timeline' and old is None and len(index) > 1:
+            # A reintroduced old body is history, not new output. Ordinary live
+            # publications have monotonically increasing fixed positions.
+            oldest = next(iter(index))
+            if position < index[oldest][0]:
+                index.move_to_end(key, last=False)
+        # State has its own half-cap, leaving count/bytes for a live tail. Its
+        # loss revokes invocation readiness, never stream/display progress.
+        while len(window['state']) > self.max_entities // 2 or window['state_bytes'] > self.max_entity_bytes // 2:
+            self._drop(window, entities, 'state')
+        def pressured():
+            return len(entities) > self.max_entities or window['timeline_bytes'] + window['state_bytes'] > self.max_entity_bytes
+        while pressured():
+            if len(window['timeline']) > 1:
+                self._drop(window, entities, 'timeline', pending)
+            elif window['state']:
+                self._drop(window, entities, 'state')
+            else:
+                # Even the scoped/attributed omission envelope cannot fit.
+                # Disclose that separately, never mislabel it as older history.
+                self._drop(window, entities, 'timeline', pending, unshown=True)
+        return window['timeline_bytes'] + window['state_bytes']
 
     @staticmethod
     def _readable_append(r):
@@ -468,8 +536,9 @@ class AgentItemView(ItemView):
         key = (r.get('kind'), r.get('id'))
         valid_key = all(isinstance(part, str) for part in key)
         current = self.entities.get(key) if valid_key else None
-        omitted = valid_key and (key in self.window['clipped'] or current is None and self.dropped)
-        if (r.get('op') == 'remove' and valid_key and current is None and self.dropped
+        losses = self.dropped + self.state_dropped + self.window['unshown']
+        omitted = valid_key and (key in self.window['clipped'] or current is None and losses)
+        if (r.get('op') == 'remove' and valid_key and current is None and losses
                 and self._pending is None and self.epoch is not None
                 and type(r.get('seq')) is int and r['seq'] == self.seq + 1 and type(r.get('rev')) is int):
             self.seq = r['seq']
@@ -497,9 +566,12 @@ class AgentItemView(ItemView):
             self.pending_window = self._window()
         if self.snapshots != snapshots:
             self.window, self.pending_window = self.pending_window, None
+            # One positional sort at the completed cut; live head eviction is O(1).
+            self.window['timeline'] = collections.OrderedDict(sorted(self.window['timeline'].items(), key=lambda item: item[1][:2]))
+            self.window['heap'].clear()
         if valid_key and r.get('op') == 'remove' and key not in self.entities:
-            self.window['clipped'].discard(key)
-        if (self.dropped or self.window['clipped']) and self.coverage == 'all_retained':
+            self._forget(self.window, key)
+        if (self.dropped or self.state_dropped or self.window['unshown'] or self.window['clipped']) and self.coverage == 'all_retained':
             self.coverage = 'tail'
         return result
 
@@ -1294,6 +1366,12 @@ class Agents:
             if c.view.dropped:
                 notes.append({"type": "text", "style": "dim", "text":
                               f"older history not shown: {c.view.dropped} items dropped to stay within the view limit"})
+            if c.view.state_dropped:
+                notes.append({'type': 'text', 'style': 'dim', 'text':
+                              f"state not shown: {c.view.state_dropped} items dropped to reserve space for live output; native controls may be incomplete"})
+            if c.view.window['unshown']:
+                notes.append({'type': 'text', 'style': 'dim', 'text':
+                              f"{c.view.window['unshown']} items not shown: their scope/attribution envelopes cannot fit the view limit"})
             if c.view.epoch is None:
                 return notes + [{"type": "text", "style": "dim", "text": "Loading the conversation…"}]
             if not self.view_ready(c, r):

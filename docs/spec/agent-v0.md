@@ -736,8 +736,13 @@ A per-viewer credited stream of JSON records (core addition §9.1). P3 confirmed
   note; a declaration too small even for that note retains no entity. Appends/removes for omitted history advance
   only the display cursor after structural/sequence validation, without retaining an unbounded omitted-id ledger.
   Snapshot windows install only at a valid `end`; partial cuts never replace the installed display. Window loss is
-  `tail` coverage. Non-timeline entities are retained ahead of history; losing/cutting them revokes native inventory
-  readiness until a clean reconstruction. Malformed records/unknown operations still report incompatible stream
+  `tail` coverage. Non-timeline state has an independent half-count/half-byte ceiling; it cannot evict the last
+  timeline entity. State loss is separately disclosed as `state not shown: N items dropped to reserve space for
+  live output; native controls may be incomplete` and revokes native inventory readiness, never live following.
+  An omission envelope that itself cannot fit is explicitly reported, not mislabelled as older history. Scope,
+  position and attribution survive body clipping; tool-body omissions are visible outside collapsed details.
+  Live age indices and running totals make head eviction amortised O(1); out-of-order snapshots use a bounded
+  positional heap and sort the retained index once at a completed cut. Malformed records/unknown operations still report incompatible stream
   and stop after the existing bounded attempts. The strict SDK `ItemView` default is unchanged: protocol consumers
   that need full reconstruction still reject overflow without advancing their last-good cursor.
 - **Coverage.** Adapters declare each snapshot's coverage: `all_retained` (every retained entity), `tail` (only

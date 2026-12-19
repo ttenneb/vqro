@@ -118,8 +118,8 @@ class AgentWindowTests(unittest.TestCase):
         self.assertEqual((c.view.seq, c.view.entities, c.view.window['clipped']), (200, {}, set()))
         self.assertFalse(c.view.broken)
 
-    def test_inventory_is_retained_ahead_of_history_and_loss_revokes_readiness(self):
-        c = self.conversation(count=1)
+    def test_state_has_its_own_cap_and_loss_revokes_readiness_not_live_output(self):
+        c = self.conversation(count=2)
         self.snapshot(c, [])
         c.data(line({'op': 'put', 'seq': 1, 'kind': '_inventory', 'id': 'native', 'rev': 1,
                      'value': {'commands': []}}))
@@ -128,6 +128,9 @@ class AgentWindowTests(unittest.TestCase):
         self.assertTrue(c.view.inventory_complete)
         c.data(line({'op': 'put', 'seq': 3, 'kind': '_inventory', 'id': 'another', 'rev': 1, 'value': {}}))
         self.assertFalse(c.view.inventory_complete)
+        self.assertEqual(c.view.state_dropped, 1)
+        self.put(c, 'latest', message(2, 'Still following'), 4)
+        self.assertIn(('message', 'latest'), c.view.entities)
         self.assertFalse(c.view.broken)
 
     def test_unknown_non_timeline_append_after_windowing_cannot_witness_inventory(self):
@@ -140,12 +143,66 @@ class AgentWindowTests(unittest.TestCase):
         self.assertFalse(c.view.inventory_complete)
         self.assertFalse(c.view.broken)
 
+    def test_review_state_count_and_byte_pressure_never_starve_new_live_output(self):
+        for count, size in ((2, 4000), (20, 600)):
+            c = self.conversation(count=count, size=size)
+            self.snapshot(c, [])
+            for i in range(10):
+                c.data(line({'op': 'put', 'seq': i + 1, 'kind': '_inventory', 'id': str(i), 'rev': 1,
+                             'value': {'text': 'state' * 50}}))
+            for i in range(10):
+                self.put(c, f'live{i}', message(100 + i, f'LIVE {i}'), 11 + i)
+                self.assertIn(('message', f'live{i}'), c.view.entities)
+            self.assertGreater(c.view.state_dropped, 0)
+            self.assertFalse(c.view.inventory_complete)
+            self.assertEqual((c.view.seq, c.view.broken, c.rejections), (20, False, 0))
+
+    def test_review_live_eviction_does_not_scan_retained_dictionary(self):
+        class NoScan(dict):
+            def __iter__(self):
+                raise AssertionError('full retained dictionary scan during live eviction')
+        c = self.conversation(count=4, size=4000)
+        self.snapshot(c, [(str(i), message(i)) for i in range(4)])
+        c.view.entities = NoScan(c.view.entities)
+        for i in range(4, 100):
+            self.put(c, str(i), message(i), i - 3)
+        self.assertEqual(c.view.seq, 96)
+
+    def test_review_clipped_child_message_and_tool_keep_scope_and_visible_notes(self):
+        import agent_transcript
+        import agent_work
+        for kind in ('message', 'tool'):
+            c = self.conversation(count=4, size=600)
+            self.snapshot(c, [])
+            value = dict(message(1, 'x' * 3000), child='c1', origin={'kind': 'agent', 'principal': 'child-owner'})
+            if kind == 'tool':
+                value.update(title='bash', status='completed')
+            c.data(line({'op': 'put', 'seq': 1, 'kind': kind, 'id': 'scoped', 'rev': 1, 'value': value}))
+            self.assertEqual(c.view.entities[kind, 'scoped'][1]['child'], 'c1')
+            self.assertNotIn((kind, 'scoped'), agent_work.transcript_entities(c.view.entities))
+            child = agent_work.transcript_entities(c.view.entities, 'c1')
+            self.assertIn((kind, 'scoped'), child)
+            rows = agent_transcript.rows(child, agent_transcript.Names({'r2': {'name': 'Pi'}}, 'r2'))
+            self.assertEqual(sum('too long to show in full' in row.get('text', '') for row in rows), 1)
+
+    def test_review_oversized_tool_note_is_visible_without_opening_details(self):
+        import agent_transcript
+        c = self.conversation(count=4, size=600)
+        self.snapshot(c, [])
+        c.data(line({'op': 'put', 'seq': 1, 'kind': 'tool', 'id': 'large', 'rev': 1,
+                     'value': {'position': 1, 'title': 'bash', 'status': 'completed',
+                               'content': [{'type': 'text', 'text': 'x' * 3000}]}}))
+        for mode in ('summary', 'show', 'hide'):
+            rows = agent_transcript.rows(c.view.entities, agent_transcript.Names({'r2': {'name': 'Pi'}}, 'r2'),
+                                         view=agent_transcript.view_settings({'tools': mode}))
+            self.assertEqual(sum('too long to show in full' in row.get('text', '') for row in rows), 1, mode)
+
     def test_tiny_bounds_can_keep_no_entities_without_freezing(self):
         c = self.conversation(count=1, size=1)
         self.snapshot(c, [('big', message(1))])
         self.put(c, 'new', message(2), 1)
         self.assertEqual((c.view.snapshots, c.view.seq, c.view.entity_bytes, c.rejections), (1, 1, 0, 0))
-        self.assertEqual(c.view.dropped, 2)
+        self.assertEqual(c.view.window['unshown'], 2)
 
 
 if __name__ == '__main__':

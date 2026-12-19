@@ -1581,6 +1581,30 @@ class AgentPane(unittest.TestCase):
         self.assertEqual((len(self.attaches()), self.timers, c.stream, c.rejections), (attaches, [], stream, 0))
         self.assertNotIn('stopped updating', ' '.join(self.texts()))
 
+    def test_review_state_loss_is_disclosed_and_follows_through_same_epoch_reconstruction(self):
+        c = self.agents.conversations['r2']
+        c.view.max_entities, c.view.max_entity_bytes = 2, 1024
+        self.feed(snapshot({('_inventory', 'one'): {'commands': []}, ('_inventory', 'two'): {'commands': []},
+                            ('message', 'old'): {'position': 1, 'role': 'assistant', 'content': text('before cut'), 'final': True}}, seq=10))
+        stream = c.stream
+        self.assertEqual(c.view.state_dropped, 1)
+        self.assertFalse(self.agents.view_ready(c, self.core.resources['r2']))
+        for i in range(1, 6):
+            self.feed(line({'op': 'put', 'seq': 10 + i, 'kind': 'message', 'id': f'live{i}', 'rev': 1,
+                            'value': {'position': 1 + i, 'role': 'assistant', 'content': text(f'LIVE {i}'), 'final': True}}))
+            self.assertIn(f'LIVE {i}', self.texts())
+        self.assertEqual(sum(value.startswith('state not shown:') for value in self.texts()), 1)
+        self.assertEqual(c.stream, stream)
+        self.assertFalse(c.view.broken)
+        self.feed(snapshot({('_inventory', 'new'): {'commands': []}, ('message', 'cut'): {
+            'position': 10, 'role': 'assistant', 'content': text('clean same epoch'), 'final': True}}, seq=20))
+        self.assertTrue(self.agents.view_ready(c, self.core.resources['r2']))
+        self.assertEqual(c.view.state_dropped, 0)
+        self.feed(line({'op': 'put', 'seq': 21, 'kind': 'message', 'id': 'after', 'rev': 1,
+                        'value': {'position': 11, 'role': 'assistant', 'content': text('LIVE after cut'), 'final': True}}))
+        self.assertIn('LIVE after cut', self.texts())
+        self.assertEqual(c.stream, stream)
+
     def bad_record_storm(self, record, rounds=50):
         """The producer repeats the rejected record on every attach (agent-v0 section 4). Returns the attach cursors."""
         self.feed(snapshot(CONVERSATION, seq=4))

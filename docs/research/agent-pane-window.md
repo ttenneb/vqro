@@ -16,7 +16,8 @@ no human session or live core was used to infer it. The tests below independentl
 ## Fix
 
 `AgentItemView` implements display retention above the strict SDK parser. It drops oldest timeline positions,
-retains non-timeline state ahead of history, and shows one updating counted omission note. Oversized bodies use
+bounds non-timeline state independently so that it cannot starve the latest live tail, and shows one updating counted
+history omission note plus a separate state-loss note when needed. Oversized bodies use
 the renderer's existing `_display_note` shape, not edited command arguments. No bounds are raised and no retry
 or timer is added. Updates to deliberately omitted bodies keep the contiguous display cursor following;
 malformed records, unknown operations and genuine sequence/revision gaps still use existing error handling.
@@ -59,3 +60,21 @@ Observed GREEN:
   appends/removes for omitted history, bounded clipping metadata, incomplete snapshots, native inventory loss,
   tiny declarations, and malformed records/unknown operations/gaps.
 - Existing strict SDK vectors and genuine incompatible-stream stop tests remain in place.
+
+## Review corrections
+
+The first candidate failed independent source review: protected state could starve new output, eviction scanned
+all retained entities, scoped clipping lost its envelope, and a tool's omission note was folded. The follow-up
+has independent RED regressions for mixed count/byte pressure, no dictionary scan on live eviction, child message
+and tool scope, and visible tool notes in summary/show/hide modes. It also tests continued live output across
+state loss and a clean same-epoch reconstruction.
+
+State is capped at half the declared/clamped count and bytes; under shared byte pressure it may lose more to
+preserve the last timeline entity. State omission revokes native inventory readiness, not stream progress, and
+has its own truthful count/note. Body clipping preserves scope, position and attribution; if even that envelope
+cannot fit, the pane says so explicitly instead of relabelling lost new content as older history.
+
+Live retention uses age-ordered `OrderedDict` indices and cached byte totals. Snapshot admission uses a bounded
+positional heap (O(log N), approved separately) to handle out-of-order wire input without scanning history; one
+sort at valid snapshot end prepares the O(1) live eviction index. Stale heap entries are periodically compacted
+within a bound proportional to the retained index. Neither path keeps a session-length omitted-ID ledger.
