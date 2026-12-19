@@ -15,6 +15,7 @@ mod origins;
 mod startup;
 mod testing;
 mod termination;
+mod diagnostics;
 mod account_alias;
 #[cfg(test)]
 mod error_episode_tests;
@@ -102,7 +103,7 @@ fn controlled(mut argv:Vec<String>)->Result<Vec<String>> {
 async fn main()->std::process::ExitCode {
     match run().await {
         Ok(code)=>code,
-        Err(error)=>{eprintln!("Error: {error}");std::process::ExitCode::FAILURE}
+        Err(error)=>{diagnostics::error(&format!("Error: {error}"));eprintln!("Pi bridge exit: classification=bridge_error native_exit=unavailable");std::process::ExitCode::FAILURE}
     }
 }
 async fn run()->Result<std::process::ExitCode> {
@@ -142,7 +143,7 @@ async fn run()->Result<std::process::ExitCode> {
     let native=Native::spawn(&argv,&cwd,&std::env::vars().collect::<HashMap<_,_>>(),Arc::new(move|event|{
         observed_failures.observe(&event);
         if let Some(shared)=weak.upgrade(){
-            if let native::Event::ProtocolError(message)=&event {eprintln!("Pi native protocol: {message}");}
+            if let native::Event::ProtocolError(_)=&event {eprintln!("Pi native transport failed; see exit classification");}
             let mut agent=shared.agent.lock().unwrap();agent.signals.observe(&event);agent.observe(&event);
             drop(agent);shared.wake();drive_ui_cancels(&shared);
             if matches!(&event,native::Event::Record(record) if matches!(record["type"].as_str(),Some("agent_end"|"agent_settled"|"auto_compaction_end")) || (record["type"]=="response" && record["command"]=="get_state" && record["success"]==true)){shared.metadata_refresh.notify_one();}
@@ -249,12 +250,12 @@ async fn run()->Result<std::process::ExitCode> {
                         }
                         publish.abort();
                     }
-                    Err(error)=>{if definitive(&error){native.stop();anyhow::bail!("registration setup refused: {error}");}}
+                    Err(error)=>{if definitive(&error){return Ok(termination::refused(&native,&format!("registration setup refused: {error}")).await);}}
                 }
                 shared.connected.store(false,std::sync::atomic::Ordering::Relaxed);shared.wake();provider.close();
             }
             Err(error)=>{
-                if definitive(&error){native.stop();let _=tokio::time::timeout(Duration::from_secs(2),native.exited()).await;anyhow::bail!("runtime registration refused: {error}");}
+                if definitive(&error){return Ok(termination::refused(&native,&format!("runtime registration refused: {error}")).await);}
                 eprintln!("Pi bridge core unavailable; no input is replayed ({})",error.kind);
             }
         }

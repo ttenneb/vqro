@@ -41,6 +41,20 @@ async fn protocol_and_live_stdout_eof_are_distinct() {
     }
 }
 #[tokio::test]
+async fn stderr_diagnostic_is_bounded_redacted_and_present_at_startup_and_final_exit() {
+    for mode in ["diagnostics", "early-diagnostics"] {
+        let output = bridge(mode).await;
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(text.contains("Native stderr tail (last <=5 lines, <=2048 bytes; truncated="), "{text}");
+        assert!(text.contains("drain=incomplete"), "{text}");
+        assert!(!text.contains("fixture-credential"));
+        assert!(!text.contains("fixture-key"));
+        assert!(!text.contains('\u{1b}'));
+        if mode == "diagnostics" { assert!(text.contains("fixture native failure"), "{text}"); }
+    }
+}
+#[tokio::test]
 async fn startup_exit_retains_native_status() {
     let output = bridge("early23").await;
     assert_eq!(output.status.code(), Some(23), "{}", String::from_utf8_lossy(&output.stderr));

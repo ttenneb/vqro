@@ -9,6 +9,13 @@ if '--version' in sys.argv:
     print('fixture-pi-exit')
     sys.exit(0)
 mode = sys.argv[1]
+if mode in ('diagnostics', 'early-diagnostics'):
+    sys.stderr.write('earlier detail\n' * 10 + '\x1b[31mfixture native failure\x1b[0m\nAuthorization: Bearer fixture-credential\nAPI_KEY=fixture-key\n')
+    sys.stderr.flush()
+if mode == 'early-diagnostics':
+    # A metadata roundtrip in the normal diagnostic mode is the capture barrier;
+    # this startup variant deliberately provides no such complete-drain guarantee.
+    sys.exit(23)
 if mode == 'early23':
     sys.exit(23)
 for line in sys.stdin:
@@ -32,4 +39,4 @@ for line in sys.stdin:
         elif mode == 'signal':
             os.kill(os.getpid(), signal.SIGTERM)
         else:
-            sys.exit(23 if mode == 'exit23' else 0)
+            sys.exit(23 if mode in ('exit23', 'diagnostics') else 0)
