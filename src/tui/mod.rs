@@ -5619,7 +5619,7 @@ mod tests {
         terminal.draw(|f| app.draw(f)).unwrap();
         let (x,y) = app.hit.panels["p"].spinners[0];
         app.overlay = Some(Overlay::Menu {items:vec![Item::from_entry(&json!({"label":"⠋ literal","command":"client.none"}))],
-            ctx:json!({}),sel:0,at:Position::new(x-1,y-1),query:String::new(),mouse:true});
+            ctx:json!({}),sel:0,at:Position::new(x-2,y-1),query:String::new(),mouse:true});
         let before = terminal.draw(|f| app.draw(f)).unwrap().buffer.clone();
         assert_eq!(before[(x,y)].symbol(), "⠋");
         app.spinner.frame = 1;
