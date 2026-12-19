@@ -226,11 +226,77 @@ class LaunchNoticeTests(unittest.TestCase):
                 self_test.assertTrue(held, 'departure reads shared tracking only under engine lock')
                 return super().__contains__(rid)
         self_test = self
-        notices.seen = Tracked(['r2'])
+        notices.tracked = Tracked(['r2'])
         with patch.object(self.service.engine, 'lock', Lock()):
             notices.departure('r2', 'closed')
             notices.departure('untracked', 'closed')
         self.assertEqual(notices.removed, {'r2': True})
+    def test_restart_departure_before_first_sweep_reclaims_persisted_receipt(self):
+        for rid in ('r1', 'r11', 'r2', 'r10'):
+            with self.subTest(rid=rid):
+                self.setUp()
+                receipt = self.launch()['receipt']; self.arm(receipt)
+                restarted = fixture.CoordinationService(self.ext)
+                self.ext.resources.pop(rid)
+                restarted.on_event('resource.removed', {'id': rid, 'reason': {'reason': 'closed'}})
+                restarted.engine.lifecycle_sweep()
+                rows = restarted.engine.store.view()
+                self.assertNotIn('launch-receipts/' + receipt, rows)
+                self.assertNotIn('launch-notice-arms/' + receipt, rows)
+                self.assertEqual('launch-retired/' + receipt in rows, rid in ('r1', 'r11'))
+    def test_departure_during_bootstrap_is_not_lost_before_engine_publication(self):
+        receipt = self.launch()['receipt']; self.arm(receipt)
+        restarted = fixture.CoordinationService(self.ext, defer_bootstrap=True)
+        self.ext.resources.pop('r2'); self.ext.resources.pop('r10')
+        for rid in ('r2', 'r10'):
+            restarted.on_event('resource.removed', {'id': rid, 'reason': {'reason': 'closed'}})
+        restarted._bootstrap()
+        self.assertIsNotNone(restarted.engine)
+        restarted.engine.lifecycle_sweep()
+        rows = restarted.engine.store.view()
+        self.assertNotIn('launch-receipts/' + receipt, rows)
+        self.assertNotIn('launch-notice-arms/' + receipt, rows)
+        self.assertNotIn('launch-retired/' + receipt, rows)
+    def test_bootstrap_removal_buffer_is_bounded_and_overflow_does_not_publish_engine(self):
+        restarted = fixture.CoordinationService(self.ext, defer_bootstrap=True)
+        for number in range(513):
+            restarted.on_event('resource.removed', {'id': 'gone-' + str(number), 'reason': {'reason': 'closed'}})
+        self.assertEqual(len(restarted._notice_boot_removed), 512)
+        restarted._bootstrap()
+        self.assertIsNone(restarted.engine)
+        self.assertEqual(restarted.unavailable['kind'], 'overloaded')
+    def test_degraded_inventory_cannot_turn_absence_into_retirement(self):
+        receipt = self.launch()['receipt']; self.arm(receipt)
+        provider = self.ext.resources.pop('r2')['provider']
+        self.ext.providers[provider] = {'connected': True, 'synced': True}
+        restarted = fixture.CoordinationService(self.ext)
+        self.ext.degraded = 'resync required'
+        restarted.engine.lifecycle_sweep()
+        self.assertIn('launch-receipts/' + receipt, restarted.engine.store.view())
+        self.ext.degraded = None
+        restarted.engine.lifecycle_sweep()
+        self.assertNotIn('launch-receipts/' + receipt, restarted.engine.store.view())
+    def test_missing_resource_is_retired_only_after_owning_provider_complete_inventory(self):
+        for rid in ('r1', 'r11', 'r2', 'r10'):
+            with self.subTest(rid=rid):
+                self.setUp()
+                receipt = self.launch()['receipt']; self.arm(receipt)
+                provider = self.ext.resources[rid]['provider']
+                self.ext.resources.pop(rid)
+                self.ext.providers[provider] = {'connected': False, 'synced': False}
+                restarted = fixture.CoordinationService(self.ext)
+                restarted.engine.lifecycle_sweep()
+                self.assertIn('launch-receipts/' + receipt, restarted.engine.store.view())
+                self.ext.providers['unrelated-provider'] = {'connected': True, 'synced': True}
+                self.ext.providers[provider] = {'connected': True, 'synced': False}
+                restarted.engine.lifecycle_sweep()
+                self.assertIn('launch-receipts/' + receipt, restarted.engine.store.view())
+                self.ext.providers[provider] = {'connected': True, 'synced': True}
+                restarted.engine.lifecycle_sweep()
+                rows = restarted.engine.store.view()
+                self.assertNotIn('launch-receipts/' + receipt, rows)
+                self.assertNotIn('launch-notice-arms/' + receipt, rows)
+                self.assertEqual('launch-retired/' + receipt in rows, rid in ('r1', 'r11'))
     def test_restart_inventory_absence_is_unknown_not_departure(self):
         from coordination_engine import Coordinator
         receipt = self.launch()['receipt']

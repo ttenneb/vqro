@@ -93,7 +93,23 @@ class LaunchNotices:
         self.engine = engine
         self.notify = lambda args: fail('unavailable', 'workspace notice publication unavailable')
         self.current_inventory = lambda: True
-        self.seen, self.removed = set(), {}
+        self.inventory = lambda: (self.engine.resources(), self.engine.providers())
+        self.removed = {}
+        # Track retained identities before publication, without claiming an
+        # initially absent endpoint was observed alive or positively retired.
+        self.tracked = self.referenced()
+
+    def referenced(self):
+        referenced = set()
+        for key, row in self.engine.store.view().items():
+            if key.startswith((RECEIPTS, RETIRED)):
+                descriptors = [row['value']['child']]
+                if key.startswith(RECEIPTS) and row['value']['launcher'].get('agent'):
+                    descriptors.append(row['value']['launcher']['agent'])
+                for descriptor in descriptors:
+                    referenced.add(descriptor['id'])
+                    if descriptor.get('host'): referenced.add(descriptor['host']['id'])
+        return referenced
 
     @staticmethod
     def notifier(context):
@@ -104,12 +120,12 @@ class LaunchNotices:
 
     def departure(self, rid, reason):
         # Serialize event observations with receipt registration and sweep's
-        # bounded seen/removed replacement; otherwise a departure can be lost.
+        # bounded tracked/removed replacement; otherwise a departure can be lost.
         with self.engine.lock:
-            if rid in self.seen:
-                self.removed[rid] = reason in ('closed', 'replaced')
+            if rid in self.tracked:
+                self.removed[rid] = self.removed.get(rid, False) or reason in ('closed', 'replaced')
 
-    def retired_proof(self, resources, descriptor):
+    def retired_proof(self, resources, descriptor, providers=None):
         rid = descriptor['id']
         row = resources.get(rid)
         if self.removed.get(rid) is True:
@@ -119,57 +135,55 @@ class LaunchNotices:
                     or row.get('provider') != descriptor.get('provider') or row.get('instance') != descriptor.get('instance')
                     or row.get('state') == 'finished' or native(row).get('lifecycle') == 'ended'):
                 return True
+        elif providers is not None:
+            provider = providers.get(descriptor.get('provider'), {})
+            # Core's synced flag means an authoritative complete inventory was
+            # published, not merely that a provider connected. Both facts and
+            # resources must come from one cache cut; initial silence is unknown.
+            if provider.get('connected') is True and provider.get('synced') is True:
+                return True
         host = descriptor.get('host')
-        return bool(host and self.retired_proof(resources, host))
+        return bool(host and self.retired_proof(resources, host, providers))
 
-    def departed(self, resources, descriptor):
-        if self.retired_proof(resources, descriptor):
+    def departed(self, resources, descriptor, providers=None):
+        if self.retired_proof(resources, descriptor, providers):
             return True
-        if descriptor['id'] not in resources and (descriptor['id'] in self.seen or descriptor['id'] in self.removed):
+        if descriptor['id'] not in resources and descriptor['id'] in self.removed:
             return True
         host = descriptor.get('host')
-        return bool(host and host['id'] not in resources and (host['id'] in self.seen or host['id'] in self.removed))
+        return bool(host and host['id'] not in resources and host['id'] in self.removed)
 
     def sweep(self):
         if not self.current_inventory():
             return
         with self.engine.lock:
-            resources = self.engine.resources()
+            resources, providers = self.inventory()
             work = Working(self.engine)
             for key, row in list(work.rows.items()):
                 if not key.startswith(RECEIPTS) or len(work.changes) >= 45:
                     continue
                 receipt = row['value']
                 child, parent = receipt['child'], receipt['launcher'].get('agent')
-                if self.departed(resources, child) or parent and self.departed(resources, parent):
+                if self.departed(resources, child, providers) or parent and self.departed(resources, parent, providers):
                     work.delete(key)
                     if work.get(ARMS + receipt['receipt']) is not None:
                         work.delete(ARMS + receipt['receipt'])
                     # While the old child could return from an explicit cache-forget,
                     # retain a compact non-transfer fence, not the receipt or arm.
                     # Native retirement/replacement later reclaims the fence too.
-                    if not self.retired_proof(resources, child):
+                    if not self.retired_proof(resources, child, providers):
                         work.put(RETIRED + receipt['receipt'], {'child': child, 'initiator': receipt['initiator']})
             for key, row in list(work.rows.items()):
                 if len(work.changes) >= 60:
                     break
-                if key.startswith(RETIRED) and self.retired_proof(resources, row['value']['child']):
+                if key.startswith(RETIRED) and self.retired_proof(resources, row['value']['child'], providers):
                     work.delete(key)
                 elif key.startswith(ARMS) and work.get(RECEIPTS + key[len(ARMS):]) is None:
                     work.delete(key)
             if work.changes:
                 work.commit(control=True)
-            referenced = set()
-            for key, row in self.engine.store.view().items():
-                if key.startswith((RECEIPTS, RETIRED)):
-                    descriptors = [row['value']['child']]
-                    if key.startswith(RECEIPTS) and row['value']['launcher'].get('agent'):
-                        descriptors.append(row['value']['launcher']['agent'])
-                    for descriptor in descriptors:
-                        referenced.add(descriptor['id'])
-                        if descriptor.get('host'): referenced.add(descriptor['host']['id'])
-            self.seen.intersection_update(referenced)
-            self.seen.update(referenced & resources.keys())
+            referenced = self.referenced()
+            self.tracked = referenced
             self.removed = {rid: value for rid, value in self.removed.items() if rid in referenced}
 
     def get(self, receipt):
@@ -265,7 +279,7 @@ class LaunchNotices:
             if launcher.get('agent'):
                 observed_ids.add(launcher['agent']['id'])
                 if launcher['agent'].get('host'): observed_ids.add(launcher['agent']['host']['id'])
-            self.seen.update(observed_ids)  # bounded live registration, including a removal during persistence
+            self.tracked.update(observed_ids)  # include a removal during persistence
             record = {'v': 0, 'receipt': receipt, 'child': child, 'launcher': launcher,
                       'writer': context['author'], 'extension': context['verified_extension'], 'initiator': initiator,
                       'core_epoch': self.engine.core_epoch, 'effect': args['effect']}

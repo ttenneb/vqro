@@ -100,6 +100,9 @@ class CoordinationService:
         self.bootstrap_state = "pending"
         self.bootstrap_done = threading.Event()
         self._bootstrap_lock = threading.Lock()
+        self._notice_boot_lock = threading.RLock()
+        self._notice_boot_removed = {}
+        self._notice_boot_overflow = False
         self._bootstrap_started = False
         self._bootstrap_thread = None
         self._public_registered = False
@@ -190,8 +193,15 @@ class CoordinationService:
             engine.notice_principal = self.ext.info.get("principal")
             engine.launch_notices.notify = lambda args: self.rpc('ui.notify', args)
             engine.launch_notices.current_inventory = lambda: not getattr(self.ext, 'degraded', None)
+            engine.launch_notices.inventory = self.notice_inventory
             engine.notice_fence_capacity = self.identity_cache()['capacity']
-            self.engine = engine
+            with self._notice_boot_lock:
+                if self._notice_boot_overflow:
+                    raise VqroError('bootstrap removal observations exceeded bounded capacity', 'overloaded')
+                for rid, reason in self._notice_boot_removed.items():
+                    engine.launch_notices.departure(rid, reason)
+                self._notice_boot_removed.clear()
+                self.engine = engine
             self.bootstrap_state = "ready"
             self.inventory_dirty = self.dispatch_dirty = True
             self.event.set()
@@ -267,6 +277,11 @@ class CoordinationService:
         with self.ext.cache_lock:
             return copy.deepcopy(self.ext.providers)
 
+    def notice_inventory(self):
+        # Complete-provider absence is evidence only in the same resource cut.
+        with self.ext.cache_lock:
+            return self.resources(), self.providers()
+
     def invoke(self, target, operation, args, deadline_ms):
         if operation == "agent.send":
             args = copy.deepcopy(args)
@@ -294,9 +309,22 @@ class CoordinationService:
         self.event.set()
 
     def on_event(self, event_type, data):
-        if event_type == 'resource.removed' and self.engine:
+        if event_type == 'resource.removed':
             reason = data.get('reason') or {}
-            self.engine.launch_notices.departure(data.get('id'), reason.get('reason') if isinstance(reason, dict) else None)
+            reason = reason.get('reason') if isinstance(reason, dict) else None
+            rid = data.get('id')
+            if isinstance(rid, str):
+                with self._notice_boot_lock:
+                    if self.engine is not None:
+                        self.engine.launch_notices.departure(rid, reason)
+                    elif rid in self._notice_boot_removed or len(self._notice_boot_removed) < 512:
+                        # At most four endpoint/host ids per retained receipt.
+                        # Until protected descriptors load, retain bounded core
+                        # observations; never silently drop on overflow.
+                        if self._notice_boot_removed.get(rid) not in ('closed', 'replaced'):
+                            self._notice_boot_removed[rid] = reason
+                    else:
+                        self._notice_boot_overflow = True
         if event_type == "missed":
             self.items.gap()
         if event_type in ("resource", "resource.removed", "entries", "provider", "missed"):
