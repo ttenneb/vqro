@@ -519,7 +519,8 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     if first_bottom < rows.len() && area.bottom() > y + 2 {
         let wanted: u16 = rows[first_bottom..].iter().fold(1u16, |h, r| h.saturating_add(row_lines(r, st, area.width, icons)));
         let room = area.bottom() - y;
-        let minimum = if kind(&rows[first_bottom].item) == "composer" { 5 } else { 2 };
+        let composer = rows.iter().enumerate().skip(first_bottom).find(|(_, row)| kind(&row.item) == "composer").map(|(i, _)| i);
+        let minimum = if composer.is_some() { 5 } else { 2 };
         bottom_y = area.bottom() - wanted.min((room / 2).max(minimum).min(room));
         // A composer's own top rule separates it from the list; keep the shared
         // separator's cell as breathing room rather than drawing a second rule.
@@ -528,8 +529,11 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         }
         let mut by = bottom_y + 1;
         for (i, r) in rows.iter().enumerate().skip(first_bottom) {
-            let h = row_lines(r, st, area.width, icons).min(area.bottom().saturating_sub(by));
+            // Earlier bottom-pinned statuses may be clipped, never the input's minimum box/controls.
+            let limit = if composer.is_some_and(|c| i < c) { area.bottom().saturating_sub(4) } else { area.bottom() };
+            let h = row_lines(r, st, area.width, icons).min(limit.saturating_sub(by));
             if h == 0 {
+                if composer.is_some_and(|c| i < c) { continue; }
                 break;
             }
             draw_row(buf, Rect { x: area.x, y: by, width: area.width, height: h }, r, focused && i == st.sel, st.chip, i, 0, hits, pal, icons, composer_of(st, r, focused), unfolded(r, st));

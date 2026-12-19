@@ -250,6 +250,13 @@ mod wrap_tests {
     }
 }
 
+/// A single explicit local recovery target; never executable queued work.
+#[derive(Debug, Clone)]
+pub struct SubmittedText { pub id: u64, pub text: String, pub pending: bool }
+
+pub const MAX_RECOVERIES: usize = 16;
+pub const MAX_RECOVERY_BYTES: usize = 256 * 1024;
+
 /// A composer row's client-local state: its draft and the current value of each control (by `arg`).
 #[derive(Debug, Clone, Default)]
 pub struct Composer {
@@ -263,8 +270,8 @@ pub struct Composer {
     pub send_id: u64,
     /// Reply text or a failed/unknown outcome stays beside the draft until the next composer key.
     pub notice: Option<String>,
-    /// Last submitted text for explicit local recovery if queue admission could not be confirmed. Never replayed.
-    pub recovery: Option<String>,
+    /// Individually addressed pending/unconfirmed submissions. Never overwritten, restored or replayed.
+    pub recoveries: Vec<SubmittedText>,
 }
 
 impl Composer {
@@ -284,20 +291,31 @@ impl Composer {
 
     /// Closing a box discards its draft and send guard, with one brief report, never archival/replay.
     pub fn closed_notice(&self) -> Option<String> {
-        let outcome = if self.sending.is_some() { "send outcome unknown" }
+        let outcome = if self.sending.is_some() || !self.recoveries.is_empty() { "send outcome unknown" }
             else if !self.editor.text.is_empty() { "unsent draft discarded" } else { return None };
         Some(format!("{}: {outcome} (its input box closed)", self.label))
     }
 
     pub fn blocked(&self) -> bool { self.sending.as_ref().is_some_and(|row| row["clear_on_submit"] != true) }
 
-    pub fn begin_send(&mut self, row: &Value) {
+    pub fn begin_send(&mut self, row: &Value) -> Result<(), &'static str> {
+        let text = self.editor.string();
+        if row["clear_on_submit"] == true && (self.recoveries.len() >= MAX_RECOVERIES ||
+            self.recoveries.iter().map(|r| r.text.len()).sum::<usize>() + text.len() > MAX_RECOVERY_BYTES) {
+            return Err("submitted recovery list is full; edit or remove a recovery first; nothing sent");
+        }
         self.sending = Some(row.clone());
         self.notice = None;
         if row["clear_on_submit"] == true {
-            self.recovery = Some(self.editor.string());
+            self.recoveries.push(SubmittedText {id:self.send_id,text,pending:true});
             self.editor.text.clear(); self.editor.cursor = 0;
         }
+        Ok(())
+    }
+
+    pub fn settle_send(&mut self, id: u64, admitted: bool) {
+        if admitted { self.recoveries.retain(|r| r.id != id); }
+        else if let Some(recovery) = self.recoveries.iter_mut().find(|r| r.id == id) { recovery.pending = false; }
     }
 
     pub fn edit_text(&mut self, text: &str) -> Result<(), &'static str> {
@@ -372,10 +390,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_unconfirmed_submission_has_its_own_bounded_recovery() {
+        let row = json!({"clear_on_submit":true,"max_bytes":65536});
+        for reverse in [false,true] {
+            let mut c = Composer::new(&row);
+            c.send_id=1;c.editor.insert("A");c.begin_send(&row).unwrap();
+            c.send_id=2;c.editor.insert("B");c.begin_send(&row).unwrap();
+            if reverse {c.settle_send(2,true);c.settle_send(1,false);} else {c.settle_send(1,false);c.settle_send(2,true);}
+            assert_eq!(c.recoveries.len(),1);assert_eq!(c.recoveries[0].text,"A");
+            assert!(!c.recoveries[0].pending);assert_eq!(c.editor.string(),"");
+        }
+        let mut c = Composer::new(&row);
+        for id in 0..4 {c.send_id=id;c.editor.insert(&"x".repeat(65536));c.begin_send(&row).unwrap();}
+        c.editor.insert("held");
+        assert!(c.begin_send(&row).is_err());assert_eq!(c.editor.string(),"held");
+        assert_eq!(c.recoveries.len(),4);
+    }
+
+    #[test]
     fn queue_first_submission_clears_immediately_and_edit_preserves_a_newer_draft() {
         let row = json!({"clear_on_submit":true,"type":"composer","prefill":"first"});
         let mut c = Composer::new(&row);
-        c.begin_send(&row);
+        c.begin_send(&row).unwrap();
         assert_eq!(c.editor.string(), "");
         assert!(!c.blocked());
         assert_eq!(c.status(), None);

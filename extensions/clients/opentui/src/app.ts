@@ -109,6 +109,7 @@ export class App {
     this.connection++;
     let pending = false;
     for (const st of this.pstate.values()) for (const composers of [st.composers, ...st.detailComposers.values()]) for (const c of composers.values()) {
+      for (const recovery of c.recoveries) recovery.pending = false;
       if (c.sending) { const queued = c.sending.clear_on_submit === true; c.sending = null; c.notice = queued ? null : "Outcome unknown — not resent"; pending ||= !queued; }
     }
     this.message = "core disconnected, reconnecting…" + (pending ? "; Outcome unknown — not resent" : "");
@@ -337,11 +338,13 @@ export class App {
 
   closeOverlay() { this.overlay = this.under; this.under = null; }
 
-  async run(name: string, args: Json, ctx: Json, send?: { composer: m.Composer; key: string; row: string; owner?: string; id: number; text: string }): Promise<boolean> {
+  async run(name: string, args: Json, ctx: Json, send?: { composer: m.Composer; key: string; row: string; owner?: string; id: number; text: string; queued?:boolean }): Promise<boolean> {
     if (!name) return false;
     if (name.startsWith("client.") && !send) { this.clientCommand(name, args ?? {}, ctx); this.redraw(); return true; }
     const connection = this.connection;
-    const current = () => connection === this.connection && (!send || (this.currentComposer(send.key, send.row, send.owner) === send.composer && send.composer.sending && send.composer.sendId === send.id));
+    const queueFirst = send?.queued === true || send?.composer.sending?.clear_on_submit === true;
+    const current = () => connection === this.connection && (!send || (this.currentComposer(send.key, send.row, send.owner) === send.composer &&
+      (queueFirst ? send.composer.recoveries.some(r=>r.id===send.id) : send.composer.sending && send.composer.sendId === send.id)));
     this.message = `running ${name}…`;
     this.redraw();
     try {
@@ -349,11 +352,16 @@ export class App {
       if (!current()) return false;
       if (send) {
         const c = send.composer;
-        const queued = c.sending?.clear_on_submit === true;
-        c.sending = null;
-        if (!queued && c.editor.string() === send.text) c.editor = new m.Editor("", c.editor.maxBytes, c.editor.submitCtrl ? "C-Enter" : "Enter");
-        c.notice = queued ? null : m.composerReplyText(reply);
-        if (queued) { c.recovery = null; if (this.message === `running ${name}…`) this.message = ""; }
+        if (queueFirst) {
+          c.settleSend(send.id,true); c.notice=null;
+          if (c.sendId !== send.id) {this.redraw();return true;}
+          c.sending=null;
+          if (this.message === `running ${name}…`) this.message="";
+        } else {
+          c.sending=null;
+          if (c.editor.string() === send.text) c.editor = new m.Editor("", c.editor.maxBytes, c.editor.submitCtrl ? "C-Enter" : "Enter");
+          c.notice=m.composerReplyText(reply);
+        }
         if (this.message === "still sending…" || this.message === `running ${name}…`) this.message = `${name}: ${c.notice ?? "done"}`;
       }
       const hints = reply?.client;
@@ -371,15 +379,20 @@ export class App {
       if (this.message === `running ${name}…`) this.message = `${name}: done`;
     } catch (e) {
       if (!current()) return false;
-      const error = e as Error & { kind?: string };
+      const error = e as Error & { kind?: string; data?:Json };
       let message = error.message;
       if (send) {
         const c = send.composer;
-        const queued = c.sending?.clear_on_submit === true;
-        c.sending = null;
-        if (queued) message = "Check the message queue; nothing resent. Use composer recover to edit the submitted text.";
-        else if (["disconnected", "timeout", "io"].includes(error.kind ?? "")) message = `Outcome unknown — not resent: ${message}`;
-        c.notice = queued ? null : message;
+        if (queueFirst) {
+          c.settleSend(send.id,typeof error.data?.queue_entry === "string"); c.notice=null;
+          if (c.sendId !== send.id) {this.redraw();return false;}
+          c.sending=null;
+          message="Check the message queue; nothing resent. Composer recover lists unconfirmed submissions.";
+        } else {
+          c.sending=null;
+          if (["disconnected", "timeout", "io"].includes(error.kind ?? "")) message = `Outcome unknown — not resent: ${message}`;
+          c.notice=message;
+        }
       }
       this.message = `${name}: ${message}`;
       this.redraw();
@@ -816,17 +829,20 @@ export class App {
     if (typeof row.item.command !== "string") { this.message = "composer has no command"; return; }
     if (this.peer.closed) { this.message = "core disconnected; nothing sent"; return; }
     const args = c.submitArgs(row.item), text = c.editor.string();
-    c.beginSend(row.item); c.sendId++;
+    c.sendId++;
+    const refused=c.beginSend(row.item);
+    if (refused) {this.message=refused;return;}
     const detail = key.endsWith("#detail"), root = detail ? key.slice(0, -"#detail".length) : key;
     void this.run(row.item.command, args, ctx, { composer: c, key: root, row: row.id,
-      owner: detail ? this.state(root).detailFor : undefined, id: c.sendId, text });
+      owner: detail ? this.state(root).detailFor : undefined, id: c.sendId, text, queued:row.item.clear_on_submit===true });
   }
 
   /** `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local). */
   composerCommand(args: Json, ctx: Json) {
     let key = args.panel ?? ctx.panel ?? this.leaves[this.focus]?.view;
     if (!key) return;
-    const view = ctx.panel_view ?? (key === "@popup" && this.overlay?.kind === "popup" ? this.overlay.view : key);
+    const view = args.panel != null ? (key === "@popup" && this.overlay?.kind === "popup" ? this.overlay.view : key)
+      : ctx.panel_view ?? (key === "@popup" && this.overlay?.kind === "popup" ? this.overlay.view : key);
     const value = this.panelValue(view);
     const detail = this.state(key).detailFocus ? this.selectedDetail(key, value) : null;
     if (detail) key = `${key}#detail`;
@@ -837,11 +853,27 @@ export class App {
     const c = this.composerOf(st, rows[at]);
     if (c.blocked()) { this.message = "still sending…"; return; }
     c.notice = null;
+    if (args.action === "forget") {
+      c.recoveries=c.recoveries.filter(r=>r.id!==args.submission);
+      this.message="Local recovery copy removed; queued input was not cancelled";return;
+    }
     if (args.action === "edit" || args.action === "recover") {
-      const text = args.action === "recover" ? c.recovery : args.text;
+      if (args.action === "recover" && args.submission == null && c.recoveries.length > 1) {
+        const items=c.recoveries.flatMap(r=>[
+          {label:`Edit ${r.pending ? "pending" : "unconfirmed"} submission · ${r.text.replaceAll("\n"," ").slice(0,70)}`,
+            command:"client.composer",args:{panel:key,row:rows[at].id,action:"recover",submission:r.id}},
+          {label:"Remove this local recovery copy (does not cancel a send)",command:"client.composer",
+            args:{panel:key,row:rows[at].id,action:"forget",submission:r.id}}]);
+        this.openOver({kind:"menu",title:"Submitted text may already be queued; Edit never sends",items,ctx,sel:0});return;
+      }
+      const recovery=args.submission == null ? c.recoveries[0] : c.recoveries.find(r=>r.id===args.submission);
+      const text = args.action === "recover" ? recovery?.text : args.text;
       const error = typeof text === "string" ? c.editText(text) : "no submitted text retained";
       if (error) this.message = error;
-      else { st.sel = at; st.editing = rows[at].id; st.chip = 0; }
+      else {
+        st.sel = at; st.editing = rows[at].id; st.chip = 0;
+        const target=this.leaves.findIndex(leaf=>leaf.view===key);if(target>=0)this.focus=target;
+      }
       return;
     }
     if (isObj(args.set)) Object.assign(c.values, args.set);
@@ -1551,10 +1583,15 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   if (end < 0) end = rows.length;
   if (end < rows.length && bottom - y > 2) {
     const boxed = m.kind(rows[end].item) === "composer";
+    const composer = rows.findIndex((row, i) => i >= end && m.kind(row.item) === "composer");
     const wanted = heights.slice(end).reduce((n, h) => n + h, boxed ? 0 : 1);
-    const by = bottom - Math.min(bottom - y, wanted, Math.max(boxed ? 4 : 2, Math.floor((bottom - y) / 2)));
+    const minimum = composer >= 0 ? (boxed ? 4 : 5) : 2;
+    const by = bottom - Math.min(bottom - y, wanted, Math.max(minimum, Math.floor((bottom - y) / 2)));
     if (!boxed) text(buf, area.x, by, "─".repeat(area.w), p.color("border"));
-    for (let i = end, yy = by + (boxed ? 0 : 1); i < rows.length && yy < bottom; i++) yy += line(i, yy, bottom);
+    for (let i = end, yy = by + (boxed ? 0 : 1); i < rows.length && yy < bottom; i++) {
+      const limit = composer >= 0 && i < composer ? bottom - 4 : bottom;
+      if (yy < limit) yy += line(i, yy, limit);
+    }
     bottom = by;
   }
   const visible = bottom - y;

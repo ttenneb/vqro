@@ -102,6 +102,10 @@
       "destination": "agent_restore.py"
     },
     {
+      "source": "extensions/agent_send_queue.py",
+      "destination": "agent_send_queue.py"
+    },
+    {
       "source": "extensions/agent_transcript.py",
       "destination": "agent_transcript.py"
     },

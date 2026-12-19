@@ -1853,8 +1853,13 @@ New row types, components and view kinds are progressive enhancements: every cli
   clients never invent a shared queue or infer delivery from an OK reply. Replies cannot erase a newer draft.
   No per-message reply/unknown status is retained in this composer's footer or command bar: outcomes belong to
   the owner's live queue entry and can change with late evidence. On a failed queue-admission transport, retain
-  the last submitted text only for explicit `client.composer {action:"recover"}`; never automatically restore or
-  resend it. A successful command reply releases that local recovery copy. This is bounded local recovery, not
+  individually addressed submitted-text copies for explicit `client.composer {action:"recover", submission?}`;
+  never automatically restore or resend them. Each reply settles only its own copy, in either reply order.
+  Successful admission (including a failure reply identifying its published queue entry) releases that copy;
+  a pre-admission failure retains it as unconfirmed. Per composer, at most 16 copies / 256 KiB of source text
+  are retained. Full recovery admission refuses the next send whole, leaving its draft untouched. Recover with
+  no id chooses the only copy or lists explicit Edit targets; `forget {submission}` removes only that local
+  copy, not a queued send. Disconnect preserves copies as unconfirmed. This is bounded local recovery, not
   durable send history. Other composers keep the following default behaviour.
   Sending is client-local, with no wire change: on submit immediately show **Sending…** in the composer's dim
   hint/controls line, retaining the draft, target and control values. That composer is read-only until the reply;
@@ -1895,8 +1900,9 @@ New row types, components and view kinds are progressive enhancements: every cli
   key is typed or the view is back at the end.
 - **`client.composer {action, panel?, row?, ...}`** (client-local): `focus` (start typing in the panel's composer),
   `set {arg, value}`, `send {set?: {arg: value}}` (set values, then send the draft),
-  `edit {text}` (copy text into an empty input and focus it, no send), `recover` (explicitly edit the last
-  queue-first submission whose admission reply was not confirmed). Edit/recover refuse to replace a nonempty
+  `edit {text}` (copy text into an empty input and focus it, no send), `recover {submission?}` (explicitly edit
+  a queue-first submission whose admission reply was not confirmed; omitted id opens its local chooser),
+  `forget {submission}` (discard only that recovery copy, never cancel/retry input). Edit/recover refuse to replace a nonempty
   newer draft, a closed input or text over its limit. A command can return the same arguments in
   `client.composer` as a reply hint; it acts only in the invoking client and grants no authority. Bindings use
   send (for example, send as steer).

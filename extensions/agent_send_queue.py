@@ -1,7 +1,7 @@
-"""Bounded, live presentation ledger for composer submissions. Never executes or replays input.
+"""Bounded live reporting for composer input, never an executable outbox or a native queue.
 
-The agents extension owns this state and publishes it with its panels. Native queue membership remains a
-separate provider observation. Recovered publications are display records, never pending executable work.
+Core teardown removes live publications. Every activation therefore starts a new ledger and discloses the
+history gap, rather than reconstructing executable work or promising publication recovery.
 """
 import copy
 import json
@@ -12,13 +12,16 @@ from vqro_ext import VqroError
 
 MAX_ENTRIES = 32
 MAX_BYTES = 256 * 1024
-SETTLED = frozenset(('inserted', 'read', 'handled', 'supplied', 'rejected', 'edited', 'cancelled'))
+MUTABLE_RESERVE = 4096  # stage/mode, <=128-byte operation, <=300-character error, choice revision, echo flag
+MAX_PRUNED_BYTES = 4096
+PINNED_ENTRIES = 2
+SETTLED = frozenset(('inserted', 'read', 'completed', 'handled', 'supplied', 'rejected', 'cancelled'))
 CAPTIONS = {'recorded': 'Queued / sending', 'dispatched': 'Sending — not yet confirmed',
             'admitted': 'Accepted by agent — placement unconfirmed', 'accepted': 'Accepted by agent — placement unconfirmed',
-            'inserted': 'Delivered', 'read': 'Delivered', 'handled': 'Handled by command',
+            'inserted': 'Delivered', 'read': 'Delivered', 'completed': 'Delivered', 'handled': 'Handled by command',
             'supplied': 'Provided as context', 'unknown': 'Outcome unknown — not resent',
-            'rejected': 'Failed', 'choosing': 'Choose how to send', 'edited': 'Copied to input',
-            'cancelled': 'Cancelled — not sent'}
+            'rejected': 'Failed', 'choosing': 'Choose how to send', 'cancelled': 'Cancelled — not sent'}
+MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev'))
 
 
 def size(value):
@@ -28,50 +31,39 @@ def size(value):
 class SendQueue:
     def __init__(self, live, entries):
         self.records, self.pruned = {}, {}
-        # Only our canonical publications; aliases are projections of the same records.
-        for key, content in list(live.items()):
-            if not key.startswith('agents-r') or not isinstance(content, dict):
-                continue
-            rid = key[len('agents-'):]
-            declaration = entries.get('view/' + key, {}).get('value') or {}
-            if declaration.get('owner') != 'agents':
-                continue
-            count = content.get('send_queue_pruned')
-            if type(count) is int and 0 < count <= 2 ** 53:
-                self.pruned[rid] = count
-            values = content.get('send_queue')
-            if not isinstance(values, list):
-                continue
-            for record in values[:MAX_ENTRIES]:
-                if (not isinstance(record, dict) or record.get('resource') != rid
-                        or not isinstance(record.get('delivery'), str) or len(record['delivery']) > 128
-                        or not isinstance(record.get('text'), str) or len(record['text'].encode()) > 65536
-                        or record.get('mode') not in ('auto', 'start', 'boundary', 'settle', 'admit')
-                        or record.get('stage') not in CAPTIONS and record.get('stage') != 'queued'):
-                    continue
-                saved = {k: copy.deepcopy(record[k]) for k in
-                         ('resource', 'delivery', 'text', 'mode', 'epoch', 'session', 'incarnation', 'stage', 'operation') if k in record}
-                if saved['stage'] not in SETTLED:
-                    saved['stage'] = 'unknown'
-                if len(self.records) < MAX_ENTRIES and size([*self.records.values(), saved]) <= MAX_BYTES:
-                    self.records.setdefault(saved['delivery'], saved)
+        self.history_gap = True
+        self.pruned_resources = set()  # drained by the admitting caller before publishing; <=MAX_ENTRIES
 
-    def admit(self, resource, text, mode):
+    def storage_bytes(self):
+        return size({'records': self.records, 'pruned': self.pruned, 'history_gap': self.history_gap})
+
+    def admission_bytes(self, record):
+        records = [*self.records.values(), record]
+        # Reserve worst-case mutable growth, not only the currently short stage/error. Include dictionary keys.
+        return sum(size({k: v for k, v in value.items() if k not in MUTABLE})
+                   + len(value['delivery'].encode()) + 4 + MUTABLE_RESERVE for value in records) + size(self.pruned) + 128
+
+    def admit(self, resource, text, mode, panel=None, composer='compose'):
         if not isinstance(text, str) or not text.strip() or len(text.encode()) > 65536:
             raise VqroError('message must be nonempty and at most 64 KiB; nothing queued', 'invalid')
         if mode is not None and (not isinstance(mode, str) or mode not in ('auto', 'start', 'boundary', 'settle', 'admit')):
             raise VqroError('unknown delivery mode; nothing queued or sent', 'invalid')
         facts = (resource.get('data') or {}).get('agent') or {}
+        revision = (facts.get('caps') or {}).get('rev')
         record = {'resource': resource['id'], 'delivery': 'd:' + uuid.uuid4().hex, 'text': text,
                   'mode': mode or 'auto', 'epoch': facts.get('epoch'),
                   'session': (facts.get('session') or {}).get('id'), 'incarnation': resource.get('incarnation'),
-                  'stage': 'recorded'}
-        while len(self.records) >= MAX_ENTRIES or size([*self.records.values(), record]) > MAX_BYTES:
+                  'caps_rev': revision if type(revision) is int and 0 <= revision < 2 ** 64 else None,
+                  'panel': panel or 'agents-' + resource['id'], 'composer': composer, 'stage': 'recorded'}
+        while len(self.records) >= MAX_ENTRIES or self.admission_bytes(record) > MAX_BYTES:
             old = next((key for key, value in self.records.items() if value['stage'] in SETTLED), None)
             if old is None:
                 raise VqroError('message queue is full; nothing queued or sent', 'overloaded')
             rid = self.records.pop(old)['resource']
+            self.pruned_resources.add(rid)
             self.pruned[rid] = min(2 ** 53, self.pruned.get(rid, 0) + 1)
+            while len(self.pruned) > MAX_ENTRIES or size(self.pruned) > MAX_PRUNED_BYTES:
+                del self.pruned[next(iter(self.pruned))]
         self.records[record['delivery']] = record
         return record
 
@@ -84,13 +76,19 @@ class SendQueue:
     @staticmethod
     def matches(record, resource):
         facts = (resource.get('data') or {}).get('agent') or {}
-        return all(expected is None or expected == actual for expected, actual in (
+        return record['resource'] == resource['id'] and all(expected is None or expected == actual for expected, actual in (
             (record.get('incarnation'), resource.get('incarnation')), (record.get('epoch'), facts.get('epoch')),
             (record.get('session'), (facts.get('session') or {}).get('id'))))
 
+    def set_operation(self, record, operation):
+        if not isinstance(operation, str) or len(operation.encode()) > 128:
+            self.update(record, 'unknown', 'operation identifier clipped; delivery correlation unavailable')
+            return False
+        record['operation'] = operation
+        return True
+
     def update(self, record, stage, error=None):
-        # A later failure/dispatch never erases positively evidenced insertion/handling.
-        if record['stage'] in ('inserted', 'read', 'handled', 'supplied'):
+        if record['stage'] in ('inserted', 'read', 'completed', 'handled', 'supplied'):
             return
         if stage in ('recorded', 'dispatched') and record['stage'] in ('unknown', 'admitted', 'accepted', 'queued', 'rejected'):
             return
@@ -99,12 +97,27 @@ class SendQueue:
         record['stage'] = stage if stage in CAPTIONS or stage == 'queued' else 'unknown'
         record.pop('error', None)
         if error:
-            record['error'] = plain(str(error))[:300]
+            detail = plain(str(error))
+            record['error'] = detail if len(detail) <= 300 else detail[:280] + '… (detail clipped)'
+        # The admission reservation covers every mutable field. Keep a defensive byte check at the mutation seam.
+        if self.storage_bytes() > MAX_BYTES:
+            record.pop('error', None)
+            record.pop('operation', None)
+            record['stage'] = 'unknown'
+            record['error'] = 'delivery detail clipped to the queue limit'
+        assert self.storage_bytes() <= MAX_BYTES
 
     def reconcile(self, resource, entities, ready):
         for record in list(self.records.values()):
             if record['resource'] != resource['id']:
                 continue
+            operation = record.get('operation')
+            control = entities.get(('_control', operation), (None, None))[1] if operation and ready else None
+            if (isinstance(control, dict) and isinstance(record.get('epoch'), str)
+                    and control.get('source_epoch') == record['epoch']
+                    and record.get('incarnation') in (None, resource.get('incarnation'))):
+                self.update(record, 'handled' if control.get('native_success') is True else
+                            'rejected' if control.get('native_success') is False or control.get('outcome') == 'rejected' else 'unknown')
             if not self.matches(record, resource) or resource.get('available') is False:
                 if record['stage'] == 'choosing' and not self.matches(record, resource):
                     self.update(record, 'cancelled', 'target session changed; nothing sent')
@@ -120,42 +133,50 @@ class SendQueue:
                                    and value.get('final') is True and value.get('delivery') == record['delivery']
                                    for (kind, _), (_, value) in entities.items())
             if record['echoed']:
-                # Exact adapter-proved delivery linkage on a native conversation item is insertion evidence.
-                # Text resemblance, an unlinked user message or a run start is never enough.
-                self.update(record, 'inserted')
-            operation = record.get('operation')
-            result = entities.get(('_control', operation), (None, None))[1] if operation else None
-            if isinstance(result, dict):
-                self.update(record, 'handled' if result.get('native_success') is True else
-                            'rejected' if result.get('native_success') is False else 'unknown')
+                self.update(record, 'inserted')  # Exact adapter-proved linkage, never text resemblance.
+            if isinstance(control, dict):
+                self.update(record, 'handled' if control.get('native_success') is True else
+                            'rejected' if control.get('native_success') is False or control.get('outcome') == 'rejected' else 'unknown')
 
     def export(self, rid):
         return [copy.deepcopy(value) for value in self.records.values() if value['resource'] == rid]
 
-    def rows(self, rid, modes):
-        rows = ([{'id': 'send-queue-history', 'type': 'text', 'pin': 'bottom', 'style': 'dim',
-                  'text': 'Earlier settled send statuses no longer shown: ' + str(self.pruned[rid])}]
-                if self.pruned.get(rid) else [])
-        for record in self.records.values():
-            if record['resource'] != rid:
-                continue
+    def rows(self, rid, modes, section='all'):
+        records = [r for r in self.records.values() if r['resource'] == rid]
+        rows = []
+        if section == 'settled':
+            records = [r for r in records if r['stage'] in SETTLED]
+            if self.pruned.get(rid):
+                rows.append({'id': 'send-queue-history', 'type': 'text', 'style': 'dim',
+                             'text': 'Earlier settled send statuses no longer shown: ' + str(self.pruned[rid])})
+        elif section == 'pinned':
+            records = [r for r in records if r['stage'] not in SETTLED]
+            omitted = max(0, len(records) - PINNED_ENTRIES)
+            records = records[-PINNED_ENTRIES:]
+            if omitted:
+                rows.append({'id': 'send-queue-more', 'pin': 'bottom', 'text': f'{omitted} more queued · show message queue',
+                             'command': 'agents.send_queue', 'args': {'resource': rid}})
+        for record in records:
             stage, delivery = record['stage'], record['delivery']
             caption = CAPTIONS.get(stage, 'Waiting at boundary' if record['mode'] == 'boundary' else
                                     'Waiting for the current turn' if record['mode'] == 'settle' else 'Queued by agent')
             args = {'resource': rid, 'delivery': delivery}
             actions = []
             if stage == 'choosing':
-                actions += [{'text': name.capitalize(), 'command': 'agents.send_choose', 'args': dict(args, mode=name)}
-                            for name in modes]
+                actions += [{'text': name.capitalize(), 'command': 'agents.send_choose',
+                             'args': dict(args, mode=name, caps_rev=record.get('choice_caps_rev'))} for name in modes]
                 actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
             if stage in ('rejected', 'unknown'):
                 actions.append({'text': 'Retry', 'command': 'agents.send_retry', 'args': args})
             if stage in ('choosing', 'rejected', 'unknown', 'cancelled'):
                 actions.append({'text': 'Edit', 'command': 'agents.send_edit', 'args': args})
             preview = '' if record.get('echoed') else plain(record['text']).replace('\n', ' ')[:300]
-            rows.append({'type': 'text', 'id': 'send:' + delivery, 'pin': 'bottom',
+            rows.append({'type': 'text', 'id': 'send:' + delivery, 'wrap': False,
+                         **({'pin': 'bottom'} if section == 'pinned' else {}),
                          'text': caption + (': ' + record['error'] if record.get('error') else '') + (' · ' + preview if preview else ''),
-                         'style': 'ok' if stage in ('inserted', 'read', 'handled') else
+                         'style': 'ok' if stage in ('inserted', 'read', 'completed', 'handled') else
                                   'error' if stage == 'rejected' else 'warn' if stage == 'unknown' else 'dim',
-                         'actions': actions})
+                         'actions': actions, 'expanded': True,
+                         'children': [{'id': 'send-controls:' + delivery, 'type': 'chips', 'text': 'Message controls',
+                                       'requires_absent': ['actions'], 'chips': copy.deepcopy(actions)}] if actions else []})
         return rows

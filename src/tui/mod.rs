@@ -205,7 +205,7 @@ impl Item {
 }
 
 /// The exact client-local draft a command reply belongs to (including a detail pane's owner).
-struct ComposerSend { key: String, row: String, text: String, send_id: u64, detail_for: Option<String> }
+struct ComposerSend { key: String, row: String, text: String, send_id: u64, detail_for: Option<String>, queued: bool }
 
 const COMPOSER_UNKNOWN: &str = "Outcome unknown — not resent";
 
@@ -745,6 +745,7 @@ impl App {
         fn end_sends(st: &mut panel::State) -> bool {
             let mut pending = false;
             for c in st.composers.values_mut().chain(st.detail_composers.values_mut().flat_map(|rows| rows.values_mut())) {
+                for recovery in &mut c.recoveries { recovery.pending = false; }
                 let queued = c.sending.as_ref().is_some_and(|row| row["clear_on_submit"] == true);
                 if c.sending.take().is_some() { c.notice = if queued { None } else { Some(COMPOSER_UNKNOWN.into()) }; pending |= !queued; }
             }
@@ -1091,25 +1092,38 @@ impl App {
                 if let Some(sent) = composer {
                     let Some(root) = self.pstate.get_mut(&sent.key) else { return };
                     let Some(c) = root.composer_mut(sent.detail_for.as_deref(), &sent.row) else { return };
-                    if c.send_id != sent.send_id || c.sending.is_none() { return; }
-                    let queued = c.sending.take().is_some_and(|row| row["clear_on_submit"] == true);
-                    match &result {
-                        Ok(reply) => {
-                            if !queued && c.editor.string() == sent.text { c.editor.text.clear(); c.editor.cursor = 0; }
-                            c.notice = if queued { None } else { crate::ui_model::composer::reply_text(reply) };
-                            if queued { c.recovery = None; }
-                            if queued && self.message == format!("running {name}…") { self.message.clear(); }
-                            if self.message == "still sending…" || self.message == format!("running {name}…") {
-                                self.message = format!("{name}: {}", c.notice.as_deref().unwrap_or("done"));
-                            }
-                        }
-                        Err(e) => {
-                            c.notice = if queued { None } else { Some(if matches!(e.kind(), "disconnected" | "timeout" | "io") {
-                                format!("{COMPOSER_UNKNOWN}: {e}")
-                            } else { e.to_string() }) };
-                            self.message = if queued { "Check the message queue; nothing resent. Use composer recover to edit the submitted text.".into() }
-                                else { format!("{name}: {}", c.notice.as_deref().unwrap_or("")) };
+                    if sent.queued {
+                        if !c.recoveries.iter().any(|r| r.id == sent.send_id) { return; }
+                        let admitted = result.is_ok() || result.as_ref().err().and_then(|error| error.data.as_ref())
+                            .and_then(|data| data["queue_entry"].as_str()).is_some();
+                        c.settle_send(sent.send_id, admitted);
+                        c.notice = None;
+                        // Every reply settles its own recovery, even when newer submissions exist.
+                        if c.send_id != sent.send_id { return; }
+                        c.sending = None;
+                        if result.is_err() {
+                            self.message = "Check the message queue; nothing resent. Composer recover lists unconfirmed submissions.".into();
                             return;
+                        }
+                        if self.message == format!("running {name}…") { self.message.clear(); }
+                    } else {
+                        if c.send_id != sent.send_id || c.sending.is_none() { return; }
+                        c.sending = None;
+                        match &result {
+                            Ok(reply) => {
+                                if c.editor.string() == sent.text { c.editor.text.clear(); c.editor.cursor = 0; }
+                                c.notice = crate::ui_model::composer::reply_text(reply);
+                                if self.message == "still sending…" || self.message == format!("running {name}…") {
+                                    self.message = format!("{name}: {}", c.notice.as_deref().unwrap_or("done"));
+                                }
+                            }
+                            Err(e) => {
+                                c.notice = Some(if matches!(e.kind(), "disconnected" | "timeout" | "io") {
+                                    format!("{COMPOSER_UNKNOWN}: {e}")
+                                } else { e.to_string() });
+                                self.message = format!("{name}: {}", c.notice.as_deref().unwrap_or(""));
+                                return;
+                            }
                         }
                     }
                 }
@@ -1843,8 +1857,8 @@ impl App {
         if c.blocked() { self.message = "still sending…".into(); return; }
         self.next_composer_send += 1;
         c.send_id = self.next_composer_send;
-        c.begin_send(item);
-        let sent = ComposerSend { key: key.into(), row: id.into(), text: args["text"].as_str().unwrap_or("").into(), send_id: c.send_id, detail_for };
+        if let Err(message) = c.begin_send(item) { self.message = message.into(); return; }
+        let sent = ComposerSend { key: key.into(), row: id.into(), text: args["text"].as_str().unwrap_or("").into(), send_id: c.send_id, detail_for, queued: item["clear_on_submit"] == true };
         let mut ctx = ctx;
         if let Some(context) = ctx.as_object_mut() { context.remove("send_id"); }
         if let Some(id) = crate::send_timing::new_send_id() { ctx["send_id"] = json!(id); }
@@ -1855,7 +1869,7 @@ impl App {
     /// `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local).
     fn composer_command(&mut self, args: &Value, ctx: &Value) {
         let key = args["panel"].as_str().or_else(|| ctx["panel"].as_str()).or_else(|| self.leaves.get(self.focus).map(String::as_str)).unwrap_or("").to_string();
-        let view = ctx["panel_view"].as_str().unwrap_or(&key).to_string();
+        let view = if args["panel"].is_string() { key.clone() } else { ctx["panel_view"].as_str().unwrap_or(&key).to_string() };
         let value = self.panel_value(&view);
         let mut root = self.pstate.get(&key).cloned().unwrap_or_default();
         let detail = root.detail_focus.then(|| panel::selected_detail(&value, &root)).flatten();
@@ -1875,12 +1889,34 @@ impl App {
         comp.notice = None;
         for (k, v) in args["set"].as_object().into_iter().flatten() { comp.values.insert(k.clone(), v.clone()); }
         let mut send = None;
+        let mut recovery_menu = None;
+        let mut focus_target = false;
         match args["action"].as_str().unwrap_or("focus") {
+            "forget" => {
+                let submission = args["submission"].as_u64();
+                comp.recoveries.retain(|r| Some(r.id) != submission);
+                self.message = "Local recovery copy removed; queued input was not cancelled".into();
+            }
             "edit" | "recover" => {
-                let text = if args["action"] == "recover" { comp.recovery.clone() } else { args["text"].as_str().map(String::from) };
-                match text.as_deref().ok_or("no submitted text retained").and_then(|text| comp.edit_text(text)) {
-                    Ok(()) => { st.sel = at; st.editing = Some(id.clone()); st.chip = 0; }
-                    Err(message) => { self.message = message.into(); }
+                if args["action"] == "recover" && args["submission"].is_null() && comp.recoveries.len() > 1 {
+                    let items = comp.recoveries.iter().flat_map(|r| {
+                        let preview: String = r.text.replace('\n', " ").chars().take(70).collect();
+                        [json!({"label":format!("Edit {} submission · {preview}", if r.pending {"pending"} else {"unconfirmed"}),
+                                "command":"client.composer","args":{"panel":key,"row":id,"action":"recover","submission":r.id}}),
+                         json!({"label":"Remove local recovery copy (does not cancel a send)","command":"client.composer",
+                                "args":{"panel":key,"row":id,"action":"forget","submission":r.id}})]
+                    }).map(|item| Item::from_entry(&item)).collect();
+                    recovery_menu = Some(items);
+                } else {
+                    let recovery = match args["submission"].as_u64() {
+                        Some(submission) => comp.recoveries.iter().find(|r| r.id == submission),
+                        None => comp.recoveries.first(),
+                    };
+                    let text = if args["action"] == "recover" { recovery.map(|r| r.text.clone()) } else { args["text"].as_str().map(String::from) };
+                    match text.as_deref().ok_or("no submitted text retained").and_then(|text| comp.edit_text(text)) {
+                        Ok(()) => { st.sel = at; st.editing = Some(id.clone()); st.chip = 0; focus_target = true; }
+                        Err(message) => { self.message = message.into(); }
+                    }
                 }
             }
             "set" => { if let Some(arg) = args["arg"].as_str() { comp.values.insert(arg.into(), args["value"].clone()); } }
@@ -1890,6 +1926,10 @@ impl App {
         let owner = in_detail.then(|| root.detail_for.clone());
         if in_detail { root.detail = Some(Box::new(st)); } else { root = st; }
         self.pstate.insert(key.clone(), root);
+        if let Some(items) = recovery_menu {
+            self.open_over(Overlay::Menu {items,ctx:ctx.clone(),sel:0,at:Position::default(),query:String::new(),mouse:false});
+        }
+        if focus_target { self.pending_focus = Some(key.clone()); }
         if let Some(a) = send { self.send_composer(&key, &id, &item, a, ctx.clone(), owner); }
     }
 
@@ -7628,7 +7668,7 @@ mod tests {
         let (ar,aw)=tokio::io::split(a);let (br,bw)=tokio::io::split(b);
         let (client,_)=Peer::spawn(ar,aw);let (server,mut incoming)=Peer::spawn(br,bw);
         let (tx,mut rx)=mpsc::unbounded_channel();let mut app=App::new(client.clone(),tx);
-        let sent=ComposerSend {key:"fixture".into(),row:"compose".into(),text:"private fixture draft".into(),send_id:1,detail_for:None};
+        let sent=ComposerSend {key:"fixture".into(),row:"compose".into(),text:"private fixture draft".into(),send_id:1,detail_for:None,queued:false};
         let started=std::time::Instant::now();
         app.invoke_then("fixture.send",json!({"text":"private fixture draft","context":{"send_id":"d:00000000000000000000000000000001"}}),Some(sent));
         let completed=tokio::time::timeout(std::time::Duration::from_secs(30),async {
@@ -7645,6 +7685,55 @@ mod tests {
         assert!(completed.expect("bounded slow composer workflow expired").is_ok());
         assert!(started.elapsed()>std::time::Duration::from_secs(1));
         assert!(crate::send_timing::unit_global_client_sink_disabled());
+    }
+
+    #[tokio::test]
+    async fn crowded_pinned_statuses_keep_the_composer_and_controls_visible() {
+        let (mut app,_) = app();
+        let mut items:Vec<Value>=(0..12).map(|n|json!({"text":format!("Delivered {n}")})).collect();
+        items.extend([json!({"text":"6 more queued","pin":"bottom"}),json!({"text":"Queued A","pin":"bottom"}),
+            json!({"text":"Queued B","pin":"bottom"}),json!({"type":"composer","id":"c","pin":"bottom","placeholder":"Message human","command":"fixture.queue"})]);
+        app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":items}}}}));
+        app.leaves=vec!["p".into()];
+        let buffer=draw_test_panel(&mut app);
+        let text:String=buffer.content.iter().map(|cell|cell.symbol()).collect();
+        assert!(text.contains("Message human"),"{text}");assert!(text.contains("Send"),"{text}");
+        assert!(!app.hit.panels["p"].composers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn explicit_edit_uses_the_target_content_limit_and_lifetime() {
+        for maximum in [None,Some(3),Some(32)] {
+            let (mut app,_) = app();
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[{"type":"composer","id":"c","max_bytes":65536}]}}}}));
+            if let Some(maximum)=maximum {app.ws.entries.insert("view/q".into(),json!({"kind":"panel","items":[{"type":"composer","id":"c","max_bytes":maximum}]}));}
+            app.composer_command(&json!({"panel":"q","row":"c","action":"edit","text":"four"}),&json!({"panel_view":"p"}));
+            if maximum.is_none() {assert!(!app.pstate.contains_key("q"));}
+            else {assert_eq!(app.pstate["q"].composers["c"].editor.string(),if maximum==Some(3){""}else{"four"});}
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_replies_settle_their_own_recoveries_in_both_orders() {
+        for reverse in [false,true] {
+            let (mut app,_) = app();
+            let row=json!({"type":"composer","id":"c","command":"fixture.queue","clear_on_submit":true});
+            app.load(&json!({"epoch":"e","seq":1,"entries":{"view/p":{"value":{"kind":"panel","items":[row]}}}}));
+            app.composer_command(&json!({"panel":"p"}),&json!({}));
+            let c=app.pstate.get_mut("p").unwrap().composers.get_mut("c").unwrap();
+            c.send_id=1;c.editor.insert("A");c.begin_send(&row).unwrap();
+            c.send_id=2;c.editor.insert("B");c.begin_send(&row).unwrap();
+            for id in if reverse {[2,1]}else{[1,2]} {
+                let result=if id==1 {Err(crate::rpc::RpcError::new("overloaded","not admitted"))}else{Ok(json!({"outcome":"recorded"}))};
+                app.on_msg(Msg::CommandReply {connection:app.connection,name:"fixture.queue".into(),ctx:json!({}),
+                    composer:Some(ComposerSend {key:"p".into(),row:"c".into(),text:if id==1{"A"}else{"B"}.into(),send_id:id,detail_for:None,queued:true}),result});
+            }
+            let c=&app.pstate["p"].composers["c"];
+            assert_eq!(c.recoveries.len(),1);assert_eq!(c.recoveries[0].text,"A");assert!(!c.recoveries[0].pending);
+            app.composer_command(&json!({"panel":"p","row":"c","action":"recover","submission":1}),&json!({}));
+            assert_eq!(app.pstate["p"].composers["c"].editor.string(),"A");
+            assert!(app.command_submissions.is_empty());
+        }
     }
 
     #[tokio::test]

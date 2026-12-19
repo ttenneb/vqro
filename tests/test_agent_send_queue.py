@@ -97,26 +97,28 @@ class SendQueueTests(unittest.TestCase):
         row = self.queue()[0]
         self.assertIn('Choose how', row['text'])
         self.assertFalse(any(m == 'resource.invoke' for m, _ in self.core.calls))
-        self.core.handlers['agents.send_choose']({'resource': 'r2', 'delivery': delivery, 'mode': 'boundary'})
+        choice = next(action for action in row['actions'] if action.get('args', {}).get('mode') == 'boundary')['args']
+        self.core.handlers['agents.send_choose'](choice)
         self.assertEqual(len(self.queue()), 1)
         native = [a for m, a in self.core.calls if m == 'resource.invoke']
         self.assertEqual(native[0]['args']['delivery'], delivery)
         with self.assertRaises(VqroError):
             self.core.handlers['agents.send_choose']({'resource': 'r2', 'delivery': delivery, 'mode': 'boundary'})
 
-    def test_recovery_is_display_only_and_wrong_epoch_cannot_settle(self):
+    def test_restart_discards_live_ledger_and_discloses_the_gap_without_replay(self):
         reply = self.agents.compose(self.args())
         saved = copy.deepcopy(self.core.live)
         from agents import Agents
         self.core.calls.clear()
         recovered = Agents(self.core)
         self.assertFalse(any(m == 'resource.invoke' for m, _ in self.core.calls))
-        self.assertIn('Outcome unknown', self.queue()[0]['text'])
-        self.assertEqual(self.queue()[0]['id'], 'send:' + reply['delivery'])
-        self.assertTrue(saved)
+        self.assertEqual(self.queue(), [])
+        self.assertIn(reply['delivery'], str(saved))
+        self.assertTrue(any(row.get('text') == 'earlier sends before the restart are not shown'
+                            for row in self.core.live['agents-r2']['items']))
         self.resource['data']['agent']['epoch'] = 'e2'
         recovered.publish_panel(self.resource)
-        self.assertNotIn('Delivered', self.queue()[0]['text'])
+        self.assertEqual(self.queue(), [])
 
     def test_correlated_native_item_is_insertion_evidence_but_similar_text_is_not(self):
         reply = self.agents.compose(self.args())
@@ -129,6 +131,12 @@ class SendQueueTests(unittest.TestCase):
             'value': {'position': 1, 'role': 'user', 'final': True, 'delivery': delivery,
                       'content': [{'type': 'text', 'text': 'private queue fixture'}]}}))
         self.assertEqual(self.queue()[0]['text'], 'Delivered')
+
+    def test_completed_receipt_is_stronger_delivery_evidence(self):
+        reply = self.agents.compose(self.args())
+        self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'receipt', 'id': reply['delivery'], 'rev': 1,
+            'value': {'delivery': reply['delivery'], 'stage': 'completed'}}))
+        self.assertIn('Delivered', self.queue()[0]['text'])
 
     def test_unknown_retry_requires_explicit_duplicate_warning_confirmation(self):
         original = self.core.call

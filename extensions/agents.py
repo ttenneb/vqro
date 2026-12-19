@@ -760,6 +760,7 @@ class Agents:
         # bug still fails them); logged: the last failure logged per (agent, step), to log each distinct one once.
         self.strict, self.logged, self.log_lock = bool(getattr(ext, "strict_render", False)), {}, threading.Lock()
         self.open_requests = set()
+        self.open_send_queues = set()
         self.compose_refusals = {}  # rid -> bounded command name + inventory/caps fence, never draft/arguments
         self.open_children = {}  # parent resource -> selected native child scope (read-only popup)
         self.open_settings = set()
@@ -793,6 +794,7 @@ class Agents:
                                 ("command", self.command, "Run an agent command (args: name, text?)"),
                                 ("send", self.send, 'Send literal data in a declared delivery mode (args: resource, mode?, text?; omitted mode opens chooser; inspect caps first). Example: {"resource":"r2","mode":"start","text":"Hello"}'),
                                 ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
+                                ("send_queue", self.show_send_queue, "Show retained message submissions and their current outcomes"),
                                 ("send_retry", self.send_retry, "Explicitly send retained text again (a new delivery)"),
                                 ("send_edit", self.send_edit, "Copy retained submission into the input without sending"),
                                 ("send_choose", self.send_choose, "Choose a retained submission's native delivery mode"),
@@ -883,6 +885,7 @@ class Agents:
     def sync_conversations(self):
         """Follow the resources: a conversation for every agent with an item stream; a gone agent's is dropped, an
         unavailable one's stream is closed but its last state is kept (shown as stale)."""
+        self.open_send_queues.intersection_update(self.ext.resources)
         for r in list(self.ext.resources.values()):
             if self.streams_items(r):
                 bounds = self.provider_caps(r)["items.stream"]
@@ -1293,7 +1296,7 @@ class Agents:
         """Pinned under the conversation (feature `pin`; otherwise simply last): what the runtime holds, what waits
         for you, the composer. The facts line follows."""
         rid, name = r["id"], plain(str(r.get("name") or r["id"]))
-        rows = self.send_queue.rows(rid, self.modes(r))
+        rows = self.send_queue.rows(rid, self.modes(r), section='pinned')
         queue = agent_facts(r).get("queue")
         if isinstance(queue, list) and queue:  # null: the runtime doesn't show its queue; nothing claimed
             held = [q for q in queue[:64] if isinstance(q, dict)]
@@ -1980,7 +1983,7 @@ class Agents:
         if queued is not None:
             with self.lock:
                 if not self.send_queue.matches(queued, r):
-                    raise VqroError('target session changed before dispatch; nothing sent', 'stale')
+                    raise VqroError('not sent: the agent changed', 'stale')
                 queued['mode'] = mode
         native = {**self.v0_args(r), "mode": mode, "content": [{"type": "text", "text": text}],
                   "delivery": timing.delivery, "correlation": timing.correlation,
@@ -2062,11 +2065,18 @@ class Agents:
             with timing.stage('inventory'):
                 r = self.agent(args, inspect=True)
             with timing.held(self.lock):
-                before = dict(self.send_queue.pruned)
-                record = self.send_queue.admit(r, args.get('text'), args.get('mode'))
-                for rid, count in self.send_queue.pruned.items():
-                    if count != before.get(rid) and rid != r['id'] and rid in self.ext.resources:
+                target = args.get('_input_panel') or context_fields(args).get('view') or view(r['id'])
+                record = self.send_queue.admit(r, args.get('text'), args.get('mode'), panel=target)
+                for rid in self.send_queue.pruned_resources:
+                    if rid != r['id'] and rid in self.ext.resources:
                         self.publish_panel(self.ext.resources[rid])
+                self.send_queue.pruned_resources.clear()
+                if args.get('_choose') is True:
+                    self.send_queue.update(record, 'choosing')
+                    self.queue_mode_picker(r, record)
+                    self.publish_panel(r)
+                    return {'delivery': record['delivery'], 'outcome': 'recorded',
+                            'client': {'popup': {'view': 'agents-send-' + r['id']}}}
                 self.publish_panel(r)
             return self.compose_record(args, r, record, _timing=timing)
 
@@ -2083,11 +2093,11 @@ class Agents:
                         # Existing chooser is rewritten to settle this same entry, not create an untracked send.
                         self.queue_mode_picker(r, record)
                     else:
-                        if operation:
-                            record['operation'] = operation
+                        operation_ok = not operation or self.send_queue.set_operation(record, operation)
                         stage = receipt.get('stage') or ('rejected' if result.get('outcome') == 'rejected' else
                                 'admitted' if result.get('outcome') in ('accepted', 'observed') else 'dispatched')
-                        self.send_queue.update(record, stage, (result.get('error') or {}).get('message'))
+                        if operation_ok:
+                            self.send_queue.update(record, stage, (result.get('error') or {}).get('message'))
             except VqroError as error:
                 with self.lock:
                     self.send_queue.update(record, 'unknown' if error.kind in
@@ -2106,16 +2116,39 @@ class Agents:
                     **({'client': result['client']} if 'client' in result else {})}
 
     def queue_mode_picker(self, r, record):
+        revision = caps(r).get('rev')
+        record['choice_caps_rev'] = revision if type(revision) is int and 0 <= revision < 2 ** 64 else None
         items = [{'text': 'Choose how this queued message joins the agent’s work:'}]
         items += [{'text': mode_label(mode, descriptor), 'command': 'agents.send_choose',
-                   'args': {'resource': r['id'], 'delivery': record['delivery'], 'mode': mode}}
+                   'args': {'resource': r['id'], 'delivery': record['delivery'], 'mode': mode,
+                            'caps_rev': record['choice_caps_rev']}}
                   for mode, descriptor in self.modes(r).items()]
         self.ext.publish('agents-send-' + r['id'], selected_panel({'title': 'Choose delivery', 'items': items}))
 
-    def queued_submission(self, args):
+    def queue_panel(self, r):
+        return selected_panel({'title': 'Message queue · ' + label(r.get('name') or r['id']),
+                               'items': [{'type': 'text', 'style': 'dim', 'text': 'earlier sends before the restart are not shown'},
+                                         *self.send_queue.rows(r['id'], self.modes(r))]})
+
+    def show_send_queue(self, args):
+        self.ext.fresh()
         r = self.agent(args, inspect=True)
         with self.lock:
-            record = self.send_queue.get(r['id'], args.get('delivery'))
+            self.open_send_queues.add(r['id'])
+            self.ext.publish('agents-send-queue-' + r['id'], self.queue_panel(r))
+        return {'client': {'popup': {'view': 'agents-send-queue-' + r['id']}}}
+
+    def queued_submission(self, args):
+        with self.lock:
+            record = self.send_queue.get(args.get('resource'), args.get('delivery'))
+        r = self.agent(args, inspect=True)
+        if not self.send_queue.matches(record, r):
+            with self.lock:
+                self.send_queue.update(record, 'rejected', 'not sent: the agent changed')
+                old = self.ext.resources.get(record['resource'])
+                if old is not None:
+                    self.publish_panel(old)
+            raise VqroError('not sent: the agent changed', 'stale', data={'queue_entry': record['delivery']})
         return r, record
 
     def send_choose(self, args):
@@ -2124,6 +2157,10 @@ class Agents:
         with self.lock:
             if record['stage'] != 'choosing' or not self.send_queue.matches(record, r):
                 raise VqroError('submission changed or its session ended; nothing sent', 'conflict')
+            if args.get('caps_rev') != record.get('choice_caps_rev') or args.get('caps_rev') != caps(r).get('rev'):
+                self.queue_mode_picker(r, record)
+                self.publish_panel(r)
+                raise VqroError('delivery choices changed; choose again; nothing sent', 'stale', data={'queue_entry': record['delivery']})
             mode = args.get('mode')
             if mode not in self.modes(r):
                 raise VqroError('delivery mode changed; nothing sent', 'stale')
@@ -2147,16 +2184,21 @@ class Agents:
                      'args': {'resource': r['id'], 'delivery': record['delivery'], 'confirm': True}}]})
                 return {'client': {'popup': {'view': 'agents-retry-' + r['id']}}}
             text, mode = record['text'], record['mode']
+            changed = record.get('caps_rev') != caps(r).get('rev')
         stamp, _, _, epoch, _ = self.invocation_inventory(r)
         return self.compose({'resource': r['id'], 'text': text, 'mode': mode, 'caps_rev': caps(r).get('rev'),
-                             'inventory_rev': stamp, 'inventory_epoch': epoch})
+                             'inventory_rev': stamp, 'inventory_epoch': epoch, '_choose': changed,
+                             '_input_panel': record['panel']})
 
     def send_edit(self, args):
         r, record = self.queued_submission(args)
         if record['stage'] not in ('rejected', 'unknown', 'choosing', 'cancelled'):
             raise VqroError('this submission is not editable; nothing sent', 'conflict')
-        target = context_fields(args).get('view') or view(r['id'])
-        return {'client': {'composer': {'panel': target, 'row': 'compose', 'action': 'edit', 'text': record['text']}}}
+        target = record['panel']
+        binding = (self.ext.vqro.call('workspace.get', {'key': 'view/' + target}) or {}).get('value') or {}
+        if binding.get('resource') != record['resource'] or binding.get('publication_paused') is True:
+            raise VqroError('the original input is no longer available; nothing sent', 'unavailable')
+        return {'client': {'composer': {'panel': target, 'row': record['composer'], 'action': 'edit', 'text': record['text']}}}
 
     def send_cancel(self, args):
         r, record = self.queued_submission(args)
@@ -2172,6 +2214,9 @@ class Agents:
             self.ext.fresh()
         with timing.stage("inventory"):
             r = self.agent(args, "send")
+            record = self.send_queue.records.get(timing.delivery)
+            if record is not None and not self.send_queue.matches(record, r):
+                raise VqroError('not sent: the agent changed', 'stale')
             stamp, commands, startup, epoch, ready = self.invocation_inventory(r)
             if args.get("caps_rev") != caps(r).get("rev") or args.get("inventory_rev") != stamp or args.get("inventory_epoch") != epoch:
                 raise VqroError("agent capabilities or customization inventory changed; review the message box again. Nothing sent.", "stale")
@@ -2227,6 +2272,9 @@ class Agents:
             self.ext.fresh()
         with timing.stage("inventory"):
             r = self.agent(args, "send")
+            record = self.send_queue.records.get(timing.delivery)
+            if record is not None and not self.send_queue.matches(record, r):
+                raise VqroError('not sent: the agent changed', 'stale')
         text, mode = args.get("text"), args.get("mode")
         if mode is None:
             return self.choose_mode(r, text if isinstance(text, str) and text.strip() else None)
@@ -2655,10 +2703,13 @@ class Agents:
             items.append({"type": "text", "text": "Pending requests: "+(str(len(requests)) if isinstance(requests, list) else "unknown")})
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
-        content['send_queue'] = self.send_queue.export(r['id'])
-        content['send_queue_pruned'] = self.send_queue.pruned.get(r['id'], 0)
+        content['items'].insert(0, {'id': 'send-history-gap', 'type': 'text', 'style': 'dim',
+                                    'text': 'earlier sends before the restart are not shown'})
+        settled = self.send_queue.rows(r['id'], self.modes(r), section='settled')
+        first_pin = next((i for i, row in enumerate(content['items']) if row.get('pin') == 'bottom'), len(content['items']))
+        content['items'][first_pin:first_pin] = settled
         if conversation is None:
-            content['items'].extend(self.send_queue.rows(r['id'], self.modes(r)))
+            content['items'].extend(self.send_queue.rows(r['id'], self.modes(r), section='pinned'))
         if conversation is None:
             # Waiting is agent state, not a transcript feature; keep it visible
             # for runtimes without an item stream or with an embedded view too.
@@ -2784,7 +2835,7 @@ class Agents:
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
             for popup, title in (("stop", "Stop agent"), ("requests", "Pending requests"), ("settings", "Agent settings"),
-                                 ("send", "Send to agent"), ("pane", "Agent pane"), ("tools", "Tools"), ("thinking", "Thinking"), ("children", "Child agent"),
+                                 ("send", "Send to agent"), ("retry", "Send again?"), ("send-queue", "Message queue"), ("pane", "Agent pane"), ("tools", "Tools"), ("thinking", "Thinking"), ("children", "Child agent"),
                                  *(("startup-" + category, "Start-up · " + title) for category, title in
                                    {"identity": "Identity", **agent_transcript.STARTUP_CATEGORIES}.items())):
                 entries[f"view/agents-{popup}-{rid}"] = {"kind": "panel", "title": f"{title} {rid}", "items": [
@@ -2885,6 +2936,8 @@ class Agents:
                     if self.published_aliases.get(alias) != alias_content:
                         self.ext.publish(alias, alias_content)
                         self.published_aliases[alias] = alias_content
+            if rid in self.open_send_queues:
+                self.ext.publish('agents-send-queue-' + rid, self.queue_panel(resource))
             if rid in self.open_children:
                 self.ext.publish("agents-children-" + rid, self.child_panel(resource, self.open_children[rid]))
             if rid in self.open_tools:

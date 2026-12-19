@@ -170,6 +170,22 @@ def _shown(items, prefix, features):
     return [pair for i, item in enumerate(items) if isinstance(item, dict) for pair in expand(item, f"{prefix}{i}", features)]
 
 
+def declared_composers(value, features=BASE_FEATURES):
+    """Declared input lifetime, independent of the selected page, filtering or folded children."""
+    result = {}
+    def walk(items, prefix=''):
+        for item, rid in _shown(items, prefix, features):
+            if kind(item) == 'composer':
+                result[rid] = item
+            walk(item.get('children') or [], rid + '/')
+    walk(value.get('toolbar') or [], 'toolbar/')
+    pages = value.get('pages')
+    for page in pages if isinstance(pages, list) else [value]:
+        if isinstance(page, dict):
+            walk(page.get('items') or [])
+    return result
+
+
 def _row_ok(item, f, chosen):
     """A row's own match: the text filter (lower case) and every chosen facet."""
     return (not f or _matches(item, f)) and all(has_facet(item, k, w) for k, w in chosen)

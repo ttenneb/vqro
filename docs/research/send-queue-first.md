@@ -21,15 +21,22 @@ Stages distinguish local Queued/sending, Sending/unconfirmed, Accepted/placement
 Delivered, command handling, context supply, explicit failure and Outcome unknown—not resent. Unknown future
 receipt stages remain unknown. There are at most 32 records and 256 KiB of ledger JSON globally; settled
 entries may be pruned to admit new input, unresolved records may not. Native transcript bodies are not
-repeated in the queue after exact delivery-linked insertion. The ledger lives in ordinary live publications;
-when retained after an extension restart, unresolved records recover as unknown with no dispatch. Core
-restart/history loss has no durable recovery or replay promise.
+repeated in the queue after exact delivery-linked insertion. Only the newest two unresolved entries remain pinned, with an ordinary command linking to the rest; settled
+entries are unpinned in the conversation flow. Renderers reserve the input's minimum box and controls even
+when earlier pinned content is clipped. Base chip fallbacks expose queue controls in text/OpenTUI too.
+Core teardown removes live publications, so a new extension activation starts a fresh ledger and plainly says
+"earlier sends before the restart are not shown". It never reconstructs or executes old input. No durable
+recovery or replay is promised. Mutable record growth and pruning metadata are included in the byte budget.
 
 Retry explicitly creates a fresh delivery of the retained text under current fences. Retrying unknown input
 first warns that it may run twice and requires a separate confirmation click. Busy auto keeps one unsent
 entry with explicit declared-mode choices; a choice consumes that entry once, cancellation sends nothing.
 Edit uses the generic client.composer reply hint to put text in an empty input only. A newer draft is never
-overwritten. Text, TUI and OpenTUI implement the same editing mechanism.
+overwritten. Text, TUI and OpenTUI implement the same editing mechanism, resolving explicit target panels'
+own declared inputs and limits. Each pending/unconfirmed client submission has its own bounded recovery
+identity (16 copies / 256 KiB per composer). Replies settle only their own identities, in either order; full
+recovery buffers refuse new submission without clearing its draft. Recover/forget are explicit local actions,
+not queue retries or cancellation. Removing a declared input retires its drafts/recoveries before same-id reuse.
 
 Evidence: `tests/test_agent_send_queue.py` exercises publication before native invocation using event barriers,
 unknown then late insertion, exact native-item correlation, explicit Retry/Edit, mode-choice single consumption,

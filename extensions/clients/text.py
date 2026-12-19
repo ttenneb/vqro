@@ -85,6 +85,9 @@ class TextClient:
             was = self.ws.load(snap)
             self.safe_mode_changed(self.ws.safe_mode, was)
             self.settle_window()
+            notices = self.reconcile_composers()
+        for notice in notices:
+            self.say(notice)
         return snap
 
     def on_message(self, method, params):
@@ -95,6 +98,9 @@ class TextClient:
             return None
         with self.lock:
             changes = self.ws.apply(params)
+            notices = self.reconcile_composers()
+        for notice in notices:
+            self.say(notice)
         for change, data in changes:
             if change == "resync":
                 self.resync()
@@ -414,16 +420,20 @@ class TextClient:
 
     # ---- running things -------------------------------------------------------------------------------------
 
-    def invoke(self, name, args, ctx):
-        """Run a command: client.* here, others through the core with `args.context`; then follow reply hints."""
+    def invoke(self, name, args, ctx, submission=None):
+        """Run a command and settle only its own admission recovery; never infer delivery."""
         if name.startswith("client."):
-            return self.client_command(name, args or {}, ctx)
+            result = self.client_command(name, args or {}, ctx)
+            self.settle_submission(submission, True)
+            return result
         args = dict(args) if isinstance(args, dict) else {}
         args["context"] = self.window.invocation_context(self.ws, ctx)
         try:
             reply = self.vqro.call("command.invoke", {"name": name, "args": args})
         except VqroError as e:
+            self.settle_submission(submission, isinstance((e.data or {}).get('queue_entry'), str))
             return [f"{name}: {e} ({e.kind})"]
+        self.settle_submission(submission, True)
         out = [f"{name}: done"]
         hints = (reply or {}).get("client") if isinstance(reply, dict) else None
         layout = model.reply_layout(name, reply)
@@ -461,28 +471,7 @@ class TextClient:
 
     def client_command(self, name, args, ctx):
         if name == 'client.composer':
-            target = args.get('panel') or ctx.get('panel') or self.shown
-            panel = self.panel_value(target) if target else {}
-            rows = model.rows(panel, features=FEATURES)
-            row = next((r for r in rows if r['item'].get('type') == 'composer'
-                        and (args.get('row') is None or r['id'] == args['row'])), None)
-            if row is None:
-                return ['no composer here']
-            key = (target, row['id'])
-            state = self.composers.setdefault(key, {'values': model.Composer(row['item']).values,
-                                                    'editor': model.Composer(row['item']).editor})
-            editor = state.setdefault('editor', model.Composer(row['item']).editor)
-            if args.get('action') in ('edit', 'recover'):
-                value = state.get('recovery') if args.get('action') == 'recover' else args.get('text')
-                if editor.string():
-                    return ['input already has a newer draft; keep or clear it first']
-                if not isinstance(value, str):
-                    return ['no submitted text retained']
-                if editor.insert(value) == 'refused':
-                    return ['text exceeds the input size limit']
-                self.shown = target
-                return ['draft ready in input (use do on its row to send): ' + editor.string()]
-            return ['composer action is not supported by this client']
+            return self.composer_command(args, ctx)
         if name == "client.quit":
             raise SystemExit(0)
         if name == "client.palette":
@@ -577,14 +566,85 @@ class TextClient:
             ctx = dict(ctx, panel=self.shown, panel_view=self.shown)
         return self.invoke(item["command"], args, ctx)
 
-    def composer(self, r):
-        """A composer row's client-local state (draft, control values), kept per view and row id until sent."""
-        key = (self.shown, r["id"])
+    def composer_state(self, target, row):
+        key = (target, row['id'])
         state = self.composers.get(key)
         if state is None:
-            c = model.Composer(r["item"])
-            state = self.composers[key] = {"values": c.values, "editor": c.editor}
+            c = model.Composer(row['item'])
+            state = self.composers[key] = {'values': c.values, 'editor': c.editor, 'recoveries': []}
         return state
+
+    def composer(self, r):
+        return self.composer_state(self.shown, r)
+
+    def reconcile_composers(self):
+        notices = []
+        declarations = {}
+        for key, state in list(self.composers.items()):
+            target, rid = key
+            if target not in declarations:
+                declarations[target] = (model.declared_composers(self.panel_value(target), FEATURES)
+                                        if self.kind_of(target) == 'panel' else {})
+            if rid in declarations[target]:
+                continue
+            if state.get('recoveries'):
+                notices.append(f'{target}: unconfirmed submitted text discarded (its input box closed)')
+            elif state['editor'].string():
+                notices.append(f'{target}: unsent draft discarded (its input box closed)')
+            del self.composers[key]
+        return notices
+
+    def settle_submission(self, submission, admitted):
+        if submission is None:
+            return
+        key, state, identity = submission
+        if self.composers.get(key) is not state:
+            return  # a retired/replaced input cannot settle the replacement's copies
+        if admitted:
+            state['recoveries'] = [r for r in state['recoveries'] if r['id'] != identity]
+        else:
+            for recovery in state['recoveries']:
+                if recovery['id'] == identity:
+                    recovery['pending'] = False
+
+    def composer_command(self, args, ctx):
+        target = args.get('panel') or ctx.get('panel') or self.shown
+        if not target or self.kind_of(target) != 'panel':
+            return ['no composer here']
+        declarations = model.declared_composers(self.panel_value(target), FEATURES)
+        rid = args.get('row') or next(iter(declarations), None)
+        if rid not in declarations:
+            return ['no composer here']
+        state = self.composer_state(target, {'id': rid, 'item': declarations[rid]})
+        editor, recoveries = state['editor'], state['recoveries']
+        action = args.get('action')
+        if action == 'forget':
+            state['recoveries'] = [r for r in recoveries if r['id'] != args.get('submission')]
+            return ['Local recovery copy removed; queued input was not cancelled', *self.view_lines(target)]
+        if action not in ('edit', 'recover'):
+            return ['composer action is not supported by this client']
+        if action == 'recover' and args.get('submission') is None and len(recoveries) > 1:
+            items = []
+            for recovery in recoveries:
+                common = {'panel': target, 'row': rid, 'submission': recovery['id']}
+                items += [{'text': 'Edit ' + ('pending' if recovery['pending'] else 'unconfirmed') + ' submission · '
+                                   + recovery['text'].replace('\n', ' ')[:70], 'command': 'client.composer',
+                           'args': dict(common, action='recover')},
+                          {'text': 'Remove local recovery copy (does not cancel a send)', 'command': 'client.composer',
+                           'args': dict(common, action='forget')}]
+            self.listed = model.rows({'items': items}, features=FEATURES)
+            return ['Submitted text may already be queued; Edit never sends. Use do <row>.',
+                    *[self.row_line(i, row) for i, row in enumerate(self.listed, 1)]]
+        recovery = (next((r for r in recoveries if r['id'] == args.get('submission')), None)
+                    if args.get('submission') is not None else next(iter(recoveries), None))
+        value = recovery['text'] if action == 'recover' and recovery else args.get('text') if action == 'edit' else None
+        if editor.string():
+            return ['input already has a newer draft; keep or clear it first']
+        if not isinstance(value, str):
+            return ['no submitted text retained']
+        if editor.insert(value) == 'refused':
+            return ['text exceeds the input size limit']
+        return ['draft ready in input (use do on its row to send): ' + editor.string(), *self.view_lines(target)]
 
     def compose(self, r, rest):
         """Send a composer row's text (with its controls' current values); nothing is sent without text."""
@@ -600,10 +660,17 @@ class TextClient:
         if not isinstance(item.get("command"), str):
             return ["this composer has no command"]
         ctx, args = self.ctx(), c.submit_args(item)
+        submission = None
         if item.get('clear_on_submit') is True:
-            state['recovery'] = c.editor.string()
+            copies = state['recoveries']
+            text = c.editor.string()
+            if len(copies) >= 16 or sum(len(r['text'].encode()) for r in copies) + len(text.encode()) > 256 * 1024:
+                return ['submitted recovery list is full; edit or remove a recovery first; nothing sent']
+            self._next_submission = getattr(self, '_next_submission', 0) + 1
+            copies.append({'id': self._next_submission, 'text': text, 'pending': True})
+            submission = ((self.shown, r['id']), state, self._next_submission)
             state['editor'] = model.Editor('', c.editor.max_bytes, 'C-Enter' if c.editor.submit_ctrl else 'Enter')
-        result = self.invoke(item["command"], args, ctx)
+        result = self.invoke(item["command"], args, ctx, submission)
         if item.get('clear_on_submit') is not True and result[:1] == [item['command'] + ': done']:
             state['editor'] = model.Editor('', c.editor.max_bytes, 'C-Enter' if c.editor.submit_ctrl else 'Enter')
         return result

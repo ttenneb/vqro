@@ -895,6 +895,62 @@ test("trailing Working follows output above the composer without disturbing manu
   draw(); expect(selected()).toBe("working:u");
 });
 
+test("two queue submissions retain each unconfirmed recovery in either reply order", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  for (const reverse of [false,true]) {
+    const a = new App({requestRender() {}} as any, {} as any, "unused");
+    const item = {type:"composer",id:"c",command:"fixture.queue",clear_on_submit:true};
+    a.ws.entries.set("view/p",{kind:"panel",items:[item]}); a.leaves=[{view:"p"}] as any;
+    a.composerCommand({panel:"p"},{});
+    const c=a.state("p").composers.get("c")!;
+    const replies:Array<{resolve:(value:any)=>void;reject:(error:any)=>void}>=[];
+    a.peer={closed:false,call:()=>new Promise((resolve,reject)=>replies.push({resolve,reject}))} as any;
+    c.editor.insert("A"); a.sendComposer("p",m.rows({items:[item]})[0],c,{});
+    c.editor.insert("B"); a.sendComposer("p",m.rows({items:[item]})[0],c,{});
+    const fail=()=>replies[0].reject(Object.assign(new Error("not admitted"),{kind:"overloaded"}));
+    const admit=()=>replies[1].resolve({outcome:"recorded",delivery:"B"});
+    if (reverse) {admit();await Promise.resolve();fail();} else {fail();await Promise.resolve();admit();}
+    await Promise.resolve();await Promise.resolve();
+    expect(c.recoveries.map(r=>r.text)).toEqual(["A"]);
+    a.composerCommand({panel:"p",row:"c",action:"recover",submission:c.recoveries[0].id},{});
+    expect(c.editor.string()).toBe("A");expect(replies.length).toBe(2);
+  }
+});
+
+test("explicit composer Edit uses the target panel content, limit and lifetime", async () => {
+  mockRenderer();
+  const { App } = await import("./app");
+  for (const target of [null,{type:"composer",id:"c",max_bytes:3},{type:"composer",id:"c",max_bytes:32}]) {
+    const a = new App({requestRender() {}} as any, {} as any, "unused");
+    a.ws.entries.set("view/p",{kind:"panel",items:[{type:"composer",id:"c",max_bytes:65536}]});
+    if (target) a.ws.entries.set("view/q",{kind:"panel",items:[target]});
+    a.leaves=[{view:"p"},{view:"q"}] as any;
+    a.composerCommand({panel:"q",row:"c",action:"edit",text:"four"},{panel_view:"p"});
+    if (!target) expect(a.state("q").composers.size).toBe(0);
+    else expect(a.state("q").composers.get("c")!.editor.string()).toBe(target.max_bytes===3 ? "" : "four");
+  }
+});
+
+test("crowded message statuses never hide the composer controls in a short pane", async () => {
+  mockRenderer();
+  const { App, Screen } = await import("./app");
+  const screen = new Screen({} as any, {});
+  const a = new App({requestRender() {}} as any, screen, "unused"); screen.app = a;
+  const settled = Array.from({length:12}, (_,i) => ({id:`settled-${i}`,text:`Delivered ${i}`}));
+  const panel = {kind:"panel",items:[...settled,
+    {id:"more",text:"6 more queued",pin:"bottom"},
+    {id:"send-a",text:"Queued A",pin:"bottom"}, {id:"send-b",text:"Queued B",pin:"bottom"},
+    {id:"compose",type:"composer",pin:"bottom",placeholder:"Message human",command:"fixture.queue"}]};
+  a.ws.entries.set("view/p",panel);
+  const leaf = {view:"p",rect:{x:0,y:0,w:80,h:12},inner:{x:1,y:1,w:78,h:10},path:[]};
+  a.leaves = [leaf as any];
+  const painted:string[]=[];
+  (screen as any).pane({drawText(text:string) {painted.push(text);},fillRect() {}},leaf,0);
+  expect(painted.some(text=>text.includes("Message human"))).toBe(true);
+  expect(painted.some(text=>text.includes("Send"))).toBe(true);
+});
+
 test("spinner tick is client-local and armed only for painted, uncovered glyphs", async () => {
   const { Spinner, labels } = await import("./spinner");
   let callback: (() => void) | null = null, scheduled = 0, canceled = 0, redraws = 0;

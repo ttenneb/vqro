@@ -1325,21 +1325,31 @@ export class Composer {
   editor: Editor;
   label: string;
   closedNotice(): string | null {
-    const outcome = this.sending ? "send outcome unknown" : this.editor.text.length ? "unsent draft discarded" : null;
+    const outcome = this.sending || this.recoveries.length ? "send outcome unknown" : this.editor.text.length ? "unsent draft discarded" : null;
     return outcome ? `${this.label}: ${outcome} (its input box closed)` : null;
   }
   /** Frozen row while its command awaits a reply. No edits or control changes during this interval. */
   sending: Json | null = null;
   sendId = 0;
   notice: string | null = null;
-  recovery: string | null = null;
+  recoveries: {id:number;text:string;pending:boolean}[] = [];
   blocked(): boolean { return this.sending != null && this.sending.clear_on_submit !== true; }
-  beginSend(row: Json) {
+  beginSend(row: Json): string | null {
+    const text = this.editor.string();
+    if (row.clear_on_submit === true && (this.recoveries.length >= 16 ||
+        this.recoveries.reduce((bytes,r)=>bytes+utf8(r.text),utf8(text)) > 256*1024)) {
+      return "submitted recovery list is full; edit or remove a recovery first; nothing sent";
+    }
     this.sending = structuredClone(row); this.notice = null;
     if (row.clear_on_submit === true) {
-      this.recovery = this.editor.string();
+      this.recoveries.push({id:this.sendId,text,pending:true});
       this.editor = new Editor("", this.editor.maxBytes, this.editor.submitCtrl ? "C-Enter" : "Enter");
     }
+    return null;
+  }
+  settleSend(id:number,admitted:boolean) {
+    if (admitted) this.recoveries = this.recoveries.filter(r=>r.id!==id);
+    else { const recovery=this.recoveries.find(r=>r.id===id); if (recovery) recovery.pending=false; }
   }
   editText(text: string): string | null {
     if (this.blocked()) return "still sending…";

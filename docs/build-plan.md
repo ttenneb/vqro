@@ -12,6 +12,19 @@ existing compact footer. All clients receive the same extension-authored content
 receipts or delivery semantics change. RED-first fake-core tests cover default omission, popup reachability,
 unknown/zero samples and unchanged activity indicators; opening details invokes no native operation.
 
+## Queue-first agent submissions (2026-12-19, candidate)
+
+The agents extension owns a bounded live delivery ledger, separate from native queues. Message-box Enter clears
+opted-in composers immediately; late exact evidence settles the same visible entry, never a restored draft or
+an automatic retry. Failed/unknown sends have explicit Retry/Edit; changed delivery choices require new consent.
+Each client keeps individually addressed, bounded pre-admission recovery copies, protects newer drafts and
+retires removed input identities. Settled rows scroll; a small unresolved presentation cannot displace the
+composer's minimum box/controls. Ordinary restart discloses the missing send history, without an outbox/replay.
+Binding, byte-growth, popup declaration, text-action/lifetime, two-reply-order and short-pane regressions were
+added after independent source review. Targeted Python/OpenTUI tests pass; final Rust/QUICK and re-review are
+pending. The separate adapter change makes native writer admission—not runtime acknowledgement—the compose
+reply boundary. Details: `docs/research/send-queue-first.md`. Not installed by this change.
+
 ## Easy tab groups (2026-12-19, candidate)
 
 Pane menu/`panes.make_group` wraps only the selected leaf, keeping its view/focus and spawning nothing.

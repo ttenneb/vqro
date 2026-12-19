@@ -27,6 +27,70 @@ PANEL = {"title": "Provides", "facets": [{"key": "kind", "label": "Show"}], "sor
 
 
 class TextPanels(unittest.TestCase):
+    def test_real_queue_actions_are_listed_and_activated_by_the_text_client(self):
+        from test_agent_send_queue import SendQueueTests
+        fixture = SendQueueTests(); fixture.setUp()
+        for stage, labels in [('rejected', ('Retry', 'Edit')), ('unknown', ('Retry', 'Edit')),
+                              ('choosing', ('Start', 'Boundary', 'Cancel', 'Edit'))]:
+            with self.subTest(stage=stage):
+                record = fixture.agents.send_queue.admit(fixture.resource, 'text action fixture', 'auto')
+                fixture.agents.send_queue.update(record, stage)
+                panel = fixture.agents.panel(fixture.resource)
+                c = client(panel)
+                lines = '\n'.join(c.view_lines('p'))
+                for label in labels:
+                    self.assertIn(label, lines)
+                chips = [(i, row) for i, row in enumerate(c.listed, 1) if row['item'].get('type') == 'chips'
+                         and any(chip.get('command', '').startswith('agents.send_') for chip in row['item'].get('chips', []))]
+                self.assertTrue(chips)
+                calls = []
+                c.invoke = lambda name, args, ctx: calls.append((name, args)) or ['activated']
+                number, _row = chips[-1]
+                self.assertEqual(c.handle(f'do {number}.1'), ['activated'])
+                self.assertTrue(calls[0][0].startswith('agents.send_'))
+
+    def test_submission_recovery_is_per_attempt_and_released_only_after_its_admission(self):
+        from vqro_ext import VqroError
+        panel = {'items': [{'type': 'composer', 'id': 'c', 'command': 'fixture.queue', 'clear_on_submit': True}]}
+        c = client(panel); c.view_lines('p'); c.ctx = lambda: {}
+        class Wire:
+            count = 0
+            def call(self, *_):
+                self.count += 1
+                if self.count == 1:
+                    raise VqroError('A not admitted', 'overloaded')
+                return {'outcome': 'recorded'}
+        c.vqro = Wire()
+        c.compose(c.listed[0], 'A'); c.compose(c.listed[0], 'B')
+        state = c.composers[('p', 'c')]
+        self.assertEqual([r['text'] for r in state['recoveries']], ['A'])
+        result = c.client_command('client.composer', {'panel': 'p', 'row': 'c', 'action': 'recover',
+                                                      'submission': state['recoveries'][0]['id']}, {})
+        self.assertIn('ready', ' '.join(result))
+        self.assertEqual(state['editor'].string(), 'A')
+
+    def test_input_removal_retires_text_draft_and_recovery_before_same_id_recreation(self):
+        import io
+        c = client({'items': [{'type': 'composer', 'id': 'c'}]})
+        c.out = io.StringIO(); c.settle_window = lambda: None
+        c.view_lines('p')
+        c.client_command('client.composer', {'panel': 'p', 'row': 'c', 'action': 'edit', 'text': 'old'}, {})
+        c.on_message('event', {'epoch': c.ws.epoch, 'seq': c.ws.seq + 1, 'type': 'entries',
+                               'data': {'changes': [{'key': 'view/p', 'value': None}]}})
+        self.assertNotIn(('p', 'c'), c.composers)
+        c.ws.entries['view/p'] = {'kind': 'panel', 'items': [{'type': 'composer', 'id': 'c'}]}
+        self.assertIn('ready', ' '.join(c.client_command('client.composer',
+            {'panel': 'p', 'row': 'c', 'action': 'edit', 'text': 'new'}, {})))
+        self.assertEqual(c.composers[('p', 'c')]['editor'].string(), 'new')
+
+    def test_cross_panel_edit_rebuilds_the_list_for_the_actual_target_input(self):
+        c = client({'items': [{'type': 'composer', 'id': 'p'}]})
+        c.ws.entries['view/q'] = {'kind': 'panel', 'items': [{'type': 'composer', 'id': 'q'}]}
+        c.view_lines('p')
+        c.client_command('client.composer', {'panel': 'q', 'row': 'q', 'action': 'edit', 'text': 'target'}, {})
+        self.assertEqual(c.shown, 'q')
+        self.assertEqual(c.listed[0]['id'], 'q')
+
     def test_queue_edit_preserves_a_newer_draft_and_clear_happens_before_invoke(self):
         panel = {'items': [{'type': 'composer', 'id': 'c', 'command': 'fixture.queue', 'clear_on_submit': True}]}
         c = client(panel)
