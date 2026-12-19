@@ -10,6 +10,14 @@ fn metadata_validation_rejects_content_before_worker_handoff() {
 }
 
 #[test]
+fn unknown_enum_text_is_not_retained_in_the_sdk_wire_queue() {
+    let input=json!({"kind":"message.send","stage":"SECRET-STAGE","error_kind":"SECRET-ERROR","parent":{"kind":"SECRET-KIND","id":"opaque","provenance":"SECRET-PROVENANCE"}});
+    let bytes=wire(input,Source::Client,Epoch::parse("0123456789abcdef0123456789abcdef").unwrap(),1).unwrap();
+    let raw=&bytes.bytes[..bytes.len];assert!(!String::from_utf8_lossy(raw).contains("SECRET"));
+    let value:Value=serde_json::from_slice(raw).unwrap();assert_eq!(value["stage"],"unknown");assert_eq!(value["parent"]["kind"],"unknown");
+}
+
+#[test]
 fn sdk_worker_handoff_is_bounded_and_blocked_peer_does_not_delay_offer() {
     let (entered,ready)=mpsc::channel();let (release,blocked)=mpsc::channel();
     let emitter=Emitter::test_worker(move |_|{entered.send(()).unwrap();let _=blocked.recv();true});

@@ -5,10 +5,14 @@ use std::{collections::VecDeque,path::PathBuf,sync::{Arc,Condvar,Mutex,Weak,atom
 const CAP:usize=4;
 #[derive(Clone,Copy)] struct Wire {bytes:[u8;MAX_LINE_BYTES],len:usize}
 fn wire(mut value:Value,source:Source,epoch:Epoch,seq:u64)->Result<Wire,&'static str> {
-    if !value.is_object()||!event_log::encoded_fits(&value,MAX_LINE_BYTES-1)||crate::limits::json_depth(&value,4).is_err() {return Err("invalid diagnostic");}
+    if !value.is_object()||crate::limits::json_depth(&value,4).is_err()||!event_log::encoded_fits(&value,MAX_LINE_BYTES-1) {return Err("invalid diagnostic");}
     value["source"]=json!(source.name());value["source_instance"]=json!(epoch.text());value["source_seq"]=json!(seq);value["ts_unix_ms"]=json!(event_log::now_ms());
     if value.get("level").is_none(){value["level"]=json!("info");}
-    Event::parse(&value)?;
+    let event=Event::parse(&value)?;
+    // Parsing is also the category redaction boundary, not just a shape check. Keep original
+    // opaque references for the core to hash, but never queue unknown enum/error text verbatim.
+    for (key,category) in [("stage",event.stage),("outcome",event.outcome),("error_kind",event.error_kind),("provenance",event.provenance)] {if let Some(category)=category {value[key]=json!(category);}}
+    if let Some(parent)=event.parent {value["parent"]["kind"]=json!(parent.kind);value["parent"]["provenance"]=json!(parent.provenance);}
     let bytes=serde_json::to_vec(&value).map_err(|_|"invalid diagnostic")?;
     if bytes.len()+1>MAX_LINE_BYTES{return Err("diagnostic cap");}
     let mut r=Wire{bytes:[0;MAX_LINE_BYTES],len:bytes.len()+1};r.bytes[..bytes.len()].copy_from_slice(&bytes);r.bytes[bytes.len()]=b'\n';Ok(r)
