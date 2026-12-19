@@ -187,6 +187,39 @@ class InvocationAttribution(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(0 < message['params']['deadline_ms'] <= 750 for message in calls), calls)
 
+    def test_scoped_budget_caps_reply_wait_and_cancellation_stops_later_steps(self):
+        from unittest.mock import patch
+        cancelled, waits = threading.Event(), []
+        def handler(method, args):
+            with vqro.budget(10.6, cancel=cancelled):
+                vqro.call('workspace.apply', {'ops': []})
+                cancelled.set()
+                vqro.call('command.invoke', {'name': 'must-not-dispatch'})
+        vqro, messages = self.vqro(handler)
+        original_send = vqro._send
+        def send(message):
+            if 'method' in message:
+                messages.append(message)
+            else:
+                original_send(message)
+        def reply(event, timeout=None):
+            waits.append(timeout)
+            slot = next(iter(vqro.waiting.values()))
+            slot[1] = {'result': {'ok': True}}
+            event.set()
+            return True
+        vqro._send = send
+        with patch('vqro_ext.time.monotonic', return_value=10.5), \
+             patch('vqro_ext.threading.Event.wait', autospec=True, side_effect=reply):
+            vqro._dispatch({'id': 100, 'method': 'command.invoke', '_received_at': 10.0,
+                           'params': {'invocation': 'proof', 'deadline_ms': 1250}})
+        self.assertEqual(len(waits), 1)
+        self.assertGreater(waits[0], 0)
+        self.assertLessEqual(waits[0], 0.10001)
+        self.assertEqual([message['method'] for message in messages if 'method' in message], ['workspace.apply'])
+        self.assertEqual(messages[-1]['error']['data']['reason'], 'callback_cancelled')
+        self.assertFalse(messages[-1]['error']['data']['sent'])
+
     def test_expired_callback_sends_no_nested_request(self):
         from unittest.mock import patch
         def handler(method, args):

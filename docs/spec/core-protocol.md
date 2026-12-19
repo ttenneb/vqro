@@ -1317,6 +1317,12 @@ Older clients/SDKs ignore unknown fields and older cores may omit it. The Python
 when omitted or outside that callback. An explicit `command_deadline(default_ms=30000)` assumes the documented
 older-core default when omitted, still anchored at receipt rather than after slow callback work; it cannot know an
 older core's custom/ancestor deadline. Event callbacks and detached threads do not inherit it.
+Python SDK RPC reply waits share the remaining callback budget; nested `command.invoke` and resource effects
+receive `deadline_ms` no greater than that remaining budget or their own requested deadline. Expired callbacks
+send no new requests. `Vqro.budget(local_deadline, cancel=event?)` can further shorten a thread's RPC scope (and
+cancel requests not yet sent), never extend its proof; detached work inherits neither budget nor authority.
+A sent effect cut short remains indeterminate and is never automatically replayed. A reply already received
+remains evidence even if worker scheduling consumes the last budget before it is examined.
 `caller`/`author` identify its immediate actual invoking connection; `actor` is that connection's known principal,
 `principal` its effective principal, and `initiator` its original logical invoker. `label` is diagnostic only;
 `invocation` is an opaque live callback proof. Extensions read context from this core envelope, never `args`.

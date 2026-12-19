@@ -15,6 +15,7 @@ them while the extension is off. Everything goes through the public core protoco
 """
 import base64
 import collections
+import contextlib
 import copy
 from vqro_extension_names import extension_backing, backing_extension_snapshot, projected_extension_key
 import json
@@ -252,6 +253,42 @@ class Vqro:
                 raise VqroError("request exceeds 4 MiB; not sent" if "method" in msg else "reply exceeds recovery envelope; handler may have already run", "too_large")
             self.sock.sendall(wire)
 
+    def _budget_deadline(self):
+        context = getattr(self, '_command_context', None)
+        values = [getattr(context, key, None) for key in ('deadline', 'budget_deadline')]
+        return min(value for value in values if value is not None) if any(value is not None for value in values) else None
+
+    def _budget_remaining(self, *, sent=False):
+        context = getattr(self, '_command_context', None)
+        cancelled = any(event.is_set() for event in getattr(context, 'budget_cancel', ()))
+        deadline = self._budget_deadline()
+        left = None if deadline is None else deadline - time.monotonic()
+        if cancelled or (left is not None and left <= 0):
+            raise VqroError('callback cancelled or budget expired; ' + ('outcome indeterminate' if sent else 'request not sent'),
+                            'unavailable' if cancelled else 'timeout',
+                            data={'outcome': 'indeterminate' if sent else 'rejected', 'sent': sent,
+                                  'reason': 'callback_cancelled' if cancelled else 'callback_budget_expired'})
+        return CALL_DEADLINE if left is None else min(CALL_DEADLINE, left)
+
+    @contextlib.contextmanager
+    def budget(self, deadline, *, cancel=None):
+        """Further limit this thread's RPC waits/dispatch, never extend its proof.
+
+        deadline is local monotonic time. An optional Event cancels requests not
+        yet sent; already-sent effects remain indeterminate, never replayed.
+        Detached threads do not inherit this scope or any caller authority.
+        """
+        context = self._command_context
+        previous_deadline = getattr(context, 'budget_deadline', None)
+        previous_cancel = getattr(context, 'budget_cancel', ())
+        context.budget_deadline = deadline if previous_deadline is None else min(previous_deadline, deadline)
+        context.budget_cancel = previous_cancel + ((cancel,) if cancel is not None else ())
+        try:
+            yield
+        finally:
+            context.budget_deadline = previous_deadline
+            context.budget_cancel = previous_cancel
+
     def call(self, method, params=None, on_result=None):
         """One request. While `patient` (extension startup), a TRANSIENT failure of a request that is
         safe to resend (reads, registrations, compare-and-set writes) is retried with jittered
@@ -262,7 +299,8 @@ class Vqro:
             try:
                 return self._call(method, params, on_result)
             except VqroError as e:
-                if e.kind not in TRANSIENT or not getattr(self, "patient", False) or not _resend_safe(method, params):
+                if (self._budget_deadline() is not None or e.kind not in TRANSIENT
+                        or not getattr(self, "patient", False) or not _resend_safe(method, params)):
                     raise
                 n += 1
                 delay = min(30.0, 0.5 * 2 ** n) * (0.5 + random.random())
@@ -291,6 +329,16 @@ class Vqro:
         if layout and method == "command.invoke" and isinstance(params, dict) and isinstance(params.get("args", {}), dict) \
                 and "context" not in (params.get("args") or {}):
             params = dict(params, args=dict(params.get("args") or {}, context={"layout": layout}))
+        remaining = self._budget_remaining()
+        if self._budget_deadline() is not None and method in ('command.invoke', 'resource.spawn', 'resource.kill',
+                'resource.invoke', 'resource.attach', 'resource.forget', 'resource.forget_cached') and isinstance(params, dict):
+            requested = params.get('deadline_ms', 30000)
+            if type(requested) is int and 1 <= requested <= 300000:
+                millis = int(remaining * 1000)
+                if millis < 1:
+                    raise VqroError('callback budget expired; request not sent', 'timeout',
+                                    data={'outcome': 'rejected', 'sent': False, 'reason': 'callback_budget_expired'})
+                params = dict(params, deadline_ms=min(requested, millis))
         ev = threading.Event()
         with self.lock:
             if len(self.waiting) >= MAX_PENDING:
@@ -300,7 +348,10 @@ class Vqro:
             slot = self.waiting[i] = [ev, None, on_result]
         try:
             self._send({"jsonrpc": "2.0", "id": i, "method": method, "params": params or {}})
-            if not ev.wait(CALL_DEADLINE):
+            # Receipt already observed is evidence, even if scheduling consumed
+            # the remaining budget meanwhile. Otherwise the wait shares the
+            # whole callback budget, not a fresh 60 seconds per nested call.
+            if not ev.is_set() and not ev.wait(self._budget_remaining(sent=True)):
                 raise VqroError("response deadline; outcome indeterminate, never resend automatically", "timeout")
             msg = slot[1]
             if "error" in msg:
@@ -495,6 +546,8 @@ class Vqro:
         previous_caller = getattr(context, "caller", None)
         previous_deadline = getattr(context, "deadline", None)
         previous_received_at = getattr(context, "received_at", None)
+        previous_budget = getattr(context, 'budget_deadline', None), getattr(context, 'budget_cancel', ())
+        context.budget_deadline, context.budget_cancel = None, ()
         params = msg.get("params") or {}
         command = msg.get("method") == "command.invoke" and isinstance(params, dict)
         context.invocation = params.get("invocation") if command else None
@@ -551,6 +604,7 @@ class Vqro:
             context.caller = previous_caller
             context.deadline = previous_deadline
             context.received_at = previous_received_at
+            context.budget_deadline, context.budget_cancel = previous_budget
 
 
 # Namespaces an activation's contribute() reconciles (owner-tagged entries only).
