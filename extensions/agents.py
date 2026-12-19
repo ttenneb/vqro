@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Runtime-neutral agent panels and native capability-driven controls. No launcher."""
+import base64
+import binascii
 import collections
 import copy
 import hashlib
@@ -15,7 +17,7 @@ from vqro_command_args import context_fields, required
 from vqro_ext import Extension, VqroError, views_in
 from vqro_display import label, plain
 from vqro_views import ended, unknown_since
-from vqro_items import ItemView
+from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
 import agent_work
@@ -381,13 +383,134 @@ INCOMPATIBLE_BACKOFF_S = (2.0, 10.0)  # waits after the 1st and 2nd identical re
 INCOMPATIBLE_STOP = len(INCOMPATIBLE_BACKOFF_S) + 1  # the 3rd identical rejection stops automatic reattaching
 
 
+class AgentItemView(ItemView):
+    """A bounded *display* window, not a complete inventory reconstruction.
+
+    The SDK still validates records, sequence and retained revisions. Only retention differs:
+    oldest timeline positions leave first, and updates to history no longer in the window
+    advance the display cursor without recreating that history. No evicted-id ledger grows
+    with session length. Non-timeline loss revokes native inventory readiness.
+    """
+    TIMELINE = frozenset(('message', 'tool', 'notice', 'receipt'))
+
+    def __init__(self, **bounds):
+        super().__init__(**bounds)
+        self.window = self._window()
+        self.pending_window = None
+
+    @staticmethod
+    def _window():
+        return {'dropped': 0, 'clipped': set(), 'inventory_complete': True}
+
+    @property
+    def dropped(self):
+        return self.window['dropped']
+
+    @property
+    def inventory_complete(self):
+        return self.window['inventory_complete']
+
+    def stream_ended(self):
+        super().stream_ended()
+        self.pending_window = None
+
+    def _store(self, entities, total, key, rev, value):
+        window = self.pending_window if self._pending is not None else self.window
+        window['clipped'].discard(key)
+        if encoded_size(value) > self.max_entity_bytes:
+            # Use the existing display-only part-note shape; never truncate action arguments.
+            size = encoded_size(value)
+            metadata = value if isinstance(value, dict) else {}
+            value = {field: metadata[field] for field in ('position', 'role', 'final', 'title', 'status') if field in metadata}
+            value['content'] = [{'type': 'text', '_display_note': True,
+                                 'text': f'Content too long to show in full ({size} bytes); body not shown (view limit).'}]
+            window['clipped'].add(key)
+            if key[0] not in self.TIMELINE:
+                window['inventory_complete'] = False
+        old = entities.get(key)
+        total += encoded_size(value) - (encoded_size(old[1]) if old else 0)
+        entities[key] = (rev, value)
+        while len(entities) > self.max_entities or total > self.max_entity_bytes:
+            def oldest(candidate):
+                kind, _ = candidate
+                body = entities[candidate][1]
+                position = body.get('position') if isinstance(body, dict) else None
+                return (kind not in self.TIMELINE, position if type(position) in (int, float) else 0)
+            victim = min(entities, key=oldest)
+            _, removed = entities.pop(victim)
+            total -= encoded_size(removed)
+            window['clipped'].discard(victim)
+            window['dropped'] += 1
+            if victim[0] not in self.TIMELINE:
+                window['inventory_complete'] = False
+        return total
+
+    @staticmethod
+    def _readable_append(r):
+        if type(r.get('base')) is not int or not isinstance(r.get('field'), str) or not r['field'].startswith('/'):
+            return False
+        if ('text' in r) == ('bytes' in r):
+            return False
+        if 'text' in r:
+            return isinstance(r['text'], str)
+        if not isinstance(r['bytes'], str):
+            return False
+        try:
+            base64.b64decode(r['bytes'], validate=True)
+            return True
+        except (binascii.Error, ValueError):
+            return False
+
+    def _apply(self, r):
+        # A display cursor may follow appends for deliberately evicted bodies. The SDK
+        # cannot validate an absent body/base, but framing, shape and sequence still must
+        # be readable. Retained, uncut entities always take the strict SDK path.
+        key = (r.get('kind'), r.get('id'))
+        valid_key = all(isinstance(part, str) for part in key)
+        current = self.entities.get(key) if valid_key else None
+        omitted = valid_key and (key in self.window['clipped'] or current is None and self.dropped)
+        if (r.get('op') == 'remove' and valid_key and current is None and self.dropped
+                and self._pending is None and self.epoch is not None
+                and type(r.get('seq')) is int and r['seq'] == self.seq + 1 and type(r.get('rev')) is int):
+            self.seq = r['seq']
+            self.records += 1
+            return None
+        if (r.get('op') == 'append' and self._pending is None and self.epoch is not None
+                and omitted and type(r.get('seq')) is int and r['seq'] == self.seq + 1
+                and type(r.get('rev')) is int):
+            if not self._readable_append(r):
+                return self._loss('bad_record')
+            if key[0] not in self.TIMELINE:
+                # Once this display cannot reconstruct a non-timeline body, it
+                # cannot witness complete native inventory on this attachment.
+                self.window['inventory_complete'] = False
+            if current is not None:
+                if current[0] != r['base']:
+                    return self._loss('stale_base')
+                self.entities[key] = (r['rev'], current[1])
+            self.seq = r['seq']
+            self.records += 1
+            return None
+        starts, snapshots = self.snapshot_starts, self.snapshots
+        result = super()._apply(r)
+        if self.snapshot_starts != starts:
+            self.pending_window = self._window()
+        if self.snapshots != snapshots:
+            self.window, self.pending_window = self.pending_window, None
+        if valid_key and r.get('op') == 'remove' and key not in self.entities:
+            self.window['clipped'].discard(key)
+        if (self.dropped or self.window['clipped']) and self.coverage == 'all_retained':
+            self.coverage = 'tail'
+        return result
+
+
 class Conversation:
     """One agent's item stream (agent-v0 section 4) and its reconstruction. The SDK calls the sink on its reader
     thread: it only feeds bytes and wakes the worker, never calls the core."""
 
     def __init__(self, rid, wake, bounds):
         self.rid, self.wake = rid, wake
-        self.view = ItemView(**bounds)
+        self.view = AgentItemView(**bounds)
         self.lock = threading.Lock()
         self.stream = None
         # Retained SDK display state is not proof that THIS attachment reconstructed valid inventory.
@@ -403,10 +526,6 @@ class Conversation:
         self.retry_scheduled = False  # one pending backoff timer at a time
         self.counted_generation = None  # the stream whose rejection was counted: one attempt per stream, however chunked
         self.declared = {}  # the provider's declared bounds this view was built from (shown when clamped)
-
-    @property
-    def too_big(self):
-        return bool(self.incompatible) and self.incompatible.get("kind") == "over_bound"
 
     def data(self, data, generation=None):
         with self.lock:
@@ -509,13 +628,7 @@ def incompatible_note(c):
     r = c.incompatible or (c.view.rejection or {})
     limits, kind = r.get("limits") or {}, r.get("kind")
     at = f" at seq {r['seq']}" if type(r.get("seq")) is int else ""
-    if kind == "over_bound":
-        declared = c.declared or {}
-        cause = (f"its history is larger than this view's limit ({limits.get('entities')} items, "
-                 f"{limits.get('entity_bytes')} bytes)" + (
-                     f"; the agent declares {declared.get('max_entities')} items, {declared.get('max_entity_bytes')} bytes"
-                     if c.clamped else ""))
-    elif kind == "oversize":
+    if kind == "oversize":
         cause = f"it sent a record larger than this view's limit of {limits.get('record_bytes')} bytes"
     elif r.get("unknown_op"):
         cause = f"it sent an unknown operation \"{label(str(r.get('op')), 64)}\"{at}, perhaps from a newer agent"
@@ -660,7 +773,7 @@ class Agents:
         declared = {k: bounds[f] for k, f in (("max_entities", "entities"), ("max_entity_bytes", "entity_bytes"))
                     if type(bounds.get(f)) is int and bounds[f] > 0}
         kept = {k: min(v, VIEW_MAX_ENTITIES if k == "max_entities" else VIEW_MAX_ENTITY_BYTES) for k, v in declared.items()}
-        return ItemView(**kept), kept != declared, declared
+        return AgentItemView(**kept), kept != declared, declared
 
     def renew(self, c, rid):
         """Allow attaching again with a view built from the current declaration (under c.lock)."""
@@ -741,8 +854,7 @@ class Agents:
                 c.retry_scheduled = False
                 old, c.stream = c.stream, None
                 # After lost records, start over from a fresh snapshot: simple, bounded, and right whatever the loss
-                # was (vqro_items keeps after() at the last record applied, but a snapshot also repairs an over-bound
-                # view).
+                # was (vqro_items keeps after() at the last record applied).
                 if old is not None:
                     c.view.stream_ended()
                     c.generation += 1
@@ -1179,9 +1291,9 @@ class Agents:
             notes = []
             if c.incompatible or c.rejections:
                 notes.append({"type": "text", "style": "warn", "text": incompatible_note(c)})
-            elif c.clamped:
-                notes.append({"type": "text", "style": "dim", "text": "This agent declares more history than this pane keeps; "
-                              "if it sends that much, the conversation stops updating and says so."})
+            if c.view.dropped:
+                notes.append({"type": "text", "style": "dim", "text":
+                              f"older history not shown: {c.view.dropped} items dropped to stay within the view limit"})
             if c.view.epoch is None:
                 return notes + [{"type": "text", "style": "dim", "text": "Loading the conversation…"}]
             if not self.view_ready(c, r):
@@ -1416,7 +1528,7 @@ class Agents:
         """One freshness predicate for native inventory and child display; caller holds the view lock."""
         epoch = c.view.epoch
         reported_epoch = agent_facts(r).get("epoch")
-        return bool(c.reconstruction_ready and epoch is not None and not c.view.broken
+        return bool(c.reconstruction_ready and c.view.inventory_complete and epoch is not None and not c.view.broken
                     and not c.view.snapshot_pending and c.stream is not None
                     and r.get("available") and r.get("state") == "live"
                     and (reported_epoch is None or reported_epoch == epoch))

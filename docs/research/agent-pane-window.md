@@ -1,0 +1,61 @@
+# Agent pane retention window (relay-86 part 1)
+
+## Cause and scope
+
+The intentional three-attempt stop comes from the Agents conversation's incompatible-stream handling.
+`ItemView._admit` rejects a put/append when either retained entity count or encoded entity bytes exceed its bounds;
+`Conversation.data` counts that rejection, and `incompatible_note` previously explained the eventual stop.
+This happens **before transcript rendering**: neither the 960 KiB transcript budget, its per-row bounds, nor the
+core's 1 MiB live-value cap can produce this `over_bound` stop path.
+
+The viewer clamps a producer's declaration to 4096 entities / 4 MiB. The current Rust Pi bridge declares and
+prunes to 512 entities / 512 KiB (`src/bin/vqro-bridge-pi/state.rs`, `ENTITY_COUNT`, `ENTITY_TOTAL`, `store`).
+The human's original rejection object was not supplied, so its precise count-versus-byte cap is **unverified**;
+no human session or live core was used to infer it. The tests below independently isolate both viewer caps.
+
+## Fix
+
+`AgentItemView` implements display retention above the strict SDK parser. It drops oldest timeline positions,
+retains non-timeline state ahead of history, and shows one updating counted omission note. Oversized bodies use
+the renderer's existing `_display_note` shape, not edited command arguments. No bounds are raised and no retry
+or timer is added. Updates to deliberately omitted bodies keep the contiguous display cursor following;
+malformed records, unknown operations and genuine sequence/revision gaps still use existing error handling.
+A windowed snapshot installs only at a valid end. Any loss of non-timeline inventory revokes native readiness.
+
+The SDK adds only a strict `_store` retention hook; its default rejection/cursor behavior and shared vectors are
+unchanged. This SDK touch requires the usual secondary review before merge.
+
+## Reproduction and evidence
+
+`tests/agent_pane_window.py` starts a private fake core with only Agents enabled and a credited fake bridge.
+It emits 6000 Pi-shaped message/tool entities, then four separately sequenced live messages. Its provider's
+8192-entity / 8 MiB declaration intentionally exceeds the viewer clamp; these are synthetic envelopes, **not**
+a claim that the normal Rust Pi bridge retains 6000 entities. A read-only public command callback fences batches
+so the fixture does not accidentally test a burst-induced `slow_consumer` gap instead of entity retention.
+
+To run, use a short, previously nonexistent private root, a built core, and an environment without inherited
+Herdr/VQRO connection state:
+
+```sh
+env -i HOME="$HOME" PATH="$PATH" python3 tests/agent_pane_window.py \
+  --vqro target/debug/vqro --root .run/window-bytes
+env -i HOME="$HOME" PATH="$PATH" python3 tests/agent_pane_window.py \
+  --vqro target/debug/vqro --root .run/window-count --body-bytes 300
+```
+
+For RED, save the predecessor's `extensions/agents.py` and pass `--agents-before FILE` to the identical fixture.
+Each root retains `receipt.json`, `last-panel.json`, `fixture.json`, and the private extension's rejection/stream-end
+facts when applicable. No real backend is started (`VQRO_HERDR` is false; HOME/runtime/socket/session are private).
+
+Observed RED:
+- 2048-byte bodies: `over_bound` with 1887 retained entities / 4192581 bytes; the **4194304-byte** cap fires next.
+- 300-byte bodies: `over_bound` at **4096 entities**, with only 1943373 bytes retained.
+- Both stop visibly after three attachments, without installing the oversized snapshot.
+
+Observed GREEN:
+- Both fixtures install the retained window and reach live fence 4 on **one attachment**, with exactly one counted
+  omission note. The large-body panel is 975903 encoded bytes, below the unchanged core live-value cap.
+- `tests/test_agent_window.py` covers snapshot/live count and byte pressure, positional order, oversized bodies,
+  appends/removes for omitted history, bounded clipping metadata, incomplete snapshots, native inventory loss,
+  tiny declarations, and malformed records/unknown operations/gaps.
+- Existing strict SDK vectors and genuine incompatible-stream stop tests remain in place.

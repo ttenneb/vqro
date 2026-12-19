@@ -1560,31 +1560,26 @@ class AgentPane(unittest.TestCase):
         self.assertEqual(queue["text"], "Messages · 1 held by Pi")
         self.assertEqual(queue["menu"][0]["command"], "agents.clear_queue")
 
-    def test_provider_bounds_are_clamped_and_an_overflowing_history_stops_instead_of_looping(self):
-        """Review P2-2: a provider's declaration is taken only up to the viewer's own ceiling."""
+    def test_provider_bounds_are_clamped_and_overflow_keeps_a_live_window(self):
         self.core.providers["items"]["capabilities"]["items.stream"] = {"entities": 10 ** 9, "entity_bytes": 10 ** 10}
         self.core.resources["r3"] = dict(self.core.resources["r2"], id="r3")
         self.agents.event("resource", {"id": "r3"})
         c = self.agents.conversations["r3"]
         self.assertEqual((c.view.max_entities, c.view.max_entity_bytes, c.clamped), (4096, 4 * 1024 * 1024, True))
         many = {("message", f"m{i}"): {"position": i, "role": "assistant", "content": text("x"), "final": True} for i in range(65)}
-        for attempt in range(3):  # the same overflowing snapshot on every reattach: back off twice, then stop
-            self.feed(snapshot(many))  # r2 keeps 64 entities: this snapshot overflows
-            self.assertIn("Incompatible stream", " ".join(self.texts()))
-            self.assertIn("64 items", " ".join(self.texts()), "the limit this view ran into")
-            self.assertIsNone(self.agents.conversations["r2"].stream, "the rejected stream is closed, not read on")
-            if attempt < 2:
-                self.assertEqual([round(d, 1) for d in self.elapse()], [(2.0, 10.0)[attempt]], "one delayed reattach, never a tight loop")
+        self.agents.flush_conversations()
         attaches = len(self.attaches())
-        self.assertIn("stopped updating", " ".join(self.texts()))
-        self.agents.flush_conversations()
-        self.assertEqual((len(self.attaches()), self.timers), (attaches, []), "no reattach loop")
-        self.assertIsNone(self.agents.conversations["r2"].stream)
-        self.assertIn("Show the agent again", " ".join(self.texts()))
-        self.core.handlers["agents.show"]({"resource": "r2"})  # what the advice says: it retries
-        self.agents.flush_conversations()
-        self.assertFalse(self.agents.conversations["r2"].too_big)
-        self.assertEqual(self.attaches()[-1], {"resource": "r2", "items": {}}, "a fresh attach")
+        self.feed(snapshot(many))
+        note = 'older history not shown: 1 items dropped to stay within the view limit'
+        self.assertEqual(self.texts().count(note), 1)
+        c = self.agents.conversations['r2']
+        stream = c.stream
+        self.assertEqual((len(c.view.entities), c.view.dropped), (64, 1))
+        self.feed(line({'op': 'put', 'seq': 1, 'kind': 'message', 'id': 'new', 'rev': 1,
+                        'value': {'position': 66, 'role': 'assistant', 'content': text('Still live'), 'final': True}}))
+        self.assertIn('Still live', self.texts())
+        self.assertEqual((len(self.attaches()), self.timers, c.stream, c.rejections), (attaches, [], stream, 0))
+        self.assertNotIn('stopped updating', ' '.join(self.texts()))
 
     def bad_record_storm(self, record, rounds=50):
         """The producer repeats the rejected record on every attach (agent-v0 section 4). Returns the attach cursors."""
@@ -1647,7 +1642,7 @@ class AgentPane(unittest.TestCase):
                         "field": "/content/0/text", "text": "?"}))  # ordinary loss (seq 7-8 missing): not incompatible
         self.assertEqual(len(self.attaches()), attaches + 1, "a data loss reattaches at once from a fresh snapshot")
 
-    def test_an_over_bound_report_names_the_limit_the_agent_declared(self):
+    def test_one_over_bound_body_is_disclosed_without_stopping(self):
         self.core.providers["items"]["capabilities"]["items.stream"] = {"entities": 64, "entity_bytes": 3000}
         self.core.resources["r4"] = dict(self.core.resources["r2"], id="r4")
         self.agents.event("resource", {"id": "r4"})
@@ -1655,11 +1650,12 @@ class AgentPane(unittest.TestCase):
         c = self.agents.conversations["r4"]
         c.data(snapshot({("message", "huge"): {"position": 1, "role": "assistant", "content": text("x" * 9000), "final": True}}))
         self.agents.flush_conversations()
-        self.assertIn("3000 bytes", agents_module.incompatible_note(c))
+        self.assertIn('too long to show in full', json.dumps(self.core.live['agents-r4']))
+        self.assertLessEqual(c.view.entity_bytes, 3000)
+        self.assertEqual((c.view.snapshots, c.rejections, c.incompatible), (1, 0, None))
 
     def test_a_change_in_the_declared_bounds_retries_a_stopped_conversation_with_the_new_limits(self):
-        """spike-panel-1 P2-2: the retry after a compatibility change runs with the NEW declaration, so the snapshot
-        that was over the old limits now installs."""
+        """An unreadable stream still stops; changing its declaration allows a fresh reconstruction."""
         self.core.providers["items"]["capabilities"]["items.stream"] = {"entities": 64, "entity_bytes": 3000}
         self.core.resources["r4"] = dict(self.core.resources["r2"], id="r4")
         self.agents.event("resource", {"id": "r4"})
@@ -1667,7 +1663,7 @@ class AgentPane(unittest.TestCase):
         big = snapshot({("message", "huge"): {"position": 1, "role": "assistant", "content": text("x" * 9000), "final": True}})
         for _ in range(3):
             c = self.agents.conversations["r4"]
-            self.core.sinks[c.stream].data(big)
+            self.core.sinks[c.stream].data(line({'op': 'put', 'seq': 1, 'kind': 'message'}))
             self.agents.flush_conversations()
             self.elapse()
         self.assertTrue(self.agents.conversations["r4"].incompatible)

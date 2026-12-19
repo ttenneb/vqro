@@ -174,6 +174,17 @@ class ItemView:
         total = max(0, total - (encoded_size(old[1]) if old else 0)) + size
         return total if total <= self.max_entity_bytes else None
 
+    def _store(self, entities, total, key, rev, value):
+        """Strict retention hook. Display-only subclasses may retain a disclosed window instead.
+
+        Return the retained byte total, or None to reject without changing state. The default
+        remains the loss-detecting SDK reconstruction used by protocol consumers.
+        """
+        total = self._admit(entities, total, key, value)
+        if total is not None:
+            entities[key] = (rev, value)
+        return total
+
     def _apply(self, r):
         op = r.get("op")
         if op == "notice":
@@ -206,12 +217,12 @@ class ItemView:
         if self._pending is not None:  # inside a snapshot: only puts without seq
             entities = self._pending[2]
             if op == "put" and valid_key and type(rev) is int and "seq" not in r and "value" in r:
-                total = self._admit(entities, self._pending[3], key, r["value"])  # a running total: linear
+                total = self._store(entities, self._pending[3], key, rev, r["value"])
                 if total is None:
                     self._error("over_bound")
                     self._overflow = True
                 else:
-                    entities[key], self._pending[3] = (rev, r["value"]), total
+                    self._pending[3] = total
             else:
                 self._error("out_of_snapshot")
             return None
@@ -233,10 +244,10 @@ class ItemView:
         # Validate the whole record before anything moves: a record that can't be applied is a loss (the view
         # breaks and after() stays at the last record applied, so a reattach replays from there), never skipped.
         if op == "put" and "value" in r:
-            total = self._admit(self.entities, self.entity_bytes, key, r["value"])
+            total = self._store(self.entities, self.entity_bytes, key, rev, r["value"])
             if total is None:
                 return self._loss("over_bound")
-            self.entity_bytes, self.entities[key] = total, (rev, r["value"])
+            self.entity_bytes = total
         elif op == "remove":
             old = self.entities.pop(key, None)
             if old is None:
@@ -265,10 +276,10 @@ class ItemView:
                     return self._loss("bad_record")
             else:
                 return self._loss("bad_record")
-            total = self._admit(self.entities, self.entity_bytes, key, candidate)  # encoded JSON bytes, escapes included
+            total = self._store(self.entities, self.entity_bytes, key, rev, candidate)  # JSON bytes, escapes included
             if total is None:
                 return self._loss("over_bound")
-            self.entity_bytes, self.entities[key] = total, (rev, candidate)
+            self.entity_bytes = total
         else:
             return self._loss("bad_record")
         self.seq = seq

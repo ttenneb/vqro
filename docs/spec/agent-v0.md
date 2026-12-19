@@ -728,6 +728,18 @@ A per-viewer credited stream of JSON records (core addition §9.1). P3 confirmed
   an unknown op may come from a newer producer. Do not automatically relax bounds, skip the record, advance
   the last-good cursor or install a partial snapshot to appear recovered. Repeated unchanged rejections are
   not progress; retry must wait through backoff or a compatibility change.
+- **Bounded display windows.** The bundled Agents pane is a display consumer, not a complete inventory replica.
+  Its declared-bound clamp remains 4096 entities / 4 MiB (or the producer's smaller declaration). Instead of
+  rejecting `over_bound`, it drops oldest timeline positions until the retained window fits, keeps following
+  contiguous live records, and shows one updating note: `older history not shown: N items dropped to stay within
+  the view limit`. A single entity larger than the byte bound loses its body with a display-only oversized-part
+  note; a declaration too small even for that note retains no entity. Appends/removes for omitted history advance
+  only the display cursor after structural/sequence validation, without retaining an unbounded omitted-id ledger.
+  Snapshot windows install only at a valid `end`; partial cuts never replace the installed display. Window loss is
+  `tail` coverage. Non-timeline entities are retained ahead of history; losing/cutting them revokes native inventory
+  readiness until a clean reconstruction. Malformed records/unknown operations still report incompatible stream
+  and stop after the existing bounded attempts. The strict SDK `ItemView` default is unchanged: protocol consumers
+  that need full reconstruction still reject overflow without advancing their last-good cursor.
 - **Coverage.** Adapters declare each snapshot's coverage: `all_retained` (every retained entity), `tail` (only
   recent history, including when native history is missing) or `state_only` (current state and pending requests,
   no timeline). `tail`/`state_only` is never shown as complete; current state and pending requests survive pruning.
