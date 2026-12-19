@@ -93,7 +93,7 @@ class Readiness(unittest.TestCase):
         with patch.object(e2e, 'identity', return_value=None):
             result = probe.ui_launch()
         self.assertEqual(result, {'outcome': 'observed', 'host': 'r1', 'agent': 'r2'})
-        self.assertEqual(frames, [('Start-up', 'Message Pi…', '● idle')])
+        self.assertEqual(frames, [('Skills', 'Message Pi…', '● idle')])
         self.assertEqual(probe.assert_launch[-1], 15, 'no startup budget increase')
 
     def coordinated_probe(self, *, recorded_session='s1', route='human'):
