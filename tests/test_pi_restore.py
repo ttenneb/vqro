@@ -64,14 +64,21 @@ class Restore(unittest.TestCase):
         self.assertEqual(argv[argv.index('--model') + 1], 'observed-provider/model')
 
     def test_real_launch_helper_accepts_restore_presenter_without_opening_ui(self):
+        from agent_fixture import FakeCore
         call = self.call
-        self.ext.notify = lambda *args: None
+        self.ext = FakeCore('pi')
+        self.pi.ext = self.ext
+        self.ext.resources = {'terminal': {'id': 'terminal', 'kind': 'terminal', 'available': True, 'state': 'live'},
+                              'new': {'id': 'new', 'kind': 'agent', 'host': 'terminal', 'available': True}}
+        self.ext.vqro = SimpleNamespace(call=call)
         def native(method, args):
             if method == 'resource.spawn':
                 self.calls.append((method, args))
                 return {'outcome': 'observed', 'resource': {'id': 'terminal'}}
+            if method == 'resource.list' and args.get('id') == 'terminal':
+                return {'resources': [copy.deepcopy(self.ext.resources['terminal'])]}
             if method == 'resource.list' and args.get('host') == 'terminal':
-                return {'resources': [{'id': 'new', 'kind': 'agent', 'host': 'terminal', 'available': True}]}
+                return {'resources': [copy.deepcopy(self.ext.resources['new'])]}
             return call(method, args)
         self.ext.vqro.call = native
         # No launch mock: this catches missing/incompatible shared helper signatures.

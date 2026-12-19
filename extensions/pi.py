@@ -220,8 +220,9 @@ class Pi:
         return result
 
     def initialize_request_route(self, agent):
-        # Preserve Pi's return shape while sharing the actual-caller default mechanism.
-        initialize_request_route(self.ext, agent, brand="Pi")
+        # A deferred finish must retain the route's actual confirmation, rather
+        # than reporting successful setup after a denied/unconfirmed route.
+        return initialize_request_route(self.ext, agent, brand="Pi")
 
     def terminal(self, host):
         try:
