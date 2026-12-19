@@ -229,6 +229,132 @@ class ReviewRegressions(unittest.TestCase):
                         release.remove_closure(path)
 
 
+class SecondReviewRegressions(unittest.TestCase):
+    def test_adopted_image_survives_a_rejected_later_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            installed = root / 'extensions'
+            installed.mkdir()
+            baseline = {'core_epoch': 'epoch', 'commit': 'old', 'declarations': {
+                'one': {'argv': ['python3', '/baseline/one.py']}}}
+            snapshot = {'epoch': 'epoch', 'entries': {release.INSTALL_KEY: {'version': 1, 'value': baseline},
+                'extension/one': {'version': 2, 'value': baseline['declarations']['one']}},
+                'extensions': {'one': {'generation': 1, 'running': True, 'status': 'running'}}}
+            class FakePeer:
+                hello = {'principal': 'owner', 'you': 'owner-client'}
+                applied = False
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_):
+                    pass
+                def call(self, method, params=None):
+                    if method == 'workspace.apply':
+                        self.applied = True
+                        return {'txn': 9}
+                    if self.applied:
+                        raise release.Rejected({'code': -32000, 'data': {'kind': 'too_large'}, 'message': 'read too large'})
+                    return snapshot
+            def package(_, directory, __):
+                (directory / 'one.py').write_text('# candidate\n')
+            with patch.object(release, 'Peer', return_value=FakePeer()), \
+                 patch.object(release, 'clean_commit', return_value='new'), \
+                 patch.object(release, 'read_baseline', return_value=baseline), \
+                 patch.object(release, 'qualification', return_value={'one': {'argv': ['python3', 'one.py']}}), \
+                 patch.object(release, 'package', side_effect=package), patch.object(release, 'private_load'):
+                try:
+                    release.release(root, installed, root / 'bin', root / 'socket')
+                except (release.Rejected, release.Dispatched):
+                    pass
+            images = list((root / 'extension-releases').iterdir())
+            try:
+                self.assertEqual(len(images), 1, 'successful switch image must never be discarded on a later read rejection')
+                self.assertTrue((images[0] / 'one.py').is_file())
+            finally:
+                for image in images:
+                    release.remove_closure(image)
+
+    def test_indeterminate_error_is_not_a_definite_rejection(self):
+        class Stream:
+            def write(self, _):
+                pass
+            def flush(self):
+                pass
+            def readline(self, *_):
+                return b'{"id":1,"error":{"code":-32000,"data":{"kind":"too_large","outcome":"indeterminate"}}}\n'
+        peer = object.__new__(release.Peer)
+        peer.sequence, peer.stream = 0, Stream()
+        with self.assertRaises(release.Dispatched):
+            peer.call('workspace.apply')
+
+    def test_prune_retains_current_pointer_without_workspace_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            parent = root / 'extension-releases'
+            parent.mkdir()
+            images = []
+            for index in range(3):
+                image = parent / str(index)
+                image.mkdir()
+                (image / 'code.py').write_text('# immutable\n')
+                release.freeze(image, 'fixture')
+                os.utime(image, (index + 1, index + 1))
+                images.append(image)
+            installed = root / 'extensions'
+            installed.symlink_to(images[0])
+            class FakePeer:
+                def call(self, *_):
+                    return {}
+            try:
+                with patch.object(release, 'core_package_root', return_value=images[1], create=True):
+                    plan = release.prune_unreferenced(installed, FakePeer())
+                self.assertNotIn(str(images[0]), plan['candidates'])
+                self.assertNotIn(str(images[1]), plan['candidates'])
+            finally:
+                for image in images:
+                    release.remove_closure(image)
+
+    def test_new_image_competitor_is_checked_instead_of_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            endpoint = root / 'p.sock'
+            endpoint.touch()
+            (root / 'serve.pid').write_text('99')
+            class Peer:
+                hello = {'epoch': 'new', 'state_dir': str(root)}
+                def close(self):
+                    pass
+            class LosingChild:
+                pid = 100
+                def poll(self):
+                    return 1
+            effects = {}
+            proof = {'pid': 99, 'epoch': 'new', 'image_sha256': 'new-image'}
+            with patch.dict(os.environ, {'VQRO_STATE_DIR': str(root)}), \
+                 patch.object(release, 'Peer', return_value=Peer()), \
+                 patch.object(release, 'verify_runtime', return_value=proof, create=True), \
+                 patch.object(full_install.subprocess, 'Popen', return_value=LosingChild()):
+                _, peer = full_install.start_core(release, root / 'vqro', root, endpoint, effects)
+            self.assertEqual(peer.hello['epoch'], 'new')
+
+    def test_installer_preserves_configured_cli_principal(self):
+        class Stream:
+            sent = None
+            def write(self, data):
+                self.sent = json.loads(data)
+            def flush(self):
+                pass
+            def readline(self, *_):
+                return b'{"id":1,"result":{"principal":"configured-agent"}}\n'
+            def close(self):
+                pass
+        stream = Stream()
+        with patch.dict(os.environ, {'VQRO_PRINCIPAL': 'configured-agent'}), patch.object(release.socket, 'socket') as socket:
+            socket.return_value.makefile.return_value = stream
+            with release.Peer('/fixture.sock'):
+                pass
+        self.assertEqual(stream.sent['params']['identity'], {'kind': 'principal', 'principal': 'configured-agent'})
+
+
 class MaintenancePruneTests(unittest.TestCase):
     def test_rename_recheck_restores_a_new_reference_and_refuses_retiring_lifetime(self):
         for boundary in ('new_reference', 'retiring', 'other_writer', 'quiet'):
