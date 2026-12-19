@@ -174,7 +174,7 @@ class TranscriptRows(unittest.TestCase):
         headers = [r["text"] for r in self.rows() if str(r.get("id", "")).startswith('turn:') or r.get('id') in ('m:m1', 'm:m3')]
         self.assertEqual(headers[0].split(" · ")[0], "Human (undeclared)", "as recorded, never inferred to be the viewer")
         self.assertNotIn("in the conversation", headers[0], "normal delivery adds no receipt jargon")
-        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead (agent r7)", "Pi · Working"], "thinking has no label of its own")
+        self.assertEqual(headers[1:], ["Pi", "Message from vqro-lead (agent r7)", "Pi"], "thinking has no label of its own")
         self.assertIn("┊ Config change, not code.", json.dumps(self.rows(), ensure_ascii=False))
         texts = [r.get("text") for r in self.rows()]
         self.assertIn("quoting alice (claimed)", texts)
@@ -246,7 +246,8 @@ class TranscriptRows(unittest.TestCase):
                 ("receipt", "d:1"): {"delivery": "d:1", "stage": "inserted"}}
         self.assertTrue(any(r.get("id") == "m:u1" for r in self.rows(sent)),
                         "an empty message with a delivery receipt keeps its line, without a redundant suffix")
-        self.assertIn("Pi · Working", texts, "an active turn keeps one header, not an empty reply placeholder")
+        self.assertIn("Pi", texts, "an active turn keeps one header, not an empty reply placeholder")
+        self.assertEqual(texts[-1], "Working")
         self.assertFalse(any(r.get('id') == 'm:m1' for r in self.rows(empty)))
 
     def test_historical_extra_is_labelled_without_dimming_normal_messages(self):
@@ -748,6 +749,28 @@ class AgentPane(unittest.TestCase):
         self.agents.later = lambda delay, rid: self.timers.append((delay, rid))
         self.agents.flush_conversations()
 
+    def test_published_working_is_last_conversation_row_before_pinned_controls(self):
+        r = self.core.resources['r2']
+        r['data']['agent'] = {'v': 0, 'lifecycle': 'live', 'state': 'running', 'epoch': 'e1'}
+        values = dict(CONVERSATION)
+        values['task', 'tests'] = {'title': 'Run tests', 'status': 'running', 'owner': None}
+        self.feed(snapshot(values))
+        panel = self.agents.panel(r)
+        self.assertTrue(panel['follow'])
+        conversation = [row for row in panel['items'] if row.get('pin') != 'bottom']
+        self.assertEqual(conversation[-1]['text'], 'Working')
+        self.assertTrue(conversation[-1]['spinner'])
+        self.assertTrue(conversation[-1]['id'].startswith('working:'))
+        self.assertEqual(sum(bool(row.get('spinner')) for row in all_rows(panel['items'])), 1)
+        self.assertFalse(any('Working' in row['text'] or row.get('spinner') for row in conversation
+                             if row.get('id', '').startswith('turn:')))
+        for state, request in [('idle', False), ('running', True)]:
+            r['data']['agent']['state'] = state
+            if request:
+                values['request', 'wait'] = {'status': 'pending', 'title': 'Approval needed'}
+            self.feed(snapshot(values))
+            self.assertFalse(any(row.get('spinner') for row in all_rows(self.agents.panel(r)['items'])))
+
     def test_gear_make_defaults_keeps_displayed_agent_when_popup_matches_bound_origin(self):
         self.feed(snapshot(CONVERSATION))
         self.core.handlers['agents.view']({'resource': 'r2', 'set': 'tools', 'value': 'summary'})
@@ -776,6 +799,9 @@ class AgentPane(unittest.TestCase):
                 panel = self.agents.child_panel(r, 'review')
                 active = [row for row in all_rows(panel['items']) if row.get('spinner')]
                 self.assertEqual(bool(active), expected)
+                if expected:
+                    self.assertEqual(panel['items'][-1], active[0])
+                    self.assertEqual(active[0]['text'], 'Working')
                 if empty:
                     self.assertFalse(any(row.get('id', '').startswith('turn:') for row in panel['items']))
 

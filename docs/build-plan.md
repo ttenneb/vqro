@@ -3,6 +3,15 @@
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 
+## Working at the conversation end (2026-12-18, candidate)
+
+The transcript publishes one semantic-style `Working` spinner row after the newest output and supplemental
+work/notices, above the rendered pinned composer. Turn headers no longer carry activity. Its turn-scoped id
+stays fixed as output grows; it remains an ordinary unpinned selectable row for End/follow, scrolling and reveal.
+Native/legacy activity and scoped-child/user-wait rules are unchanged; ending a turn removes only this row.
+RED-first projection/publication regressions cover placement and lifecycle; Rust model and OpenTUI tests cover
+follow, manual scroll and reveal, and the text client checks static placement above input. No TUI rendering changes.
+
 ## Compact Settings and three public extension names (2026-12-15, candidate)
 
 Settings keeps its page tabs above a compact header/search/count and Show/Kind/Category/Sort dropdowns.

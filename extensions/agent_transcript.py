@@ -1709,6 +1709,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
     waiting = any(kind == "request" and isinstance(value, dict) and value.get("status") == "pending"
                   for (kind, _), (_, value) in entities.items())
     blocks = []
+    working = None
 
     def ordinary_message(eid, value):
         if value.get("role") == "user" and value.get("final") is False and names.sender(value)[2] == "user":
@@ -1727,6 +1728,7 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
         return framed(eid, value, body) if other else body
 
     def turn(items, boundary, latest=False):
+        nonlocal working
         # A message's final flag ends that message, not the turn: tools/thinking may follow.
         # Native foreground state is authoritative; only older runtimes without it use status/final.
         resource = names.resources.get(names.agent, {})
@@ -1774,9 +1776,6 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                             "historical": carrier.get("historical"), "history_label": carrier.get("history_label")}
             header = message_rows("turn:" + boundary, header_value, names, {}, thinking="hide", history_label=view["history_label"])[0]
             header["id"] = "turn:" + boundary
-            if active:
-                header["text"] += " · Working"
-                header["spinner"] = True
             if result:
                 result.append({"type": "text", "text": ""})
             result.append(header)
@@ -1882,6 +1881,9 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                     result.extend(rows_)
         if active:
             begin()  # native turn started before its first message/tool arrived
+            # One selectable, unpinned tail row: End/follow sees it; scrolling away hides it.
+            # Turn identity stays fixed as replies/tools grow, without changing header/selection text.
+            working = {"id": "working:" + boundary, "text": "Working", "style": "dim", "spinner": True}
         end_retries()
         flush_hidden()
         if result:
@@ -1942,4 +1944,4 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                          else "No messages in the recent history this agent reported."})
     if pager is not None:
         pager.finish()
-    return startup + shown
+    return startup + shown + ([working] if working else [])

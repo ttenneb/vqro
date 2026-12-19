@@ -78,6 +78,35 @@ fn panels_flatten_like_the_model() {
 }
 
 #[test]
+fn trailing_working_keeps_follow_manual_scroll_and_reveal_identity() {
+    let mut value = json!({"follow": true, "items": [
+        {"id": "turn:u", "type": "text", "text": "Pi"},
+        {"id": "m:reply", "type": "text", "text": "Reply", "fold": 1},
+        {"id": "compose", "type": "composer", "pin": "bottom", "command": "send"},
+        {"id": "working:u", "text": "Working", "spinner": true, "style": "dim"}
+    ]});
+    let mut state = panel::State::default();
+    let rows = panel::rows(&value, &state);
+    panel::follow(&value, &rows, &mut state);
+    assert_eq!(rows[state.sel].id, "working:u");
+    assert!(!rows[state.sel].bottom);
+    assert_eq!(rows.last().unwrap().id, "compose");
+    value["items"].as_array_mut().unwrap().insert(2, json!({"id": "m:new", "type": "text", "text": "New reply", "fold": 1}));
+    let rows = panel::rows(&value, &state);
+    panel::follow(&value, &rows, &mut state);
+    assert_eq!(rows[state.sel].id, "working:u");
+    state.sel = 1;
+    state.top = 1;
+    state.manual_scroll = true;
+    panel::follow(&value, &rows, &mut state);
+    assert_eq!((state.sel, state.top), (1, 1));
+    assert!(panel::reveal(&value, &mut state, "m:reply").is_some());
+    assert_eq!(panel::rows(&value, &state)[state.sel].id, "m:reply");
+    assert!(panel::reveal(&value, &mut state, "working:u").is_some());
+    assert_eq!(panel::rows(&value, &state)[state.sel].id, "working:u");
+}
+
+#[test]
 fn contributions_resolve_like_the_model() {
     check("contributions.json", |case| {
         let ws = workspace(&case["snapshot"]);

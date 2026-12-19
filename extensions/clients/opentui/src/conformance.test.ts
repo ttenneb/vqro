@@ -838,6 +838,38 @@ test("transaction notices name changed keys, not guessed windows or internal ids
   });
 });
 
+test("trailing Working follows output above the composer without disturbing manual scroll or reveal", async () => {
+  mockRenderer();
+  const { App, Screen, FEATURES } = await import("./app");
+  const screen = new Screen({} as any, {});
+  const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;
+  const output = Array.from({ length: 40 }, (_, i) => ({ id: `m:${i}`, type: "text", fold: 1, expanded: true, text: `Reply ${i}` }));
+  const working = { id: "working:u", text: "Working", style: "dim", spinner: true };
+  const panel = { kind: "panel", follow: true, items: [...output,
+    { id: "compose", type: "composer", pin: "bottom", placeholder: "Message Pi", command: "agents.send" }, working] };
+  a.ws.entries.set("view/p", panel);
+  const leaf = { view: "p", rect: { x: 0, y: 0, w: 80, h: 14 }, inner: { x: 1, y: 1, w: 78, h: 12 }, path: [] };
+  a.leaves = [leaf as any];
+  const painted: Array<{ text: string; y: number }> = [];
+  const draw = () => { painted.length = 0; (screen as any).pane({ drawText(text: string, _x: number, y: number) {
+    painted.push({ text, y });
+  }, fillRect() {} }, leaf, 0); };
+  const st = a.state("p");
+  const selected = () => m.rows(panel, st.page, st.filter, st.open, FEATURES)[st.sel]?.id;
+  draw();
+  expect(selected()).toBe("working:u");
+  expect(painted.find(x => x.text.includes("Working"))!.y).toBeLessThan(painted.find(x => x.text.includes("Message Pi"))!.y);
+  panel.items.splice(40, 0, { id: "m:40", type: "text", fold: 1, expanded: true, text: "Newest output" });
+  draw(); expect(selected()).toBe("working:u");
+  st.manual = true; st.top = 2; st.sel = 2;
+  draw(); expect(st.top).toBe(2); expect(selected()).toBe("m:2");
+  expect(painted.some(x => x.text.includes("Working"))).toBe(false);
+  await a.run("client.panel", { action: "reveal", row: "m:20" }, { panel: "p" });
+  draw(); expect(selected()).toBe("m:20");
+  await a.run("client.panel", { action: "end" }, { panel: "p" });
+  draw(); expect(selected()).toBe("working:u");
+});
+
 test("spinner tick is client-local and armed only for painted, uncovered glyphs", async () => {
   const { Spinner, labels } = await import("./spinner");
   let callback: (() => void) | null = null, scheduled = 0, canceled = 0, redraws = 0;
