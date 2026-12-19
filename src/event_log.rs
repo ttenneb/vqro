@@ -175,7 +175,7 @@ impl Rate {
     pub fn take(&mut self,now:Instant,amount:usize)->bool {self.tokens=(self.tokens+now.saturating_duration_since(self.last).as_secs_f64()*self.rate as f64).min(self.rate as f64);self.last=self.last.max(now);if self.tokens<(amount as f64) {false}else {self.tokens-=amount as f64;true}}
 }
 struct Queue {records:VecDeque<Record>,records_rate:Rate,bytes_rate:Rate}
-struct Inner {queue:Mutex<Queue>,wake:Condvar,epoch:Epoch,seq:AtomicU64,source_seq:AtomicU64,dropped:AtomicU64,suppressed:AtomicU64,queued:AtomicU64,disabled:AtomicBool,closed:AtomicBool}
+struct Inner {queue:Mutex<Queue>,wake:Condvar,epoch:Epoch,seq:AtomicU64,source_seq:AtomicU64,dropped:AtomicU64,suppressed:AtomicU64,queued:AtomicU64,disabled:AtomicBool,closed:AtomicBool,#[cfg(test)] handled:(Mutex<u64>,Condvar)}
 struct Lifetime(Weak<Inner>);
 impl Drop for Lifetime {fn drop(&mut self) {if let Some(inner)=self.0.upgrade() {inner.closed.store(true,Ordering::Release);inner.wake.notify_one();}}}
 #[derive(Clone)]
@@ -194,7 +194,7 @@ impl Recorder {
     }
     fn spawn(epoch:&str,enabled:bool,init:impl FnOnce()->io::Result<Writer>+Send+'static)->Self {Self::spawn_with_idle(epoch,enabled,MAINTENANCE,init)}
     fn spawn_with_idle(epoch:&str,enabled:bool,idle:Duration,init:impl FnOnce()->io::Result<Writer>+Send+'static)->Self {
-        let now=Instant::now();let inner=Arc::new(Inner {queue:Mutex::new(Queue {records:VecDeque::with_capacity(QUEUE_CAP),records_rate:Rate::new(128,now),bytes_rate:Rate::new(256*1024,now)}),wake:Condvar::new(),epoch:Epoch::parse(epoch).expect("core generated epoch"),seq:AtomicU64::new(0),source_seq:AtomicU64::new(0),dropped:AtomicU64::new(0),suppressed:AtomicU64::new(0),queued:AtomicU64::new(0),disabled:AtomicBool::new(!enabled),closed:AtomicBool::new(false)});
+        let now=Instant::now();let inner=Arc::new(Inner {queue:Mutex::new(Queue {records:VecDeque::with_capacity(QUEUE_CAP),records_rate:Rate::new(128,now),bytes_rate:Rate::new(256*1024,now)}),wake:Condvar::new(),epoch:Epoch::parse(epoch).expect("core generated epoch"),seq:AtomicU64::new(0),source_seq:AtomicU64::new(0),dropped:AtomicU64::new(0),suppressed:AtomicU64::new(0),queued:AtomicU64::new(0),disabled:AtomicBool::new(!enabled),closed:AtomicBool::new(false),#[cfg(test)] handled:(Mutex::new(0),Condvar::new())});
         let log=Self {inner:inner.clone(),_lifetime:Arc::new(Lifetime(Arc::downgrade(&inner)))};
         if enabled {
             let worker=inner.clone();if std::thread::Builder::new().name("vqro-events".into()).spawn(move ||run(worker,init,idle)).is_err() {inner.disabled.store(true,Ordering::Release);}
@@ -202,13 +202,23 @@ impl Recorder {
     }
     pub fn stats(&self)->Stats {let disabled=self.inner.disabled.load(Ordering::Acquire);Stats {dropped:self.inner.dropped.load(Ordering::Relaxed),suppressed:self.inner.suppressed.load(Ordering::Relaxed),queued:self.inner.queued.load(Ordering::Relaxed) as usize,disabled}}
     pub fn discard(&self) {increment(&self.inner.dropped,1);}
-    pub fn offer(&self,mut event:Event,writer:&str,actor:&str)->bool {
+    pub fn offer(&self,event:Event,writer:&str,actor:&str)->bool {self.admit(event,writer,actor,false)}
+    /// Test-only admission that waits for the queue lock instead of dropping on contention, so a
+    /// test that is not about ingress contention cannot race the worker's own queue lock.
+    #[cfg(test)] pub(crate) fn offer_waiting(&self,event:Event,writer:&str,actor:&str)->bool {self.admit(event,writer,actor,true)}
+    /// Test-only barrier: wait until the worker has handled `count` loop iterations (a record, a
+    /// maintenance tick, or a failure that disabled the recorder).
+    #[cfg(test)] pub(crate) fn wait_handled(&self,count:u64) {let (lock,cv)=&self.inner.handled;let mut n=lock.lock().unwrap();while *n<count {n=cv.wait(n).unwrap();}}
+    /// Test-only barrier: wait until the worker has disabled the recorder (the flag is published
+    /// before the worker signals, so checking it under the barrier lock cannot miss the wakeup).
+    #[cfg(test)] pub(crate) fn wait_disabled(&self) {let (lock,cv)=&self.inner.handled;let mut n=lock.lock().unwrap();while !self.inner.disabled.load(Ordering::Acquire) {n=cv.wait(n).unwrap();}}
+    fn admit(&self,mut event:Event,writer:&str,actor:&str,wait:bool)->bool {
         let i=&self.inner;let seq=next_sequence(&i.seq);
         if event.source==Source::Core {event.source_seq=next_sequence(&i.source_seq);}
         if i.disabled.load(Ordering::Relaxed)||i.closed.load(Ordering::Relaxed) {self.discard();return false;}
         let record=Record::new(event,i.epoch,seq,now_ms(),writer,actor);let bytes=record.encoded_bound();
         if bytes>MAX_LINE_BYTES||record.writer.is_none() {self.discard();return false;}
-        let Ok(mut queue)=i.queue.try_lock() else {self.discard();return false;};
+        let mut queue=if wait {i.queue.lock().unwrap_or_else(|e|e.into_inner())} else {let Ok(queue)=i.queue.try_lock() else {self.discard();return false;};queue};
         // Failure publishes while owning this same lock. An offer that raced the precheck is
         // either included in that failure's pending count or refused here, never orphaned.
         if i.disabled.load(Ordering::Acquire)||i.closed.load(Ordering::Acquire) {self.discard();return false;}
@@ -250,7 +260,7 @@ fn disable(inner:&Inner,inflight:bool) {
     inner.disabled.store(true,Ordering::Release); // Publish only after every accepted record is accounted.
 }
 fn run(inner:Arc<Inner>,init:impl FnOnce()->io::Result<Writer>,idle:Duration) {
-    let Ok(mut write)=init() else {disable(&inner,false);return;};
+    let Ok(mut write)=init() else {disable(&inner,false);handled(&inner);return;};
     let mut reported=(0u64,0u64);
     loop {
         let record={
@@ -260,7 +270,7 @@ fn run(inner:Arc<Inner>,init:impl FnOnce()->io::Result<Writer>,idle:Duration) {
             let r=q.records.pop_front();inner.queued.store(q.records.len() as u64,Ordering::Relaxed);r
         };
         let result=if let Some(record)=record {match record.line() {Ok(bytes)=>write(&bytes),Err(_)=>{increment(&inner.dropped,1);Ok(())}}}else {write(&[])};
-        if result.is_err() {disable(&inner,record.is_some());return;}
+        if result.is_err() {disable(&inner,record.is_some());handled(&inner);return;}
         let totals=(inner.dropped.load(Ordering::Relaxed),inner.suppressed.load(Ordering::Relaxed));
         if totals!=reported {
             let mut e=Event::new(Kind::RecorderLoss);e.dropped=Some(totals.0.saturating_sub(reported.0));e.suppressed=Some(totals.1.saturating_sub(reported.1));
@@ -268,8 +278,11 @@ fn run(inner:Arc<Inner>,init:impl FnOnce()->io::Result<Writer>,idle:Duration) {
             let log=Recorder {inner:inner.clone(),_lifetime:Arc::new(Lifetime(Weak::new()))};
             if log.offer(e,"core","system") {reported=totals;}
         }
+        handled(&inner);
     }
 }
+#[cfg(test)] fn handled(inner:&Inner) {let mut n=inner.handled.0.lock().unwrap();*n+=1;inner.handled.1.notify_all();}
+#[cfg(not(test))] fn handled(_:&Inner) {}
 
 /// One worker owns all file handles. Close before rename (including Windows); never rotate serve.log.
 #[cfg(test)] use std::path::PathBuf;

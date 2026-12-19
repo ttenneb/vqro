@@ -45,7 +45,7 @@ fn encoded_cap_rejects_without_truncation() {
 fn blocked_writer_never_blocks_and_counts_losses_with_reserved_capacity() {
     let (entered,ready)=mpsc::channel();let (release,blocked)=mpsc::channel();let mut first=true;
     let log=Recorder::test_writer(EPOCH,move |_| {if first {first=false;let _=entered.send(());let _=blocked.recv();}Ok(())});
-    assert!(log.offer(event(),"writer","actor"));ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(log.offer_waiting(event(),"writer","actor"));ready.recv_timeout(Duration::from_secs(2)).unwrap();
     let begin=Instant::now();for _ in 0..1000 {log.offer(event(),"writer","actor");}
     assert!(begin.elapsed()<Duration::from_secs(1),"disk wait reached caller");
     let stats=log.stats();assert!(stats.dropped>0);assert!(stats.queued<=QUEUE_CAP-RESERVED);
@@ -89,7 +89,7 @@ fn crash_tail_is_not_concatenated_and_duplicate_recorder_is_refused() {
 fn loss_summary_is_coalesced_after_a_stalled_writer_recovers() {
     let (tx,rx)=mpsc::channel();let (entered,ready)=mpsc::channel();let (release,blocked)=mpsc::channel();let mut first=true;
     let log=Recorder::test_writer(EPOCH,move |line|{tx.send(line.to_vec()).unwrap();if first {first=false;entered.send(()).unwrap();blocked.recv().unwrap();}Ok(())});
-    assert!(log.offer(event(),"writer","actor"));ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(log.offer_waiting(event(),"writer","actor"));ready.recv_timeout(Duration::from_secs(2)).unwrap();
     for _ in 0..300 {log.offer(Event::new(Kind::SlowStep),"writer","actor");}
     assert!(log.stats().dropped>0);release.send(()).unwrap();
     let mut summaries=0;for _ in 0..QUEUE_CAP+4 {let line=rx.recv_timeout(Duration::from_secs(2)).unwrap();let v:Value=serde_json::from_slice(&line).unwrap();if v["kind"]=="recorder.loss" {summaries+=1;assert!(v["dropped"].as_u64().unwrap()>0);break;}}
@@ -118,8 +118,9 @@ fn rate_bounds_refill_monotonically_and_connection_budget_is_twenty() {
 #[test]
 fn loss_summary_is_coalesced_and_storage_failure_disables_without_retry() {
     let (tx,rx)=mpsc::channel();let log=Recorder::test_writer(EPOCH,move |line|{tx.send(line.to_vec()).unwrap();Err(std::io::Error::other("private failure"))});
-    log.offer(event(),"writer","actor");rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    let deadline=Instant::now()+Duration::from_secs(2);while !log.stats().disabled && Instant::now()<deadline {std::thread::yield_now();}
+    // Not an ingress-contention test: admit without try_lock, then wait for the failed write.
+    assert!(log.offer_waiting(event(),"writer","actor"));rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    log.wait_handled(1);
     assert!(log.stats().disabled);assert!(!log.offer(event(),"writer","actor"));assert!(log.stats().dropped>0);
     assert!(rx.recv_timeout(Duration::from_millis(20)).is_err());
 }

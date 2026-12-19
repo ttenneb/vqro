@@ -31,7 +31,7 @@ async fn stalled_disk_cannot_delay_a_workspace_commit() {
     let core=start(crate::transport::test_endpoint(root.path()),root.path().join("state"),true,Backend::Extensions,None).unwrap();
     let epoch=core.lock().unwrap().epoch.clone();let (entered,ready)=mpsc::channel();let(release,blocked)=mpsc::channel();let mut first=true;
     core.lock().unwrap().recorder=Recorder::test_writer(&epoch,move |_|{if first {first=false;let _=entered.send(());let _=blocked.recv();}Ok(())});
-    assert!(core.lock().unwrap().recorder.offer(Event::new(Kind::SlowStep).id(Id::Trace,"trace"),"core","system"));ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(core.lock().unwrap().recorder.offer_waiting(Event::new(Kind::SlowStep).id(Id::Trace,"trace"),"core","system"));ready.recv_timeout(Duration::from_secs(2)).unwrap();
     let socket=core.lock().unwrap().socket.clone();
     let (peer,_incoming,_)=crate::client::connect(&socket,"fixture").await.unwrap();
     for _ in 0..150 {core.lock().unwrap().recorder.offer(Event::new(Kind::SlowStep),"core","system");}
