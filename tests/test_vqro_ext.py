@@ -1,4 +1,5 @@
 """Snapshot fencing regressions for the stdlib extension helper (no running core)."""
+import json
 import pathlib
 import queue
 import sys
@@ -173,6 +174,107 @@ class InvocationAttribution(unittest.TestCase):
         vqro._dispatch({'id': 101, 'method': 'command.invoke', '_received_at': 10.0, 'params': {}})
         self.assertEqual(seen, [None, None, None], 'old cores do not invent a deadline')
         self.assertEqual(assumed, [40.0, None], 'explicit old-core fallback is anchored at receipt too')
+
+    def test_guarded_invoke_requires_support_and_preserves_the_owner_precondition(self):
+        vqro, messages = self.vqro(lambda *_: None)
+        ext = Extension.__new__(Extension)
+        ext.vqro, ext.info = vqro, {'provides': []}
+        with self.assertRaises(VqroError) as unsupported:
+            ext.invoke('launcher.finish_launch', {'host': 'r1'}, owner='ext:launcher')
+        self.assertEqual(unsupported.exception.kind, 'unsupported')
+        self.assertEqual(messages, [])
+        ext.info['provides'] = ['ability/vqro.command-owner@1']
+        ext.invoke('launcher.finish_launch', {'host': 'r1'}, owner='ext:launcher')
+        self.assertEqual(messages[-1]['params']['owner'], 'ext:launcher')
+
+    def test_slot_and_send_lock_contention_cannot_dispatch_after_the_budget(self):
+        from unittest.mock import patch
+        for send_lock in (False, True):
+            with self.subTest(send_lock=send_lock):
+                now, errors = [0.0], []
+                attempted, slot_released, blocker_held = threading.Event(), threading.Event(), threading.Event()
+                class Lock:
+                    def __init__(self):
+                        self.raw, self.count, self.timeouts = threading.Lock(), 0, []
+                    def acquire(self, *args, **kwargs):
+                        self.count += 1
+                        self.timeouts.append(kwargs.get('timeout'))
+                        if self.count == (2 if send_lock else 1):
+                            attempted.set()
+                        return self.raw.acquire(*args, **kwargs)
+                    def release(self):
+                        self.raw.release()
+                        if send_lock and self.count == 1:
+                            slot_released.set()
+                            if not blocker_held.wait(5):
+                                raise AssertionError('send-lock blocker was not admitted')
+                    def __enter__(self): self.acquire(); return self
+                    def __exit__(self, *_): self.release()
+                def handler(method, args):
+                    vqro.call('command.invoke', {'name': 'must-not-dispatch-after-contention'})
+                vqro, messages = self.vqro(handler)
+                lock = vqro.lock = Lock()
+                if send_lock:
+                    class Socket:
+                        def sendall(self, wire):
+                            message = json.loads(wire)
+                            messages.append(message)
+                            if 'method' in message:
+                                slot = vqro.waiting[message['id']]
+                                slot[1] = {'result': {'ok': True}}
+                                slot[0].set()
+                    vqro.sock = Socket()
+                    vqro._send = Vqro._send.__get__(vqro, Vqro)
+                else:
+                    lock.raw.acquire()
+                def run():
+                    try:
+                        vqro._dispatch({'id': 100, 'method': 'command.invoke', '_received_at': 0.0,
+                                        'params': {'invocation': 'proof', 'deadline_ms': 1000}})
+                    except BaseException as error:
+                        errors.append(error)
+                with patch('vqro_ext.time.monotonic', side_effect=lambda: now[0]):
+                    worker = threading.Thread(target=run, daemon=True)
+                    worker.start()
+                    try:
+                        if send_lock:
+                            self.assertTrue(slot_released.wait(5))
+                            lock.raw.acquire()
+                            blocker_held.set()
+                        self.assertTrue(attempted.wait(5))
+                        now[0] = 2.0  # deadline passes while the actual lock is held
+                    finally:
+                        if lock.raw.locked(): lock.raw.release()
+                        blocker_held.set()
+                        worker.join(5)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(errors, [])
+                self.assertFalse(any('method' in message for message in messages), messages)
+                self.assertTrue(any(value is not None and value <= 1 for value in lock.timeouts), lock.timeouts)
+                self.assertEqual(vqro.waiting, {})
+
+    def test_write_failure_after_admission_is_indeterminate_and_not_replayed(self):
+        from unittest.mock import patch
+        attempts = []
+        def handler(method, args):
+            vqro.call('resource.invoke', {'resource': 'r1', 'op': 'agent.session'})
+        vqro, messages = self.vqro(handler)
+        class Socket:
+            def sendall(self, wire):
+                message = json.loads(wire)
+                if 'method' in message:
+                    attempts.append(message)
+                    raise BrokenPipeError('synthetic write may have begun')
+                messages.append(message)
+        vqro.sock = Socket()
+        vqro._send = Vqro._send.__get__(vqro, Vqro)
+        with patch('vqro_ext.time.monotonic', return_value=0.0):
+            vqro._dispatch({'id': 100, 'method': 'command.invoke', '_received_at': 0.0,
+                           'params': {'invocation': 'proof', 'deadline_ms': 10000}})
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(messages[-1]['error']['data']['outcome'], 'indeterminate')
+        self.assertTrue(messages[-1]['error']['data']['sent'])
+        self.assertEqual(vqro.waiting, {})
 
     def test_nested_invokes_and_effects_receive_only_the_remaining_callback_budget(self):
         from unittest.mock import patch

@@ -69,6 +69,37 @@ class LaunchReviewTests(unittest.TestCase):
         self.assertEqual(refused.exception.kind, 'forbidden')
         self.assertEqual(self.setup_effects(), [])
 
+    def test_dispatch_precondition_covers_owner_replacement_for_row_and_hint(self):
+        for hinted in (False, True):
+            with self.subTest(hinted=hinted):
+                self.core = EventCore()
+                self.launcher = Codex(self.core)
+                self.start()
+                self.core.register_agent()
+                if hinted:
+                    self.core.entries.pop(launch_wait.PREFIX + 'r1')
+                    self.core.__dict__.pop('_launch_addresses', None)
+                command = 'codex.finish_launch'
+                genuine = self.core.handlers[command]
+                reached = []
+                original = self.core.call
+                def discovery(method, args=None):
+                    if method == 'command.list':
+                        self.core.dispatch_owner = 'ext:replacement'
+                        self.core.handlers[command] = lambda args: reached.append(args) or {'wrong_owner': True}
+                        return {'commands': [{'name': command, 'owner': 'ext:codex', 'available': True}]}
+                    return original(method, args)
+                args = {'host': 'r1', **({'launcher': 'codex'} if hinted else {})}
+                with patch.object(self.core, 'call', side_effect=discovery):
+                    with self.assertRaises(VqroError) as refused:
+                        launch_wait.finish(self.core, args)
+                self.assertEqual(refused.exception.kind, 'conflict')
+                self.assertEqual(reached, [])
+                self.assertEqual(self.setup_effects(), [])
+                self.core.dispatch_owner = 'ext:codex'
+                self.core.handlers[command] = genuine
+                self.assertTrue(launch_wait.finish(self.core, {'host': 'r1', 'launcher': 'codex'})['ready'])
+
     def test_late_readiness_does_not_start_a_sequence_without_setup_reserve(self):
         self.core.before_spawn_reply = self.core.register_agent
         self.core.command_deadline = lambda **_: 100.0

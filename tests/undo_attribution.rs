@@ -407,6 +407,44 @@ async fn callback_reports_remaining_budget_including_ancestor_expiry() {
     invocation.await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn expected_command_owner_is_checked_at_selection_after_replacement() {
+    let fixture=Fixture::new().await;
+    let (user,mut events,_)=fixture.peer("agent").await;
+    let (outer,_)=fixture.extension("outer").await;
+    let (inner,mut commands)=fixture.extension("inner").await;
+    register(&outer,"launcher.finish_launch").await;
+    let discovered=user.call("command.list",json!({"paged":true,"name":"launcher.finish_launch"})).await.unwrap();
+    assert_eq!(discovered["commands"][0]["owner"],"ext:outer");
+    user.call("events.subscribe",json!({"types":["command"]})).await.unwrap();
+    outer.close();
+    tokio::time::timeout(Duration::from_secs(2),async {
+        loop {
+            if let Some(Incoming::Notification{method,params})=events.recv().await {
+                if method=="event" && params["type"]=="command" && params["data"]["name"]=="launcher.finish_launch" && params["data"]["available"]==false {break;}
+            }
+        }
+    }).await.unwrap();
+    register(&inner,"launcher.finish_launch").await;
+    let caller=user.clone();
+    let mut invocation=tokio::spawn(async move {caller.call("command.invoke",json!({"name":"launcher.finish_launch","owner":"ext:outer"})).await});
+    let result=tokio::select! {
+        result=&mut invocation=>result.unwrap(),
+        message=commands.recv()=>{
+            let Some(Incoming::Request{id,..})=message else {panic!("unexpected command message")};
+            inner.respond(id,Ok(json!({"wrong_owner_received":true})));
+            invocation.await.unwrap()
+        }
+    };
+    assert_eq!(result.unwrap_err().kind(),"conflict");
+    assert!(commands.try_recv().is_err(),"owner conflict must not forward a callback");
+    let caller=user.clone();
+    let invocation=tokio::spawn(async move {caller.call("command.invoke",json!({"name":"launcher.finish_launch","owner":"ext:inner"})).await});
+    let(id,_)=request(&mut commands).await;
+    inner.respond(id,Ok(json!({"matched":true})));
+    assert_eq!(invocation.await.unwrap().unwrap()["matched"],true);
+}
+
 #[test]
 #[ignore="requires private native tmux/pty; run --test undo_attribution -- --include-ignored"]
 fn harness_ends_its_tmux_server_even_when_kill_server_fails() {

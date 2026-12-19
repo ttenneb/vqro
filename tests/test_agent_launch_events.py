@@ -60,7 +60,9 @@ class EventCore(Core):
             remember(self, 'entries', {'changes': changes})  # the generic agents cache sees the same locator events
         return result
 
-    def invoke(self, name, args=None):
+    def invoke(self, name, args=None, *, owner=None):
+        if owner is not None and owner != getattr(self, 'dispatch_owner', 'ext:' + self.name):
+            raise VqroError('command owner changed at dispatch', 'conflict')
         if name == self.name + '.finish_launch':
             self.calls.append((name, copy.deepcopy(args)))
             return self.handlers[name](args)
