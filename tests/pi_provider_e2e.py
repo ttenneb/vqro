@@ -406,7 +406,7 @@ class E2E:
             # The structured pane has a startup card and composer, not the legacy bridge's prose status.
             # Keep this an untouched-session UI startup smoke before rust_default_checks below; the
             # legacy run/queues/settings/error-turn script has a different facts/rendering contract.
-            self.ui_frame('agent-ready', 'Start-up', 'Message Pi…', '● idle')
+            self.ui_frame('agent-ready', 'Skills', 'Message Pi…', '● idle')
             if not self.args.real_pi_metadata:
                 assert not any(row.get('type') == 'prompt' for row in self.trace()), 'UI startup sent native input'
             self.log.append({'rust_ui_startup': 'PASS', 'scope': 'startup smoke; native checks follow'})
