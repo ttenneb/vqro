@@ -112,20 +112,33 @@ def package(root, destination, bin_dir):
         compile(path.read_bytes(), str(path), 'exec')
 
 
+def cli_env(name):
+    """Rust std::env::var ignores non-Unicode values rather than asserting them."""
+    value = os.environ.get(name)
+    if value is not None:
+        try:
+            value.encode('utf-8')
+        except UnicodeEncodeError:
+            return None
+    return value
+
+
 def configured_identity():
     """Match client::connect_with_deadlines: configured principal, otherwise no identity."""
-    principal = os.environ.get('VQRO_PRINCIPAL')
+    principal = cli_env('VQRO_PRINCIPAL')
     return {'kind': 'principal', 'principal': principal} if principal is not None and principal != 'undeclared' else None
 
 
 def attribution(peer, snapshot):
     principal = peer.hello.get('principal')
-    configured = os.environ.get('VQRO_PRINCIPAL')
+    configured = cli_env('VQRO_PRINCIPAL')
     expected = configured if configured is not None and configured != 'undeclared' else entry(snapshot, 'doc/principals/owner')['value']
     clients = peer.call('client.list')['clients']
     tui = sorted({client.get('actor') for client in clients if client.get('client') == 'tui' and client.get('actor')})
     matches = principal not in (None, 'undeclared', 'owner-unset') and (tui == [principal] if tui else principal == expected)
-    return {'identity': getattr(peer, 'identity', None), 'actor': peer.hello.get('actor'), 'principal': principal,
+    return {'identity': getattr(peer, 'identity', None),
+            'host_context_selected': getattr(peer, 'host_context_selected', False),
+            'actor': peer.hello.get('actor'), 'principal': principal,
             'connected_tui_principals': tui, 'default_tui_undo_matches': matches,
             'scope': 'observed connected TUIs; if none, the TUI rule under this configured environment; not authorization proof'}
 
@@ -142,8 +155,15 @@ class Peer:
             self.sequence = 0
             self.identity = identity if identity is not None else configured_identity()
             hello = {'client': 'extension-release'}
+            self.host_context_selected = False
             if self.identity is not None:
                 hello['identity'] = self.identity
+            else:
+                # Match client::host_context_hello. Refusal is final: never downgrade.
+                token = cli_env('VQRO_HOST_CONTEXT')
+                if token:
+                    hello['host_context'] = token
+                    self.host_context_selected = True
             self.hello = self.call('hello', hello)
         except BaseException:
             if hasattr(self, 'stream'):
@@ -407,7 +427,7 @@ def private_load(binary, staged, affected):
                 while not endpoint.exists() and child.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.02)
                 require(endpoint.exists(), 'private core did not start: ' + (root / 'core.log').read_text(errors='replace')[-2000:])
-                with Peer(endpoint) as peer:
+                with Peer(endpoint, identity={'kind': 'principal', 'principal': 'release-private-validation'}) as peer:
                     facts = peer.call('extension.list')['extensions']
                     for name in affected:
                         require(name in facts and not facts[name].get('manifest_error'), f'{name}: private manifest load failed')
@@ -548,11 +568,18 @@ def core_package_root(peer):
         key, separator, value = item.partition(b'=')
         if separator and key in (b'HOME', b'VQRO_EXTENSIONS_DIR'):
             environment[key] = value
-    home = os.fsdecode(environment.get(b'HOME', os.fsencode(Path.home())))
-    path = Path(os.fsdecode(environment.get(b'VQRO_EXTENSIONS_DIR', os.fsencode(Path(home) / '.local/share/vqro/extensions'))))
-    if not path.is_absolute():
-        path = (process / 'cwd').resolve() / path
-    return path.resolve()
+    if b'VQRO_EXTENSIONS_DIR' in environment:
+        value = environment[b'VQRO_EXTENSIONS_DIR'].decode('utf-8')
+        require(bool(value), 'core extensions override is empty; package root is unidentifiable')
+        path = Path(value)
+    else:
+        require(bool(environment.get(b'HOME')), 'core HOME is absent/empty; package root is unidentifiable')
+        home = Path(environment[b'HOME'].decode('utf-8'))
+        require(home.is_absolute(), 'core HOME is relative; package root is unidentifiable')
+        path = home / '.local/share/vqro/extensions'
+    require(path.is_absolute(), 'core extension root is relative; refusing to guess its startup resolution')
+    require(path.is_dir(), 'core package root does not exist as a directory; root is unidentifiable')
+    return path.resolve(strict=True)
 
 
 def verify_runtime(peer, binary, state, expected_pid=None):

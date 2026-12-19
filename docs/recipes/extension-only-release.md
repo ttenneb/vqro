@@ -43,8 +43,11 @@ Existing package producers stage a complete fresh physical closure. Manifest dep
 fake-core load validate it with private HOME/state/socket and disabled real backend access. Source/installed identities
 are rechecked before freezing/fsyncing it. One CAS-fenced `workspace.apply` switches affected script/manifest paths and
 records release identity. Attribution follows the vqro **CLI** exactly: configured `VQRO_PRINCIPAL` (except `undeclared`),
-otherwise no asserted identity. It never silently selects owner or claims hello proves human approval. The report names
-the identity/actor/principal and compares it with observed TUI principals (or the configured TUI rule when none are open).
+otherwise no asserted identity. In that latter case a nonempty `VQRO_HOST_CONTEXT` is presented for the core's established
+tool-host verification, exactly as the CLI does; a retired/invalid context refuses, never downgrades. An explicit principal
+takes precedence. Tokens are not put in reports/receipts, passed to validation cores, or inherited by newly started cores.
+The installer never silently selects owner or claims hello proves human approval. The report names identity/actor/principal
+and compares it with observed TUI principals (or the configured TUI rule when none are open).
 Existing supervision handles lifetimes; no extra restart RPC. Off/safe-mode admission and built-in recovery are intact.
 
 The JSON result names affected declarations, observed generations/status/failure, old/new commit and unchanged core epoch.
@@ -71,7 +74,9 @@ are about 8.5 MB each in the reviewed local setup (sizes vary); skipping pruning
 `./scripts/dev-install.sh --prune` only plans. It retains every current declaration/resource and entire bounded Undo-history
 reference (500 records), the current installed filesystem target, independently identified live core package root and
 installation receipt references, unknown/modified trees, interrupted quarantines and one additional unused backup.
-Unidentifiable live package roots retain everything and forbid destructive pruning. A plan is not permission to delete.
+Unidentifiable live package roots retain everything and forbid destructive pruning. Missing/empty/invalid HOME without
+an exact override, or a relative/uncertain root, is unidentifiable: the installer never guesses the core's fallback from
+its own home/cwd. A plan is not permission to delete.
 Binary/full-install backups are retained separately, not removed by this closure-pruning command.
 
 Destructive `./scripts/dev-install.sh --prune --apply --confirm-quiescent` is an explicitly approved **maintenance** operation
@@ -90,8 +95,10 @@ and the actual shell installer in isolated roots. Its fixture cargo command reus
 cutover mechanics, not compiler provenance. Controls cover matching configured TUI Undo with unrelated history,
 affected-only generations and epoch/connection continuity, safe mode, mixed refusal, CAS cleanup, lost reply/adopted-read
 retention, pre-publication failure, failed shutdown, stopped/broken-old-image recovery, a competing new-image start with an
-actual TUI open through full cutover, retained revert bytes and custom-asset reporting. Focused unit
-controls cover prune dry runs, explicit maintenance, retiring/writer refusal and rename/recheck restoration.
+actual TUI open through full cutover, refusal of a different running executable image before qualification, retained
+revert bytes and custom-asset reporting. Focused controls cover endpoint replacement during shutdown without a second stop,
+HOME-less root refusal, valid/retired tool-host selection and principal precedence, private credential isolation, prune dry
+runs, explicit maintenance, retiring/writer refusal and rename/recheck restoration.
 Run with a clean environment, without inherited `HERDR_*` variables. No live installation, credentials or real native
 sessions are used. Native macOS execution is unverified; the installer remains Unix-only. Competing runtime-image/package-root
 inspection is Linux-qualified; other platforms refuse an independently unidentifiable competitor or destructive prune.

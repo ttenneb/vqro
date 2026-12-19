@@ -131,6 +131,8 @@ def start_core(r, binary, physical, endpoint, effects):
                VQRO_STATE_DIR=str(state), PYTHONDONTWRITEBYTECODE='1')
     env.pop('VQRO_SOCKET_SOURCE', None)
     env.pop('VQRO_INSTALL_LOCKED', None)
+    env.pop('VQRO_HOST_CONTEXT', None)
+    env.pop('VQRO_OBSERVATION_CONTEXT', None)
     process = None
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:

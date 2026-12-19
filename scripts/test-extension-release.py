@@ -274,6 +274,34 @@ def main():
         with release.Peer(endpoint) as restarted:
             restarted.call('core.shutdown')
         wait_for(lambda: not endpoint.exists())
+        # A genuinely different running executable inode must not be qualified.
+        # The private ELF copy has an inert fixture trailer, so it still serves the
+        # same protocol while having a deliberately OLD/nonmatching image digest.
+        old_image = root / 'old-core-image'
+        shutil.copy2(target / 'vqro', old_image)
+        with old_image.open('ab') as stream:
+            stream.write(b'\0OLD_IMAGE_FIXTURE\n')
+        original_start = full_install.start_core
+        def old_image_start(r, binary, physical, socket_path, effects):
+            core_env = dict(env, VQRO_EXTENSIONS_DIR=str(physical))
+            with (root / 'old-image-core.log').open('ab') as log:
+                subprocess.Popen([str(old_image), 'serve'], env=core_env, stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=log, start_new_session=True)
+            wait_for(socket_path.exists)
+            return original_start(r, binary, physical, socket_path, effects)
+        with patch.dict(os.environ, env, clear=True), patch.object(full_install, 'start_core', old_image_start):
+            try:
+                full_install.run(release, source, installed, bins, endpoint)
+            except release.Dispatched as error:
+                assert 'not the NEW installed binary' in str(error)
+                assert '"receipt_written": false' in str(error)
+            else:
+                raise AssertionError('running old image was qualified')
+        assert not (installed.parent / release.RECEIPT).exists()
+        evidence['running_old_image_refused_before_qualification'] = True
+        with release.Peer(endpoint) as old_runtime:
+            old_runtime.call('core.shutdown')
+        wait_for(lambda: not endpoint.exists())
         # Old executable is now broken AND core stopped; a normal recovery still succeeds.
         broken = root / 'broken-vqro'
         broken.write_text('#!/bin/sh\nexit 1\n')

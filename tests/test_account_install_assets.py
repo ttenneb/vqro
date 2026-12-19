@@ -234,9 +234,11 @@ for name in sys.argv[2:]:
         self.assertLess(first,script.index('$messages = & cargo build'))
 
     def test_unix_inventory_check_precedes_first_destination_write(self):
-        script=(ROOT/'scripts/dev-install.sh').read_text(encoding='utf-8')
-        self.assertLess(script.index('python3 scripts/install_extensions.py --platform unix --check'),
-            script.index('python3 scripts/install_extensions.py --platform unix "$HOME'))
+        script=(ROOT/'scripts/full_install.py').read_text(encoding='utf-8').split('def run(',1)[1]
+        self.assertLess(script.index('r.package(root, staged, target)'), script.index('publish_binaries(r, target'))
+        self.assertLess(script.index('r.private_load(target'), script.index('publish_binaries(r, target'))
+        helper=(ROOT/'scripts/extension_release.py').read_text(encoding='utf-8')
+        self.assertIn("packages.install(root, destination, platform='unix')",helper)
 
     def test_missing_asset_package_or_marker_refuses_before_copy(self):
         for marker in ('absent-package','absent-marker'):
@@ -259,9 +261,13 @@ for name in sys.argv[2:]:
 
     def test_unix_package_marker_and_nonpython_assets_are_installed(self):
         self.assertTrue((ROOT/'extensions/pi_accounts/__init__.py').is_file())
-        script=(ROOT/'scripts/dev-install.sh').read_text(encoding='utf-8')
-        self.assertIn('python3 scripts/install_extensions.py --platform unix --check',script)
-        self.assertIn('python3 scripts/install_extensions.py --platform unix "$HOME',script)
+        mapping=json.loads((ROOT/'scripts/extension-install-map.json').read_text())
+        selected={row['source']:row['destination'] for row in mapping['files'] if 'source' in row}
+        for filename in ('__init__.py','limits.py','index.mjs','provider.mjs','limit_messages.json'):
+            path='pi_accounts/'+filename
+            self.assertEqual(selected['extensions/'+path],path)
+        shell=(ROOT/'scripts/dev-install.sh').read_text(encoding='utf-8')
+        self.assertIn('scripts/extension_release.py --full',shell)
 
 
 if __name__=='__main__':unittest.main()

@@ -1209,5 +1209,8 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - Private Linux controls use a real TUI and actual shell installer: unchanged epoch/connection, affected-only generations,
   matching TUI Undo with unrelated history, safe mode, mixed refusal, CAS cleanup/lost reply/adopted-read retention, pre-publication
   failure, failed shutdown, stopped/broken old-image recovery, an open-TUI competing start and custom assets. Prune guards
-  retain conventional installed/live core roots even without workspace metadata. Installer-class re-review and the
-  lead's full merge gate remain separate; no live installation was run by this stream.
+  retain conventional installed/live core roots even without workspace metadata; unknown HOME/root resolution refuses
+  destructive pruning rather than guessing. CLI tool-host selection/refusal and principal precedence are preserved, with
+  no token passed to validation cores or receipts. A nonmatching running image and shutdown endpoint replacement have
+  focused/private negative controls. Installer-class re-review and the lead's full merge gate remain separate; no live
+  installation was run by this stream.
