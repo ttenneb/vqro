@@ -151,34 +151,48 @@ impl Event {
 /// current Core index) retain them. Eviction becomes ordinary canonical `missed` recovery.
 #[derive(Debug)]
 pub struct BroadcastEvent {
-    pub raw:Value,index:std::sync::Weak<Index>,transition:bool,
+    pub raw:std::sync::Arc<Value>,index:std::sync::Weak<Index>,transition:bool,
     #[cfg(test)] deep_clones:std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 impl Clone for BroadcastEvent {
     fn clone(&self)->Self {
-        Self {raw:self.clone_raw(),index:self.index.clone(),transition:self.transition,
+        Self {raw:self.raw.clone(),index:self.index.clone(),transition:self.transition,
             #[cfg(test)] deep_clones:self.deep_clones.clone()}
     }
 }
 impl From<Event> for BroadcastEvent {
     // The charged log already retained its copy. Move the remaining payload into broadcast;
     // borrowing here would deep-clone every event again only to drop the original.
-    fn from(event:Event)->Self {Self{raw:event.raw,index:std::sync::Arc::downgrade(&event.index),transition:event.transition,
+    fn from(event:Event)->Self {Self{raw:std::sync::Arc::new(event.raw),index:std::sync::Arc::downgrade(&event.index),transition:event.transition,
         #[cfg(test)] deep_clones:std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0))}}
 }
 impl std::ops::Deref for BroadcastEvent {type Target=Value;fn deref(&self)->&Value{&self.raw}}
 impl BroadcastEvent {
     fn clone_raw(&self)->Value {
         #[cfg(test)] self.deep_clones.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-        self.raw.clone()
+        self.raw.as_ref().clone()
     }
     #[cfg(test)] pub(crate) fn deep_clone_counter(&self)->std::sync::Arc<std::sync::atomic::AtomicUsize> {self.deep_clones.clone()}
     pub fn retained_index(&self)->Option<std::sync::Arc<Index>> {self.index.upgrade()}
+    /// Namespace recovery is independent of filters; inspect borrowed routing fields before
+    /// cloning. Most events (including every panel) need no name projection at all.
+    pub(crate) fn project_filtered(&self,canonical:bool,accept:impl FnOnce(&Value)->bool)->Result<Option<std::borrow::Cow<'_,Value>>,&'static str> {
+        let index=if canonical {
+            if self.transition{return Err("extension_names_changed")}
+            let index=self.index.upgrade().ok_or("extension_name_fence_evicted")?;
+            if index.unprojectable_event(&self.raw){return Err("extension_names_changed")}
+            Some(index)
+        } else {None};
+        if !accept(&self.raw) {return Ok(None);}
+        if let Some(index)=index.filter(|_|matches!(self.raw["type"].as_str(),Some("entries"|"extension"|"safe_mode"))) {
+            let mut value=self.clone_raw();index.event(&mut value,true);
+            Ok(Some(std::borrow::Cow::Owned(value)))
+        } else {Ok(Some(std::borrow::Cow::Borrowed(&self.raw)))}
+    }
     pub fn project(&self,canonical:bool)->Result<Value,&'static str> {
-        if !canonical{return Ok(self.clone_raw())}
-        if self.transition{return Err("extension_names_changed")}
-        let index=self.index.upgrade().ok_or("extension_name_fence_evicted")?;
-        if index.unprojectable_event(&self.raw){return Err("extension_names_changed")}
-        let mut value=self.clone_raw();index.event(&mut value,true);Ok(value)
+        Ok(match self.project_filtered(canonical,|_|true)?.expect("unfiltered event") {
+            std::borrow::Cow::Owned(value)=>value,
+            std::borrow::Cow::Borrowed(_)=>self.clone_raw(),
+        })
     }
 }

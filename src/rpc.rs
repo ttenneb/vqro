@@ -539,6 +539,16 @@ impl Peer {
         self.send_control(json!({"jsonrpc": "2.0", "method": method, "params": params}).to_string());
     }
 
+    /// Serialize a shared notification without constructing another owned Value envelope.
+    /// The ordinary queue/depth/label rules are unchanged.
+    pub(crate) fn notify_borrowed(&self, method:&str, params:&Value) {
+        if self.label.is_some() {self.notify(method,params.clone());return;}
+        if crate::limits::json_depth(params,crate::limits::MESSAGE_DEPTH-1).is_err() {self.close();return;}
+        #[derive(Serialize)] struct Notification<'a> {jsonrpc:&'static str,method:&'a str,params:&'a Value}
+        let message=Notification {jsonrpc:"2.0",method,params};
+        self.send_control(serde_json::to_string(&message).expect("Value notification JSON"));
+    }
+
     /// Barrier behind already queued control replies (large replies have higher priority).
     /// This confirms local transport flushing, not that the remote application read a reply.
     pub async fn flush_control(&self) -> bool {
@@ -639,6 +649,34 @@ mod tests {
         let count=tokio::time::timeout(Duration::from_secs(5),reader.read_line(&mut line)).await.unwrap().unwrap();
         assert!(count>0);assert!(line.ends_with('\n'));
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[tokio::test]
+    async fn borrowed_notifications_match_owned_payload_and_label_rules() {
+        let (reader,_hold)=tokio::io::duplex(64);let(writer,remote)=tokio::io::duplex(4096);
+        let(peer,_)=Peer::spawn(reader,writer);let mut remote=BufReader::new(remote);
+        for label in [None,Some("fixture")] {
+            let peer=label.map(|label|peer.clone().with_label(label)).unwrap_or_else(||peer.clone());
+            for value in [json!({"text":"escaped κ [ ] { }","array":[[1]]}),json!({"label":"preserved","type":"view.content"}),Value::Null] {
+                peer.notify("event",value.clone());let expected=read_wire(&mut remote).await;
+                peer.notify_borrowed("event",&value);let actual=read_wire(&mut remote).await;
+                assert_eq!(actual,expected);
+            }
+        }
+        peer.close();
+    }
+
+    #[tokio::test]
+    async fn borrowed_notifications_preserve_depth_and_record_refusals() {
+        let deep=(0..crate::limits::MESSAGE_DEPTH).fold(json!(0),|value,_|json!([value]));
+        for value in [deep,json!("x".repeat(2048))] {
+            for borrowed in [false,true] {
+                let(reader,_hold)=tokio::io::duplex(64);let(writer,_remote)=tokio::io::duplex(64);
+                let(peer,_)=Peer::spawn(reader,writer);peer.set_max_record_bytes(1024).unwrap();
+                if borrowed {peer.notify_borrowed("event",&value);} else {peer.notify("event",value.clone());}
+                assert!(peer.is_closed(),"borrowed={borrowed}");
+            }
+        }
     }
 
     #[tokio::test]

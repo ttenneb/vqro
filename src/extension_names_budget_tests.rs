@@ -24,7 +24,7 @@ fn broadcast_conversion_moves_the_raw_payload_allocation_without_another_clone()
     // alive. This fails deterministically if conversion reintroduces that extra copy.
     assert_eq!(broadcast.raw["data"]["payload"].as_str().unwrap().as_ptr(),allocation);
     assert_eq!(Arc::strong_count(&index),1,"broadcast must still hold only a weak fence");
-    assert_eq!(broadcast.project(true).unwrap(),broadcast.raw);
+    assert_eq!(&broadcast.project(true).unwrap(),broadcast.raw.as_ref());
 }
 #[test]
 fn a_non_transition_broadcast_event_reports_eviction_instead_of_reinterpreting_it() {

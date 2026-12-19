@@ -977,13 +977,14 @@ fn op_key(op: &Op) -> &str {
 #[path="event_fanout_tests.rs"]
 mod event_fanout_tests;
 
-fn subscriber_event(event:&crate::extension_names::BroadcastEvent,filter:&mut crate::events::EventFilter,canonical:bool)->Result<Option<Value>,&'static str> {
-    let projected=event.project(canonical)?;
-    Ok(filter.shape(projected))
+fn subscriber_event<'a>(event:&'a crate::extension_names::BroadcastEvent,filter:&mut crate::events::EventFilter,canonical:bool)->Result<Option<std::borrow::Cow<'a,Value>>,&'static str> {
+    let projected=event.project_filtered(canonical,|raw|filter.accepts(raw))?;
+    Ok(projected.and_then(|event|filter.shape_borrowed(event)))
 }
 
 fn subscribe(core: &Shared, conn: &Arc<Conn>, opts: crate::events::SubscribeOptions) -> RpcResult {
     let (from, epoch) = (opts.from, opts.epoch.as_deref());
+    let canonical=conn.name_projection.load(Ordering::Acquire)==2;
     let mut filter = crate::events::EventFilter::new(&opts);
     let mut subscribed = conn.subscribed.lock().unwrap();
     if *subscribed {
@@ -994,14 +995,16 @@ fn subscribe(core: &Shared, conn: &Arc<Conn>, opts: crate::events::SubscribeOpti
         let c = core.lock().unwrap();
         // A sequence without its epoch cannot identify a log position after restart.
         let backlog = match from {
-            Some(from) if epoch == Some(c.epoch.as_str()) => c.captured_events_since(from),
+            Some(from) if epoch == Some(c.epoch.as_str()) => c.captured_events_since(from,|event| {
+                // Keep tiny removal records for ordered cache eviction even when not delivered.
+                event.requires_resync(canonical)||event.raw["type"]=="resource.removed"||filter.accepts(&event.raw)
+            }),
             Some(_) => None,
             None => Some(Vec::new()),
         };
         (backlog, c.events.subscribe(), c.seq, c.epoch.clone())
     };
     let peer = conn.peer.clone();
-    let canonical=conn.name_projection.load(Ordering::Acquire)==2;
     match backlog {
         None => peer.notify("missed", json!({"epoch": epoch, "seq": seq})),
         Some(evs) if evs.iter().any(|e|e.requires_resync(canonical))=>peer.notify("missed",json!({"epoch":epoch,"seq":seq,"reason":"extension_names_changed"})),
@@ -1022,7 +1025,7 @@ fn subscribe(core: &Shared, conn: &Arc<Conn>, opts: crate::events::SubscribeOpti
                 // The receiver was created under the same lock as `seq`, so everything here is newer.
                 Ok((_, ev)) => {
                     match subscriber_event(&ev,&mut filter,canonical) {
-                        Ok(Some(projected))=>peer.notify("event",projected),
+                        Ok(Some(projected))=>peer.notify_borrowed("event",&projected),
                         Ok(None)=>{},
                         Err(reason)=>{filter.reset();peer.notify("missed",json!({"epoch":epoch,"seq":ev.raw["seq"],"reason":reason}));},
                     }

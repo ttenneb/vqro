@@ -1,7 +1,9 @@
 # Private core panel RSS attribution (18 December 2026)
 
-Status: **interim findings; runs interrupted to prioritize UI regression gates.** No production
-behavior changed. This investigation does not inspect, attach to, or read state from the running
+Status: **interim findings; runs interrupted to prioritize UI regression gates.** A later
+owner-authorized fan-out optimization candidate is described below; it is not yet verified or
+installed. Delivery/retention policy is unchanged. This investigation does not inspect, attach
+to, or read state from the running
 daily-use core. The reported daily-use 1.2 GB is an observation supplied by the owner, not a
 reproduced measurement.
 
@@ -170,7 +172,48 @@ A deliberately held **in-process** receiver is therefore the right conditional m
 experiment, but it is not equivalent to another socket client that simply stops reading.
 No such experiment has yet run; it awaits the owner's explicit QUICK-slot release.
 
-## Measurements so far
+## Owner-authorized fan-out optimization candidate
+
+The source inventory above describes baseline `7bcc0318`. After that report, the owner
+requested eliminating unwanted panel clones, sharing ring payloads if contained, and a
+24-subscriber RSS/heap/CPU before/after measurement. No retention/delivery policy change
+was authorized or introduced.
+
+- RED source pin: `2e82c5f5`. A per-payload test counter records actual deep-copy sites in
+  broadcast `Clone` and projection. The test publishes one 960 KiB event to 24 receivers
+  with entries-only, empty and unrelated-view filters; each receiver must make zero deep
+  panel copies. Before optimization this path makes two. **RED execution is still held**
+  until the owner releases a QUICK slot.
+- The candidate wraps only `BroadcastEvent.raw` in `Arc<Value>`, so Tokio receiver clones
+  share the ring's immutable raw payload. Replay `Event`, history and wire event types do
+  not change; namespace indexes remain weak in broadcast (the existing fence-byte bound).
+- Borrowed kind/view filtering happens before payload materialization. Namespace transition,
+  retired-name and evicted-index checks still produce `missed` even with an empty filter.
+  Panels and other unprojected events stay borrowed. Only name-changing event kinds and
+  partial-resource deltas need owned mutable Values.
+- `Peer::notify_borrowed` serializes the referenced Value directly, avoiding another Value
+  envelope copy. It retains existing depth, record, queue-overflow and diagnostic-label
+  rules. Notification wire shape is unchanged.
+- Replay also checks borrowed routing fields before cloning retained payloads. Tiny
+  resource-removal records remain ordered through filtering to retire partial-resource
+  cache bases; a regression covers removal/reappearance within a replay batch.
+- Further regressions cover matching canonical/partial clients sharing the panel allocation,
+  filtered live resource removals, evicted namespace fences despite empty filters, and
+  borrowed versus owned notification label/depth/record behavior.
+
+No ring byte cap, subscriber quota, lower panel budget, arena setting or new eviction rule
+is part of this candidate. In particular, an artificially held in-process receiver can still
+retain up to the existing 4,096 distinct event payloads: Arc sharing fixes fan-out copies,
+not that separate count-bounded retention risk.
+
+The driver now supports 24 subscribers with two panel readers and 22 entries-only readers,
+and samples only its child core's process CPU alongside allocator/RSS evidence. Planned
+comparison: one synthetic pane, 1,000 small-revision full publishes at several per second,
+identical fixture/environment before and after, one run/QUICK slot at a time. These runs,
+counting RED/GREEN, project QUICK, independent review and FULL follow-up are pending; no
+post-change measurement or passing regression is claimed yet.
+
+## Measurements so far (unmodified baseline)
 
 Both runs used the same allocator-counted server binary built from `588e8e85`, containing the
 unchanged `7bcc0318` core. The default driver was the initial version; arena2 used the bounded
@@ -232,8 +275,10 @@ but have not run. No intentional RED byte-bound test or production fix is warran
 current evidence; if the owner chooses a broadcast-byte-budget policy, first add a held-receiver
 RED test proving that selected budget, then implement ordinary `missed` recovery on eviction.
 
-Smallest next step: after release, run the controlled calibration and one dense concurrent
-fixture, then one complete baseline/idle/trim workload **one run at a time, one QUICK slot**.
-No production retention-policy change, arena setting, panel-budget reduction or live-session
-experiment is proposed without an owner decision. Harness build passed in the quick pool;
-clean-commit project QUICK is still pending, likewise held for the owner's UI gates.
+Next priority, following the owner's later instruction: after release, execute the counting
+RED/GREEN and the 24-subscriber fan-out comparison **one run at a time, one QUICK slot**.
+The earlier controlled calibration/dense/held-receiver questions remain unverified rather
+than silently being counted as complete. No retention-policy change, arena setting,
+panel-budget reduction or live-session experiment is proposed without an owner decision.
+The baseline harness build passed in the quick pool; the candidate's build, regressions,
+clean-commit project QUICK, independent review and FULL follow-up are still pending.

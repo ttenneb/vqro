@@ -388,10 +388,10 @@ impl Core {
         }
         Some(self.log.iter().filter(|(s, _, _)| *s > from).map(|(_, e, _)| e.raw.clone()).collect())
     }
-    pub(crate) fn captured_events_since(&self,from:u64)->Option<Vec<crate::extension_names::Event>> {
+    pub(crate) fn captured_events_since(&self,from:u64,mut keep:impl FnMut(&crate::extension_names::Event)->bool)->Option<Vec<crate::extension_names::Event>> {
         let oldest=self.log.front().map(|(s,_,_)|*s).unwrap_or(self.seq+1);
         if from>self.seq || from.saturating_add(1)<oldest {return None;}
-        Some(self.log.iter().filter(|(s,_,_)|*s>from).map(|(_,e,_)|e.clone()).collect())
+        Some(self.log.iter().filter(|(s,e,_)|*s>from&&keep(e)).map(|(_,e,_)|e.clone()).collect())
     }
 
     pub fn snapshot(&self) -> Value {self.capture_snapshot().into_value()}

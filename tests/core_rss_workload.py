@@ -71,6 +71,7 @@ async def run(args):
     with (root / "samples.jsonl").open("w") as samples, (root / "stderr").open("w") as errors:
         proc = subprocess.Popen([str(args.probe.resolve())], env=env, stdout=samples, stderr=errors)
         clients, drains = [], []
+        cpu_task = None
         try:
             for _ in range(200):
                 if endpoint.exists():
@@ -80,9 +81,24 @@ async def run(args):
                 await asyncio.sleep(0.05)
             control = await Client.connect(endpoint)
             clients.append(control)
-            mark("baseline", pid=proc.pid, arena_max=args.arena_max, rounds=args.rounds)
+            mark("baseline", pid=proc.pid, arena_max=args.arena_max, rounds=args.rounds,
+                 subscribers=args.subscribers, panel_subscribers=args.panel_subscribers)
+            # Observe only this fixture's child process, identically for before/after binaries.
+            async def sample_cpu():
+                ticks=os.sysconf("SC_CLK_TCK")
+                with (root / "cpu.jsonl").open("w") as output:
+                    while True:
+                        try:
+                            fields=Path(f"/proc/{proc.pid}/stat").read_text().rsplit(")",1)[1].split()
+                        except FileNotFoundError:
+                            return
+                        output.write(json.dumps({"seconds":time.monotonic()-start,
+                            "core_cpu_seconds":(int(fields[11])+int(fields[12]))/ticks})+"\n")
+                        output.flush()
+                        await asyncio.sleep(2)
+            cpu_task=asyncio.create_task(sample_cpu())
             await asyncio.sleep(6)
-            # Two continuously drained UI-like subscribers plus a deliberately stalled third.
+            # UI-like panel readers plus entries-only extensions; optional stalled readers.
             async def drain(client):
                 count = 0
                 while await client.reader.readline():
@@ -90,14 +106,15 @@ async def run(args):
                 return count
 
             slow = None
-            for index in range(3):
-                sub = await Client.connect(endpoint, limit=64 * 1024 if index == 2 else 80 * 1024 * 1024)
+            for index in range(args.subscribers):
+                stalled=index >= args.subscribers-args.slow_subscribers
+                sub = await Client.connect(endpoint, limit=64 * 1024 if stalled else 80 * 1024 * 1024)
                 clients.append(sub)
-                await sub.call("events.subscribe", {})
-                if index < 2:
-                    drains.append(asyncio.create_task(drain(sub)))
-                else:
+                await sub.call("events.subscribe", {} if index<args.panel_subscribers else {"types":["entries"]})
+                if stalled:
                     slow = sub
+                else:
+                    drains.append(asyncio.create_task(drain(sub)))
             publishers = [await Client.connect(endpoint) for _ in range(args.panes)]
             clients.extend(publishers)
             # Many distinct structured items, not one giant string: exercise Value/map allocations.
@@ -140,8 +157,9 @@ async def run(args):
             mark("publishers_closed")
             await asyncio.sleep(8)
             # Consume the stalled reader after the run: EOF demonstrates explicit overflow disconnect.
-            slow_bytes = len(await asyncio.wait_for(slow.reader.read(), 5))
-            mark("slow_reader_eof", buffered_bytes=slow_bytes)
+            if slow is not None:
+                slow_bytes = len(await asyncio.wait_for(slow.reader.read(), 5))
+                mark("slow_reader_eof", buffered_bytes=slow_bytes)
             for sub in clients[1:]:
                 await sub.close()
             clients = [control]
@@ -165,6 +183,8 @@ async def run(args):
                     pass
             for task in drains:
                 task.cancel()
+            if cpu_task is not None:
+                cpu_task.cancel()
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -179,6 +199,9 @@ def main():
     parser.add_argument("--rounds", type=int, default=2000)
     parser.add_argument("--panes", type=int, default=8)
     parser.add_argument("--arena-max", type=int)
+    parser.add_argument("--subscribers", type=int, default=3)
+    parser.add_argument("--panel-subscribers", type=int, default=3)
+    parser.add_argument("--slow-subscribers", type=int, choices=(0,1), default=1)
     parser.add_argument("--items", type=int, default=1500)
     parser.add_argument("--text-width", type=int, default=580)
     parser.add_argument("--txn-every", type=int, default=8)

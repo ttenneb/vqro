@@ -109,6 +109,25 @@ async fn live_view_allowlist_filters_both_replay_and_subsequent_publication() {
 }
 
 #[tokio::test]
+async fn replay_prefilter_keeps_filtered_removals_in_partial_resource_cache_order() {
+    let (dir, core, p)=setup().await;
+    let snapshot=p.call("workspace.snapshot",json!({})).await.unwrap();
+    {
+        let mut c=core.lock().unwrap();
+        c.emit("resource",json!({"id":"fixture","status":"before"}));
+        c.emit("resource.removed",json!({"id":"fixture"}));
+        c.emit("resource",json!({"id":"fixture","status":"after"}));
+    }
+    let (sub,mut rx,_)=client::connect(&dir.path().join("s.sock"),"replay").await.unwrap();
+    sub.call("events.subscribe",json!({"from":snapshot["seq"],"epoch":snapshot["epoch"],"types":["resource"],"partial_resources":true})).await.unwrap();
+    for status in ["before","after"] {
+        let (_,event)=next_event(&mut rx).await;
+        assert_eq!(event["data"]["status"],status);
+        assert!(event.get("partial").is_none(),"filtered removal must retire the previous base: {event}");
+    }
+}
+
+#[tokio::test]
 async fn a_malformed_view_filter_is_rejected() {
     let (_dir, _core, p) = setup().await;
     let err = p.call("events.subscribe", json!({"view_content": {"names": "sidebar"}})).await.unwrap_err();

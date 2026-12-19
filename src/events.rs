@@ -57,19 +57,34 @@ impl EventFilter {
         self.sent.clear();
     }
 
-    /// The event as this subscriber should get it, or None if filtered out.
-    pub fn shape(&mut self, ev: Value) -> Option<Value> {
+    /// Inspect only routing fields before a subscriber clones or projects a large payload.
+    /// Even filtered removals retire the partial-resource base.
+    pub fn accepts(&mut self, ev: &Value) -> bool {
         let ty = ev["type"].as_str().unwrap_or("");
         // Cache lifecycle is independent of whether this subscriber wants the notification.
         if ty == "resource.removed" {
             if let Some(id) = ev["data"]["id"].as_str() { self.sent.remove(id); }
         }
         if self.types.as_ref().is_some_and(|t| !t.contains(ty)) {
-            return None;
+            return false;
         }
         if ty == "view.content" && self.views.as_ref().is_some_and(|v| !v.matches(ev["data"]["view"].as_str().unwrap_or(""))) {
-            return None;
+            return false;
         }
+        true
+    }
+
+    /// Share unchanged payloads; only partial-resource deltas need an owned mutable tree.
+    pub(crate) fn shape_borrowed<'a>(&mut self, ev: std::borrow::Cow<'a,Value>) -> Option<std::borrow::Cow<'a,Value>> {
+        if !self.accepts(&ev) {return None;}
+        if self.partial && ev["type"]=="resource" {
+            self.shape(ev.into_owned()).map(std::borrow::Cow::Owned)
+        } else {Some(ev)}
+    }
+
+    /// The event as this subscriber should get it, or None if filtered out.
+    pub fn shape(&mut self, ev: Value) -> Option<Value> {
+        if !self.accepts(&ev) {return None;}
         if !self.partial {
             return Some(ev);
         }
