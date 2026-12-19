@@ -5727,6 +5727,8 @@ mod tests {
             typed.push(ch);
             assert_eq!(app.pstate["p"].composers["input"].editor.string(), typed);
         }
+        let width = app.hit.panels["p"].composers[0].0.width as usize;
+        assert!(app.pstate["p"].composers["input"].editor.layout(width).rows.len() > 1, "the fixture crosses a soft-wrap boundary");
     }
 
     #[tokio::test]
