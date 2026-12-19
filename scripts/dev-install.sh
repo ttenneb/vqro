@@ -4,6 +4,18 @@
 # reconnects and restarts the core by itself) always comes back on the new binary.
 set -e
 cd "$(dirname "$0")/.."
+if [ "${VQRO_INSTALL_LOCKED:-}" != 1 ]; then
+  exec python3 scripts/extension_release.py --lock-run scripts/dev-install.sh "$@"
+fi
+if [ "${1:-}" = --extensions-only ] && [ "$#" -eq 1 ]; then
+  exec python3 scripts/extension_release.py
+fi
+[ "$#" -eq 0 ] || { echo 'usage: dev-install.sh [--extensions-only]' >&2; exit 2; }
+# Capture provenance BEFORE building. Dirty developer installs remain possible,
+# but cannot qualify a later extension-only release.
+SOURCE_COMMIT=$(git rev-parse HEAD)
+SOURCE_STATUS=$(git status --porcelain --untracked-files=all)
+python3 scripts/extension_release.py --full-check
 cargo build --release
 # Copy from the directory cargo just built into (a per-agent CARGO_TARGET_DIR included), and check
 # every binary is there before anything is installed, so a failure never leaves a half install.
@@ -18,6 +30,9 @@ python3 scripts/install_extension_tests.py --check "$HOME/.local/share/vqro/exte
 python3 scripts/install_observer_assets.py --binary "$TARGET/release/vqro-session-report" --check "$HOME/.local/share/vqro/extensions"
 # Validate the explicit, platform-specific code/data map before the first write.
 python3 scripts/install_extensions.py --platform unix --check "$HOME/.local/share/vqro/extensions"
+# Invalidate old qualification before replacing any bytes. The new receipt is
+# published only after all binaries, packages and release-pinned paths agree.
+rm -f "$HOME/.local/share/vqro/extensions/.install-receipt.json"
 # Bundled extensions: the core installs the ones in defaults.json on first run.
 python3 scripts/install_extensions.py --platform unix "$HOME/.local/share/vqro/extensions"
 mkdir -p "$HOME/.local/bin"
@@ -35,6 +50,15 @@ for bin in vqro-herdr vqro-tmux vqro-rex vqro-bridge-pi vqro-bridge-codex vqro-b
   mv -f "$HOME/.local/bin/.$bin.new" "$HOME/.local/bin/$bin"
   cmp -s "$TARGET/release/$bin" "$HOME/.local/bin/$bin" || { echo "dev-install: $bin differs from $TARGET/release/$bin after install" >&2; exit 1; }
 done
+# Pin the new full closure, including any release-pinned declarations, before
+# ordinary shutdown. Old physical closures remain valid for history and bridges.
+# A dirty developer build is pinned too, but cannot qualify extension-only releases.
+if [ -z "$SOURCE_STATUS" ]; then
+  python3 scripts/extension_release.py --record-baseline --source-commit "$SOURCE_COMMIT"
+else
+  python3 scripts/extension_release.py --record-baseline --source-commit "$SOURCE_COMMIT" --unqualified
+  echo 'dev-install: dirty source; extension-only baseline not qualified' >&2
+fi
 echo "installed $("$HOME/.local/bin/vqro" --version) to ~/.local/bin/vqro"
 echo 'vqro: automatic parent notices are now on by default; Settings enables an existing declaration once on normal startup. Later Off is respected. Settled is not work done.'
 if "$HOME/.local/bin/vqro" status 2>/dev/null | grep -q '^running'; then

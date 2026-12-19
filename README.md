@@ -40,7 +40,9 @@ Agents and scripts drive the same primitives with `vqro call <method> '<json>'` 
 extension-authored arguments with `vqro help tabs.close` ([discovery and quoting](docs/recipes/command-discovery.md)).
 Start with the checked [identity/inbox recipe](docs/recipes/agent-identity-inbox.md)
 and [assigned-work report/ACK recipe](docs/recipes/assigned-work-report.md); idle or own-pane final text is not a return report.
-Reinstalling restarts the core and any open UI restarts into the new build.
+A normal reinstall restarts the core and any open UI restarts into the new build. For a qualified pure extension commit,
+`./scripts/dev-install.sh --extensions-only` switches an immutable closure through the existing extension lifecycle without
+a core/UI restart; unqualified or mixed changes refuse ([eligibility, effects and Undo](docs/recipes/extension-only-release.md)).
 
 **Native Windows:** experimental. The background-extension console-window storm has a local fix,
 with detached-core restart and installed desktop/TUI smokes passing. Services were stopped after testing.

@@ -1189,3 +1189,18 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   CLI command path. EOF and interrupt are event-controlled too. A virtual-clock RPC test covers waiting beyond
   the default RPC deadline, explicit caller cancellation, pending cleanup and connection closure. No live core
   or real session was used; native Windows remains unverified.
+
+## Qualified extension-only releases (2026-12-19)
+
+- `scripts/dev-install.sh --extensions-only` requires a clean qualified full-install baseline and a pure mapped
+  extension diff. Mixed Rust/protocol/client/bridge/defaults changes, unknown ownership, modified installed bytes and
+  customized affected declarations refuse before publication.
+- Existing package producers stage a complete read-only physical closure; manifest/syntax checks and a private fake
+  core qualify it. One CAS workspace transaction switches affected declarations; existing supervisor reconciliation
+  handles generations and respects safe mode/Off. Core epoch and open UI connections are not intentionally changed.
+- Normal full installs pin their own immutable baseline, so later full upgrades do not leave stale release paths or
+  overwrite Undo's previous bytes. Retention honors current/resource/entire bounded history references plus one unused
+  backup. No input replay or new supervisor. Usage/evidence limits: `recipes/extension-only-release.md`.
+- Private Linux controls use a real TUI connection and cover unchanged epoch/connection, affected-only generations,
+  Undo, safe-mode stopped switching, full-baseline repinning/retained bytes and mixed Rust refusal. Installer-class
+  review and the lead's full merge gate remain separate; no live installation was run by this stream.

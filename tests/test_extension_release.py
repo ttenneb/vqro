@@ -1,0 +1,221 @@
+"""Extension release eligibility and private lifecycle controls (no user's endpoint)."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+if os.name != 'posix':
+    raise unittest.SkipTest('extension-only installer is Unix-only')
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import extension_release as release
+
+
+class QualificationTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.put('scripts/extension-install-map.json', json.dumps({'version': 1, 'replace_directories': [], 'files': [
+            {'source': 'extensions/one.py', 'destination': 'one.py'},
+            {'source': 'extensions/two.py', 'destination': 'two.py'},
+            {'source': 'extensions/shared.py', 'destination': 'shared.py'},
+            {'source': 'extensions/defaults.json', 'destination': 'defaults.json'},
+            {'source': 'extensions/clients/text.py', 'destination': 'clients/text.py'},
+            {'source': 'extensions/pi_bridge/client.py', 'destination': 'pi_bridge/client.py'},
+            {'source': 'extensions/manifests/one.json', 'destination': 'manifests/one.json'},
+            {'source': 'extensions/manifests/two.json', 'destination': 'manifests/two.json'}]}))
+        self.put('extensions/defaults.json', json.dumps({'extensions': [
+            {'name': name, 'argv': ['python3', name + '.py']} for name in ('one', 'two')]}))
+        for name in ('one', 'two'):
+            self.put('extensions/' + name + '.py', 'import shared\n')
+            self.put('extensions/manifests/' + name + '.json', json.dumps({'name': name}))
+        self.put('extensions/shared.py', 'VALUE = 1\n')
+        self.put('extensions/clients/text.py', '# client\n')
+        self.put('extensions/pi_bridge/client.py', '# bridge\n')
+        self.put('src/lib.rs', '// core\n')
+        self.run_git('init', '-q')
+        self.run_git('config', 'user.name', 'Private fixture')
+        self.run_git('config', 'user.email', 'fixture@example.invalid')
+        self.base = self.commit()
+
+    def put(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def run_git(self, *args):
+        return release.git(self.root, *args).decode().strip()
+
+    def commit(self):
+        self.run_git('add', '.')
+        self.run_git('commit', '-qm', 'private fixture')
+        return self.run_git('rev-parse', 'HEAD')
+
+    def qualify(self):
+        return release.qualification(self.root, self.base, self.commit())
+
+    def test_entry_changes_only_its_owner(self):
+        self.put('extensions/one.py', 'import shared\n# update\n')
+        self.assertEqual(set(self.qualify()), {'one'})
+
+    def test_shared_helper_restarts_both_importers(self):
+        self.put('extensions/shared.py', 'VALUE = 2\n')
+        self.assertEqual(set(self.qualify()), {'one', 'two'})
+
+    def test_removed_import_still_affects_old_owner(self):
+        self.put('extensions/one.py', '# removed import\n')
+        self.put('extensions/shared.py', 'VALUE = 2\n')
+        self.assertEqual(set(self.qualify()), {'one', 'two'})
+
+    def test_manifest_only_has_owner(self):
+        self.put('extensions/manifests/one.json', '{"name":"one", "version":"2"}')
+        self.assertEqual(set(self.qualify()), {'one'})
+
+    def test_mixed_rust_change_refuses(self):
+        self.put('extensions/one.py', '# update\n')
+        self.put('src/lib.rs', '// new core\n')
+        with self.assertRaisesRegex(release.Refused, 'mixed change'):
+            self.qualify()
+
+    def test_clients_bridges_defaults_and_unmapped_refuse(self):
+        for path in ('extensions/clients/text.py', 'extensions/pi_bridge/client.py',
+                     'extensions/defaults.json', 'docs/spec/core-protocol.md'):
+            with self.subTest(path=path):
+                self.run_git('reset', '--hard', self.base)
+                self.put(path, '# changed\n')
+                with self.assertRaises(release.Refused):
+                    self.qualify()
+
+    def test_added_or_deleted_source_refuses(self):
+        (self.root / 'extensions/one.py').unlink()
+        with self.assertRaisesRegex(ValueError, 'missing install source|unqualified'):
+            self.qualify()
+
+    def test_dynamic_dependency_refuses(self):
+        self.put('extensions/one.py', 'exec("import shared")\n')
+        with self.assertRaisesRegex(release.Refused, 'dynamic'):
+            self.qualify()
+
+    def test_unknown_owner_refuses(self):
+        self.put('extensions/two.py', '# no imports\n')
+        self.put('extensions/one.py', '# no imports\n')
+        self.base = self.commit()
+        self.put('extensions/shared.py', 'VALUE = 2\n')
+        with self.assertRaisesRegex(release.Refused, 'no fully qualified'):
+            self.qualify()
+
+    def test_dirty_source_refuses(self):
+        self.put('extensions/one.py', '# dirty\n')
+        with self.assertRaisesRegex(release.Refused, 'not clean'):
+            release.clean_commit(self.root)
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_inventory_detects_code_mode_and_extra_files_but_not_caches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            code = root / 'code.py'
+            code.write_text('a = 1\n')
+            old = release.tree_hash(root)
+            (root / '__pycache__').mkdir()
+            (root / '__pycache__/code.pyc').write_bytes(b'cache')
+            self.assertEqual(old, release.tree_hash(root))
+            code.chmod(0o700)
+            self.assertNotEqual(old, release.tree_hash(root))
+            (root / 'extra.py').write_text('# stale\n')
+            self.assertNotEqual(old, release.tree_hash(root))
+
+    def test_symlink_refuses(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'one').write_text('hello')
+            (root / 'two').symlink_to('one')
+            with self.assertRaisesRegex(ValueError, 'linked'):
+                release.tree_hash(root)
+
+    def test_missing_baseline_refuses(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(release.Refused, 'no qualified installed baseline'):
+                release.read_baseline(Path(temporary), Path(temporary))
+
+    def test_baseline_commit_must_match_prebuild(self):
+        with patch.object(release, 'clean_commit', return_value='new'):
+            with self.assertRaisesRegex(release.Refused, 'pre-build'):
+                release.record_baseline(Path('.'), Path('.'), Path('.'), 'old')
+
+    def test_full_repin_preserves_enabled_and_refuses_custom_paths(self):
+        state = {'pins': {'one': {'from': {'argv': ['python3', '/old/one.py']},
+                                 'to': {'argv': ['python3', '/new/one.py'], 'manifest': '/new/manifests/one.json'}}}}
+        snapshot = {'entries': {'extension/one': {'version': 7, 'value': dict(state['pins']['one']['to'], enabled=False)},
+                                release.KEY: {'version': 8, 'value': state}}}
+        ops = release.repin_ops(snapshot, state)
+        self.assertEqual(ops[0]['expect'], 7)
+        self.assertEqual(ops[0]['value'], {'argv': ['python3', '/old/one.py'], 'enabled': False})
+        self.assertEqual(ops[1], {'op': 'delete', 'key': release.KEY, 'expect': 8})
+        snapshot['entries']['extension/one']['value']['argv'] = ['custom']
+        with self.assertRaisesRegex(release.Refused, 'customized'):
+            release.repin_ops(snapshot, state)
+
+
+class RetentionTests(unittest.TestCase):
+    def test_history_resources_unicode_and_one_unused_backup_are_preserved(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'é'
+            installed = root / 'extensions'
+            parent = root / 'extension-releases'
+            parent.mkdir(parents=True)
+            directories = []
+            for index in range(5):
+                path = parent / str(index)
+                path.mkdir()
+                (path / 'entry.py').write_text('# immutable\n')
+                release.freeze(path, 'fixture')
+                directories.append(path)
+            class FakePeer:
+                def call(self, method, params=None):
+                    if method == 'workspace.history':
+                        self.assert_limit = params['limit']
+                        return {'txns': [{'before': str(directories[0] / 'entry.py')}]}
+                    return {'entries': {}, 'resources': {'agent': {'argv': [str(directories[1] / 'entry.py')]}}}
+            peer = FakePeer()
+            result = release.prune_unreferenced(installed, peer)
+            self.assertEqual(peer.assert_limit, 500)
+            self.assertTrue(directories[0].exists())
+            self.assertTrue(directories[1].exists())
+            self.assertEqual(sum(path.exists() for path in directories[2:]), 1)
+            self.assertEqual(len(result['pruned']), 2)
+            for path in directories:
+                if path.exists():
+                    release.remove_closure(path)
+
+    def test_unknown_or_modified_tree_is_not_pruned(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            parent = root / 'extension-releases'
+            parent.mkdir()
+            unknown = parent / 'unknown'
+            unknown.mkdir()
+            modified = parent / 'modified'
+            modified.mkdir()
+            code = modified / 'entry.py'
+            code.write_text('# original\n')
+            release.freeze(modified, 'fixture')
+            code.chmod(0o600)
+            code.write_text('# changed\n')
+            class FakePeer:
+                def call(self, *_):
+                    return {}
+            result = release.prune_unreferenced(root / 'extensions', FakePeer())
+            self.assertEqual(result['pruned'], [])
+            self.assertTrue(unknown.exists())
+            self.assertTrue(modified.exists())
+            release.remove_closure(modified)
+
+
+if __name__ == '__main__':
+    unittest.main()
