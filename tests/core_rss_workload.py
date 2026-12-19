@@ -18,8 +18,8 @@ class Client:
         self.reader, self.writer, self.next_id = reader, writer, 0
 
     @classmethod
-    async def connect(cls, endpoint):
-        reader, writer = await asyncio.open_unix_connection(str(endpoint), limit=80 * 1024 * 1024)
+    async def connect(cls, endpoint, limit=80 * 1024 * 1024):
+        reader, writer = await asyncio.open_unix_connection(str(endpoint), limit=limit)
         client = cls(reader, writer)
         await client.call("hello", {"client": "synthetic-rss"})
         return client
@@ -91,7 +91,7 @@ async def run(args):
 
             slow = None
             for index in range(3):
-                sub = await Client.connect(endpoint)
+                sub = await Client.connect(endpoint, limit=64 * 1024 if index == 2 else 80 * 1024 * 1024)
                 clients.append(sub)
                 await sub.call("events.subscribe", {})
                 if index < 2:
