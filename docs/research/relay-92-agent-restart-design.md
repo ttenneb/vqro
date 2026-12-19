@@ -4,6 +4,15 @@ Initial design inspection, 19 December 2026. Base `92e72e15`; required ancestor 
 
 **Subsequent direction from ui-owner:** implement stage B while protected continuity waits for the human decision. B explicitly discloses that launch-notice relations to/from a replacement do not carry over. It changes no coordination authority or protected launch receipt. Native work runs under an owner-confirmed launcher-local ticket; exact pending handover runs only within a live owner's callback. Later completion offers an explicit owner inbox-move action, never copied/expired callback authority. Older runtimes get a separately disclosed and explicitly confirmed external-idle-check path; local UI admission drains already-admitted requests before the final external check. The report names that weaker path. The analysis below records why full continuity is a separate stage, not a promise made by B.
 
+**Review correction:** cached idle is never sufficient for the weaker path. After locally admitted input drains,
+it requires a synchronous native `get_state` observation on that same ordered channel; unsupported or uncertain
+reads refuse before stop. Source reservations and their admission cleanup are exclusive/owner-scoped across jobs.
+Every default host-wrapper launch/resume loads the native guard; explicit custom launchers remain supported and
+are qualified only by actual command advertisement, with the custom guard requirement disclosed. Typed SDK
+no-effect rejections remain distinct from uncertain stops. Installer fingerprints use the existing native asset
+catalogue and exact bridge imports, excluding workspace-only account limit policy. The original proposal below
+is historical where these reviewed constraints are stricter.
+
 ## Decision needed before implementation
 
 The existing stop/resume path does **not** meet receipt/inbox preservation. Reusing it unchanged would silently lose the launching-agent relationship and incoming message bindings. Request a lifecycle/receipt review of a narrow, protected **restart continuity attestation** before coding that boundary. Original relay-81 launch receipts remain immutable; no mutable restore document, same session id, owner action or copied principal alone can transfer their authority.

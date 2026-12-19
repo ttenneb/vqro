@@ -27,7 +27,9 @@ Use the separate runtime-neutral agents extension for declared native controls, 
 
 The runtime-neutral `agents.restart` / `agents.restart_all` UI owns confirmation, waiting/cancellation and reports.
 `pi.restart.prepare {resource,view,allow_older?}` validates exact native/restore/configuration/account evidence and
-returns a process-local ticket. `pi.restart.inspect {ticket}` rechecks the pinned identity and configuration;
+returns a process-local ticket with an exclusive source reservation. The current `allow_older` / `older_confirmed`
+field spellings select the explicitly risk-confirmed **missing-native-guard** fallback; they never infer runtime age.
+`pi.restart.inspect {ticket}` rechecks the pinned identity and configuration;
 `pi.restart.cancel {ticket}` cancels an unstarted ticket. `pi.restart {ticket,older_confirmed?}` consumes one
 attempt, observes old native exit, invokes the shared launch path once, checks the new session/account/model/
 thinking/principal/epoch and CAS-binds the original view and restore record together. It reuses reboot resume
@@ -38,13 +40,25 @@ existing launch-wait finish after delayed registration and repeats only readback
 The shipped `vqro-restart-quiesce` native command does not need a prior error. It checks native idle and pending
 messages plus session/file/provider/model/thinking, then closes native input admission before ordinary shutdown.
 The bridge keeps its existing prompt/session gate and configuration fence through owned native exit, including
-after caller timeout. Older runtimes need the explicit external-check risk confirmation, local agents UI
-admission closure and a final observed idle/empty-queue check before native `agent.stop`; external routes can
-still race that weaker path. The report identifies which path ran. Guarded shutdown requires successful exit;
-the explicit older path reports its observed termination status. A missing shutdown ACK is reported separately;
+after caller timeout. The managed execution-host wrapper loads this module for normal and named-account launches
+and all resumes, independent of optional testing hooks. Explicit configured launchers are qualified by actual
+command advertisement, never by an assumed version. A custom `bridge_argv` must load the restart guard itself
+to get the safe path; it is never refused at launch merely for being custom. See `docs/recipes/agent-restart.md`.
+
+A missing native guard requires explicit external-check risk acceptance and ownership-scoped local UI admission
+closure/drain. It then invokes the bridge's declared read-only `get_state` command on the same ordered native
+channel as earlier admitted input. An observed reply carries `source:"native.get_state"`, epoch/session,
+`idle`, `queue_empty`, and bounded model/provider/API/thinking fields; raw native model headers are never exposed.
+An unresolved start preflight refuses this read. Only that direct post-drain observation, not cached resource
+publication, can authorize native `agent.stop`. Without this capability or exact current idle/empty evidence,
+the path refuses plainly rather than stopping. Another route can still race the final read/stop gap, as disclosed.
+The report identifies the capability-qualified path. Guarded shutdown requires successful exit; the explicit
+external path reports its observed termination status. A missing shutdown ACK is reported separately;
 only an exact positive native-exit observation can authorize the next spawn, even if retention then removes the
 ended resource. Removal alone is not exit evidence. Another observed native session writer prevents replacement.
-Unknown exit/spawn/readback is never replayed.
+Unknown exit/spawn/readback is never replayed. The SDK's typed `data.outcome:"rejected"` is positive no-effect
+evidence: report **Not restarted**, release only this attempt's admission, and require a new explicit confirmation
+for any later attempt. Missing/uncertain stop acknowledgements do not receive that cleanup.
 
 Restart changes the physical endpoint/host/provider/epoch while retaining the native session and logical
 principal. Existing launch-notice relations do **not** carry over; no protected launch receipt is transferred or

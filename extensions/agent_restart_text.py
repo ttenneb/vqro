@@ -1,4 +1,7 @@
 """Shared restart disclosures; presentation never supplies lifecycle authority."""
 NOTICE = 'Launch-notice relations to and from this agent do not carry over yet.'
-OLDER_RISK = ("This agent's runtime predates the safe restart check; vqro checks it is idle from outside, "
-              'so a message sent to it by some other route at the same moment could be cut off.')
+EXTERNAL_PATH = 'external idle check'
+EXTERNAL_RISK = ('This agent is missing the safe restart check; vqro checks native status after draining local input, '
+              'but a message sent to it by some other route at the same moment could be cut off.')
+FRESH_REFUSAL = ('This agent cannot prove it is idle right now; restart it after it finishes, or stop it yourself.')
+CUSTOM_GUARD_NOTE = 'A custom bridge_argv must load the restart guard itself to get the safe path.'

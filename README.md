@@ -42,9 +42,11 @@ Start with the checked [identity/inbox recipe](docs/recipes/agent-identity-inbox
 and [assigned-work report/ACK recipe](docs/recipes/assigned-work-report.md); idle or own-pane final text is not a return report.
 **Restart agent…** is in the agent pane menu and palette; **Restart all agents…** is in the palette and Settings → Agents.
 Both confirm first, preserve Pi's native conversation/account/model/thinking and original pane, wait for idle with
-cancellation, and never replay input. The explicitly disclosed older-runtime path has a weaker external idle check.
+cancellation, and never replay input. A runtime missing the native guard needs explicit risk confirmation and a
+causal native status read after local input drains; without that read capability, restart refuses rather than using cached idle.
 Launch-notice relations do not carry over yet; later inbox moves require an explicit owner action in the pane/report.
-A bridge/plugin-changing install report offers the bulk confirmation, never runs it automatically.
+A bridge/plugin-changing install report offers the bulk confirmation, never runs it automatically
+([restart guide](docs/recipes/agent-restart.md)).
 A normal reinstall restarts the core and any open UI restarts into the new build. For a qualified pure extension commit,
 `./scripts/dev-install.sh --extensions-only` switches an immutable closure through the existing extension lifecycle without
 a core/UI restart; unqualified or mixed changes refuse ([eligibility, effects and Undo](docs/recipes/extension-only-release.md)).

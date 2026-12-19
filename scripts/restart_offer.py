@@ -53,5 +53,5 @@ def offer(before, after):
                       'bridge/plugin assets changed' if changed else 'bridge/plugin assets unchanged',
             'command': 'vqro run agents.restart_all',
             'text': ('Offer: Restart all agents… (vqro run agents.restart_all opens one confirmation; never automatic). '
-                     'Busy agents wait; older runtimes require their disclosed risk confirmation. '
+                     'Busy agents wait; a missing native restart guard needs a causal status read and explicit risk confirmation. '
                      'Launch-notice relations do not carry over yet.') if offered else 'No bridge/plugin restart offer needed.'}

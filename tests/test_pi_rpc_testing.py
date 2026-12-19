@@ -19,6 +19,13 @@ from testing_setup import rpc_rule_notice, rpc_launches, RPC_RULE_NOTICE
 from pi_testing import rpc_testing_args
 from testing_unit import setup_status
 
+GUARD = ['--account-extension', str(Path(launch.__file__).resolve().parent.parent / 'pi_accounts/index.mjs')]
+
+
+def guarded_argv(tail, windows=None):
+    values = ['vqro-bridge-pi', *GUARD, *tail]
+    return [subprocess.list2cmdline([value]) for value in values] if (os.name == 'nt' if windows is None else windows) else values
+
 
 def crt_split(command):
     """Independent MSVCRT whitespace/quote/backslash reader for encoded-boundary controls."""
@@ -163,7 +170,7 @@ class RpcTestingTests(unittest.TestCase):
                 patch.object(launch.sys, "argv", ["launch.py", *args]), \
                 patch.object(launch.os, "execv") as execute, contextlib.redirect_stderr(io.StringIO()) as notices:
             launch.main()
-            execute.assert_called_once_with(binary, ["vqro-bridge-pi", "--", "pi", "--mode", "rpc"])
+            execute.assert_called_once_with(binary, guarded_argv(['--', 'pi', '--mode', 'rpc']))
             self.assertEqual(launch.negotiated(args, binary), ["--", "pi", "--mode", "rpc"])
         popen.assert_called_once()
         self.assertEqual(popen.call_args.kwargs["creationflags"], 1234, "probe must use shared background flags")
@@ -211,7 +218,7 @@ class RpcTestingTests(unittest.TestCase):
             attempts = (diagnostic.writes, diagnostic.flushes)
             self.assertEqual(launch.negotiated(args, binary), ["--", "pi", "--mode", "rpc"])
             self.assertEqual((diagnostic.writes, diagnostic.flushes), attempts, "failed warning is attempted only once")
-        execute.assert_called_once_with(binary, ["vqro-bridge-pi", "--", "pi", "--mode", "rpc"])
+        execute.assert_called_once_with(binary, guarded_argv(['--', 'pi', '--mode', 'rpc']))
         popen.assert_called_once()
         self.assertEqual(set(launch._HELP.values()), {False})
         self.assertEqual(stdout.getvalue(), "", "never fall back to protocol stdout")
@@ -264,12 +271,12 @@ class RpcTestingTests(unittest.TestCase):
             popen.assert_called_once()
             self.assertEqual(popen.call_args.args[0], [wanted, "--help"])
             forwarded = args if advertised else ["--", "pi"]
-            execute.assert_called_once_with(wanted, ["vqro-bridge-pi", *forwarded])
+            execute.assert_called_once_with(wanted, guarded_argv(forwarded, windows))
             search.assert_not_called()
         else:
             popen.assert_not_called()
             execute.assert_not_called()
-            search.assert_called_once_with("vqro-bridge-pi", ["vqro-bridge-pi", "--", "pi"])
+            search.assert_called_once_with('vqro-bridge-pi', guarded_argv(['--', 'pi'], windows))
 
     def test_windows_cwd_shadow_cannot_advertise_for_the_path_bridge(self):
         self._assert_main_lookup(True, ["cwd/vqro-bridge-pi.exe", "tools/vqro-bridge-pi.exe"], "tools/vqro-bridge-pi.exe", advertised=False)
@@ -310,10 +317,10 @@ class RpcTestingTests(unittest.TestCase):
         self.assertEqual(execute.call_args.args[0], binary)
         encoded = execute.call_args.args[1]
         if windows:
-            self.assertEqual(crt_split(" ".join(encoded)), ["vqro-bridge-pi", *expected])
+            self.assertEqual(crt_split(" ".join(encoded)), ['vqro-bridge-pi', *GUARD, *expected])
             self.assertIn('"ordinary native space"', encoded)
         else:
-            self.assertEqual(encoded, ["vqro-bridge-pi", *expected])
+            self.assertEqual(encoded, ['vqro-bridge-pi', *GUARD, *expected])
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(notices.getvalue().count("NOT VERIFIED"), 1 if omitted else 0)
         if omitted:

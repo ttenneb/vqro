@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from agent_restart_text import NOTICE, OLDER_RISK
+from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK
 from vqro_ext import VqroError
 from vqro_display import label
 
@@ -101,7 +101,8 @@ class AgentRestarts:
         with self.lock:
             # Keep completed reports bounded; never evict a live job or its tickets.
             if len(self.jobs) >= 8:
-                done = next((key for key, job in self.jobs.items() if all(row['state'] not in ('waiting', 'restarting') for row in job['agents'])), None)
+                done = next((key for key, job in self.jobs.items() if all(row['state'] not in ('waiting', 'restarting')
+                    and self.reservations.get(row['resource']) != row['reservation'] for row in job['agents'])), None)
                 if done: del self.jobs[done]
                 else:
                     for row in rows:
@@ -117,13 +118,15 @@ class AgentRestarts:
             items.append({'type': 'text', 'text': row['label'] + ' · ' + row['resource'] + ' · ' + row.get('view', 'no pane')
                           + ' · ' + (row.get('path', 'native guarded') + ' · ' + row.get('readiness', 'waiting')
                                      if row['state'] != 'skipped' else 'skipped: ' + row['reason'])})
-        older = [row['resource'] for row in rows if row.get('path') == 'older runtime']
-        if older:
-            items += [{'type': 'text', 'style': 'warn', 'text': 'Older-runtime path: ' + ', '.join(older)},
-                      {'type': 'text', 'style': 'warn', 'text': OLDER_RISK}]
-        confirmation = 'Restart (older runtime)' if older and args.get('resource') else 'Confirm restart' + (' including the listed older runtimes' if older else '')
+            if row.get('launcher_notice'):
+                items.append({'type': 'text', 'style': 'warn', 'text': row['label'] + ': ' + row['launcher_notice']})
+        external = [row['resource'] for row in rows if row.get('path') == EXTERNAL_PATH]
+        if external:
+            items += [{'type': 'text', 'style': 'warn', 'text': 'Missing safe restart check: ' + ', '.join(external)},
+                      {'type': 'text', 'style': 'warn', 'text': EXTERNAL_RISK}]
+        confirmation = 'Restart (missing safe restart check)' if external and args.get('resource') else 'Confirm restart' + (' including the listed external-check agents' if external else '')
         items += [{'text': confirmation,
-                   'command': 'agents.restart.confirm', 'args': {'job': job_id, 'older_confirmed': bool(older)}},
+                   'command': 'agents.restart.confirm', 'args': {'job': job_id, 'older_confirmed': bool(external)}},
                   {'text': 'Cancel; restart nothing', 'command': 'agents.restart.cancel', 'args': {'job': job_id}}]
         self.ext.publish('agents-restart-confirm', {'title': 'Restart agent' if args.get('resource') else 'Restart all agents', 'items': items})
         return {'job': job_id, 'client': {'popup': {'view': 'agents-restart-confirm', 'width': 100}}}
@@ -134,8 +137,8 @@ class AgentRestarts:
             job = self.jobs.get(args.get('job'))
             if job is None or job['state'] != 'confirm' or job['owner'] != owner:
                 raise VqroError('Restart confirmation is stale or already used; nothing repeated.', 'conflict')
-            if any(row.get('path') == 'older runtime' for row in job['agents']) and args.get('older_confirmed') is not True:
-                raise VqroError('Confirm the disclosed older-runtime risk for this run.', 'forbidden')
+            if any(row.get('path') == EXTERNAL_PATH for row in job['agents']) and args.get('older_confirmed') is not True:
+                raise VqroError('Confirm the disclosed missing-safe-restart-check risk for this run.', 'forbidden')
             job.update(state='confirmed', older_confirmed=args.get('older_confirmed') is True)
         # Idle work starts in the still-live callback while its owner authority is
         # valid. Remaining work is event-driven and never borrows that authority.
@@ -190,10 +193,8 @@ class AgentRestarts:
                     cancel = row['state'] == 'waiting'
                     if cancel:
                         row.update(state='skipped', reason=str(error))
-                        self.release(row['resource'], row['reservation'])
                 if cancel:
-                    try: self.ext.invoke('pi.restart.cancel', {'ticket': row['ticket']})
-                    except VqroError: pass  # no effect is retried; old native authority remains fenced
+                    self.cancel_unstarted(row)
             self.publish(job_id)
 
     def run_row(self, job_id, row):
@@ -391,6 +392,20 @@ class AgentRestarts:
             self.pane_notice(row, row)
         return self.report({'job': args['job']})
 
+    def cancel_unstarted(self, row):
+        try:
+            cancelled = self.ext.invoke('pi.restart.cancel', {'ticket': row['ticket']})
+            proven = cancelled.get('state') == 'cancelled'
+        except Exception:
+            proven = False
+        with self.lock:
+            if proven:
+                self.release(row['resource'], row['reservation'])
+            else:
+                self.block(row['resource'], row['reservation'])
+                row.update(state='failed', stop_requested=True, stopped=False,
+                           reason='Native cancellation is unconfirmed; admission stays closed. Inspect the restart; nothing is retried.')
+
     def cancel(self, args):
         self.owner()
         with self.lock:
@@ -401,11 +416,9 @@ class AgentRestarts:
             for row in job['agents']:
                 if row['state'] == 'waiting' and (not args.get('resource') or row['resource'] == args['resource']):
                     row.update(state='skipped', reason='Waiting restart cancelled; nothing stopped.')
-                    tickets.append(row['ticket'])
-                    self.release(row['resource'], row['reservation'])
-        for ticket in tickets:
-            try: self.ext.invoke('pi.restart.cancel', {'ticket': ticket})
-            except VqroError: pass  # no stop can be dispatched from this cancelled row
+                    tickets.append(row)
+        for row in tickets:
+            self.cancel_unstarted(row)
         return self.report({'job': job['job']})
 
     def publish(self, job_id):

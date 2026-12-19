@@ -40,6 +40,7 @@ class Restart(unittest.TestCase):
         self.spawn_error = None
         self.wrong_readback = False
         self.rebind = False
+        self.fresh_idle = True
         self.operational = {}
         original = self.ext.call
         def call(method, args):
@@ -55,6 +56,11 @@ class Restart(unittest.TestCase):
                 return {'changes': changes}
             if method == 'resource.invoke':
                 self.ext.calls.append((method, copy.deepcopy(args)))
+                if args.get('op') == 'agent.command' and args.get('args', {}).get('name') == 'get_state':
+                    model = self.native['session']['model']
+                    return {'outcome':'observed', 'data':{'source':'native.get_state', 'epoch':self.native['epoch'],
+                        'session':self.native['session']['id'], 'idle':self.fresh_idle, 'queue_empty':True,
+                        'model':{'id':model['id'],'provider':model['native']['provider'],'api':model['native']['api'],'thinking':model['effort']}}}
                 if self.stop_exit:
                     self.native.update(lifecycle='ended', state='unknown')
                     self.source['exit'] = {'success': True, 'code': 0}
@@ -63,7 +69,7 @@ class Restart(unittest.TestCase):
             return original(method, args)
         self.ext.call = call
         invoke = self.ext.invoke
-        self.ext.invoke = lambda name, args: {'closed': True} if name == 'agents.restart.admission' else invoke(name, args)
+        self.ext.invoke = lambda name, args: {'closed': True, 'reservation': args.get('reservation')} if name == 'agents.restart.admission' else invoke(name, args)
         self.pi = type('Pi', (), {'ext': self.ext, 'initialize_request_route': lambda _self, _rid: {}})()
         self.flow = PiRestarts(self.pi)
         testing = patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env: ([], env))
@@ -275,12 +281,62 @@ class Restart(unittest.TestCase):
                 with self.assertRaises(VqroError): self.execute(plan['ticket'])
                 self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
 
-    def test_older_runtime_requires_explicit_path_and_still_refuses_busy(self):
+    def test_delayed_publication_of_an_admitted_local_send_cannot_authorize_external_stop(self):
+        self.native['commands'] = [{'name':'get_state'}]
+        self.native['caps']['agent.stop'] = {}
+        plan = self.flow.prepare({'resource':'old','view':'pane','allow_older':True})
+        events = []
+        original_call, original_invoke = self.ext.call, self.ext.invoke
+        def call(method, args):
+            if method == 'resource.invoke' and args['op'] == 'agent.send':
+                events.append('local send acknowledged; native turn running')
+                self.fresh_idle = False  # keep core resource publication at its previous idle cut
+                return {'outcome':'accepted'}
+            if method == 'resource.invoke' and args.get('args', {}).get('name') == 'get_state': events.append('native status read')
+            return original_call(method, args)
+        def invoke(name, args):
+            if name == 'agents.restart.admission': events.append('local admission drained')
+            return original_invoke(name, args)
+        self.ext.call, self.ext.invoke = call, invoke
+        self.ext.call('resource.invoke', {'resource':'old','op':'agent.send','args':{}})
+        with patch('pi_restart.launch', side_effect=self.launch):
+            result = self.flow.restart({'ticket':plan['ticket'],'older_confirmed':True})
+        self.assertEqual(events, ['local send acknowledged; native turn running','local admission drained','native status read'])
+        self.assertIn('cannot prove it is idle right now', result['reason'])
+        self.assertFalse(result['stop_requested'])
+        self.assertEqual(self.native['lifecycle'], 'live')
+        self.assertFalse(any(method == 'resource.invoke' and args['op'] == 'agent.stop' for method, args in self.ext.calls))
+        self.assertFalse(any(method == 'fake.launch' for method, _ in self.ext.calls))
+
+    def test_custom_launcher_is_qualified_by_capability_and_discloses_missing_guard(self):
+        self.ext.entries['doc/settings/pi']['value']['runtimes'][0]['bridge_argv'] = ['fixture-custom-bridge']
+        self.native['commands'] = [{'name':'get_state'}]
+        self.native['caps']['agent.stop'] = {}
+        plan = self.flow.prepare({'resource':'old','view':'pane','allow_older':True})
+        self.assertEqual(plan['path'], 'external idle check')
+        self.assertIn('custom bridge_argv must load the restart guard itself', plan['launcher_notice'])
+        self.assertNotIn('predates', plan['risk'])
+        self.flow.cancel({'ticket':plan['ticket']})
         self.native['commands'] = []
+        with self.assertRaises(VqroError) as error:
+            self.flow.prepare({'resource':'old','view':'pane','allow_older':True})
+        self.assertIn('custom bridge_argv must load the restart guard itself', str(error.exception))
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
+
+    def test_missing_causal_status_capability_refuses_even_with_external_confirmation(self):
+        self.native['commands'] = []
+        self.native['caps']['agent.stop'] = {}
+        with self.assertRaises(VqroError) as error:
+            self.flow.prepare({'resource':'old','view':'pane','allow_older':True})
+        self.assertIn('cannot prove it is idle right now', str(error.exception))
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
+
+    def test_missing_guard_with_causal_status_requires_explicit_path_and_still_refuses_busy(self):
+        self.native['commands'] = [{'name':'get_state'}]
         self.native['caps']['agent.stop'] = {}
         with self.assertRaises(VqroError): self.prepare()
         plan = self.flow.prepare({'resource': 'old', 'view': 'pane', 'allow_older': True})
-        self.assertEqual(plan['path'], 'older runtime')
+        self.assertEqual(plan['path'], 'external idle check')
         with self.assertRaises(VqroError): self.execute(plan['ticket'])
         self.native['state'] = 'running'
         with self.assertRaises(VqroError): self.flow.restart({'ticket': plan['ticket'], 'older_confirmed': True})
@@ -289,8 +345,8 @@ class Restart(unittest.TestCase):
         with patch('pi_restart.launch', side_effect=self.launch):
             result = self.flow.restart({'ticket': plan['ticket'], 'older_confirmed': True})
         self.assertEqual(result['state'], 'restarted')
-        self.assertEqual(result['path'], 'older runtime')
-        stop = next(args for method, args in self.ext.calls if method == 'resource.invoke')
+        self.assertEqual(result['path'], 'external idle check')
+        stop = next(args for method, args in self.ext.calls if method == 'resource.invoke' and args['op'] == 'agent.stop')
         self.assertEqual(stop['op'], 'agent.stop')
 
     def test_only_one_active_native_ticket_can_reserve_a_source(self):

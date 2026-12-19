@@ -20,6 +20,38 @@ pub(super) fn request(args: &Value, metadata: &Value, idle: bool, queue: Option<
     Ok(format!("/vqro-restart-quiesce {text}"))
 }
 
+/// A read on the same ordered native channel, after earlier admitted UI RPCs
+/// drained. Never decide external-check restart from the asynchronous publisher.
+/// Holding the start/session gate excludes an unresolved admitted preflight.
+pub(super) async fn observe(shared: &std::sync::Arc<super::Shared>, args: &Value, deadline: tokio::time::Instant)
+    -> Result<vqro::provider_client::Outcome, vqro::provider_client::ProviderError> {
+    use super::{native_failure, rejected};
+    use vqro::provider_client::{Outcome, ProviderError};
+    let _guard = match shared.starts.get().unwrap().session_guard() {
+        Ok(guard) => guard, Err(error) => return rejected(error.kind, error.message),
+    };
+    let native = shared.native.get().unwrap();
+    let reply = match native.call("get_state", json!({}), deadline.saturating_duration_since(tokio::time::Instant::now())).await {
+        Ok(reply) if reply.success && reply.data.is_object() => reply,
+        Ok(_) => return Err(ProviderError::new("backend", "native status read did not return current metadata")),
+        Err(error) => return native_failure(error),
+    };
+    let agent = shared.agent.lock().unwrap();
+    let current = agent.signals.current();
+    let context = contract::Context { caps_rev: agent.caps()["rev"].as_u64().unwrap(), epoch: agent.epoch(),
+        session: current.metadata["sessionId"].as_str(), owner_proven: false, images: false, literal: true, slash_names: None };
+    if let Err(error) = contract::common(args, &context) { return rejected(error.kind, error.message); }
+    let session = agent.session.as_ref().unwrap_or(&Value::Null);
+    let model = &session["model"];
+    let queue_empty = reply.data["pendingMessageCount"].as_u64() == Some(0);
+    // Project only bounded public model/session fields; raw native model objects
+    // can contain configured credential-bearing headers.
+    Ok(Outcome::Observed(Some(json!({"source":"native.get_state", "epoch":agent.epoch(), "session":session["id"],
+        "idle":agent.state()=="idle" && current.idle() && reply.data["isStreaming"]==false && reply.data["isCompacting"]==false,
+        "queue_empty":queue_empty,
+        "model":{"id":model["id"],"provider":model["native"]["provider"],"api":model["native"]["api"],"thinking":model["effort"]}}))))
+}
+
 pub(super) async fn dispatch(shared: &std::sync::Arc<super::Shared>, args: &Value, deadline: tokio::time::Instant)
     -> Result<vqro::provider_client::Outcome, vqro::provider_client::ProviderError> {
     use super::{native_failure, rejected};

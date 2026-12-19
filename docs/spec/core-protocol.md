@@ -2301,8 +2301,12 @@ Bundled agent restart is extension policy, not a core lifetime guarantee: `agent
 that frozen selection through public resource/command/view primitives. Pi owns native guarded stop, exact-session
 resume and original-view CAS binding via `pi.restart.prepare/inspect/cancel`, `pi.restart`, and
 `pi.restart.finish`. Busy/queued/unknown agents wait; no turn is interrupted automatically and no input is
-replayed. The explicitly confirmed older-runtime path closes agents UI admission but has only an external
-idle check, so other routes may race it. The report names that weaker path. Physical endpoint/host/epoch change;
+replayed. A source reservation is exclusive across jobs; only that attempt may release its admission.
+A missing native guard is capability-qualified, never inferred from runtime age: the explicitly confirmed external
+path must drain local input, then use a synchronous native `get_state` command response on the ordered bridge
+channel. Cached publications are not this barrier. Without that capability or current idle/empty-queue evidence,
+it refuses before stop; another route can still race the final read/stop gap. The report names the path and
+preserves typed rejected/no-effect evidence separately from an uncertain stop. Physical endpoint/host/epoch change;
 launch-notice relations to and from the old endpoint do not carry over and protected launch receipts stay
 unchanged. Existing `coord.handover` moves only exact pending intent under a still-live owner's authority; later
 completion offers an explicit owner inbox-move action, never retained callback authority. See

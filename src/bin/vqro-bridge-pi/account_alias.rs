@@ -52,6 +52,13 @@ mod tests {
         assert!(ready(None,&json!({})));
     }
     #[test]
+    fn shared_login_also_loads_the_explicit_lifecycle_guard_without_account_flags() {
+        let mut argv=vec!["pi1".to_owned(),"--mode".to_owned(),"rpc".to_owned()];
+        assert_eq!(attach(&mut argv,Some(std::path::Path::new("fake/index.mjs")),None).unwrap(),None);
+        assert_eq!(&argv[3..],&["-e","fake/index.mjs"]);
+        assert!(!argv.iter().any(|value|value=="--vqro-account"));
+    }
+    #[test]
     fn explicit_shipped_extension_carries_metadata_only() {
         let raw=json!({"id":"b","label":"B","provider":"anthropic","native_provider":"vqro-account-b"}).to_string();
         let mut argv=vec!["pi1".to_owned(),"--mode".to_owned(),"rpc".to_owned()];

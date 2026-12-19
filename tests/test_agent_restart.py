@@ -120,6 +120,16 @@ class Bulk(unittest.TestCase):
         self.assertIn('already restarting', self.flow.report({'job':second['job']})['agents'][0]['reason'])
         self.assertEqual(self.flow.report({'job':first['job']})['agents'][0]['stop_requested'], True)
 
+    def test_unknown_attempt_report_is_not_evicted_while_it_owns_admission(self):
+        original = self.ext.invoke
+        self.ext.invoke = lambda name, args: {'state':'already attempted'} if name == 'pi.restart.cancel' else original(name, args)
+        self.flow.executor = lambda _row: (_ for _ in ()).throw(VqroError('launcher reply lost', 'timeout'))
+        first = self.flow.prepare({'resource':'r1'})
+        self.flow.confirm({'job':first['job']})
+        for _ in range(9): self.flow.prepare({'resource':'r3'})  # unsupported/completed previews may be evicted
+        self.assertIn(first['job'], self.flow.jobs)
+        self.assertIn('r1', self.flow.blocked)
+
     def test_cancel_waiting_target_does_not_recall_completed_restart(self):
         plan = self.flow.prepare({})
         self.flow.confirm({'job': plan['job']})
@@ -131,6 +141,16 @@ class Bulk(unittest.TestCase):
         self.assertEqual(report['agents'][0]['state'], 'restarted')
         self.assertEqual(report['agents'][1]['state'], 'skipped')
         self.assertIn('cancelled', report['agents'][1]['reason'])
+
+    def test_unconfirmed_native_ticket_cancellation_cannot_release_its_admission(self):
+        first = self.flow.prepare({'resource':'r2'})
+        original = self.ext.invoke
+        self.ext.invoke = lambda name, args: {'state':'already attempted'} if name == 'pi.restart.cancel' else original(name, args)
+        self.flow.cancel({'job':first['job']})
+        self.assertIn('r2', self.flow.blocked)
+        report = self.flow.report({'job':first['job']})['agents'][0]
+        self.assertTrue(report['stop_requested'])
+        self.assertIn('unconfirmed', report['reason'])
 
     def test_cancel_unconfirmed_job_stops_nothing(self):
         plan = self.flow.prepare({})
@@ -228,15 +248,19 @@ class Bulk(unittest.TestCase):
             self.assertEqual(finish.call_count, 1)
             with self.assertRaises(VqroError): self.flow.move_inbox({'job':plan['job'], 'resource':'r1'})
 
-    def test_older_runtime_bulk_confirmation_discloses_path_and_requires_explicit_acceptance(self):
+    def test_missing_native_guard_bulk_confirmation_is_capability_based_and_explicit(self):
         original = self.ext.invoke
         def older(name, args):
             answer = original(name, args)
-            if name == 'pi.restart.prepare': answer.update(path='older runtime')
+            if name == 'pi.restart.prepare':
+                answer.update(path='external idle check', launcher_notice='A custom bridge_argv must load the restart guard itself to get the safe path.')
             return answer
         self.ext.invoke = older
         plan = self.flow.prepare({})
         self.assertIn('some other route', str(self.ext.live['agents-restart-confirm']))
+        self.assertIn('Missing safe restart check', str(self.ext.live['agents-restart-confirm']))
+        self.assertIn('custom bridge_argv must load', str(self.ext.live['agents-restart-confirm']))
+        self.assertNotIn('predates', str(self.ext.live['agents-restart-confirm']))
         with self.assertRaises(VqroError): self.flow.confirm({'job':plan['job']})
         self.assertEqual(self.executed, [])
         self.flow.confirm({'job': plan['job'], 'older_confirmed': True})

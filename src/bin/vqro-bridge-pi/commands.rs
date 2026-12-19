@@ -29,7 +29,7 @@ impl Commands {
             // Every native name Pi would expand or run, including one that shares a built-in's name (a template
             // called `compact`): the literal-send refusal set must not lose it.
             if !self.slash.iter().any(|known|known==name){self.slash.push(name.into());}
-            if ["new_session","cycle_model","compact"].contains(&name) || self.native.iter().any(|row|row["name"]==name){continue;}
+            if ["new_session","cycle_model","compact","get_state"].contains(&name) || self.native.iter().any(|row|row["name"]==name){continue;}
             let mut value=json!({"name":name,"input":{"hint":"Arguments (optional)"}});
             if let Some(description)=row["description"].as_str(){let end=description.char_indices().map(|(at,_)|at).take_while(|at|*at<=300).last().unwrap_or(0);let end=if description.len()<=300{description.len()}else{end};value["description"]=json!(&description[..end]);if end<description.len(){self.incomplete=true;}}
             self.native.push(value);
@@ -40,14 +40,14 @@ impl Commands {
         (self.observed && !self.incomplete).then(||self.slash.clone())
     }
     pub fn facts(&self)->Vec<Value>{
-        let mut rows=vec![json!({"name":"new_session","description":"Start a fresh native Pi conversation."}),json!({"name":"cycle_model","description":"Switch to the next available native model."}),json!({"name":"compact","description":"Summarise the conversation (one native model operation).","input":{"hint":"Custom instructions (optional)"}})];rows.extend(self.native.iter().cloned());rows
+        let mut rows=vec![json!({"name":"get_state","description":"Read native current session/status on the ordered RPC channel; no input."}),json!({"name":"new_session","description":"Start a fresh native Pi conversation."}),json!({"name":"cycle_model","description":"Switch to the next available native model."}),json!({"name":"compact","description":"Summarise the conversation (one native model operation).","input":{"hint":"Custom instructions (optional)"}})];rows.extend(self.native.iter().cloned());rows
     }
     pub fn prepare(&self,name:&str,args:Option<&Value>)->Result<Prepared,Refusal>{
         let text=match args{None=>None,Some(Value::String(text)) if text.len()<=16*1024=>Some(text.as_str()),_=>return Err(error("invalid","command args must be a string of at most16KiB"))};
         match name{
-            "new_session"|"cycle_model"=>{
+            "new_session"|"cycle_model"|"get_state"=>{
                 if text.is_some_and(|text|!text.is_empty()){return Err(error("unsupported","this native command takes no arguments"));}
-                if name=="new_session"{Ok(Prepared::NewSession)}else{Ok(Prepared::Rpc{name:name.into(),command:"cycle_model",args:json!({})})}
+                if name=="new_session"{Ok(Prepared::NewSession)}else{Ok(Prepared::Rpc{name:name.into(),command:if name=="get_state"{"get_state"}else{"cycle_model"},args:json!({})})}
             }
             "compact"=>Ok(Prepared::Rpc{name:name.into(),command:"compact",args:text.map(|text|json!({"customInstructions":text})).unwrap_or_else(||json!({}))}),
             _ if self.native.iter().any(|row|row["name"]==name)=>Ok(Prepared::Prompt {message:format!("/{name}{}",text.map(|text|format!(" {text}")).unwrap_or_default())}),

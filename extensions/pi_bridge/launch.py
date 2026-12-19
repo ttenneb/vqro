@@ -141,9 +141,10 @@ def main():
     binary = "vqro-bridge-pi"
     arguments = list(sys.argv[1:])
     prefix = arguments[:arguments.index('--')] if '--' in arguments else arguments
-    if os.environ.get('VQRO_PI_ACCOUNT') and not any(value == '--account-extension' or value.startswith('--account-extension=') for value in prefix):
-        # Required named-account binding resolves on the execution host; normal
-        # login adds no mandatory flag to an older bridge's optional-testing path.
+    if not any(value == '--account-extension' or value.startswith('--account-extension=') for value in prefix):
+        # The shipped module also owns the lifecycle guard. Every managed
+        # launch/resume loads it, including shared login and no testing hooks.
+        # Resolve on the execution host; optional testing negotiation stays separate.
         plugin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'pi_accounts', 'index.mjs')
         arguments = ['--account-extension', plugin, *arguments]
     before = arguments[:arguments.index("--")] if "--" in arguments else arguments

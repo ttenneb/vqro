@@ -339,6 +339,36 @@ async fn explicit_native_prompt_command_shares_start_gate_and_returns_only_local
     dispose(&shared,&provider).await;
 }
 #[tokio::test]
+async fn native_status_roundtrip_sees_an_admitted_send_without_waiting_for_publication(){
+    let root=tempfile::tempdir().unwrap();
+    let script=r#"import json,sys
+running=False
+for line in sys.stdin:
+ row=json.loads(line)
+ if row['type']=='prompt':
+  running=True
+  print(json.dumps({'type':'agent_start'}),flush=True)
+ data={'sessionId':'fixture','sessionFile':'/fake/history','isStreaming':running,'isCompacting':False,
+       'pendingMessageCount':0,'steeringMode':'one-at-a-time','followUpMode':'all','thinkingLevel':'high',
+       'model':{'id':'m','provider':'p','api':'fake','input':['text'],'headers':{'Authorization':'fixture-secret'}}} if row['type']=='get_state' else {}
+ print(json.dumps({'type':'response','id':row['id'],'command':row['type'],'success':True,'data':data}),flush=True)
+"#;
+    let (shared,provider,_core)=fixture_native(root.path(),&["/usr/bin/python3".into(),"-c".into(),script.into()]).await;
+    let published_idle=shared.facts("pi-test"); // deliberately never publish any later shared state
+    assert_eq!(published_idle["data"]["agent"]["state"],"idle");
+    let admitted=shared.starts.get().unwrap().admit(json!({"message":"local UI input"}),Instant::now()+Duration::from_secs(2),Arc::new(|_,_|{})).await;
+    assert!(matches!(admitted,Admission::Acknowledged{..}));
+    let signals=shared.agent.lock().unwrap().signals.clone();let mut changes=signals.changes();
+    tokio::time::timeout(Duration::from_secs(2),async{while signals.current().preflights>0{changes.changed().await.unwrap();}}).await.unwrap();
+    let args={let agent=shared.agent.lock().unwrap();json!({"v":0,"epoch":agent.epoch(),"guard":{"session":"fixture"},"name":"get_state"})};
+    let result=restart::observe(&shared,&args,Instant::now()+Duration::from_secs(2)).await.unwrap();
+    let Outcome::Observed(Some(status))=result else{panic!("native status was not observed");};
+    assert_eq!(status["source"],"native.get_state");assert_eq!(status["idle"],false);assert_eq!(status["queue_empty"],true);
+    assert_eq!(status["session"],"fixture");assert!(!status.to_string().contains("fixture-secret"));
+    assert_eq!(published_idle["data"]["agent"]["state"],"idle","old published facts must not authorize stop");
+    dispose(&shared,&provider).await;
+}
+#[tokio::test]
 async fn restart_ack_keeps_start_and_configuration_admission_closed_until_owned_exit(){
     let root=tempfile::tempdir().unwrap();let (shared,provider,_core)=fixture(root.path(),true).await;
     let metadata=json!({"sessionId":"fixture","sessionFile":"/fake/history","isStreaming":false,"isCompacting":false,

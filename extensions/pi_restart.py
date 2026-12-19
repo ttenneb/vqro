@@ -19,7 +19,7 @@ from vqro_ext import VqroError, command_payload
 PREFIX = 'doc/agent-restore/views/'
 COMMAND = 'vqro-restart-quiesce'
 LIMIT = 128
-from agent_restart_text import NOTICE, OLDER_RISK
+from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, FRESH_REFUSAL, CUSTOM_GUARD_NOTE
 
 
 def facts(row):
@@ -101,12 +101,22 @@ class PiRestarts:
         provider = self.ext.providers.get(source.get('provider')) or {}
         session = native.get('session') or {}
         model = session.get('model') or {}
+        from pi import default_bridge, EXTENSIONS
+        settings = (entries['doc/settings/pi'] or {}).get('value')
+        programs = settings.get('runtimes', []) if isinstance(settings, dict) else []
+        programs = programs if isinstance(programs, list) else []
+        configured = next((row for row in programs if isinstance(row, dict)
+                           and row.get('name') == record.get('configuration')), {})
+        custom = 'bridge_argv' in configured and configured['bridge_argv'] != default_bridge()
         guarded = any(row.get('name') == COMMAND for row in native.get('commands') or [] if isinstance(row, dict))
-        older = not guarded and args.get('allow_older') is True and isinstance((native.get('caps') or {}).get('agent.stop'), dict)
+        fresh_status = any(row.get('name') == 'get_state' for row in native.get('commands') or [] if isinstance(row, dict))
+        if not guarded and args.get('allow_older') is True and not fresh_status:
+            raise VqroError(FRESH_REFUSAL + (' ' + CUSTOM_GUARD_NOTE if custom else ''), 'unsupported')
+        external = not guarded and args.get('allow_older') is True and fresh_status and isinstance((native.get('caps') or {}).get('agent.stop'), dict)
         valid = (source.get('kind') == 'agent' and source.get('available') is True
                  and native.get('lifecycle') == 'live' and provider.get('role') == 'runtime'
                  and provider.get('host') == source.get('host') and isinstance((provider.get('capabilities') or {}).get('agent.command'), dict)
-                 and (guarded or older)
+                 and (guarded or external)
                  and binding.get('owner') == 'agents' and binding.get('kind') == 'panel'
                  and binding.get('resource') == source['id'] and binding.get('publication_paused') is not True
                  and record.get('runtime') == 'pi' and record.get('resource') == source['id']
@@ -126,7 +136,6 @@ class PiRestarts:
             raise VqroError('Recorded execution backend changed; nothing stopped.', 'conflict')
         # Reject a bad configuration BEFORE stop. Reuse reboot restore's native argv and account checks.
         params = resume_parameters(self.ext, record)
-        from pi import default_bridge, EXTENSIONS
         from pi_testing import rpc_testing_launch
         separator = len(params['argv']) - 1 - params['argv'][::-1].index('--')
         launcher = params['argv'][:separator]
@@ -145,11 +154,12 @@ class PiRestarts:
             self.sources[source['id']] = ticket
             self.tickets[ticket] = {'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
                                     'view': view, 'record': copy.deepcopy(record), 'params': params, 'state': 'prepared',
-                                    'path': 'older runtime' if older else 'native guarded', 'core_epoch': self.ext.epoch,
+                                    'path': EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
         return {'ticket': ticket, 'resource': source['id'], 'view': view, 'state': 'ready' if idle(source) else 'waiting',
-                'path': 'older runtime' if older else 'native guarded', 'notice': NOTICE,
-                **({'risk': OLDER_RISK} if older else {})}
+                'path': EXTERNAL_PATH if external else 'native guarded', 'notice': NOTICE,
+                **({'risk': EXTERNAL_RISK} if external else {}),
+                **({'launcher_notice': CUSTOM_GUARD_NOTE} if external and custom else {})}
 
     def current(self, ticket):
         owner = self.owner(waiting=True)
@@ -208,8 +218,8 @@ class PiRestarts:
             raise VqroError('Restart attempt fence receipt is unconfirmed; nothing stopped.', 'indeterminate')
         return {'key': key, 'version': version, 'value': value}
 
-    def no_effect(self, result, fence, reason):
-        result.update(state='skipped', stop_requested=False, stop_reply='rejected', no_effect=True,
+    def no_effect(self, result, fence, reason, *, reply='rejected'):
+        result.update(state='skipped', stop_requested=False, stop_reply=reply, no_effect=True,
                       reason='Not restarted: ' + reason)
         try:
             self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
@@ -280,8 +290,8 @@ class PiRestarts:
     def restart(self, args):
         ticket = args.get('ticket')
         plan, source = self.current(ticket)
-        if plan['path'] == 'older runtime' and args.get('older_confirmed') is not True:
-            raise VqroError('The older-runtime risk requires a separate explicit confirmation for this run.', 'forbidden')
+        if plan['path'] == EXTERNAL_PATH and args.get('older_confirmed') is not True:
+            raise VqroError('The missing-safe-restart-check risk requires a separate explicit confirmation for this run.', 'forbidden')
         if not idle(source):
             raise VqroError('Pi is busy, queued or native idle is unknown; waiting without stopping.', 'busy')
         # Revalidate account/runtime/backend before the irreversible one-shot fence.
@@ -292,24 +302,42 @@ class PiRestarts:
             self.tickets[ticket]['state'] = 'attempted'
         result = {'state': 'failed', 'resource': source['id'], 'view': plan['view'], 'stopped': False,
                   'resumed': False, 'bound': False, 'notice': NOTICE, 'path': plan['path']}
+        fence = None
         try:
             fence = self.fence(plan)
-            if plan['path'] == 'older runtime':
+            if plan['path'] == EXTERNAL_PATH:
                 admission = self.ext.invoke('agents.restart.admission', {'resource': source['id'], 'reservation': plan['reservation']})
-                if admission.get('closed') is not True:
-                    raise VqroError('Local vqro input admission did not close; nothing stopped.', 'unavailable')
+                if admission.get('closed') is not True or admission.get('reservation') != plan['reservation']:
+                    raise VqroError('This attempt did not confirm ownership of closed local admission; nothing stopped.', 'unavailable')
             # The fence write can wait. Recheck the pinned state and idle after it.
             source = self.resource(source['id'])
-            if identity(source) != plan['source'] or not idle(source):
+            if identity(source) != plan['source'] or plan['path'] != EXTERNAL_PATH and not idle(source):
                 raise VqroError('Pi changed before native stop; nothing stopped.', 'busy')
             native = facts(source)
             session = native['session']
             model = session['model']
+            if plan['path'] == EXTERNAL_PATH:
+                try:
+                    observed = self.ext.vqro.call('resource.invoke', {'resource': source['id'], 'op': 'agent.command', 'args': {
+                        'v': 0, 'caps_rev': native['caps']['rev'], 'epoch': native['epoch'], 'guard': {'session': session['id']},
+                        'name': 'get_state'}})
+                    data = observed.get('data') or {}
+                    expected_model = {'id': model['id'], 'provider': model['native']['provider'],
+                                      'api': model['native'].get('api'), 'thinking': model['effort']}
+                    proven = (observed.get('outcome') == 'observed' and data.get('source') == 'native.get_state'
+                              and data.get('epoch') == native['epoch'] and data.get('session') == session['id']
+                              and data.get('idle') is True and data.get('queue_empty') is True
+                              and data.get('model') == expected_model)
+                except Exception:
+                    proven = False
+                if not proven:
+                    return self.no_effect(result, fence, FRESH_REFUSAL, reply='not dispatched')
+                result['idle_evidence'] = 'Native get_state round trip after local admission drained'
             request = {'session': session['id'], 'file': session['native']['file'],
                        'provider': model['native']['provider'], 'model': model['id'], 'thinking': model['effort']}
             result['stop_requested'] = True
             wire = {'v': 0, 'caps_rev': native['caps']['rev'], 'epoch': native['epoch'], 'guard': {'session': session['id']}}
-            if plan['path'] == 'older runtime':
+            if plan['path'] == EXTERNAL_PATH:
                 wire['covers'] = ['foreground', 'queued']
                 operation = 'agent.stop'
             else:
@@ -336,7 +364,7 @@ class PiRestarts:
                 ended = self.exit_source(plan)
                 exit_info = ended.get('exit') or {}
                 if facts(ended).get('lifecycle') == 'ended':
-                    if plan['path'] != 'older runtime' and (exit_info.get('success') is not True or type(exit_info.get('code')) is not int or exit_info['code'] != 0):
+                    if plan['path'] != EXTERNAL_PATH and (exit_info.get('success') is not True or type(exit_info.get('code')) is not int or exit_info['code'] != 0):
                         raise VqroError('Old Pi did not confirm successful shutdown; no replacement started.', 'indeterminate')
                     result.update(stopped=True, old_exit=copy.deepcopy(exit_info))
                     break
@@ -359,6 +387,8 @@ class PiRestarts:
                 raise VqroError('Old Pi stopped; replacement registration is pending. Finish this restart explicitly; never spawn again.', 'indeterminate')
             self.complete(plan, source, answer, result)
         except Exception as error:
+            if fence is not None and not result.get('stop_requested'):
+                return self.no_effect(result, fence, str(error), reply='not dispatched')
             result.update(reason=str(error), error=getattr(error, 'kind', 'unknown'))
         finally:
             with self.lock:

@@ -1252,8 +1252,11 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   history/session, account reference, observed model/thinking and the original pane via shared launch observation,
   explicit native resume, readback and CAS binding. Deferred registration has an explicit finish; effects never replay.
 - A shipped native quiesce command checks idle/empty queue and exact session/model/thinking without a prior error;
-  the bridge retains its admission gate through exit. The separately risk-confirmed older path closes local UI
-  admission and checks external idle before stopping; other routes may still race it. Reports identify the path.
+  the bridge retains its admission gate through exit. Every default managed new/resume launch loads the guard,
+  independent of optional testing. The separately risk-confirmed missing-guard path drains owned local UI
+  admission and requires a causal native status round trip; no cached-idle stop is allowed. Without that capability
+  it refuses plainly; other routes may still race the read/stop gap. Source reservations are exclusive across jobs,
+  typed no-effect refusals release only their own admission, and unknown stops remain fenced. Reports identify the path.
 - Stage B explicitly does not transfer launch-notice relations to/from a replacement. Relay-81 protected receipts
   remain unchanged. Exact pending inbox handover/name binding uses existing public coordination under a live owner
   callback; later completion offers an explicit owner move action in the pane/report. Claimed/inserted/unknown
