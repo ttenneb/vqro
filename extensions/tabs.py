@@ -392,6 +392,16 @@ def path_to(node, target, path=None):
     return None
 
 
+def selected_view(node):
+    """Deterministic focus when a tab-menu context has no focused pane: first visible leaf."""
+    if "view" in node:
+        return node["view"]
+    tabs = node.get("tabs", [])
+    if tabs:
+        return selected_view(tabs[min(node.get("active", 0), len(tabs) - 1)]["node"])
+    return next((view for child in node.get("children", []) if (view := selected_view(child))), None)
+
+
 @ext.command("tabs.move_to_group", "Move tab to group… (args: destination, destination_version, destination_path; "
              "group=true moves the entire group; no destination: choose; stale selections are never retried). "
              'Example: {"destination":"main","destination_version":1,"destination_path":[1],'
@@ -534,8 +544,11 @@ def move_between(args, *, strict=False):
             raise VqroError(f"Move conflicted ({error}); nothing moved; select the tab and destination again", "conflict") from error
         raise  # Unknown/durability outcomes are NOT proof of no move and must never be replayed.
     client = {"close": True} if args.get("close") else {}
-    if same_layout and ctx.get("view") in views_in(selected if moving_group else selected["node"]):
-        client["focus"] = {"view": ctx["view"]}
+    if same_layout:
+        moved_node = selected if moving_group else selected["node"]
+        focus = ctx.get("view") or selected_view(moved_node)
+        if focus in views_in(moved_node):
+            client["focus"] = {"view": focus}
     return dict(result or {}, client=client) if client else result
 
 
@@ -694,7 +707,6 @@ ext.contribute({
     "view/tabs-empty": EMPTY_PANEL,
     "view/tabs.new-group": {"kind": "panel", "title": "New tab in this group", "items": [
         {"text": "No live launch actions available. Select a tab group and try again.", "style": "dim"}]},
-
     # An icon alone: the label stays empty so a set's `add` glyph replaces the `+`.
     "menu/tabs.new": {"where": "tabbar", "label": "", "icon": {"name": "add", "text": "+"}, "command": "tabs.new_in_group", "order": 0},
     # Right-click menus hold only what the mouse can finish (human feedback batch 5): renaming stays on the r key.

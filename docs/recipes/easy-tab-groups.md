@@ -62,8 +62,11 @@ transaction outcome remains unknown, not a claim that nothing moved and not a re
 
 Same-layout moves use **one layout write**; cross-layout moves use **two layout writes in the same
 transaction**. Both are one Undo. The destination selects the moved tab; inner selected tabs and
-split sizes remain unchanged. Same-layout moves retain focus on the moving view when supplied in
-context; cross-layout moves keep the invoking window in its source layout, as with
+split sizes remain unchanged. Same-layout pane/palette moves retain focus on the moving view supplied in context. Known limit:
+**moving from the tab menu focuses the moved tab, not the previously focused pane inside it**;
+that context has no pane identity, so focus goes to the first visible leaf of the moved tab's selected
+tree (never an inactive nested tab). The client-context follow-up is separate from this release.
+Cross-layout moves keep the invoking window in its source layout, as with
 [move-tab-workspace.md](move-tab-workspace.md). Remaining source tabs retain their selected tab when
 possible. An emptied source group gets the existing `tabs-empty` recovery view, never an unasked
 terminal. Moving does not stop/spawn programs, delete views, change resources or change workspace

@@ -263,6 +263,31 @@ class TabGroups(unittest.TestCase):
             self.invoke(row["command"], row["args"])
         self.assertEqual(len([c for c in self.core.calls if c[0] == "resource.spawn"]), 1)
 
+    def test_tab_menu_move_focuses_visible_selected_leaf_not_a_hidden_tab(self):
+        moving = group(tab("hidden", leaf("three")), tab("selected", leaf("one")), active=1)
+        source = group(tab("moving", moving), tab("destination", group(tab("dest"))))
+        self.core.apply([{"op": "set", "key": "layout/main", "value": source}], "selected nested tab")
+        args = self.move_args()
+        del args["context"]["view"]  # Tab-menu contexts do not contain a focused pane identity.
+        result = self.invoke("tabs.move_to_group", args)
+        self.assertEqual(result["client"]["focus"], {"view": "one"})
+        self.assertEqual(self.root()["tabs"][0]["node"]["tabs"][-1]["node"], moving)
+        self.no_effects()
+
+    def test_root_last_tab_cannot_empty_into_a_same_layout_target(self):
+        root = group(tab("only", group(tab("dest"))))
+        self.core.apply([{"op": "set", "key": "layout/main", "value": root}], "only root tab")
+        self.core.transactions.clear()
+        # Every possible destination is either the source group or inside the moving tree.
+        # Thus replace_at(root, [], recovery) cannot detach a legal same-layout target.
+        for whole_group in (False, True):
+            for destination_path in ([], [0]):
+                args = self.args(destination="main", destination_version=2,
+                                 destination_path=destination_path, group=whole_group)
+                self.refused(args, "itself or a descendant")
+        self.assertFalse(self.core.transactions)
+        self.assertEqual(self.root(), root)
+
     def test_registered_examples_execute_on_the_fixture(self):
         fixture = copy.deepcopy(self.core.entries)
         for name in ("tabs.move_to_group", "panes.make_group", "tabs.new_in_group"):
