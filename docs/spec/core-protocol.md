@@ -1345,8 +1345,11 @@ older-core default when omitted, still anchored at receipt rather than after slo
 older core's custom/ancestor deadline. Event callbacks and detached threads do not inherit it.
 Python SDK request-slot and send-lock admission plus RPC reply waits share the remaining callback budget.
 The budget is revalidated after lock contention and immediately before a write; the wire deadline is reclamped
-at send admission. Once a transport write may have begun, failure/expiry is indeterminate and never replayed;
-the shared reader socket's timeout is not changed. Nested `command.invoke` and resource effects
+at send admission. A dedicated send lock serializes writes; the pending/reply-table lock is never held across
+socket I/O, and each pending entry is registered **before** its write so an early reply is not lost. An admitted
+write itself is outside the cancellation guarantee and can still stall, but cannot block lookup/delivery of an
+already-arrived reply for another request. Without an observed receipt, a begun write's failure/expiry is
+indeterminate and never replayed. The shared reader socket's timeout is not changed. Nested `command.invoke` and resource effects
 receive `deadline_ms` no greater than that remaining budget or their own requested deadline. Expired callbacks
 send no new requests. `Vqro.budget(local_deadline, cancel=event?)` can further shorten a thread's RPC scope (and
 cancel requests not yet sent), never extend its proof; detached work inherits neither budget nor authority.

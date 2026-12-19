@@ -175,7 +175,8 @@ class Vqro:
         # SocketIO.readline on an unbuffered stream performs one recv per byte.
         # Only the reader uses this bounded buffer; writes stay on sendall below.
         self.file = self.sock.makefile("rb", buffering=64 * 1024)
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # pending/reply tables only; never socket I/O
+        self.send_lock = threading.Lock()
         self.next = 1
         self.waiting = {}
         self.handler = handler
@@ -195,7 +196,7 @@ class Vqro:
         self.early, self.early_bytes = {}, 0  # notes for a stream whose attach reply is not read yet (bounded)
         self.evicted = set()  # streams whose early notes were dropped: reported as a gap when they register
         self.closed = collections.deque(maxlen=256)  # streams closed here: late notes are dropped
-        self.closed_lock = threading.Lock()  # never self.lock: the reader must not wait behind a blocked send
+        self.closed_lock = threading.Lock()  # stream bookkeeping never takes the write lock
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._notes, daemon=True).start()
 
@@ -248,10 +249,11 @@ class Vqro:
             sock.close()
 
     @contextlib.contextmanager
-    def _locked(self, *, budgeted=True):
-        # Slot admission and wire serialization share this lock. Never wait past
-        # a command's budget and then dispatch using its expired authority.
-        acquired = self.lock.acquire(timeout=self._budget_remaining()) if budgeted else self.lock.acquire()
+    def _locked(self, lock=None, *, budgeted=True):
+        # Both admission locks are budgeted, but socket I/O must never hold the
+        # pending-table lock needed by the independent reply reader.
+        lock = self.lock if lock is None else lock
+        acquired = lock.acquire(timeout=self._budget_remaining()) if budgeted else lock.acquire()
         if not acquired:
             raise VqroError('request admission deadline; request not sent', 'timeout',
                             data={'outcome': 'rejected', 'sent': False, 'reason': 'callback_admission_deadline'})
@@ -260,7 +262,7 @@ class Vqro:
                 self._budget_remaining()  # lock contention may have consumed it
             yield
         finally:
-            self.lock.release()
+            lock.release()
 
     def _send(self, msg):
         request = 'method' in msg
@@ -270,7 +272,7 @@ class Vqro:
             raise VqroError("request exceeds 4 MiB; not sent" if request else "reply exceeds recovery envelope; handler may have already run", "too_large")
         # Do not alter the shared reader socket's timeout. Once sendall begins,
         # failure/expiry is indeterminate; it must never become a retry.
-        with self._locked(budgeted=request):
+        with self._locked(self.send_lock, budgeted=request):
             if request:
                 remaining = self._budget_remaining()
                 params = msg.get('params')
@@ -291,8 +293,10 @@ class Vqro:
             except OSError:
                 raise VqroError('transport write failed after admission; outcome indeterminate, never replay', 'disconnected',
                                 data={'outcome': 'indeterminate', 'sent': True}) from None
-            if request:
-                self._budget_remaining(sent=True)
+            # An admitted write itself is outside cancellation: do not change
+            # the shared reader's socket timeout. _call checks the remaining
+            # budget after return, unless its reply has ALREADY been observed.
+            # A begun failed/expired write without a receipt is indeterminate.
 
     def _budget_deadline(self):
         context = getattr(self, '_command_context', None)
@@ -407,10 +411,8 @@ class Vqro:
                     raise VqroError("core did not verify pane observation binding; no fallback authentication", "unsupported")
             return result
         finally:
-            # Single-key deletion is atomic in our CPython transport runtime.
-            # Compound allocation/limit checks still use the lock. Cleanup must
-            # not wait behind a blocked writer after the caller has timed out.
-            self.waiting.pop(i, None)
+            with self.lock:
+                self.waiting.pop(i, None)
 
     def _queue_note(self, msg, wire_bytes):
         charge = max(64, wire_bytes)
