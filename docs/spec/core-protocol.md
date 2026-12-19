@@ -1240,14 +1240,20 @@ The result JSON is bounded to **32 KiB** (excluding the JSON-RPC wrapper), count
 the cursor. The page can stop before `limit` to fit that byte bound. If its first row cannot fit, discovery returns
 `too_large`, never a truncated row, silent omission or a non-advancing cursor; try summary output/narrower filters.
 This is a live inventory, not a snapshot lease: registrations/removals between pages can change results. Restart
-from the first page for a fresh observation; there is no automatic multi-page walk.
+from the first page for a fresh observation; there is no automatic multi-page walk. Each observation captures
+immutable declaration references, availability and the name index under the core lock; filtering and page encoding
+run after release. Admission computes declaration byte charges once and uses cached charges/per-owner totals
+inside the serialized registration check.
 
 `vqro commands` requests one summary page; `--extension`, `--prefix`, `--text`, `--after`, `--limit`, and `--details`
 select the same public primitive. `vqro help <command>` requests one exact detailed row without invoking it, and
 prints summary, owner/availability, optional description/schema/examples and an argument-vector usage hint as
 bounded JSON. Missing schema/examples mean **not declared**, not "no arguments". Both CLI paths refuse a core
 reply without paging markers rather than claiming an older core applied filters. CLI output is compact JSON, at
-most **32 KiB including its final newline**; oversized output fails before printing. Shell quoting is separate:
+most **32 KiB including its final newline**, checked **after** terminal-safe escaping; oversized output fails before
+printing. Discovery JSON escapes the pinned Unicode Cc/Cf profile (`limits::text_controls`) and U+2028/U+2029;
+non-BMP controls use JSON UTF-16 surrogate escapes and round-trip unchanged. Returned CLI error messages, including
+dynamic command names, use the same control escaping. Shell quoting is separate:
 pass serialized JSON as one argument using the caller's shell rules, or use a subprocess argument-vector API.
 `vqro --help` remains the offline CLI overview. Discovery never starts a core or invokes an effect.
 

@@ -1150,6 +1150,8 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   reads one detailed row, keeps examples as JSON and treats shell quoting separately. Old-core replies without
   paging markers are refused, never printed as if filtered.
 - RED-first SDK/core/CLI tests cover lean compatibility, metadata representation/depth/escaped bytes, owner/global
-  budgets, extension aliases, ordering/cursors, bounded output, missing metadata and literal example text. Reuse
+  budgets, extension aliases, ordering/cursors, bounded output, missing metadata and literal example text. Source
+  guards pin the Arc-capture/encode-outside-lock boundary; cached charges and owner totals avoid re-encoding under
+  admission. CLI regressions cover C1/bidi/format/separator escaping, error names and the post-escape output bound. Reuse
   the existing checked `tabs.close`/`workspaces.switch` trial arguments; source-only/private qualification, not
   installed-session evidence. Usage and limits: `recipes/command-discovery.md`, `spec/core-protocol.md`.

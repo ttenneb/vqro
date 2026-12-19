@@ -58,6 +58,38 @@ async fn inventory_passes_filters_and_cursor_and_does_not_auto_page() {
 }
 
 #[tokio::test]
+async fn discovery_escapes_pinned_unicode_controls_and_separators_but_round_trips_json() {
+    let text = "C1:\u{0085}; bidi:\u{202e}; lines:\u{2028}\u{2029}; tag:\u{e0001}";
+    let args = json!({"text":text});
+    let output = cli(&["help","controls"],json!({"commands":[{"name":"controls","title":text,"owner":"core","available":true,"examples":[{"args":args}]}],"total":1,"next_after":null}),
+        json!({"paged":true,"name":"controls","summary":false,"limit":1})).await;
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for literal in ['\u{0085}','\u{202e}','\u{2028}','\u{2029}','\u{e0001}'] { assert!(!stdout.contains(literal),"literal control U+{:04X} in CLI output",literal as u32); }
+    for escaped in ["\\u0085","\\u202e","\\u2028","\\u2029","\\udb40\\udc01"] { assert!(stdout.contains(escaped),"missing {escaped}"); }
+    let help:Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(help["summary"],text); assert_eq!(help["examples"][0]["args"],args);
+}
+
+#[tokio::test]
+async fn discovery_errors_escape_dynamic_command_names() {
+    let name = "missing\u{0085}\u{202e}\u{2028}\u{2029}";
+    let output = cli(&["help",name],json!({"commands":[],"total":0,"next_after":null}),
+        json!({"paged":true,"name":name,"summary":false,"limit":1})).await;
+    assert!(!output.status.success()); assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for literal in ['\u{0085}','\u{202e}','\u{2028}','\u{2029}'] { assert!(!stderr.contains(literal),"literal control in error name"); }
+    assert!(stderr.contains("not_found")); assert!(stderr.contains("\\u0085\\u202e\\u2028\\u2029"));
+}
+
+#[tokio::test]
+async fn discovery_checks_output_bound_after_unicode_escaping() {
+    let output = cli(&["help","controls"],json!({"commands":[{"name":"controls","title":"\u{0085}".repeat(8000),"owner":"core","available":true}],"total":1,"next_after":null}),
+        json!({"paged":true,"name":"controls","summary":false,"limit":1})).await;
+    assert!(!output.status.success()); assert!(output.stdout.is_empty()); assert!(String::from_utf8_lossy(&output.stderr).contains("too_large"));
+}
+
+#[tokio::test]
 async fn help_rejects_oversized_discovery_output_before_printing() {
     let output=cli(&["help","plain"],json!({"commands":[{"name":"plain","title":"x".repeat(33*1024)}],"total":1,"next_after":null}),
         json!({"paged":true,"name":"plain","summary":false,"limit":1})).await;

@@ -76,7 +76,9 @@ async fn main() -> Result<()> {
     let _ = client::executable_path(); // Remember the invoked install path before cwd/PATH can change.
     match run().await {
         Err(error) if error.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) => Ok(()),
-        result => result,
+        // Error messages can include command names or extension-authored RPC diagnostics too.
+        Err(error) => Err(anyhow::anyhow!(escape_terminal_controls(&format!("{error:#}")))),
+        Ok(()) => Ok(()),
     }
 }
 
@@ -191,10 +193,25 @@ async fn command_page(query: Value) -> Result<Value> {
     Ok(page)
 }
 
+fn escape_terminal_controls(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        let mut utf8 = [0;4];
+        if vqro::limits::text_controls(ch.encode_utf8(&mut utf8)) || matches!(ch,'\u{2028}'|'\u{2029}') {
+            let mut utf16 = [0;2];
+            for &unit in ch.encode_utf16(&mut utf16).iter() {
+                write!(&mut output,"\\u{unit:04x}").expect("writing a String");
+            }
+        } else { output.push(ch); }
+    }
+    output
+}
+
 fn print_discovery(value: &Value) -> Result<()> {
-    // Compact JSON keeps the wire's byte bound meaningful even for deeply nested schemas.
-    // JSON escaping also keeps literal control characters out of the terminal.
-    let output = serde_json::to_string(value)?;
+    // serde_json already escapes C0; the pinned Cc/Cf profile and separators also need
+    // explicit escaping. Compact JSON has no whitespace outside strings to transform.
+    let output = escape_terminal_controls(&serde_json::to_string(value)?);
     if output.len().saturating_add(1)>vqro::commands::PAGE_BYTES {
         bail!(vqro::rpc::RpcError::new("too_large", "command discovery output exceeds 32 KiB; narrow the query or use summary output"));
     }
