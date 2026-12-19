@@ -11,6 +11,7 @@ from vqro_ext import Extension, VqroError, command_payload
 from pi_testing import testing_notice, testing_environment, rpc_testing_args
 from pi_restore import restore as restore_pi
 from vqro_display import label
+from vqro_placement import prepare as prepare_placement, forwarded
 from account_credentials import choose as choose_account, environment as account_environment, provider_argv, runtime_environment, require_fresh, snapshot, selection_problem
 from accounts_pi import history_file, membership_revision
 import accounts_policy as policy
@@ -65,6 +66,7 @@ class Pi:
         return command
 
     def new(self, args):
+        args = prepare_placement(self.ext, args)
         entry=self.ext.vqro.call("workspace.get",{"key":SETTINGS})
         options = runtimes(entry["value"] if entry else DEFAULTS)
         selected = args.get("runtime") or args.get("value")
@@ -72,8 +74,7 @@ class Pi:
         if selected is None and len(options) > 1:
             self.ext.publish("pi-runtimes", {"title": "New Pi agent: runtime", "requires": ["menu"], "items": [
                 {"text": label(r["name"]), "description": label(" ".join(r["argv"])), "command": "pi.new",
-                 "args": {"runtime": r["name"], **({"cwd": cwd} if cwd else {}),
-                          **{k:args[k] for k in ('account','_account_revision','fresh') if k in args}}} for r in options]})
+                 "args": dict(forwarded(args), runtime=r['name'], **({'cwd': cwd} if cwd else {}))} for r in options]})
             return {"client": {"popup": {"view": "pi-runtimes", "width": 72}}}
         runtime = next((r for r in options if r["name"] == selected), None) if selected is not None else options[0]
         if runtime is None:
@@ -106,7 +107,7 @@ class Pi:
         if cwd:
             params["cwd"] = cwd
         answer = launch(self.ext, params, brand="Pi", initialize_route=self.initialize_request_route,
-                        show_terminal=self.terminal, restore=launch_metadata(self.ext, runtime, account))
+                        show_terminal=self.terminal, restore=launch_metadata(self.ext, runtime, account), placement_args=args)
         if testing:
             try:
                 rows = self.ext.vqro.call("resource.list", {"id": answer.get("agent")})["resources"] if answer.get("agent") else []

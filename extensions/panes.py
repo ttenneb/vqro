@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, replace_at, views_in, spawn_shell  # noqa: E402
 
 from vqro_command_args import context_fields, required_string, node_at
+from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, graceful, guard_close_ops, stop, terminal_target, title, view_resource
 
 ext = Extension("panes", event_types=["entries", "resource", "resource.removed"])
@@ -33,21 +34,25 @@ def target(args):
 
 @ext.command("panes.split", "Split a pane with a new shell in the layout's folder (args: dir = right | down; argv, cwd to start another program)")
 def split(args):
-    ctx, key, ver, root = target(args)
+    explicit = 'placement' in args
+    if not explicit:
+        target(args)  # preserve pane-command missing/stale-context diagnostics before spawn
+        args = dict(args, placement={'where': 'below' if args.get('dir') == 'down' else 'right'})
+    args = prepare_placement(ext, args, terminal=True)
     folder = args.get("cwd") or ext.layout_folder(args)  # else the pane's layout's starting folder, if it names one
     spawn = {"cwd": folder} if folder else {}
     if isinstance(args.get("argv"), list) and args["argv"] and all(isinstance(a, str) for a in args["argv"]):
         spawn["argv"] = args["argv"]
     r = spawn_shell(ext.vqro, spawn)["resource"]
     view = f"term-{r['id']}"
-    old = node_at(root, ctx["path"])
-    new = {"split": "v" if args.get("dir") == "down" else "h", "children": [old, {"view": view}], "sizes": [1, 1]}
-    ext.apply([
-        {"op": "set", "key": f"view/{view}", "value": {"kind": "terminal", "resource": r["id"]}},
-        {"op": "set", "key": key, "value": replace_at(root, ctx["path"], new), "expect": ver},
-    ], "panes: split")
-    if "argv" in spawn:  # a program asked for (an editor): it gets the keys
-        return {"client": {"focus": {"view": view}}}
+    try:
+        result = place(ext, view, title(r, ext.resources), {'kind': 'terminal', 'resource': r['id']}, args)
+        if explicit:
+            return dict(result, resource=r['id'])
+        if 'argv' in spawn:
+            return {'client': {'focus': {'view': view}}}
+    except VqroError as error:
+        return placement_failed(ext, r['id'], error)
 
 
 @ext.command("panes.rename", "Rename a pane (args: text; empty resets)", input="Pane name")

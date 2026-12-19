@@ -8,6 +8,7 @@ import uuid
 
 from vqro_ext import VqroError
 from vqro_display import label
+from vqro_placement import prepare as prepare_placement, failed as placement_failed
 
 
 def valid_argv(argv):
@@ -74,20 +75,28 @@ def initialize_request_route(ext, agent, *, brand):
         return {'confirmed': False}
 
 
-def terminal(ext, host):
+def terminal(ext, host, args=None):
     try:
-        return ext.invoke('tabs.show', {'resource': host})
-    except VqroError:
+        return ext.invoke('tabs.show', dict(args or {}, resource=host))
+    except VqroError as error:
+        if args and 'placement' in args:
+            return placement_failed(ext, host, error)
         ext.notify('Terminal ' + host + ' still exists; tabs unavailable. Use the resource picker.', 'warn')
 
 
 def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None, restore=None,
-           show_agent=None):
+           show_agent=None, placement_args=None):
+    prepared = prepare_placement(ext, placement_args or {})
+    presentation = {k: prepared[k] for k in ('placement', 'context') if k in prepared}
+    placement_result = {}
     result = ext.vqro.call('resource.spawn', params)  # exactly once; never retried
     if not isinstance(result, dict) or not isinstance(result.get('resource'), dict) or not isinstance(result['resource'].get('id'), str):
         raise VqroError('Launch result is unconfirmed; do not blindly retry.', 'indeterminate')
     host = result['resource']['id']
-    show_terminal = show_terminal or (lambda rid: terminal(ext, rid))
+    # A custom restore presenter keeps its original view. Only new launches carry a choice.
+    show_terminal = show_terminal or (lambda rid: terminal(ext, rid, presentation))
+    if presentation:
+        show_terminal = lambda rid: terminal(ext, rid, presentation)
     end = time.monotonic() + 12
     lookup_problem = None
     while True:
@@ -108,11 +117,15 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
             resource = found[0]
             route = initialize_route(resource['id'])
             try:
-                shown = show_agent(resource['id']) if show_agent else ext.invoke('agents.show', {'resource': resource['id']})
+                shown = show_agent(resource['id']) if show_agent else ext.invoke('agents.show', dict(presentation, resource=resource['id']))
             except VqroError as error:
-                if error.kind not in ('unavailable', 'not_found'):
-                    ext.notify(brand + ' agent ' + resource['id'] + ' exists; view unavailable (' + error.kind + ').', 'warn')
-                shown = show_terminal(host)
+                if 'placement' in presentation:
+                    placement_result = placement_failed(ext, resource['id'], error)
+                    shown = None
+                else:
+                    if error.kind not in ('unavailable', 'not_found'):
+                        ext.notify(brand + ' agent ' + resource['id'] + ' exists; view unavailable (' + error.kind + ').', 'warn')
+                    shown = show_terminal(host)
             # Persist only observed launches, using the authenticated command caller.
             # Recording failure must never replay a successfully spawned runtime.
             try:
@@ -151,7 +164,11 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
                 ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
             ext.notify(brand + ' agent ' + resource['id'] + ' created (observed); no prompt sent.', 'ok')
             answer = {'outcome': result['outcome'], 'host': host, 'agent': resource['id'],
-                      'client': dict((shown or {}).get('client') or {}, close=True)}
+                      'client': dict((shown or {}).get('client') or {})}
+            if not answer['client'].get('popup'):
+                answer['client']['close'] = True
+            if placement_result:
+                answer['placement'] = placement_result['placement']
             if route is not None: answer['request_route'] = route
             return answer
         if time.monotonic() >= end:
@@ -160,4 +177,6 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
     detail = ' Status unavailable: ' + lookup_problem + '.' if lookup_problem else ''
     ext.notify('Terminal ' + host + ' spawned; ' + brand + ' agent not ready.' + detail + ' Do not blindly retry.', 'warn')
     shown = show_terminal(host)
-    return {'outcome': result['outcome'], 'host': host, 'ready': False, 'client': (shown or {}).get('client', {})}
+    return {'outcome': result['outcome'], 'host': host, 'ready': False,
+            **({'placement': shown['placement']} if shown and 'placement' in shown else {}),
+            'client': (shown or {}).get('client', {})}

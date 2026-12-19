@@ -1114,3 +1114,13 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   content, like `view/tabs-settings`; no lazy creation in a move. Standalone bundled Integration and a startup
   unit regression first reproduced the missing provided view. Moves/Undo now change only the two layouts;
   replacement recognition includes the contribution's SDK-added owner metadata.
+
+## Relay-78 common launch placement (2026-12-18)
+
+- One extension-owned placement helper handles tab groups, pane splits, replacement and panel popups,
+  shared by shell/program and agent launchers through public workspace transactions and show commands.
+- Runtime/account popups retain the same frozen layout target. Stale targets refuse before spawn;
+  late placement conflicts report the existing resource without replay. Restore keeps original view references.
+- Terminal popups remain an explicit current-client capability refusal before spawn. RED-first policy tests
+  cover nested placement, fences, popups, chooser retention, one-spawn failure recovery and restore consistency.
+  Checked arguments and recovery: `recipes/launch-placement.md`.

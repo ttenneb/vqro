@@ -260,6 +260,12 @@ path) and `main` holds the rest. The bundled `tabs.move_to_workspace` command mo
 whole tab group between existing layouts in one durable multi-key CAS transaction, with one-step Undo,
 without execution effects or changing workspace membership. An emptied source group keeps a recovery tab;
 see the [checked move recipe](../recipes/move-tab-workspace.md) for arguments, selection and retry policy.
+Bundled launch/show extensions share an optional extension-owned `placement` choice (tab in an arbitrary
+nested group, split right/below, replace a view reference, or panel popup), fenced to the selected layout
+version before spawn. This is not a core spawn parameter. Choice popups preserve it; a post-spawn placement
+failure reports the existing resource without respawning. Restore keeps the original view's positions.
+Current clients refuse terminal popups before launch; see the [placement recipe](../recipes/launch-placement.md).
+
 `vqro.layout.reset` rebuilds `main` with every live terminal and makes
 it the default, and the client that ran it shows it (other windows keep theirs).
 

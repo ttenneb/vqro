@@ -313,7 +313,8 @@ def choose(ext, args, runtime, command):
                            credential_identities={row['id']: credential_identity(row) for row in rows})
         if account is not None: return account, None
     view = 'accounts-choice-' + command.replace('.', '-')
-    forwarded = {k:args[k] for k in ('runtime','cwd','context','fresh') if k in args}
+    from vqro_placement import forwarded as launch_choices
+    forwarded = launch_choices(args)
     primary = {credential_identity(row): row['id'] for row in reversed(distinct_accounts(candidates))}
     ext.publish(view, {'title':'New '+runtime+' agent: account', 'requires':['menu'], 'items':[
         {'text':'Shared runtime login', 'description':'One shared setup; native login identity is not inspected', 'command':command,

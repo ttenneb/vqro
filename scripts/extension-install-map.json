@@ -613,6 +613,10 @@
       "destination": "vqro_packages.py"
     },
     {
+      "source": "extensions/vqro_placement.py",
+      "destination": "vqro_placement.py"
+    },
+    {
       "source": "extensions/vqro_plugin.py",
       "destination": "vqro_plugin.py"
     },

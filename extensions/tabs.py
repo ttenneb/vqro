@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, first_tabs, replace_at, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import context_fields, required_string, node_at
+from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
@@ -26,7 +27,9 @@ def focus_view(node, view):
 
 
 def show(view, title, view_value=None, args=None):
-    """Activate the tab showing `view`, or add one, in the invoking window's layout (`args.context`)."""
+    """Activate an existing view by default; explicit placement uses the common extension choice."""
+    if args and 'placement' in args:
+        return place(ext, view, title, view_value, args)
     def attempt():
         ops = []
         selection_only = False
@@ -56,7 +59,7 @@ def show(view, title, view_value=None, args=None):
     # Navigation only: bounded CAS retries recompute from fresh state, never repeat spawn/input.
     # Three attempts proved too little during concurrent layout churn (soak-4).
     result = ext.retrying(attempt, attempts=8)
-    return dict(result or {}, client={"focus": {"view": view}})
+    return dict(result or {}, view=view, client={"focus": {"view": view}})
 
 
 def title_of(r):
@@ -65,11 +68,15 @@ def title_of(r):
 
 @ext.command("tabs.open", "New tab with a shell (args: argv, cwd, name; cwd defaults to the layout's folder)")
 def open_tab(args):
+    args = prepare_placement(ext, args, terminal=True)
     spawn = {k: args[k] for k in ("argv", "cwd", "name") if k in args}
     if "cwd" not in spawn and ext.layout_folder(args):
         spawn["cwd"] = ext.layout_folder(args)
     r = spawn_shell(ext.vqro, spawn)["resource"]
-    return show(f"term-{r['id']}", title_of(r), {"kind": "terminal", "resource": r["id"]}, args)
+    try:
+        return dict(show(f"term-{r['id']}", title_of(r), {"kind": "terminal", "resource": r["id"]}, args), resource=r['id'])
+    except VqroError as error:
+        return placement_failed(ext, r['id'], error)
 
 
 @ext.command("tabs.show", 'Show a resource (args: resource, or picked) or view (args: view, title) in a tab. Example: {"view":"term-r0","context":{"layout":"main"}}')

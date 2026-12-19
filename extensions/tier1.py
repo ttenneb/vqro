@@ -155,6 +155,8 @@ class Tier1:
     # -- launch -------------------------------------------------------------------------------------------------
 
     def launch(self, runtime, args):
+        from vqro_placement import prepare, failed as placement_failed
+        args = prepare(self.ext, args, terminal=True)
         settings = self.ext.value(SETTINGS, DEFAULTS)
         argv = settings.get(runtime) if isinstance(settings, dict) else None
         argv = argv if valid_argv(argv) else DEFAULTS[runtime]
@@ -185,15 +187,17 @@ class Tier1:
                 problems.append(f"inbox left paused ({label(str(error), 160)}; {error.kind})")
         shown = None
         try:
-            shown = self.ext.invoke("tabs.show", {"resource": rid})
-        except VqroError:
-            problems.append("tabs unavailable; open it from the sidebar")
+            shown = self.ext.invoke("tabs.show", dict({k: args[k] for k in ('placement', 'context') if k in args}, resource=rid))
+        except VqroError as error:
+            shown = placement_failed(self.ext, rid, error)
+            problems.append("placement unavailable; open the existing resource from the sidebar; never replay launch")
         name = TITLES[runtime]
         if problems:
             self.ext.notify(f"{name} agent {rid} started; " + "; ".join(problems) + ".", "warn")
         else:
             self.ext.notify(f"{name} agent {rid} started with its inbox open; no prompt sent.", "ok")
         return {"outcome": result["outcome"], "resource": rid, "principal": principal,
+                **({'placement': shown['placement']} if shown and 'placement' in shown else {}),
                 "client": (shown or {}).get("client", {})}
 
     def restore(self, args):

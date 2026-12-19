@@ -68,6 +68,8 @@ class ClaudeCode:
         return command
 
     def new(self, args):
+        from vqro_placement import prepare, forwarded
+        args = prepare(self.ext, args)
         entry = self.ext.vqro.call('workspace.get', {'key': SETTINGS})
         options = runtimes(entry['value'] if entry else DEFAULTS)
         selected = args.get('runtime') or args.get('value')
@@ -75,8 +77,7 @@ class ClaudeCode:
         if selected is None and len(options) > 1:
             self.ext.publish('claude-code-runtimes', {'title': 'New Claude Code agent: runtime', 'requires': ['menu'], 'items': [
                 {'text': label(row['name']), 'command': 'claude-code.new',
-                 'args': {'runtime': row['name'], **({'cwd': cwd} if cwd else {}),
-                          **{k: args[k] for k in ('account', '_account_revision', 'fresh') if k in args}}} for row in options]})
+                 'args': dict(forwarded(args), runtime=row['name'], **({'cwd': cwd} if cwd else {}))} for row in options]})
             return {'client': {'popup': {'view': 'claude-code-runtimes', 'width': 72}}}
         runtime = next((row for row in options if row['name'] == selected), None) if selected is not None else options[0]
         if runtime is None:
@@ -102,7 +103,7 @@ class ClaudeCode:
             params['cwd'] = cwd
         result = launch(self.ext, params, brand='Claude',
                         initialize_route=lambda agent: initialize_request_route(self.ext, agent, brand='Claude'), expected_agents=1,
-                        restore=launch_metadata(self.ext, runtime, account))
+                        restore=launch_metadata(self.ext, runtime, account), placement_args=args)
         result['principal'] = principal
         return result
 
