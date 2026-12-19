@@ -409,12 +409,17 @@ enum UiInput {
 /// Drain a bounded burst of queued wheel input before painting once. Keep every delta (including
 /// terminal mouse forwarding) and preserve the first non-wheel event in order; never eat a release.
 fn wheel_batch(first: Event, keys: &mut mpsc::UnboundedReceiver<Event>, pending: &mut Option<Event>) -> Vec<Event> {
-    let wheel = |event: &Event| matches!(event, Event::Mouse(m) if matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown));
+    let wheel = |event: &Event| match event {
+        Event::Mouse(m) if matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) => Some(*m),
+        _ => None,
+    };
     let mut batch = vec![first];
-    if !wheel(&batch[0]) { return batch; }
+    let Some(direction) = wheel(&batch[0]) else { return batch };
     for _ in 1..64 {
         let Ok(event) = keys.try_recv() else { break };
-        if !wheel(&event) { *pending = Some(event); break; }
+        // Draw/clamp before a direction or target changes. Otherwise Down past the end
+        // followed by Up could cancel against an unclamped, out-of-range scroll position.
+        if wheel(&event) != Some(direction) { *pending = Some(event); break; }
         batch.push(event);
     }
     batch
@@ -431,11 +436,10 @@ async fn next_input(
 ) -> Result<UiInput> {
     Ok(tokio::select! {
         biased;
-        // A due local animation tick must not sit behind an indefinitely nonempty wheel queue.
-        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.spinner.deadline.unwrap_or_else(std::time::Instant::now))), if app.spinner.deadline.is_some() => UiInput::Spinner,
         Some(ev) = keys.recv() => UiInput::Key(ev),
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(redraw.unwrap_or_else(std::time::Instant::now))), if redraw.is_some() => UiInput::Frame,
         result = async { reconnecting.as_mut().unwrap().await }, if reconnecting.is_some() => UiInput::Reconnected(result?),
+        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.spinner.deadline.unwrap_or_else(std::time::Instant::now))), if app.spinner.deadline.is_some() => UiInput::Spinner,
         // An absolute deadline ahead of incoming events cannot be reset/starved by a storm.
         _ = tokio::time::sleep_until(tokio::time::Instant::from_std(app.retry_snapshot.unwrap_or_else(std::time::Instant::now))), if app.retry_snapshot.is_some() => UiInput::Tick,
         Some(m) = messages.recv() => UiInput::Message(m),
@@ -592,7 +596,7 @@ pub async fn run(socket: &Path) -> Result<()> {
                 UiInput::Key(ev) => wheel_batch(ev, &mut keys, &mut pending_key).into_iter()
                     .fold(false, |changed, event| app.on_event(event) || changed),
                 UiInput::Tick => { app.retry_snapshot_if_due(); true },
-                UiInput::Spinner => app.spinner.tick(std::time::Instant::now()),
+                UiInput::Spinner => false, // the due timer is dispatched once at the batch boundary below
                 UiInput::Frame => false,
                 UiInput::Closed => return Ok(()),
             };
@@ -605,6 +609,9 @@ pub async fn run(socket: &Path) -> Result<()> {
                 app.on_incoming(m);
                 dirty = true;
             }
+            // Dispatch a due local timer once after every bounded input/event batch. Keys retain
+            // priority even on slow frames, while a continuous key stream cannot starve animation.
+            dirty |= app.spinner.tick(std::time::Instant::now());
             interactive = (key_input || echo) && dirty;
             // Richer key reports while the prefix menu is open; "disambiguate" only while the focused
             // program asked for extended keys (so Shift-Enter and the like can reach it). Otherwise the
@@ -1529,6 +1536,10 @@ impl App {
             affected.is_none_or(|views| views.contains(&view)).then(|| (key.clone(), view))
         }).collect();
         for (key, view) in panels {
+            if self.view_kind(&view) != "panel" {
+                if let Some(state) = self.pstate.get_mut(&key) { state.release_presentation(); }
+                continue;
+            }
             let value = self.panel_value(&view);
             if let Some(state) = self.pstate.get_mut(&key) {
                 state.resync_lazy(&value);
@@ -3886,6 +3897,10 @@ impl App {
         self.draw_status(f, status, &pal, &icons);
         self.draw_overlay(f, main, &pal, &icons);
         self.prune_hidden_panel_selections();
+        // Hidden/removed panels keep interaction state, never historical Values or layouts.
+        for (key, state) in &mut self.pstate {
+            if !self.hit.panels.contains_key(key) { state.release_presentation(); }
+        }
         self.draw_toast(f, main, &pal);
         let glyph = crate::ui_model::spinner::FRAMES[self.spinner.frame];
         let visible = self.hit.panels.values().any(|hits| hits.spinner_visible(f.buffer_mut(), glyph));

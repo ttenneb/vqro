@@ -58,6 +58,12 @@ pub(crate) struct Prepared {
     value: Arc<Value>, page: usize, filter: String, open: HashMap<String,bool>, facets: BTreeMap<String,String>, sort: Option<usize>, column_sort: Option<(usize, bool)>, child_column_sorts: HashMap<String, (usize, bool)>, pub(crate) rows: Vec<Flat>, pub(crate) total:usize,
 }
 impl State {
+    /// Presentation data is disposable; keep drafts, expansion and scroll choices independently.
+    pub(crate) fn release_presentation(&mut self) {
+        self.prepared = None;
+        if let Some(detail) = self.detail.as_deref_mut() { detail.release_presentation(); }
+    }
+
     /// Flattened rows for this value and state, reused while content and page/filter/expansion are unchanged.
     /// Keep showing the same page when the panel's pages change (another extension's page appears or goes): find the
     /// page shown last time by its title. Pages the user switches to are remembered as they are drawn.
