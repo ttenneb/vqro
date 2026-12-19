@@ -151,6 +151,24 @@ class InvocationAttribution(unittest.TestCase):
         vqro.call("workspace.apply", params)
         self.assertNotIn("invocation", messages[-1]["params"], "scope ends with reply")
 
+    def test_command_deadline_is_anchored_at_receipt_and_does_not_leak_to_events(self):
+        seen = []
+        def handler(method, args):
+            seen.append(ext.command_deadline())
+            if method == 'command.invoke':
+                vqro._dispatch({'method': 'event', 'params': {}})
+                seen.append(ext.command_deadline())
+        vqro, _ = self.vqro(handler)
+        ext = Extension.__new__(Extension)
+        ext.vqro = vqro
+        vqro._dispatch({'id': 100, 'method': 'command.invoke', '_received_at': 10.0,
+                       'params': {'invocation': 'proof', 'deadline_ms': 1250}})
+        self.assertEqual(seen, [11.25, None, 11.25])
+        self.assertIsNone(ext.command_deadline())
+        seen.clear()
+        vqro._dispatch({'id': 101, 'method': 'command.invoke', 'params': {}})
+        self.assertEqual(seen, [None, None, None], 'old cores do not invent a deadline')
+
     def test_nested_commands_inherit_the_invoking_window_layout_unless_given_one(self):
         def handler(method, args):
             vqro.call("command.invoke", {"name": "nested", "args": {"x": 1}})

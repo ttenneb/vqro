@@ -384,6 +384,29 @@ async fn nested_invocation_retains_origin_and_is_revoked_when_parent_replies() {
     assert_eq!(history["txns"].as_array().unwrap().iter().find(|txn|txn["id"]==changed["txn"]).unwrap()["principal"],hello["principal"]);
 }
 
+#[tokio::test]
+async fn callback_reports_remaining_budget_including_ancestor_expiry() {
+    let fixture=Fixture::new().await;
+    let (user,_,_)=fixture.peer("agent").await;
+    let (outer,mut outer_commands)=fixture.extension("outer").await;
+    let (inner,mut inner_commands)=fixture.extension("inner").await;
+    register(&outer,"outer.run").await; register(&inner,"inner.run").await;
+    let caller=user.clone();
+    let invocation=tokio::spawn(async move { caller.call("command.invoke",json!({"name":"outer.run","deadline_ms":10000})).await });
+    let (outer_id,outer_params)=request(&mut outer_commands).await;
+    let outer_budget=outer_params["deadline_ms"].as_u64().expect("callback must expose its remaining budget");
+    assert!((1..=10000).contains(&outer_budget));
+    let caller=outer.clone(); let proof=outer_params["invocation"].clone();
+    let nested=tokio::spawn(async move { caller.call("command.invoke",json!({"name":"inner.run","invocation":proof,"deadline_ms":300000})).await });
+    let (inner_id,inner_params)=request(&mut inner_commands).await;
+    let inner_budget=inner_params["deadline_ms"].as_u64().expect("nested callback budget");
+    assert!(inner_budget>0 && inner_budget<=outer_budget,"nested callback must not advertise time beyond its ancestor");
+    inner.respond(inner_id,Ok(json!({})));
+    nested.await.unwrap().unwrap();
+    outer.respond(outer_id,Ok(json!({})));
+    invocation.await.unwrap().unwrap();
+}
+
 #[test]
 #[ignore="requires private native tmux/pty; run --test undo_attribution -- --include-ignored"]
 fn harness_ends_its_tmux_server_even_when_kill_server_fails() {
