@@ -172,13 +172,16 @@ async fn ui(name: Option<String>, list: bool, args: Vec<String>) -> Result<()> {
 
 async fn connect_cli() -> Result<(vqro::rpc::Peer, vqro::rpc::IncomingReceiver, Value)> {
     let socket = paths::socket_path()?;
-    let connection = client::connect_tool(&socket, "cli");
+    await_cli_hello(client::connect_tool(&socket, "cli"), std::io::stderr()).await
+}
+
+async fn await_cli_hello<T>(connection: impl std::future::Future<Output = Result<T>>, mut progress: impl Write) -> Result<T> {
     tokio::pin!(connection);
     tokio::select! {
         biased;
         result = &mut connection => result,
         _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
-            writeln!(std::io::stderr(), "vqro: still waiting for the core…")?;
+            writeln!(progress, "vqro: still waiting for the core…")?;
             connection.await
         }
     }
@@ -314,4 +317,36 @@ async fn serve(safe: bool, fake: bool) -> Result<()> {
     // The server owns socket unlink. Do not remove a replacement core's fresh pidfile.
     if std::fs::read_to_string(&pidfile).ok().as_deref() == Some(&std::process::id().to_string()) { let _ = std::fs::remove_file(&pidfile); }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct BrokenStderr {
+        attempted: Option<tokio::sync::oneshot::Sender<()>>,
+        kind: std::io::ErrorKind,
+    }
+    impl Write for BrokenStderr {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            if let Some(attempted) = self.attempted.take() { let _ = attempted.send(()); }
+            Err(std::io::Error::new(self.kind, "stderr closed"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn broken_progress_stderr_does_not_cancel_live_hello() {
+        for kind in [std::io::ErrorKind::BrokenPipe, std::io::ErrorKind::Other] {
+            let (attempted, progress) = tokio::sync::oneshot::channel();
+            let (release, reply) = tokio::sync::oneshot::channel();
+            let waiting = tokio::spawn(await_cli_hello(async move {
+                reply.await.map_err(anyhow::Error::from)
+            }, BrokenStderr { attempted: Some(attempted), kind }));
+            // Virtual time reaches the progress timer, but only its failed write releases hello.
+            progress.await.unwrap();
+            assert!(release.send("live hello").is_ok(), "failed stderr cancelled the live hello");
+            assert_eq!(waiting.await.unwrap().unwrap(), "live hello");
+        }
+    }
 }
