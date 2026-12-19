@@ -86,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
             let c = core.lock().unwrap();
             (c.live_bytes, c.live.len(), c.events.len(), c.events.receiver_count(), c.seq)
         };
+        #[cfg_attr(not(target_os="linux"), allow(unused_mut))]
         let mut row = json!({"seconds":start.elapsed().as_secs_f64(), "requested_live":LIVE.load(Relaxed),
             "requested_peak":PEAK.load(Relaxed), "blocks":BLOCKS.load(Relaxed), "live_encoded":live_encoded,
             "views":views,"broadcast_records":broadcast_records,"subscribers":subscribers,"seq":seq});
