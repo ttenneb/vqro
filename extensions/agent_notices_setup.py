@@ -92,6 +92,33 @@ def allow_parent(ext, parent):
     return {'state': 'allowed', 'parent': parent, 'op': op}
 
 
+def finish_launch(ext, resource):
+    """Best-effort ONLY: notice setup cannot replay or fail an observed launch."""
+    permission = {'state': 'not applicable', 'reason': 'agent launch; only owner actions issue grants'}
+    try:
+        if is_owner(ext):
+            permission = allow_parent(ext, resource['id'])
+    except Exception as error:
+        permission = {'state': 'not set up', 'reason': 'parent notice permission ' + getattr(error, 'kind', 'unknown'),
+                      **({'op': error.data['op']} if isinstance(getattr(error, 'data', None), dict) and error.data.get('op') else {})}
+        try:
+            ext.notify('agent-notices: not set up: ' + permission['reason'] + '; launch still exists; no retry', 'warn')
+        except Exception:
+            pass
+    try:
+        result = ext.invoke('agent-notices.setup', {'resource': resource['id']})
+        if not isinstance(result, dict) or result.get('state') not in ('armed', 'off', 'not set up', 'skipped: gap'):
+            raise VqroError('notice setup unconfirmed', 'indeterminate')
+    except Exception as error:
+        result = {'state': 'not set up', 'reason': getattr(error, 'kind', 'unknown') + '; no automatic setup retry'}
+    if result.get('state') == 'not set up':
+        try:
+            ext.notify('agent-notices: not set up: ' + str(result.get('reason', 'unknown')) + '; launch still exists', 'warn')
+        except Exception:
+            pass
+    return {'notices': result, 'notice_permission': permission}
+
+
 def recorded_parent(ext, resource):
     """Recorded membership first, otherwise one direct evidenced launcher. No membership writes."""
     row = ext.vqro.call('workspace.get', {'key': 'doc/agents/members/' + resource['id']})

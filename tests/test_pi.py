@@ -52,7 +52,7 @@ class PiTests(unittest.TestCase):
         self.assertEqual(set(spawn["env"]), {"VQRO_PRINCIPAL"})
         self.assertEqual(spawn["cwd"], "/private/project")
         self.assertIn(("agents.show", {"resource": "r2"}), self.core.calls)
-        self.assertEqual(self.core.calls[-1], ('resource.list', {'id': 'r2'}))
+        self.assertIn(('resource.list', {'id': 'r2'}), self.core.calls)  # optional notice setup follows the observed launch
         self.assertEqual(len(self.native()), 1)
 
     def test_rpc_missing_assets_keep_notice_without_native_injection(self):

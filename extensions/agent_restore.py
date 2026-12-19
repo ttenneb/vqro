@@ -274,6 +274,12 @@ def launch_record(ext, resource, runtime, metadata=None):
               'model': native.get('model'),
               'principal': resource.get('principal') or facts(resource).get('principal') or facts(resource).get('tool_principal'),
               'title': resource.get('title') or native.get('title') or resource.get('name') or runtime}
+    # The launch callback supplies a proven launcher; this records no membership or grant.
+    from agent_notices_setup import recorded_parent
+    try:
+        record['notice_parent'] = recorded_parent(ext, resource)
+    except VqroError as error:
+        record['notice_parent_error'] = error.kind  # persist the agent even when optional parent lookup fails
     return copy.deepcopy(record)
 
 
