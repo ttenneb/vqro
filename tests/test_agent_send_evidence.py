@@ -136,6 +136,26 @@ class SendEvidenceTests(unittest.TestCase):
             for word in ('Queue', 'settle', 'would_stop', 'idle=start', stage or 'unknown'):
                 self.assertIn(word, notice)
 
+    def test_delivery_details_live_in_pane_options_not_beside_the_composer(self):
+        resource = self.core.resources['r2']
+        modes = resource['data']['agent']['caps']['agent.send']['modes']
+        modes['settle'] = {'point': 'would_stop', 'idle': 'start'}
+        for state in ('idle', 'running', 'unknown'):
+            resource['data']['agent']['state'] = state
+            with self.subTest(state=state):
+                bottom = self.agents.bottom_rows(resource)
+                self.assertFalse(any(row.get('id') == 'delivery-modes' for row in bottom))
+                self.assertFalse(any('trigger=' in row.get('text', '') for row in bottom))
+                self.assertTrue(any(row.get('type') == 'composer' for row in bottom))
+                self.command('pane', resource='r2')
+                details = self.core.live['agents-pane-r2']['items']
+                for mode, descriptor in modes.items():
+                    row = next(row for row in details if row.get('id') == 'delivery-mode-' + mode)
+                    self.assertIn(mode, row['text'])
+                    self.assertIn('trigger=' + descriptor.get('point', 'unknown'), row['text'])
+                    self.assertIn('idle=' + descriptor.get('idle', 'unknown'), row['text'])
+                self.assertEqual(self.native(), [], 'opening details never sends input')
+
     def test_picker_composer_and_native_queue_show_canonical_names_and_declared_policies(self):
         modes = self.core.resources['r2']['data']['agent']['caps']['agent.send']['modes']
         modes['boundary'] = {'point': 'tool_boundary', 'idle': 'reject'}

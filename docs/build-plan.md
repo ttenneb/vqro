@@ -3,6 +3,15 @@
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 
+## Agent pane diagnostics on demand (2026-12-19, candidate)
+
+The agent pane no longer pins delivery-capability diagnostics or usage-sample provenance beside the composer.
+Both remain available in the existing pane-options (⚙) popup, including unknown declaration fields, usage source,
+observation time/age and the warning that usage is not activity. Reported token/context/cost facts stay in the
+existing compact footer. All clients receive the same extension-authored content; no capabilities, input modes,
+receipts or delivery semantics change. RED-first fake-core tests cover default omission, popup reachability,
+unknown/zero samples and unchanged activity indicators; opening details invokes no native operation.
+
 ## Easy tab groups (2026-12-19, candidate)
 
 Pane menu/`panes.make_group` wraps only the selected leaf, keeping its view/focus and spawning nothing.

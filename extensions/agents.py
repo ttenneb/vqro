@@ -1097,6 +1097,15 @@ class Agents:
         if self.has_settings(r) and r.get("available"):
             items.append({"text": "Agent settings…", "command": "agents.config", "args": {"resource": rid}})
         items.append({"type": "text", "style": "dim", "text": COMPOSER_COMMAND_HELP})
+        modes = self.modes(r)
+        if modes:
+            items.append({"type": "header", "text": "Delivery details", "style": "heading"})
+            items.extend({"id": "delivery-mode-" + mode, "type": "text", "style": "dim", "wrap": True,
+                          "text": mode_label(mode, descriptor)} for mode, descriptor in modes.items())
+        usage_note = agent_transcript.usage_note(agent_facts(r))
+        if usage_note:
+            items.append({"type": "header", "text": "Usage details", "style": "heading"})
+            items.append(usage_note)
         host = self.ext.resources.get(r.get("host"))
         if host and host.get("kind") == "terminal":
             items.append({"text": "Bridge terminal (" + label(host.get("name") or host["id"], 60) + ")", "command": "agents.pane",
@@ -1311,8 +1320,6 @@ class Agents:
             # admit stays available to agents and the API (agents.send mode admit), not as a chip for the human (mockup).
             options = [{"label": "auto (select declared mode)", "value": "auto"}] + [
                 {"label": mode_label(m, modes[m]), "value": m} for m in modes if m not in ("start", "admit")]
-            rows.append({"id": "delivery-modes", "type": "text", "pin": "bottom", "style": "dim",
-                         "text": "Delivery · " + " / ".join(mode_label(m, d) for m, d in modes.items())})
             rows.append({"type": "composer", "id": "compose", "pin": "bottom", "text": "Message " + name,
                          "command": "agents.compose", "args": {"resource": rid, "caps_rev": caps(r).get("rev"),
                                                                    "inventory_rev": self.invocation_inventory(r)[0],
@@ -2515,9 +2522,6 @@ class Agents:
             items.append({"type": "text", "text": "Pending requests: "+(str(len(requests)) if isinstance(requests, list) else "unknown")})
             items.append({"type": "text", "text": label(json.dumps(details, ensure_ascii=False), 8192)})
             content = {"title": title, "requires": ["badges", "description"], "items": items}
-        usage_note = agent_transcript.usage_note(agent_facts(r))
-        if usage_note:
-            content['items'].append(usage_note)
         if conversation is None:
             # Waiting is agent state, not a transcript feature; keep it visible
             # for runtimes without an item stream or with an embedded view too.

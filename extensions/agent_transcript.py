@@ -1204,7 +1204,7 @@ def facts_footer(facts, name):
 
 
 def usage_note(facts):
-    """Sample provenance, separate from activity and counts. Age is only as of this render, not a live clock."""
+    """Pane-options sample provenance, separate from activity and counts. Age is only as of this render."""
     usage = facts.get('usage')
     if not isinstance(usage, dict) or not usage:
         return None
@@ -1218,7 +1218,7 @@ def usage_note(facts):
             pass  # An unrepresentable timestamp never becomes a guessed age.
     source = usage.get('source')
     source = clip(plain(source), 256) if isinstance(source, str) and source else 'unknown'
-    return {'id': 'usage-sample', 'type': 'text', 'pin': 'bottom', 'style': 'dim', 'wrap': True,
+    return {'id': 'usage-sample', 'type': 'text', 'style': 'dim', 'wrap': True,
             'text': f'Usage last observed {observed} · source {source}; may update after the turn. '
                     'Usage is not an activity indicator.'}
 

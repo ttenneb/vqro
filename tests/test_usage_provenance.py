@@ -20,7 +20,7 @@ class UsageProvenanceTests(unittest.TestCase):
         self.assertIn('pi.get_session_stats', row['text'])
         self.assertIn('may update after the turn', row['text'])
         self.assertEqual(row['id'], 'usage-sample')
-        self.assertEqual(row['pin'], 'bottom')
+        self.assertNotIn('pin', row, 'provenance belongs in pane options, not a pinned diagnostic')
 
     def test_absent_unknown_future_and_bad_times_never_invent_age_or_source(self):
         for stamp in (None, True, -1, '1000', 126_000, 2**63):
@@ -41,16 +41,26 @@ class UsageProvenanceTests(unittest.TestCase):
 class PanelUsageTests(unittest.TestCase):
     setUp = test_agents.AgentV0Tests.setUp
 
-    def test_generic_nonstream_and_embedded_panels_include_the_sample_note(self):
+    def test_generic_nonstream_and_embedded_panels_keep_sample_details_in_pane_options(self):
         resource = self.core.resources['r2']
-        resource['data']['agent']['usage'] = {'at_ms': 100_000, 'source': 'native.stats', 'tokens': {'input': 0, 'output': 0}}
-        for sources in (None, ['native-view']):
-            if sources is not None:
-                resource['data']['views'] = sources
-            content = self.agents.panel(resource)
-            notes = [row for row in content['items'] if row.get('id') == 'usage-sample']
-            self.assertEqual(len(notes), 1)
-            self.assertIn('native.stats', notes[0]['text'])
+        for usage in ({'context': {'window': 200_000}},
+                      {'at_ms': 100_000, 'source': 'native.stats', 'tokens': {'input': 0, 'output': 0}}):
+            resource['data']['agent']['usage'] = usage
+            for sources in (None, ['native-view']):
+                with self.subTest(usage=usage, sources=sources):
+                    resource['data'].pop('views', None)
+                    if sources is not None:
+                        resource['data']['views'] = sources
+                    content = self.agents.panel(resource)
+                    self.assertFalse(any(row.get('id') == 'usage-sample' for row in content['items']))
+                    self.assertNotIn('Usage last observed', str(content))
+                    self.core.handlers['agents.pane']({'resource': 'r2'})
+                    options = self.core.live['agents-pane-r2']
+                    notes = [row for row in options['items'] if row.get('id') == 'usage-sample']
+                    self.assertEqual(len(notes), 1)
+                    self.assertIn('source ' + usage.get('source', 'unknown'), notes[0]['text'])
+                    self.assertIn('Usage is not an activity indicator.', notes[0]['text'])
+                    self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
 
 class ActivityUsageTests(unittest.TestCase):
@@ -62,15 +72,18 @@ class ActivityUsageTests(unittest.TestCase):
         self.core.resources['r2']['data']['agent'] = facts
         self.feed(test_agent_pane.snapshot(test_agent_pane.CONVERSATION))
         content = self.agents.panel(self.core.resources['r2'])
-        self.assertTrue(any(row.get('id') == 'usage-sample' for row in content['items']))
+        self.assertFalse(any(row.get('id') == 'usage-sample' for row in content['items']))
         # Runtime state, not token count, drives Working. Native tool entities render independently.
         text = str(content)
         self.assertIn('Working', text)
         self.assertIn('↑0 ↓0', text)
         base_text = str(test_agent_pane.base(content['items']))
-        self.assertIn('last observed', base_text)
+        self.assertNotIn('last observed', base_text)
         self.assertIn('Working', base_text)
-        self.assertIn('may update after the turn', base_text)
+        self.assertNotIn('may update after the turn', base_text)
+        options = self.agents.gear_panel(self.core.resources['r2'])
+        self.assertIn('last observed', str(options))
+        self.assertIn('may update after the turn', str(options))
         entities = {('tool', 'tool'): (1, {'position': 1, 'title': 'read', 'status': 'running', 'input': {'path': 'fixture'}})}
         names = agent_transcript.Names({'r2': self.core.resources['r2']}, 'r2')
         rendered = agent_transcript.rows(entities, names)
