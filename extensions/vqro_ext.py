@@ -291,6 +291,8 @@ class Vqro:
             try:
                 self.sock.sendall(wire)
             except OSError:
+                if not request:
+                    raise  # preserve reply transport failures; never try a second reply
                 raise VqroError('transport write failed after admission; outcome indeterminate, never replay', 'disconnected',
                                 data={'outcome': 'indeterminate', 'sent': True}) from None
             # An admitted write itself is outside cancellation: do not change
