@@ -92,6 +92,7 @@ class InvocationAttribution(unittest.TestCase):
     def vqro(self, handler):
         vqro = Vqro.__new__(Vqro)
         vqro.lock = threading.Lock()
+        vqro.send_lock = threading.Lock()
         vqro.next = 1
         vqro.waiting = {}
         vqro._command_context = threading.local()
@@ -192,29 +193,23 @@ class InvocationAttribution(unittest.TestCase):
         for send_lock in (False, True):
             with self.subTest(send_lock=send_lock):
                 now, errors = [0.0], []
-                attempted, slot_released, blocker_held = threading.Event(), threading.Event(), threading.Event()
+                attempted = threading.Event()
                 class Lock:
                     def __init__(self):
-                        self.raw, self.count, self.timeouts = threading.Lock(), 0, []
+                        self.raw, self.timeouts = threading.Lock(), []
                     def acquire(self, *args, **kwargs):
-                        self.count += 1
                         self.timeouts.append(kwargs.get('timeout'))
-                        if self.count == (2 if send_lock else 1):
-                            attempted.set()
+                        attempted.set()
                         return self.raw.acquire(*args, **kwargs)
-                    def release(self):
-                        self.raw.release()
-                        if send_lock and self.count == 1:
-                            slot_released.set()
-                            if not blocker_held.wait(5):
-                                raise AssertionError('send-lock blocker was not admitted')
+                    def release(self): self.raw.release()
                     def __enter__(self): self.acquire(); return self
                     def __exit__(self, *_): self.release()
                 def handler(method, args):
                     vqro.call('command.invoke', {'name': 'must-not-dispatch-after-contention'})
                 vqro, messages = self.vqro(handler)
-                lock = vqro.lock = Lock()
+                lock = Lock()
                 if send_lock:
+                    vqro.send_lock = lock
                     class Socket:
                         def sendall(self, wire):
                             message = json.loads(wire)
@@ -226,7 +221,8 @@ class InvocationAttribution(unittest.TestCase):
                     vqro.sock = Socket()
                     vqro._send = Vqro._send.__get__(vqro, Vqro)
                 else:
-                    lock.raw.acquire()
+                    vqro.lock = lock
+                lock.raw.acquire()
                 def run():
                     try:
                         vqro._dispatch({'id': 100, 'method': 'command.invoke', '_received_at': 0.0,
@@ -237,21 +233,69 @@ class InvocationAttribution(unittest.TestCase):
                     worker = threading.Thread(target=run, daemon=True)
                     worker.start()
                     try:
-                        if send_lock:
-                            self.assertTrue(slot_released.wait(5))
-                            lock.raw.acquire()
-                            blocker_held.set()
                         self.assertTrue(attempted.wait(5))
                         now[0] = 2.0  # deadline passes while the actual lock is held
                     finally:
                         if lock.raw.locked(): lock.raw.release()
-                        blocker_held.set()
                         worker.join(5)
                 self.assertFalse(worker.is_alive())
                 self.assertEqual(errors, [])
                 self.assertFalse(any('method' in message for message in messages), messages)
                 self.assertTrue(any(value is not None and value <= 1 for value in lock.timeouts), lock.timeouts)
                 self.assertEqual(vqro.waiting, {})
+
+    def test_blocked_admitted_writer_does_not_block_another_arrived_reply(self):
+        from unittest.mock import patch
+        now, errors, reader_errors = [0.0], [], []
+        writing, release, delivered = threading.Event(), threading.Event(), threading.Event()
+        vqro, _ = self.vqro(lambda *_: None)
+        other = threading.Event()
+        vqro.waiting[99] = [other, None, None]
+        test = self
+        class Socket:
+            def sendall(self, wire):
+                message = json.loads(wire)
+                test.assertIn(message['id'], vqro.waiting, 'pending entry must precede write admission')
+                writing.set()
+                release.wait()  # only the test releases this admitted write
+        vqro.sock = Socket()
+        vqro._send = Vqro._send.__get__(vqro, Vqro)
+        def write():
+            try:
+                with vqro.budget(1.0):
+                    vqro.call('resource.invoke', {'resource': 'r1', 'op': 'agent.session'})
+            except BaseException as error:
+                errors.append(error)
+        def read():
+            try:
+                vqro._line({'id': 99, 'result': {'other_reply': True}}, 64)
+                delivered.set()
+            except BaseException as error:
+                reader_errors.append(error)
+        with patch('vqro_ext.time.monotonic', side_effect=lambda: now[0]):
+            writer = threading.Thread(target=write, daemon=True)
+            reader = threading.Thread(target=read, daemon=True)
+            writer.start()
+            try:
+                self.assertTrue(writing.wait(5))
+                now[0] = 2.0  # admitted write is outside cancellation, not outside no-replay
+                reader.start()
+                self.assertTrue(delivered.wait(5), 'reader must deliver while the writer is STILL held')
+                self.assertTrue(other.is_set())
+                self.assertTrue(writer.is_alive())
+                self.assertEqual(vqro.waiting[99][1]['result'], {'other_reply': True})
+            finally:
+                release.set()
+                writer.join(5)
+                if reader.ident is not None: reader.join(5)
+        self.assertFalse(writer.is_alive())
+        self.assertFalse(reader.is_alive())
+        self.assertEqual(reader_errors, [])
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], VqroError)
+        self.assertEqual(errors[0].data['outcome'], 'indeterminate')
+        self.assertTrue(errors[0].data['sent'])
+        self.assertNotIn(1, vqro.waiting)
 
     def test_write_failure_after_admission_is_indeterminate_and_not_replayed(self):
         from unittest.mock import patch
