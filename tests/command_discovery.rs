@@ -25,6 +25,7 @@ async fn metadata_is_detailed_only_and_replacement_clears_it() {
     let declaration = declaration("fixture.show");
     let registered = peer.call("command.register", declaration.clone()).await.unwrap();
     let (_, event) = events.recv().await.unwrap();
+    assert_eq!(event["type"],"command"); assert_eq!(event["data"]["name"],"fixture.show");
     for row in [registered, event["data"].clone()] {
         assert!(row.get("args_schema").is_none(), "registration replies/events stay lean");
         assert!(row.get("description").is_none());
@@ -42,6 +43,19 @@ async fn metadata_is_detailed_only_and_replacement_clears_it() {
     peer.call("command.register", json!({"name":"fixture.show"})).await.unwrap();
     let detail = peer.call("command.list", json!({"paged":true,"name":"fixture.show","summary":false})).await.unwrap();
     for field in ["description", "args_schema", "examples", "input"] { assert!(detail["commands"][0].get(field).is_none()); }
+    server::shutdown(&core).await;
+}
+
+#[tokio::test]
+async fn captured_inventory_keeps_its_immutable_declaration_observation_cut() {
+    let (_root, core, peer) = fixture().await;
+    peer.call("command.register",declaration("fixture.show")).await.unwrap();
+    let captured = vqro::commands::capture(&core);
+    peer.call("command.register",json!({"name":"fixture.show","description":"replacement"})).await.unwrap();
+    let query = serde_json::from_value(json!({"paged":true,"name":"fixture.show","summary":false})).unwrap();
+    let page = captured.reply(query).unwrap();
+    assert_eq!(page["commands"][0]["description"],"An extension-authored summary");
+    assert_eq!(page["commands"][0]["examples"],declaration("fixture.show")["examples"]);
     server::shutdown(&core).await;
 }
 
@@ -185,5 +199,11 @@ async fn extension_filter_uses_verified_owner_and_resolves_public_backing_and_al
     assert_eq!(overflow.kind(),"too_large","reconnecting cannot bypass the verified extension's shared metadata cap");
     replacement.call("command.register",json!({"name":"owned.0"})).await.unwrap();
     replacement.call("command.register",json!({"name":"owned.overflow","args_schema":{"const":"x".repeat(7900)}})).await.unwrap();
+    owner.close();
+    tokio::time::timeout(std::time::Duration::from_secs(2),async {
+        while core.lock().unwrap().commands.contains_key("owned.1") { tokio::task::yield_now().await; }
+    }).await.expect("old connection's command/metadata charges must be removed");
+    for i in 1..8 { replacement.call("command.register",json!({"name":format!("new.{i}"),"args_schema":{"const":"x".repeat(7900)}})).await.unwrap(); }
+    assert_eq!(replacement.call("command.register",json!({"name":"new.overflow","args_schema":{"const":"x".repeat(7900)}})).await.unwrap_err().kind(),"too_large");
     server::shutdown(&core).await;
 }

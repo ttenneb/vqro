@@ -11,7 +11,7 @@ use crate::transport::{self, Listener, ServerStream};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::adapter::{SpawnRequest, StreamInput, StreamOutput};
-use crate::core::{CommandInfo, Core, Shared};
+use crate::core::{CommandDefinition, CommandInfo, Core, Shared};
 use crate::rpc::{params, Incoming, Peer, RpcError, RpcResult};
 use crate::store::Op;
 use crate::principal::{self,Attribution};
@@ -494,7 +494,7 @@ async fn connection(core: Shared, conn: Arc<Conn>, mut incoming: crate::rpc::Inc
     }
     let names: Vec<String> = c.commands.values().filter(|cmd| cmd.connection == Some(conn.id)).map(|cmd| cmd.name.clone()).collect();
     for name in names {
-        if let Some(mut cmd) = c.commands.remove(&name) {
+        if let Some(mut cmd) = c.remove_command(&name) {
             cmd.available = false;
             cmd.peer = None;
             let j = cmd.to_json();
@@ -825,35 +825,38 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
                 return Err(RpcError::invalid("command input must be a nonblank prompt of at most 256 UTF-8 bytes"));
             }
             r.metadata.validate(&r.name)?;
+            let title = r.title.unwrap_or_else(||r.name.clone());
+            let definition = Arc::new(CommandDefinition::new(r.name,title,r.input,conn.author(),r.metadata));
+            let info = CommandInfo { definition, connection:Some(conn.id), available:true, peer:Some(conn.peer.clone()), lifetime:caller.owner.clone() };
+            let j = info.to_json();
+            let bytes = info.retained_bytes();
             let mut c = core.lock().unwrap();
             caller.check(&c)?;
-            if let Some(existing) = c.commands.get(&r.name) {
-                if existing.available && existing.owner != conn.author() {
-                    return Err(RpcError::new("conflict", format!("{} is owned by {}", r.name, existing.owner)));
+            let existing = c.commands.get(&info.name);
+            if let Some(existing) = existing {
+                if existing.available && existing.owner != info.owner {
+                    return Err(RpcError::new("conflict", format!("{} is owned by {}", info.name, existing.owner)));
                 }
             }
-            let info = CommandInfo { name: r.name.clone(), title: r.title.unwrap_or_else(|| r.name.clone()), input: r.input, metadata: r.metadata, owner: conn.author(), connection: Some(conn.id), available: true, peer: Some(conn.peer.clone()), lifetime:caller.owner.clone() };
-            let j = info.to_json();
-            let metadata_bytes=info.metadata.bytes();
-            let owner_bytes=c.commands.values().filter(|cmd|cmd.name!=info.name && cmd.owner==info.owner)
-                .fold(metadata_bytes,|sum,cmd|sum.saturating_add(cmd.metadata.bytes()));
+            let credit = existing.filter(|cmd|cmd.owner==info.owner).map_or(0,|cmd|cmd.metadata_bytes);
+            let owner_bytes = c.command_metadata_bytes.get(&info.owner).copied().unwrap_or(0)
+                .saturating_sub(credit).saturating_add(info.metadata_bytes);
             if owner_bytes>crate::commands::OWNER_METADATA_BYTES {
                 return Err(RpcError::new("too_large",format!("command {}: registering owner's discovery metadata exceeds 64 KiB; registration not applied",info.name)));
             }
-            let bytes=crate::limits::encoded_bytes(&j).saturating_add(metadata_bytes);
             if bytes.saturating_add(2)>crate::limits::COMMAND_BYTES {return Err(crate::limits::too_large("command metadata",bytes.saturating_add(2),crate::limits::COMMAND_BYTES));}
             // Registration is infrequent; count the bounded live registry rather than maintain a
             // second mutable index. Replacing this name releases its old encoded charge atomically.
-            let retained=c.commands.values().filter(|cmd|cmd.name!=info.name).fold(2usize,|sum,cmd|sum.saturating_add(crate::limits::encoded_bytes(&cmd.to_json())).saturating_add(cmd.metadata.bytes()).saturating_add(1));
+            let retained=c.commands.values().filter(|cmd|cmd.name!=info.name).fold(2usize,|sum,cmd|sum.saturating_add(cmd.retained_bytes()).saturating_add(1));
             if retained.saturating_add(bytes)>crate::limits::COMMAND_BYTES {return Err(provider::rejected("overloaded","command metadata budget is full; registration not applied"));}
-            c.commands.insert(r.name, info);
+            c.insert_command(info);
             c.emit("command", j.clone());
             Ok(j)
         }
         "command.list" => {
             let query: crate::commands::List = params(p)?;
-            let c = core.lock().unwrap();
-            query.reply(&c.commands, &c.extension_names)
+            let captured = crate::commands::capture(core);
+            captured.reply(query)
         },
         "command.invoke" => {
             let i: Invoke = params(p)?;

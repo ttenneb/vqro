@@ -1,8 +1,8 @@
 //! Optional command documentation and opt-in discovery; never invocation validation or policy.
-use std::collections::BTreeMap;
+use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use crate::{core::CommandInfo, extension_names::Index, limits, rpc::RpcError};
+use crate::{core::{CommandDefinition,CommandInfo,Shared}, extension_names::Index, limits, rpc::RpcError};
 
 pub const SCHEMA_BYTES: usize = 8 * 1024;
 pub const EXAMPLES_BYTES: usize = 8 * 1024;
@@ -58,6 +58,29 @@ impl Metadata {
     }
 }
 
+pub(crate) struct CapturedCommand {
+    pub definition: Arc<CommandDefinition>,
+    pub available: bool,
+}
+impl std::ops::Deref for CapturedCommand {
+    type Target = CommandDefinition;
+    fn deref(&self) -> &Self::Target { &self.definition }
+}
+impl CapturedCommand {
+    fn to_json(&self) -> Value { self.definition.to_json(self.available) }
+}
+
+/// One observation cut: only Arc clones and availability bits cross the global lock.
+/// Filtering, JSON construction and encoding receive no Core/Mutex reference.
+pub struct Inventory { commands:Vec<CapturedCommand>, names:Arc<Index> }
+pub fn capture(core: &Shared) -> Inventory {
+    let c = core.lock().unwrap();
+    Inventory {commands:c.commands.values().map(CommandInfo::capture).collect(),names:c.extension_names.clone()}
+}
+impl Inventory {
+    pub fn reply(self, query: List) -> Result<Value,RpcError> { query.reply(self.commands,&self.names) }
+}
+
 #[derive(Default, Deserialize)]
 pub struct List {
     paged: Option<bool>,
@@ -70,12 +93,12 @@ pub struct List {
     summary: Option<bool>,
 }
 impl List {
-    pub fn reply(self, commands: &BTreeMap<String,CommandInfo>, names: &Index) -> Result<Value,RpcError> {
+    fn reply(self, commands: Vec<CapturedCommand>, names: &Index) -> Result<Value,RpcError> {
         if self.paged != Some(true) {
             if self.name.is_some() || self.extension.is_some() || self.prefix.is_some() || self.text.is_some() || self.after.is_some() || self.limit.is_some() || self.summary.is_some() {
                 return Err(RpcError::invalid("command.list filters and pagination require paged:true"));
             }
-            return Ok(json!({"commands":commands.values().map(CommandInfo::to_json).collect::<Vec<_>>()}));
+            return Ok(json!({"commands":commands.iter().map(CapturedCommand::to_json).collect::<Vec<_>>()}));
         }
         let limit = self.limit.unwrap_or(20);
         if !(1..=100).contains(&limit) { return Err(RpcError::invalid("command.list limit must be 1..100")); }
@@ -84,7 +107,7 @@ impl List {
         }
         let owner = self.extension.as_deref().map(|name|format!("ext:{}",names.backing(name)));
         let text = self.text.map(|text|text.to_lowercase());
-        let matches: Vec<_> = commands.values().filter(|command| {
+        let matches: Vec<_> = commands.into_iter().filter(|command| {
             self.name.as_ref().is_none_or(|name| &command.name==name)
                 && owner.as_ref().is_none_or(|owner| &command.owner==owner)
                 && self.prefix.as_ref().is_none_or(|prefix|command.name.starts_with(prefix))

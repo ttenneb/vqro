@@ -96,14 +96,33 @@ impl CapturedSnapshot {
     }
 }
 
-pub struct CommandInfo {
+/// Immutable declaration and charges, prepared before acquiring the shared core lock.
+/// Discovery captures an Arc, never a deep copy of schemas/examples under that lock.
+pub struct CommandDefinition {
     pub name: String,
     pub title: String,
-    /// Optional inline-argument prompt for command palettes.
     pub input: Option<String>,
-    /// Heavy documentation is retained separately, never broadcast or snapshotted.
     pub metadata: crate::commands::Metadata,
     pub owner: String,
+    pub(crate) metadata_bytes: usize,
+    lean_bytes: usize,
+}
+impl CommandDefinition {
+    pub(crate) fn new(name: String, title: String, input: Option<String>, owner: String, metadata: crate::commands::Metadata) -> Self {
+        let metadata_bytes = metadata.bytes();
+        let mut declaration = Self {name,title,input,owner,metadata,metadata_bytes,lean_bytes:0};
+        declaration.lean_bytes = crate::limits::encoded_bytes(&declaration.to_json(true));
+        declaration
+    }
+    pub(crate) fn to_json(&self, available: bool) -> Value {
+        let mut row = json!({"name": self.name, "title": self.title, "owner": self.owner, "available": available});
+        if let Some(input) = &self.input { row["input"] = json!(input); }
+        row
+    }
+}
+
+pub struct CommandInfo {
+    pub definition: Arc<CommandDefinition>,
     /// Connection that registered this command; author names may be shared across replacements.
     pub connection: Option<u64>,
     pub available: bool,
@@ -111,11 +130,18 @@ pub struct CommandInfo {
     pub lifetime: Option<crate::ext::Owner>,
 }
 
+impl std::ops::Deref for CommandInfo {
+    type Target = CommandDefinition;
+    fn deref(&self) -> &Self::Target { &self.definition }
+}
 impl CommandInfo {
-    pub fn to_json(&self) -> Value {
-        let mut row = json!({"name": self.name, "title": self.title, "owner": self.owner, "available": self.available});
-        if let Some(input) = &self.input { row["input"] = json!(input); }
-        row
+    pub fn to_json(&self) -> Value { self.definition.to_json(self.available) }
+    pub(crate) fn retained_bytes(&self) -> usize {
+        // `false` is one encoded byte longer than the admitted `true` row.
+        self.lean_bytes + self.metadata_bytes + usize::from(!self.available)
+    }
+    pub(crate) fn capture(&self) -> crate::commands::CapturedCommand {
+        crate::commands::CapturedCommand {definition:self.definition.clone(),available:self.available}
     }
 }
 
@@ -171,6 +197,7 @@ pub struct Core {
     pub machine: crate::machine::Machine,
     pub events: broadcast::Sender<(u64, crate::extension_names::BroadcastEvent)>,
     pub commands: BTreeMap<String, CommandInfo>,
+    pub(crate) command_metadata_bytes: BTreeMap<String,usize>,
     pub(crate) invocations: crate::invocation::Shared,
     pub exts: BTreeMap<String, ExtRuntime>,
     pub shutdown: crate::shutdown::Shutdown,
@@ -200,6 +227,20 @@ pub struct Core {
 }
 
 impl Core {
+    pub(crate) fn insert_command(&mut self, info: CommandInfo) {
+        self.remove_command(&info.name);
+        if info.metadata_bytes>0 { *self.command_metadata_bytes.entry(info.owner.clone()).or_default() += info.metadata_bytes; }
+        self.commands.insert(info.name.clone(),info);
+    }
+    pub(crate) fn remove_command(&mut self, name: &str) -> Option<CommandInfo> {
+        let command = self.commands.remove(name)?;
+        if command.metadata_bytes>0 {
+            let bytes = self.command_metadata_bytes.get_mut(&command.owner).expect("admitted command metadata charge");
+            *bytes -= command.metadata_bytes;
+            if *bytes==0 { self.command_metadata_bytes.remove(&command.owner); }
+        }
+        Some(command)
+    }
     pub fn new(store: Store, state_dir: Option<PathBuf>, socket: PathBuf, safe_mode: bool) -> anyhow::Result<Core> {
         let identities = IdentityMap::open(state_dir.as_ref().map(|d| d.join("resources.json")))?;
         let mut boot = [0u8; 16];
@@ -208,7 +249,8 @@ impl Core {
         let (events, _) = broadcast::channel(4096);
         let mut commands = BTreeMap::new();
         for (name, title) in BUILTINS {
-            commands.insert(name.to_string(), CommandInfo { name: name.to_string(), title: title.to_string(), input: None, metadata: Default::default(), owner: "core".into(), connection: None, available: true, peer: None, lifetime:None });
+            let definition = Arc::new(CommandDefinition::new(name.to_string(),title.to_string(),None,"core".into(),Default::default()));
+            commands.insert(name.to_string(), CommandInfo { definition, connection: None, available: true, peer: None, lifetime:None });
         }
         let operational=crate::operational::Registry::open(state_dir.as_deref(),&store);
         let extension_names=Arc::new(crate::extension_names::Index::read(store.entries()).unwrap_or_default());
@@ -239,7 +281,7 @@ impl Core {
             epoch,
             machine: crate::machine::detect(),
             events,
-            commands,
+            commands, command_metadata_bytes: BTreeMap::new(),
             invocations: Default::default(),
             exts: BTreeMap::new(),
             shutdown: crate::shutdown::Shutdown::default(),
