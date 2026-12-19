@@ -58,7 +58,11 @@ only an exact positive native-exit observation can authorize the next spawn, eve
 ended resource. Removal alone is not exit evidence. Another observed native session writer prevents replacement.
 Unknown exit/spawn/readback is never replayed. The SDK's typed `data.outcome:"rejected"` is positive no-effect
 evidence: report **Not restarted**, release only this attempt's admission, and require a new explicit confirmation
-for any later attempt. Missing/uncertain stop acknowledgements do not receive that cleanup.
+for any later attempt. Direct owner `pi.restart` calls use the same ownership-scoped cleanup as UI jobs:
+`agents.restart.admission {action:"release",resource,reservation}` releases only that exact reservation, including
+native-status refusal, stale evidence and rejected stops. The external finalizer also releases after positively
+observed old exit. An unconfirmed cleanup is reported, never silently assumed or retried. Missing/uncertain stop
+acknowledgements do not receive release; local admission stays closed with a plain inspection/no-retry report.
 
 Restart changes the physical endpoint/host/provider/epoch while retaining the native session and logical
 principal. Existing launch-notice relations do **not** carry over; no protected launch receipt is transferred or

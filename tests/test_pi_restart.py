@@ -69,7 +69,12 @@ class Restart(unittest.TestCase):
             return original(method, args)
         self.ext.call = call
         invoke = self.ext.invoke
-        self.ext.invoke = lambda name, args: {'closed': True, 'reservation': args.get('reservation')} if name == 'agents.restart.admission' else invoke(name, args)
+        def admission(name, args):
+            if name == 'agents.restart.admission':
+                return {'resource': args['resource'], 'reservation': args['reservation'],
+                        **({'released': True} if args.get('action') == 'release' else {'closed': True})}
+            return invoke(name, args)
+        self.ext.invoke = admission
         self.pi = type('Pi', (), {'ext': self.ext, 'initialize_request_route': lambda _self, _rid: {}})()
         self.flow = PiRestarts(self.pi)
         testing = patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env: ([], env))
@@ -179,6 +184,60 @@ class Restart(unittest.TestCase):
         self.ext.call = retained
         plan = self.prepare()
         self.assertEqual(self.execute(plan['ticket'])['state'], 'restarted')
+
+    def test_direct_owner_external_no_effect_releases_real_agents_admission_but_unknown_stop_does_not(self):
+        from agent_restart import AgentRestarts
+        for mode in ('busy read', 'typed stop rejection', 'missing status', 'stale read', 'changed after drain', 'uncertain stop'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.native['commands'] = [{'name':'get_state'}]
+                self.native['caps']['agent.stop'] = {}
+                agents_ext = FakeCore('agents')
+                agents_ext.entries, agents_ext.resources = self.ext.entries, self.ext.resources
+                agents_ext.caller_record = {'actor':'extension:pi','principal':'owner','initiator':'owner'}
+                agents = AgentRestarts(agents_ext, asynchronous=False)
+                invoke = self.ext.invoke
+                def route(name, args):
+                    if name == 'agents.restart.admission':
+                        reply = agents_ext.handlers[name](args)
+                        if args.get('action', 'close') == 'close':
+                            self.assertIn('old', agents.blocked)
+                            other = agents_ext.handlers[name]({'action':'release','resource':'old','reservation':'not-this-attempt'})
+                            self.assertFalse(other['released'])
+                            self.assertIn('old', agents.blocked)
+                            if mode == 'changed after drain': self.native['epoch'] = 'changed'
+                        return reply
+                    return invoke(name, args)
+                self.ext.invoke = route
+                original = self.ext.call
+                def call(method, args):
+                    if method == 'resource.invoke':
+                        if args['op'] == 'agent.stop' and mode == 'typed stop rejection':
+                            raise VqroError('native busy', 'busy', data={'outcome':'rejected','sent':False})
+                        if args.get('args', {}).get('name') == 'get_state' and mode == 'missing status':
+                            raise VqroError('get_state unsupported', 'unsupported', data={'outcome':'rejected','sent':False})
+                    result = original(method, args)
+                    if method == 'resource.invoke' and args.get('args', {}).get('name') == 'get_state' and mode == 'stale read':
+                        result['data']['model']['thinking'] = 'low'
+                    return result
+                self.ext.call = call
+                self.fresh_idle = mode != 'busy read'
+                self.stop_exit = mode != 'uncertain stop'
+                plan = self.flow.prepare({'resource':'old','view':'pane','allow_older':True})
+                with patch('pi_restart.EXIT_WAIT', 0), patch('pi_restart.launch', side_effect=self.launch):
+                    result = self.flow.restart({'ticket':plan['ticket'],'older_confirmed':True})
+                self.assertEqual(agents.jobs, {}, 'this is the direct public Pi entry, not a UI job')
+                if mode == 'uncertain stop':
+                    self.assertTrue(result['stop_requested'])
+                    self.assertIn('old', agents.blocked)
+                    self.assertIn('old', agents.reservations)
+                else:
+                    self.assertFalse(result['stop_requested'])
+                    self.assertNotIn('old', agents.blocked)
+                    self.assertNotIn('old', agents.reservations)
+                    self.assertNotIn('old', agents.block_owners)
+                    self.assertEqual(self.native['lifecycle'], 'live')
+                    self.assertEqual(result['admission_release'], 'released')
 
     def test_real_typed_rejected_envelope_reports_no_stop_and_allows_only_a_new_confirmation(self):
         original = self.ext.call
@@ -295,13 +354,14 @@ class Restart(unittest.TestCase):
             if method == 'resource.invoke' and args.get('args', {}).get('name') == 'get_state': events.append('native status read')
             return original_call(method, args)
         def invoke(name, args):
-            if name == 'agents.restart.admission': events.append('local admission drained')
+            if name == 'agents.restart.admission':
+                events.append('own admission released' if args.get('action') == 'release' else 'local admission drained')
             return original_invoke(name, args)
         self.ext.call, self.ext.invoke = call, invoke
         self.ext.call('resource.invoke', {'resource':'old','op':'agent.send','args':{}})
         with patch('pi_restart.launch', side_effect=self.launch):
             result = self.flow.restart({'ticket':plan['ticket'],'older_confirmed':True})
-        self.assertEqual(events, ['local send acknowledged; native turn running','local admission drained','native status read'])
+        self.assertEqual(events, ['local send acknowledged; native turn running','local admission drained','native status read','own admission released'])
         self.assertIn('cannot prove it is idle right now', result['reason'])
         self.assertFalse(result['stop_requested'])
         self.assertEqual(self.native['lifecycle'], 'live')

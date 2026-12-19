@@ -259,16 +259,25 @@ class AgentRestarts:
 
     def release(self, rid, reservation):
         with self.lock:
+            owned = self.reservations.get(rid) == reservation or self.block_owners.get(rid) == reservation
             if self.reservations.get(rid) == reservation: self.reservations.pop(rid)
             if self.block_owners.get(rid) == reservation:
                 self.block_owners.pop(rid)
                 self.blocked.discard(rid)
+            return owned
 
     def admission(self, args):
         caller = self.ext.caller() or {}
         if caller.get('actor') != 'extension:pi': self.owner()
         rid = args.get('resource')
         if not isinstance(rid, str): raise VqroError('Exact source resource required.', 'invalid')
+        action = args.get('action', 'close')
+        if action == 'release':
+            reservation = args.get('reservation')
+            if not isinstance(reservation, str) or not reservation or len(reservation) > 160:
+                raise VqroError('Exact restart reservation required to release admission.', 'invalid')
+            return {'released': self.release(rid, reservation), 'resource': rid, 'reservation': reservation}
+        if action != 'close': raise VqroError('Unknown restart admission action.', 'invalid')
         deadline = self.ext.command_deadline(default_ms=30000) if hasattr(self.ext, 'command_deadline') else None
         deadline = deadline or time.monotonic() + 30
         reservation = args.get('reservation') or uuid.uuid4().hex

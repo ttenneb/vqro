@@ -19,6 +19,7 @@ from vqro_ext import VqroError, command_payload
 PREFIX = 'doc/agent-restore/views/'
 COMMAND = 'vqro-restart-quiesce'
 LIMIT = 128
+EXIT_WAIT = 8
 from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, FRESH_REFUSAL, CUSTOM_GUARD_NOTE
 
 
@@ -359,7 +360,7 @@ class PiRestarts:
                 result['stop_reply'] = stopped['outcome']
             else:
                 result['stop_reply'] = 'unconfirmed'
-            deadline = time.monotonic() + 8
+            deadline = time.monotonic() + EXIT_WAIT
             while True:
                 ended = self.exit_source(plan)
                 exit_info = ended.get('exit') or {}
@@ -394,6 +395,22 @@ class PiRestarts:
             with self.lock:
                 self.tickets.pop(ticket, None)
                 self.ended.pop(plan['source']['id'], None)
-                if (not result.get('stop_requested') or result.get('stopped')) and self.sources.get(source['id']) == ticket:
+                safe_release = not result.get('stop_requested') or result.get('stopped')
+                if safe_release and self.sources.get(source['id']) == ticket:
                     self.sources.pop(source['id'])
+            if plan['path'] == EXTERNAL_PATH:
+                if safe_release:
+                    try:
+                        released = self.ext.invoke('agents.restart.admission',
+                            {'action': 'release', 'resource': plan['source']['id'], 'reservation': plan['reservation']})
+                        matched = released.get('resource') == plan['source']['id'] and released.get('reservation') == plan['reservation']
+                        if not matched or not isinstance(released.get('released'), bool):
+                            raise VqroError('Admission release was not confirmed.', 'indeterminate')
+                        result['admission_release'] = 'released' if released['released'] else 'not owned'
+                    except Exception:
+                        result['admission_release'] = 'unconfirmed'
+                        result['reason'] = result.get('reason', '') + ' Local admission release is unconfirmed; inspect it, nothing is retried.'
+                else:
+                    result['admission_release'] = 'retained'
+                    result['reason'] = result.get('reason', '') + ' Local admission stays closed because the stop is unconfirmed; inspect the agent, nothing is retried.'
         return result
