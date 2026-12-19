@@ -36,6 +36,7 @@ for bin in vqro-herdr vqro-tmux vqro-rex vqro-bridge-pi vqro-bridge-codex vqro-b
   cmp -s "$TARGET/release/$bin" "$HOME/.local/bin/$bin" || { echo "dev-install: $bin differs from $TARGET/release/$bin after install" >&2; exit 1; }
 done
 echo "installed $("$HOME/.local/bin/vqro" --version) to ~/.local/bin/vqro"
+echo 'vqro: automatic parent notices are now on by default; Settings enables an existing declaration once on normal startup. Later Off is respected. Settled is not work done.'
 if "$HOME/.local/bin/vqro" status 2>/dev/null | grep -q '^running'; then
   # UIs too old to restart themselves need a manual restart; say so.
   "$HOME/.local/bin/vqro" status 2>/dev/null | grep 'quit and reopen' || true

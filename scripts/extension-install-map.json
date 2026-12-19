@@ -82,6 +82,10 @@
       "destination": "agent_notices.py"
     },
     {
+      "source": "extensions/agent_notices_setup.py",
+      "destination": "agent_notices_setup.py"
+    },
+    {
       "source": "extensions/agent_request_routes.py",
       "destination": "agent_request_routes.py"
     },

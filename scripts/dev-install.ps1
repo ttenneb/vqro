@@ -366,6 +366,7 @@ try {
             Write-Host ("[Environment]::SetEnvironmentVariable('Path', '" + $quoted + ";' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')")
         }
     }
+    Write-Host 'vqro: automatic parent notices are now on by default; Settings enables an existing declaration once on normal startup. Later Off is respected. Settled is not work done.'
     Write-Host 'Core not started. Run vqro tui to start it (use the full installed path until PATH is refreshed).'
 } catch {
     if ($backup) {

@@ -1,5 +1,5 @@
 {
-  "version": 19,
+  "version": 20,
   "extension_names": {"version": 1, "entries": [
     {"id": "terminal-agents", "backing": "tier1", "aliases": ["tier1"]},
     {"id": "coordination", "backing": "coord", "aliases": ["coord"]},
@@ -111,9 +111,9 @@
     {
       "name": "agent-notices",
       "since": 19,
-      "enabled": false,
+      "enabled": true,
       "argv": ["python3", "agent_notices.py"],
-      "description": "Optional extension-authored settled-run observations to an exact parent's inbox. Explicit per-agent arm and existing send grant required; no completion inference or replay. Pi first."
+      "description": "Automatic extension-authored settled-run observations to a recorded parent with an exact owner-issued notice grant. Per-agent Off is respected; no completion inference or replay. Pi first."
     },
     {
       "name": "tasking",

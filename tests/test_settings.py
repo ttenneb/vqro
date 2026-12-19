@@ -46,7 +46,7 @@ class Extension:
     def contribute(self,*_,**kwargs): pass
     def fresh(self): pass
     def publish(self,name,value): self.published[name] = copy.deepcopy(value)
-    def run(self): pass
+    def run(self, *, on_ready=None): pass  # setup migration has its own public-RPC tests
 
 
 def load():
@@ -531,10 +531,10 @@ class SettingsTests(unittest.TestCase):
         names={public.get(s["name"],s["name"]) for s in defaults}
         self.assertEqual(len(names),len(defaults),"default extension names must be unique")
         self.assertEqual(len(names),31)
-        self.assertEqual(seed["version"],19)
+        self.assertEqual(seed["version"],20)
         notices=next(row for row in defaults if row["name"]=="agent-notices")
         self.assertEqual(notices["since"],19)
-        self.assertFalse(notices["enabled"],"runtime observation policy must be explicitly opted in")
+        self.assertTrue(notices["enabled"],"automatic parent notices are now the approved default")
         for name in ("session-observer","agent-integrations"):
             self.assertIn(name,names)
             self.assertEqual(next(row["since"] for row in defaults if row["name"]==name),18)

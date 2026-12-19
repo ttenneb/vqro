@@ -903,4 +903,9 @@ ext.contribute({
     "binding/settings.open": {"key": ",", "command": "settings.open", "label": "settings"},
 })
 refresh()
-ext.run()
+# Default-on workflow policy belongs to management, never core. Safe mode skips it.
+def migrate_notices_default():
+    from agent_notices_setup import migrate_default
+    return migrate_default(ext)
+
+ext.run(on_ready=migrate_notices_default)
