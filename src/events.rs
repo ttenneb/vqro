@@ -88,7 +88,7 @@ impl EventFilter {
         if !self.partial {
             return Some(ev);
         }
-        match ty {
+        match ev["type"].as_str().unwrap_or("") {
             "resource" => {
                 let (Some(id), Some(data)) = (ev["data"]["id"].as_str().map(String::from), ev["data"].as_object().cloned()) else { return Some(ev) };
                 let Some(prev) = self.sent.insert(id.clone(), data.clone()) else { return Some(ev) };
