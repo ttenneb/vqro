@@ -810,11 +810,12 @@ impl App {
                         } else {
                             " drag to resize ".into()
                         };
+                        let hint_width = icons::width(&hint).min(handle.width.saturating_sub(4));
                         buf.set_stringn(
-                            handle.x + 2,
+                            handle.x + (handle.width - hint_width) / 2,
                             handle.y,
                             hint,
-                            handle.width.saturating_sub(4) as usize,
+                            hint_width as usize,
                             pal.style(Some(if active { "accent" } else { "dim" })),
                         );
                     }

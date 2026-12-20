@@ -973,7 +973,7 @@ pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>
     if let (Some((_,detail)),Some(child),Some(child_hits))=(selected_detail(value,state),state.detail.as_deref(),hits.detail.as_deref_mut()) {pause_input(&mut canvas,child_hits,&Arc::new(detail),child,pal);}
 }
 
-fn compact_editor_width(width:u16)->u16 {width.saturating_sub(17).max(1)}
+fn compact_editor_width(width:u16)->u16 {width.saturating_sub(19).max(1)}
 fn compact_composer_height(item:&Value,composer:Option<&crate::ui_model::composer::Composer>,width:u16)->u16 {
     if item["_tui_tiny"]==true{return 2;}
     let rows=composer.map(|c|c.editor.layout(compact_editor_width(width) as usize).rows.len()).unwrap_or(1);
@@ -993,21 +993,24 @@ fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&
     if let Some(status)=c.status(){buf.set_stringn(row.x,row.y,status,row.width as usize,pal.style(Some("warn")));editor.y+=1;editor.height=editor.height.saturating_sub(1);}
     if editor.height==0{return;}
     buf.set_style(editor,Style::new().bg(pal.surface));
-    let width=compact_editor_width(row.width);
+    buf.set_stringn(editor.x,editor.y,"> ",editor.width as usize,pal.style(Some("dim")).bg(pal.surface));
+    let width=compact_editor_width(row.width).min(editor.width.saturating_sub(2));
+    if width==0{return;}
+    let draft=Rect{x:editor.x+2,width,..editor};
     let layout=c.editor.layout(width as usize);let first=layout.first_visible(editor.height as usize);
     let empty=c.editor.text.is_empty();
     for dy in 0..editor.height {
         let y=editor.y+dy;
         let text=if empty&&dy==0{item["placeholder"].as_str().unwrap_or("Message")}else{layout.rows.get(first+dy as usize).map(|l|l.text.as_str()).unwrap_or("")};
-        buf.set_stringn(editor.x,y,text,width as usize,Style::new().fg(if empty{pal.dim}else{pal.text}).bg(pal.surface));
-        if let Some(line)=layout.rows.get(first+dy as usize){hits.text.capture(buf,Rect::new(editor.x,y,width,1),if dy==0||line.hard_break{"\n"}else{""});}
+        buf.set_stringn(draft.x,y,text,width as usize,Style::new().fg(if empty{pal.dim}else{pal.text}).bg(pal.surface));
+        if let Some(line)=layout.rows.get(first+dy as usize){hits.text.capture(buf,Rect::new(draft.x,y,width,1),if dy==0||line.hard_break{"\n"}else{""});}
     }
     let newline=if item["submit"]=="C-Enter"{"Enter new line"}else if super::keys::shift_enter_reported(){"Shift-Enter line"}else{"Alt-Enter line"};
     let send=if !editing{"Enter to edit"}else if item["submit"]=="C-Enter"{"Ctrl-Enter send"}else{"Enter send"};
-    let hx=editor.x+width+1;
+    let hx=draft.x+width+1;
     if hx<editor.right(){buf.set_stringn(hx,editor.y,send,editor.right().saturating_sub(hx) as usize,pal.style(Some("dim")));if editing&&editor.height>1{buf.set_stringn(hx,editor.y+1,newline,editor.right().saturating_sub(hx) as usize,pal.style(Some("dim")));}}
-    hits.rows.push((editor,index));hits.composers.push((Rect{width,..editor},index,first));
-    if editing&&!c.blocked(){let (cy,cx)=layout.cursor;if cy>=first&&cy<first+editor.height as usize{let x=editor.x+(cx as u16).min(width.saturating_sub(1));let y=editor.y+(cy-first) as u16;if let Some(cell)=buf.cell_mut((x,y)){cell.modifier.insert(Modifier::REVERSED);}}}
+    hits.rows.push((editor,index));hits.composers.push((draft,index,first));
+    if editing&&!c.blocked(){let (cy,cx)=layout.cursor;if cy>=first&&cy<first+editor.height as usize{let x=draft.x+(cx as u16).min(width.saturating_sub(1));let y=editor.y+(cy-first) as u16;if let Some(cell)=buf.cell_mut((x,y)){cell.modifier.insert(Modifier::REVERSED);}}}
 }
 
 /// A composer: full-width rules around its growing draft, then a dim controls line.
@@ -1773,6 +1776,29 @@ mod tests {
         let mut small = Buffer::empty(Rect::new(0, 0, 12, 4));
         draw_composer(&mut small, Rect::new(0, 0, 12, 4), &item, false, 0, 0, &mut Hits::default(), &pal, &Icons::default(), Some((&c, false)));
         assert!(buffer_line(&small, Rect::new(0, 0, 12, 4), 3).contains("Sending…"));
+    }
+
+    #[test]
+    fn compact_composer_prompt_is_outside_draft_hits_copy_and_cursor() {
+        let row = Rect::new(4, 6, 40, 3);
+        let pal = Palette::default();
+        for text in ["", "draft", "界abcdefghijklmnopqrstuvwx"] {
+            let item = serde_json::json!({"id":"c","type":"composer","_tui_compact":true});
+            let mut c = crate::ui_model::composer::Composer::new(&item);
+            c.editor = crate::ui_model::composer::Editor::new(text, None, None);
+            let mut buf = Buffer::empty(row);
+            let mut hits = Hits::default();
+            draw_compact_composer(&mut buf, row, &item, 7, &mut hits, &pal, Some((&c, true)));
+            assert!(buffer_line(&buf, row, 0).starts_with("> "), "prompt precedes placeholder/draft");
+            let (rect, index, first) = hits.composers[0];
+            assert_eq!(rect, Rect::new(row.x + 2, row.y, 21, row.height));
+            assert_eq!(index, 7);
+            assert!(hits.text.lines.iter().all(|line| line.rect.x == rect.x), "prompt never enters copy text");
+            let layout = c.editor.layout(rect.width as usize);
+            let (cy, cx) = layout.cursor;
+            assert!(buf[(rect.x + cx as u16, rect.y + (cy - first) as u16)].modifier.contains(Modifier::REVERSED));
+            assert!(!buf[(row.x, row.y)].modifier.contains(Modifier::REVERSED));
+        }
     }
 
     #[test]

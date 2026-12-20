@@ -128,7 +128,7 @@ async fn stack_whole_handle_row_hover_and_cancel_have_no_effects() {
         tests::panel_mouse(&mut app, MouseEventKind::Moved, x, 7);
         let buf = paint(&mut app, 40, 24);
         assert_eq!(buf[(0, 7)].fg, Palette::default().accent);
-        assert!(line(&buf, 7).contains("drag to resize"));
+        assert_eq!(line(&buf, 7).chars().position(|c| c == 'd'), Some((40 - "drag to resize".len()) / 2), "hover hint is centred between the corners");
         tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, 7);
         assert!(app.stack_drag.is_some(), "all handle cells capture, x={x}");
         tests::panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, 10);
@@ -289,6 +289,12 @@ async fn stack_compact_composer_has_plain_shaded_input_and_tiny_fallback_retains
         app.pstate[&first].composers["draft"].editor.string(),
         "retained draft"
     );
+    let (draft, _, _) = app.hit.panels[&first].composers[0];
+    assert_eq!(draft.x, app.hit.viewports[&first].clip.x + 2);
+    assert!(app.panel_click(&first, &first, Position::new(draft.x + 3, draft.y), MouseButton::Left, json!({})));
+    assert_eq!(app.pstate[&first].composers["draft"].editor.cursor, 3, "prompt is not counted by mouse editing");
+    assert!(app.panel_key(&first, &first, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), json!({})));
+    assert_eq!(app.pstate[&first].composers["draft"].editor.cursor, 4);
     app.ws.entries.get_mut("layout/main").unwrap()["tabs"][0]["size"] = json!({"cells":4});
     let buf = paint(&mut app, 48, 30);
     assert!((3..7).any(|y| line(&buf, y).contains("Too small")));
