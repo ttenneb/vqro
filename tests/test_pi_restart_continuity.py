@@ -91,6 +91,77 @@ class PiContinuityPipelineTests(unittest.TestCase):
         self.assertFalse(any(row['state'] == 'prepared' for row in intents))
         self.assertTrue(all('pin' not in row and 'owner_revision' not in row for row in intents))
 
+    def test_parallel_authorization_creates_one_intent_and_cancel_reclaims_it(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        entered, release = threading.Event(), threading.Event()
+        invoke = self.ext.invoke
+        prepares = []
+        def overlap(name, args):
+            answer = invoke(name, args)
+            if name == 'coordination.notice.restart.prepare':
+                prepares.append(answer['intent'])
+                if not entered.is_set():
+                    entered.set()
+                    self.assertTrue(release.wait(timeout=5))
+            return answer
+        self.ext.invoke = overlap
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for iteration in range(70):
+                entered.clear()
+                release.clear()
+                ticket = self.prepare()['ticket']
+                first = pool.submit(self.flow.continuity.authorize, {'ticket': ticket})
+                try:
+                    self.assertTrue(entered.wait(timeout=5))
+                    with self.assertRaises(VqroError):
+                        self.flow.continuity.authorize({'ticket': ticket})
+                finally:
+                    release.set()
+                self.assertEqual(first.result(timeout=5)['state'], 'authorized')
+                intent = self.flow.tickets[ticket]['continuity_intent']
+                # A known completed authorization is idempotent, without a new intent.
+                self.assertEqual(self.flow.continuity.authorize({'ticket': ticket})['state'], 'authorized')
+                self.assertEqual(self.flow.tickets[ticket]['continuity_intent'], intent)
+                self.assertEqual(len(prepares), iteration + 1)
+                self.assertEqual(self.flow.cancel({'ticket': ticket})['state'], 'cancelled')
+        self.assertFalse(self.flow.tickets)
+        self.assertFalse(self.flow.sources)
+        self.coordination = coord_fixture.CoordinationService(self.coord_ext)
+        for _ in range(8):
+            self.coordination.engine.lifecycle_sweep()
+        intents = [row['value'] for key, row in self.coordination.engine.store.view().items()
+                   if key.startswith('restart-intents/')]
+        self.assertFalse(any(row['state'] == 'prepared' for row in intents))
+        self.assertLessEqual(len(intents), 64)
+        self.assertEqual(self.native['lifecycle'], 'live')
+        self.assertFalse(any(name in ('resource.invoke', 'fake.launch') for name, _ in self.ext.calls))
+
+    def test_uncertain_authorization_reply_cannot_create_a_second_intent(self):
+        ticket = self.prepare()['ticket']
+        invoke = self.ext.invoke
+        intents = []
+        def lose_reply(name, args):
+            answer = invoke(name, args)
+            if name == 'coordination.notice.restart.prepare':
+                intents.append(answer['intent'])
+                raise VqroError('Fixture lost prepare reply after its write.', 'indeterminate')
+            return answer
+        self.ext.invoke = lose_reply
+        with self.assertRaises(VqroError):
+            self.flow.continuity.authorize({'ticket': ticket})
+        with self.assertRaises(VqroError):
+            self.flow.continuity.authorize({'ticket': ticket})
+        self.assertEqual(len(intents), 1)
+        self.assertEqual(self.flow.cancel({'ticket': ticket})['state'], 'cancelled')
+        # Unknown replies retain evidence until existing positive retirement,
+        # not cancellation's absence of an acknowledged intent or a retry.
+        self.assertEqual(self.coordination.engine.restart_continuity.get(intents[0], 'restart-intents/')['state'], 'prepared')
+        self.source['state'], self.native['lifecycle'] = 'finished', 'ended'
+        self.coordination.engine.lifecycle_sweep()
+        self.assertEqual(self.coordination.engine.restart_continuity.get(intents[0], 'restart-intents/')['state'], 'cancelled')
+        self.assertFalse(any(name in ('resource.invoke', 'fake.launch') for name, _ in self.ext.calls))
+
     def test_unreserved_intent_after_launcher_lifetime_loss_reclaims_only_on_positive_invalidation(self):
         ticket = self.prepare()['ticket']
         self.flow.continuity.authorize({'ticket': ticket})
