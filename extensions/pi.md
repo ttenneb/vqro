@@ -46,7 +46,7 @@ automatic restart, login, input replay or model call. See `docs/research/pi-mode
 ## Confirmed in-place session restart
 
 The runtime-neutral `agents.restart` / `agents.restart_all` UI owns confirmation, waiting/cancellation and reports.
-`pi.restart.prepare {resource,view,allow_older?}` validates exact native/restore/configuration/account evidence and
+`pi.restart.prepare {resource,view,allow_older?,allow_legacy?}` validates exact native/restore/configuration/account evidence and
 returns a process-local ticket with an exclusive source reservation. The current `allow_older` / `older_confirmed`
 field spellings select the explicitly risk-confirmed **missing-native-guard** fallback; they never infer runtime age.
 `pi.restart.inspect {ticket}` rechecks the pinned identity and configuration;
@@ -90,6 +90,29 @@ rewritten. Inbox handover is separate owner-authorized policy, including an expl
 restart completed outside that owner's callback. This path does not use account-cutover claims or submit the
 account policy's optional NEW continuation turn. Attempt fences use Pi's protected `pi-restart` operational
 domain (bounded by the ordinary domain quotas); unavailable/full storage refuses before stop.
+
+### Capability-routed legacy authorization
+
+With `allow_legacy:true`, a bridge missing both guarded restart and fresh native read prepares a waiting ticket,
+not a cached-idle stop. `pi.restart.arm {ticket}` requires the live owner and baselines the managed agents
+admission watch using the current-core source observation plus its cache high-water mark. Only ONE later live
+bridge resource publication with consecutive `settled.seq`, idle/not starting and empty queue/requests, with no
+owned in-flight send, can become `bridge_publication` authority. It means **the agent's bridge reported its turn
+finished with nothing queued**. The producer coalesces native changes; queue and settlement are NOT bound to one
+native edge. Managed Pi reads this owned observation; callers cannot submit a replacement. Snapshots, gaps,
+reconnect, identity changes or new activity disarm; missing declared capability is never inferred from fields.
+
+`pi.restart.confirm_idle {ticket}` is a separate live-owner action for one reported-idle older agent. It records
+`human_confirmation` principal/time/resource/core epoch/exact identity, blocks and drains owned sends, and never
+claims native proof. Bulk only arms event waiting; `agents.restart.confirm_idle {job,resource}` is the per-agent
+button. A worker cannot fabricate the human authorization. `authorization` is persisted in the existing protected
+Pi attempt fence before stop; publication records include the retained settled reference and the coalesced
+queue/requests/provider generation, labelled `source:coalesced_bridge_publication`, never native proof.
+Both routes stop once, require positive old exit, and retain normal exact-session readback/no-replay rules. No
+quiet interval or artificial model turn is introduced. Guard/read paths remain preferred where actually advertised.
+Coordination, composer and agents CLI share actual-caller-bound admission leases (at most 30 seconds). Expiry is
+not a drained reply: the restart disarms and reports the unreturned send. Each producer retains its own effect
+identity. **sends made directly through resource.invoke are not held**; it remains the raw recovery bypass.
 
 ## Reboot restore
 

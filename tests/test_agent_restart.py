@@ -169,7 +169,7 @@ class Bulk(unittest.TestCase):
         def legacy(name,args):
             if name=='pi.restart.prepare':
                 self.calls.append((name,copy.deepcopy(args)))
-                return {'ticket':args['resource'],'state':'waiting','path':'native settlement wait','human_available':True,
+                return {'ticket':args['resource'],'state':'waiting','path':'bridge publication wait','human_available':True,
                         'legacy_notice':'This older agent cannot confirm it is idle.'}
             if name=='pi.restart.arm':self.calls.append((name,copy.deepcopy(args))); return {'state':'armed'}
             if name=='pi.restart.confirm_idle':

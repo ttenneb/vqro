@@ -34,7 +34,7 @@ class PiRestarts:
         self.ext.on_event(self.event)
         for name, fn, title in [('prepare', self.prepare, 'Prepare an owner-confirmed exact-session restart'),
                                 ('inspect', self.inspect, 'Inspect a waiting exact-session restart'),
-                                ('arm', self.arm, 'Arm the next native settlement; never reuse a snapshot'),
+                                ('arm', self.arm, 'Arm the next qualifying bridge publication; never reuse a snapshot'),
                                 ('confirm_idle', self.confirm_idle, 'Confirm personally that this one older agent is idle'),
                                 ('cancel', self.cancel, 'Cancel an unstarted exact-session restart'),
                                 ('finish', self.finish, 'Finish a delayed observed restart; never spawn or send input'),
@@ -213,7 +213,7 @@ class PiRestarts:
         plan['legacy_status']=watch
         if watch['state'] in ('disarmed','cancelled'): raise VqroError(watch['reason'],'conflict')
         if watch['state']!='observed': return None
-        return {'kind':'native_settlement','settlement':watch['settlement'],'resource':plan['source']['id'],
+        return {'kind':'bridge_publication','settlement':watch['settlement'],'resource':plan['source']['id'],
                 'core_epoch':self.ext.epoch,'identity':plan['source']}
 
     def inspect(self, args):
@@ -353,7 +353,7 @@ class PiRestarts:
         if plan['path']==LEGACY_PATH:
             authority=self.legacy_authorization(plan)
             if not authority:
-                raise VqroError('Waiting for a new native settlement or this agent\'s explicit human confirmation; nothing stopped.','busy')
+                raise VqroError('Waiting until the agent\'s bridge reports its turn finished with nothing queued, or this agent\'s human confirmation; nothing stopped.','busy')
             plan['authorization']=copy.deepcopy(authority)
         if not idle(source):
             raise VqroError('Pi is busy, queued or native idle is unknown; waiting without stopping.', 'busy')
@@ -370,7 +370,7 @@ class PiRestarts:
         try:
             fence = self.fence(plan)
             if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH):
-                legacy_args=({'event':True} if plan.get('authorization',{}).get('kind')=='native_settlement'
+                legacy_args=({'event':True} if plan.get('authorization',{}).get('kind')=='bridge_publication'
                              else {'human_confirmed':True}) if plan['path']==LEGACY_PATH else {}
                 admission = self.ext.invoke('agents.restart.admission', {'resource': source['id'], 'reservation': plan['reservation'],**legacy_args})
                 if legacy_args.get('event') and admission.get('settlement')!=plan['authorization']['settlement']:

@@ -43,7 +43,11 @@ and [assigned-work report/ACK recipe](docs/recipes/assigned-work-report.md); idl
 **Restart agent…** is in the agent pane menu and palette; **Restart all agents…** is in the palette and Settings → Agents.
 Both confirm first, preserve Pi's native conversation/account/model/thinking and original pane, wait for idle with
 cancellation, and never replay input. A runtime missing the native guard needs explicit risk confirmation and a
-causal native status read after local input drains; without that read capability, restart refuses rather than using cached idle.
+causal native status read after owned input drains. A bridge missing both checks can wait until its bridge
+reports its turn finished with nothing queued in one live consecutive-sequence publication, or accept a separate
+per-agent human idle confirmation. The bridge publication is coalesced, not native-event-bound queue evidence.
+Snapshots and quiet timers never authorize a stop; bulk never supplies human confirmation. Raw recovery sends
+made directly through `resource.invoke` are not held.
 Launch-notice relations do not carry over yet; later inbox moves require an explicit owner action in the pane/report.
 A bridge/plugin-changing install report offers the bulk confirmation, never runs it automatically
 ([restart guide](docs/recipes/agent-restart.md)).

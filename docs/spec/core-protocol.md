@@ -2329,7 +2329,7 @@ Icons page.
 ## Default extensions
 
 Bundled agent restart is extension policy, not a core lifetime guarantee: `agents.restart` and
-`agents.restart_all` open owner confirmations; `agents.restart.confirm/cancel/report/finish/move_inbox` manage
+`agents.restart_all` open owner confirmations; `agents.restart.confirm/confirm_idle/cancel/report/finish/move_inbox` manage
 that frozen selection through public resource/command/view primitives. Pi owns native guarded stop, exact-session
 resume and original-view CAS binding via `pi.restart.prepare/inspect/cancel`, `pi.restart`, and
 `pi.restart.finish`. Busy/queued/unknown agents wait; no turn is interrupted automatically and no input is
@@ -2338,7 +2338,22 @@ A missing native guard is capability-qualified, never inferred from runtime age:
 path must drain local input, then use a synchronous native `get_state` command response on the ordered bridge
 channel. Cached publications are not this barrier. Without that capability or current idle/empty-queue evidence,
 it refuses before stop; another route can still race the final read/stop gap. The report names the path and
-preserves typed rejected/no-effect evidence separately from an uncertain stop. Physical endpoint/host/epoch change;
+preserves typed rejected/no-effect evidence separately from an uncertain stop. A capability-qualified older bridge
+can instead arm `pi.restart.arm` for ONE later live bridge publication with `settled.seq == previous + 1`,
+idle/not starting and empty queue/requests, with no owned in-flight send. It means **the agent's bridge reported
+its turn finished with nothing queued**. The bridge is a coalesced level: this is not native-edge-bound queue
+or quiescence evidence. Snapshots never qualify; snapshot replacement/gaps/reconnect/identity changes disarm. `pi.restart.confirm_idle` is an independent per-agent live-owner
+confirmation, recorded as human principal/time/resource authority in the protected attempt, never native proof.
+Bulk cannot supply that confirmation. No quiet timer, synthetic model input or caller-supplied event proof is used.
+`agents.restart.admission {action:"enter",resource,lease_ms?}` returns an opaque actual-caller-bound lease;
+`{action:"leave",resource,lease}` releases only that caller's lease. Lifetime is bounded by the holder deadline
+and 30 seconds, at most 256 total/32 per holder. Coordination, agents CLI and composer join this one counter,
+then invoke native effects under their own original connection/actor. Expiry/disconnect releases the counter
+but DISARMS the restart, never reporting a drained reply. Raw recovery **sends made directly through
+resource.invoke are not held**. A reply overlapping the publication reopens sends while the watch awaits a new
+publication; no quiet timer supplies evidence. SDK `on_snapshot(fn)` invalidates local observations before cache
+or cursor replacement; callbacks must be local-only, no I/O, and failure aborts replacement.
+These legacy observations are not an atomic native quiescence guarantee. Physical endpoint/host/epoch change;
 launch-notice relations to and from the old endpoint do not carry over and protected launch receipts stay
 unchanged. Existing `coord.handover` moves only exact pending intent under a still-live owner's authority; later
 completion offers an explicit owner inbox-move action, never retained callback authority. See

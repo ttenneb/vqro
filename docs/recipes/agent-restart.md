@@ -26,11 +26,35 @@ say why they are skipped. No previous input is resent.
   current idle says: “This agent cannot prove it is idle right now; restart it after it finishes, or stop it yourself.”
   Another route can still send input between the read and stop, as the confirmation explains.
 
+- **Bridge publication wait (missing guard and fresh-read capability):** bulk arms ONE later live resource
+  publication with `settled.seq` exactly previous + 1, idle (not starting/running), empty queue/requests and no
+  owned in-flight send. It means **the agent's bridge reported its turn finished with nothing queued**. The old
+  publisher coalesces native changes: this is NOT native-event-bound queue evidence or atomic quiescence.
+  Snapshots never qualify. At that callback vqro holds its owned sends. If an earlier send overlaps, its reported
+  reply reopens sends and the watch stays armed for a later publication; repeated old sequence values cannot
+  qualify. A sequence/SDK snapshot gap, reconnect, identity change or new activity disarms plainly. A missing
+  declared settled capability cannot be invented from matching-looking fields.
+- **Per-agent human confirmation:** an already-idle older agent says it has **no native idle guard**. Its report offers **Restart now (I can see it is idle)**. Only the live workspace owner can press it
+  for that exact agent; the protected Pi attempt records who, when and which agent as **human authority**,
+  not vqro/native idle proof. vqro blocks/drains its sends and stops once. Bulk confirmation never presses these
+  buttons for the human. The target still must match the saved session/account/model and be reported idle.
+
+Both legacy routes preserve the existing positive-exit, one-spawn/readback/binding and no-input-replay rules.
+Another route can start activity between observation/confirmation and stop; no native atomic-idle claim is made.
+Cancellation releases only known unstarted work; uncertain effects stay fenced.
+
+Composer, supported agents CLI and coordination delivery use one public bounded admission lease, preserving
+each producer's native effect identity. The cap is 30 seconds, not a quiet-time test. Disconnect/expiry releases
+that counter so other sends are not held forever, but disarms the restart: **a send to this agent did not report
+back**. Even a restart already waiting to drain cannot treat expiry as a reply. **sends made directly through
+resource.invoke are not held**: that raw core operation remains the explicit recovery bypass.
+
 An explicitly configured **custom `bridge_argv` must load the restart guard itself to get the safe path**. When
 it invokes the matching Rust bridge directly, pass its execution-host-local module with
 `--account-extension <host extensions directory>/pi_accounts/index.mjs`. Do not substitute a core-host path for
 a remote/execution-host path. vqro keeps custom launchers working and trusts only actual running command
-advertisement: guarded if available, explicitly confirmed causal external check if supported, otherwise refusal.
+advertisement: guarded if available, explicitly confirmed causal external check if supported, otherwise the disclosed
+bridge-publication/human route when qualified or a plain refusal.
 The confirmation includes this custom-launcher explanation for a weaker or refused route.
 
 ## Read the report
@@ -45,8 +69,10 @@ For several placed agent panes, bulk deterministically selects the first eligibl
 and names it in confirmation/report, including which other panes remain unchanged. Unplaced adopted panels are
 ignored when a saved placed pane exists. If a verified saved agent view is not placed in any pane, confirmation
 says restart will open it in a new pane using normal launch placement. That placement occurs only after exact
-resume/readback and binding; failed readback opens nothing, a newer human placement is not duplicated, and an
-uncertain placement is reported rather than replayed. For an unplaced agent with several valid same-resource
+resume/readback and binding; failed readback opens nothing. `tabs.show_unplaced` checks all observed layouts
+and fences every observed layout version plus the shared active-layout key in its placement transaction.
+An existing placement is left alone; a concurrent change to any observed layout refuses, without rebase or retry.
+An older Tabs missing that command or an uncertain reply never falls back to unfenced `tabs.show`. For an unplaced agent with several valid same-resource
 records, the canonical saved view is preferred; confirmation names the other records and leaves them unchanged.
 An old view name legitimately rebound to its successor is not treated as corrupt identity. An absent saved view, differently owned visible panel and
 missing matching resume record have distinct messages. An all-skipped selection has no restart action or

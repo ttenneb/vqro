@@ -27,7 +27,7 @@ class LegacyPi(unittest.TestCase):
         self.ext.invoke=route
         return self.flow.prepare({'resource':'old','view':'pane','allow_older':True,'allow_legacy':True})
 
-    def test_new_native_settlement_authorizes_one_stop_but_idle_snapshot_does_not(self):
+    def test_live_bridge_publication_authorizes_one_stop_but_idle_snapshot_does_not(self):
         plan=self.legacy(); self.flow.arm({'ticket':plan['ticket']})
         self.assertEqual(self.flow.inspect({'ticket':plan['ticket']})['state'],'waiting')
         self.assertNotIn('old',self.agents.blocked)
@@ -39,7 +39,8 @@ class LegacyPi(unittest.TestCase):
         invokes=[args for method,args in self.ext.calls if method=='resource.invoke']
         self.assertEqual([args['op'] for args in invokes],['agent.stop'])
         journal=next(iter(self.operational.values()))['value']
-        self.assertEqual(journal['authorization']['kind'],'native_settlement')
+        self.assertEqual(journal['authorization']['kind'],'bridge_publication')
+        self.assertEqual(journal['authorization']['settlement']['source'],'coalesced_bridge_publication')
         self.assertEqual(journal['authorization']['settlement']['seq'],1)
         with self.assertRaises(VqroError):self.execute(plan['ticket'])
 

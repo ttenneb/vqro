@@ -379,7 +379,7 @@ class AgentRestarts:
             if args.get('event') is True:
                 watch=self.legacy.inspect(args)
                 if watch['state']!='observed':
-                    raise VqroError(watch.get('reason','No new native settlement; nothing stopped.'),'conflict')
+                    raise VqroError(watch.get('reason','No qualifying live bridge publication; nothing stopped.'),'conflict')
             self.block(rid, reservation)
             draining=[row for row in self.leases.rows.values() if row['resource']==rid]
             while self.in_flight.get(rid, 0):
@@ -390,16 +390,16 @@ class AgentRestarts:
             if any(row.get('completion')=='unreported' for row in draining):
                 self.release(rid,reservation)
                 raise VqroError('A send to this agent did not report back; nothing stopped.','conflict')
-            proof = None
+            publication = None
             if args.get('event') is True:
                 watch=self.legacy.inspect(args)
                 if watch['state']!='observed' or self.block_owners.get(rid)!=reservation:
-                    raise VqroError(watch.get('reason','No new native settlement publication; nothing stopped.'),'conflict')
+                    raise VqroError(watch.get('reason','No qualifying live bridge publication; nothing stopped.'),'conflict')
                 self.legacy.rows[rid]['state']='consumed'
-                proof=watch['settlement']
+                publication=watch['settlement']
             elif args.get('human_confirmed') is True and rid in self.legacy.rows:
                 self.legacy.rows[rid]['state']='consumed'
-        return {'closed': True, 'resource': rid, 'reservation': reservation, **({'settlement':proof} if proof else {})}
+        return {'closed': True, 'resource': rid, 'reservation': reservation, **({'settlement':publication} if publication else {})}
 
     def dispatch(self, params):
         rid = params['resource']
@@ -569,7 +569,7 @@ class AgentRestarts:
                     when=time.strftime('%H:%M:%S %Z',time.localtime(authority['at_ms']/1000))
                     text='Human confirmation by '+authority['principal']+' at '+when+'; vqro did not prove native idle.'
                 else:
-                    text='New native settlement and empty queue in the same publication; not an atomic native guard.'
+                    text="The agent's bridge reported its turn finished with nothing queued; this coalesced report is not a native guard."
                 items.append({'type':'text','text':text})
             if row.get('pane_placement'):
                 items.append({'type':'text','text':'New pane placement: '+row['pane_placement']})

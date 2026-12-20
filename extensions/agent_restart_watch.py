@@ -1,4 +1,4 @@
-"""Owned publication watches: native transitions, never snapshots or caller-supplied proof."""
+"""Owned coalesced bridge-publication watches, never native-event queue proofs or snapshots."""
 import copy
 from vqro_ext import VqroError
 
@@ -30,7 +30,7 @@ class LegacyWatches:
         rid,reservation=args['resource'],args['reservation']
         row=self.ext.resources.get(rid,{})
         if getattr(self.ext,'degraded',None):
-            raise VqroError('Observation continuity is degraded; native settlement wait cannot be armed.','unavailable')
+            raise VqroError('Observation continuity is degraded; bridge-publication wait cannot be armed.','unavailable')
         if identity(row)!=args.get('identity'):
             raise VqroError('Agent identity changed before arming; nothing stopped.','conflict')
         after=args.get('after_seq')
@@ -55,7 +55,7 @@ class LegacyWatches:
     def inspect(self,args):
         row=self.rows.get(args['resource'])
         if not row or row['reservation']!=args.get('reservation'):
-            raise VqroError('Native-settlement watch is absent or superseded; nothing stopped.','conflict')
+            raise VqroError('Bridge-publication watch is absent or superseded; nothing stopped.','conflict')
         return copy.deepcopy(row)
 
     def disarm(self,row,reason):
@@ -90,7 +90,7 @@ class LegacyWatches:
             if not self.parent.in_flight.get(rid):self.drained(rid)
             n=facts(data)
             if (n.get('caps',{}).get('agent.settled') or {}).get('v')!=0:
-                self.disarm(watch,'Native settlement capability changed'); continue
+                self.disarm(watch,'Bridge settled-publication capability changed'); continue
             event=n.get('settled') or {}; seq=event.get('seq')
             if watch['state']=='observed':
                 if seq!=watch['settlement']['seq'] or not idle(data):
@@ -98,20 +98,22 @@ class LegacyWatches:
                 continue
             if type(seq) is not int or seq<=watch['last_seq']: continue
             if seq!=watch['last_seq']+1:
-                self.disarm(watch,'Native settlement sequence has a gap'); continue
+                self.disarm(watch,'Bridge settlement sequence has a gap'); continue
             watch['last_seq']=seq  # later empty snapshots of this event are not new transitions
             if (event.get('native')!='agent_settled' or event.get('state')!='idle'
                     or event.get('session')!=(n.get('session') or {}).get('id') or not idle(data)):
                 continue
             run=event.get('run')
             if not isinstance(run,str) or not run or len(run)>128: continue
-            proof={key:copy.deepcopy(event.get(key)) for key in ('seq','run','session','state','reason','native')}
-            proof.update(queue=[],requests=[],provider_generation=watch['generation'])
-            # Same event callback, under the admission lock: no owned send can slip past this cut.
+            observation={key:copy.deepcopy(event.get(key)) for key in ('seq','run','session','state','reason','native')}
+            observation.update(queue=copy.deepcopy(n['queue']),requests=copy.deepcopy(n['requests']),
+                               provider_generation=watch['generation'],source='coalesced_bridge_publication')
+            # ONE live resource publication, not a native-edge-bound queue sample.
+            # Under the shared admission lock, no held owned producer slips through.
             self.parent.block(rid,watch['reservation'])
             if self.parent.in_flight.get(rid,0):
                 watch['reason']='Owned input overlaps this boundary; waiting for its reply to drain.'
                 watch['overlap']=True
                 continue
-            watch.update(state='observed',settlement=proof)
+            watch.update(state='observed',settlement=observation)
             watch.pop('reason',None)
