@@ -118,6 +118,15 @@ try {
   const sentCompact=calls.find(c=>c.method==="command.invoke"&&c.params.name==="test.native_send")!;
   assert.equal(sentCompact.params.args.target,"exact");assert.equal(sentCompact.params.args.mode,"boundary");
   assert.equal(sentCompact.params.args.text,"Please report p95 and the fixture path.");
-  console.log("PASS native Stack: real terminal and panel, corner row, clipping, overflow, input guard, collapse retention");
+  // Joined e2e: expanding a local draft must not discard the following literal keys before a frame.
+  app.ws.entries.set("layout/main",{view:"local"});app.ws.entries.set("view/local",{kind:"panel",title:"Compose",items:[{text:"conversation row"},{id:"c1",type:"composer",text:"Message Pi",pin:"bottom",autofocus:true,command:"test.local_send",args:{resource:"r2"}}]});
+  app.zoomed=null;app.titleFocus=null;app.reconcileStackDeclarations();app.reconcileComposers();setup.resize(48,20);app.redraw();await setup.flush();
+  const typeLocal=(value:string)=>{for(const ch of value)app.onKey({name:ch===" "?"space":ch,sequence:ch,ctrl:false,meta:false,shift:false} as any);};
+  typeLocal("hello there");app.onKey({name:"return",sequence:"\r",meta:true,ctrl:false,shift:false} as any);typeLocal("second line");
+  assert.equal(app.state("local").composers.get("c1")!.editor.string(),"hello there\nsecond line");
+  app.onKey({name:"return",sequence:"\r"} as any);assert(!calls.some(c=>c.method==="command.invoke"&&c.params.name==="test.local_send"),"unpainted growth still refuses native submit");
+  await setup.flush();assert(setup.captureCharFrame().includes("second line"));app.onKey({name:"return",sequence:"\r"} as any);
+  await setup.waitFor(()=>calls.some(c=>c.method==="command.invoke"&&c.params.name==="test.local_send"));assert.equal(calls.find(c=>c.method==="command.invoke"&&c.params.name==="test.local_send")!.params.args.text,"hello there\nsecond line");
+  console.log("PASS native Stack: real terminal and panel, corner row, clipping, overflow, input guard, collapse retention, local multiline editing");
   if(process.env.STACK_CAPTURE) await Bun.write(process.env.STACK_CAPTURE,JSON.stringify({initial,clipped,compact,calls},null,2));
 } finally {app.spinner.finish();await setup.dispose();}

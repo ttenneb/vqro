@@ -805,6 +805,28 @@ test("T10 ordinary palette preserves active program capture; prefix recovery can
   expect(a.overlay?.kind).toBe("prefix");expect((a as any).mouseOwner).toBe(null);expect(a.message).toContain("recovery");expect(actions).toEqual(["press","motion","release","press"]);expect(calls.length).toBe(4);
 });
 
+test("joined P1 ordinary e2e Alt-Enter sequence never drops local typing/paste before repaint; submit stays fenced",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
+  a.ws.entries.set("view/p",{kind:"panel",title:"Compose",items:[{text:"conversation row"},{type:"composer",id:"c1",text:"Message Pi",pin:"bottom",autofocus:true,command:"e2e.echo",args:{resource:"r2"},placeholder:"Message Pi",controls:[{type:"chips",arg:"mode",chips:[{text:"auto",value:"auto",checked:true},{text:"steer",value:"steer"}]}]}]});
+  a.composerCommand({panel:"p",row:"c1",action:"focus"},{});paintComposerViewport(a,Screen);const c=a.state("p").composers.get("c1")!;
+  const type=(text:string)=>{for(const char of text)a.onKey({name:char===" "?"space":char,sequence:char,ctrl:false,meta:false,shift:false} as any);};
+  type("hello there");a.onKey({name:"return",sequence:"\r",meta:true,ctrl:false,shift:false} as any);type("second line");
+  expect(c.editor.string()).toBe("hello there\nsecond line");a.onPaste({bytes:new TextEncoder().encode(" + paste")} as any);expect(c.editor.string()).toBe("hello there\nsecond line + paste");
+  const calls:any[]=[];a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
+  const scoped=a.ws.scopedBinding.bind(a.ws);a.ws.scopedBinding=()=>({command:"e2e.effect"});a.onKey({name:"x",sequence:"x",ctrl:true} as any);expect(calls).toEqual([]);a.ws.scopedBinding=scoped;
+  a.onKey({name:"return",sequence:"\r"} as any);expect(calls).toEqual([]);expect(c.editor.string()).toBe("hello there\nsecond line + paste");
+  paintComposerViewport(a,Screen);a.composerCommand({panel:"p",row:"c1",action:"set",arg:"mode",value:"steer"},{});a.onKey({name:"return",sequence:"\r"} as any);
+  expect(calls.length,a.message).toBe(1);expect(calls[0][1].args).toMatchObject({text:"hello there\nsecond line + paste",resource:"r2",mode:"steer"});
+});
+
+test("joined local navigation is free but native row actions still require current protected context",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
+  const source=(body:string)=>({kind:"panel",items:[{id:"w",type:"message",body,style:"warn"},{id:"action",text:"Apply",command:"e2e.effect"}]});
+  a.ws.entries.set("view/p",source("old warning"));a.state("p").sel=1;paintComposerViewport(a,Screen);let calls=0;a.peer={closed:false,call:async()=>{calls++;return {};}} as any;
+  a.ws.entries.set("view/p",source("new warning"));a.onKey({name:"return",sequence:"\r"} as any);expect(calls).toBe(0);
+  paintComposerViewport(a,Screen);a.onKey({name:"return",sequence:"\r"} as any);expect(calls,a.message).toBe(1);
+});
+
 test("split renderer applies fixed-cell geometry on both axes", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");

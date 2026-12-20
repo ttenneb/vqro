@@ -534,14 +534,24 @@ export class App {
     }
   }
 
-  /** Submit is bound to the exact painted presentation, owner and row, including ordinary panes and popups. */
-  guardComposer(key:string,row:string,owner?:string):boolean {
+  private inputLeaf(key:string):Leaf|undefined {
     const root=key.replace(/#detail$/,""),paint=this.paintedPanels.get(root);
     let leaf=this.leaves.find(leaf=>this.keyOf(leaf)===root)??this.paintedLeaves.get(root);
     if(root==="@popup"&&paint&&this.overlay?.kind==="popup") {
       const area=paint.area,rect={x:area.x-1,y:area.y-1,w:area.w+2,h:area.h+2};
       leaf={view:this.overlay.view,key:"@popup",paintToken:paint.token,path:[],rect,inner:area,clip:rect,title:{x:area.x,y:area.y-1,w:area.w,h:1}};
     }
+    return leaf;
+  }
+  /** Local editing never needs paint admission; only a native row/binding effect does. */
+  private guardEffect(key:string):boolean {
+    const leaf=this.inputLeaf(key);
+    if(!leaf){this.message="Input target has no painted viewport; nothing sent";this.redraw();return false;}
+    return this.guardInput(leaf);
+  }
+  /** Submit is bound to the exact painted presentation, owner and row, including ordinary panes and popups. */
+  guardComposer(key:string,row:string,owner?:string):boolean {
+    const leaf=this.inputLeaf(key);
     if(!leaf){this.message="Input target has no painted viewport; nothing sent";this.redraw();return false;}
     return this.guardInput(leaf,false,true,{key,row,owner});
   }
@@ -928,14 +938,13 @@ export class App {
       this.redraw();return;
     }
     const leaf = this.leaves[this.focus];
-    if(leaf&&!this.guardInput(leaf))return;
-    if (leaf && this.viewKind(leaf.view) === "terminal") { this.terminals.key(this.keyOf(leaf), k); return; }
+    if (leaf && this.viewKind(leaf.view) === "terminal") { if(this.guardInput(leaf))this.terminals.key(this.keyOf(leaf), k); return; }
     if (leaf && this.viewKind(leaf.view) === "panel") {
       // Pane- and composer-scoped bindings (D29): keys without the prefix, before the panel's own keys.
       const ctx = this.ctxLeaf(this.focus);
-      const key=this.keyOf(leaf), typing = this.pstate.get(key)?.editing != null;
+      const key=this.keyOf(leaf),root=this.pstate.get(key),typing=(root?.detailFocus&&!root.editing?this.pstate.get(`${key}#detail`):root)?.editing!=null;
       const b = this.ws.scopedBinding(name, typing ? "composer" : "pane", ctx);
-      if (b) this.activate(b, { ...ctx, panel: key, panel_view: leaf.view });
+      if (b) {if(String(b.command).startsWith("client.")||this.guardEffect(key))this.activate(b, { ...ctx, panel: key, panel_view: leaf.view });}
       else this.panelKey(key, leaf.view, name, ctx);
     }
     this.redraw();
@@ -944,8 +953,8 @@ export class App {
   onPaste(e: PasteEvent) {
     this.pendingFocus=null;this.pendingReveal=null;this.revealCursor=0;
     const leaf = this.leaves[this.focus];
-    if(!this.overlay&&leaf&&(this.titleFocus||!this.guardInput(leaf,false,false)))return;
-    if (!this.overlay && leaf && this.viewKind(leaf.view) === "terminal") this.terminals.paste(this.keyOf(leaf), e.bytes);
+    if(!this.overlay&&leaf&&this.titleFocus)return;
+    if (!this.overlay && leaf && this.viewKind(leaf.view) === "terminal") {if(this.guardInput(leaf,false,false))this.terminals.paste(this.keyOf(leaf), e.bytes);}
     else if (this.overlay?.kind === "input") {
       const text = new TextDecoder().decode(e.bytes);
       if (this.overlay.multi) { if (this.overlay.multi.insert(text) === "refused") this.message = "paste refused: over the prompt's size limit"; }
@@ -1407,7 +1416,7 @@ export class App {
       case "Enter": case "Space": {
         if (!row || !m.selectable(row.item)) break;
         const item = m.kind(row.item) === "chips" ? row.item.chips?.[st.chip] : row.item;
-        if (item && typeof item.command === "string" && item.disabled !== true) this.activate(item, ctx);
+        if (item && typeof item.command === "string" && item.disabled !== true&&(item.command.startsWith("client.")||this.guardEffect(key))) this.activate(item, ctx);
         else if (row.has_children) st.open[row.id] = !row.expanded;
         break;
       }
