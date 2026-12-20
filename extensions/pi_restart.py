@@ -257,6 +257,39 @@ class PiRestarts:
                 self.sources.pop(plan['source']['id'])
         return {'state': 'cancelled', 'stopped': False}
 
+    @staticmethod
+    def attempt_key(source):
+        return 'operational/pi-restart/attempts/' + hashlib.sha256(json.dumps(
+            [source[key] for key in ('id', 'provider', 'instance', 'incarnation')], sort_keys=True).encode()).hexdigest()
+
+    def binding_fence(self, plan, result, agent, host):
+        """Claim one presentation dispatch in the same protected native attempt."""
+        if result.get('binding_attempted'):
+            raise VqroError('Reconnection is unconfirmed. Check the current pane; binding is not repeated.', 'indeterminate')
+        key = self.attempt_key(plan['source'])
+        saved = self.ext.vqro.call('operational.get', {'domain':'pi-restart', 'key':key})
+        entry = saved.get('entry') or {}
+        journal = entry.get('value') or {}
+        if (saved.get('epoch') != self.ext.epoch or journal.get('state') != 'attempted'
+                or journal.get('ticket') != plan['ticket'] or journal.get('view') != plan['view']
+                or journal.get('continuity_intent') != plan['continuity_intent']
+                or journal.get('continuity_reservation') != plan['continuity_reservation']
+                or journal.get('binding_version') != plan['entries']['view/'+plan['view']]['version']
+                or journal.get('restore_version') != plan['entries'][PREFIX+plan['view']]['version']):
+            raise VqroError('Protected presentation attempt does not match; no binding dispatched.', 'conflict')
+        # Fence before the claim RPC too: a lost receipt never licenses this
+        # caller to continue. The protected CAS serializes host/reservation
+        # recovery and survives launcher loss; only its acknowledged winner writes.
+        result['binding_attempted'] = True
+        if journal.get('binding_attempted'):
+            raise VqroError('Reconnection is unconfirmed. Check the current pane; binding is not repeated.', 'indeterminate')
+        value = dict(journal, binding_attempted=True, binding_agent=agent, binding_host=host)
+        receipt = self.ext.vqro.call('operational.apply', {'domain':'pi-restart', 'ops':[
+            {'op':'set', 'key':key, 'expect':entry['version'], 'value':value}],
+            'note':'pi: claim exact restart presentation dispatch'})
+        if not any(row.get('key') == key and type(row.get('version')) is int for row in receipt.get('changes', [])):
+            raise VqroError('Presentation dispatch claim is unconfirmed; no binding dispatched.', 'indeterminate')
+
     def fence(self, plan):
         # One protected domain owned by Pi. Persist BEFORE any native stop; a lost
         # reply cannot authorize another attempt, including after launcher restart.
@@ -264,8 +297,7 @@ class PiRestarts:
             self.ext.vqro.call('operational.register', {'name': 'pi-restart'})
             self.registered = True
         source = plan['source']
-        key = 'operational/pi-restart/attempts/' + hashlib.sha256(json.dumps(
-            [source[key] for key in ('id', 'provider', 'instance', 'incarnation')], sort_keys=True).encode()).hexdigest()
+        key = self.attempt_key(source)
         existing = self.ext.vqro.call('operational.get', {'domain': 'pi-restart', 'key': key})
         if not isinstance(existing, dict) or existing.get('epoch') != self.ext.epoch or 'entry' not in existing:
             raise VqroError('Restart attempt fence is unavailable in this core epoch; nothing stopped.', 'unavailable')
@@ -362,7 +394,7 @@ class PiRestarts:
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
         if not result.get('bound'):
-            result['binding_attempted'] = True  # a lost write reply must never invite binding replay
+            self.binding_fence(plan, result, resumed['id'], answer['host'])
             self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'expect': saved['version'], 'value': record},
                             {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': presentation}],
                            'pi: exact-session restart in original pane')
@@ -444,6 +476,7 @@ class PiRestarts:
                 result['state'] = 'pending'
             else:
                 result.pop('finish_host', None)
+                result.pop('finish_reservation', None)
         return result
 
     def restart(self, args):

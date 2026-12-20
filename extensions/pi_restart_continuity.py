@@ -4,8 +4,6 @@ No owner proof is retained, no spawn occurs here, and no ordinary launch receipt
 is fabricated. Only the shared launch's immediate callback supplies the witness.
 """
 import copy
-import hashlib
-import json
 import uuid
 from vqro_ext import VqroError
 
@@ -126,8 +124,7 @@ class PiRestartContinuity:
                     'stop_requested':False,'notices':{'state':'cancelled','reservation':reservation},
                     'reason':'Protected no-effect restart was already cancelled; nothing replayed.'}
         descriptor = record['source']
-        key = 'operational/pi-restart/attempts/' + hashlib.sha256(json.dumps(
-            [descriptor[name] for name in ('id','provider','instance','incarnation')], sort_keys=True).encode()).hexdigest()
+        key = self.flow.attempt_key(descriptor)
         saved = self.ext.vqro.call('operational.get', {'domain':'pi-restart','key':key})
         if saved.get('epoch') != self.ext.epoch:
             raise VqroError('Protected Pi readback expectations belong to another core epoch.', 'conflict')
@@ -174,7 +171,8 @@ class PiRestartContinuity:
                          and (restored or {}).get('value',{}).get('resource') == live[0]['id'])
         result = {'state':'failed','resource':expected['id'],'view':view,'host':host,'agent':live[0]['id'],
                   'stopped':True,'resumed':False,'bound':already_bound,'path':journal.get('path','observed prior restart'),
-                  'old_exit_evidence':'protected local spawn witness after the original exit gate'}
+                  'old_exit_evidence':'protected local spawn witness after the original exit gate',
+                  'binding_attempted':journal.get('binding_attempted') is True}
         if journal.get('open_pane'):
             from pi_restart import NOTICE
             # The previous launcher may have attempted placement before losing
