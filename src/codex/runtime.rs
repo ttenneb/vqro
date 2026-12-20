@@ -855,7 +855,10 @@ impl Runtime {
             endpoint.reserve_owned_input(&call.delivery,run).map_err(Fault::Reject)?;
             let mut original_guard=args["guard"].as_object().cloned().unwrap_or_default();
             original_guard.insert("session".into(),json!(endpoint.session));
-            let guard_args=json!({"v":0,"caps_rev":endpoint.effective_caps_rev(),"epoch":endpoint.epoch,"guard":original_guard});
+            // Caller caps_rev was validated above. Once locally admitted, unrelated inventory discovery
+            // must not revoke this write: retain the send declaration and every execution/identity fence.
+            let send_at_admission=endpoint.send_capabilities();
+            let guard_args=json!({"v":0,"epoch":endpoint.epoch,"guard":original_guard});
             let config_revision=endpoint.config_rev.saturating_add(u64::from(model_scope.is_some()));
             let weak=Arc::downgrade(self);
             let guard=Arc::new(move || {
@@ -865,6 +868,7 @@ impl Runtime {
                 }
                 let endpoint=runtime.slots[index].endpoint.lock().unwrap();
                 if endpoint.config_rev!=config_revision {return Err(RpcError::new("stale","model intent changed before native write"));}
+                if endpoint.send_capabilities()!=send_at_admission {return Err(RpcError::new("stale","send capability declaration changed before native write"));}
                 endpoint.validate(&guard_args)
             });
             let ticket = match self.native.submit_guarded_call(call.method,call.params,deadline,Some(guard)) {

@@ -687,6 +687,11 @@ concatenated.
   acknowledgement. `dispatched` here means handed over to that lower transport, not accepted/inserted by the
   runtime. Full admission/backpressure refuses immediately without a write. The bridge retains the one native
   write, correlation, session/start guards and its original pre-write expiry independently of the provider reply.
+  Codex validates the caller's full `caps_rev` before local admission. Its queued-write fence then compares the
+  published `agent.send` declaration, not unrelated endpoint-wide capability revisions (e.g. newly observed
+  read-only extension inventory). Authentication/account generation, model intent, lifecycle, epoch,
+  session/run guards and the original pre-write expiry remain fenced; a changed send declaration still refuses
+  before writing. This is not a stale-caller bypass or a retry.
   Subsequent evidence arrives asynchronously through receipt items/lookup: `rejected` if the input expired or
   was refused before its write began; `unknown` for a started uncertain write; `admitted`/`queued` only from
   runtime acknowledgement and `inserted` only from insertion evidence. Guard serialization lasts until its

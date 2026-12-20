@@ -478,6 +478,19 @@ impl Endpoint {
         self.configured_model.as_deref()
     }
 
+    fn annotate_send_capabilities(&self, send: &mut Value) {
+        if self.included_usage_fact().is_some() {
+            send["native_included_usage"] = json!(true);
+        }
+    }
+
+    /// The same operation declaration we publish, without unrelated endpoint capability revisions.
+    pub(super) fn send_capabilities(&self) -> Value {
+        let mut send = capabilities().remove("agent.send").expect("checked send declaration");
+        self.annotate_send_capabilities(&mut send);
+        send
+    }
+
     pub fn facts(&self) -> Value {
         let mut caps = Value::Object(capabilities());
         if !self.model_config_available() {
@@ -494,7 +507,7 @@ impl Endpoint {
             caps.as_object_mut().unwrap().remove("agent.customize");
         }
         caps["rev"] = json!(self.effective_caps_rev());
-        if self.included_usage_fact().is_some() {caps["agent.send"]["native_included_usage"]=json!(true);}
+        self.annotate_send_capabilities(&mut caps["agent.send"]);
         let items = caps["agent"]["items"].clone();
         let requests: Vec<_> = self
             .pending
