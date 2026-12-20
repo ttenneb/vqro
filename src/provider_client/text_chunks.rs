@@ -50,6 +50,12 @@ pub fn keys(journal: &ItemJournal, kind: &str, id: &str, value: &Value) -> Vec<S
     }
     out.into_iter().collect()
 }
+/// Actual owner plus owned backing usage, for an adapter's existing eviction candidates.
+pub fn owner_usage(journal: &ItemJournal, kind: &str, id: &str) -> (usize,usize) {
+    let Some((_,value))=journal.entity(kind,id) else {return (0,0);};
+    keys(journal,kind,id,value).iter().filter_map(|id|journal.entity(KIND,id))
+        .fold((encoded_bytes(value),1),|(bytes,count),(_,v)|(bytes+encoded_bytes(v),count+1))
+}
 /// A previously published prefix, for append detection. Missing/stale/foreign data is never joined.
 fn read(journal: &ItemJournal, kind: &str, id: &str, r: &Value) -> Option<String> {
     if r["epoch"] != journal.epoch() { return None; }
@@ -128,6 +134,22 @@ impl Plan {
         let mut saturated = false;
         for (index, part) in value["content"].as_array_mut().into_iter().flatten().enumerate() {
             if !thought_role && !matches!(part["type"].as_str(), Some("thought" | "thinking")) { continue; }
+            if part.get("text_ref").is_some() {
+                // A retained preview is NOT new authoritative text. Preserve a verified owned reference
+                // and its backing records verbatim; malformed/missing references are never reinterpreted.
+                let r=reference(part)?;
+                let retained=read(journal,kind,id,r)?;
+                for i in 0..r["chunks"].as_u64().unwrap() {
+                    let k=key(r,i);let (_,record)=journal.entity(KIND,&k)?;
+                    if record.get("child")!=child.as_ref() {return None;}
+                    chunks.push((k,record.clone()));
+                }
+                source_bytes=source_bytes.saturating_add(retained.len());
+                saturated|=source_bytes>512*1024;
+                limited|=r["bytes"].as_u64()!=r["kept"].as_u64();
+                changed=true;
+                continue;
+            }
             let Some((text, original)) = source(part) else { continue; };
             if text.is_empty() && original == 0 { continue; }
             let old_ref = old.and_then(|old| old["content"].as_array()).into_iter().flatten()
@@ -189,6 +211,13 @@ impl Plan {
     /// Exact prospective accounting, including metadata and every subordinate entity. Owner is non-control.
     pub fn fits(&self, journal: &ItemJournal, kind: &str, id: &str,
         total_bytes: usize, total_count: usize, owner_bytes: usize, normal: Option<(usize, usize, usize, usize)>) -> bool {
+        self.fits_reclaiming(journal,kind,id,total_bytes,total_count,owner_bytes,normal,(0,0))
+    }
+    /// Pure preflight after reclaiming ALL adapter-designated evictable owners. No data is removed here.
+    /// This determines whether whole-group admission is possible before evicting unrelated conversation.
+    pub fn fits_reclaiming(&self, journal: &ItemJournal, kind: &str, id: &str,
+        total_bytes: usize, total_count: usize, owner_bytes: usize, normal: Option<(usize, usize, usize, usize)>,
+        reclaim: (usize,usize)) -> bool {
         let mut old_keys = self.old_chunks.iter().map(|k| (KIND, k.as_str())).collect::<Vec<_>>();
         old_keys.push((kind, id));
         let mut old_bytes = 0;
@@ -202,10 +231,11 @@ impl Plan {
         let owner_reserve = encoded_bytes(&self.value).max(old_owner);
         let new_bytes = owner_reserve + self.chunks.iter().map(|(_, v)| encoded_bytes(v)).sum::<usize>();
         let new_count = self.chunks.len() + 1;
-        let bytes = journal.entity_bytes().saturating_sub(old_bytes) + new_bytes;
-        let count = journal.len().saturating_sub(old_count) + new_count;
+        let bytes = journal.entity_bytes().saturating_sub(old_bytes).saturating_sub(reclaim.0) + new_bytes;
+        let count = journal.len().saturating_sub(old_count).saturating_sub(reclaim.1) + new_count;
         encoded_bytes(&self.value) <= owner_bytes && bytes <= total_bytes && count <= total_count && normal.is_none_or(|(used, count, cap, slots)| {
-            used.saturating_sub(old_bytes) + new_bytes <= cap && count.saturating_sub(old_count) + new_count <= slots
+            used.saturating_sub(old_bytes).saturating_sub(reclaim.0) + new_bytes <= cap
+                && count.saturating_sub(old_count).saturating_sub(reclaim.1) + new_count <= slots
         })
     }
     /// Refuse a WHOLE group under pressure, retaining only a truthful bounded source preview.
@@ -280,6 +310,17 @@ mod tests {
         assert!(read(&j,"message","a",&r).is_none());
         assert!(keys(&j,"message","a",&foreign).is_empty());
         assert_eq!(read(&j,"message","b",&r).unwrap(),"source B");
+    }
+    #[test]
+    fn whole_thinking_replanning_retained_owner_never_promotes_its_preview() {
+        let mut j=ItemJournal::new("e",JournalConfig::default());let source="x".repeat(95*1024);
+        let p=Plan::prepare(&j,"message","m",&owner(&source)).unwrap();commit(&mut j,"m",p);
+        let mut value=j.entity("message","m").unwrap().1.clone();value["incomplete"]=json!(true);
+        let original=value["content"][0]["text_ref"].clone();
+        let p=Plan::prepare(&j,"message","m",&value).unwrap();
+        assert_eq!(p.value["content"][0]["text_ref"],original);
+        commit(&mut j,"m",p);
+        assert_eq!(read(&j,"message","m",&original).unwrap(),source);
     }
     #[test]
     fn whole_thinking_staging_reserves_the_larger_old_owner_header() {

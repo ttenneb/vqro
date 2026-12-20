@@ -271,6 +271,16 @@ impl State {
         if kind == "message" {
             if let Some(mut plan) = TextPlan::prepare(&self.journal, kind, id, &value) {
                 let owner = (kind.to_owned(),id.to_owned());
+                let reclaim=self.normal.iter().filter(|key|**key!=owner && !self.protected(key))
+                    .map(|key|text_chunks::owner_usage(&self.journal,&key.0,&key.1))
+                    .fold((0,0),|(bytes,count),(b,c)|(bytes+b,count+c));
+                let (used,count)=self.normal_usage();
+                let possible=|plan:&TextPlan|plan.fits_reclaiming(&self.journal,kind,id,ENTITY_TOTAL,512,ENTITY_BYTES-1024,
+                    Some((used,count,NORMAL_BYTES,384)),reclaim);
+                if !possible(&plan) {
+                    plan.fallback();
+                    if !possible(&plan) {self.incomplete.insert("messages".into());return false;}
+                }
                 for _ in 0..=512 {
                     let (bytes,count) = self.normal_usage();
                     if plan.fits(&self.journal,kind,id,ENTITY_TOTAL,512,ENTITY_BYTES-1024,Some((bytes,count,NORMAL_BYTES,384))) { break; }

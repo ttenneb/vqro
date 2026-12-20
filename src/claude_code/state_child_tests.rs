@@ -3,6 +3,17 @@ use super::*;
 mod whole_thinking;
 
 #[test]
+fn whole_thinking_impossible_claude_group_keeps_existing_conversation() {
+    let mut s=State::new("probe".into());
+    for n in 0..5 {assert!(s.put("message",&format!("conversation{n}"),json!({"role":"assistant","position":n+1,"final":true,"content":[{"type":"text","text":"retained conversation"}]})));}
+    assert!(s.put("message","too-large",json!({"role":"thought","position":6,"final":true,"content":[{"type":"text","text":"x".repeat(250*1024)}]})));
+    assert_eq!((0..5).filter(|n|s.journal.entity("message",&format!("conversation{n}")).is_some()).count(),5);
+    let v=s.journal.entity("message","too-large").unwrap().1;
+    assert_eq!(v["content"][0]["_preview_bytes"],250*1024);
+    assert_eq!(v["content"][0]["_preview_shown"],256);
+    whole_thinking::assert_no_orphans(&s.journal.snapshot());
+}
+#[test]
 fn whole_thinking_claude_eviction_removes_whole_groups() {
     let source = "x".repeat(95 * 1024);
     let mut s = state();

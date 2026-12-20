@@ -248,6 +248,15 @@ impl Projection {
         if kind == "message" {
             if let Some(mut plan) = TextPlan::prepare(&self.journal, kind, id, &value) {
                 let owner = (kind.to_owned(), id.to_owned());
+                let reclaim=self.order.iter().filter(|key|**key!=owner && self.entries.get(*key).is_some_and(|e|!e.protected))
+                    .map(|key|text_chunks::owner_usage(&self.journal,&key.0,&key.1))
+                    .fold((0,0),|(bytes,count),(b,c)|(bytes+b,count+c));
+                let possible=|plan:&TextPlan|plan.fits_reclaiming(&self.journal,kind,id,ENTITY_TOTAL,ENTITIES,ENTITY_BYTES-1024,
+                    Some((self.normal_bytes,self.normal_count,ENTITY_TOTAL-CONTROL_RESERVE,ENTITIES-CONTROL_ENTITIES)),reclaim);
+                if !possible(&plan) {
+                    plan.fallback();
+                    if !possible(&plan) {self.incomplete();return false;}
+                }
                 for _ in 0..=ENTITIES {
                     if plan.fits(&self.journal,kind,id,ENTITY_TOTAL,ENTITIES,ENTITY_BYTES-1024,
                         Some((self.normal_bytes,self.normal_count,ENTITY_TOTAL-CONTROL_RESERVE,ENTITIES-CONTROL_ENTITIES))) {break;}

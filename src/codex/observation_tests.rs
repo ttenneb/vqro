@@ -8,6 +8,27 @@ mod refusals;
 mod whole_thinking;
 
 #[test]
+fn whole_thinking_impossible_codex_group_keeps_existing_conversation() {
+    let mut p=Projection::new("e".into());
+    for n in 0..5 {assert!(p.put("message",&format!("conversation{n}"),json!({"role":"assistant","final":true,"content":[{"type":"text","text":"retained conversation"}]}),true));}
+    assert!(p.put("message","too-large",json!({"role":"thought","final":true,"content":[{"type":"text","text":"x".repeat(460*1024)}]}),true));
+    assert_eq!((0..5).filter(|n|p.journal.entity("message",&format!("conversation{n}")).is_some()).count(),5);
+    assert_eq!(p.journal.entity("message","too-large").unwrap().1["content"][0]["_preview_bytes"],460*1024);
+    whole_thinking::assert_no_orphans(&p.journal.snapshot());
+}
+#[test]
+fn whole_thinking_incomplete_codex_update_preserves_owned_source() {
+    let mut p=Projection::new("e".into());let source="x".repeat(95*1024);
+    assert!(p.put("message","m",json!({"role":"thought","final":false,"content":[{"type":"text","text":source}]}),true));
+    let old=p.journal.entity("message","m").unwrap().1["content"][0]["text_ref"].clone();
+    assert!(p.put("message","m",json!({"role":"thought","final":true,"incomplete":true,"content":[]}),false));
+    let v=p.journal.entity("message","m").unwrap().1;
+    assert_eq!(v["content"][0]["text_ref"],old);
+    assert_eq!(v["final"],true);assert_eq!(v["incomplete"],true);
+    whole_thinking::assert_text(&p.journal.snapshot(),&source);
+    whole_thinking::assert_no_orphans(&p.journal.snapshot());
+}
+#[test]
 fn whole_thinking_codex_eviction_and_epoch_remove_whole_groups() {
     let source = "x".repeat(95 * 1024);
     let mut p = Projection::new("e".into());
