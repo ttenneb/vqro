@@ -25,7 +25,7 @@ class ComposerHelp(unittest.TestCase):
         self.feed(pane.snapshot({('startup', 'current'): {'commands': [{'name': 'review'}]}}))
 
     def composer(self):
-        return next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'compose')
+        return next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')
 
     def test_placeholder_contains_only_the_displayed_agent_name(self):
         for name in ('Pi', 'Reviewer / helper'):

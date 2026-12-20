@@ -44,7 +44,9 @@ class AdaptiveAgent(unittest.TestCase):
                                                         'history': ['show', 'hide']})
         self.assertEqual(panel['presentation']['defaults'], {'tools': 'summary', 'thinking': 'hide', 'history': 'show'})
         rows = list(source.all_rows(panel['items']))
-        self.assertEqual([row['id'] for row in rows if row.get('type') == 'composer'], ['compose'])
+        composers = [row for row in rows if row.get('type') == 'composer']
+        self.assertEqual(len(composers), 1)
+        self.assertTrue(composers[0]['id'].startswith('compose:'))
         reply = next(row for row in rows if row.get('id') == 'm:reply')
         self.assertEqual(reply['group'], 'agent-output')
         self.assertEqual(reply['text'], 'Recent reply\nlast output')

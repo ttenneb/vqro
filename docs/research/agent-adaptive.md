@@ -28,9 +28,13 @@ locally using the Stack occurrence contract in `../spec/stack-contract.md`.
   truthful local earlier-output disclosure. Source coverage/budget disclosures,
   unresolved warnings and the one original fenced composer are essential context.
 - The pane menu, not a per-child gear, owns options. The selected native input choice
-  and all original composer IDs, arguments, capability/inventory/epoch fences and
-  admission behavior stay unchanged. Compact controls, safe fitting, retained-draft
-  fallback and clipping guards are client responsibilities, not a new composer.
+  and original arguments, capability/inventory/epoch fences and admission behavior
+  stay unchanged. The composer row ID is stable across ordinary status, inventory,
+  model and display changes, but changes with the evidenced session/incarnation or
+  native stream epoch. It uses the existing resource observation identity, not a
+  label or inventory revision. Clients must keep an old-target draft copy-only;
+  no draft is transferred by this publisher. Compact controls, safe fitting,
+  retained-draft fallback and clipping guards remain client responsibilities.
 - Startup inventories use their existing detail/category popups through the pane
   menu on adaptive clients; old clients retain the readable inline fallback.
 - Frame status always uses `●` plus explicit text: running accent,
@@ -43,6 +47,8 @@ locally using the Stack occurrence contract in `../spec/stack-contract.md`.
 example `tests/fixtures/client/agent-adaptive.json`, original fences, profile
 routing, retained hidden material, preference bounds and semantic status roles.
 `tests/agent_adaptive_contract.rs` subjects that example to core panel admission.
+`tests/test_agent_composer_identity.py` distinguishes target replacement from
+ordinary updates while checking that the original argument fences remain present.
 The agent pane, menu and retained-window paging regressions exercise the existing
 ordinary paths; they use in-memory events rather than sleeps or real sessions.
 `tests/test_agent_display.py` covers 128 rich values, membership growth,

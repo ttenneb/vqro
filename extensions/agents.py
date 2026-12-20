@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_command_args import context_fields, required
 from vqro_ext import Extension, VqroError, node_at, views_in
 from vqro_display import label, plain
-from vqro_views import ended, unknown_since, redeclare_view
+from vqro_views import ended, resource_identity, unknown_since, redeclare_view
 from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
@@ -1449,6 +1449,18 @@ class Agents:
             return True, 'Request routing unavailable or catching up; human fallback'
         return route.get('human') is not False, route.get('fallback_reason')
 
+    def composer_row_id(self, r, stream_epoch):
+        """Draft identity follows the evidenced target, not revisions or display facts.
+
+        Reuse the normal resource observation identity. A changed session, provider
+        incarnation or native stream epoch retires this composer declaration; clients
+        must retain any old draft copy-only instead of moving it to the new target.
+        """
+        target = resource_identity(r, self.ext.entries, getattr(self.ext, 'epoch', None))
+        target['stream_epoch'] = stream_epoch
+        encoded = json.dumps(target, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+        return 'compose:' + hashlib.sha256(encoded).hexdigest()
+
     def bottom_rows(self, r):
         """Pinned under the conversation (feature `pin`; otherwise simply last): what the runtime holds, what waits
         for you, the composer. The facts line follows."""
@@ -1483,13 +1495,14 @@ class Agents:
         modes = self.modes(r)
         composing = bool(modes and r.get("available") and not ended(r))
         if composing:
+            inventory_rev, _, _, inventory_epoch, _ = self.invocation_inventory(r)
             # admit stays available to agents and the API (agents.send mode admit), not as a chip for the human (mockup).
             options = [{"label": "auto (select declared mode)", "value": "auto"}] + [
                 {"label": mode_label(m, modes[m]), "value": m} for m in modes if m not in ("start", "admit")]
-            rows.append({"type": "composer", "id": "compose", "pin": "bottom", "text": "Message " + name,
+            rows.append({"type": "composer", "id": self.composer_row_id(r, inventory_epoch), "pin": "bottom", "text": "Message " + name,
                          "command": "agents.compose", "args": {"resource": rid, "caps_rev": caps(r).get("rev"),
-                                                                   "inventory_rev": self.invocation_inventory(r)[0],
-                                                                   "inventory_epoch": self.invocation_inventory(r)[3]},
+                                                                   "inventory_rev": inventory_rev,
+                                                                   "inventory_epoch": inventory_epoch},
                          "placeholder": f"Message {name}…", "rows": COMPOSER_ROWS, "max_bytes": 65536, "submit": "Enter",
                          "autofocus": True, "clear_on_submit": True, "requires": ["composer"], "send_button": False,  # Enter sends (the human, relay-11)
                          # One input-settings button (the human, relay-11): the delivery mode now, more input options later.
@@ -1498,8 +1511,8 @@ class Agents:
                                       {"type": "button", **gear}],
                          "fallback": {"text": f"Message {name}…", "command": "agents.compose",
                                       "args": {"resource": rid, "mode": "auto", "caps_rev": caps(r).get("rev"),
-                                               "inventory_rev": self.invocation_inventory(r)[0],
-                                               "inventory_epoch": self.invocation_inventory(r)[3]}, "input": "Message", "multiline": True}})
+                                               "inventory_rev": inventory_rev,
+                                               "inventory_epoch": inventory_epoch}, "input": "Message", "multiline": True}})
         # Clients without composer buttons (or a pane with no message box) get the ⚙ as a one-chip row at the bottom.
         rows.append({"type": "chips", "id": "gear", "pin": "bottom", "text": "Pane options", "chips": [gear],
                      **({"requires_absent": ["composer_buttons"]} if composing else {})})

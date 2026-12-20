@@ -21,7 +21,7 @@ class SendQueueTests(unittest.TestCase):
     feed = pane.AgentPane.feed
 
     def args(self, text='private queue fixture', **extra):
-        row = next(r for r in self.agents.bottom_rows(self.resource) if r.get('id') == 'compose')
+        row = next(r for r in self.agents.bottom_rows(self.resource) if r.get('type') == 'composer')
         return dict(row['args'], text=text, mode='auto', **extra)
 
     def queue(self):
@@ -291,7 +291,7 @@ class SendQueueTests(unittest.TestCase):
         self.assertFalse(any(m == 'resource.invoke' for m, _ in self.core.calls))
 
     def test_composer_explicitly_opts_into_clear_on_submit(self):
-        row = next(r for r in self.agents.bottom_rows(self.resource) if r.get('id') == 'compose')
+        row = next(r for r in self.agents.bottom_rows(self.resource) if r.get('type') == 'composer')
         self.assertTrue(row['clear_on_submit'])
 
 

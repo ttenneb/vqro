@@ -188,7 +188,7 @@
     },
     {
       "type": "composer",
-      "id": "compose",
+      "id": "compose:ec4138c91931b6d8249639de8fe757c788260c0efccc29bb144813ecb45cdd25",
       "pin": "bottom",
       "text": "Message Pi",
       "command": "agents.compose",

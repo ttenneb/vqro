@@ -989,7 +989,7 @@ class AgentPane(unittest.TestCase):
 
     def compose_submit(self, text, mode='auto', **extra):
         r = self.core.resources['r2']
-        row = next(row for row in self.agents.bottom_rows(r) if row.get('id') == 'compose')
+        row = next(row for row in self.agents.bottom_rows(r) if row.get('type') == 'composer')
         self.assertEqual(row['command'], 'agents.compose')
         return self.agents.compose(dict(row['args'], text=text, mode=mode, **extra))
 
@@ -1066,7 +1066,7 @@ class AgentPane(unittest.TestCase):
             'commands': [{'name': 'review'}, {'name': 'skill:review'}],
             'caps': {'rev': 1, 'agent.send': {'modes': {'start': {}, 'settle': {}}}, 'agent.command': {}}}
         self.feed(snapshot({('startup', 'current'): {'prompts': [{'name': 'template'}]}}))
-        row = next(row for row in self.agents.bottom_rows(r) if row.get('id') == 'compose')
+        row = next(row for row in self.agents.bottom_rows(r) if row.get('type') == 'composer')
         draft = dict(row['args'], mode='auto', text='/review go')
         for mode in ('settle', 'boundary', 'admit', 'preempt', None):
             with self.assertRaises(VqroError):
@@ -1101,7 +1101,7 @@ class AgentPane(unittest.TestCase):
             'commands': [{'name': 'review'}], 'caps': {'rev': 1,
             'agent.send': {'modes': {'start': {}}}, 'agent.command': {}}}
         self.feed(snapshot({('startup', 'current'): {'skills': [{'name': 'display-only'}]}}))
-        row = next(row for row in self.agents.bottom_rows(r) if row.get('id') == 'compose')
+        row = next(row for row in self.agents.bottom_rows(r) if row.get('type') == 'composer')
         self.core.calls.clear()
         return r, dict(row['args'], mode='auto', text='/review notes')
 
