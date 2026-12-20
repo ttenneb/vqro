@@ -37,9 +37,19 @@ a bare exit 72 cannot distinguish a protocol failure from Pi's own exit 72.
 The Pi codec now opts into bounded discard-to-LF recovery in the shared process reader. The Rust reader retains
 at most 1 MiB per native record, then discards the entire oversized record without parsing its payload. Python's
 bridge does the same at its existing 4 MiB default (configurable `response_bytes`). Neither raises the cap, retries,
-replays input, reconstructs a truncated native reply, nor terminates Pi solely for record size. Discard/count state
+replays input or reconstructs a truncated native reply. **After startup, the bridge never exits on frame size;
+at startup, missing verified account/metadata evidence (including an oversized first state reply) still stops the
+Rust bridge with exit 75 and a plain reason.** Discard/count state
 survives the Rust reader's existing child-exit select cancellation. EOF inside a discarded record is still a
 truncated frame; a child that never finishes the line can leave observations unavailable, not cause unbounded retention.
+
+The startup guard is deliberately unchanged: the account or startup information must be verified before an
+endpoint is registered. The terminal explicitly identifies this bridge-generated exit 75; it is not protocol 72,
+a native exit 75, or evidence of a signal. A hold-alive/unconfirmed startup path or separately bounded essential
+metadata projection is follow-up work, not included here, and must never bypass account verification.
+`tests/pi_bridge_exit.rs::oversized_first_state_still_refuses_unverified_startup_with_plain_exit_75` covers this
+exception. Python's legacy bridge program likewise still requires accepted startup metadata before publication;
+its client framing recovery does not waive that prerequisite or adopt Rust's exit-code namespace.
 
 The adapter emits a bounded transcript warning with the omitted record's byte count and limit. Because the
 payload was not parsed, it honestly says message/tool/turn metadata may be missing, not a guessed record type.

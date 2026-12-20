@@ -70,6 +70,7 @@ pub async fn finish(native: &Native, failures: &Failures, startup_unconfirmed: b
         "native_stdout_eof"=>eprintln!("Pi bridge stopped: Pi closed its output while still running; this is a bridge-generated exit code."),
         "native_nonzero"=>eprintln!("Pi itself exited unsuccessfully; its numeric exit is reported below, not a bridge protocol failure."),
         "native_signal"=>eprintln!("Pi itself was terminated by a signal; the bridge reports code 71."),
+        "startup_unconfirmed"=>eprintln!("Pi bridge stopped before startup: the native account or startup information could not be verified; no agent endpoint was registered (bridge exit 75)."),
         _=>{}
     }
     eprintln!("Pi bridge exit: classification={class} native_exit={native_code} phase={phase}");

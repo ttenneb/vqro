@@ -97,7 +97,10 @@ Oversized records are discarded through LF without retaining/parsing the remaini
 unknown and facts/transcript are marked incomplete, never synthetically settled. An omitted response (or
 unclassifiable envelope) resolves retained requests as indeterminate and releases prompt preflight, never by
 guessing a response id or fabricating an ACK. Known non-response envelopes leave pending calls alone.
-Size alone never terminates Pi. EOF before LF is still truncation.
+After startup, the bridge never exits on frame size. Startup still requires accepted metadata before publication;
+framing recovery does not bypass that guard. The Rust bridge similarly keeps its verified account/metadata
+startup guard: missing evidence (including an oversized first state reply) stops it with exit 75 and a plain reason.
+A hold-alive/unconfirmed startup path is follow-up work, not implemented here. EOF before LF is still truncation.
 Stdin records serialize under a lock and honor `drain()` backpressure. A drain
 timeout fails the write side closed: repeated deadlines cannot accumulate an unbounded transport buffer.
 Journal overflow evicts old events with an explicit cursor gap, but current facts continue to update.

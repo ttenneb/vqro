@@ -54,7 +54,7 @@ class Transcript:
             self.lost = True
             self.append(f"One native Pi record ({event.get('bytes', 0)} bytes) was omitted because it exceeds the "
                         f"{event.get('limit', 0)}-byte display transport limit. Its message, tool result or turn metadata "
-                        "is not shown here; see Pi. The bridge is still running.", 'warn')
+                        "is not shown here; see Pi. No input was replayed.", 'warn')
         elif kind == "message_start" and event.get("message", {}).get("role") == "assistant":
             self.partial = ""
         elif kind == "message_update":

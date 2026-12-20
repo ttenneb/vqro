@@ -26,6 +26,17 @@ async fn oversized_agent_end_is_not_bridge_exit_72() {
 }
 
 #[tokio::test]
+async fn oversized_first_state_still_refuses_unverified_startup_with_plain_exit_75() {
+    let output=bridge("oversized-state").await;
+    let text=String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(),Some(75),"{text}");
+    assert!(text.contains("classification=startup_unconfirmed"),"{text}");
+    assert!(text.contains("the native account or startup information could not be verified"),"{text}");
+    assert!(text.contains("no agent endpoint was registered"),"{text}");
+    assert!(!text.contains("classification=native_protocol"));
+}
+
+#[tokio::test]
 async fn native_exit_23_after_completed_turn_is_not_bridge_success() {
     let output = bridge("exit23").await;
     assert_eq!(output.status.code(), Some(23), "{}", String::from_utf8_lossy(&output.stderr));

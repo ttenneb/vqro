@@ -585,7 +585,7 @@ impl Agent {
                     self.run=None;self.current_assistant=None;self.native_draft=None;self.invalidate_queue();self.invalidate_usage();
                     self.position+=1;let id=self.next("notice");
                     let mut value=json!({"position":self.position,"severity":"warn","text":format!(
-                        "One native Pi record ({} bytes) was omitted because it exceeds the {}-byte display transport limit. Its message, tool result or turn metadata is not shown here; see Pi. The bridge is still running.",
+                        "One native Pi record ({} bytes) was omitted because it exceeds the {}-byte display transport limit. Its message, tool result or turn metadata is not shown here; see Pi. No input was replayed.",
                         record["bytes"].as_u64().unwrap_or(0),record["limit"].as_u64().unwrap_or(0))});
                     // Reuse relay-74's encoded-envelope-aware notice fitter, not a second display limit.
                     content::fit_text(&mut value,"Notice",ENTITY_BYTES);self.store("notice",&id,value,true);

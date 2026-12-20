@@ -20,8 +20,13 @@ if mode == 'early23':
 for line in sys.stdin:
     command = json.loads(line)
     if command['type'] == 'get_state':
+        data = {'sessionId': 'private-fixture'}
+        if mode == 'oversized-state':
+            data['extra'] = 'x' * 1200000
         print(json.dumps({'type': 'response', 'id': command['id'], 'command': 'get_state',
-                          'success': True, 'data': {'sessionId': 'private-fixture'}}), flush=True)
+                          'success': True, 'data': data}), flush=True)
+        if mode == 'oversized-state':
+            sys.stdin.read()  # startup verification refuses; the bridge owns teardown
     elif command['type'] == 'get_commands':
         # A completed native turn is not evidence of a clean process exit.
         for event in ({'type': 'agent_start'}, {'type': 'message_end', 'message': {
