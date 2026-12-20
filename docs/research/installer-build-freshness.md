@@ -8,8 +8,13 @@ verified to have compiled and installed the correct images.
 
 `full_install.build_release` now runs `cargo clean --release --workspace` before the ordinary release build.
 Only workspace-member release artifacts are discarded; dependency artifacts and debug builds remain cached.
-A cleanup/build failure stops before staging or publishing an installed byte. No compiler-log heuristic, extra
-receipt protocol, package list or source-timestamp rewriting is needed.
+Cargo metadata resolves the real `target_directory`, including config files and source-relative environment
+settings. That root is pinned for clean and build. As in the Windows installer, Cargo's typed compiler-artifact
+messages select the actual executable directory, including a configured target-triple leaf; hashing, packaging
+and publication all use it. Every requested binary must be newly built, workspace-owned, correctly named and
+inside one target/profile directory. Missing, stale, mismatched or ambiguous artifacts refuse before publication.
+A metadata/cleanup/build failure stops before staging or publishing an installed byte. No compiler-log heuristic,
+extra receipt protocol, package list or source-timestamp rewriting is needed.
 
 ## Regression evidence
 
@@ -19,6 +24,10 @@ shared target. The historical plain-build implementation installs `BASE BASE hel
 of the requested `CANDIDATE CANDIDATE helper cached dependency` (RED). Workspace cleanup makes the real atomic
 publishing helper install the candidate output (GREEN), while the external dependency archive retains exactly its
 bytes and modification time. Separate guards cover cleanup refusal and full-install call ordering before publish.
+A second real-Cargo control leaves an `OLD` executable in the default target while building `NEW` under a
+configured target directory, both with and without an explicit host target triple. Production artifact selection
+and the real atomic publisher must select `NEW`, not that still-existing `OLD` executable. A relative
+`CARGO_TARGET_DIR` override is also resolved against the source root, not the installer's process directory.
 All subprocess environments are explicit, model-free and private.
 
 The existing `scripts/test-extension-release.py` private real-installer/TUI fixture also passes. Its copied inputs

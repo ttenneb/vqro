@@ -252,20 +252,43 @@ def start_core(r, binary, physical, endpoint, effects):
     raise r.Refused('new core did not become ready; inspect install-core.log; no qualification written')
 
 
-def build_release(root):
-    # Another checkout can be older than this shared target's last build. Cargo's
-    # timestamp fingerprints can then reuse that checkout's executables while Git
-    # attribution names this source. Rebuild our workspace, retaining dependencies.
-    subprocess.run(['cargo', 'clean', '--release', '--workspace'], cwd=root, check=True)
-    subprocess.run(['cargo', 'build', '--release'], cwd=root, check=True)
+def build_release(root, names):
+    # Let Cargo resolve its configuration hierarchy and relative environment paths.
+    # Pin that root for both operations, then use this build's artifact paths (as
+    # the Windows installer does), including any configured target-triple leaf.
+    # Rebuild workspace release artifacts so older checkouts cannot reuse stale bytes.
+    metadata = json.loads(subprocess.check_output(
+        ['cargo', 'metadata', '--format-version', '1', '--no-deps'], cwd=root))
+    target = Path(metadata['target_directory']).resolve()
+    members = set(metadata['workspace_members'])
+    subprocess.run(['cargo', 'clean', '--release', '--workspace', '--target-dir', str(target)], cwd=root, check=True)
+    built = subprocess.run(['cargo', 'build', '--release', '--target-dir', str(target), '--message-format=json-render-diagnostics'],
+                           cwd=root, check=True, stdout=subprocess.PIPE, text=True)
+    artifacts = {}
+    for line in built.stdout.splitlines():
+        row = json.loads(line)
+        name = row.get('target', {}).get('name')
+        if row.get('reason') != 'compiler-artifact' or name not in names or not row.get('executable'):
+            continue  # A library can legitimately share its binary's target name.
+        if (name in artifacts or row.get('package_id') not in members or row['target'].get('kind') != ['bin']
+                or row.get('profile', {}).get('test') or row.get('fresh') is not False):
+            raise ValueError(f'build reported an unexpected, stale or duplicate binary: {name}')
+        executable = Path(row['executable']).resolve()
+        if executable.name != name or not executable.is_relative_to(target) or not executable.is_file():
+            raise ValueError(f'build artifact does not match {name} inside the selected target: {executable}')
+        artifacts[name] = executable
+    if set(artifacts) != set(names):
+        raise ValueError('build did not report every installed binary: ' + ', '.join(sorted(set(names) - artifacts.keys())))
+    directories = {path.parent for path in artifacts.values()}
+    if len(directories) != 1:
+        raise ValueError('installed binaries span multiple target/profile directories; nothing installed')
+    return directories.pop()
 
 
 def run(r, root, installed, bin_dir, endpoint):
     commit, qualified = source_identity(r, root)
     prior_agent_assets = restart_offer.snapshot(installed_tree(r, installed), bin_dir)
-    build_release(root)
-    target = Path(os.environ.get('CARGO_TARGET_DIR', root / 'target')) / 'release'
-    target = target.absolute()
+    target = build_release(root, r.BINS)
     expected_binaries = r.binary_hashes(target)
     installed.parent.mkdir(parents=True, exist_ok=True)
     closures = installed.parent / 'extension-releases'

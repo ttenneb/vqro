@@ -66,7 +66,16 @@ def main():
         shutil.copy2(args.binary_dir / name, target / name)
     tools = root / 'tools'
     tools.mkdir()
-    (tools / 'cargo').write_text('#!/bin/sh\nexit 0\n')
+    (tools / 'cargo').write_text(
+        '#!' + sys.executable + '\nimport json, os, sys\nfrom pathlib import Path\n'
+        'target = Path(os.environ["CARGO_TARGET_DIR"]).resolve()\n'
+        'if sys.argv[1] == "metadata":\n'
+        ' print(json.dumps({"target_directory":str(target),"workspace_members":["fixture-owned"]}))\n'
+        'elif sys.argv[1] == "build":\n'
+        f' for name in {release.BINS!r}:\n'
+        '  print(json.dumps({"reason":"compiler-artifact","package_id":"fixture-owned","fresh":False,'
+        '"target":{"name":name,"kind":["bin"]},"profile":{"test":False},'
+        '"executable":str(target/"release"/name)}))\n')
     (tools / 'cargo').chmod(0o755)
     for command in (('init', '-q'), ('config', 'user.name', 'Private release fixture'),
                     ('config', 'user.email', 'fixture@example.invalid')):
