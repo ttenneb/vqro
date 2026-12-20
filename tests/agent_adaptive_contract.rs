@@ -43,6 +43,5 @@ fn standalone_defaults_change_does_not_change_an_explicit_stack_profile() {
     assert_eq!(standalone.axes["tools"], "show");
     assert_eq!(standalone.axes["thinking"], "show");
     assert!(!standalone.axes.contains_key("history"));
-    assert_eq!(standalone.axes["history"], "hide");
     assert_eq!(resolve(&panel, &bindings, &records, 80, 20), before);
 }
