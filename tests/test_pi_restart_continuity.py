@@ -299,6 +299,74 @@ class PiContinuityPipelineTests(unittest.TestCase):
         self.assertEqual(self.ext.value('view/pane')['resource'], 'r1')
         self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
 
+    def test_lost_claim_final_card_opens_running_agent_without_dispatch_on_both_finish_routes(self):
+        from agent_restart import AgentRestarts
+        for route in ('host', 'fresh-reservation'):
+            with self.subTest(route=route):
+                self.setUp()
+                call, apply = self.ext.call, self.ext.apply
+                bindings = []
+                lost = False
+                def lose_claim(method, args):
+                    nonlocal lost
+                    answer = call(method, args)
+                    if method == 'operational.apply' and args.get('note') == 'pi: claim exact restart presentation dispatch' and not lost:
+                        lost = True
+                        raise VqroError('claim committed; reply lost', 'timeout')
+                    return answer
+                def bind(ops, note, **kwargs):
+                    if note == 'pi: exact-session restart in original pane':
+                        bindings.append(copy.deepcopy(ops))
+                    return apply(ops, note, **kwargs)
+                self.ext.call, self.ext.apply = lose_claim, bind
+                first = self.execute(self.prepare()['ticket'])
+                self.assertEqual(first['state'], 'restarted')
+                self.assertTrue(first['reconnection_unconfirmed'])
+                self.assertFalse(first['bound'])
+                if route == 'fresh-reservation':
+                    self.flow = PiRestarts(self.pi)
+                result = self.flow.finish({'host':first['host']} if route == 'host'
+                    else {'reservation':first['notices']['reservation']})
+                self.assertEqual(result['state'], 'restarted')
+                self.assertTrue(result['reconnection_unconfirmed'])
+                self.assertEqual(result['running_agent'], 'r2')
+                self.assertFalse(result['bound'])
+                self.assertEqual(bindings, [])
+                self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
+                agents = AgentRestarts(self.ext, asynchronous=False)
+                row = dict(result, label='r1', inbox={})
+                agents.jobs['claim-job'] = {'job':'claim-job','state':'confirmed',
+                    'owner':copy.deepcopy(self.ext.entries['doc/principals/owner']),'agents':[row]}
+                card = agents.pending_panel('r1')
+                self.assertIn('running', str(card))
+                self.assertIn('not confirmed', str(card))
+                self.assertNotIn('failed', str(card))
+                self.assertNotIn('claim', str(card))
+                actions = [item for item in card['items'] if item.get('command')]
+                self.assertEqual(actions, [{'text':'Open running agent','command':'agents.show','args':{'resource':'r2'}}])
+                agents.publish('claim-job')
+                self.assertNotIn('failed', str(self.ext.live['agents-restart-report']))
+                agents.publish_details('claim-job')
+                self.assertIn('claim', str(self.ext.live['agents-restart-details']))
+
+    def test_committed_binding_host_finish_reads_back_without_another_write(self):
+        apply = self.ext.apply
+        bindings = []
+        def lose_binding(ops, note, **kwargs):
+            answer = apply(ops, note, **kwargs)
+            if note == 'pi: exact-session restart in original pane':
+                bindings.append(copy.deepcopy(ops))
+                raise VqroError('binding committed; reply lost', 'timeout')
+            return answer
+        self.ext.apply = lose_binding
+        first = self.execute(self.prepare()['ticket'])
+        finished = self.flow.finish({'host':first['host']})
+        self.assertTrue(finished['bound'])
+        self.assertEqual(finished['state'], 'restarted')
+        self.assertFalse(finished.get('reconnection_unconfirmed'))
+        self.assertEqual(len(bindings), 1)
+        self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
+
     def test_busy_reservation_finish_keeps_ui_recovery_until_idle(self):
         from agent_restart import AgentRestarts
         self.delayed = True
