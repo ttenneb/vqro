@@ -22,7 +22,12 @@ shared launch function's immediate observed spawn reply reaches the witness hook
 receipt instead of falsely attributing the old launch to the clicking owner. Exact native history-file/session,
 account/model/thinking readback precedes activation. Explicit recovery reads the journal and already recorded
 witness, then repeats only readback/lineage/original-pane CAS; it cannot stop, respawn, guess a missing witness or
-override a newer human pane binding.
+override a newer human pane binding. Both legacy restart routes compose these same protected boundaries:
+live-owner intent precedes watch arming, publication/human authorization survives ticket refresh, and agents
+remains the honest native stop actor while Pi writes metadata and immediate witnesses. Weaker idle disclosure
+stays visible; revocation at the physical stop cut cancels without carrying any relationship. Recovery of compact
+cancelled audit is inspection-only. In-lifetime finish never repeats an uncertain placement; fresh-launcher
+recovery reports prior unplaced-pane effects as unconfirmed/not replayed rather than guessing a new placement.
 
 ## Pending fixed notices, not a new queue
 
@@ -69,6 +74,9 @@ unsupported.
   reclaim positively ended chains and preserve live associations, uncertain stops and each fixed-message reference.
 - `tests/test_pi_restart_continuity.py`: real Pi/coordinator composition, post-stop/readback failures, immediate
   witness ACK loss, delayed explicit finish and protected recovery after Pi lifetime loss without native replay.
+- `tests/test_pi_restart_legacy_notice_composition.py`: actual Pi/admission/coordinator composition for both legacy
+  routes, exact original receipt preservation, honest stop actor, authorization-before-arm and ticket refresh,
+  physical-cut revocation carrying nothing, compact no-effect recovery and non-replaying unplaced recovery.
 - `tests/test_notice_restart_pipeline.py`: actual notifier/coordinator live transition, held parent, one preserved
   fixed intent, fresh successor baseline and exactly one native send.
 - `tests/test_agent_notices_auto.py`, `test_agent_restart.py`, `test_agent_restart_inbox.py`: stable Off before

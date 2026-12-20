@@ -697,6 +697,12 @@ operation-cache lookup. Record/intent ids are references, not grants.
   listing; it never prevents coordinator bootstrap, ordinary inbox use or unrelated new reservations. Its
   dependent arms cannot reactivate. Immutable originals remain readable until ordinary positive-retirement cleanup.
 
+Both legacy restart routes use these same exact owner/reservation/witness/readback boundaries, without upgrading
+their weaker idle evidence. Live-owner protected intent precedes arming; native stop actor stays agents while Pi
+writes only metadata/witnesses. A disarmed or aborted legacy restart carries nothing. Recovery of compact
+cancelled audit only reports the protected final outcome. Uncertain unplaced-pane attempts never repeat during
+finish; fresh-launcher recovery reports prior placement as unconfirmed/not replayed rather than guessing it.
+
 Effective receipt queries resolve each endpoint only through hops whitelisting that exact original receipt/role.
 The physical source association also lets a genuinely authenticated original agent launcher register a **new**
 launch against its current attested endpoint; ordinary restore documents cannot supply the association or initiator.

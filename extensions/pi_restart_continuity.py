@@ -96,6 +96,12 @@ class PiRestartContinuity:
         owner = self.flow.owner()
         reservation = args['reservation']
         record = self.get(reservation=reservation)
+        if record.get('state') == 'cancelled':
+            # Compact final audit has no executable source pin. Its protected
+            # cancelled state is inspection-only, not a new native action.
+            return {'state':'skipped','resource':record.get('source_id') or (record.get('source') or {}).get('id'),
+                    'stop_requested':False,'notices':{'state':'cancelled','reservation':reservation},
+                    'reason':'Protected no-effect restart was already cancelled; nothing replayed.'}
         descriptor = record['source']
         key = 'operational/pi-restart/attempts/' + hashlib.sha256(json.dumps(
             [descriptor[name] for name in ('id','provider','instance','incarnation')], sort_keys=True).encode()).hexdigest()
@@ -146,6 +152,12 @@ class PiRestartContinuity:
         result = {'state':'failed','resource':expected['id'],'view':view,'host':host,'agent':live[0]['id'],
                   'stopped':True,'resumed':False,'bound':already_bound,'path':journal.get('path','observed prior restart'),
                   'old_exit_evidence':'protected local spawn witness after the original exit gate'}
+        if journal.get('open_pane'):
+            from pi_restart import NOTICE
+            # The previous launcher may have attempted placement before losing
+            # its reply. Recover binding/readback, never repeat that UI effect.
+            result.update(pane_placement='unconfirmed', notice=NOTICE +
+                          ' Previous pane placement is unconfirmed and not replayed; inspect the bound agent view.')
         try:
             self.flow.complete(plan, source, {'outcome':'observed','host':host,'agent':live[0]['id'],'ready':True}, result)
             result['account'] = journal.get('account_label', 'see verified public account binding')

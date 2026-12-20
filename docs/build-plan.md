@@ -1333,3 +1333,7 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   and uncertain reservations retain authority. RED controls separate each leak;600 cancellations, historical reload,
   chain retirement and every fixed-message reference are covered. Wider1470 tests pass (one explicit skip); these
   source fixes still require clean-pin qualification and independent review, not an install promise.
+- Rebased onto relay-95 main299af636. Both weaker legacy routes retain exact protected owner/reservation/witness/
+  readback boundaries and honest agents stop attribution. Direct arming records owner intent first; cancelled
+  compact audit and fresh/unplaced recovery never replay effects. Focused composition/manifest controls128 PASS;
+  wider tests, parent-named quick lane and one combined P1-P3/composition/resolution review remain pending.

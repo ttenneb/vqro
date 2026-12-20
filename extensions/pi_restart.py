@@ -179,6 +179,9 @@ class PiRestarts:
         self.owner()
         plan,source=self.current(args.get('ticket'))
         if plan['path']!=LEGACY_PATH: return {'state':'not needed'}
+        if not plan.get('continuity_intent'):
+            self.continuity.authorize({'ticket': args['ticket']})
+            plan,source=self.current(args['ticket'])
         seq=(facts(source).get('settled') or {}).get('seq',0)
         answer=self.ext.invoke('agents.restart.admission',{'action':'arm','resource':source['id'],
             'reservation':plan['reservation'],'identity':plan['source'],'after_seq':seq if type(seq) is int else 0})
@@ -200,7 +203,8 @@ class PiRestarts:
         plan,source=self.current(args.get('ticket'))
         if plan['path']!=LEGACY_PATH or not idle(source):
             raise VqroError('This per-agent confirmation requires the selected older agent to be reported idle.','conflict')
-        if not plan.get('legacy_armed'):self.arm({'ticket':args['ticket']})
+        if not plan.get('legacy_armed') or not plan.get('continuity_intent'):
+            self.arm({'ticket':args['ticket']})
         authority={'kind':'human_confirmation','principal':owner['value'],'at_ms':int(time.time()*1000),
                    'resource':source['id'],'core_epoch':self.ext.epoch,'identity':plan['source']}
         closed=self.ext.invoke('agents.restart.admission',{'resource':source['id'],'reservation':plan['reservation'],'human_confirmed':True})
@@ -338,8 +342,10 @@ class PiRestarts:
                       account=(plan['record'].get('account') or {}).get('account', 'shared native login'))
         if partial_setup:
             result.update(setup_confirmed=False, setup_notice=answer.get('notice'))
-        if 'testing_enabled' not in plan['record']:
-            result['notice'] = NOTICE + ' testing hooks not restored: original setting unknown.'
+        result.setdefault('notice', NOTICE)
+        testing_notice = ' testing hooks not restored: original setting unknown.'
+        if 'testing_enabled' not in plan['record'] and testing_notice not in result['notice']:
+            result['notice'] += testing_notice
         notice_error = None
         try:
             result['notices'] = self.continuity.attest(plan, resumed)

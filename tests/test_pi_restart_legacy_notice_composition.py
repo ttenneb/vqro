@@ -63,6 +63,20 @@ class LegacyNoticeComposition(unittest.TestCase):
                 self.assertEqual(journal['stop_actor'], 'extension:agents')
                 self.assertEqual(journal['authorization']['kind'], 'human_confirmation' if human else 'bridge_publication')
 
+    def test_owner_ticket_refresh_preserves_exact_legacy_authorization_in_journal(self):
+        plan = self.legacy()
+        self.authorize(plan, False)
+        # Exercise reauthorization after loss of only the local intent reference;
+        # the actual owner creates the replacement intent, never the worker.
+        self.flow.tickets[plan['ticket']].pop('continuity_intent')
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'restarted')
+        journal = next(iter(self.operational.values()))['value']
+        self.assertEqual(journal['authorization']['kind'], 'bridge_publication')
+        self.assertEqual(journal['authorization']['settlement']['seq'], 1)
+        self.assertEqual(journal['stop_actor'], 'extension:agents')
+        self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
+
     def test_direct_arm_records_live_owner_intent_before_arming_any_legacy_watch(self):
         plan = self.legacy()
         self.flow.arm({'ticket': plan['ticket']})
@@ -103,6 +117,7 @@ class LegacyNoticeComposition(unittest.TestCase):
         self.flow = PiRestarts(self.pi)
         recovered = self.flow.finish({'reservation': reservation})
         self.assertFalse(recovered['stop_requested'])
+        self.assertEqual(recovered['resource'], 'r1')
         self.assertEqual(recovered['notices']['state'], 'cancelled')
         self.assertFalse(any(name == 'fake.launch' for name, _ in self.ext.calls))
 
