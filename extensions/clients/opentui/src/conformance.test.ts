@@ -2,6 +2,7 @@
 // (tests/client_conformance.rs) and the Python model (tests/test_client_conformance.py) pass. `bun test`.
 import { expect, mock, test } from "bun:test";
 import { join } from "path";
+import { EventEmitter } from "node:events";
 import * as m from "./model";
 import "./stack.test";
 
@@ -514,7 +515,7 @@ test("shared input event sequences drive the real Stack guard and ordered input 
         case "handle-drag":mouse("down",true);break;
         case "window-resize":a.recheckCapture();break;
         case "enter-body":a.clientCommand("client.stack",{action:"enter",stack_id:"s",entry_id:"e"},{});break;
-        case "zoom-same-occurrence":a.clientCommand("client.zoom",{enabled:true,occurrence:{entries:[{stack_id:"s",stack_entry_id:"e"}],view:"t"}},{});break;
+        case "zoom-same-occurrence":a.clientCommand("client.zoom",{enabled:true,occurrence:{entries:[{stack_id:"s",stack_entry_id:"e"}],view:"t"}},{});draw();break;
         case "repaint":draw();break;
       }
       await term.queue;
@@ -578,7 +579,7 @@ test("O1 popup submission also requires its own painted active surface",async()=
   a.overlay={kind:"popup",view:"popup",width:60,ctx:{}};let calls=0;a.peer={closed:false,call:async()=>{calls++;return {};}} as any;
   a.composerCommand({panel:"@popup",action:"send"},{});expect(calls).toBe(0);expect(a.state("@popup").composers.get("c")!.editor.string()).toBe("retained");
   screen.overlays({drawText(){},fillRect(){}} as any,100,30);
-  a.composerCommand({panel:"@popup",action:"send"},{});expect(calls).toBe(1);
+  a.composerCommand({panel:"@popup",action:"send"},{});expect(calls,a.message).toBe(1);
 });
 
 test("O2 hidden nested tab controls cannot own the pinned heading or horizontal neighbors",async()=>{
@@ -654,6 +655,89 @@ test("O2 panel/popup page controls also stay inside their painted viewport",asyn
   mockRenderer();const {App,drawValue}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
   const area={x:10,y:5,w:12,h:8};drawValue(a,{drawText(){},fillRect(){}} as any,area,"@popup",{pages:[{title:"long popup page".repeat(20),items:[]},{title:"outside",items:[]}]},false);
   expect(a.hits.filter(hit=>hit.rect.w>0&&hit.rect.h>0).every(hit=>hit.rect.x>=area.x&&hit.rect.y>=area.y&&hit.rect.x+hit.rect.w<=area.x+area.w&&hit.rect.y+hit.rect.h<=area.y+area.h)).toBe(true);
+});
+
+test("T1 queued paste and key stop on hide/resize before repaint, and never resume after restoration",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const change of ["collapse","scroll","resize","hide-and-restore","overloaded-retry"])  {
+    const renderer:any=new EventEmitter();renderer.requestRender=()=>{};const screen=new Screen({} as any,{}),a=new App(renderer,screen,"unused");screen.app=a;
+    const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"a",title:"Terminal",size:{cells:6},node:{view:"t"}},{id:"b",title:"Panel",size:{cells:8},node:{view:"p"}}]};
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/t",{kind:"terminal",resource:"r"});a.ws.entries.set("view/p",{kind:"panel"});a.ws.resources.set("r",{state:"live",available:true});
+    const paint=()=>{const leaves:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:40,h:16},[],leaves);a.leaves=leaves;};paint();
+    const leaf=a.leaves[0],key=a.keyOf(leaf),calls:any[]=[];let release!:()=>void,entered!:()=>void;const held=new Promise<void>(resolve=>release=resolve),started=new Promise<void>(resolve=>entered=resolve);
+    const sleep=Bun.sleep;if(change==="overloaded-retry")(Bun as any).sleep=()=>{entered();return held;};
+    a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);if(calls.length===1){if(change==="overloaded-retry")throw Object.assign(new Error("refused overloaded"),{kind:"overloaded"});entered();await held;}return {};}} as any;
+    const term={view:key,resource:"r",stream:71,generation:0,resizing:false,inputBlocked:null,attaching:false,size:[leaf.inner.w,leaf.inner.h],queue:Promise.resolve(),r:{getScroll:()=>({offset:0}),encodePaste:(bytes:Uint8Array)=>bytes,encodeKey:()=>new Uint8Array([120])}};
+    (a.terminals as any).terms.set(key,term);try{a.terminals.paste(key,new Uint8Array(65537));await started;a.onKey({name:"x",sequence:"x"} as any);
+    if(change==="resize"){renderer.width=20;renderer.height=5;renderer.emit("resize",20,5);}
+    else {a.clientCommand("client.stack",{action:change==="scroll"?"scroll":"collapse",by:3,stack_id:"s",entry_id:"a"},{});if(change==="hide-and-restore"){paint();a.clientCommand("client.stack",{action:"expand",stack_id:"s",entry_id:"a"},{});paint();}}
+    release();await term.queue;expect(calls.length,change).toBe(1);expect(calls[0][0]).toBe("stream.input");
+    }finally{(Bun as any).sleep=sleep;}
+  }
+});
+
+test("T3 terminal resize needs dispatched plus actual current paint; refused/unknown/non-owner input stays stopped",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const outcome of ["dispatched","refused","unknown","stream-error","superseded"])  {
+    const renderer:any=new EventEmitter();renderer.requestRender=()=>{};const screen=new Screen({} as any,{}),a=new App(renderer,screen,"unused");screen.app=a;
+    const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"a",title:"Terminal",size:{cells:6},node:{view:"t"}}]};
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/t",{kind:"terminal",resource:"r"});a.ws.resources.set("r",{state:"live",available:true});
+    const paint=()=>{const leaves:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:40,h:16},[],leaves);a.leaves=leaves;};paint();
+    const key=a.keyOf(a.leaves[0]),manager:any=a.terminals,calls:any[]=[];let release!:(reply:any)=>void;const held=new Promise(resolve=>release=resolve);
+    let releaseNext!:(reply:any)=>void;const heldNext=new Promise(resolve=>releaseNext=resolve);
+    a.peer={closed:false,call:(method:string,args:any)=>{calls.push([method,args]);return method==="stream.resize"?(calls.filter(call=>call[0]==="stream.resize").length===1?held:heldNext):Promise.resolve({outcome:"dispatched"});}} as any;
+    const term:any={view:key,resource:"r",stream:71,generation:0,resizing:false,inputBlocked:null,attaching:false,size:[40,6],resizeVersion:0,paintedVersion:0,paintedToken:a.inputToken(a.leaves[0]),host:{visible:true},queue:Promise.resolve(),r:{width:40,height:6,getScroll:()=>({offset:0}),encodeKey:()=>new Uint8Array([120]),encodePaste:(bytes:Uint8Array)=>bytes,forwardMouse:(event:any)=>{manager.send(term,new Uint8Array([109]),false);event.preventDefault();}}};
+    manager.terms.set(key,term);manager.byStream.set(71,term);
+    const offer=async()=>{manager.key(key,{name:"x",sequence:"x"});manager.paste(key,new Uint8Array([112]));manager.mouse(key,{type:"down",preventDefault(){}});await term.queue;};
+    const pending=manager.resize(term,40,6);await offer();expect(calls.filter(call=>call[0]==="stream.input").length,outcome).toBe(0);
+    if(outcome==="superseded") {
+      const latest=manager.resize(term,40,6);release({outcome:"dispatched"});await pending;paint();renderer.emit("frame");await offer();expect(calls.filter(call=>call[0]==="stream.input").length,"old resize reply cannot qualify the latest assignment").toBe(0);
+      releaseNext({outcome:"dispatched"});await latest;
+    }else{release({outcome:outcome==="stream-error"?"dispatched":outcome});await pending;}
+    await offer();expect(calls.filter(call=>call[0]==="stream.input").length,`${outcome}: before paint`).toBe(0);
+    if(outcome==="stream-error")manager.onStream("stream.error",{stream:71,error:{message:"non-owner resize refused"}});
+    paint();renderer.emit("frame");await offer();expect(calls.filter(call=>call[0]==="stream.input").length,`${outcome}: painted`).toBe(outcome==="dispatched"||outcome==="superseded"?3:0);
+    if(outcome!=="dispatched"&&outcome!=="superseded")expect(term.inputBlocked).not.toBe(null);expect(calls.filter(call=>call[0]==="stream.resize").length).toBe(outcome==="superseded"?2:1);
+  }
+});
+
+test("T2 authored toolbar inputs survive reordering/omission, use latest args and retire Copy-only on ID replacement",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");withComposerViewport(a,Screen);
+  const row=(id:string,revision:number,prefill="")=>({id,type:"composer",command:"send",text:`Target ${id}`,prefill,args:{target:id,revision}}),optional={type:"text",text:"optional",compact:"omit"};
+  const publish=(toolbar:any[])=>a.ws.entries.set("view/p",{kind:"panel",adaptive:{below_rows:35},toolbar,items:[]});publish([optional,row("A",1),row("B",1)]);
+  for(const id of ["A","B"]){a.composerCommand({panel:"p",row:id,action:"focus"},{});a.state("p").composers.get(id)!.editor.insert(`draft ${id}`);}paintComposerViewport(a,Screen);
+  const state=a.state("p"),A=state.composers.get("A"),B=state.composers.get("B");publish([optional,row("B",2),row("A",2)]);a.reconcileComposers();
+  expect(state.composers.get("A")).toBe(A);expect(state.composers.get("B")).toBe(B);expect(A!.editor.string()).toBe("draft A");expect(B!.editor.string()).toBe("draft B");expect(a.closedDrafts).toEqual([]);
+  publish([optional,row("B",3),row("new-A",1,"publisher seed")]);a.reconcileComposers();a.composerCommand({panel:"p",row:"new-A",action:"focus"},{});
+  expect(state.composers.has("A")).toBe(false);expect(state.composers.get("new-A")!.editor.string()).toBe("");expect(a.closedDrafts.map(draft=>draft.text)).toEqual(["draft A"]);expect(B!.editor.string()).toBe("draft B");
+  const calls:any[]=[];a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
+  a.composerCommand({panel:"p",row:"B",action:"focus"},{});a.composerCommand({panel:"p",row:"B",action:"send"},{});
+  expect(calls.length,a.message).toBe(1);expect(calls[0][1].args).toMatchObject({target:"B",revision:3,text:"draft B"});
+  a.composerCommand({action:"closed"},{});expect(a.overlay?.kind).toBe("menu");if(a.overlay?.kind==="menu")expect(a.overlay.items.every(item=>item.command==="client.copy"||item.args.action==="forget_closed")).toBe(true);
+});
+
+test("T4 one-leaf split/tab/nested-Stack titles remain structural, never synthesized leaf occurrences",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const node of [{split:"h",children:[{view:"p"}]},{tabs:[{title:"Only",node:{view:"p"}}]},{presentation:"stack",id:"inner",title:"Inner",tabs:[{id:"only",title:"Only",size:{cells:4},node:{view:"p"}}]}]) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    const root={presentation:"stack",id:"outer",title:"Outer",tabs:[{id:"group",title:"Structural",size:{cells:10},node}]};
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/p",{kind:"panel",resource:"r"});
+    const out:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:60,h:24},[],out);a.leaves=out;expect(out.length).toBe(1);
+    const ctx=a.stackContext("outer","group");expect(ctx.occurrence).toBe(null);expect(ctx.path).toEqual([0]);expect(ctx.view).toBe(null);expect(ctx.resource).toBe(null);expect(ctx.kind).toBe(null);
+    a.clientCommand("client.zoom",{},ctx);expect(a.zoomed).toBe(null);a.titleFocus={stackId:"outer",entryId:"group"};expect(a.prefixRows().some(row=>row.binding.args?.action==="zoom")).toBe(false);
+  }
+});
+
+test("T7 narrow long-name Stack headings reserve publisher status text before fitting names",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const columns of [16,24,40]) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"e",title:"N".repeat(300),size:{cells:4},node:{view:"p"}}]};
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/p",{kind:"panel",title_right:"● needs answer",title_right_style:"warn"});
+    const paint:any[]=[];(screen as any).walk({drawText(text:string,x:number,y:number,fg:any){paint.push({text,x,y,fg});},fillRect(){}} as any,root,{x:0,y:0,w:columns,h:12},[],[]);
+    const status=paint.find(call=>call.text==="needs answer");expect(status,`${columns} cols`).not.toBe(undefined);expect(status.fg).toBe(a.pal.color("dim"));expect(status.x+12<=columns).toBe(true);
+    expect(paint.filter(call=>call.text==="●").length).toBe(1);expect(paint.find(call=>call.text==="●").fg).toBe(a.pal.color("warn"));
+  }
 });
 
 test("split renderer applies fixed-cell geometry on both axes", async () => {

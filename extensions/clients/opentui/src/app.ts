@@ -15,7 +15,7 @@ export const PROFILES = ["base", "keys", "terminal"];
 const KINDS = ["panel", "terminal"];
 
 export interface Rect { x: number; y: number; w: number; h: number }
-export interface Leaf { view: string; rect: Rect; inner: Rect; path: number[]; key?:string; clip?:Rect; title?:Rect; label?:Rect; chain?:string[]; profiles?:Json[]; stackId?:string; entryId?:string; plain?:boolean }
+export interface Leaf { view: string; rect: Rect; inner: Rect; path: number[]; key?:string; clip?:Rect; title?:Rect; label?:Rect; chain?:string[]; profiles?:Json[]; stackId?:string; entryId?:string; plain?:boolean; paintToken?:string }
 interface WalkContext {chain:string[];leafPath:number[];clip:Rect;profiles:Json[];title?:Rect;label?:Rect;stackId?:string;entryId?:string;plain?:boolean}
 interface StackFrame { node:Json; path:number[]; rect:Rect; clip:Rect; outerClip:Rect; list:Rect; entries:Json[]; geometry:ReturnType<typeof stack.allocate>; state:stack.Local }
 interface StackHandle {rect:Rect; stackId:string; entryId:string; rows:number}
@@ -116,6 +116,7 @@ export class App {
       if(this.revealCursor<occurrence.entries.length) {
         const entry=occurrence.entries[this.revealCursor],frame=this.stacks.get(entry.stack_id),index=frame?.entries.findIndex(item=>item.id===entry.stack_entry_id)??-1;
         if(!frame||index<0){this.message="Reveal target has no active Stack viewport; choose its tab first";this.pendingReveal=null;this.pendingFocus=null;return;}
+        this.invalidateStackInput(entry.stack_id);
         frame.state.expanded.set(entry.stack_entry_id,true);frame.state.focused=entry.stack_entry_id;
         frame.state.anchor={id:entry.stack_entry_id,offset:0};frame.state.scroll=frame.geometry.title_rows[index];
         this.revealCursor++;this.redraw();return; // Repaint this ancestor before using descendant geometry.
@@ -128,7 +129,7 @@ export class App {
         if(top<frame.list.y)to+=top-frame.list.y;
         else if(bottom>frame.list.y+frame.list.h)to+=bottom-top<=frame.list.h?bottom-frame.list.y-frame.list.h:top-frame.list.y;
         to=Math.max(0,Math.min(frame.geometry.max_scroll,to));
-        if(to!==frame.state.scroll){stack.scrollTo(frame.state,frame.entries,frame.geometry,to);this.redraw();return;}
+        if(to!==frame.state.scroll){this.invalidateStackInput(entry.stack_id);stack.scrollTo(frame.state,frame.entries,frame.geometry,to);this.redraw();return;}
       }
       this.pendingReveal=null;this.revealCursor=0;
       // Every ancestor and the final target rectangle now come from a settled frame. Focus may follow.
@@ -150,10 +151,20 @@ export class App {
   inputWarning:string|null=null;
   terminalAssignment:string|null=null;
   rowSurfaces = new Map<string,Map<string,Rect>>();
-  paintedPanels=new Map<string,{area:Rect;owner:string|null;value:Json}>();
+  paintedPanels=new Map<string,{area:Rect;owner:string|null;value:Json;token:string}>();
   paintedLeaves=new Map<string,Leaf>();
+  private inputEpoch=0;
+  private inputVersions=new Map<string,number>();
+  invalidateInput(key?:string) {if(key)this.inputVersions.set(key,(this.inputVersions.get(key)??0)+1);else this.inputEpoch++;}
+  invalidateStackInput(id:string) {this.invalidateInput(JSON.stringify([this.win.shown(this.ws),id]));}
+  forgetInput(key:string) {this.inputVersions.delete(`view:${key}`);}
+  inputToken(leaf:Pick<Leaf,"view"|"chain"|"key">):string {
+    const layout=this.win.shown(this.ws),view=this.shownView(leaf.view)??leaf.view;
+    return JSON.stringify([this.inputEpoch,layout,this.ws.versions.get(`layout/${layout}`)??0,this.zoomed,view,this.ws.entries.get(`view/${view}`)?.resource??null,
+      this.inputVersions.get(`view:${leaf.key??leaf.view}`)??0,(leaf.chain??[]).filter((_,i)=>i%2===0).map(id=>this.inputVersions.get(JSON.stringify([layout,id]))??0)]);
+  }
   keyOf(leaf:Leaf) {return leaf.key ?? leaf.view;}
-  viewForKey(key:string) {return this.leaves.find(l=>this.keyOf(l)===key)?.view ?? this.declaredOccurrenceView(key) ?? key;}
+  viewForKey(key:string) {return key==="@popup"?(this.overlay?.kind==="popup"?this.overlay.view:this.under?.kind==="popup"?this.under.view:key):this.leaves.find(l=>this.keyOf(l)===key)?.view ?? this.declaredOccurrenceView(key) ?? key;}
   /** Resolve hidden occurrences against declarations, not visible indices or resource IDs. */
   declaredOccurrenceView(key:string):string|null {
     if(!key.startsWith("["))return null;
@@ -219,6 +230,8 @@ export class App {
 
   constructor(public renderer: CliRenderer, public screen: Screen, private socketPath: string) {
     this.terminals = new Terminals(this);
+    renderer.on?.("resize",()=>{this.invalidateInput();this.recheckCapture();this.redraw();});
+    renderer.on?.("frame",()=>this.terminals.painted());
   }
 
   // ---- protocol ---------------------------------------------------------------------------------------------------
@@ -429,6 +442,7 @@ export class App {
     };
     for(const [key,value] of this.ws.entries)if(key.startsWith("layout/"))walk(value,key.slice(7));
     for(const key of this.stackStates.keys())if(!declared.has(key))this.stackStates.delete(key);
+    for(const key of this.inputVersions.keys())if(key.startsWith("[")&&!declared.has(key))this.inputVersions.delete(key);
     if(this.zoomed?.startsWith("[")&&!this.declaredOccurrenceView(this.zoomed))this.zoomed=null;
     if(this.titleFocus) {
       const state=this.stackStates.get(JSON.stringify([this.win.shown(this.ws),this.titleFocus.stackId]));
@@ -472,7 +486,7 @@ export class App {
     if(args.action==="choose") {
       this.openOver({kind:"menu",title:f.node.title,ctx:{...ctx,stack_id:stackId},sel:0,items:f.entries.map(e=>({label:e.title,command:"client.stack",args:{action:"reveal",stack_id:stackId,entry_id:e.id}}))});return;
     }
-    if(args.action==="scroll") {if(Number.isSafeInteger(args.by)){this.revealedInputs.clear();stack.scrollTo(st,f.entries,f.geometry,st.scroll+args.by);}return;}
+    if(args.action==="scroll") {if(Number.isSafeInteger(args.by)){this.invalidateStackInput(stackId);this.revealedInputs.clear();stack.scrollTo(st,f.entries,f.geometry,st.scroll+args.by);}return;}
     let entryId=args.entry_id??nearest?.stack_entry_id??ctx.stack_entry_id??st.focused;
     let i=f.entries.findIndex(e=>e.id===entryId);
     if(args.action==="next"||args.action==="prev")i=Math.max(0,Math.min(f.entries.length-1,i+(args.action==="next"?1:-1)));
@@ -498,6 +512,7 @@ export class App {
       this.stackDrag={stackId,entryId,startY:0,rows:f.geometry.body_rows[i],preview:rows,root:structuredClone(this.layoutRoot()),layout:w.layout,version:w.layout_version,path:f.path};
       void this.finishStackResize();return;
     }
+    if(["collapse","expand","reveal","enter","next","prev"].includes(args.action))this.invalidateStackInput(stackId);
     if(args.action==="collapse") {st.expanded.set(entryId,false);st.body=false;this.titleFocus={stackId,entryId};}
     else if(args.action==="expand")st.expanded.set(entryId,true);
     else if(["reveal","enter","next","prev"].includes(args.action)) {
@@ -517,7 +532,7 @@ export class App {
     let leaf=this.leaves.find(leaf=>this.keyOf(leaf)===root)??this.paintedLeaves.get(root);
     if(root==="@popup"&&paint&&this.overlay?.kind==="popup") {
       const area=paint.area,rect={x:area.x-1,y:area.y-1,w:area.w+2,h:area.h+2};
-      leaf={view:this.overlay.view,path:[],rect,inner:area,clip:rect,title:{x:area.x,y:area.y-1,w:area.w,h:1}};
+      leaf={view:this.overlay.view,key:"@popup",paintToken:paint.token,path:[],rect,inner:area,clip:rect,title:{x:area.x,y:area.y-1,w:area.w,h:1}};
     }
     if(!leaf){this.message="Input target has no painted viewport; nothing sent";this.redraw();return false;}
     return this.guardInput(leaf,false,true,{key,row,owner});
@@ -525,7 +540,9 @@ export class App {
 
   /** Additional visibility fence, never a replacement for native admission/identity fences. */
   guardInput(leaf:Leaf,paintOnly=false,allowReveal=true,target?:{key:string;row:string;owner?:string}):boolean {
-    if(leaf.key&&!this.declaredOccurrenceView(leaf.key)){if(!paintOnly){this.message="Occurrence changed; input refused";this.redraw();}return false;}
+    if(leaf.key?.startsWith("[")&&!this.declaredOccurrenceView(leaf.key)){if(!paintOnly){this.message="Occurrence changed; input refused";this.redraw();}return false;}
+    if(leaf.paintToken!==undefined&&leaf.paintToken!==this.inputToken(leaf)){if(!paintOnly){this.message="Input paused — context changed; waiting for its current paint";this.redraw();}return false;}
+    if(this.stackDrag&&leaf.chain?.some((id,i)=>i%2===0&&id===this.stackDrag!.stackId)){if(!paintOnly)this.message="Input paused — resize preview active";return false;}
     if(!leaf.rect||!leaf.inner){if(!paintOnly){this.message="Input target has no painted viewport; nothing sent";this.redraw();}return false;}
     const key=target?.key.replace(/#detail$/,"")??this.keyOf(leaf),ownPopup=key==="@popup"&&this.overlay?.kind==="popup"&&this.overlay.view===leaf.view;
     if(this.overlay&&!ownPopup){this.inputWarning="Input paused — close overlay to reveal target";if(!paintOnly){this.message=this.inputWarning;if(this.mouseOwner===this.keyOf(leaf)){this.mouseOwner=null;this.message+="; terminal capture ended locally";}this.redraw();}return false;}
@@ -533,7 +550,11 @@ export class App {
     const contains=(r:Rect,area=clip)=>r.w>0&&r.h>0&&r.x>=area.x&&r.y>=area.y&&r.x+r.w<=area.x+area.w&&r.y+r.h<=area.y+area.h;
     const terminal=this.viewKind(leaf.view)==="terminal",rootState=this.state(key),required:Rect[]=[title];
     let warnings=true,surface=true,fits=true;
-    if(terminal) {surface=contains(leaf.inner);fits=leaf.inner.h+1<=clip.h&&this.terminals.inputReady(this.keyOf(leaf),leaf.inner);required.push(leaf.inner);}
+    if(terminal) {
+      const paused=this.terminals.inputStatus(this.keyOf(leaf));
+      if(paused){this.inputWarning=`Input paused — ${paused}`;if(!paintOnly){this.message=this.inputWarning;this.redraw();}return false;}
+      surface=contains(leaf.inner);fits=leaf.inner.h+1<=clip.h&&this.terminals.inputReady(this.keyOf(leaf),leaf.inner);required.push(leaf.inner);
+    }
     else {
       const rootPaint=this.paintedPanels.get(key),rootArea=rootPaint?.area??leaf.inner;
       const rootValue=adaptive.project(this.panelValue(leaf.view),rootArea.h,rootArea.w,leaf.profiles??[],id=>this.ws.entries.get(id),FEATURES).value;
@@ -1415,6 +1436,7 @@ export class App {
     if(handle&&e.type==="down"&&e.button===0) {
       if(this.mouseOwner){this.message="Finish captured terminal gesture before changing visibility";this.redraw();return;}
       const frame=this.stacks.get(handle.stackId)!,w=this.win.context(this.ws);
+      this.invalidateStackInput(handle.stackId);
       this.stackDrag={...handle,startY:e.y,preview:handle.rows,root:structuredClone(this.layoutRoot()),layout:w.layout,version:w.layout_version,path:frame.path};
       this.redraw();return;
     }
@@ -1423,7 +1445,7 @@ export class App {
       const frame=[...this.stacks.values()].reverse().find(f=>inside(f.outerClip,e.x,e.y));
       if(frame&&(!body||e.modifiers?.alt)) {
         if(this.mouseOwner){this.message="Finish captured terminal gesture before changing visibility";this.redraw();return;}
-        this.revealedInputs.clear();stack.scrollTo(frame.state,frame.entries,frame.geometry,frame.state.scroll+(e.scroll?.direction==="up"?-3:3));this.redraw();return;
+        this.invalidateStackInput(frame.node.id);this.revealedInputs.clear();stack.scrollTo(frame.state,frame.entries,frame.geometry,frame.state.scroll+(e.scroll?.direction==="up"?-3:3));this.redraw();return;
       }
     }
     // Terminals: the program gets the mouse when it asked for it (its own encoding); otherwise wheel is scrollback.
@@ -1493,7 +1515,7 @@ export class Screen extends Renderable {
       const occurrence=a.leaves.find(l=>a.keyOf(l)===a.zoomed);
       if(occurrence) {
         this.walk(buf,root,body,[],[],{chain:[],leafPath:[],clip:{x:0,y:0,w:0,h:0},profiles:[]});
-        leaves.push({...occurrence,rect:body,inner:inset(body),clip:body,title:{...body,h:1},label:undefined,plain:false});
+        leaves.push({...occurrence,paintToken:a.inputToken(occurrence),rect:body,inner:inset(body),clip:body,title:{...body,h:1},label:undefined,plain:false});
       }
       else a.zoomed=null;
     }
@@ -1533,8 +1555,9 @@ export class Screen extends Renderable {
     if (!isObj(node)) return;
     if (typeof node.view === "string") {
       if(!inherited&&(r.w<=0||r.h<=0))return;
-      out.push({view:node.view,rect:r,inner:inherited?.plain?r:inset(r),path,...inherited,
-        key:inherited?stack.occurrence(a.win.shown(a.ws)??"",inherited.chain,inherited.leafPath,node.view):undefined});return;
+      const leaf:Leaf={view:node.view,rect:r,inner:inherited?.plain?r:inset(r),path,...inherited,
+        key:inherited?stack.occurrence(a.win.shown(a.ws)??"",inherited.chain,inherited.leafPath,node.view):undefined};
+      leaf.paintToken=a.inputToken(leaf);out.push(leaf);return;
     }
     if(!inherited&&(r.w<=0||r.h<=0))return;
     if(node.presentation==="stack"&&Array.isArray(node.tabs)&&node.tabs.length) {this.walkStack(buf,node,r,path,out,inherited);return;}
@@ -1674,7 +1697,7 @@ export class Screen extends Renderable {
     const border = focused ? a.pal.color("border_focus") : a.pal.color("border");
     const visible=leaf.clip?intersect(leaf.inner,leaf.clip):leaf.inner;
     if(visible.w<=0||visible.h<=0)return;
-    a.paintedLeaves.set(a.keyOf(leaf),leaf);
+    leaf.paintToken??=a.inputToken(leaf);a.paintedLeaves.set(a.keyOf(leaf),leaf);
     if(!leaf.plain)box(buf, leaf.rect, border, a.pal.bg);
     const kind = a.viewKind(leaf.view);
     let title = (leaf.stackId?a.stacks.get(leaf.stackId)?.entries.find(e=>e.id===leaf.entryId)?.title:null)??a.viewTitle(leaf.view);
@@ -1958,7 +1981,7 @@ export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string,
 function drawValueInner(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
   const occurrence=a.leaves.find(l=>a.keyOf(l)===key.replace(/#detail$/,""));
   if(value.adaptive||value.presentation)value=adaptive.project(value,area.h,area.w,occurrence?.profiles??[],k=>a.ws.entries.get(k),FEATURES).value;
-  a.paintedPanels.set(key,{area:{...area},owner:key.endsWith("#detail")?a.state(key.slice(0,-7)).detailFor:null,value});
+  a.paintedPanels.set(key,{area:{...area},owner:key.endsWith("#detail")?a.state(key.slice(0,-7)).detailFor:null,value,token:a.leaves.find(leaf=>a.keyOf(leaf)===key)?.paintToken??a.inputToken({view:a.viewForKey(key),key})});
   const p = a.pal;
   const missing = m.missingFor(value, FEATURES);
   if (missing.length) {

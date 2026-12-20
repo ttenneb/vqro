@@ -40,6 +40,11 @@ TUI and OpenTUI must independently pass the fixtures before release (D29). Norma
   rechecks visibility. Active capture prevents controlled hiding transitions; unavoidable clipping cancels it
   locally with a notice and no synthetic release/replay. First blocked ordinary key may reveal SAME occurrence,
   is consumed and NEVER replayed. Impossible fit stays refused with Zoom / Resize / Enlarge recovery choices.
+  Queued chunks/retries retain their admission's occurrence/presentation fence; invalidation stops the remainder,
+  even after later Reveal. A resize qualifies only after `outcome:"dispatched"` plus an actual current client paint
+  at its new size. Pending/refused/unknown assignments pause input with plain status; a `stream.error` refusal
+  revokes qualification. This proves dispatch and client presentation, not that the remote program processed the
+  new size. No new wire acknowledgement, blind retry or synthetic shrink is implied.
 
 ## Shared fixtures
 

@@ -14,7 +14,7 @@ const app=new App(renderer,screen,"unused");screen.app=app;top.app=app;
 top.onMouse=e=>app.onMouse(e);
 renderer.keyInput.on("keypress",k=>app.onKey(k));
 const calls:{method:string;params:any}[]=[];let stream=10;
-app.peer={closed:false,call:async(method:string,params:any)=>{calls.push({method,params});return method==="resource.attach"?{stream:stream++}:{};},
+app.peer={closed:false,call:async(method:string,params:any)=>{calls.push({method,params});return method==="resource.attach"?{stream:stream++}:method==="stream.resize"?{outcome:"dispatched"}:{};},
   tell:(method:string,params:any)=>calls.push({method,params})} as any;
 const root={presentation:"stack",id:"s",title:"Helpers",tabs:[
   {id:"shell",title:"Shell",size:{cells:8},min_rows:4,node:{view:"term"}},

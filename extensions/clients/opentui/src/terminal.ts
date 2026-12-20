@@ -18,6 +18,9 @@ interface Term {
   stream: number | null;
   generation:number;
   resizing:boolean;
+  resizeVersion:number;
+  paintedVersion:number;
+  paintedToken:string|null;
   inputBlocked:string|null;
   attaching: boolean;
   closed: string | null;
@@ -72,18 +75,22 @@ export class Terminals {
   }
 
   private resize(t:Term,cols:number,rows:number) {
-    const peer=this.app.peer,generation=t.generation,stream=t.stream;t.resizing=true;t.inputBlocked=null;
-    void peer.call("stream.resize",{stream,cols,rows}).then(()=>{
-      if(t.generation===generation&&this.app.peer===peer&&t.size[0]===cols&&t.size[1]===rows){t.resizing=false;this.app.redraw();}
+    const peer=this.app.peer,generation=t.generation,stream=t.stream,version=t.resizeVersion=(t.resizeVersion??0)+1;
+    this.app.invalidateInput(`view:${t.view}`);t.resizing=true;t.inputBlocked=null;
+    const current=()=>this.terms.get(t.view)===t&&t.generation===generation&&t.stream===stream&&this.app.peer===peer&&t.resizeVersion===version;
+    return peer.call("stream.resize",{stream,cols,rows}).then((reply)=>{
+      if(!current())return;t.resizing=false;
+      if(reply?.outcome!=="dispatched")t.inputBlocked=`terminal resize refused or unconfirmed: ${String(reply?.outcome??"missing dispatch outcome")}`;
+      if(t.inputBlocked)this.app.message=t.inputBlocked;this.app.redraw();
     }).catch((e:Error)=>{
-      if(t.generation===generation&&this.app.peer===peer){t.resizing=false;t.inputBlocked=`terminal resize refused or unconfirmed: ${e.message}`;this.app.message=t.inputBlocked;this.app.redraw();}
+      if(current()){t.resizing=false;t.inputBlocked=`terminal resize refused or unconfirmed: ${e.message}`;this.app.message=t.inputBlocked;this.app.redraw();}
     });
   }
 
   private create(view: string, resource: string, cols: number, rows: number): Term {
     const host=new TerminalViewport(this.app.renderer,{position:"absolute",width:cols,height:rows,overflow:"hidden",zIndex:1});
     this.app.renderer.root.add(host);
-    const t = { view, resource,host, stream: null,generation:0,resizing:false,inputBlocked:null, attaching: false, closed: null, retryAt: 0, size: [cols, rows], queue: Promise.resolve() } as unknown as Term;
+    const t = { view, resource,host, stream: null,generation:0,resizing:false,resizeVersion:0,paintedVersion:-1,paintedToken:null,inputBlocked:null, attaching: false, closed: null, retryAt: 0, size: [cols, rows], queue: Promise.resolve() } as unknown as Term;
     this.emulator(t);
     this.terms.set(view, t);
     return t;
@@ -92,7 +99,7 @@ export class Terminals {
   /** A new emulator for this view: on creation and before every attach (a fresh repaint never continues an old
    *  parser state across streams). */
   private emulator(t: Term) {
-    const a = this.app;
+    const a = this.app;t.paintedVersion=-1;t.paintedToken=null;
     if (t.r) { t.host.remove(t.r); t.r.destroyRecursively?.(); }
     const [cols, rows] = t.size;
     t.r = new EmbeddedTerminalRenderable(a.renderer, { cols, rows, width: cols, height: rows, position: "absolute", maxScrollback: 5000, zIndex: 1 });
@@ -108,7 +115,7 @@ export class Terminals {
     if (t.stream !== null) { this.app.peer.tell("stream.close", { stream: t.stream }); this.byStream.delete(t.stream); }
     this.app.renderer.root.remove(t.host);
     t.host.destroyRecursively?.();
-    this.terms.delete(t.view);
+    this.terms.delete(t.view);this.app.forgetInput(t.view);
   }
 
   private async attach(t: Term) {
@@ -183,13 +190,13 @@ export class Terminals {
     if (t.stream === null || !data.length) return;
     const leaf=this.app.leaves.find(l=>this.app.keyOf(l)===t.view);
     if(!leaf||!this.app.guardInput(leaf,false,allowReveal))return;
-    const stream = t.stream,generation=t.generation,peer=this.app.peer;
+    const stream = t.stream,generation=t.generation,peer=this.app.peer,token=this.app.inputToken(leaf);
     t.queue = t.queue.then(async () => {
       for (let at = 0; at < data.length; at += CHUNK) {
         const chunk = data.subarray(at, at + CHUNK);
         for (let tries = 0; ; tries++) {
           const current=this.app.leaves.find(l=>this.app.keyOf(l)===t.view);
-          if(t.generation!==generation||t.stream!==stream||this.app.peer!==peer||this.terms.get(t.view)!==t||!current||!this.app.guardInput(current,false,false)) {
+          if(t.generation!==generation||t.stream!==stream||this.app.peer!==peer||this.terms.get(t.view)!==t||!current||this.app.inputToken(current)!==token||!this.app.guardInput(current,false,false)) {
             this.app.message=`input stopped after ${at} of ${data.length} bytes: context or connection changed; nothing replayed`;this.app.redraw();return;
           }
           try { await peer.call("stream.input", { stream, data: b64(chunk) }, 30_000); break; }
@@ -204,9 +211,32 @@ export class Terminals {
     });
   }
 
+  /** CliRenderer emits frame only after a successful native scene presentation. This is client paint evidence,
+   * not an acknowledgement that the remote program has processed a dispatched resize. */
+  painted() {
+    let changed=false;
+    for(const t of this.terms.values()) {
+      const leaf=this.app.leaves.find(leaf=>this.app.keyOf(leaf)===t.view);
+      if(!leaf||!t.host.visible||t.attaching||t.resizing||t.inputBlocked||t.stream===null||t.r.width!==t.size[0]||t.r.height!==t.size[1])continue;
+      const token=this.app.inputToken(leaf);if(leaf.paintToken!==token)continue;
+      if(t.paintedVersion!==t.resizeVersion||t.paintedToken!==token){t.paintedVersion=t.resizeVersion;t.paintedToken=token;changed=true;}
+    }
+    if(changed)this.app.redraw();
+  }
+
+  inputStatus(view:string):string|null {
+    const t=this.terms.get(view);if(!t)return null;
+    if(t.inputBlocked)return t.inputBlocked;
+    if(t.resizing)return "terminal resize pending";
+    const leaf=this.app.leaves.find(leaf=>this.app.keyOf(leaf)===view);
+    if(t.resizeVersion!==undefined&&(!leaf||t.paintedVersion!==t.resizeVersion||t.paintedToken!==this.app.inputToken(leaf)))return "waiting for current terminal client paint";
+    return null;
+  }
+
   inputReady(view:string,logical:Rect):boolean {
-    const t=this.terms.get(view);
-    return !!t&&t.stream!==null&&!t.attaching&&!t.resizing&&!t.inputBlocked&&t.size[0]===logical.w&&t.size[1]===logical.h&&t.r.getScroll().offset===0;
+    const t=this.terms.get(view),leaf=this.app.leaves.find(leaf=>this.app.keyOf(leaf)===view);
+    const painted=t?.resizeVersion===undefined||!!leaf&&t.paintedVersion===t.resizeVersion&&t.paintedToken===this.app.inputToken(leaf);
+    return !!t&&painted&&t.stream!==null&&!t.attaching&&!t.resizing&&!t.inputBlocked&&t.size[0]===logical.w&&t.size[1]===logical.h&&t.r.getScroll().offset===0;
   }
 
   key(view: string, k: KeyEvent) {
@@ -228,7 +258,9 @@ export class Terminals {
     const t = this.terms.get(view);
     const action = ({ down: "press", up: "release", move: "motion", drag: "motion", scroll: "press" } as Record<string, string>)[e.type];
     if (!t || !action) return false;
+    const offset=t.r.getScroll().offset;
     (t.r as any).forwardMouse(e, action);  // OpenTUI's own encoder; it needs the event in screen coordinates
+    if(t.r.getScroll().offset!==offset){this.app.invalidateInput(`view:${view}`);this.app.redraw();}
     return e.defaultPrevented;
   }
 

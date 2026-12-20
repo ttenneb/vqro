@@ -15,7 +15,6 @@ top.app = app;
 top.onMouse = (e) => app.onMouse(e);
 renderer.keyInput.on("keypress", (k) => app.onKey(k));
 renderer.keyInput.on("paste", (e) => app.onPaste(e));
-renderer.on("resize", () => app.redraw());
 try {
   await app.start();
 } catch (e) {

@@ -121,6 +121,7 @@ test("profile summaries use only the existing numeric fold-line hint", () => {
 test("paint-time legacy status normalization strips only one leading dot",()=>{
   expect(s.declaredBadge({title_right:"● running",title_right_style:"accent"})?.text).toBe("running");
   expect(s.declaredBadge({title_right:"● ● running",title_right_style:"accent"})?.text).toBe("● running");
+  expect(s.declaredBadge({title_right:"●● running",title_right_style:"accent"})?.text).toBe("● running");
   expect(s.declaredBadge({title_right:"prefix ● running",title_right_style:"accent"})?.text).toBe("prefix ● running");
 });
 test("badge glyph never changes, and roles/text come only from explicit state", () => {

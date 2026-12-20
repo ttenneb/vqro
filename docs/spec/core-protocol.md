@@ -390,6 +390,13 @@ never falls back to a second write. Explicit committed body/window size changes 
 provider-owned terminal viewport resize (PTY/ConPTY); outer scrolling, Reveal and drag preview cause ZERO terminal
 viewport resize. Collapse never
 sends zero size, spawns, stops or discards arbitrary terminal bytes. Existing provider resize-owner/gap rules apply.
+Terminal input is paused while the current resize assignment is pending: qualification requires its
+`stream.resize` result `outcome:"dispatched"` AND an actual current client paint of that terminal at the new size.
+This reports dispatch plus client presentation, NOT a native-size acknowledgement or a guarantee that the remote
+program has processed the new size. A later `stream.error` refusal revokes qualification; refused/unknown resize
+outcomes stay paused with a plain status, never a blind retry or synthetic shrink. Queued paste chunks, keys and
+retries recheck the same bound occurrence and current presentation before each dispatch. Visibility invalidation
+fences their old admission permanently, even if that occurrence is subsequently revealed again.
 
 Body wheel/selection/mouse belong to the ordinary view, never silently bubble into Stack scrolling. Title,
 handle/rail or explicit modifier/commands navigate the outer list. All hit regions clip to visible intersections;
