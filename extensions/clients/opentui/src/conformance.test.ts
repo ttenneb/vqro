@@ -772,6 +772,39 @@ test("T8 optional transcript and opaque args churn preserve protected context an
   expect(calls.length,a.message).toBe(1);expect(calls[0][1].args).toMatchObject({text:"retained",revision:2,opaque:{value:2}});expect(a.state("p").composers.get("c")).toBe(composer);expect(a.closedDrafts).toEqual([]);
 });
 
+test("T9 palette open/close cannot certify nested stale geometry after outer collapse without paint",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const root={presentation:"stack",id:"outer",title:"Outer",tabs:[{id:"group",title:"Group",size:{cells:14},node:{presentation:"stack",id:"inner",title:"Inner",tabs:[{id:"shell",title:"Shell",size:{cells:6},node:{view:"t"}}]}}]};
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/t",{kind:"terminal",resource:"r"});a.ws.resources.set("r",{state:"live",available:true});
+  const paint=()=>{a.hits=[];const leaves:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:40,h:30},[],leaves);a.leaves=leaves;};paint();
+  const key=a.keyOf(a.leaves[0]),calls:any[]=[];a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
+  const term={view:key,resource:"r",stream:71,generation:0,resizing:false,inputBlocked:null,attaching:false,size:[40,6],queue:Promise.resolve(),r:{getScroll:()=>({offset:0}),encodeKey:()=>new Uint8Array([120]),encodePaste:(bytes:Uint8Array)=>bytes}};(a.terminals as any).terms.set(key,term);
+  const offer=async()=>{a.onKey({name:"x",sequence:"x"} as any);a.onPaste({bytes:new Uint8Array([112])} as any);await term.queue;};
+  a.clientCommand("client.stack",{action:"collapse",stack_id:"outer",entry_id:"group"},{});a.clientCommand("client.palette",{},{});a.onKey({name:"escape",sequence:"\u001b"} as any);
+  await offer();expect(calls.length).toBe(0);expect(a.guardInput(a.leaves[0])).toBe(false);
+  paint();await offer();expect(calls.length).toBe(0);
+  a.clientCommand("client.stack",{action:"expand",stack_id:"outer",entry_id:"group"},{});await offer();expect(calls.length).toBe(0);
+  expect(a.guardInput(a.leaves[0])).toBe(false);paint();expect(a.guardInput(a.leaves[0]),a.message).toBe(true);
+  a.clientCommand("client.focus",{view:"t",occurrence:{entries:[{stack_id:"outer",stack_entry_id:"group"},{stack_id:"inner",stack_entry_id:"shell"}],view:"t"}},{});a.settleFocus();
+  a.onKey({name:"x",sequence:"x"} as any);await term.queue;expect(calls.length,a.message).toBe(1);expect(calls[0][0]).toBe("stream.input");
+});
+
+test("T10 ordinary palette preserves active program capture; prefix recovery cancels locally without release",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"shell",title:"Shell",size:{cells:6},node:{view:"t"}}]};
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/t",{kind:"terminal",resource:"r"});a.ws.resources.set("r",{state:"live",available:true});
+  const leaves:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:40,h:16},[],leaves);a.leaves=leaves;
+  const key=a.keyOf(leaves[0]),calls:any[]=[],actions:string[]=[],manager:any=a.terminals;
+  a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
+  const term:any={view:key,resource:"r",stream:71,generation:0,resizing:false,inputBlocked:null,attaching:false,size:[40,6],queue:Promise.resolve(),r:{getScroll:()=>({offset:0}),forwardMouse:(event:any,action:string)=>{actions.push(action);manager.send(term,new Uint8Array([1]),false);event.preventDefault();}}};manager.terms.set(key,term);
+  const mouse=(type:string)=>a.onMouse({type,button:0,x:2,y:leaves[0].inner.y+1,modifiers:{},defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}} as any);
+  mouse("down");await term.queue;expect((a as any).mouseOwner).toBe(key);expect(calls.length).toBe(1);
+  a.clientCommand("client.palette",{},{});expect(a.overlay).toBe(null);expect((a as any).mouseOwner).toBe(key);expect(a.message).toContain("captured");
+  mouse("drag");mouse("up");await term.queue;expect(actions).toEqual(["press","motion","release"]);expect(calls.length).toBe(3);expect((a as any).mouseOwner).toBe(null);
+  mouse("down");await term.queue;a.onKey({name:"g",sequence:"\u0007",ctrl:true,meta:false,shift:false} as any);await term.queue;
+  expect(a.overlay?.kind).toBe("prefix");expect((a as any).mouseOwner).toBe(null);expect(a.message).toContain("recovery");expect(actions).toEqual(["press","motion","release","press"]);expect(calls.length).toBe(4);
+});
+
 test("split renderer applies fixed-cell geometry on both axes", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");

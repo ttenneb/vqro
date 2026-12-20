@@ -83,6 +83,9 @@ try {
   const inputsBeforeCapture=calls.filter(c=>c.method==="stream.input").length;
   app.onMouse(new MouseEvent(null,{type:"down",button:0,...press,modifiers:{shift:false,alt:false,ctrl:false}}));
   await setup.waitFor(()=>calls.filter(c=>c.method==="stream.input").length===inputsBeforeCapture+1);
+  app.clientCommand("client.palette",{},{});
+  assert.equal(app.overlay,null,"ordinary palette is refused during actual program capture");
+  assert.equal((app as any).mouseOwner,app.keyOf(target),"refused palette preserves the captured gesture");
   app.clientCommand("client.stack",{action:"collapse",stack_id:"s",entry_id:"shell"},{});
   assert.equal(app.stacks.get("s")!.state.expanded.get("shell"),true,"a controlled collapse is refused during terminal capture");
   setup.resize(48,10);await setup.flush();

@@ -726,7 +726,9 @@ export class App {
     if(this.mouseOwner&&["client.tab","client.layout"].includes(name)){this.message="Finish captured terminal gesture before changing visibility";return;}
     switch (name) {
       case "client.prefix": this.overlay = { kind: "prefix", sel: 0 }; break;
-      case "client.palette": this.overlay = { kind: "palette", query: "", sel: 0 }; break;
+      case "client.palette":
+        if(this.mouseOwner){this.message="Finish captured terminal gesture before opening a palette";break;}
+        this.overlay = { kind: "palette", query: "", sel: 0 }; break;
       case "client.menu": {
         const place = args.where ?? "pane";
         const items = this.ws.menuEntries(place, ctx);
