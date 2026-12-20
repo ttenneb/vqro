@@ -193,7 +193,14 @@ fn relay48_delta_thought_text_and_usage_share_the_existing_assistant() {
     let rows=entities(&a,"message");assert_eq!(rows.len(),1);
     let value=&rows[0]["value"];
     assert_eq!(value["role"],"assistant");assert_eq!(value["native"]["usage"]["output"],3);
-    assert_eq!(value["content"][0],json!({"type":"thought","text":"Private synthetic thought"}));
+    let thought=&value["content"][0];
+    // Legacy readers still get the same typed text; additional reference metadata is forward-compatible.
+    assert_eq!(json!({"type":thought["type"],"text":thought["text"]}),json!({"type":"thought","text":"Private synthetic thought"}));
+    assert_eq!(thought["text_ref"]["bytes"],25);assert_eq!(thought["text_ref"]["kept"],25);
+    assert_eq!(thought["text_ref"]["complete"],true);
+    let mut hydrated=value.clone();
+    assert!(vqro::provider_client::text_chunks::materialize(&a.journal,"message",rows[0]["id"].as_str().unwrap(),&mut hydrated));
+    assert_eq!(hydrated["content"][0],json!({"type":"thought","text":"Private synthetic thought"}));
     assert_eq!(value["content"][1],json!({"type":"text","text":"Hello"}));
     assert!(value.get("origin").is_none());
 }

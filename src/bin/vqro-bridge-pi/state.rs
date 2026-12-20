@@ -349,8 +349,9 @@ impl Agent {
     }
     fn store(&mut self,kind:&str,id:&str,mut value:Value,prunable:bool) {
         if kind=="message" {
+            let thinking=value["role"]=="thought" || value["content"].as_array().is_some_and(|parts|parts.iter().any(|p|matches!(p["type"].as_str(),Some("thought"|"thinking"))));
             if let Some(mut plan)=TextPlan::prepare(&self.journal,kind,id,&value) {
-                if content::fit(&mut plan.value,ENTITY_BYTES) {plan.limited=true;}
+                if thinking && content::fit(&mut plan.value,ENTITY_BYTES) {plan.limited=true;}
                 plan.retain_referenced();
                 for _ in 0..=ENTITY_COUNT {
                     if plan.fits(&self.journal,kind,id,ENTITY_TOTAL,ENTITY_COUNT,ENTITY_BYTES,None) {break;}
@@ -364,7 +365,7 @@ impl Agent {
                 }
                 if plan.limited {self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);}
                 value=plan.value;
-            } else if content::fit(&mut value,ENTITY_BYTES) {self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);}
+            } else if thinking && content::fit(&mut value,ENTITY_BYTES) {self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);}
         }
         if self.journal.entity(kind,id).is_some_and(|(_,old)|old==&value) {return;}
         let existed=self.journal.entity(kind,id).is_some();
@@ -381,13 +382,18 @@ impl Agent {
     fn message_value(&mut self,message:&Value,final_value:bool,position:u64,extra:Option<&Value>)->Value {
         let merge=|value:&mut Value|{if let Some(fields)=extra.and_then(Value::as_object){for (key,field) in fields {value[key]=field.clone();}}};
         let content=project_content(&message["content"]);
+        let thinking=message["role"]=="thought" || content.as_array().is_some_and(|parts|parts.iter().any(|p|matches!(p["type"].as_str(),Some("thought"|"thinking"))));
         let mut native=message.as_object().cloned().unwrap_or_default();native.remove("role");native.remove("content");native.remove("_stream_refused");
         let mut value=json!({"position":position,"role":message["role"],"content":content,"final":final_value,"native":native});
         if message["_stream_refused"]==true{value["incomplete"]=json!(["content"]);self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);}
         let at_ms=count(&message["timestamp"]);
         if let Some(at_ms)=at_ms{value["at_ms"]=json!(at_ms);}
         merge(&mut value);
-        // Store normalizes disclosed thinking into bounded backing records before fitting this owner.
+        // Only thinking defers fitting until the backing-group plan exists. Tool results lose their
+        // message role before store(), so preserve their established metadata/correlation fitting here.
+        if !thinking && content::fit(&mut value,ENTITY_BYTES) {
+            self.incomplete.insert("items".into());self.journal.set_coverage(Coverage::Tail);
+        }
         value
     }
     pub fn historical_notice(&mut self,reason:&str) {
