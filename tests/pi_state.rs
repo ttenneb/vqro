@@ -257,7 +257,9 @@ fn resumed_history_is_bounded_final_and_not_a_live_turn() {
     assert!(a.receipts.is_empty());
     a.historical_notice("272 earlier messages not shown");
     let notice=&a.journal.entity("notice","history").unwrap().1;
-    assert_eq!(notice["text"],"272 earlier messages not shown");
+    assert_eq!(notice["text"],"Earlier messages not shown");
+    assert_eq!(notice["display_hint"],"conversation_gap");
+    assert_eq!(notice["native"]["reason"],"272 earlier messages not shown");
     assert_eq!(notice["position"],0,"restored-history notice must sort above the first message");
     assert_eq!(a.state(),"idle");
 }
