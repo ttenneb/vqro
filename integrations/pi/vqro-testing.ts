@@ -75,7 +75,7 @@ function policyState(status?: Policy): "ON" | "OFF" | "UNKNOWN" {
 }
 
 function policyRule(status?: Policy): string {
-  const conditional = "Follow the CURRENT authoritative testing policy at every step. This sampled policy label does not survive a policy change: later vqro-testing-policy context supersedes it. Only while current policy is ON is the finish step mandatory; OFF makes evidence recommended, and unknown policy must never be inferred OFF. ";
+  const conditional = "Follow the CURRENT authoritative testing policy at every step of a vqro setup change. This applies only to changes to the selected vqro installation, settings or extensions. Research and project commits that do not change the vqro setup are excluded. This sampled policy label does not survive a policy change: later vqro-testing-policy context supersedes it. Only while current policy is ON is the finish step mandatory; OFF makes evidence recommended, and unknown policy must never be inferred OFF. ";
   if (policyState(status) === "ON") {
     return conditional + "Current setup policy ON: vqro_setup_finish is required before reporting a setup change finished. Stale/NOT VERIFIED receipts do not soften this duty. Attach current Unit evidence or request a human-accepted exception, plus Integration evidence or an explicit skip reason. " + GUIDANCE;
   }

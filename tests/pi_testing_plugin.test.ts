@@ -214,6 +214,9 @@ else:
       await f.commands.get("vqro-testing-status").handler("", f.ctx);
       const prompt = (await f.emit("before_agent_start", { systemPrompt: "base prompt" })).systemPrompt;
       expect(prompt).toStartWith("base prompt");
+      expect(prompt).toContain("at every step of a vqro setup change");
+      expect(prompt).toContain("Research and project commits that do not change the vqro setup are excluded");
+      expect(prompt).not.toContain("policy at every step.");
       if (item.required) {
         expect(prompt).toContain("policy ON");
         expect(prompt).toContain("vqro_setup_finish is required");
@@ -241,6 +244,8 @@ else:
       const guidance = next.messages.at(-1);
       expect(guidance.role).toBe("custom");
       expect(guidance.customType).toBe("vqro-testing-policy");
+      expect(guidance.content).toContain("at every step of a vqro setup change");
+      expect(guidance.content).toContain("Research and project commits that do not change the vqro setup are excluded");
       expect(guidance.content).toContain(end ? "Current setup policy ON" : "Current setup policy OFF");
       if (end) expect(guidance.content).toContain("vqro_setup_finish is required");
       else expect(guidance.content).toContain("evidence are recommended");
