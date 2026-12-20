@@ -121,7 +121,9 @@ class LaunchReviewTests(unittest.TestCase):
             if method == 'resource.invoke' and (args or {}).get('op') == 'agent.session':
                 now[0] = 30.0  # session reply is evidence; no budget remains for later phases
             return result
-        with patch.object(launch_wait, 'time', types.SimpleNamespace(monotonic=lambda: now[0])), \
+        # The SDK facade now enforces budget too: both sides must share logical time.
+        clock=types.SimpleNamespace(monotonic=lambda:now[0])
+        with patch.object(launch_wait,'time',clock),patch('vqro_ext.time',clock), \
              patch.object(self.core, 'call', side_effect=call):
             answer = self.core.handlers['codex.new']({})
             self.assertEqual(answer['state'], 'partial')

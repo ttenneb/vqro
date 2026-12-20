@@ -171,7 +171,7 @@ class AgentsTests(unittest.TestCase):
         def persisted(method,args):
             if method=='workspace.get' and args.get('key')=='view/agents-r1':return current
             return call(method,args)
-        self.core.vqro=type('Persisted',(),{'call':staticmethod(persisted)})()
+        self.core.vqro=type('Persisted',(),{'call':staticmethod(persisted),'budget':staticmethod(self.core.budget)})()
         self.core.calls.clear()
         self.core.handlers[stale['command']](dict(stale['args'],context=context))
         self.assertEqual([params['resource'] for method,params in self.core.calls if method=='resource.invoke'],['r2'])
