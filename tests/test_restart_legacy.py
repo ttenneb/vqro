@@ -7,6 +7,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'extensions'))
 from agent_fixture import FakeCore
 from agent_restart import AgentRestarts
 from pi_restart import identity
+from vqro_ext import VqroError
 
 
 class LegacyWatch(unittest.TestCase):
@@ -78,6 +79,44 @@ class LegacyWatch(unittest.TestCase):
         self.assertNotIn('old',self.flow.blocked)
         self.assertNotIn('old',self.flow.reservations)
         self.assertEqual(self.inspect()['state'],'cancelled')
+
+    def test_arm_refuses_the_whole_pending_sdk_replacement_then_uses_replaced_baseline(self):
+        import threading
+        from vqro_ext import Extension
+        invalidated=threading.Event(); release=threading.Event(); errors=[]
+        row=copy.deepcopy(self.source)
+        row['data']['agent'].update(queue=[{'pending':'native'}],settled={
+            'seq':1,'run':'run1','session':'session','state':'idle','native':'agent_settled'})
+        def pause(_metadata):
+            invalidated.set()
+            if not release.wait(2):raise AssertionError('replacement barrier timed out')
+        self.ext.on_snapshot(pause)
+        def reload():
+            try:
+                with self.ext.cache_lock:Extension._load(self.ext,{'epoch':'core','seq':2,
+                    'entries':self.ext.entries,'resources':[row],'providers':self.ext.providers})
+            except Exception as error:errors.append(error)
+        thread=threading.Thread(target=reload); thread.start()
+        self.assertTrue(invalidated.wait(2))
+        try:
+            with self.assertRaises(VqroError):self.arm()
+        finally:release.set(); thread.join(2)
+        self.assertFalse(thread.is_alive()); self.assertFalse(errors)
+        self.arm(); self.assertEqual(self.inspect()['last_seq'],1)
+        self.publication(1); self.assertEqual(self.inspect()['state'],'armed')
+        self.publication(2); self.assertEqual(self.inspect()['state'],'observed')
+
+    def test_snapshot_callback_cannot_reentrantly_arm_against_pre_replacement_cache(self):
+        from vqro_ext import Extension
+        refused=[]
+        def try_arm(_metadata):
+            with self.assertRaises(VqroError):self.arm()
+            refused.append(True)
+        self.ext.on_snapshot(try_arm)
+        with self.ext.cache_lock:Extension._load(self.ext,{'epoch':'core','seq':2,
+            'entries':self.ext.entries,'resources':[self.source],'providers':self.ext.providers})
+        self.assertEqual(refused,[True]); self.assertFalse(self.flow.legacy.rows)
+        self.assertFalse(self.ext._snapshot_replacing)
 
     def test_consumed_watch_still_revokes_before_native_dispatch(self):
         for kind,data in [('missed',{}),('resource.removed',{'id':'old'}),('snapshot',{})]:

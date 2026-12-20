@@ -1067,6 +1067,12 @@ class Extension:
     # -- internals ----------------------------------------------------------------------------
 
     def _load(self, snap):
+        prior=self.__dict__.get('_snapshot_replacing',False)
+        self._snapshot_replacing=True
+        try:Extension._replace_snapshot(self,snap)
+        finally:self._snapshot_replacing=prior
+
+    def _replace_snapshot(self, snap):
         for fn in tuple(self.__dict__.get('snapshot_listeners', ())):
             fn({'epoch':snap.get('epoch'),'seq':snap.get('seq'),'reason':'SDK snapshot replacement'})
         # Generic snapshot facts, not live counters. Preserve unknown headers

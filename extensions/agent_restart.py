@@ -369,8 +369,17 @@ class AgentRestarts:
                 raise VqroError('Only managed Pi can arm or inspect a restart publication watch.','forbidden')
             if not isinstance(args.get('reservation'),str) or not args['reservation']:
                 raise VqroError('Exact restart reservation required.','invalid')
-            with self.lock:
-                return self.legacy.arm(args) if action=='arm' else self.legacy.inspect(args)
+            if action=='inspect':
+                with self.lock:return self.legacy.inspect(args)
+            # Refuse rather than sample an in-progress snapshot or resource projection.
+            # Same cache -> admission order as replacement and the physical stop guard.
+            if not self.ext.cache_lock.acquire(blocking=False):
+                raise VqroError('Workspace cache replacement is pending; restart was not armed.','busy')
+            try:
+                if getattr(self.ext,'_snapshot_replacing',False):
+                    raise VqroError('Workspace cache replacement is pending; restart was not armed.','busy')
+                with self.lock:return self.legacy.arm(args)
+            finally:self.ext.cache_lock.release()
         if action == 'release':
             reservation = args.get('reservation')
             if not isinstance(reservation, str) or not reservation or len(reservation) > 160:
