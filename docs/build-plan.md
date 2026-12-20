@@ -1309,3 +1309,20 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   RED-first native API/Pi/bulk/inbox/install fakes and real coordination-engine composition cover the boundaries;
   private native-process admission and quick gates qualify the pin separately. No real session, core or install
   was touched. Protected continuity remains a separate decision, not a promise from this stage.
+
+## Protected restart notice continuity, stage A (2026-12-19; qualification/review pending)
+
+- Owner-approved narrow authority: a live owner callback records intent; verified Pi reserves exactly the current
+  source's incoming/outgoing receipt/role set before stop. Protected quota escrow and prospective traversal bounds
+  refuse before native effects. Immutable original receipts plus appended, slot-whitelisted source hops avoid a
+  global physical alias or general transfer permission.
+- The shared launch's function-local observed spawn result supplies the only successor witness. Exact native
+  history/session/account/model/thinking readback precedes activation. The protected Pi journal supports explicit
+  readback/CAS recovery after launcher loss; no stop/spawn or missing witness is replayed or fabricated.
+- Existing protected inbox records, not another queue, hold genuinely live typed events during a parent hold.
+  Only never-attempted fixed notices migrate, with unchanged content/event/origin/expiry. Ordinary and
+  claimed/unknown/attempted input gets no new authority. Stable Off, current pause, explicit rearm and unrelated
+  epoch/session/provider changes fence old intent. Concurrent parent/child activation works in either order.
+- RED-first real-handler and actual notifier/coordinator fixtures cover reservation races, role/owner checks,
+  immutable originals, positive retirement/spawn/readback, recovery without replay, current policy and one native
+  attempt. Targeted suites are green; full pin, private gate/scan and relay-81-class review remain pending.

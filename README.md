@@ -48,7 +48,9 @@ reports its turn finished with nothing queued in one live consecutive-sequence p
 per-agent human idle confirmation. The bridge publication is coalesced, not native-event-bound queue evidence.
 Snapshots and quiet timers never authorize a stop; bulk never supplies human confirmation. Raw recovery sends
 made directly through `resource.invoke` are not held.
-Launch-notice relations do not carry over yet; later inbox moves require an explicit owner action in the pane/report.
+Protected launch-notice links follow an attested same-session successor without rewriting original receipts.
+Both legacy routes use the same protected boundaries without upgrading their weaker idle evidence; a disarmed or
+aborted restart carries nothing. Off and pause still win; later ordinary inbox moves need an explicit owner action.
 A bridge/plugin-changing install report offers the bulk confirmation, never runs it automatically
 ([restart guide](docs/recipes/agent-restart.md)).
 A normal reinstall restarts the core and any open UI restarts into the new build. For a qualified pure extension commit,

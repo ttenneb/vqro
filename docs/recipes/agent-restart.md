@@ -113,15 +113,30 @@ An old view name legitimately rebound to its successor is not treated as corrupt
 missing matching resume record have distinct messages. An all-skipped selection has no restart action or
 misleading waiting-cancellation footer.
 
-**Launch-notice relations to and from a restarted agent do not carry over yet.** This stage never rewrites a
-protected launch receipt or fabricates the old launcher relationship.
+**Protected launch-notice links can follow the attested successor, in both parent and child roles.** Live owner
+confirmation authorizes the verified Pi launcher to reserve the source's exact then-current incident relations
+before stop. Only the shared launch callback's immediate observed spawn reply can witness the replacement;
+exact native history/session/account/model readback precedes activation. Original receipts stay immutable;
+protected source lineage, not a restore view or copied initiator, supplies continuity. Concurrent parent/child
+restarts can activate in either order. The report states notice continuity separately from native/pane success.
+The same owner/reservation/witness/readback boundaries apply to both weaker legacy routes; their idle disclosure
+stays visible. Native stop actor remains agents, Pi only writes metadata/witnesses. Disarmed/aborted work carries nothing.
 
-Exact pending inbox messages move through existing `coord.handover` only in a live owner callback. If the native
+Only genuinely observed, never-attempted, fixed settled notices can wait for a held parent and follow that
+lineage in the existing inbox. Content, event identity, attribution, delivery id and expiry do not change. Ordinary,
+claimed/unknown/already-attempted messages never gain this right. Off and pause still win; explicit re-arm revokes
+old intent. A fresh continuation baseline never turns a snapshot or missed transition into a notice. Capacity
+refuses before stop; unknown stop/spawn/witness results remain fenced for inspection, never retried.
+
+Exact ordinary pending inbox messages move through existing `coord.handover` only in a live owner callback;
+protected typed notices are excluded from that separate handover. If the native
 restart finishes later, its pane/report offers **Move N pending messages to the restarted agent** under the
 clicking owner's authority. Claimed, inserted and unknown messages never move or replay. Changed selections
 refuse; a partial/uncertain move reports confirmed progress and plan references instead of retrying. A newer human
 pause is not overridden. Delayed bridge registration has an explicit **Finish this observed restart** action,
-which does not spawn another bridge.
+which does not spawn another bridge. `pi.restart.finish {reservation}` can recover exact native readback,
+protected lineage and original-pane CAS from the Pi journal and recorded immediate spawn witness after launcher
+loss; it cannot fabricate a missing witness, replay a stop/spawn, or override a newer human pane binding.
 
 Waiting jobs/reports are local to their extension lifetime; losing that state does not replay effects. Pi's
 protected operational attempt fence survives launcher loss. The normal install report offers this bulk

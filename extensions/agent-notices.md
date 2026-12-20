@@ -6,7 +6,7 @@ An owner launch uses `ui.notify`, **visible in every open window, not private**.
 These are extension observations, not the child's work report or proof of completion.
 Continue requiring the [explicit report and parent ACK](../docs/recipes/assigned-work-report.md).
 
-**The notifier may report a child's settled notice only to the agent that launched it, as named by a protected launch receipt written by the launch itself; it creates no messaging permission.**
+**The notifier may report a child's settled notice only to the launcher named by its protected receipt, or that exact relation's protected, freshly attested restart successor. It creates no general messaging permission.**
 
 ## Use
 
@@ -59,9 +59,12 @@ The receipt binds both physical endpoint incarnations, provider instances,
 owned hosts and evidenced principals. A separate arm binds current observation
 core/provider generations, epochs and sessions of BOTH endpoints. Same-incarnation
 session/epoch changes get a new baseline tied to the same immutable receipt. A new
-child incarnation requires a **new trusted launch receipt**. A replacement parent
-cannot inherit the old relation through a mutable restore view; the old relation
-is reclaimed and the still-live child is fenced against stale registration.
+child incarnation normally requires a **new trusted launch receipt**. Confirmed Pi restart has one narrow
+exception: live owner intent, exact pre-stop incident-relation reservation and the shared launch callback's immediate
+observed spawn witness permit appended source-scoped successor lineage after exact native resume readback.
+Original receipts remain immutable; both parent and child roles can continue, including concurrent replacement.
+No mutable restore view, copied initiator, late guessed spawn id or generic handover establishes this authority.
+An unrelated replacement still reclaims the old relation and fences stale registration.
 
 ### Restore qualification
 
@@ -87,11 +90,19 @@ flight recorder. There is no second idle detector.
 Restart, recovered event gap and same-incarnation epoch/session/provider changes
 explicitly log a new baseline and discard missed transitions. While SDK continuity
 is degraded, no offer is sent. Snapshot metadata cannot become a new live notice.
-Off persists across restart. A new arm or Off revokes old still-held observations;
+Off persists across restart, anchored to the protected source's existing preference key even before its pane is
+rebound. A protected successor continuation uses a fresh observation baseline while retaining only already
+accepted fixed intent; it does not replay a historical transition. A new explicit arm, event-gap baseline or Off
+revokes old still-held observations;
 accepted native input is not recalled or replayed.
 
 One offer per new live transition, at most **one native attempt**. Observed busy,
-unknown or pending parent state skips rather than queues another observation.
+unknown or pending parent state skips rather than queues another observation. An exact protected parent restart
+hold is the exception: a genuinely live typed transition can stay in the existing inbox until successor activation,
+without a native attempt. Only fixed, never-attempted notice records follow lineage; delivery/event/content/origin
+and the original 60-second expiry stay unchanged. Source/target pin chains must remain exact across each hop;
+an unrelated session/epoch/provider change cannot inherit a notice. Current Off, explicit rearm, expiry and pause
+still win. Ordinary messages and claimed/unknown/already-attempted notices never migrate on this authority.
 A refused native busy/pending attempt is terminal: **notice skipped: parent busy**,
 reported once, never the generic inbox busy retry. Ordinary parent scope gates
 still apply; a gate-held first attempt has a 60-second expiry. Notices never
@@ -99,8 +110,11 @@ interrupt, reopen gates, fall back to a different mode, or resend after uncertai
 
 Bounds: 32 local offers/active arms; 128 current protected receipts/compact
 non-transfer fences total, at most 32 per authenticated launcher; 2 KiB constructed
-notice content. Proven departure/replacement of either agent removes its receipt
-and arm. A compact fence survives only while the old child could still return
+notice content. Protected restart reserves its bounded witness/lineage and at most two fixed-notice allowances
+before stop (128 KiB /16 record future-growth charge per initial reservation); capacity and a prospective
+128-step traversal limit refuse before native effects. The exact incident set is bounded at128 receipt/role slots.
+Uncertain reservations stay held; elapsed time never releases them. Proven departure/replacement of either
+unprotected effective endpoint removes its receipt and arm; a reserved source is retained for inspection. A compact fence survives only while the old child could still return
 from an explicit cache-forget; native retirement/replacement reclaims it. Unreported
 startup inventory or disconnection alone is **unknown**, not proof of departure.
 No timer infers an end or evicts authority. Capacity refusal is explicit.

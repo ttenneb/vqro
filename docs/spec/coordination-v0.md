@@ -663,6 +663,61 @@ is positively absent it uses raw `agent.respond` with the shown native epoch/rev
 error/timeout it never falls back or resends. A deliberate later retry is a new operation; the native revision fence
 preserves first-valid-answer-wins. Raw core Control remains available with coordination off/failed/safe-mode/replaced.
 
+### Protected launch-notice restart continuity (Pi first)
+
+This is extension policy over existing protected coordination storage, resource observations and authenticated
+command calls, not a core lifetime guarantee or a general successor/transfer capability. `coord.notice.restart.*`
+and `coordination.notice.restart.*` name the same commands. Mutations carry the existing operation-window `op`;
+repeated operations observe the protected result, never replay native input. Live actor authority is checked before
+operation-cache lookup. Record/intent ids are references, not grants.
+
+- `prepare {op,source,attempt,launcher:"pi",guard?}` requires the live owner, directly or forwarded by verified
+  managed Pi with the owner still the core-stamped principal/initiator. It stores intent for that exact source
+  descriptor, native pin, owner revision and attempt. `guard` optionally pins the owner's observed host/provider/
+  instance/incarnation/principal/epoch/session; mismatch refuses. No owner proof is saved for a worker.
+- `reserve {op,intent}` requires the verified Pi actor and current Pi runtime inventory. Immediately before stop it
+  freezes exactly the source's then-current incident original receipt/role slots, including incoming launcher and
+  outgoing child roles. It funds bounded future witness/lineage/outcome and fixed-notice growth under ordinary
+  domain quotas. Overlapping sources, changed source/owner, in-flight input, capacity or prospective traversal
+  exhaustion refuse before stop. The exact slot set cannot grow later.
+- `stop_admitted {op,reservation}` marks the native-stop boundary. `spawn_observed {op,reservation,spawn,effect}`
+  accepts only the managed launcher's attestation of its own function-local immediate observed spawn reply; the
+  shared launch hook supplies this, not a caller argument or a delayed lookup. This is the same cooperative
+  managed-launcher trust boundary as original receipt registration, not an independent core effect-history query.
+- `attest {op,reservation,child}` requires that recorded witness, positive old retirement, exact fresh host/runtime/
+  session observation and unchanged protected source ownership/head. Pi calls it only after exact history-file,
+  account/model/thinking/session readback. One atomic commit appends the active source hop and scoped head,
+  retains the immutable original receipts and migrates eligible fixed notices/rebases existing arms. It does not
+  manufacture a new launch by the clicking owner. Concurrent parent/child hops compose in either order.
+- `cancel {op,intent}` or `{op,reservation,no_effect?}` releases only unstarted/no-native-effect work. After stop
+  admission, only verified Pi's positive typed rejection attestation `no_effect:{outcome:"rejected"}` can release;
+  an uncertain effect or observed spawn never earns release by timeout/disappearance. `get {intent}` or
+  `{reservation}` is read-only inspection, not authority to mutate. A different core epoch refuses continuation.
+
+Effective receipt queries resolve each endpoint only through hops whitelisting that exact original receipt/role.
+The physical source association also lets a genuinely authenticated original agent launcher register a **new**
+launch against its current attested endpoint; ordinary restore documents cannot supply the association or initiator.
+Original receipt values/versions stay unchanged. Each hop records before/after descriptors and native pins.
+Traversal is bounded at128 steps (prospective exhaustion refuses pre-stop); an incident set is at most128 slots.
+Initial per-reservation future-growth funding is128 KiB/16 records, including at most two fixed-notice allowances;
+funding is spent as protected records grow. This is ordinary quota accounting, not a new queue or unbounded reserve.
+
+A genuinely observed new typed settlement may be recorded while its exact parent is held, even after that old
+physical endpoint ends. Frozen pins validate the event only: they never authorize dispatch to a dead endpoint.
+Only fixed-content protected `start` notices, still pending with **no native attempt**, can follow the activated
+lineage in the existing inbox. Migration preserves delivery/event/content/sender/attribution/expiry and appends
+lineage proof while changing only the exact target guard. Every source and target pin must chain across each
+attested hop; unrelated session/epoch/provider changes, a newer ordinary handover or changed fixed content refuse.
+Ordinary messages, request-routing notices, claimed/inserted/unknown/already-attempted records gain no permission.
+
+Protected arm continuation consumes its one-shot lineage marker and establishes a fresh current observation
+baseline without replaying transitions. Explicit rearm/event-gap recovery changes the token and revokes older
+pending intent. Per-agent Off uses the protected stable preference anchor before pane rebind; current preference
+and notifier declaration revisions fence old intent, including Off/On. Current scope pause and original expiry
+remain ordinary dispatch gates; no continuation opens a gate. Native/session/view, notice continuity and ordinary
+owner inbox-handover outcomes are separate. Missing witness or uncertain stop/spawn stays held for inspection;
+explicit Pi journal recovery may finish readback/lineage/CAS, never native effects or a fabricated witness.
+
 ## 7. Pull at safe points (P5)
 
 A terminal (tier-1) agent receives messages only by pull, through an in-agent plugin or hook; a structured adapter may

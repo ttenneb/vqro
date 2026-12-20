@@ -49,13 +49,19 @@ The runtime-neutral `agents.restart` / `agents.restart_all` UI owns confirmation
 `pi.restart.prepare {resource,view,allow_older?,allow_legacy?}` validates exact native/restore/configuration/account evidence and
 returns a process-local ticket with an exclusive source reservation. The current `allow_older` / `older_confirmed`
 field spellings select the explicitly risk-confirmed **missing-native-guard** fallback; they never infer runtime age.
+`pi.restart.authorize {ticket}` records protected owner intent only in the live owner callback, before dispatching
+any waiting worker; direct owner `pi.restart` also authorizes there. No owner proof is saved. Verified Pi later
+reserves that source's exact current incoming/outgoing protected notice set immediately before stop.
 `pi.restart.inspect {ticket}` rechecks the pinned identity and configuration;
-`pi.restart.cancel {ticket}` cancels an unstarted ticket. `pi.restart {ticket,older_confirmed?}` consumes one
+`pi.restart.cancel {ticket}` cancels an unstarted ticket/intent. `pi.restart {ticket,older_confirmed?}` consumes one
 attempt, observes old native exit, invokes the shared launch path once, checks the new session/account/model/
 thinking/principal/epoch and CAS-binds the original view and restore record together. It reuses reboot resume
 argv/account validation and selects the current installed optional testing plugin; configured model/thinking
 flags cannot override the observed values. No new tab or input is created. `pi.restart.finish {host}` uses the
 existing launch-wait finish after delayed registration and repeats only readback/binding, never spawn.
+`pi.restart.finish {reservation}` instead reads protected Pi expectations and the already recorded immediate
+spawn witness; after launcher loss it can repeat readback/lineage/original-view CAS, never stop/spawn or a missing
+witness. A newer human view binding wins. Known no-effect cleanup can also be observed without native replay.
 
 The shipped `vqro-restart-quiesce` native command does not need a prior error. It checks native idle and pending
 messages plus session/file/provider/model/thinking, then closes native input admission before ordinary shutdown.
@@ -85,8 +91,14 @@ observed old exit. An unconfirmed cleanup is reported, never silently assumed or
 acknowledgements do not receive release; local admission stays closed with a plain inspection/no-retry report.
 
 Restart changes the physical endpoint/host/provider/epoch while retaining the native session and logical
-principal. Existing launch-notice relations do **not** carry over; no protected launch receipt is transferred or
-rewritten. Inbox handover is separate owner-authorized policy, including an explicit finish action when the
+principal. The shared launch hook records the function-local observed spawn reply as a protected witness and
+suppresses a fresh launch receipt: it does not pretend the clicking owner was the original launcher. Exact native
+readback then activates source-scoped successor lineage for the reserved original receipt/role slots. Original
+receipts are never rewritten. Only never-attempted fixed typed notices can migrate through this lineage in the
+existing inbox, retaining content/event/attribution/expiry; Off/pause and explicit rearm win. Concurrent parent and
+child restarts work in either activation order. Ordinary/claimed/unknown input gets no new authority. Notice
+continuity and native/view outcomes are separate; unknown witnesses/effects remain held for inspection.
+Ordinary inbox handover is separate owner-authorized policy, including an explicit finish action when the
 restart completed outside that owner's callback. This path does not use account-cutover claims or submit the
 account policy's optional NEW continuation turn. Attempt fences use Pi's protected `pi-restart` operational
 domain (bounded by the ordinary domain quotas); unavailable/full storage refuses before stop.

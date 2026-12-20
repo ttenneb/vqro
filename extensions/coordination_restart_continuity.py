@@ -17,6 +17,7 @@ HEADS = 'restart-heads/'
 LINEAGE = 'launch-lineage/'
 HOLDING = frozenset(('reserved', 'stopping', 'witnessed', 'unknown', 'failed'))
 COMMANDS = ('prepare', 'reserve', 'stop_admitted', 'spawn_observed', 'attest', 'cancel', 'get')
+MAX_HOPS = 128
 
 
 def future_cost(value):
@@ -89,7 +90,7 @@ class RestartContinuity:
         current = copy.deepcopy(descriptor)
         rows = self._rows(work)
         seen = set()
-        for _ in range(128):
+        for _ in range(MAX_HOPS):
             key = source_key(current)
             head = (rows.get(HEADS + key) or {}).get('value')
             if not head:
@@ -110,7 +111,7 @@ class RestartContinuity:
     def resolve_pin(self, descriptor, point, receipt, role, work=None):
         current, current_pin = copy.deepcopy(descriptor), copy.deepcopy(point)
         rows, seen = self._rows(work), set()
-        for _ in range(128):
+        for _ in range(MAX_HOPS):
             key = source_key(current)
             head = (rows.get(HEADS + key) or {}).get('value')
             if not head:
@@ -135,7 +136,7 @@ class RestartContinuity:
         """
         rows, seen = self._rows(work), set()
         descriptor = None
-        for _ in range(128):
+        for _ in range(MAX_HOPS):
             if rid in seen:
                 fail('conflict', 'parent association lineage cycle')
             seen.add(rid)
@@ -170,7 +171,7 @@ class RestartContinuity:
         current = original['child']
         result = preference_key(self.engine.config(), current['id'])
         rows = self._rows(work)
-        for _ in range(128):
+        for _ in range(MAX_HOPS):
             head = (rows.get(HEADS + source_key(current)) or {}).get('value')
             link = (rows.get(LINEAGE + (head or {}).get('lineage', '')) or {}).get('value')
             if not link or [original['receipt'], 'child'] not in link['slots']:
@@ -276,6 +277,11 @@ class RestartContinuity:
                 fail('conflict', 'source already has a protected restart reservation')
             if self.engine.native_inflight.get(source['id']):
                 fail('busy', 'notice input is still in flight; nothing stopped')
+            depth = 1 + max((row['value'].get('depth', 0) for key,row in work.rows.items()
+                             if key.startswith(LINEAGE) and row['value'].get('state') == 'active'
+                             and row['value'].get('after') == source), default=0)
+            if depth >= MAX_HOPS:
+                fail('quota','successor traversal capacity exhausted; nothing stopped')
             slots, receipt_versions, preferences = [], {}, {}
             for key, row in work.rows.items():
                 if not key.startswith('launch-receipts/'):
@@ -292,7 +298,7 @@ class RestartContinuity:
                 fail('too_large', 'entire incident relation set exceeds bounded continuity capacity')
             reservation = nonce('reserved:')
             value = dict(intent, state='reserved', reservation=reservation, slots=sorted(slots),
-                         reserved_by=context['author'], receipt_versions=receipt_versions, preferences=preferences)
+                         reserved_by=context['author'], receipt_versions=receipt_versions, preferences=preferences, depth=depth)
             work.put(RESERVATIONS + reservation, value)
             work.put(SOURCES + source_key(source), {'reservation': reservation})
             self.engine.launch_notices.freeze_pending(work, value)
@@ -384,7 +390,7 @@ class RestartContinuity:
             # Observe a removal during persistence, as ordinary launch does.
             self.engine.launch_notices.tracked.update((after['id'], after['host']['id']))
             lineage = nonce('lineage:')
-            link = {'v': 1, 'state': 'active', 'lineage': lineage, 'before': row['source'], 'after': after,
+            link = {'v': 1, 'state': 'active', 'lineage': lineage, 'before': row['source'], 'after': after, 'depth':row['depth'],
                     'before_pin': row['pin'], 'after_pin': after_pin, 'slots': row['slots'],
                     'reservation': row['reservation'], 'witness': row['witness'], 'preferences': row.get('preferences', {}),
                     'writer': context['author'], 'core_epoch': self.engine.core_epoch}

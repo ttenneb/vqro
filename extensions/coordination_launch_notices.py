@@ -380,7 +380,8 @@ class LaunchNotices:
             seq, _ = observation(resources, receipt['child']['id'])
             prior = work.get(ARMS + receipt['receipt'])
             if 'continue' in args:
-                if (not prior or prior.get('continuity') != args['continue']
+                if (not isinstance(args['continue'],str) or not args['continue'] or not prior
+                        or prior.get('continuity') != args['continue']
                         or prior['child'] != child_pin or prior['parent'] != parent_pin or seq < prior['seq']):
                     fail('conflict', 'continuity baseline is not the protected current arm')
                 prior.pop('continuity', None)
@@ -453,6 +454,9 @@ class LaunchNotices:
             if self.engine.restart_continuity.holding(notice['receipt']):
                 return False
             receipt = self.effective(notice['receipt'])
+            preference = self.preference_stamp(receipt)
+            if not preference['enabled'] or notice.get('preference',preference) != preference:
+                return False
             current = (self.engine.store.get(ARMS + receipt['receipt']) or {}).get('value') or {}
             resources = self.engine.resources()
             target = receipt['launcher'].get('agent')

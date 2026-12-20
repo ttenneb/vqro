@@ -3,6 +3,7 @@ import copy
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
 import test_coordination_launch_notices as existing
 import test_coordination_service as fixture
@@ -259,7 +260,7 @@ class RestartContinuityTests(unittest.TestCase):
         self.assertIn('r4 settled',self.service.engine.get(sent['delivery'])['content'][0]['text'])
 
     def test_current_off_and_explicit_rearm_do_not_revive_a_migrated_notice(self):
-        for control in ('off','rearm'):
+        for control in ('off','rearm','extension-off','extension-off-on'):
             with self.subTest(control=control):
                 self.setUp()
                 receipt=self.launch()['receipt']; arm=self.arm(receipt)['arm']; self.native(1)
@@ -267,6 +268,10 @@ class RestartContinuityTests(unittest.TestCase):
                 reservation=self.reserve('r1'); self.replace('r1','r3','r13'); self.witness(reservation,'r13'); self.attest(reservation,'r3')
                 if control == 'off':
                     self.ext.entries['doc/agent-notices/config/resource-r2']={'version':1,'value':{'enabled':False}}
+                elif control.startswith('extension-'):
+                    self.ext.entries['extension/agent-notices']={'version':1,'value':{'enabled':False}}
+                    if control == 'extension-off-on':
+                        self.ext.entries['extension/agent-notices']={'version':2,'value':{'enabled':True}}
                 else:
                     self.arm(receipt)  # explicit new baseline must revoke old fixed intent
                 preview=self.service.engine.scope_preview('workspace')
@@ -285,6 +290,26 @@ class RestartContinuityTests(unittest.TestCase):
         self.service.engine.dispatch_one('r3')
         self.assertIsNone(self.service.engine.get(sent['delivery'])['attempt'])
         self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.vqro.calls))
+
+    def test_continuation_requires_a_nonempty_one_shot_protected_marker(self):
+        receipt=self.launch()['receipt']; self.arm(receipt)
+        for marker in (None,'','not-an-activation'):
+            with self.subTest(marker=marker), self.assertRaises(fixture.PolicyError):
+                self.command('notice.arm',self.fresh(receipt=receipt,**{'continue':marker}),
+                             'extension:agent-notices','client:boot:notices')
+
+    def test_prospective_lineage_bound_refuses_before_another_stop(self):
+        self.launch()
+        with patch('coordination_restart_continuity.MAX_HOPS',3,create=True):
+            old='r2'
+            for index in (3,4):
+                new='r'+str(index); host='r'+str(index+10)
+                reservation=self.reserve(old); self.replace(old,new,host); self.witness(reservation,host); self.attest(reservation,new)
+                old=new
+            with self.assertRaises(fixture.PolicyError) as error:
+                self.reserve(old)
+            self.assertEqual(error.exception.kind,'quota')
+            self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.vqro.calls))
 
     def test_owner_cannot_fabricate_immediate_launcher_spawn_witness(self):
         self.launch()

@@ -26,7 +26,7 @@ class NoticeContinuity:
             original = self.notices.get(n['receipt'])
             current = self.engine.restart_continuity.effective(original, work)
             arm = (self.engine.restart_continuity._rows(work).get('launch-notice-arms/' + n['receipt']) or {}).get('value') or {}
-            if arm.get('arm') != n.get('arm'):
+            if not isinstance(n.get('arm'),str) or not n['arm'] or arm.get('arm') != n['arm']:
                 return None  # explicit re-arm/Off never revives old intent
             if not n.get('continuity') and (arm.get('child') != n.get('source') or arm.get('parent') != n.get('target')):
                 return None

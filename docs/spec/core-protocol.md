@@ -2551,7 +2551,7 @@ Icons page.
 Bundled agent restart is extension policy, not a core lifetime guarantee: `agents.restart` and
 `agents.restart_all` open owner confirmations; `agents.restart.confirm/confirm_idle/cancel/report/finish/move_inbox` manage
 that frozen selection through public resource/command/view primitives. Pi owns native guarded stop, exact-session
-resume and original-view CAS binding via `pi.restart.prepare/inspect/cancel`, `pi.restart`, and
+resume and original-view CAS binding via `pi.restart.prepare/authorize/inspect/cancel`, `pi.restart`, and
 `pi.restart.finish`. Busy/queued/unknown agents wait; no turn is interrupted automatically and no input is
 replayed. A source reservation is exclusive across jobs; only that attempt may release its admission.
 A missing native guard is capability-qualified, never inferred from runtime age: the explicitly confirmed external
@@ -2596,10 +2596,17 @@ response waiting or a retry. The native stop actor is **extension:agents**, not 
 effective principal and original initiator. Pi retains the protected journal, positive exit, spawn and binding.
 Consumed authority still revokes before write; after a begun write, unknown effects remain fenced and duplicate
 stop dispatch is refused. These legacy observations are not an atomic native quiescence guarantee.
-Physical endpoint/host/epoch change;
-launch-notice relations to and from the old endpoint do not carry over and protected launch receipts stay
-unchanged. Existing `coord.handover` moves only exact pending intent under a still-live owner's authority; later
-completion offers an explicit owner inbox-move action, never retained callback authority. See
+Physical endpoint/host/epoch change; protected notice continuity reserves exact incoming/outgoing source
+relations before stop and appends scoped, fresh-spawn-attested lineage. Original launch receipts remain immutable.
+Both legacy routes use those same owner/reservation/witness/readback boundaries without upgrading their weaker
+idle evidence. A disarmed or aborted legacy restart carries nothing; native stop actor remains agents while Pi
+writes only protected metadata/witnesses. Only never-attempted fixed typed notices follow the attested successor
+in the existing inbox with original content/attribution/expiry; current Off/pause and explicit rearm still win.
+It grants no general messaging, transfer or initiator authority. Recovery reads the protected Pi journal and
+already recorded immediate spawn witness, never replaying effects or fabricating late witnesses. Native restart,
+notice continuity, ordinary inbox and pane outcomes are separate. Existing `coord.handover` moves only exact
+ordinary pending intent under a still-live owner's authority; later completion offers an explicit owner inbox-move
+action, never retained callback authority. See
 `extensions/agents.md` and `extensions/pi.md` for qualification and loss/recovery limits.
 
 On first run the core declares the extensions listed in `<extensions dir>/defaults.json` (`VQRO_EXTENSIONS_DIR`,
