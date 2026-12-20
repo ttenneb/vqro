@@ -758,6 +758,16 @@ class Extension:
         self.listeners.append(fn)
         return fn
 
+    def on_snapshot(self, fn):
+        """Opt in to cache-continuity loss BEFORE any snapshot/cursor replacement.
+
+        fn(metadata) must only invalidate local observations: it runs under the
+        cache lock, must not perform I/O, and must not interpret snapshots as live
+        transitions. An exception aborts replacement rather than hiding a lost cut.
+        """
+        self.__dict__.setdefault('snapshot_listeners', []).append(fn)
+        return fn
+
     def contribute(self, entries, exclusive=None):
         """Set entries (menu items, bindings, views, ...) owned by this extension; only writes changes.
 
@@ -1041,6 +1051,8 @@ class Extension:
     # -- internals ----------------------------------------------------------------------------
 
     def _load(self, snap):
+        for fn in tuple(self.__dict__.get('snapshot_listeners', ())):
+            fn({'epoch':snap.get('epoch'),'seq':snap.get('seq'),'reason':'SDK snapshot replacement'})
         # Generic snapshot facts, not live counters. Preserve unknown headers
         # without duplicating the large independently cached collections.
         self.snapshot_header = copy.deepcopy({key: value for key, value in snap.items()

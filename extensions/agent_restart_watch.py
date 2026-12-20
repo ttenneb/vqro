@@ -66,8 +66,8 @@ class LegacyWatches:
         for watch in list(self.rows.values()):
             if watch['state'] not in ('armed','observed'): continue
             rid=watch['resource']
-            if kind=='missed' or watch['core_epoch']!=self.ext.epoch:
-                self.disarm(watch,'Event continuity was lost'); continue
+            if kind in ('missed','snapshot') or watch['core_epoch']!=self.ext.epoch:
+                self.disarm(watch,'SDK snapshot replaced the event cut' if kind=='snapshot' else 'Event continuity was lost'); continue
             if kind=='provider':
                 provider=self.ext.providers.get(watch['identity']['provider']) or {}
                 if (provider.get('connected') is not True or provider.get('synced') is False or

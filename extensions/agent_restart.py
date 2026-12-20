@@ -48,6 +48,8 @@ class AgentRestarts:
             {'text': 'Restart all agents…', 'command': 'agents.restart_all'},
             {'type': 'text', 'text': 'One confirmation. Busy agents wait until settled; waiting restarts can be cancelled.'}]})
         ext.on_event(self.event)
+        if hasattr(ext,'on_snapshot'):
+            ext.on_snapshot(lambda data:self.event('snapshot',data))
 
     def owner(self):
         entry = self.ext.vqro.call('workspace.get', {'key': 'doc/principals/owner'})
@@ -224,7 +226,7 @@ class AgentRestarts:
     def event(self, kind, _data=None):
         with self.lock:
             self.legacy.observe(kind,_data)
-        if kind in ('resource', 'resource.removed', 'entries', 'provider', 'missed'):
+        if kind in ('resource', 'resource.removed', 'entries', 'provider', 'missed','snapshot'):
             self.wake.set()
 
     def worker(self):

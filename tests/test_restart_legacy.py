@@ -79,6 +79,23 @@ class LegacyWatch(unittest.TestCase):
         self.assertNotIn('old',self.flow.reservations)
         self.assertEqual(self.inspect()['state'],'cancelled')
 
+    def test_actual_sdk_snapshot_replacement_disarms_a_swallowed_nonempty_publication(self):
+        from vqro_ext import Extension
+        self.arm()
+        row=copy.deepcopy(self.source)
+        row['data']['agent'].update(queue=[{'native':'pending'}],settled={'seq':1,'run':'run1',
+            'session':'session','state':'idle','native':'agent_settled','reason':'end_turn'})
+        Extension._load(self.ext,{'epoch':'core','seq':2,'entries':self.ext.entries,
+            'resources':[row],'providers':self.ext.providers})
+        self.assertEqual(self.inspect()['state'],'disarmed')
+        self.assertIn('snapshot',self.inspect()['reason'].lower())
+        self.assertIsNone(Extension._notification(self.ext,'event',{'epoch':'core','seq':2,'type':'resource','data':row}))
+        row=copy.deepcopy(row); row['data']['agent']['queue']=[]
+        event=Extension._notification(self.ext,'event',{'epoch':'core','seq':3,'type':'resource','data':row})
+        self.flow.event(*event)
+        self.assertEqual(self.inspect()['state'],'disarmed')
+        self.assertNotIn('old',self.flow.blocked)
+
     def test_gap_reconnect_and_identity_change_disarm_instead_of_reusing_evidence(self):
         for change in ('missed','provider','identity','sequence gap'):
             with self.subTest(change=change):

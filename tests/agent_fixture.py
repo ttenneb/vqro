@@ -73,6 +73,8 @@ class FakeCore:
 
     command = Extension.command
 
+    on_snapshot = Extension.on_snapshot
+
     def on_event(self, fn):
         self.listener = fn
 
