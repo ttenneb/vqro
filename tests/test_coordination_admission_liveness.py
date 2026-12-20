@@ -44,10 +44,10 @@ class AdmissionRecovery(unittest.TestCase):
         self.n += 1
         return self.engine.window()['epoch'] + ':availability-' + str(self.n)
 
-    def send(self):
+    def send(self, **extra):
         operation = self.op()
         return self.engine.send({'op': operation, 'submission': operation, 'to': 'r1', 'mode': 'start',
-                                 'send_new': True, 'content': [{'type': 'text', 'text': operation}]}, OWNER)
+                                 'send_new': True, 'content': [{'type': 'text', 'text': operation}], **extra}, OWNER)
 
     def flush(self):
         # This is the existing worker's publication boundary, outside policy locks.
@@ -110,6 +110,30 @@ class AdmissionRecovery(unittest.TestCase):
                     self.assertTrue(self.flow.release('r1', 'reservation'))
                 self.flush()
                 self.delivered_in_order_once(original, newer)
+
+    def test_expired_deferred_head_reoffers_successor_in_the_same_release_pass(self):
+        now = [1000]
+        self.engine.clock = lambda: now[0]
+        self.gate.resources = copy.deepcopy(self.ext.resources)
+        self.flow.block('r1', 'reservation')
+        original = self.send(expires_at_ms=1100)
+        self.engine.dispatch_one()
+        newer = self.send(priority='high')
+        self.assertIsNone(self.engine.dispatch_one())
+        now[0] = 1200
+        self.assertTrue(self.flow.release('r1', 'reservation'))
+        self.flush()
+        # Consume the one availability event just as work() does before schedule.
+        self.service.dispatch_dirty = False
+        self.service.event.clear()
+        self.service.schedule()
+        for job in tuple(self.service.jobs):
+            job.result(timeout=2)
+        self.assertEqual(self.engine.get(original['delivery'])['state'], 'expired')
+        self.assertEqual([row['args']['delivery'] for row in self.native], [newer['delivery']],
+                         'no extra timer/event/manual dispatch may be needed after the head expires')
+        self.assertEqual(self.engine.get(newer['delivery'])['state'], 'accepted')
+        self.assertIsNone(self.engine.dispatch_one())
 
     def test_lease_expiry_publishes_a_hint_without_forgiving_unreported_uncertainty(self):
         self.gate.resources = copy.deepcopy(self.ext.resources)
