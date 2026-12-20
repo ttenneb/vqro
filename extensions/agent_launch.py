@@ -209,10 +209,15 @@ def membership_failed(ext, resource, error, *, terminal_view=False):
     message = label(str(error), 256)
     recovery = {'label': 'Open existing resource', 'command': 'tabs.show' if terminal_view else 'agents.show',
                 'args': {'resource': resource}}
+    refused = error.kind in ('conflict', 'invalid', 'forbidden', 'no_grant', 'unsupported', 'not_found')
+    location = 'not newly placed; use the resource picker' if refused else 'placement unconfirmed; inspect the layout or resource picker'
     result = {'resource': resource, 'membership': {'state': 'failed', 'error': error.kind,
-              'message': message, 'recovery': recovery}}
-    ext.notify('Resource ' + resource + ' exists; Helpers placement failed (' + error.kind + '). '
-               'Open existing resource; do not replay launch.', 'warn')
+              'message': message, 'location': location, 'recovery': recovery}}
+    try:
+        ext.notify('Resource ' + resource + ' exists; Helpers placement failed (' + error.kind + '): ' + location + '. '
+                   'Open existing resource; do not replay launch.', 'warn')
+    except VqroError:
+        pass  # A slow/broken notification path cannot hide the observed resource.
     view = 'launch-membership-recovery-' + resource
     try:
         ext.publish(view, {'title': 'Worker exists — placement unavailable', 'items': [
@@ -321,6 +326,13 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             record_confirmed = False
             ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
         checkpoint()
+        if deferred:
+            # A finish caller did not spawn this host. Never reattest the saved
+            # spawn as that caller's launch, or replay a protected launch receipt.
+            notice_setup = {'notices': {'state': 'not set up', 'reason': 'original launch callback ended; no launch-receipt replay'}}
+        else:
+            from agent_notices_setup import finish_launch
+            notice_setup = finish_launch(ext, resource, result)
         membership = None
         if helpers:
             try:
@@ -334,13 +346,6 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                 shown = membership_failed(ext, resource['id'], error)
                 membership = shown['membership']
         checkpoint()
-        if deferred:
-            # A finish caller did not spawn this host. Never reattest the saved
-            # spawn as that caller's launch, or replay a protected launch receipt.
-            notice_setup = {'notices': {'state': 'not set up', 'reason': 'original launch callback ended; no launch-receipt replay'}}
-        else:
-            from agent_notices_setup import finish_launch
-            notice_setup = finish_launch(ext, resource, result)
         answer = {'outcome': result['outcome'], 'host': host, 'agent': resource['id'], 'ready': True,
                   **notice_setup, 'client': dict((shown or {}).get('client') or {})}
         if not answer['client'].get('popup'):

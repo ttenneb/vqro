@@ -8,7 +8,6 @@ import copy
 from pathlib import Path
 import sys
 import threading
-import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -17,14 +16,14 @@ from vqro_command_args import node_at
 from vqro_views import ended
 from collections_state import (COLLECTIONS, MEMBERS, SETTINGS, PROFILE, PROFILE_DEFAULTS, PROFILE_AXES,
                                MAX_MEMBERS, mapping, text, walk, same_owner, parent_identity,
-                               prepare_launch, receipt_member, same_identity, body_rows, tail_lines, entry)
+                               prepare_launch, receipt_member, same_identity, annotation_matches, body_rows, tail_lines, entry)
 
 
 class Collections:
     def __init__(self, ext):
         self.ext = ext
         self.lock = threading.RLock()
-        for name in ('list', 'get', 'observe', 'done', 'archive', 'unarchive', 'configure', 'settings', 'apply_defaults', 'agent_view'):
+        for name in ('list', 'get', 'observe', 'add_existing', 'done', 'archive', 'unarchive', 'configure', 'settings', 'apply_defaults', 'agent_view'):
             ext.command('collections.' + name, 'Collections: ' + name.replace('_', ' '))(getattr(self, name))
 
     def fresh(self):
@@ -33,7 +32,7 @@ class Collections:
             raise VqroError('collection observations have a gap; refresh before editing', 'unavailable')
         with self.ext.cache_lock:
             self.auth_entries = dict(self.ext.entries)
-            self.auth_resources = dict(self.ext.resources)
+        self.auth_keys = {'doc/principals/owner'}
 
     def principal(self):
         caller = self.ext.caller() or {}
@@ -43,33 +42,26 @@ class Collections:
             raise VqroError('collection edits require a direct authenticated caller', 'forbidden')
         return principal
 
-    def authorize(self, annotation, targets=()):
+    def authorize(self, annotation):
+        stack_id = mapping(annotation).get('stack')
+        if isinstance(stack_id, str):
+            self.auth_keys.add(COLLECTIONS + stack_id)
         principal = self.principal()
         if principal == self.ext.owner():
             return principal
         owner = parent_identity(self.ext, required=True)
         if not same_owner(mapping(annotation).get('owner'), owner):
             raise VqroError('only workspace owner or this exact parent may edit Helpers', 'forbidden')
-        from coordination_policy import Policy, PolicyError
-        try:
-            policy = Policy(self.auth_entries, self.auth_resources, int(time.time() * 1000))
-            policy.require(principal, 'membership', owner['identity']['resource'])
-            for target in targets:
-                policy.require(principal, 'membership', target)
-        except PolicyError as error:
-            raise VqroError(str(error), error.kind) from error
+        # Organization is a layout edit, not a coordination membership change.
+        # Exact parent ownership + normal workspace-write admission suffice;
+        # Helpers never changes reports_to, grants or request routing.
         return principal
 
     def commit(self, ops, note, *, extra=()):
         # A concurrent authorization edit refuses. A transient/unknown write is
         # never retried; the UI can inspect the existing resource/transaction.
-        from coordination_policy import MEMBERSHIP_REVISION
-        human = self.principal() == self.ext.owner()
-        guards = {key: row['version'] for key, row in self.auth_entries.items()
-                  if key == 'doc/principals/owner' or not human and key.startswith((
-                      'doc/agents/grants/', 'doc/agents/members/', 'doc/agents/names/', 'doc/agents/terminals/'))}
-        if not human:
-            guards[MEMBERSHIP_REVISION] = self.auth_entries.get(MEMBERSHIP_REVISION, {}).get('version', 0)
+        self.principal()
+        guards = {key: self.auth_entries.get(key, {}).get('version', 0) for key in self.auth_keys}
         guards.update(extra)
         if len(guards) > 1024:
             raise VqroError('authorization snapshot exceeds 1024 guards; use workspace owner recovery', 'too_large')
@@ -127,9 +119,12 @@ class Collections:
     def get(self, args):
         self.fresh()
         _, version, _, stack, _ = self.locate(args)
-        return {'id': stack['id'], 'title': stack['title'], 'version': version, 'children': [
-            dict(copy.deepcopy(child), work=mapping(self.ext.value(MEMBERS + child['id'])).get('work'))
-            for child in stack['tabs']]}
+        children = []
+        for child in stack['tabs']:
+            annotation = mapping(self.ext.value(MEMBERS + child['id']))
+            work = annotation.get('work') if annotation_matches(self.ext, child, annotation) else None
+            children.append(dict(copy.deepcopy(child), work=work))
+        return {'id': stack['id'], 'title': stack['title'], 'version': version, 'children': children}
 
     def observe(self, args):
         with self.lock:
@@ -145,8 +140,11 @@ class Collections:
             if self.principal() != self.ext.owner() and not same_owner(owner, parent_identity(self.ext, required=True)):
                 raise VqroError('launching parent changed; use the existing resource', 'stale')
             annotation = {'purpose': 'helpers', 'owner': owner}
-            self.authorize(annotation, [args.get('resource')])
+            self.authorize(annotation)
+            from collections_state import verified_launch
+            protected = verified_launch(self.ext, owner, args.get('resource'))
             member = receipt_member(self.ext, args.get('resource'), args.get('view'))
+            member['launch_receipt'] = protected
             key = 'layout/' + str(prepared.get('layout'))
             if self.ext.version(key) != prepared.get('expect'):
                 raise VqroError('launch destination changed; use the existing resource', 'conflict')
@@ -166,10 +164,12 @@ class Collections:
                 saved = self.annotation(sid)
                 if saved.get('purpose') != 'helpers' or not same_owner(saved.get('owner'), owner):
                     raise VqroError('Helpers ownership changed', 'conflict')
-                for existing in target['tabs']:
-                    annotation_row = mapping(self.ext.value(MEMBERS + existing['id']))
-                    if annotation_row.get('identity') == member['identity'] and annotation_row.get('receipt') == member['receipt']:
-                        return {'state': 'recorded', 'stack_id': sid, 'entry_id': existing['id'], 'view': args['view']}
+                for container, _ in walk(target):
+                    for existing in container.get('tabs', []):
+                        annotation_row = mapping(self.ext.value(MEMBERS + existing['id']))
+                        if (args['view'] in views_in(existing['node']) and annotation_row.get('identity') == member['identity']
+                                and annotation_row.get('receipt') == member['receipt']):
+                            return {'state': 'recorded', 'stack_id': sid, 'entry_id': existing['id'], 'view': args['view']}
                 target['tabs'].append(child)  # active/focus/other expansion defaults stay untouched
             else:
                 if mapping(self.ext.value('view/' + str(target.get('view')))).get('resource') != mapping(owner.get('identity')).get('resource'):
@@ -183,6 +183,7 @@ class Collections:
                             'value': dict(annotation, stack=sid)})
             if sum(key.startswith(MEMBERS) for key in self.ext.entries) >= MAX_MEMBERS:
                 raise VqroError('collection annotation limit reached', 'too_large')
+            self.auth_keys.add(COLLECTIONS + sid)
             member.update(stack=sid, entry=child['id'])
             ops.append({'op': 'set', 'key': MEMBERS + child['id'], 'value': member, 'expect': 0})
             view_key = 'view/' + args['view']
@@ -200,6 +201,70 @@ class Collections:
                 ('doc/agent-restore/views/' + args['view'], self.ext.version('doc/agent-restore/views/' + args['view']))])
             return dict(result, state='recorded', stack_id=sid, entry_id=child['id'], view=args['view'])
 
+    def add_existing(self, args):
+        """Manual organization needs ordinary workspace-write admission, not a launch grant."""
+        with self.lock:
+            self.fresh()
+            self.principal()
+            key, version, root, stack, _ = self.locate(args, changing=True)
+            rid = args.get('resource', args.get('picked'))
+            view = args.get('view')
+            if not rid and not view:
+                offset = args.get('offset', 0)
+                if type(offset) is not int or offset < 0:
+                    raise VqroError('resource offset must be nonnegative', 'invalid')
+                choices = sorted((resource for resource in self.ext.resources.values()
+                                  if resource.get('kind') in ('agent', 'terminal')
+                                  and resource.get('available') is True and not resource.get('stale')),
+                                 key=lambda resource: resource['id'])
+                items = [{'text': text(resource.get('name') or resource['id']) + ' · ' + resource['kind'],
+                          'command': 'collections.add_existing', 'args': dict(args, resource=resource['id'])}
+                         for resource in choices[offset:offset + 24]]
+                if offset + 24 < len(choices):
+                    items.append({'text': 'More resources…', 'command': 'collections.add_existing',
+                                  'args': dict(args, offset=offset + 24)})
+                self.ext.publish('collections-add-existing', {'title': 'Add existing to ' + stack['title'],
+                    'items': items or [{'type': 'text', 'text': 'No observed resources available.'}]})
+                return {'client': {'popup': {'view': 'collections-add-existing'}}}
+            resource = self.ext.resources.get(rid) if rid else None
+            if rid and (not resource or resource.get('kind') not in ('agent', 'terminal')
+                        or resource.get('available') is not True or resource.get('stale')):
+                raise VqroError('selected existing resource unavailable; nothing launched', 'unavailable')
+            if view is None:
+                view = ('agents-' if resource['kind'] == 'agent' else 'term-') + rid
+            text(view, 'view ID', 256)
+            value = self.ext.value('view/' + view)
+            ops = []
+            if value is None:
+                if not resource:
+                    raise VqroError('existing view is gone', 'not_found')
+                value = {'kind': 'terminal', 'resource': rid}
+                if resource['kind'] == 'agent':
+                    value = {'kind': 'panel', 'owner': 'agents', 'resource': rid, 'agent_binding': True,
+                             'title': resource.get('name') or 'Agent',
+                             'items': [{'type': 'text', 'text': 'Agent view unavailable; use the resource picker.'}]}
+                ops.append({'op': 'set', 'key': 'view/' + view, 'value': value, 'expect': 0})
+            elif rid and value.get('resource') != rid:
+                raise VqroError('selected view now binds another resource', 'conflict')
+            label = text(args.get('title') or value.get('title') or (resource or {}).get('name') or view)
+            child = entry(self.ext, view, label)
+            stack['tabs'].append(child)
+            if resource:
+                from vqro_views import resource_identity
+                member = {'manual': True, 'stack': stack['id'], 'entry': child['id'], 'label': label, 'work': None,
+                          'identity': resource_identity(resource, self.ext.entries, getattr(self.ext, 'epoch', None))}
+                # Ordinary restore metadata can follow a confirmed native restore,
+                # but is never launch authority for this manual organization.
+                record = self.ext.value('doc/agent-restore/views/' + view)
+                if isinstance(record, dict) and record.get('resource') == rid:
+                    member['receipt'] = {'view': view, 'record': record}
+                if sum(key.startswith(MEMBERS) for key in self.ext.entries) >= MAX_MEMBERS:
+                    raise VqroError('collection annotation limit reached', 'too_large')
+                ops.append({'op': 'set', 'key': MEMBERS + child['id'], 'value': member, 'expect': 0})
+            ops.append({'op': 'set', 'key': key, 'value': root, 'expect': version})
+            result = self.commit(ops, 'collections: add existing occurrence (no launch, grant or input)')
+            return dict(result, view=view, entry_id=child['id'], client={'close': True})
+
     def selected(self, args):
         key, version, root, stack, path = self.locate(args, changing=True)
         eid = args.get('entry_id', mapping(args.get('context')).get('stack_entry_id'))
@@ -210,9 +275,12 @@ class Collections:
         annotation = copy.deepcopy(mapping(self.ext.value(annotation_key)))
         if not annotation:
             raise VqroError('child has no worker annotation', 'invalid')
-        holder = mapping(annotation.get('binding')) or annotation
-        identity = mapping(holder.get('identity'))
-        self.authorize(self.annotation(annotation.get('stack', stack['id'])), [identity.get('resource')])
+        if not annotation_matches(self.ext, child, annotation):
+            raise VqroError('child annotation no longer matches this occurrence; no name-based adoption', 'conflict')
+        if annotation.get('manual') is True:
+            self.principal()  # manual organization has the normal workspace-write admission
+        else:
+            self.authorize(self.annotation(annotation.get('stack', stack['id'])))
         # Confirmations bind the annotation version too, so restored/rebound
         # workers cannot inherit an old confirmation prepared against an old run.
         expected = args.get('annotation_version', self.ext.version(annotation_key))
@@ -402,6 +470,7 @@ def main():
     ext = Extension('collections', event_types=['entries', 'resource', 'resource.removed', 'provider'])
     Collections(ext)
     ext.contribute({
+        'menu/collections.add-existing': {'where': 'stack', 'label': 'Add existing…', 'command': 'collections.add_existing', 'order': 5},
         'menu/collections.agent-view': {'where': 'stack', 'label': 'Agent view…', 'command': 'collections.agent_view', 'order': 10},
         'menu/collections.settings': {'where': 'stack', 'label': 'Collection settings…', 'command': 'collections.settings', 'order': 20},
         'menu/collections.to-tabs': {'where': 'stack', 'label': 'Convert this Stack to tabs', 'command': 'tabs.convert_to_tabs', 'order': 30},

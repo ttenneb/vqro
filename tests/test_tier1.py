@@ -104,6 +104,16 @@ class Tier1Tests(unittest.TestCase):
     def configure(self, **value):
         self.core.apply([{"op": "set", "key": tier1.SETTINGS, "value": value}], "settings")
 
+    def test_terminal_worker_keeps_normal_placement_and_discloses_helpers_boundary(self):
+        self.core.caller_record = dict.fromkeys(('principal','actor','initiator'), 'p:parent')
+        result = self.launch('pi')
+        self.assertEqual(result['organization']['state'], 'normal placement')
+        self.assertIn('use Add existing', result['organization']['reason'])
+        self.assertTrue(any(name == 'tabs.show' for name, _ in self.core.calls))
+        self.assertFalse(any(name == 'collections.observe' for name, _ in self.core.calls))
+        self.assertTrue(any('not added to Helpers automatically' in text for text, _ in self.core.notices))
+        self.assertEqual(len(self.spawns()), 1)
+
     def test_pi_launch_overrides_are_literal_and_restore_keeps_selected_argv(self):
         self.configure(pi=['pi', '--model', 'old', '--thinking', 'low'])
         before = self.core.value(tier1.SETTINGS)

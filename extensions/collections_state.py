@@ -164,6 +164,47 @@ def prepare_launch(ext, args):
     return args
 
 
+def verified_launch(ext, owner, rid):
+    """Read protected authority, never trust a supplied receipt/ordinary document.
+
+    notice.list is a bounded read of the existing coordination domain, whose
+    owner validates current child bindings. Compare its public exact parent/host
+    descriptor too; importing the protected engine is neither needed nor authority.
+    This does not arm a notice or register another receipt.
+    """
+    result = ext.invoke('coordination.notice.list', {'children': [rid]})
+    rows = mapping(result).get('receipts')
+    if not isinstance(rows, list) or len(rows) > 32:
+        raise VqroError('protected launch receipt unavailable; worker is unplaced', 'unavailable')
+    def descriptor(ident):
+        resource = mapping(ext.resources.get(ident))
+        native = mapping(mapping(resource.get('data')).get('agent'))
+        if (resource.get('kind') != 'agent' or resource.get('available') is not True or resource.get('stale')
+                or resource.get('state') == 'finished' or native.get('lifecycle') == 'ended'):
+            raise VqroError('protected launch identity unavailable; worker is unplaced', 'unavailable')
+        host_id = resource.get('host')
+        host = mapping(ext.resources.get(host_id))
+        if host_id and (host.get('available') is not True or host.get('state') == 'finished'):
+            raise VqroError('protected launch host unavailable; worker is unplaced', 'unavailable')
+        return {'id': ident, 'incarnation': resource.get('incarnation', ''), 'provider': resource.get('provider'),
+                'instance': resource.get('instance'), 'principal': endpoint_principal(resource, ext.resources),
+                'host': ({'id': host_id, 'incarnation': host.get('incarnation', ''), 'provider': host.get('provider'),
+                          'instance': host.get('instance')} if host_id else None)}
+    parent = descriptor(owner['identity']['resource'])
+    child = descriptor(rid)
+    matches = [row for row in rows if isinstance(row, dict)
+               and row.get('extension') in ('pi', 'codex', 'claude-code') and str(row.get('writer', '')).startswith('client:')
+               and row.get('core_epoch') == getattr(ext, 'epoch', None)
+               and row.get('initiator') == owner.get('principal') and row.get('child') == child
+               and mapping(row.get('launcher')).get('kind') == 'agent'
+               and mapping(row.get('launcher')).get('agent') == parent
+               and isinstance(row.get('receipt'), str) and row['receipt']
+               and isinstance(row.get('effect'), str) and row['effect']]
+    if len(matches) != 1:
+        raise VqroError('no unique protected receipt proving this parent launched this worker; worker is unplaced', 'forbidden')
+    return copy.deepcopy(matches[0])
+
+
 def receipt_member(ext, rid, view):
     resource = ext.resources.get(rid)
     record = mapping(ext.value(RESTORES + str(view)))
@@ -184,6 +225,19 @@ def receipt_member(ext, rid, view):
         raise VqroError('launch receipt does not match this exact worker', 'stale')
     return {'identity': identity, 'receipt': {'view': view, 'record': copy.deepcopy(record)},
             'label': text(resource.get('name') or 'Agent'), 'work': None}
+
+
+def annotation_matches(ext, child, annotation):
+    if annotation.get('entry') != child.get('id'):
+        return False
+    holder = mapping(annotation.get('binding')) or annotation
+    declared_views = views_in(child['node'])
+    receipt_view = mapping(holder.get('receipt')).get('view')
+    resource_id = mapping(holder.get('identity')).get('resource')
+    if receipt_view:
+        return receipt_view in declared_views
+    return resource_id is not None and any(mapping(ext.value('view/' + view)).get('resource') == resource_id
+                                           for view in declared_views)
 
 
 def binding_ops(ext, view, original, updated, *, resource=None, restored=False):

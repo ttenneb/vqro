@@ -23,6 +23,7 @@ class PolicyCore(Core):
         self.degraded = False
         self.who = 'human'
         self.notices = []
+        self.protected = []
         self.apply([{'op': 'set', 'key': 'doc/principals/owner', 'value': 'human'}], 'owner')
 
     def caller(self):
@@ -33,6 +34,11 @@ class PolicyCore(Core):
 
     def notify(self, *args):
         self.notices.append(args)
+
+    def invoke(self, name, args=None):
+        if name == 'coordination.notice.list':
+            return {'receipts': copy.deepcopy([row for row in self.protected if row['child']['id'] in args['children']])}
+        return super().invoke(name, args)
 
     def call(self, method, params=None):
         if method == 'workspace.apply':
@@ -68,6 +74,14 @@ class StackPolicyTests(unittest.TestCase):
         self.parent = agent('parent', 'p:parent')
         self.child = agent('child', 'p:child')
         self.core.resources = {row['id']: row for row in (self.parent, self.child)}
+        for resource in (self.parent, self.child):
+            self.core.resources[resource['host']] = {'id':resource['host'],'kind':'terminal','bridge':True,
+                'provider':'host','instance':'host-i','incarnation':'host-inc','state':'live','available':True,
+                'principal':resource['principal']}
+        from coordination_launch_notices import binding
+        self.core.protected = [{'v':0,'receipt':'l:child','effect':'spawn-effect','extension':'pi','writer':'client:launcher',
+            'core_epoch':self.core.epoch,'initiator':'p:parent','child':binding(self.core.resources, 'child'),
+            'launcher':{'kind':'agent','agent':binding(self.core.resources, 'parent')}}]
         self.core.apply([
             {'op': 'set', 'key': 'view/parent', 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'parent'}},
             {'op': 'set', 'key': 'layout/main', 'value': {'tabs': [{'title': 'Parent', 'node': {'view': 'parent'}}], 'active': 0}},
@@ -146,22 +160,50 @@ class StackPolicyTests(unittest.TestCase):
         self.parent['data']['agent']['tool_principal'] = 'p:forged'
         self.assertIsNone(endpoint_principal(self.parent, self.core.resources))
 
-    def test_parent_cannot_edit_without_grants_and_revoke_conflicts_at_commit(self):
+    def test_layout_edits_need_no_membership_grants_but_parent_ownership_is_fenced(self):
         self.observe()
         self.core.who = 'p:parent'
-        with self.assertRaises(VqroError):
-            self.service.done(self.target())
-        self.core.apply([{'op':'set','key':'doc/agents/grants/parent','value':{
-            'who':'p:parent','on':'*','can':['membership']}}], 'grant')
-        args = self.target()
+        self.service.done(self.target())
+        self.assertEqual(self.service.get(self.target())['children'][0]['work']['by'], 'p:parent')
+        self.assertFalse(any(key.startswith('doc/agents/grants/') for key in self.core.entries))
+        args = self.target(done=False)
         original = self.core.call
         def call(method, params=None):
             if method == 'workspace.apply':
-                self.core.apply([{'op':'delete','key':'doc/agents/grants/parent'}], 'revoke at barrier')
+                key = COLLECTIONS + self.stack()['id']
+                changed = dict(self.core.value(key), owner={'principal':'someone-else'})
+                self.core.apply([{'op':'set','key':key,'value':changed}], 'ownership change at barrier')
             return original(method, params)
         with mock.patch.object(self.core, 'call', side_effect=call), self.assertRaises(VqroError):
             self.service.done(args)
-        self.assertIsNone(self.service.get(self.target())['children'][0]['work'])
+        self.assertIsNotNone(self.service.get(self.target())['children'][0]['work'])
+
+    def test_ordinary_receipt_cannot_substitute_for_protected_launch_parent_proof(self):
+        self.core.protected[0]['initiator'] = 'p:not-parent'
+        with self.assertRaises(VqroError):
+            self.observe()
+        self.assertIsNone(self.core.value('view/agents-child'))
+        self.assertFalse(any(key.startswith(MEMBERS) for key in self.core.entries))
+
+    def test_manual_terminal_add_existing_needs_no_launch_receipt_or_membership(self):
+        self.observe()
+        self.core.resources['shell'] = {'id':'shell','kind':'terminal','name':'Existing shell',
+                                         'state':'live','available':True,'provider':'host','instance':'i'}
+        self.core.who = 'p:other-workspace-writer'
+        self.core.protected = []
+        context = {'layout':'main','layout_version':self.core.version('layout/main'),'stack_id':self.stack()['id']}
+        result = self.service.add_existing({'context':context,'resource':'shell'})
+        self.assertEqual(self.core.value('view/term-shell')['resource'], 'shell')
+        self.assertIn('term-shell', views_in(self.stack()))
+        self.assertEqual(self.core.value(MEMBERS + result['entry_id'])['manual'], True)
+        self.assertFalse(any(method in ('resource.spawn','resource.kill','resource.invoke') for method, _ in self.core.calls))
+        self.assertFalse(any(key.startswith(('doc/agents/grants/','doc/agents/members/')) for key in self.core.entries))
+
+    def test_protected_receipt_descriptor_cannot_follow_a_replaced_parent(self):
+        self.core.protected[0]['launcher']['agent']['incarnation'] = 'an-old-parent'
+        with self.assertRaises(VqroError):
+            self.observe()
+        self.assertNotIn('agents-child', views_in(self.core.value('layout/main')))
 
     def test_stale_occurrence_context_is_not_restamped(self):
         self.core.who = 'p:parent'
@@ -226,6 +268,25 @@ class StackPolicyTests(unittest.TestCase):
         self.assertEqual(views_in(stack), ['agents-child'])
         self.assertIsNotNone(self.core.value('view/agents-child'))
         self.assertFalse(any(method in ('resource.kill', 'resource.forget', 'resource.spawn') for method, _ in self.core.calls))
+
+    def test_observing_archived_worker_again_does_not_duplicate_it(self):
+        self.observe()
+        self.service.archive(self.target(confirm=True))
+        before = copy.deepcopy(self.core.entries)
+        self.observe()
+        self.assertEqual(self.core.entries, before)
+        self.assertEqual(views_in(self.stack()), ['agents-child'])
+
+    def test_annotation_id_collision_cannot_mark_an_unrelated_view_done(self):
+        self.observe()
+        root = self.core.value('layout/main')
+        stack = root['tabs'][0]['node']['children'][1]
+        stack['tabs'][0]['node'] = {'view':'parent'}
+        self.core.apply([{'op':'set','key':'layout/main','value':root}], 'replace occurrence')
+        with self.assertRaises(VqroError):
+            self.service.done({'context':{'layout':'main','layout_version':self.core.version('layout/main'),
+                                          'stack_id':stack['id'],'stack_entry_id':stack['tabs'][0]['id']}})
+        self.assertNotIn('done by', self.stack()['tabs'][0]['title'])
 
     def test_archive_confirm_is_fenced_to_structure_and_binding(self):
         self.observe()

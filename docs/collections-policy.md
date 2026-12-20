@@ -6,15 +6,18 @@ parent/launch/work annotations, never a parallel order or child tree.
 
 ## Launch and placement
 
-`agent_launch` and terminal-agent launchers prepare a default Helpers destination before
-spawn, using the actual direct authenticated SDK caller. A unique current endpoint principal,
+`agent_launch` prepares a default Helpers destination before spawn, using the actual
+direct authenticated SDK caller. A unique current endpoint principal,
 or its core-tagged bridge terminal, identifies the parent; names, focus, cwd, environment
 claims and supplied parent labels do not. A repeated parent occurrence requires explicit
 occurrence context or placement. Layout paths retain their captured version.
 
-After one observed spawn, the existing launcher records its ordinary exact restart receipt.
-Only then can `collections.observe` declare the ordinary worker view and place it in Helpers
-in one version-checked transaction. The first child lazily creates Helpers beside that parent
+After one observed spawn, the existing launcher records its ordinary exact restart receipt
+and performs its existing one-shot protected launch-receipt registration before landing.
+`collections.observe` independently reads `coordination.notice.list` to verify that protected
+receipt's exact current parent/child/host descriptors and initiating principal. An ordinary
+restart document or caller-supplied receipt cannot substitute for this proof. Only then can
+it declare the ordinary worker view and place it in Helpers in one version-checked transaction. The first child lazily creates Helpers beside that parent
 occurrence. Appending does not select another tab, focus the child, collapse siblings or send
 input. The normal agents extension owns that view's projection and composer.
 
@@ -47,9 +50,22 @@ Custom native restore presenters bypass new-launch placement altogether.
 - These actions preserve all other child metadata and create no execution effects. Undo
   restores organization, not a stopped process, old draft, sent prompt or native session.
 
-Workspace owner edits are attributed directly. Parent edits additionally require the exact
-recorded parent and existing membership rights for the affected resources; Helpers ownership
-is not a grant. Transactions guard the authorization snapshot against concurrent revocation.
+Workspace owner edits are attributed directly. Parent edits require the exact recorded
+parent but **not coordination membership rights**: this is layout-only organization, not a
+reporting relationship or grant change. Automatic landing needs the protected launch proof
+and normal workspace-write admission; manual **Add existing…** needs only normal workspace-
+write admission, just like moving an existing view. Transactions fence parent-annotation and
+workspace-owner versions. Helpers ownership grants nothing and never changes reports_to/grants.
+
+Terminal (tier1) workers use normal placement in this release, with the plain note
+“terminal workers are not added to Helpers automatically; use Add existing”. The existing
+protected receipt seam covers only the managed RPC launchers. Extending that seam to terminal
+workers is a follow-up, not a weaker ordinary-document substitute. Manual Add existing supports
+terminal workers (and ordinary existing views/resources) without launching or sending anything.
+
+This intentionally revises parked v1's membership-grant guard: requiring coordination rights
+for a normal layout move would prevent default Helpers landing without adding execution safety.
+The launch receipt proves automatic parentage; it does not arm notices or grant authority.
 
 ## One presentation profile and output preference
 
