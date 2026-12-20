@@ -468,6 +468,40 @@ class Bulk(unittest.TestCase):
         self.assertEqual(row['state'], 'restarted')
         self.assertNotIn('finish_host', row)
 
+    def test_pending_observation_does_not_invalidate_earlier_inflight_completion(self):
+        plan = self.flow.prepare({'resource': 'r1'})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        row.update(state='pending', finish_host='observed-host', inbox={'source': 'r1'})
+        started, pending_returned = threading.Event(), threading.Event()
+        original = self.ext.call
+        def call(method, args):
+            if method != 'command.invoke':
+                return original(method, args)
+            if threading.current_thread().name == 'completed-finish':
+                started.set()
+                self.assertTrue(pending_returned.wait(2))
+                return {'state': 'restarted', 'resumed': True, 'bound': True, 'agent': 'r9'}
+            self.assertTrue(started.wait(2))
+            return {'state': 'pending', 'finish_host': 'observed-host', 'resumed': False, 'bound': False}
+        self.ext.call = call
+        errors = []
+        def complete():
+            try:
+                self.flow.finish({'job': plan['job'], 'resource': 'r1'})
+            except Exception as error:
+                errors.append(error)
+        thread = threading.Thread(target=complete, name='completed-finish')
+        with patch.object(self.flow, 'after_resume', side_effect=lambda _row, result, _binding: result) as continuation:
+            thread.start()
+            self.flow.finish({'job': plan['job'], 'resource': 'r1'})
+            pending_returned.set()
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(row['state'], 'restarted')
+        self.assertNotIn('finish_host', row)
+        self.assertEqual(continuation.call_count, 1)
+
     def test_pending_report_is_short_and_details_keep_diagnostics(self):
         plan = self.flow.prepare({'resource': 'r1'})
         row = self.flow.jobs[plan['job']]['agents'][0]

@@ -600,15 +600,35 @@ class AgentRestarts:
             if row is None or not row.get('finish_host'):
                 raise VqroError('No delayed restart can be finished here.', 'not_found')
             host = row['finish_host']
+            revision = row.get('_finish_revision', 0)
+            binding = copy.deepcopy(row.get('inbox'))
         result = self.ext.vqro.call('command.invoke', {'name': 'pi.restart.finish', 'deadline_ms': 30000, 'args': {'host': host}})
-        if result.get('resumed') and result.get('agent') and result.get('bound'):
-            result = self.after_resume(dict(row, in_callback=True), result, row['inbox'])
         with self.lock:
-            row.update(result)
-            if result.get('state') == 'restarted':
-                row.pop('reason', None)
-                row.pop('error', None)
-            if not result.get('finish_host'): row.pop('finish_host', None)
+            current = (self.jobs.get(args['job']) is job and any(candidate is row for candidate in job['agents'])
+                       and row.get('_finish_revision', 0) == revision and row.get('finish_host') == host)
+            if current:
+                # A pending observation does not invalidate the binding reply
+                # still in flight. A final result advances this recovery's
+                # revision BEFORE any owner-authorized inbox continuation.
+                final = result.get('bound') is True or not result.get('finish_host')
+                row.update(result)
+                row['_finish_revision'] = revision + int(final)
+                if final:
+                    row.pop('finish_host', None)
+                if result.get('state') == 'restarted':
+                    row.pop('reason', None)
+                    row.pop('error', None)
+                adopted_revision = row['_finish_revision']
+                continued_row = dict(row, in_callback=True)
+        if not current:
+            return self.report({'job': args['job']})  # stale reply cannot regress a newer result
+        if result.get('resumed') and result.get('agent') and result.get('bound'):
+            result = self.after_resume(continued_row, result, binding)
+            with self.lock:
+                if self.jobs.get(args['job']) is job and row.get('_finish_revision') == adopted_revision:
+                    row.update(result)
+                    if final:
+                        row.pop('finish_host', None)
         return self.report({'job': args['job']})
 
     def move_inbox(self, args):
@@ -798,6 +818,6 @@ class AgentRestarts:
         details = args.get('details') is True
         job = self.publish_details(job_id) if details else self.publish(job_id)
         # Tickets are launcher-local references, not a public report field.
-        agents = [{key: value for key, value in row.items() if key not in ('ticket', 'inbox', 'reservation')} for row in job['agents']]
+        agents = [{key: value for key, value in row.items() if key not in ('ticket', 'inbox', 'reservation', '_finish_revision')} for row in job['agents']]
         return {'job': job_id, 'agents': agents, 'client': {'popup': {
             'view': 'agents-restart-details' if details else 'agents-restart-report', 'width': 100 if details else 80}}}
