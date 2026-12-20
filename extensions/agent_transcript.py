@@ -951,6 +951,10 @@ THINKING_COLUMNS = [{"width": 7, "align": "right", "sortable": True},
 
 def thinking_step(eid, value, resource=None, available=None):
     row = thought_step(eid, value["__thought__"])
+    if "children" not in row:
+        # The client cuts a one-line step at the column width, which only it knows (relay-98): open every step the
+        # same way, so no row that is cut on screen lacks the caret.
+        row.update(expanded=False, children=hidden_rows(["┊ " + value["__thought__"].strip()], "dim"))
     first = clip(plain(next((line.strip() for line in value["__thought__"].split("\n") if line.strip()), "")), STEP_BYTES)
     number, at = value["__step__"], value.get("at_ms")
     row.update(columns=[str(number), when(at) or "", first], column_styles=["dim", "dim", "dim"],

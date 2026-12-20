@@ -527,6 +527,20 @@ class TranscriptRows(unittest.TestCase):
         self.assertNotIn("children", agent_transcript.thought_step("s", "short"), "nothing more to open")
         self.assertEqual([c["text"] for c in agent_transcript.thought_step("s", "one\ntwo")["children"]], ["┊ one", "┊ two"])
 
+    def test_every_thinking_table_row_has_the_same_expand_caret(self):
+        """relay-98: the client cuts a one-line step at the column width, which the extension cannot know, so a
+        short single-line step got no caret while a multi-line one did. Every thinking step row opens the same way."""
+        one_line = {"__thought__": "The disk is 86% full on btrfs, so that concern is real. Landlock is available", "__step__": 4}
+        multi = {"__thought__": "I need to update SPEC.md\nsecond line", "__step__": 1}
+        short = {"__thought__": "ok", "__step__": 2}
+        for value in (one_line, multi, short):
+            row = agent_transcript.thinking_step("e%d" % value["__step__"], value)
+            self.assertIs(row.get("expanded"), False, value)
+            self.assertTrue(row["children"], value)
+        row = agent_transcript.thinking_step("e4", one_line)
+        self.assertEqual([c["text"] for c in row["children"]], ["┊ " + one_line["__thought__"]])
+        self.assertTrue(row["children"][0]["wrap"], "the whole step wraps when opened")
+
     def test_many_locations_never_push_the_output_out(self):
         """vqro-lead-secondary (gear-81 parent readout): 24 long locations left the output under "N more not shown"."""
         step = agent_transcript.tool_row("l", {"title": "grep", "status": "completed", "content": text("THE OUTPUT"),
