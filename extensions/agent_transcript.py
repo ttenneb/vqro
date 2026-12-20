@@ -1741,8 +1741,10 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
                     safe = sender_text(line)
                     children.extend({'type': 'text', 'style': 'dim', 'wrap': True, 'text': safe[start:start + 512]}
                                     for start in range(0, max(1, len(safe)), 512))
-                rendered.append({"id": "sender:" + eid, "text": "Sender details", "style": "dim", "expanded": False,
-                                 "children": children})
+                # Keep the latest body/fold last: the recursive oldest/newest budget must not prefer metadata
+                # over a large message's tail. A one-row card still gets its details immediately underneath.
+                rendered.insert(1, {"id": "sender:" + eid, "text": "Sender details", "style": "dim", "expanded": False,
+                                    "children": children})
             return rendered
         return framed(eid, value, body) if other else body
 

@@ -74,6 +74,18 @@ class SenderNames(unittest.TestCase):
                         self.assertNotIn(char, text)
                 self.assertEqual(value['origin']['extra'], vector['input'], 'metadata stays byte-exact')
 
+    def test_details_do_not_become_the_tail_of_an_unframed_large_message(self):
+        names = agent_transcript.Names({}, 'r1')
+        for body in ('Hello', 'line\n' * 2000 + 'LAST-LINE'):
+            value = {'position': 1, 'role': 'user', 'origin': {'principal': 'p:peer'},
+                     'content': test_agent_pane.text(body), 'final': True}
+            rendered = agent_transcript.rows({('message', 'm'): (1, value)}, names)
+            self.assertEqual(rendered[0]['id'], 'm:m')
+            self.assertEqual(rendered[1]['id'], 'sender:m')
+            self.assertFalse(rendered[1]['expanded'])
+            if body != 'Hello':
+                self.assertIn('LAST-LINE', json.dumps(rendered[-1]))
+
     def test_details_are_collapsed_but_preserve_origin_without_rewriting_history(self):
         origin = {'principal': 'p:peer', 'actor': 'extension:agents', 'kind': 'unknown'}
         value = {'position': 1, 'role': 'user', 'final': True, 'delivery': 'd1', 'origin': origin,
