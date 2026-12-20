@@ -184,6 +184,11 @@ class PiRestartContinuity:
             result['account'] = journal.get('account_label', 'see verified public account binding')
         except Exception as error:
             result.update(state='failed',reason=str(error),error=getattr(error,'kind','unknown'))
+            if getattr(error, 'kind', None) == 'busy' and (not result.get('binding_attempted') or result.get('bound')):
+                # A pure observation is not a final failed attempt. Retain the
+                # protected route (also after launcher loss), never a new spawn.
+                result.update(state='pending', finish_reservation=reservation,
+                              reason='The replacement is busy. Finish restart after its current turn.')
         return result
 
     def cancel(self, plan):
