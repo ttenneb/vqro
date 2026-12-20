@@ -126,7 +126,7 @@ fn restored_custom_history_shares_count_bound_without_counting_custom_omissions(
         assert_eq!(messages[0]["content"],"shown 2");assert_eq!(messages[127]["content"],"shown 129");
         assert_eq!(tail.omitted,Some(u64::from(older_standard)),"custom omissions are never earlier messages");
         let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);
-        if older_standard{agent.historical_notice("1 earlier messages not shown");assert_eq!(agent.journal.entity("notice","history").unwrap().1["text"],"1 earlier messages not shown");assert_eq!(agent.journal.entity("notice","history").unwrap().1["position"],0);}
+        if older_standard{agent.historical_notice("1 earlier messages not shown");let notice=agent.journal.entity("notice","history").unwrap().1;assert_eq!(notice["text"],"Earlier messages not shown");assert_eq!(notice["position"],0);assert_eq!(notice["display_hint"],"conversation_gap");assert_eq!(notice["native"]["reason"],"1 earlier messages not shown");}
         assert!(agent.journal.len()<=state::ENTITY_COUNT);
     }
 }
@@ -138,7 +138,10 @@ fn restored_custom_history_shares_byte_window_and_reports_unknown_ancestors(){
     assert!(!messages.is_empty() && messages.len()<100);assert_eq!(tail.omitted,None);
     assert!(!tail.messages.to_string().contains("outside window"));
     let mut agent=Agent::new("fixture".into(),admission::Signals::new());agent.historical_messages(&tail.messages);agent.historical_notice("Earlier messages not shown (history limit)");
-    assert_eq!(agent.journal.entity("notice","history").unwrap().1["text"],"Earlier messages not shown (history limit)");
+    let notice=agent.journal.entity("notice","history").unwrap().1;
+    assert_eq!(notice["text"],"Earlier messages not shown");
+    assert_eq!(notice["display_hint"],"conversation_gap");
+    assert_eq!(notice["native"]["reason"],"Earlier messages not shown (history limit)");
     assert!(agent.journal.len()<=state::ENTITY_COUNT);
     let transcript=agent.transcript();let items=transcript["items"].as_array().unwrap();
     assert!(items.len()<=panel::ROWS+2);assert!(items.iter().filter_map(|row|row["text"].as_str()).map(str::len).sum::<usize>()<=panel::BYTES+512);

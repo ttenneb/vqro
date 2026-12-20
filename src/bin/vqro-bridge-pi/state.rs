@@ -369,11 +369,11 @@ impl Agent {
         }
         value
     }
-    pub fn historical_notice(&mut self,text:&str) {
+    pub fn historical_notice(&mut self,reason:&str) {
         self.incomplete.insert("history".into());
         // Position zero is before every restored/live timeline item, even when
         // the notice is created after projecting the bounded history.
-        self.store("notice","history",json!({"position":0,"text":text,"severity":"info"}),true);
+        self.store("notice","history",json!({"position":0,"text":"Earlier messages not shown","severity":"info","display_hint":"conversation_gap","native":{"reason":reason}}),true);
     }
 
     /// Pi's default custom-message renderer: [customType] plus text blocks only.
