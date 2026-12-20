@@ -34,8 +34,10 @@ class ThinkingDetailCommand(unittest.TestCase):
 
     def invoke(self, opened=True, page=0, client="one", popup=False, args=None):
         base = dict(self.row()["on_toggle"]["args"]) if args is None else dict(args)
+        # FakeCore supplies the same core-resolved author envelope as the real SDK; not args.context.
+        self.core.caller_record = {"author": "client:" + client, "actor": "owner", "principal": "owner", "initiator": "owner"}
         return self.core.handlers["agents.thinking_detail"]({**base, "open": opened, "page": page, "popup": popup,
-            "context": {"client": client, "view": "agents-thinking-r2"}})
+            "context": {"layout": "main", "panel": "popup", "panel_view": "agents-thinking-r2", "view": "agents-thinking-r2"}})
 
     def test_open_page_collapse_and_full_copy_are_real_publications_without_native_input(self):
         self.assertNotIn("copy", self.row())
@@ -53,10 +55,15 @@ class ThinkingDetailCommand(unittest.TestCase):
 
     def test_menu_fallback_opens_existing_thinking_popup(self):
         action = next(item for item in self.row()["menu"] if item.get("command") == "agents.thinking_detail")
-        reply = self.core.handlers[action["command"]](action["args"])
+        self.core.caller_record = {"author": "client:one", "actor": "owner", "principal": "owner", "initiator": "owner"}
+        reply = self.core.handlers[action["command"]]({**action["args"], "context": {"view": "agents-pane-r2", "layout": "main"}})
         self.assertEqual(reply["client"]["popup"]["view"], "agents-thinking-r2")
         self.assertTrue(self.row()["expanded"])
         self.assertEqual(self.row()["copy"], self.text)
+        self.invoke(opened=False, client="one")
+        self.assertNotIn("copy", self.row(), "pane-menu open and popup collapse share the invoking connection")
+        self.assertFalse(any(row.get("copy") == self.text for row in self.core.live["agents-thinking-r2"]["items"]),
+                         "the real publication must release copy too")
 
     def test_two_windows_keep_details_until_the_last_explicit_collapse(self):
         self.invoke(client="one")
@@ -65,6 +72,28 @@ class ThinkingDetailCommand(unittest.TestCase):
         self.assertEqual(self.row()["copy"], self.text)
         self.invoke(opened=False, client="two")
         self.assertNotIn("children", self.row())
+        self.assertFalse(any(row.get("copy") == self.text for row in self.core.live["agents-thinking-r2"]["items"]))
+
+    def test_args_cannot_impersonate_another_connection_interest(self):
+        self.invoke(client="one")
+        self.core.caller_record = {"author": "client:two", "actor": "owner", "principal": "owner", "initiator": "owner"}
+        args = dict(self.row()["on_toggle"]["args"])
+        self.core.handlers["agents.thinking_detail"]({**args, "open": False, "caller": "client:one", "author": "client:one",
+            "context": {"client": "client:one", "view": "agents-thinking-r2"}})
+        self.assertEqual(self.row()["copy"], self.text)
+        self.invoke(opened=False, client="one")
+        self.assertNotIn("copy", self.row())
+
+    def test_missed_closes_have_a_small_bounded_metadata_lru(self):
+        pager = transcript.TablePager("r2")
+        for n in range(40):
+            self.assertTrue(pager.thinking_toggle("m" + str(n), "stamp", "caller", True, 0))
+        self.assertEqual(len(pager.thinking_details), 32)
+        self.assertNotIn("m0", pager.thinking_details)
+        self.assertIn("m39", pager.thinking_details)
+        for n in range(7):
+            self.assertTrue(pager.thinking_toggle("m39", "stamp", "caller" + str(n), True, 0))
+        self.assertFalse(pager.thinking_toggle("m39", "stamp", "one-too-many", True, 0))
 
     def test_replaced_generation_rejects_old_action_and_missing_data_never_copies(self):
         stale = dict(self.row()["on_toggle"]["args"])

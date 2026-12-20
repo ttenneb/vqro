@@ -799,7 +799,7 @@ class TablePager:
         if state is None or state["stamp"] != stamp:
             state = {"stamp": stamp, "clients": set(), "page": 0, "popup": False}
         if opened:
-            if len(state["clients"]) >= 16 and client not in state["clients"]:
+            if len(state["clients"]) >= 8 and client not in state["clients"]:
                 return False
             state["clients"].add(client)
             state["page"], state["popup"] = page, popup or state["popup"]
@@ -812,7 +812,7 @@ class TablePager:
         def cost():
             return sum(len(key.encode()) + len(item["stamp"]) + sum(len(c) for c in item["clients"]) + 128
                        for key, item in self.thinking_details.items())
-        while len(self.thinking_details) > 256 or cost() > 128 * 1024:
+        while len(self.thinking_details) > 32 or cost() > 32 * 1024:
             self.thinking_details.pop(next(iter(self.thinking_details)))
         return True
 

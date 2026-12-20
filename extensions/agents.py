@@ -1475,8 +1475,13 @@ class Agents:
                 not isinstance(stamp, str) or len(stamp) != 64 or type(opened) is not bool or
                 type(popup) is not bool or type(page) is not int or not 0 <= page < 4096):
             raise VqroError("thinking detail needs its exact message/stamp and a bounded page", "invalid")
-        context = args.get("context") if isinstance(args.get("context"), dict) else {}
-        client = hashlib.sha256(json.dumps([context.get("client"), context.get("view")], sort_keys=True).encode()).hexdigest()
+        # SDK author is the core-resolved immediate caller connection (the callback's caller alias),
+        # not an identity asserted in args. A pane-menu and its Thinking popup keep this identity.
+        caller = self.ext.caller() or {}
+        author = caller.get("author")
+        if not isinstance(author, str) or not author or len(author.encode()) > 256:
+            raise VqroError("Thinking detail needs a core-resolved caller connection", "unsupported")
+        client = hashlib.sha256(author.encode()).hexdigest()
         with self.lock:
             conversation = self.conversations.get(r["id"])
             if conversation is None:
