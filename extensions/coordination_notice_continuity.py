@@ -29,7 +29,11 @@ class NoticeContinuity:
             if not isinstance(n.get('arm'),str) or not n['arm'] or arm.get('arm') != n['arm']:
                 return None  # explicit re-arm/Off never revives old intent
             if not n.get('continuity') and (arm.get('child') != n.get('source') or arm.get('parent') != n.get('target')):
-                return None
+                # The opposite endpoint may already have rebased this same arm.
+                # Only its previously validated, protected fixed intent survives;
+                # token, preference and every before/after pin chain still check.
+                if n.get('held_arm') != {'arm':n['arm'],'source':n['source'],'target':n['target']}:
+                    return None
             source = n.get('source_descriptor') or current['child']
             target = n.get('target_descriptor') or current['launcher'].get('agent')
             if not target or source['id'] != n['source']['agent']:
@@ -61,6 +65,8 @@ class NoticeContinuity:
 
     def fund(self, work, record, reservations):
         n = record['launch_notice']
+        if reservations:
+            n.setdefault('held_arm',{'arm':n['arm'],'source':copy.deepcopy(n['source']),'target':copy.deepcopy(n['target'])})
         scopes = n.setdefault('continuity_reservations', [])
         for rid in reservations:
             if rid not in scopes: scopes.append(rid)
