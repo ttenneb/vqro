@@ -712,6 +712,10 @@ class AgentRestarts:
         if match is None:
             return None
         job_id, row = match
+        if row.get('reconnection_unconfirmed'):
+            return {'title':'Restart', 'items':[
+                {'type':'text', 'text':row['final_message']},
+                {'text':'Open running agent', 'command':'agents.show', 'args':{'resource':row['running_agent']}}]}
         if row.get('startup_terminal'):
             items = [{'type': 'text', 'text': row['final_message'] + ' ' + row['next_step']}]
             if row.get('running_agent'):
@@ -732,7 +736,9 @@ class AgentRestarts:
         items = []
         for row in job['agents']:
             state = row['state']
-            if row.get('startup_terminal'):
+            if row.get('reconnection_unconfirmed'):
+                text = row['final_message']
+            elif row.get('startup_terminal'):
                 text = row['final_message'] + ' ' + row['next_step']
             elif row.get('finish_host'):
                 text = 'Restart not finished. Finish to reconnect this pane.'
@@ -760,6 +766,8 @@ class AgentRestarts:
             if row.get('running_agent'):
                 items.append({'text': 'Open running agent', 'command': 'agents.show',
                               'args': {'resource': row['running_agent']}})
+            if row.get('reconnection_unconfirmed'):
+                continue  # one primary action; internals use the shared Details view
             if row.get('path') == LEGACY_PATH:
                 items.append({'type': 'text', 'style': 'warn', 'text': LEGACY_NOTICE})
                 if state == 'waiting' and row.get('human_available') and job['state'] == 'confirmed':
@@ -816,6 +824,8 @@ class AgentRestarts:
                 items.append({'type': 'text', 'style': 'warn', 'text': 'Startup setup: ' + row['setup_notice']})
             if row.get('pane_placement'):
                 items.append({'type':'text','text':'New pane placement: '+row['pane_placement']})
+            if row.get('reconnection_details'):
+                items.append({'type':'text','text':'Pane reconnection claim/attempt: '+str(row['reconnection_details'])})
             if row.get('model'):
                 model = row['model']
                 items.append({'type': 'text', 'text': 'Observed model: ' + str(model.get('provider')) + '/' + str(model.get('id'))

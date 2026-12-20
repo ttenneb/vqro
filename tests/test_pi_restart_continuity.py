@@ -271,8 +271,10 @@ class PiContinuityPipelineTests(unittest.TestCase):
                 self.assertFalse(first['bound'])
                 if route == 'fresh-reservation':
                     self.flow = PiRestarts(self.pi)
-                selected = ({'host':first['finish_host']} if route == 'host'
-                            else {'reservation':first['finish_reservation']})
+                # Final cards no longer offer Finish after an uncertain write;
+                # explicit observation uses the known host/reservation metadata.
+                selected = ({'host':first['host']} if route == 'host'
+                            else {'reservation':first['notices']['reservation']})
                 self.flow.finish(selected)
                 self.assertEqual(len(attempts), 1)
                 self.assertEqual(self.ext.value('view/pane')['resource'], 'r1')
@@ -360,10 +362,14 @@ class PiContinuityPipelineTests(unittest.TestCase):
             return answer
         self.ext.apply = lose_binding
         first = self.execute(self.prepare()['ticket'])
-        finished = self.flow.finish({'host':first['host']})
+        self.assertTrue(first['bound'])
+        self.assertEqual(first['state'], 'restarted')
+        self.assertFalse(first.get('reconnection_unconfirmed'))
+        with self.assertRaises(VqroError):
+            self.flow.finish({'host':first['host']})
+        self.flow = PiRestarts(self.pi)
+        finished = self.flow.finish({'reservation':first['notices']['reservation']})
         self.assertTrue(finished['bound'])
-        self.assertEqual(finished['state'], 'restarted')
-        self.assertFalse(finished.get('reconnection_unconfirmed'))
         self.assertEqual(len(bindings), 1)
         self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
 
@@ -441,7 +447,8 @@ class PiContinuityPipelineTests(unittest.TestCase):
         self.ext.entries['view/pane'] = {'version':6,'value':{'kind':'panel','owner':'agents','resource':'r3'}}
         self.flow = PiRestarts(self.pi)
         finished = self.flow.finish({'reservation':result['notices']['reservation']})
-        self.assertEqual(finished['state'],'failed')
+        self.assertEqual(finished['state'],'restarted')
+        self.assertTrue(finished['reconnection_unconfirmed'])
         self.assertFalse(finished['bound'])
         self.assertEqual(finished['notices']['state'],'active')
         self.assertEqual(self.ext.entries['view/pane']['value']['resource'],'r3')

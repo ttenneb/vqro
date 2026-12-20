@@ -189,7 +189,7 @@ class PiRestartContinuity:
                 # protected route (also after launcher loss), never a new spawn.
                 result.update(state='pending', finish_reservation=reservation,
                               reason='The replacement is busy. Finish restart after its current turn.')
-        return result
+        return self.flow.presentation_outcome(result)
 
     def cancel(self, plan):
         intent_id = plan.get('continuity_intent') or (plan.get('continuity_authorization') or {}).get('intent')

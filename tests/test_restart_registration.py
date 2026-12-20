@@ -129,7 +129,9 @@ class RestartRegistration(unittest.TestCase):
             return result
         self.ext.apply = lost_reply
         result = self.flow.finish({'host': 'new-host'})
-        self.assertEqual(result['state'], 'failed')
+        self.assertEqual(result['state'], 'restarted')
+        self.assertTrue(result['bound'])
+        self.assertFalse(result.get('reconnection_unconfirmed'))
         self.assertTrue(result['binding_attempted'])
         self.assertNotIn('finish_host', result)
         self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
@@ -141,6 +143,8 @@ class RestartRegistration(unittest.TestCase):
         self.ext.entries['view/pane'] = {'version': 99, 'value': {
             'kind': 'panel', 'owner': 'agents', 'resource': 'human-choice'}}
         result = self.flow.finish({'host': 'new-host'})
-        self.assertEqual(result['state'], 'failed')
+        self.assertEqual(result['state'], 'restarted')
+        self.assertTrue(result['reconnection_unconfirmed'])
+        self.assertFalse(result['bound'])
         self.assertEqual(self.ext.value('view/pane')['resource'], 'human-choice')
         self.assertEqual(self.ext.resources['new']['data']['agent']['lifecycle'], 'live')

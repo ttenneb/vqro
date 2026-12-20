@@ -19,6 +19,13 @@ apply. A busy replacement leaves this recovery available for a later click; a ch
 over your decision, and failed pane binding never moves names or inbox messages. You can keep using an already-working
 replacement without finishing the old pane.
 
+If the presentation claim or pane-write reply is lost, the restarted agent can be running while reconnection of
+this pane is unconfirmed. The final card says so and offers **Open running agent**; claim/attempt evidence is in
+**Details**. This is a manual reconnection boundary: a lost claim reply cannot be distinguished from a sent write,
+so neither host Finish nor reservation Finish dispatches the binding again. Fresh readback can still report
+**Restarted** when the exact pane is already bound. Opening the running agent uses the existing generic action,
+not another stop, spawn, prompt or automatic binding retry.
+
 Restart does not initialize a new-launch default request route under a waiting worker's identity. Existing route,
 names, membership and positively pending messages use the clicking owner's normal **Reconnect inbox** continuation;
 no past owner callback is borrowed. If shared startup setup already ended partially, Finish may reattach the observed,

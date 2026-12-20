@@ -345,6 +345,39 @@ class PiRestarts:
             result['fence_cleanup'] = 'Unconfirmed; another restart remains refused: ' + str(error)
         return result
 
+    @staticmethod
+    def presentation_outcome(result):
+        """Native restart success is distinct from an unconfirmed pane write."""
+        if result.get('bound') and result.pop('reconnection_unconfirmed', False):
+            result.pop('running_agent', None)
+            result.pop('final_message', None)
+            result.pop('reason', None)
+            result.pop('error', None)
+            result['state'] = 'restarted'
+        elif result.get('resumed') and not result.get('bound'):
+            details = result.setdefault('reconnection_details', {})
+            if result.get('reason'):
+                details.setdefault('initial_reason', result['reason'])
+                details['latest_reason'] = result.pop('reason')
+            if result.get('error'):
+                details['error'] = result.pop('error')
+            details['binding_attempted'] = result.get('binding_attempted') is True
+            result.update(state='restarted', reconnection_unconfirmed=True,
+                          running_agent=result['agent'],
+                          final_message='The restarted agent is running. Reconnecting this pane was not confirmed.')
+            result.pop('finish_host', None)
+            result.pop('finish_reservation', None)
+        return result
+
+    def binding_readback(self, plan, agent, host, session):
+        current = self.ext.vqro.call('workspace.get', {'key':'view/'+plan['view']})
+        restored = self.ext.vqro.call('workspace.get', {'key':PREFIX+plan['view']})
+        panel = (current or {}).get('value') or {}
+        record = (restored or {}).get('value') or {}
+        return (panel.get('owner') == 'agents' and panel.get('resource') == agent
+                and record.get('resource') == agent and record.get('host') == host
+                and record.get('session') == session)
+
     def complete(self, plan, source, answer, result):
         partial_setup = answer.get('state') == 'partial' and answer.get('setup_confirmed') is False
         if answer.get('outcome') != 'observed' or not answer.get('agent') or (answer.get('ready') is False and not partial_setup):
@@ -393,11 +426,20 @@ class PiRestarts:
                       model=actual_model, notice_parent=None)
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
+        if result.get('binding_attempted') and not result.get('bound'):
+            # Readback is not redispatch: a committed write whose reply was
+            # lost may already have reconnected the exact saved pane.
+            result['bound'] = self.binding_readback(plan, resumed['id'], answer['host'], actual_session)
         if not result.get('bound'):
             self.binding_fence(plan, result, resumed['id'], answer['host'])
-            self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'expect': saved['version'], 'value': record},
-                            {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': presentation}],
-                           'pi: exact-session restart in original pane')
+            try:
+                self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'expect': saved['version'], 'value': record},
+                                {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': presentation}],
+                               'pi: exact-session restart in original pane')
+            except Exception as error:
+                if not self.binding_readback(plan, resumed['id'], answer['host'], actual_session):
+                    raise
+                result['reconnection_details'] = {'write_reply':str(error), 'binding_readback':'confirmed'}
         result.update(state='restarted', bound=True)
         result.pop('finish_host', None)
         result.pop('finish_reservation', None)
@@ -477,7 +519,7 @@ class PiRestarts:
             else:
                 result.pop('finish_host', None)
                 result.pop('finish_reservation', None)
-        return result
+        return self.presentation_outcome(result)
 
     def restart(self, args):
         ticket = args.get('ticket')
@@ -646,4 +688,9 @@ class PiRestarts:
                 else:
                     result['admission_release'] = 'retained'
                     result['reason'] = result.get('reason', '') + ' Local admission stays closed because the stop is unconfirmed; inspect the agent, nothing is retried.'
-        return result
+            if result.get('resumed') and result.get('binding_attempted') and not result.get('bound'):
+                # Retain only an owner-observation path for explicit host
+                # inspection; the final card never offers another write.
+                with self.lock:
+                    self.pending.setdefault(result['host'], (copy.deepcopy(plan), copy.deepcopy(source), copy.deepcopy(result)))
+        return self.presentation_outcome(result)

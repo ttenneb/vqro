@@ -435,7 +435,8 @@ class Restart(unittest.TestCase):
         plan = self.prepare()
         self.rebind = True
         result = self.execute(plan['ticket'])
-        self.assertEqual(result['state'], 'failed')
+        self.assertEqual(result['state'], 'restarted')
+        self.assertTrue(result['reconnection_unconfirmed'])
         self.assertTrue(result['resumed'])
         self.assertFalse(result['bound'])
         self.assertEqual(self.ext.value('view/pane')['resource'], 'old')
