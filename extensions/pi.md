@@ -121,7 +121,9 @@ quiet interval or artificial model turn is introduced. Guard/read paths remain p
 Coordination, composer and agents CLI share actual-caller-bound admission leases (at most 30 seconds). Expiry is
 not a drained reply: the restart disarms and retains the unreturned-send fact for future arm attempts. Absolute
 expiry is checked on leave as well as by cleanup. Both owned producer paths apply an absolute physical-write
-budget, and a human close holding admission cannot be reopened by overlap draining. Each producer retains its own effect
+budget, and a human close holding admission cannot be reopened by overlap draining. An unstarted failed close
+reopens/disarms and clears its temporary marker on every exit. Active plus retained unreported records share
+256 total/32-per-holder admission capacity; full capacity refuses new leases plainly, never drops uncertainty. Each producer retains its own effect
 identity. **sends made directly through resource.invoke are not held**; it remains the raw recovery bypass.
 
 ## Reboot restore

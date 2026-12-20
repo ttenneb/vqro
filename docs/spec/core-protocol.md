@@ -2347,7 +2347,8 @@ confirmation, recorded as human principal/time/resource authority in the protect
 Bulk cannot supply that confirmation. No quiet timer, synthetic model input or caller-supplied event proof is used.
 `agents.restart.admission {action:"enter",resource,lease_ms?}` returns an opaque actual-caller-bound lease;
 `{action:"leave",resource,lease}` releases only that caller's lease. Lifetime is bounded by the holder deadline
-and 30 seconds, at most 256 total/32 per holder. Coordination, agents CLI and composer join this one counter,
+and 30 seconds. Active leases plus retained unreported records share at most 256 total/32 per actual holder;
+at capacity, new admission refuses plainly rather than dropping uncertainty. Coordination, agents CLI and composer join this one counter,
 then invoke native effects under their own original connection/actor. Expiry/disconnect releases the counter
 but DISARMS the restart, retaining per-sender unreported uncertainty that blocks later arming until its holder
 reports or a new matching consecutive live idle/empty bridge settlement resolves it. Snapshot observations may
@@ -2360,6 +2361,8 @@ or cursor replacement; callbacks receive replacement resource facts for future b
 no I/O, and failure aborts replacement. Arming takes cache → admission locks and refuses a pending replacement,
 including reentrant snapshot callbacks. A human close holding the cut suppresses ordinary overlap reopening;
 closed replies require the exact block owner and blocked state at return as well as physical stop dispatch.
+The human-close marker is scoped: an unstarted timeout/failure disarms/reopens and clears it on every exit;
+a successful consumed cut or already-issued uncertain stop remains fenced.
 For legacy routes, only managed Pi may call `agents.restart.admission {action:"stop",resource,reservation}`.
 No arbitrary native payload is accepted. Current exact identity/generation, closed admission, and revocable
 human/publication watch are validated together at the physical write under a local lock. Generic SDK

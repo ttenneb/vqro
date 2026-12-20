@@ -24,8 +24,10 @@ class AdmissionLeases:
             if resource in self.parent.blocked:
                 raise VqroError('Agent is restarting; owned vqro sends are held.','busy',data={'outcome':'rejected','sent':False})
             if expires<=now:raise VqroError('Sender deadline expired before admission.','timeout',data={'outcome':'rejected','sent':False})
-            if len(self.rows)>=256 or sum(row['holder']==holder for row in self.rows.values())>=32:
-                raise VqroError('Owned-send admission capacity reached; nothing sent.','overloaded',data={'outcome':'rejected','sent':False})
+            retained=tuple(self.rows.values())+tuple(self.unknown.values())
+            if len(retained)>=256 or sum(row['holder']==holder for row in retained)>=32:
+                raise VqroError('Owned-send admission capacity including active and unreported sends is full; nothing sent.',
+                                'overloaded',data={'outcome':'rejected','sent':False})
             token=uuid.uuid4().hex
             row={'resource':resource,'holder':holder,'expires':expires,'timer':None}
             self.rows[token]=row

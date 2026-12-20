@@ -61,7 +61,11 @@ matching live idle/empty bridge settlement resolves that uncertainty. Snapshots 
 they never resolve it. An expired leave is checked against its absolute deadline even before cleanup runs: its
 late report may clear future uncertainty, but never counts as the old close's drained reply. Each owned producer
 also has an absolute SDK write budget, so a suspended sender cannot dispatch after its deadline. A human close
-already holding admission is not reopened by ordinary overlap-drain handling. **sends made directly through
+already holding admission is not reopened by ordinary overlap-drain handling. If that human close times out or
+fails before stop dispatch, it disarms/reopens plainly and always clears its temporary `closing` marker.
+Active leases **and retained unreported records together** share the existing capacity: 256 total, 32 per actual
+holder. At the bound, new admission is refused with a plain status; uncertainty is never silently evicted or
+forgiven to free capacity. A holder report or qualifying new matching live settlement can free those records. **sends made directly through
 resource.invoke are not held**: that raw core operation remains the explicit recovery bypass.
 
 An explicitly configured **custom `bridge_argv` must load the restart guard itself to get the safe path**. When

@@ -216,6 +216,33 @@ class Admission(unittest.TestCase):
         self.assertFalse(self.flow.leases.unknown)
         self.assertTrue(self.flow.leases.leave(lease['lease'],'client:coord')['released'])
 
+    def test_unknown_records_share_holder_capacity_and_are_never_dropped_to_admit_more(self):
+        tokens=[]
+        for _ in range(32):
+            tokens.append(self.enter()['lease']); self.flow.leases.reap(now=float('inf'))
+        self.assertEqual(len(self.flow.leases.unknown),32); self.assertFalse(self.flow.leases.rows)
+        with self.assertRaisesRegex(VqroError,'unreported'):self.enter()
+        self.assertEqual(set(self.flow.leases.unknown),set(tokens))
+        self.assertTrue(self.flow.leases.leave(tokens[0],'client:coord')['released'])
+        self.assertTrue(self.enter()['lease'])  # actual report frees capacity, no timer forgives uncertainty
+        self.assertEqual(len(self.flow.leases.unknown),31)
+
+    def test_unknown_records_also_share_global_capacity_without_silent_eviction(self):
+        tokens=[]
+        for holder in range(8):
+            self.caller('client:'+str(holder))
+            for _ in range(32):
+                tokens.append(self.flow.admission({'action':'enter','resource':'old','lease_ms':1000})['lease'])
+                self.flow.leases.reap(now=float('inf'))
+        self.caller('client:extra')
+        with self.assertRaisesRegex(VqroError,'unreported'):
+            self.flow.admission({'action':'enter','resource':'old','lease_ms':1000})
+        self.assertEqual(set(self.flow.leases.unknown),set(tokens)); self.assertFalse(self.flow.in_flight)
+        self.publication(1)  # a new matching live settlement legitimately resolves these old sends
+        self.assertFalse(self.flow.leases.unknown)
+        self.assertTrue(self.flow.admission({'action':'enter','resource':'old','lease_ms':1000})['lease'])
+        self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
+
     def test_lease_cannot_be_released_by_another_holder(self):
         lease=self.enter(); self.caller('client:other')
         with self.assertRaises(VqroError):self.flow.admission({'action':'leave','resource':'old','lease':lease['lease']})
