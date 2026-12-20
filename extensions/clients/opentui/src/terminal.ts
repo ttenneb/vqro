@@ -119,17 +119,20 @@ export class Terminals {
   }
 
   private async attach(t: Term) {
-    const a = this.app,peer=a.peer,generation=t.generation;
+    const a = this.app,peer=a.peer,generation=t.generation,[cols,rows]=t.size;
     t.attaching = true;
     this.emulator(t);
     try {
-      const reply = await peer.call("resource.attach", { resource: t.resource, cols: t.size[0], rows: t.size[1], history: 2000 });
+      const reply = await peer.call("resource.attach", { resource: t.resource, cols, rows, history: 2000 });
       if (this.terms.get(t.view)!==t||t.generation!==generation||a.peer!==peer) {peer.tell("stream.close", { stream: reply.stream }); return; }
       t.stream = reply.stream;
       t.closed = null;t.inputBlocked=null;t.resizing=false;
       this.byStream.set(reply.stream, t);
       for (const chunk of this.early.get(reply.stream) ?? []) t.r.write(chunk);
       this.early.delete(reply.stream);
+      // Layout may have changed while attach had no stream to resize. Its old dimensions cannot qualify
+      // the current assignment: use the normal dispatched + painted resize fence, without replaying input.
+      if(t.size[0]!==cols||t.size[1]!==rows)void this.resize(t,t.size[0],t.size[1]);
     } catch (e) {
       if(t.generation!==generation||a.peer!==peer)return;
       t.closed = (e as Error).message;
