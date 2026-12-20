@@ -289,6 +289,18 @@ function mockRenderer() {
   }));
 }
 
+// Ledger/identity unit cases do not run a renderer loop. Give each deliberate submission a real, fully
+// painted large viewport; do not mock the guard. O1 and the native harness test unsafe/clipped frames directly.
+function paintComposerViewport(a:any,Screen:any,key="p") {
+  const view=a.viewForKey(key),leaf={view,rect:{x:0,y:0,w:100,h:30},inner:{x:1,y:1,w:98,h:28},path:[]};
+  a.leaves=[leaf];a.rowSurfaces.clear();a.paintedPanels.clear();a.paintedLeaves.clear();
+  const screen=new Screen({},{});screen.app=a;screen.pane({drawText(){},fillRect(){}},leaf,0);
+}
+function withComposerViewport(a:any,Screen:any) {
+  const submit=a.sendComposer.bind(a);
+  a.sendComposer=(key:any,row:any,composer:any,ctx:any)=>{paintComposerViewport(a,Screen,key.replace(/#detail$/,""));submit(key,row,composer,ctx);};
+}
+
 test("constrained badge rows reserve the final badge before long warning prefixes", async () => {
   mockRenderer();const {App,drawRow}=await import("./app");
   const a=new App({requestRender(){}} as any,{} as any,"unused");
@@ -531,6 +543,44 @@ test("shared occurrence contexts, reply ordering, structural menus and legacy fa
   }
 });
 
+test("O1 guards the exact root/detail composer and too-small ordinary adaptive surfaces",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const kind of ["clipped-detail","hidden-detail-warning","tiny-ordinary","hidden-second","visible-second"]) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    const compose=(id:string,pin?:string)=>({id,type:"composer",text:id,command:"send",args:{target:id},prefill:`${id} draft`,pin});
+    const detail=kind.includes("detail"),ordinary=kind==="tiny-ordinary";
+    const value=detail?{kind:"panel",list_detail:true,items:[{id:"owner",text:"Owner",detail_panel:{items:kind==="hidden-detail-warning"?[{id:"warning",type:"text",text:"Unresolved warning",style:"warn"},{id:"output",type:"text",text:"Output"},compose("detail","bottom")]:[compose("detail","bottom")]}}]}:
+      {kind:"panel",...(ordinary?{adaptive:{below_rows:18}}:{}),items:ordinary?[compose("only")]:[compose("first"),compose("second","bottom")]};
+    a.ws.entries.set("view/p",value);let leaf:any,key="p";
+    if(ordinary)leaf={view:"p",rect:{x:0,y:0,w:10,h:8},inner:{x:1,y:1,w:8,h:6},path:[]};
+    else {
+      const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"entry",title:"Target",size:{cells:18},node:{view:"p"}}]};
+      a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);
+      const out:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:120,h:["clipped-detail","hidden-second"].includes(kind)?14:28},[],out);leaf=out[0];key=a.keyOf(leaf);
+    }
+    a.leaves=[leaf];
+    const paint=()=>{a.rowSurfaces.clear();(screen as any).pane({drawText(){},fillRect(){}},leaf,0);};paint();
+    if(kind==="hidden-detail-warning"){a.state(`${key}#detail`).manual=true;a.state(`${key}#detail`).top=1;paint();}
+    if(kind==="visible-second"){a.state(key).manual=true;a.state(key).top=1;paint();}
+    if(detail)a.state(key).detailFocus=true;
+    const target=detail?"detail":ordinary?"only":"second",state=a.state(detail?`${key}#detail`:key);
+    const calls:any[]=[];a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
+    a.composerCommand({panel:key,row:target,action:"send"},{});
+    expect(calls.length,kind).toBe(kind==="visible-second"?1:0);
+    if(kind!=="visible-second")expect(state.composers.get(target)!.editor.string(),kind).toBe(`${target} draft`);
+    else expect(calls[0][1].args.target).toBe("second");
+  }
+});
+
+test("O1 popup submission also requires its own painted active surface",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  a.ws.entries.set("view/popup",{kind:"panel",title:"Popup target",items:[{id:"c",type:"composer",command:"send",prefill:"retained"}]});
+  a.overlay={kind:"popup",view:"popup",width:60,ctx:{}};let calls=0;a.peer={closed:false,call:async()=>{calls++;return {};}} as any;
+  a.composerCommand({panel:"@popup",action:"send"},{});expect(calls).toBe(0);expect(a.state("@popup").composers.get("c")!.editor.string()).toBe("retained");
+  screen.overlays({drawText(){},fillRect(){}} as any,100,30);
+  a.composerCommand({panel:"@popup",action:"send"},{});expect(calls).toBe(1);
+});
+
 test("split renderer applies fixed-cell geometry on both axes", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");
@@ -625,8 +675,8 @@ test("reveal opens nested rows, switches pages and reports hidden or unknown tar
 
 test("queue-first composer clears before admission reply and never erases a newer draft", async () => {
   mockRenderer();
-  const { App } = await import("./app");
-  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  const { App,Screen } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");withComposerViewport(a,Screen);
   const item = { type: "composer", id: "c", command: "fixture.queue", clear_on_submit: true };
   a.ws.entries.set("view/p", { kind: "panel", items: [item] });
   a.leaves = [{ view: "p" }] as any;
@@ -652,7 +702,7 @@ test("composer sending is immediate, read-only, single-flight and reply-driven",
   mockRenderer();
   const { App, Screen, drawRow } = await import("./app");
   const ui = new Screen({} as any, {});
-  const a = new App({ requestRender() {} } as any, ui, "unused"); ui.app = a;
+  const a = new App({ requestRender() {} } as any, ui, "unused"); ui.app = a;withComposerViewport(a,Screen);
   const item = { type: "composer", id: "c", command: "agents.send", args: { resource: "r" },
     controls: [{ type: "select", arg: "target", text: "To", value: "r", options: [{ value: "r", label: "Pi" }] }] };
   a.ws.entries.set("view/p", { kind: "panel", items: [item] });
@@ -706,8 +756,8 @@ test("composer sending is immediate, read-only, single-flight and reply-driven",
 
 test("detail composer scoped sends share one pending draft", async () => {
   mockRenderer();
-  const { App } = await import("./app");
-  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  const { App,Screen } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");withComposerViewport(a,Screen);
   a.ws.entries.set("view/p", { kind: "panel", list_detail: true, items: [{ id: "owner", text: "Owner", detail_panel: {
     items: [{ type: "composer", id: "c", command: "x", prefill: "detail draft" }] } }] });
   a.state("p").detailFocus = true;
@@ -752,7 +802,7 @@ test("row and view removal retire old composer tokens before same-id replacement
   const { App, Screen } = await import("./app");
   for (const removeView of [false, true]) {
     const screen = new Screen({} as any, {});
-    const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;
+    const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;withComposerViewport(a,Screen);
     const panel = (target: string) => ({ kind: "panel", items: [{ type: "composer", id: "c", command: "x", args: { target }, prefill: `${target} draft` }] });
     a.ws.load({ epoch: "e", seq: 1, entries: { "view/p": { value: panel("old") } } });
     const leaf = { view: "p", rect: { x: 0, y: 0, w: 100, h: 24 }, inner: { x: 1, y: 1, w: 98, h: 22 }, path: [] };
@@ -782,7 +832,7 @@ test("pending composer rows updates use the same frozen geometry for height and 
   const { App, Screen } = await import("./app");
   for (const [before, after] of [[3, 1], [1, 3]]) {
     const screen = new Screen({} as any, {});
-    const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;
+    const a = new App({ requestRender() {} } as any, screen, "unused"); screen.app = a;withComposerViewport(a,Screen);
     const item = { type: "composer", id: "c", command: "x", rows: before, prefill: "one\ntwo\nthree" };
     a.ws.load({ epoch: "e", seq: 1, entries: { "view/p": { value: { kind: "panel", items: [item, { id: "tail", text: "TAIL" }] } } } });
     a.peer = { call: () => new Promise(() => {}) } as any;
@@ -835,7 +885,7 @@ test("replacement composer IDs retain occurrence-local old drafts as Copy-only r
 });
 
 test("a removed draft stays Copy-only across a declaration gap; same ID uses latest args",async()=>{
-  mockRenderer();const {App}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
+  mockRenderer();const {App,Screen}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");withComposerViewport(a,Screen);
   const row={id:"old",type:"composer",text:"Target",command:"send",args:{session:"same",revision:1}};
   a.ws.entries.set("view/p",{kind:"panel",items:[row]});a.composerCommand({panel:"p"},{});a.state("p").composers.get("old")!.editor.insert("retained");
   a.ws.entries.set("view/p",{kind:"panel",items:[]});a.reconcileComposers();
@@ -860,8 +910,8 @@ test("composer reply status uses supplied text without inferring delivery", () =
 
 test("composer disconnect preserves drafts and ignores stale reply hints", async () => {
   mockRenderer();
-  const { App } = await import("./app");
-  const a = new App({ requestRender() {} } as any, {} as any, "unused");
+  const { App,Screen } = await import("./app");
+  const a = new App({ requestRender() {} } as any, {} as any, "unused");withComposerViewport(a,Screen);
   const item = { type: "composer", id: "c", command: "x", prefill: "keep" };
   a.ws.entries.set("view/p", { kind: "panel", items: [item] });
   a.composerCommand({ panel: "p" }, {});
@@ -1111,9 +1161,9 @@ test("trailing Working follows output above the composer without disturbing manu
 
 test("two queue submissions retain each unconfirmed recovery in either reply order", async () => {
   mockRenderer();
-  const { App } = await import("./app");
+  const { App,Screen } = await import("./app");
   for (const reverse of [false,true]) {
-    const a = new App({requestRender() {}} as any, {} as any, "unused");
+    const a = new App({requestRender() {}} as any, {} as any, "unused");withComposerViewport(a,Screen);
     const item = {type:"composer",id:"c",command:"fixture.queue",clear_on_submit:true};
     a.ws.entries.set("view/p",{kind:"panel",items:[item]}); a.leaves=[{view:"p"}] as any;
     a.composerCommand({panel:"p"},{});
@@ -1164,7 +1214,7 @@ test("popup Edit resolves both declared view and popup key into the displayed in
 });
 
 test("Edit from queue history transfers keyboard focus only after successful input restoration", async () => {
-  mockRenderer();const {App}=await import("./app");
+  mockRenderer();const {App,Screen}=await import("./app");
   for(const newer of [false,true]) {
     const a=new App({requestRender(){}} as any,{} as any,"unused");
     a.ws.entries.set("view/p",{kind:"panel",items:[{type:"composer",id:"c",command:"fixture.queue"}]});
@@ -1176,7 +1226,7 @@ test("Edit from queue history transfers keyboard focus only after successful inp
     await a.run("agents.send_edit",{}, {panel:"@popup",panel_view:"queue"});
     expect(a.state("p").composers.get("c")!.editor.string()).toBe(newer ? "newer" : "restored");
     expect(a.overlay?.kind ?? null).toBe(newer ? "popup" : null);
-    if(!newer) {a.onKey({name:"x",sequence:"x"} as any);expect(a.state("p").composers.get("c")!.editor.string()).toBe("restoredx");}
+    if(!newer) {paintComposerViewport(a,Screen);a.onKey({name:"x",sequence:"x"} as any);expect(a.state("p").composers.get("c")!.editor.string()).toBe("restoredx");}
   }
 });
 

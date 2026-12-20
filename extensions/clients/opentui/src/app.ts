@@ -124,6 +124,8 @@ export class App {
   inputWarning:string|null=null;
   terminalAssignment:string|null=null;
   rowSurfaces = new Map<string,Map<string,Rect>>();
+  paintedPanels=new Map<string,{area:Rect;owner:string|null;value:Json}>();
+  paintedLeaves=new Map<string,Leaf>();
   keyOf(leaf:Leaf) {return leaf.key ?? leaf.view;}
   viewForKey(key:string) {return this.leaves.find(l=>this.keyOf(l)===key)?.view ?? this.declaredOccurrenceView(key) ?? key;}
   /** Resolve hidden occurrences against declarations, not visible indices or resource IDs. */
@@ -477,39 +479,69 @@ export class App {
     }
   }
 
+  /** Submit is bound to the exact painted presentation, owner and row, including ordinary panes and popups. */
+  guardComposer(key:string,row:string,owner?:string):boolean {
+    const root=key.replace(/#detail$/,""),paint=this.paintedPanels.get(root);
+    let leaf=this.leaves.find(leaf=>this.keyOf(leaf)===root)??this.paintedLeaves.get(root);
+    if(root==="@popup"&&paint&&this.overlay?.kind==="popup") {
+      const area=paint.area,rect={x:area.x-1,y:area.y-1,w:area.w+2,h:area.h+2};
+      leaf={view:this.overlay.view,path:[],rect,inner:area,clip:rect,title:{x:area.x,y:area.y-1,w:area.w,h:1}};
+    }
+    if(!leaf){this.message="Input target has no painted viewport; nothing sent";this.redraw();return false;}
+    return this.guardInput(leaf,false,true,{key,row,owner});
+  }
+
   /** Additional visibility fence, never a replacement for native admission/identity fences. */
-  guardInput(leaf:Leaf,paintOnly=false,allowReveal=true):boolean {
+  guardInput(leaf:Leaf,paintOnly=false,allowReveal=true,target?:{key:string;row:string;owner?:string}):boolean {
     if(leaf.key&&!this.declaredOccurrenceView(leaf.key)){if(!paintOnly){this.message="Occurrence changed; input refused";this.redraw();}return false;}
-    if(!leaf.clip||!leaf.title)return true;
-    if(this.overlay){this.inputWarning="Input paused — close overlay to reveal target";if(!paintOnly){this.message=this.inputWarning;if(this.mouseOwner===this.keyOf(leaf)){this.mouseOwner=null;this.message+="; terminal capture ended locally";}this.redraw();}return false;}
-    const contains=(r:Rect)=>r.w>0&&r.h>0&&r.x>=leaf.clip!.x&&r.y>=leaf.clip!.y&&r.x+r.w<=leaf.clip!.x+leaf.clip!.w&&r.y+r.h<=leaf.clip!.y+leaf.clip!.h;
-    // Title and body share the enclosing list clip, not just the visible body intersection.
-    const terminal=this.viewKind(leaf.view)==="terminal",key=this.keyOf(leaf),st=this.pstate.get(key);
-    let warnings=true,surface=true,fits=terminal?leaf.inner.h+1<=leaf.clip.h:true;
-    if(terminal){surface=contains(leaf.inner);fits&&=this.terminals.inputReady(key,leaf.inner);}
+    if(!leaf.rect||!leaf.inner){if(!paintOnly){this.message="Input target has no painted viewport; nothing sent";this.redraw();}return false;}
+    const key=target?.key.replace(/#detail$/,"")??this.keyOf(leaf),ownPopup=key==="@popup"&&this.overlay?.kind==="popup"&&this.overlay.view===leaf.view;
+    if(this.overlay&&!ownPopup){this.inputWarning="Input paused — close overlay to reveal target";if(!paintOnly){this.message=this.inputWarning;if(this.mouseOwner===this.keyOf(leaf)){this.mouseOwner=null;this.message+="; terminal capture ended locally";}this.redraw();}return false;}
+    const clip=leaf.clip??leaf.rect,title=leaf.label??leaf.title??{x:leaf.rect.x+1,y:leaf.rect.y,w:Math.max(0,leaf.rect.w-2),h:1};
+    const contains=(r:Rect,area=clip)=>r.w>0&&r.h>0&&r.x>=area.x&&r.y>=area.y&&r.x+r.w<=area.x+area.w&&r.y+r.h<=area.y+area.h;
+    const terminal=this.viewKind(leaf.view)==="terminal",rootState=this.state(key),required:Rect[]=[title];
+    let warnings=true,surface=true,fits=true;
+    if(terminal) {surface=contains(leaf.inner);fits=leaf.inner.h+1<=clip.h&&this.terminals.inputReady(this.keyOf(leaf),leaf.inner);required.push(leaf.inner);}
     else {
-      const declared=m.rows(this.effectiveValue(key,leaf.view),st?.page??0,"",new Proxy({},{has:()=>true,get:()=>true}),FEATURES);
-      const bodyContains=(r:Rect)=>contains(r)&&r.x>=leaf.inner.x&&r.y>=leaf.inner.y&&r.x+r.w<=leaf.inner.x+leaf.inner.w&&r.y+r.h<=leaf.inner.y+leaf.inner.h;
-      const surfaces=this.rowSurfaces.get(key);
-      const relevant=declared.filter(r=>["warn","error"].includes(r.item.style)||["warning","error"].includes(r.item.type));
-      warnings=relevant.every(r=>{const rect=surfaces?.get(r.id);return !!rect&&bodyContains(rect);});
-      const composer=declared.find(r=>m.kind(r.item)==="composer"&&(st?.editing==null||r.id===st.editing));
+      const rootPaint=this.paintedPanels.get(key),rootArea=rootPaint?.area??leaf.inner;
+      const rootValue=adaptive.project(this.panelValue(leaf.view),rootArea.h,rootArea.w,leaf.profiles??[],id=>this.ws.entries.get(id)).value;
+      const detail=target?target.key.endsWith("#detail"):rootState.detailFocus&&!rootState.editing&&listDetailOn(rootValue,rootState.page);
+      const selected=detail?this.selectedDetail(key,rootValue):null,presentation=detail?`${key}#detail`:key;
+      const paint=this.paintedPanels.get(presentation),area=paint?.area??leaf.inner,st=this.state(presentation);
+      const value=detail?adaptive.project(selected?.value??{},area.h,area.w,leaf.profiles??[],id=>this.ws.entries.get(id)).value:rootValue;
+      if(!paint||detail&&(!selected||paint.owner!==selected.id||target?.owner!==undefined&&target.owner!==selected.id))fits=false;
+      if(detail)required.push({x:area.x,y:area.y-1,w:area.w,h:1});
+      const checkWarnings=(value:Json,panelKey:string,page:number)=>{
+        const declared=m.rows(value,page,"",new Proxy({},{has:()=>true,get:()=>true}),FEATURES),snapshot=this.listed.get(panelKey),panelArea=this.paintedPanels.get(panelKey)?.area;
+        for(const row of declared.filter(row=>["warn","error"].includes(row.item.style)||["warning","error"].includes(row.item.type))) {
+          const rect=this.rowSurfaces.get(panelKey)?.get(row.id),shown=snapshot?.rows.find(shown=>shown.id===row.id);
+          const same=shown&&["text","body","description","style","type"].every(field=>shown.item[field]===row.item[field]);
+          if(!rect||!panelArea||!same){warnings=false;fits=false;continue;}
+          required.push(rect);warnings&&=contains(rect)&&contains(rect,leaf.inner)&&contains(rect,panelArea);
+        }
+      };
+      checkWarnings(rootValue,key,rootState.page);if(detail)checkWarnings(value,presentation,st.page);
+      const rows=rowsOf(value,st),id=target?.row??st.editing,composer=id?rows.find(row=>row.id===id&&m.kind(row.item)==="composer"):null;
+      if((target||id)&&!composer){surface=false;fits=false;}
       if(composer) {
-        const rect=surfaces?.get(composer.id);
-        surface=!!rect&&bodyContains(rect);
-        const needed=composerHeight(composer.item,leaf.inner.w,st?.composers.get(composer.id))+relevant.reduce((n,r)=>n+rowHeight(r,leaf.inner.w),0);
-        fits=leaf.inner.h>=Math.max(6,needed)&&leaf.inner.w>=12&&leaf.clip.h>=needed+1;
+        const rect=this.rowSurfaces.get(presentation)?.get(composer.id),snapshot=this.listed.get(presentation);
+        const editable=snapshot?.hits.some(hit=>hit.visual!==undefined&&snapshot.rows[hit.i]?.id===composer.id);
+        const needed=composerHeight(composer.item,area.w,st.composers.get(composer.id));
+        surface=!!rect&&!!editable&&rect.h>=needed&&contains(rect)&&contains(rect,leaf.inner)&&contains(rect,area);
+        fits&&=!!rect&&!!editable&&area.h>=needed&&area.w>=(adaptive.isCompact(value)?12:2)&&(!adaptive.isCompact(value)||area.h>=6);
+        if(rect)required.push(rect);
       }
     }
-    let decision=stack.inputDecision({label:contains(leaf.label??leaf.title),warnings,surface,fits});
+    if(required.length){const left=Math.min(...required.map(r=>r.x)),top=Math.min(...required.map(r=>r.y)),right=Math.max(...required.map(r=>r.x+r.w)),bottom=Math.max(...required.map(r=>r.y+r.h));fits&&=right-left<=clip.w&&bottom-top<=clip.h;}
+    let decision=stack.inputDecision({label:contains(title),warnings,surface,fits});
     if(decision==="forward"){this.revealedInputs.delete(key);this.inputWarning=null;return true;}
     if(decision==="reveal-consume"&&this.revealedInputs.has(key))decision="refuse-cannot-fit";
     this.inputWarning=decision==="refuse-cannot-fit"?`Cannot fit ${terminal?"terminal":"panel"} context — Zoom this occurrence / Resize body / Enlarge window`:"Input paused — reveal focused child";
     if(paintOnly)return false;
     this.message=this.inputWarning;
-    if(this.mouseOwner===key){this.mouseOwner=null;this.message+="; terminal capture ended locally, nothing replayed";this.redraw();return false;}
-    if(decision==="reveal-consume"&&allowReveal){this.stackCommand({action:"reveal",stack_id:leaf.stackId,entry_id:leaf.entryId},{});this.revealedInputs.add(key);}
-    this.redraw();return false; // Consumed; no saved key and no replay after repaint.
+    if(this.mouseOwner===this.keyOf(leaf)){this.mouseOwner=null;this.message+="; terminal capture ended locally, nothing replayed";this.redraw();return false;}
+    if(decision==="reveal-consume"&&allowReveal&&leaf.stackId){this.stackCommand({action:"reveal",occurrence:stack.selector(leaf.chain??[],leaf.view)},{});this.revealedInputs.add(key);}
+    this.redraw();return false; // Consumed; no saved input and no replay after repaint.
   }
 
   async finishStackResize() {
@@ -855,7 +887,7 @@ export class App {
       else this.overlay.text += text.replace(/\n/g, " ");
       this.redraw();
     } else if (!this.overlay && leaf) {
-      const st = this.pstate.get(this.keyOf(leaf));
+      const root=this.keyOf(leaf),outer=this.pstate.get(root),st=this.pstate.get(outer?.detailFocus&&!outer.editing?`${root}#detail`:root);
       const c = st?.editing ? st.composers.get(st.editing) : undefined;
       if (c?.blocked()) this.message = "still sending…";
       else if (c) { c.notice = null; if (c.editor.insert(new TextDecoder().decode(e.bytes)) === "refused") this.message = "paste refused: over the composer's size limit"; }
@@ -1113,9 +1145,8 @@ export class App {
 
   /** Mark pending before invoking, retaining the draft and target until the actual command reply. */
   sendComposer(key: string, row: m.Row, c: m.Composer, ctx: Json) {
-    const leaf=this.leaves.find(l=>this.keyOf(l)===key.replace(/#detail$/,""));
-    if(!leaf&&key.startsWith("[")){this.message="Input target is not visible in this window";return;}
-    if(leaf&&!this.guardInput(leaf))return;
+    const root=key.replace(/#detail$/,""),owner=key.endsWith("#detail")?this.state(root).detailFor:undefined;
+    if(!this.guardComposer(key,row.id,owner))return;
     if (c.blocked()) { this.message = "still sending…"; return; }
     if (typeof row.item.command !== "string") { this.message = "composer has no command"; return; }
     if (this.peer.closed) { this.message = "core disconnected; nothing sent"; return; }
@@ -1123,9 +1154,8 @@ export class App {
     c.sendId++;
     const refused=c.beginSend(row.item);
     if (refused) {this.message=refused;return;}
-    const detail = key.endsWith("#detail"), root = detail ? key.slice(0, -"#detail".length) : key;
     void this.run(row.item.command, args, ctx, { composer: c, key: root, row: row.id,
-      owner: detail ? this.state(root).detailFor : undefined, id: c.sendId, text, queued:row.item.clear_on_submit===true });
+      owner, id: c.sendId, text, queued:row.item.clear_on_submit===true });
   }
 
   /** `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local). */
@@ -1417,7 +1447,7 @@ export class Screen extends Renderable {
     a.spinner.begin(this.width, this.height);
     buf = a.spinner.buffer(buf);
     a.pal = new Palette(a.ws.entries.get("doc/settings/theme"), a.ws.safeMode);
-    a.hits = [];a.stacks.clear();a.stackHandles=[];a.rowSurfaces.clear();a.listed.clear();
+    a.hits = [];a.stacks.clear();a.stackHandles=[];a.rowSurfaces.clear();a.paintedPanels.clear();a.paintedLeaves.clear();a.listed.clear();
     const previous=a.leaves[a.focus],previousKey=previous?a.keyOf(previous):null;
     const W = this.width, H = this.height;
     buf.fillRect(0, 0, W, H, a.pal.bg);
@@ -1606,6 +1636,7 @@ export class Screen extends Renderable {
     const border = focused ? a.pal.color("border_focus") : a.pal.color("border");
     const visible=leaf.clip?intersect(leaf.inner,leaf.clip):leaf.inner;
     if(visible.w<=0||visible.h<=0)return;
+    a.paintedLeaves.set(a.keyOf(leaf),leaf);
     if(!leaf.plain)box(buf, leaf.rect, border, a.pal.bg);
     const kind = a.viewKind(leaf.view);
     let title = (leaf.stackId?a.stacks.get(leaf.stackId)?.entries.find(e=>e.id===leaf.entryId)?.title:null)??a.viewTitle(leaf.view);
@@ -1859,7 +1890,7 @@ function paintStatus(a:App,buf:OptimizedBuffer,x:number,y:number,w:number,badge:
 /** A panel: page bar, pinned toolbar, rows with selection and scrolling, descriptions, badges, chips, toggles. */
 function drawPanel(a: App, buf: OptimizedBuffer, area: Rect, key: string, view: string, focused: boolean) {
   const value=a.effectiveValue(key,view),leaf=a.leaves.find(l=>a.keyOf(l)===key);
-  if(leaf?.stackId&&(area.h<6||area.w<12)&&m.declaredComposers(value,FEATURES).rows.size) {
+  if((leaf?.stackId||adaptive.isCompact(value))&&(area.h<6||area.w<12)&&m.declaredComposers(value,FEATURES).rows.size) {
     text(buf,area.x,area.y,fit("Zoom this occurrence / Resize body / Enlarge window",area.w),a.pal.color("warn"));
     if(area.h>1)text(buf,area.x,area.y+1,fit("Draft retained · read-only",area.w),a.pal.color("dim"));return;
   }
@@ -1882,6 +1913,7 @@ const listDetailOn = (value: Json, page: number): boolean => {
 export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
   const occurrence=a.leaves.find(l=>a.keyOf(l)===key.replace(/#detail$/,""));
   if(value.adaptive||value.presentation)value=adaptive.project(value,area.h,area.w,occurrence?.profiles??[],k=>a.ws.entries.get(k)).value;
+  a.paintedPanels.set(key,{area:{...area},owner:key.endsWith("#detail")?a.state(key.slice(0,-7)).detailFor:null,value});
   const p = a.pal;
   const missing = m.missingFor(value, FEATURES);
   if (missing.length) {
@@ -1890,6 +1922,11 @@ export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string,
     return;
   }
   const st = a.state(key);
+  if(adaptive.isCompact(value)&&(area.h<6||area.w<12)&&m.declaredComposers(value,FEATURES).rows.size) {
+    a.rowSurfaces.delete(key);a.listed.delete(key);
+    if(area.h>0)text(buf,area.x,area.y,fit("Zoom this occurrence / Enlarge window",area.w),p.color("warn"));
+    if(area.h>1)text(buf,area.x,area.y+1,fit("Draft retained · read-only",area.w),p.color("dim"));return;
+  }
   let y = area.y;
   if (Array.isArray(value.pages) && value.pages.length) {
     // Keep showing the same page when pages are added or removed before it (another extension's page appears).

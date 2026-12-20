@@ -31,7 +31,9 @@ or hidden-control keyboard activation. Too-small surfaces retain their draft and
 Terminal streams remain ordered while hidden. Native viewport dimensions are separate from outer clipping. Only an
 explicit structural/window/zoom assignment can request a deduplicated resize; outer Reveal/scroll and drag preview
 cannot. A rejected/unconfirmed resize pauses input. Input checks target, warnings and complete active surface before
-admission and again before queued dispatch; connection/stream generations retire queued work without replay. Every
+admission and again before queued dispatch; composer admission measures the exact painted row and detail owner in
+root, detail or popup viewports, including ordinary adaptive panes. Hidden warnings and unpainted/read-only composer
+surfaces refuse without changing the draft. Connection/stream generations retire queued work without replay. Every
 program mouse event is guarded. Controlled hiding refuses during capture; unavoidable clipping ends capture locally,
 without synthesizing a release. Recovery stays reachable.
 
