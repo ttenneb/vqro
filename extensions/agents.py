@@ -797,7 +797,8 @@ class Agents:
                                 ("config", self.settings, "Agent settings and commands (popup)"),
                                 ("configure", self.configure, 'Change a declared agent setting (args: resource, id, value; inspect agents.config first). Example: {"resource":"r2","id":"model","value":"p/b"}'),
                                 ("command", self.command, "Run an agent command (args: name, text?)"),
-                                ("send", self.send, 'Send literal data in a declared delivery mode (args: resource, mode?, text?; omitted mode opens chooser; inspect caps first). Example: {"resource":"r2","mode":"start","text":"Hello"}'),
+                                ("send", self.send, 'Send literal data in a declared delivery mode (args: resource, mode?, text?, delivery?; delivery looks up an existing send, never resends; omitted mode opens chooser; inspect caps first). Example: {"resource":"r2","mode":"start","text":"Hello"}'),
+                                ("delivery_status", self.delivery_status, "Read retained delivery status without sending (args: resource, delivery); unknown never proves not delivered"),
                                 ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
                                 ("send_queue", self.show_send_queue, "Show retained message submissions and their current outcomes"),
                                 ("send_retry", self.send_retry, "Explicitly send retained text again (a new delivery)"),
@@ -1537,7 +1538,7 @@ class Agents:
                 return fn(args)
             except VqroError as error:
                 if not (error.data or {}).get('queue_entry'):
-                    self.ext.notify(label(f"Agents: {error} ({error.kind}); no automatic retry."), "warn" if error.kind in ("timeout", "indeterminate") else "error")
+                    self.optional_notice(label(f"Agents: {error} ({error.kind}); no automatic retry."), "warn" if error.kind in ("timeout", "indeterminate") else "error")
                 raise
         return command
 
@@ -1997,16 +1998,43 @@ class Agents:
             return {"kind": "unknown"}
         return {"kind": "owner" if principal == owner else "unknown"}
 
+    def optional_notice(self, text, style):
+        """UI reporting is not the effect it describes; never replace a known outcome with its failure."""
+        try:
+            self.ext.notify(text, style)
+        except Exception as error:
+            return {'outcome': 'failed', 'kind': str(getattr(error, 'kind', 'internal'))[:64]}
+        return None
+
+    def delivery_status(self, args):
+        # This is an exact historical resource/delivery lookup, not a rebinding to the current pane.
+        # The bounded live ledger is also reconciled by the ordinary receipt observer. No new store or replay.
+        rid = args.get('resource') or context_fields(args).get('resource')
+        delivery = args.get('delivery')
+        if not isinstance(rid, str) or not isinstance(delivery, str):
+            raise VqroError('delivery status requires resource and delivery ids', 'invalid')
+        with self.lock:
+            return self.send_queue.status(self.send_queue.get(rid, delivery))
+
+    def send_failure(self, record, error):
+        data = error.data or {}
+        # A timeout kind alone says nothing about admission. Only explicit local no-write proof rejects.
+        self.send_queue.update(record, 'rejected' if data.get('sent') is False and
+                               data.get('outcome') == 'rejected' else 'unknown', str(error))
+        error.data = {**data, 'delivery': record['delivery'], 'queue_entry': record['delivery']}
+
     def _send_mode(self, r, mode, text, timing):
         if mode not in self.modes(r):
             raise VqroError("this agent does not declare that delivery mode; nothing sent", "unsupported")
-        timing.delivery = timing.delivery or "d:"+uuid.uuid4().hex
-        queued = self.send_queue.records.get(timing.delivery)
-        if queued is not None:
-            with self.lock:
-                if not self.send_queue.matches(queued, r):
-                    raise VqroError('not sent: the agent changed', 'stale')
-                queued['mode'] = mode
+        with timing.held(self.lock):
+            queued = self.send_queue.records.get(timing.delivery)
+            notify = queued is None
+            if queued is None:
+                queued = self.send_queue.admit(r, text, 'auto')
+                timing.delivery = queued['delivery']
+            if not self.send_queue.matches(queued, r):
+                raise VqroError('not sent: the agent changed', 'stale')
+            queued['mode'] = mode
         native = {**self.v0_args(r), "mode": mode, "content": [{"type": "text", "text": text}],
                   "delivery": timing.delivery, "correlation": timing.correlation,
                   # Allow the runtime's declared user/attributed rendering. Owner classification is not a human
@@ -2017,24 +2045,38 @@ class Agents:
                 native['epoch'] = queued['epoch']
             if queued.get('session') is not None:
                 native['guard'] = {'session': queued['session']}
-        with timing.stage("invoke"):
-            # Include classification in the measured send path, including failures before dispatch.
-            # Identity is core-bound; kind/agent are qualified extension classifications, never body claims.
-            native["origin"] = self.send_origin()
-            result = self.invoke_agent({"resource": r["id"], "op": "agent.send", "args": native})
+        try:
+            with timing.stage("invoke"):
+                # Identity is core-bound; classification is not a body claim.
+                native["origin"] = self.send_origin()
+                result = self.invoke_agent({"resource": r["id"], "op": "agent.send", "args": native})
+        except VqroError as error:
+            with timing.held(self.lock):
+                self.send_failure(queued, error)
+            raise
         outcome = result.get("outcome", "unknown")
         receipt = (result.get("data") or {}).get("receipt") if isinstance(result.get("data"), dict) else None
         stage = receipt.get("stage") if isinstance(receipt, dict) else None
         detail = RECEIPT_TEXT.get(stage, "acceptance is not settlement: watch agent status" if outcome == "accepted" else
                                   "no runtime acknowledgement" if outcome == "dispatched" else "")
         evidence = mode_evidence(mode, self.modes(r)[mode], stage)
+        with timing.held(self.lock):
+            self.send_queue.update(queued, stage or ('admitted' if outcome in ('accepted', 'observed') else
+                                   'rejected' if outcome == 'rejected' else
+                                   'dispatched' if outcome == 'dispatched' else 'unknown'))
+        notification = None
         with timing.stage("notify"):
-            if queued is None:
-                self.ext.notify(label(mode_label(mode, self.modes(r)[mode])+": "+outcome
+            if notify:
+                notification = self.optional_notice(label(mode_label(mode, self.modes(r)[mode])+": "+outcome
                                       +"; receipt="+(str(stage) if stage is not None else "unknown")
                                       +("; "+detail if detail else ""), 600),
                                 "ok" if outcome in ("accepted", "observed") else "warn")
-        return {**result, "delivery_evidence": evidence, "client": {"close": True}}
+                if notification:
+                    with timing.held(self.lock):
+                        queued['notification'] = notification
+        return {**result, 'delivery': timing.delivery,
+                **({'notification': notification} if notification else {}),
+                "delivery_evidence": evidence, "client": {"close": True}}
 
     def choose_mode(self, r, text=None):
         """Popup of the modes this agent declares; the human picks one. Nothing is sent until then."""
@@ -2083,6 +2125,8 @@ class Agents:
 
     def compose(self, args):
         """Publish admission before invoking; the bridge, not a detached extension thread, owns native waiting."""
+        if 'delivery' in args:
+            return self.delivery_status(args)
         with self.send_timing.trace(args) as timing:
             with timing.stage('inventory'):
                 r = self.agent(args, inspect=True)
@@ -2122,19 +2166,26 @@ class Agents:
                             self.send_queue.update(record, stage, (result.get('error') or {}).get('message'))
             except VqroError as error:
                 with self.lock:
-                    self.send_queue.update(record, 'unknown' if error.kind in
-                                           ('timeout', 'indeterminate', 'io', 'disconnected', 'backend', 'extension')
-                                           else 'rejected', str(error))
+                    if (error.data or {}).get('delivery') != record['delivery']:
+                        self.send_queue.update(record, 'unknown' if error.kind in
+                                               ('timeout', 'indeterminate', 'io', 'disconnected', 'backend', 'extension')
+                                               else 'rejected', str(error))
                 if record['stage'] == 'rejected':
                     with self.lock:
                         self.publish_panel(r)
                     error.data = {**(error.data or {}), 'queue_entry': record['delivery']}
                     raise
                 result = {}
-            with self.lock:
-                self.publish_panel(r)
+            publication = None
+            try:
+                with self.lock:
+                    self.publish_panel(r)
+            except Exception as error:
+                # A final UI write can expire after native admission, just like a notice.
+                publication = {'outcome': 'failed', 'kind': str(getattr(error, 'kind', 'internal'))[:64]}
             # Per-delivery outcome lives only in the shared row, never a sticky client toast/footer.
             return {'delivery': record['delivery'], 'outcome': 'recorded',
+                    **({'publication': publication} if publication else {}),
                     **({'client': result['client']} if 'client' in result else {})}
 
     def queue_mode_picker(self, r, record):
@@ -2198,11 +2249,15 @@ class Agents:
                                     'inventory_epoch': epoch}, r, record)
 
     def send_retry(self, args):
+        with self.lock:
+            record = self.send_queue.get(args.get('resource'), args.get('delivery'))
+            if record['stage'] not in ('rejected', 'unknown'):
+                return self.send_queue.status(record)
         self.ext.fresh()
         r, record = self.queued_submission(args)
         with self.lock:
             if record['stage'] not in ('rejected', 'unknown'):
-                raise VqroError('this entry changed; nothing was sent or changed', 'stale')
+                return self.send_queue.status(record)
             if record['stage'] == 'unknown' and args.get('confirm') is not True:
                 self.ext.publish('agents-retry-' + r['id'], selected_panel({'title': 'Send again?', 'items': [
                     {'type': 'text', 'text': 'The previous send may have arrived. Sending again may run it twice.'},
@@ -2279,7 +2334,7 @@ class Agents:
                     result = self.invoke_agent({"resource": r["id"], "op": "agent.command", "args": native})
                 with timing.stage("notify"):
                     if timing.delivery not in self.send_queue.records:
-                        self.ext.notify(label("/" + name + ": " + str(result.get("outcome", "unknown"))), "dim")
+                        self.optional_notice(label("/" + name + ": " + str(result.get("outcome", "unknown"))), "dim")
                 return {**result, "client": {"close": True}}
             runtime = startup.get("runtime")
             if (ready and isinstance(runtime, dict) and runtime.get("name") == "Pi"
@@ -2290,6 +2345,8 @@ class Agents:
 
     def send(self, args, _timing=None):
         """Literal data only; an explicit composer invocation never changes this public command's semantics."""
+        if 'delivery' in args:
+            return self.delivery_status(args)
         with self.send_timing.trace(args, inherited=_timing) as timing:
             return self._send(args, timing, _timing is not None)
 
@@ -2411,7 +2468,9 @@ class Agents:
     def outcome(self, op, result):
         outcome = result.get("outcome", "unknown")
         extra = "; acceptance is not settlement: watch agent status" if outcome == "accepted" else "; no runtime acknowledgement" if outcome == "dispatched" else ""
-        self.ext.notify(label(EFFECTS[op]+": "+outcome+extra), "ok" if outcome in ("accepted", "observed") else "warn")
+        notification = self.optional_notice(label(EFFECTS[op]+": "+outcome+extra), "ok" if outcome in ("accepted", "observed") else "warn")
+        if notification:
+            result['notification'] = notification
 
     def requests_v0(self, r):
         """Pending requests from agent v0 facts (section 5): summaries with request id, revision and method."""

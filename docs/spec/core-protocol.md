@@ -1859,6 +1859,21 @@ New row types, components and view kinds are progressive enhancements: every cli
   **Queue-first opt-in:** `clear_on_submit:true` clears the editor immediately on submit, before a reply, and
   leaves it editable for another draft. The command owner publishes its actual queue/outcomes through live content;
   clients never invent a shared queue or infer delivery from an OK reply. Replies cannot erase a newer draft.
+  The bundled agents extension records literal `agents.send` (including CLI `vqro run agents.send`) and
+  message-box submissions in the same bounded live ledger. Send replies carry `delivery`; read
+  `agents.delivery_status {resource,delivery}` before considering another send. It returns the retained
+  `stage` and corresponding `outcome`, without sending or changing the target. Passing an existing `delivery`
+  to `agents.send` or `agents.compose` is a status lookup only, even while the original request is in flight.
+  Unknown/pruned ids refuse with an indeterminate outcome, never a new native send or proof of non-delivery.
+  No durable deduplication is promised across extension restart or ledger pruning. A deliberate new delivery
+  uses a new id; `agents.send_retry` creates one only for rejected/unknown entries (unknown requires explicit
+  duplicate-risk confirmation), and returns status without resending an already admitted entry.
+  A failed post-send `ui.notify` cannot change the native send outcome: the reply retains its delivery and
+  native evidence, adding `notification:{outcome:"failed",kind}`. Likewise a failed final composer publication
+  adds `publication:{outcome:"failed",kind}` without erasing the ledger's admission. A local SDK error's
+  `sent:false` applies only to that failed RPC, not to an earlier native send; “not sent” requires proof that
+  the send itself was not admitted. Coordination uses its own existing `coord.inbox.get {delivery}` and
+  submission/operation deduplication; CLI forwarding does not add a second notification or replay.
   No per-message reply/unknown status is retained in this composer's footer or command bar: outcomes belong to
   the owner's live queue entry and can change with late evidence. On a failed queue-admission transport, retain
   individually addressed submitted-text copies for explicit `client.composer {action:"recover", submission?}`;

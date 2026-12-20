@@ -24,7 +24,7 @@ CAPTIONS = {'recorded': 'Queued / sending', 'dispatched': 'Sending — not yet c
             'inserted': 'Delivered', 'read': 'Delivered', 'completed': 'Delivered', 'handled': 'Handled by command',
             'supplied': 'Provided as context', 'unknown': 'Outcome unknown — not resent',
             'rejected': 'Failed', 'choosing': 'Choose how to send', 'cancelled': 'Cancelled — not sent'}
-MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev'))
+MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification'))
 
 
 def size(value):
@@ -81,8 +81,20 @@ class SendQueue:
     def get(self, rid, delivery):
         record = self.records.get(delivery)
         if record is None or record['resource'] != rid:
-            raise VqroError('submission is no longer retained; nothing sent', 'not_found')
+            raise VqroError('delivery status is unknown or no longer retained; do not resend blindly', 'not_found',
+                            data={'outcome': 'indeterminate'})
         return record
+
+    @staticmethod
+    def status(record):
+        stage = record['stage']
+        outcome = ('observed' if stage in ('inserted', 'read', 'completed', 'handled', 'supplied') else
+                   'accepted' if stage in ('admitted', 'accepted', 'queued') else
+                   'rejected' if stage in ('rejected', 'cancelled') else
+                   'recorded' if stage in ('recorded', 'choosing') else
+                   'dispatched' if stage == 'dispatched' else 'indeterminate')
+        return {'delivery': record['delivery'], 'resource': record['resource'], 'stage': stage,
+                'outcome': outcome, **({'notification': dict(record['notification'])} if 'notification' in record else {})}
 
     @staticmethod
     def matches(record, resource):

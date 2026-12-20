@@ -58,10 +58,15 @@ class SendTiming(unittest.TestCase):
                     agent.invocation_inventory = lambda r: (advance(), old(r))[1]
                 elif stage in ('lock_wait', 'lock_hold'):
                     class Lock:
+                        charged = False
                         def acquire(self):
-                            if stage == 'lock_wait': advance()
+                            if stage == 'lock_wait' and not self.charged:
+                                advance()
+                                self.charged = True
                         def release(self):
-                            if stage == 'lock_hold': advance()
+                            if stage == 'lock_hold' and not self.charged:
+                                advance()
+                                self.charged = True
                     agent.lock = Lock()
                 elif stage == 'invoke':
                     old = core.call

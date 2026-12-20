@@ -101,11 +101,15 @@ class QueueReview(queue_tests.SendQueueTests):
                             self.resource['data']['agent']['epoch'] = 'e2'
                         before = copy.deepcopy(record)
                         self.core.calls.clear()
-                        with self.assertRaises(VqroError) as error:
-                            self.core.handlers['agents.' + action](args)
+                        if action == 'send_retry' and stage in ('admitted', 'queued'):
+                            status = self.core.handlers['agents.' + action](args)
+                            self.assertEqual((status['delivery'], status['stage']), (record['delivery'], stage))
+                        else:
+                            with self.assertRaises(VqroError) as error:
+                                self.core.handlers['agents.' + action](args)
+                            self.assertEqual(error.exception.kind, 'stale')
+                            self.assertEqual(str(error.exception), 'this entry changed; nothing was sent or changed')
                         self.assertEqual(record, before)
-                        self.assertEqual(error.exception.kind, 'stale')
-                        self.assertEqual(str(error.exception), 'this entry changed; nothing was sent or changed')
                         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_consumed_mode_and_cancel_actions_refuse_without_rewriting_the_entry(self):
