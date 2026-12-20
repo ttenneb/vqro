@@ -870,28 +870,42 @@ reasoning, and Claude's transcript reader retains its existing explicit source/v
 
 A thinking content part can carry `text_ref: {id, generation, epoch, part, chunks, bytes, kept, complete}` plus a
 small readable `text` preview. `id` and `generation` are opaque strings; `part` is the original content index;
-`bytes`/`kept` are exact original/retained UTF-8 byte counts. Private `_content_chunk` entities contain
-`owner: {kind, id}`, `id`, `generation`, `epoch`, `part`, zero-based `index`, byte `offset`, byte `end` and `text`;
-when scoped, their `child` matches the owner. Their record ids are derived from group/generation/index, but
-consumers validate values and never infer ownership from an id. Unknown viewers retain the readable preview
-and ignore private records. These are source text fragments, not extra conversation messages or native tools.
+`bytes`/`kept` are exact original/retained UTF-8 byte counts. For zero-based index `i`, the backing entity key is
+`(_content_chunk, "<id>:<generation>:<i>")`. Its value is `{group, generation, epoch, owner:{kind,id,part}, offset, text}`;
+`group` equals the manifest's `id`. Optional `child` matches the owner. There is no top-level `id`, `part`, `index`
+or `end` field in that value: index comes from the lookup key and byte length from UTF-8 encoding `text`.
+Consumers validate value ownership, not just the record id. Unknown viewers retain the readable preview and
+ignore private records. These are source text fragments, not extra conversation messages or native tools.
 
 Each encoded backing value is at most 32 KiB, below the existing 64 KiB record limit. The existing 512 KiB
 aggregate/count/control reserves and each adapter's smaller normal-data budget still apply to the whole group.
-Adapters preflight the owner, complete group and larger old/new staging header; publish backing records before
-the manifest; and remove whole owned groups on owner eviction/reset/replacement. A capacity refusal becomes a
+Adapters preflight the owner, complete group and larger old/new staging header, including whether admission
+could succeed after reclaiming every eligible ordinary owner while preserving protected data. An intrinsically
+unadmittable group falls back before any unrelated conversation is evicted. They publish backing records before
+the manifest and remove whole owned groups on owner eviction/reset/replacement. Replanning an owned retained
+reference preserves its verified backing data; its preview is not newly supplied complete text. A capacity refusal becomes a
 truthful preview with original/retained counts, never a missing middle presented as complete. Opaque metadata
 and duplicated native text mirrors are not retained at the expense of disclosed text. Streaming appends keep
 a generation only when they extend the retained prefix; authoritative replacement changes it. Restores rebuild
 from the already-qualified native history source; no native read is added on detail open.
 
 The bundled Thinking row is closed/lazy by default. Explicit open resolves the current canonical group, checking
-owner, scope, epoch, generation, index, count, offsets, end boundaries and total bytes before offering a full copy.
+owner, scope, epoch, generation, lookup indices, count, consecutive byte offsets and total bytes before offering a
+full copy. During append staging, the existing last fragment may already contain extra bytes: consume only the
+UTF-8-boundary prefix needed to reach the old manifest's `kept` count. Extra bytes are allowed only in that last
+referenced fragment; an overlong earlier fragment or a short total refuses assembly. Records beyond `chunks`
+are not part of that manifest.
 Complete copy has no former 16 KiB Thinking-prefix limit; detail rendering stays in bounded pages (at most 16 KiB
 per page). Missing, stale, foreign, reordered offsets or inconsistent fragments refuse full copy and show an
 unavailability notice only inside Thinking. Arrival order alone is not text order. Collapse removes detail/copy
-publication when the last open viewer closes; the extension caches bounded open/page metadata, not text bodies.
-The existing Thinking popup/menu provides the non-lazy-client fallback. These commands never send native input.
+publication when its last tracked invoking connection explicitly collapses. Identity is the core callback's
+`caller` / `author` alias (Python SDK `ext.caller()["author"]`), never an argument or `context.client`; menu-to-popup
+navigation keeps that identity. Current native TUI and OpenTUI entry points create one connection per window;
+this is connection interest, not a general per-window identity contract. Metadata has a 32-entry / 32 KiB charged
+LRU and at most eight connection interests per detail; an over-cap opener is refused. Missing collapse or reconnect
+can leave bounded interest until LRU eviction/epoch reset, not an unbounded body cache or a disconnect acknowledgement.
+The extension caches open/page metadata, not text bodies. The existing Thinking popup/menu provides the
+non-lazy-client fallback. These commands never send native input.
 Source loss still uses the exact-byte Thinking-only notice above; metadata loss is not text loss. See
 `../research/whole-thinking.md` for implementation, bounds and qualification evidence.
 

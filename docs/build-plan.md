@@ -1344,7 +1344,8 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
   qualified-history thinking. Shared SDK grouping uses the existing record, aggregate, count and protected-control
   budgets; whole-group refusal/eviction stays explicit. No new native read, core operation or persistence guarantee.
 - Thinking opens lazily from canonical records, verifies complete ownership/byte boundaries, offers full verified
-  copy and bounded pages, and removes detail/copy on final collapse. Existing popup/menu is the fallback. Backing
+  copy and bounded pages, and removes detail/copy on the final tracked caller-connection collapse. A small metadata
+  LRU bounds missed closes; callback identity never comes from arguments. Existing popup/menu is the fallback. Backing
   records are display data, not missing native control inventory; input/admission/authentication paths are untouched.
 - RED reproduced old 95 KiB losses on all three adapters. Native and real command/publication tests now check
   exact reconstruction, metadata-heavy source, UTF-8, streaming/end/restore, replacement, eviction/reset, stale /

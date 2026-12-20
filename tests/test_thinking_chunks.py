@@ -59,6 +59,16 @@ class ThinkingChunks(unittest.TestCase):
                     data[key][1][change] = 1 if change == "offset" else "stale"
                 self.assertEqual(transcript.thought_text(leader(data)), "", "never splice or copy an unverified group")
 
+    def test_append_staging_consumes_only_the_last_fragment_prefix(self):
+        text = "界" * 4000
+        data = entities(text)
+        count = data["message", "m"][1]["content"][0]["text_ref"]["chunks"]
+        data["_content_chunk", f"g:1:{count - 1}"][1]["text"] += " next"
+        self.assertEqual(transcript.thought_text(leader(data)), text)
+        data = entities("source" * 2000)
+        data["_content_chunk", "g:1:0"][1]["text"] += "not a last-fragment prefix"
+        self.assertEqual(transcript.thought_text(leader(data)), "")
+
     def test_child_scope_keeps_its_own_backing_fragments(self):
         text = "child source\n" * 8000
         data = agent_work.transcript_entities(entities(text, child="c"), scope="c")
