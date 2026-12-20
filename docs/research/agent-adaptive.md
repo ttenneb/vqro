@@ -8,9 +8,17 @@ locally using the Stack occurrence contract in `../spec/stack-contract.md`.
 - Profile `agent-view`: `tools=summary|show`, `thinking=show|hide`,
   `history=show|hide`; declaration defaults are fixed Summary, Hide, Show.
   Standalone preferences use `doc/agents/view/<resource>.values`, or
-  `doc/settings/agents.values` when no own record exists. One idempotent, undoable
+  `doc/settings/agents.values` when no own axis profile exists. One idempotent, undoable
   adoption transaction adds `values` to legacy preference records before publication,
-  preserving their old fields. Reading/rendering never writes settings. Existing
+  preserving their old fields and effective inherited axes. A legacy own record
+  with no axis preferences keeps selecting the global profile instead: no copy
+  freezes those inherited values or rewrites its unrelated fields. Before an
+  adoption attempt, the existing generic OperationalStore records a
+  per-document offered claim in the protected `agents` domain, outside workspace
+  Undo. Undo restores the old record exactly, and it stays legacy until the user
+  explicitly changes a setting; it is never silently re-adopted, even after restart.
+  A crash, conflict or uncertain claim/adoption also never automatically replays
+  that offered attempt. Reading/rendering never writes settings. Existing
   “Make these defaults” updates that ordinary standalone preference source.
   Explicit Stack bindings and settings menus belong to the collections extension. Agent
   settings actions with Stack context (including legacy tab-fallback paths) route
@@ -35,6 +43,8 @@ locally using the Stack occurrence contract in `../spec/stack-contract.md`.
   label or inventory revision. Clients must keep an old-target draft copy-only;
   no draft is transferred by this publisher. Compact controls, safe fitting,
   retained-draft fallback and clipping guards remain client responsibilities.
+  The submission ledger and explicit Edit recovery address this same target-scoped
+  row ID; Edit refuses a retired stream target rather than transferring text.
 - Startup inventories use their existing detail/category popups through the pane
   menu on adaptive clients; old clients retain the readable inline fallback.
 - Frame status always uses `●` plus explicit text: running accent,
@@ -63,7 +73,12 @@ source. Local fitting saves no publication bytes.
 encoded `(view, content)` values, including aliases and popups. Ordinary panels
 share a 6 MiB ceiling after reserving complete popup/control values; other live
 usage can lower it further with 512 KiB race headroom. Existing panels shrink
-before new growth. Mandatory warnings and composers are never cut; one large
+before new growth. Equal/smaller refreshes of an already-admitted value need no new
+reservation. If competing publishers fill the cap (including changes absent from a
+filtered cache), a growing ordinary source falls back to its previous accepted
+charge with current output and a gap disclosure. Known pre-admission refusals are
+not unknown writes; unknown outcomes still require a fresh read. Mandatory warnings
+and composers are never cut; one large
 optional body/copy is bounded as well as the number of rows. A visible disclosure
 says when retained material is outside the common published display window. The
 native retained model, stream limits, requested layout sizes and user retention

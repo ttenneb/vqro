@@ -32,6 +32,7 @@ class ProfileAdoption(unittest.TestCase):
         core.publish = publish
         app = agents.Agents(core)
         self.assertTrue(published, 'the ordinary extension startup publishes its settings page')
+        core.publish = original
         migrations = [ops for ops in core.transactions if any(op['key'] in old for op in ops)]
         self.assertEqual(len(migrations), 1)
         self.assertEqual({op['key'] for op in migrations[0]}, {agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r2'})
@@ -54,6 +55,60 @@ class ProfileAdoption(unittest.TestCase):
                     for key in (agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r2')], 'fixture undo')
         for key, value in old.items():
             self.assertEqual(core.value(key), value)
+        app.event('entries', {'changes': [{'key': key, 'value': old[key], 'version': core.version(key)}
+                                          for key in (agents.VIEW_DEFAULTS, agents.VIEW_PANE + 'r2')]})
+        for key, value in old.items():
+            self.assertEqual(core.value(key), value, 'Undo must stay exact after delivering the real callback')
+        agents.Agents(core)
+        for key, value in old.items():
+            self.assertEqual(core.value(key), value, 'offered state survives extension restart outside Undo')
+
+    def test_nonaxis_own_record_keeps_inherited_global_axes(self):
+        core = FakeCore()
+        core.entries[agents.VIEW_DEFAULTS] = {'version': 3, 'value': {'view': {
+            'tools': 'show', 'thinking': 'show', 'history_label': 'hidden'}}}
+        key = agents.VIEW_PANE + 'r2'
+        old = {'system': 'hide', 'density': 'compact'}
+        core.entries[key] = {'version': 3, 'value': copy.deepcopy(old)}
+        app = agents.Agents(core)
+        selected = core.value(app.presentation_of('r2')['settings'])
+        self.assertEqual({**app.presentation_of('r2')['defaults'], **selected.get('values', {})},
+                         {'tools': 'show', 'thinking': 'show', 'history': 'hide'})
+        self.assertEqual(app.presentation_of('r2')['settings'], agents.VIEW_DEFAULTS)
+        self.assertEqual(core.value(key), old, 'non-axis preferences are not copied or rewritten')
+        core.apply([{'op': 'set', 'key': agents.VIEW_DEFAULTS, 'value': {'values': {
+            'tools': 'summary', 'thinking': 'hide', 'history': 'show'}}, 'expect': core.version(agents.VIEW_DEFAULTS)}],
+            'fixture defaults edit')
+        selected = core.value(app.presentation_of('r2')['settings'])
+        self.assertEqual(selected['values'], agents.VIEW_AXIS_DEFAULTS, 'no frozen copy masks later global defaults')
+
+    def test_unknown_offered_claim_never_replays_workspace_adoption(self):
+        from coordination_store import MemoryStore, StoreError
+        core = FakeCore()
+        key = agents.VIEW_DEFAULTS
+        old = {'view': {'tools': 'show'}}
+        core.entries[key] = {'version': 3, 'value': copy.deepcopy(old)}
+        store = MemoryStore(domain='agents', byte_limit=512 * 1024)
+        core.operational_stores['agents'] = store
+        store.fault = 'after'
+        with self.assertRaises(StoreError):
+            agents.Agents(core)
+        self.assertEqual(core.value(key), old)
+        self.assertIn('view-profile-offered/' + key, store.snapshot())
+        agents.Agents(core)
+        self.assertEqual(core.value(key), old, 'a lost claim ACK must not replay adoption after restart')
+
+    def test_128_records_use_bounded_claim_batches_and_one_workspace_transaction(self):
+        core = FakeCore()
+        for index in range(128):
+            core.entries[agents.VIEW_PANE + 'r' + str(index)] = {'version': 1, 'value': {'thinking': 'hide', 'system': 'hide'}}
+        agents.Agents(core)
+        claims = [params for method, params in core.calls if method == 'operational.apply']
+        self.assertEqual([len(params['ops']) for params in claims], [64, 64])
+        migrations = [ops for ops in core.transactions if any(op['key'].startswith(agents.VIEW_PANE) for op in ops)]
+        self.assertEqual(len(migrations), 1)
+        self.assertEqual(len(migrations[0]), 128)
+        self.assertTrue(all(core.value(op['key'])['system'] == 'hide' for op in migrations[0]))
 
     def test_make_defaults_updates_standalone_source_without_writing_explicit_stack_profile(self):
         import test_agent_pane as source

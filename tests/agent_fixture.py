@@ -13,6 +13,7 @@ class FakeCore:
         self.cache_lock = threading.RLock()
         self._command_context=threading.local()
         self.entries, self.resources, self.handlers, self.live = {}, {}, {}, {}
+        self.operational_stores = {}  # same protected CAS fixture used by coordination tests
         self.inputs, self.titles = {}, {}
         self.providers = {"other": {"name": "other", "capabilities": {"agent."+op: {} for op in OPS}}}
         self.calls, self.notices, self.transactions = [], [], []
@@ -137,6 +138,22 @@ class FakeCore:
     def call(self, method, params):
         self._budget_remaining()  # model absolute deadline at this fake's physical write
         self.calls.append((method, copy.deepcopy(params)))
+        if method == 'operational.register':
+            from coordination_store import MemoryStore
+            domain = params['name']
+            self.operational_stores.setdefault(domain, MemoryStore(domain=domain, byte_limit=params.get('bytes', 2 * 1024 * 1024)))
+            return {}
+        if method in ('operational.snapshot', 'operational.apply'):
+            domain = params['domain']
+            store = self.operational_stores[domain]
+            prefix = 'operational/' + domain + '/'
+            if method == 'operational.snapshot':
+                return {'entries': {prefix + key: row for key, row in store.snapshot().items()},
+                        'limits': {'bytes': store.byte_limit, 'records': store.record_limit}}
+            ops = [dict(op, key=op['key'][len(prefix):]) for op in params['ops']]
+            assert all(op['key'].startswith(prefix) for op in params['ops'])
+            result = store.apply(ops, control=params.get('control', False), note=params.get('note', ''))
+            return dict(result, changes=[dict(change, key=prefix + change['key']) for change in result['changes']])
         if method == 'command.list':
             return {'commands': [{'name': 'coord.inbox.window'}, {'name': 'coord.control'}]}
         if method == "workspace.get":

@@ -135,9 +135,19 @@ class SendQueueTests(unittest.TestCase):
         before = len([1 for m, _ in self.core.calls if m == 'resource.invoke'])
         edited = self.core.handlers['agents.send_edit']({'resource': 'r2', 'delivery': first['delivery']})
         self.assertEqual(edited['client']['composer']['text'], 'private queue fixture')
+        composer = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')
+        self.assertEqual(edited['client']['composer']['row'], composer['id'])
         self.assertEqual(len([1 for m, _ in self.core.calls if m == 'resource.invoke']), before)
         second = self.core.handlers['agents.send_retry']({'resource': 'r2', 'delivery': first['delivery']})
         self.assertNotEqual(first['delivery'], second['delivery'])
+
+    def test_edit_cannot_target_a_retired_stream_composer(self):
+        self.resource['data']['agent']['state'] = 'running'
+        reply = self.agents.compose(self.args())
+        self.feed(pane.snapshot({}).replace(b'"epoch": "e1"', b'"epoch": "e2"'))
+        with self.assertRaises(VqroError):
+            self.agents.send_edit({'resource': 'r2', 'delivery': reply['delivery']})
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.core.calls))
 
     def test_busy_choice_keeps_one_queue_entry_and_never_sends_before_choice(self):
         self.resource['data']['agent']['state'] = 'running'

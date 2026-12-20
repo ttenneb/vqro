@@ -25,6 +25,7 @@ import agent_display
 import agent_work
 import agent_context
 from agent_send_queue import SendQueue, RETENTION_NOTE
+from coordination_store import OperationalStore
 import vqro_send_timing
 
 EFFECTS = {"prompt": "Prompt (start)", "steer": "Steer (boundary)", "follow_up": "Queue (settle)", "abort": "Abort",
@@ -790,6 +791,7 @@ class Agents:
         self.table_pages = {}  # resource -> (stream epoch, shared derived in-pane table cursors)
         self.published = {}  # Only current agents; suppress unchanged derived panel RPCs.
         self.published_aliases = {}
+        self.profile_offers = None  # protected per-record adoption claims, outside workspace Undo
         self.display = agent_display.Publisher(ext, self.publication_targets, self.publication_changed)
         # Conversations from item streams; a worker attaches, reattaches and republishes (coalesced).
         self.conversations, self.conv_lock, self.conv_event = {}, threading.Lock(), threading.Event()
@@ -1065,7 +1067,7 @@ class Agents:
         if isinstance(global_, dict) and isinstance(global_.get('values'), dict):
             inherited.update({axis: value for axis, value in global_['values'].items()
                               if axis in VIEW_AXES and value in VIEW_AXES[axis]})
-        ops = []
+        candidates = []
         for key, entry in entries.items():
             if key != VIEW_DEFAULTS and not key.startswith(VIEW_PANE):
                 continue
@@ -1075,8 +1077,28 @@ class Agents:
             fields = own.get('view') if key == VIEW_DEFAULTS else own
             mapped = view_axes(fields if isinstance(fields, dict) else {})
             if mapped:
-                ops.append({'op': 'set', 'key': key, 'value': {**own, 'values': {**inherited, **mapped}},
-                            'expect': entry['version']})
+                candidates.append((key, entry, mapped))
+        if not candidates:
+            return
+        if self.profile_offers is None:
+            store = OperationalStore(self.ext.vqro.call, domain='agents', requested_bytes=512 * 1024)
+            store.register()
+            self.profile_offers = store
+        offered = self.profile_offers.view()
+        ops, claims = [], []
+        for key, entry, mapped in candidates:
+            claim = 'view-profile-offered/' + key
+            if claim in offered:
+                continue
+            own = entry['value']
+            ops.append({'op': 'set', 'key': key, 'value': {**own, 'values': {**inherited, **mapped}},
+                        'expect': entry['version']})
+            claims.append({'op': 'set', 'key': claim, 'value': {'offered': True}, 'expect': 0})
+        # Claim BEFORE attempting the undoable transaction. A crash/conflict/lost
+        # reply leaves legacy records alone, never an automatic re-adoption. Undo
+        # cannot remove these operational claims, including after extension restart.
+        for start in range(0, len(claims), 64):
+            self.profile_offers.apply(claims[start:start + 64], note='agents: offer standalone profile adoption once')
         if ops:
             self.ext.apply(ops, 'agents: adopt standalone presentation profile values')
 
@@ -1096,7 +1118,12 @@ class Agents:
 
     def presentation_of(self, rid):
         """Fixed declaration defaults; nearest explicit Stack bindings resolve locally."""
-        key = VIEW_PANE + rid if isinstance(self.ext.value(VIEW_PANE + rid), dict) else VIEW_DEFAULTS
+        own = self.ext.value(VIEW_PANE + rid)
+        # A legacy record with only System/sender/density preferences does not
+        # declare an own axis profile. Keep inheriting global axes, without
+        # copying them into an otherwise unrelated per-resource record.
+        has_profile = isinstance(own, dict) and ('values' in own or bool(view_axes(own)))
+        key = VIEW_PANE + rid if has_profile else VIEW_DEFAULTS
         return {"profile": VIEW_PROFILE, "axes": VIEW_AXES, "defaults": dict(VIEW_AXIS_DEFAULTS), "settings": key}
 
     def stack_view_context(self, args):
@@ -2351,7 +2378,8 @@ class Agents:
                 r = self.agent(args, inspect=True)
             with timing.held(self.lock):
                 target = args.get('_input_panel') or context_fields(args).get('view') or view(r['id'])
-                record = self.send_queue.admit(r, args.get('text'), args.get('mode'), panel=target,
+                composer = self.composer_row_id(r, self.invocation_inventory(r)[3])
+                record = self.send_queue.admit(r, args.get('text'), args.get('mode'), panel=target, composer=composer,
                                               principal=self.submitting_principal())
                 for rid in self.send_queue.pruned_resources:
                     if rid != r['id'] and rid in self.ext.resources:
@@ -2498,6 +2526,8 @@ class Agents:
         r, record = self.queued_submission(args)
         if record['stage'] not in ('rejected', 'unknown', 'choosing', 'cancelled'):
             raise VqroError('this entry changed; nothing was sent or changed', 'stale')
+        if record['composer'] != self.composer_row_id(r, self.invocation_inventory(r)[3]):
+            raise VqroError('the original input target changed; retained text is copy-only', 'stale')
         target = record['panel']
         binding = (self.ext.vqro.call('workspace.get', {'key': 'view/' + target}) or {}).get('value') or {}
         if binding.get('resource') != record['resource'] or binding.get('publication_paused') is True:
