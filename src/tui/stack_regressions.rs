@@ -4,6 +4,8 @@ use super::*;
 mod review;
 #[path = "stack_round2_tests.rs"]
 mod round2;
+#[path = "stack_round3_tests.rs"]
+mod round3;
 
 fn setup(root: Value) -> App {
     let (mut app, _) = tests::app();
@@ -296,6 +298,18 @@ fn terminal_app_full() -> (
     crate::rpc::IncomingReceiver,
     mpsc::UnboundedReceiver<Msg>,
 ) {
+    terminal_app_at(mixed(), 40, 12)
+}
+fn terminal_app_at(
+    root: Value,
+    width: u16,
+    height: u16,
+) -> (
+    App,
+    Peer,
+    crate::rpc::IncomingReceiver,
+    mpsc::UnboundedReceiver<Msg>,
+) {
     let (a, b) = tokio::io::duplex(65536);
     let (ar, aw) = tokio::io::split(a);
     let (br, bw) = tokio::io::split(b);
@@ -303,7 +317,7 @@ fn terminal_app_full() -> (
     let (server, incoming) = Peer::spawn(br, bw);
     let (tx, messages) = mpsc::unbounded_channel();
     let mut app = App::new(peer, tx);
-    app.ws = setup(mixed()).ws;
+    app.ws = setup(root).ws;
     app.ws
         .entries
         .insert("view/t".into(), json!({"kind":"terminal","resource":"r"}));
@@ -311,7 +325,7 @@ fn terminal_app_full() -> (
         "doc/settings/tui".into(),
         json!({"terminal_engine":"vt100"}),
     );
-    paint(&mut app, 40, 12);
+    paint(&mut app, width, height);
     let key = app.leaves[0].clone();
     app.terms.get_mut(&key).unwrap().stream = Some(17);
     app.stream_view.insert(17, key.clone());
@@ -320,7 +334,7 @@ fn terminal_app_full() -> (
         "r".into(),
         json!({"id":"r","kind":"terminal","state":"live","available":true}),
     );
-    paint(&mut app, 40, 12);
+    paint(&mut app, width, height);
     (app, server, incoming, messages)
 }
 

@@ -175,17 +175,30 @@ impl super::App {
         }
     }
     fn overlay_transition(&mut self) {
-        self.cancel_child_capture("client overlay changed");
         self.invalidate_all_inputs("client overlay changed", false);
     }
     pub(super) fn set_overlay(&mut self, overlay: Option<super::Overlay>) {
         if self.overlay.is_none() && overlay.is_none() {
             return;
         }
+        let recovery = matches!(&overlay, Some(super::Overlay::Prefix { .. }))
+            || matches!(&overlay,Some(super::Overlay::Popup{view,..})if view==super::SAFE_MODE_VIEW);
+        if self.child_capture() {
+            if recovery {
+                self.cancel_child_capture("recovery opened");
+            } else {
+                self.message = "Finish the current mouse gesture before changing overlays".into();
+                return;
+            }
+        }
         self.overlay_transition();
         self.overlay = overlay;
     }
     pub(super) fn take_overlay(&mut self) -> Option<super::Overlay> {
+        if self.child_capture() {
+            self.message = "Finish the current mouse gesture before changing overlays".into();
+            return None;
+        }
         if self.overlay.is_some() {
             self.overlay_transition();
         }
@@ -204,6 +217,8 @@ impl super::App {
     pub(super) fn invalidate_inputs(&mut self, keys: Vec<String>, reason: &str, geometry: bool) {
         let mut stopped = false;
         for key in keys {
+            let before = self.input_epoch(&key);
+            let was_painted = self.hit.input_epochs.get(&key) == Some(&before);
             if geometry && self.mouse_owner.as_deref() == Some(key.as_str()) {
                 self.cancel_child_capture(reason);
             }
@@ -212,7 +227,8 @@ impl super::App {
                 .entry(key.clone())
                 .or_insert_with(|| Arc::new(AtomicU64::new(0)));
             let epoch = fence.fetch_add(1, Ordering::SeqCst) + 1;
-            if !geometry {
+            // Retire queued admissions without converting an already-stale hit map into paint evidence.
+            if !geometry && was_painted {
                 self.hit.input_epochs.insert(key.clone(), epoch);
             }
             stopped |= self.input_queues.remove(&key).is_some();
@@ -330,7 +346,28 @@ pub(super) fn signature(value: &Value) -> Value {
                     "text",
                     "body",
                     "frame",
-                    "card",
+                    "look",
+                    "fold_style",
+                    "has_children",
+                    "detail",
+                    "detail_style",
+                    "icon",
+                    "icon_style",
+                    "badges",
+                    "chips",
+                    "actions",
+                    "column_actions",
+                    "column_styles",
+                    "table_header",
+                    "child_table",
+                    "column_sort",
+                    "current",
+                    "disabled",
+                    "focusable",
+                    "suffix_position",
+                    "send_button",
+                    "tags",
+                    "requires_absent",
                     "spinner",
                     "checked",
                     "options",

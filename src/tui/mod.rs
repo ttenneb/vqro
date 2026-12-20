@@ -827,6 +827,7 @@ impl App {
     /// entries event travel separately, so a view this client doesn't know yet waits for the next events (up to
     /// `POPUP_WAIT`, or until the user does something) instead of being refused.
     fn open_popup(&mut self, view: String, width: u16, ctx: Value, reveal: Option<String>) {
+        if self.child_capture()&&view!=SAFE_MODE_VIEW{self.message="Finish the current mouse gesture before opening a popup".into();return;}
         self.drop_popup_reveal(false);
         self.pending_popup = None;
         match self.view_kind(&view).as_str() {
@@ -836,8 +837,6 @@ impl App {
             }
             "terminal" => self.message = "popup refused: terminals never pop up".into(),
             _ => {
-                self.invalidate_all_inputs("popup opened",false);
-                self.cancel_child_capture("popup opened");
                 self.pending_popup = None;
                 // Asked again for the popup already shown (a second `settings.open`, a late reply): keep where the
                 // user is in it (filter, page, selection) instead of starting over.
@@ -3292,6 +3291,7 @@ impl App {
 
     /// Open a menu, prompt or picker. From inside a popup, the popup waits underneath and returns.
     fn open_over(&mut self, ov: Overlay) {
+        if self.child_capture(){self.message="Finish the current mouse gesture before opening an overlay".into();return;}
         if matches!(self.overlay, Some(Overlay::Popup { .. })) {let under=self.take_overlay();self.under=under;}
         self.set_overlay(Some(ov));
     }
