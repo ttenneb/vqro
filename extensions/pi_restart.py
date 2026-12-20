@@ -253,13 +253,15 @@ class PiRestarts:
                       model={'id': actual_model['id'], 'provider': (actual_model.get('native') or {}).get('provider'),
                              'thinking': actual_model['effort']},
                       account=(plan['record'].get('account') or {}).get('account', 'shared native login'))
+        if 'testing_enabled' not in plan['record']:
+            result['notice'] = NOTICE + ' testing hooks not restored: original setting unknown.'
         view = plan['view']
         saved = plan['entries'][PREFIX + view]
         binding = plan['entries']['view/' + view]
         record = dict(plan['record'], resource=resumed['id'], host=answer['host'], session=actual_session,
                       model=actual_model, notice_parent=None)
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
-                            agent_notice=[{'type': 'text', 'style': 'warn', 'text': NOTICE}])
+                            agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
         self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'expect': saved['version'], 'value': record},
                         {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': presentation}],
                        'pi: exact-session restart in original pane')

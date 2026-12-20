@@ -118,6 +118,16 @@ class Restart(unittest.TestCase):
         self.assertEqual(stop['args']['name'], 'vqro-restart-quiesce')
         self.assertNotIn('error_timestamp', json.loads(stop['args']['args']))
 
+    def test_legacy_restart_reports_unknown_original_testing_selection_in_result_and_pane(self):
+        self.assertNotIn('testing_enabled', self.record)
+        plan = self.prepare()
+        result = self.execute(plan['ticket'])
+        self.assertEqual(result['state'], 'restarted')
+        params = next(args for method, args in self.ext.calls if method == 'fake.launch')
+        self.assertNotIn('--testing-plugin', params['argv'])
+        self.assertIn('testing hooks not restored: original setting unknown', result['notice'])
+        self.assertIn('testing hooks not restored: original setting unknown', str(self.ext.value('view/pane')['agent_notice']))
+
     def test_observed_model_thinking_replace_configured_flags_and_load_current_testing_assets(self):
         self.record['testing_enabled'] = True
         self.ext.entries['doc/settings/pi']['value']['runtimes'][0]['argv'] += ['--model', 'old/default', '--thinking', 'low']
