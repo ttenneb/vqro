@@ -620,6 +620,20 @@ test("O3 exact Reveal settles all collapsed/scrolled Stack ancestors before repl
   expect(calls).toBe(1);expect(root.tabs.length).toBe(3);expect(a.zoomed).toBe(null);
 });
 
+test("O4 structural child titles never imply Zoom of a first descendant",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"group",title:"Two views",size:{cells:12},node:{split:"h",children:[{view:"a"},{view:"b"}]}}]};
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);for(const id of ["a","b"])a.ws.entries.set(`view/${id}`,{kind:"panel",items:[]});
+  const out:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:80,h:20},[],out);a.leaves=out;
+  const ctx=a.stackContext("s","group");expect(ctx.occurrence).toBe(null);
+  a.clientCommand("client.stack",{action:"zoom",stack_id:"s",entry_id:"group"},ctx);expect(a.zoomed).toBe(null);
+  a.clientCommand("client.zoom",{},ctx);expect(a.zoomed).toBe(null);
+  a.onMouse({type:"down",button:2,x:1,y:2,modifiers:{}} as any);
+  expect(a.overlay?.kind).toBe("menu");if(a.overlay?.kind==="menu")expect(a.overlay.items.some(item=>item.args?.action==="zoom")).toBe(false);
+  a.overlay=null;a.clientCommand("client.stack",{action:"zoom",occurrence:{entries:[{stack_id:"s",stack_entry_id:"group"}],view:"b"}},{});
+  expect(a.zoomed).toBe(a.keyOf(out[1]));
+});
+
 test("split renderer applies fixed-cell geometry on both axes", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");

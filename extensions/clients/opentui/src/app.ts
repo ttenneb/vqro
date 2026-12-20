@@ -451,7 +451,11 @@ export class App {
     const ctx=this.titleFocus?this.titleFocusContext():this.ctxLeaf(this.focus),rows=m.prefixRows(this.ws,ctx);
     if(this.closedDrafts.length)rows.push({key:null,label:"Closed drafts (Copy only)…",binding:{command:"client.composer",args:{action:"closed"}}});
     if(ctx.stack_id) {
-      for(const [action,label] of [["next","Next child"],["prev","Previous child"],["reveal","Reveal focused child"],["choose","Choose child"],["zoom","Zoom this occurrence"]])rows.push({key:null,label,binding:{command:"client.stack",args:{action,stack_id:ctx.stack_id,entry_id:ctx.stack_entry_id}}});
+      for(const [action,label] of [["next","Next child"],["prev","Previous child"],["reveal","Reveal focused child"],["choose","Choose child"],["zoom","Zoom this occurrence"]]) {
+        if(action==="zoom"&&!ctx.occurrence)continue;
+        const focused=this.leaves[this.focus],panel=action==="zoom"&&focused&&stack.selects(ctx.occurrence,focused.chain??[],focused.view)?this.keyOf(focused):undefined;
+        rows.push({key:null,label,binding:{command:"client.stack",args:{action,stack_id:ctx.stack_id,entry_id:ctx.stack_entry_id,...(action==="zoom"?{occurrence:ctx.occurrence,panel}:{})}}});
+      }
       const frame=this.stacks.get(ctx.stack_id),i=frame?.entries.findIndex(e=>e.id===ctx.stack_entry_id)??-1,entry=frame?.entries[i];
       if(entry)rows.push({key:null,label:"Resize child body…",binding:{command:"client.stack",args:{action:"resize",stack_id:ctx.stack_id,entry_id:entry.id},input:`Body rows (${entry.min_rows??1}–${typeof entry.node?.view==="string"&&this.viewKind(entry.node.view)==="terminal"?9999:65535})`,prefill:String(frame!.geometry.body_rows[i])}});
     }
@@ -482,6 +486,7 @@ export class App {
       else this.message="Occurrence missing";return;
     }
     if(args.action==="zoom") {
+      if(!requested&&!args.panel&&typeof entry.node?.view!=="string"){this.message="Structural child has no leaf Zoom target; choose a leaf explicitly";return;}
       const target=candidates[0]?this.leaves.indexOf(candidates[0]):-1;
       if(target<0){this.message="Occurrence missing";return;}
       this.focus=target;this.zoomed=this.keyOf(this.leaves[target]);this.titleFocus=null;return;
@@ -720,6 +725,7 @@ export class App {
       case "client.stack": this.stackCommand(args,ctx); break;
       case "client.tab": this.tabTo(args.to, ctx); break;
       case "client.zoom": {
+        if(!args.occurrence&&!args.view&&!args.panel&&ctx.stack_entry_id&&ctx.occurrence===null){this.message="Structural child has no leaf Zoom target; choose a leaf explicitly";break;}
         if(this.mouseOwner){this.message="Finish captured terminal gesture before changing visibility";break;}
         const view=args.occurrence?.view??args.view,matches=typeof args.panel==="string"?this.leaves.filter(l=>this.keyOf(l)===args.panel):view?this.matchingLeaves(view,args.occurrence):[this.leaves[this.focus]].filter(Boolean);
         if(matches.length>1){this.occurrencePicker(name,args,view,ctx);break;}
@@ -1636,7 +1642,7 @@ export class Screen extends Renderable {
           const target=a.leaves.findIndex(l=>l.stackId===node.id&&l.entryId===entry.id);if(target>=0)a.focus=target;
           if(e.button===0)a.stackCommand({action:entry.expanded===false?"expand":"collapse",stack_id:node.id,entry_id:entry.id},{});
           else a.openOver({kind:"menu",title:entry.title,ctx:a.stackContext(node.id,entry.id),sel:0,items:[
-            {label:"Zoom this occurrence",command:"client.stack",args:{action:"zoom",stack_id:node.id,entry_id:entry.id}},
+            ...(typeof entry.node?.view==="string"?[{label:"Zoom this occurrence",command:"client.stack",args:{action:"zoom",stack_id:node.id,entry_id:entry.id}}]:[]),
             {label:"Resize body…",input:`Body rows (${entry.min_rows??1}–${v?.kind==="terminal"?9999:65535})`,prefill:String(geometry.body_rows[i]),command:"client.stack",args:{action:"resize",stack_id:node.id,entry_id:entry.id}},
             ...a.ws.menuEntries("stack_child",a.stackContext(node.id,entry.id))]});
         }});
