@@ -180,7 +180,19 @@ class RestartContinuity:
             current = link['after']
         fail('too_large', 'notice preference lineage exceeds bound')
 
+    def retired_epoch_receipts(self, work=None):
+        return {slot[0] for key,row in self._rows(work).items() if key.startswith(LINEAGE)
+                and row['value'].get('state') == 'active' and row['value'].get('core_epoch') != self.engine.core_epoch
+                for slot in row['value'].get('slots', [])}
+
+    def status(self):
+        retired = self.retired_epoch_receipts()
+        return {'state':'retired_epoch' if retired else 'current','retired_receipts':len(retired),
+                'reason':'Prior-core restart lineage is inspection-only; it authorizes no notice continuation.' if retired else None}
+
     def effective(self, original, work=None):
+        if original['receipt'] in self.retired_epoch_receipts(work):
+            fail('conflict','Restart notice continuity is retired after a core epoch change; inspection only.')
         result = copy.deepcopy(original)
         receipt = original['receipt']
         result['child'] = self.resolve(original['child'], receipt, 'child', work)
@@ -283,8 +295,9 @@ class RestartContinuity:
             if depth >= MAX_HOPS:
                 fail('quota','successor traversal capacity exhausted; nothing stopped')
             slots, receipt_versions, preferences = [], {}, {}
+            retired = self.retired_epoch_receipts(work)
             for key, row in work.rows.items():
-                if not key.startswith('launch-receipts/'):
+                if not key.startswith('launch-receipts/') or row['value']['receipt'] in retired:
                     continue
                 receipt = self.effective(row['value'], work)
                 if receipt['child'] == source:

@@ -693,6 +693,9 @@ operation-cache lookup. Record/intent ids are references, not grants.
   admission, only verified Pi's positive typed rejection attestation `no_effect:{outcome:"rejected"}` can release;
   an uncertain effect or observed spawn never earns release by timeout/disappearance. `get {intent}` or
   `{reservation}` is read-only inspection, not authority to mutate. A different core epoch refuses continuation.
+  Retained prior-epoch lineage is inspection-only, reported as `retired_epoch` in coordination status and notice
+  listing; it never prevents coordinator bootstrap, ordinary inbox use or unrelated new reservations. Its
+  dependent arms cannot reactivate. Immutable originals remain readable until ordinary positive-retirement cleanup.
 
 Effective receipt queries resolve each endpoint only through hops whitelisting that exact original receipt/role.
 The physical source association also lets a genuinely authenticated original agent launcher register a **new**

@@ -471,6 +471,7 @@ class CoordinationService:
                     "control_latency_conditions": copy.deepcopy(CONTROL_LATENCY_CONDITIONS),
                     "receipts": self.items.status(), "request_routing": self.request_routing_status(),
                     "maintenance": self.engine.maintenance_error if self.engine else None,
+                    "restart_continuity": self.engine.restart_continuity.status() if self.engine else None,
                     "notice_cleanup": ({"state": "degraded", "reason": self.engine.launch_notices.cleanup_degraded}
                                        if self.engine and self.engine.launch_notices.cleanup_degraded else None),
                     "limits_confirmed": self.engine is not None, "configuration": self.engine.configuration_status() if self.engine else None,

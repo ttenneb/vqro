@@ -104,9 +104,11 @@ class LaunchNotices:
 
     def referenced(self):
         referenced = set()
+        retired = self.engine.restart_continuity.retired_epoch_receipts()
         for key, row in self.engine.store.view().items():
             if key.startswith((RECEIPTS, RETIRED)):
-                value = self.engine.restart_continuity.effective(row['value']) if key.startswith(RECEIPTS) else row['value']
+                value = (self.engine.restart_continuity.effective(row['value'])
+                         if key.startswith(RECEIPTS) and row['value']['receipt'] not in retired else row['value'])
                 descriptors = [value['child']]
                 if key.startswith(RECEIPTS) and value['launcher'].get('agent'):
                     descriptors.append(value['launcher']['agent'])
@@ -168,7 +170,10 @@ class LaunchNotices:
                     continue
                 if self.engine.restart_continuity.holding(row['value']['receipt']):
                     continue  # pre-stop reservation retains immutable originals
-                receipt = self.engine.restart_continuity.effective(row['value'], work)
+                retired = row['value']['receipt'] in self.engine.restart_continuity.retired_epoch_receipts(work)
+                receipt = row['value'] if retired else self.engine.restart_continuity.effective(row['value'], work)
+                if retired and work.get(ARMS + receipt['receipt']) is not None:
+                    work.delete(ARMS + receipt['receipt'])
                 child, parent = receipt['child'], receipt['launcher'].get('agent')
                 if self.departed(resources, child, providers) or parent and self.departed(resources, parent, providers):
                     work.delete(key)
@@ -213,8 +218,9 @@ class LaunchNotices:
             fail('invalid', 'at most 32 child resource ids')
         resources = self.engine.resources()
         result = []
+        retired = self.engine.restart_continuity.retired_epoch_receipts()
         for key, row in self.engine.store.view().items():
-            if not key.startswith(RECEIPTS):
+            if not key.startswith(RECEIPTS) or row['value']['receipt'] in retired:
                 continue
             record = self.engine.restart_continuity.effective(row['value'])
             child = record.get('child', {}).get('id')
@@ -228,7 +234,8 @@ class LaunchNotices:
             result.append(copy.deepcopy(record))
         if len(result) > 32:
             fail('too_large', 'select at most 32 current launch children')
-        return {'receipts': sorted(result, key=lambda r: r['receipt']), 'capacity': MAX_RECEIPTS}
+        return {'receipts': sorted(result, key=lambda r: r['receipt']), 'capacity': MAX_RECEIPTS,
+                'continuity': self.engine.restart_continuity.status()}
 
     def register(self, args, context):
         if set(args) != {'op', 'child', 'spawn', 'effect'}:

@@ -147,6 +147,28 @@ class RestartContinuityTests(unittest.TestCase):
         self.assertEqual(self.service.engine.launch_notices.get(receipt), original)
         self.assertEqual(self.service.engine.launch_notices.effective(receipt)['child']['id'], 'r4')
 
+    def test_new_core_epoch_isolates_active_lineage_without_breaking_ordinary_coordination(self):
+        receipt=self.launch()['receipt']; reservation=self.reserve('r2')
+        self.replace('r2','r4','r14'); self.witness(reservation,'r14'); self.attest(reservation,'r4')
+        self.ext.epoch='different-core-epoch'
+        self.service=fixture.CoordinationService(self.ext)
+        self.assertEqual(self.service.bootstrap_state,'ready',self.service.unavailable)
+        self.assertIsNotNone(self.service.engine)
+        result=self.command('inbox.send',self.fresh(submission=self.service.engine.window()['epoch']+':ordinary-new-core',to={'agent':'r4'},mode='start',
+                            content=[{'type':'text','text':'ordinary message'}]),'p:owner','client:boot:owner')
+        self.assertEqual(result['state'],'recorded')
+        listed=self.command('notice.list',{'children':['r4']},'extension:agent-notices','client:boot:notices')
+        self.assertIn('retired',str(listed))
+        self.assertEqual(self.service.engine.restart_continuity.status()['state'],'retired_epoch')
+        # Retired unrelated relations cannot poison a new exact-source reservation either.
+        fresh_reservation=self.reserve('r4')
+        self.command('notice.restart.cancel',self.fresh(reservation=fresh_reservation),'extension:pi')
+        self.service.engine.lifecycle_sweep()
+        self.assertEqual(self.service.bootstrap_state,'ready')
+        with self.assertRaises(fixture.PolicyError): self.arm(receipt)
+        with self.assertRaises(fixture.PolicyError): self.attest(reservation,'r4')
+        self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.vqro.calls))
+
     def test_reserve_funds_future_lineage_before_any_stop_can_be_admitted(self):
         from coordination_engine import CONTROL_ADMISSION_RECORDS
         receipt = self.launch()['receipt']
