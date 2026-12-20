@@ -12,7 +12,8 @@ from vqro_ext import VqroError
 
 def resume_parameters(ext, record):
     """Read-only native resume construction, shared by reboot restore and confirmed restart."""
-    from pi import SETTINGS, DEFAULTS, runtimes, default_bridge
+    from pi import SETTINGS, DEFAULTS, EXTENSIONS, runtimes, default_bridge
+    from pi_testing import rpc_testing_launch
     entry = ext.vqro.call('workspace.get', {'key': SETTINGS})
     options = runtimes(entry['value'] if entry else DEFAULTS)
     runtime = next((r for r in options if r['name'] == record.get('configuration')), None)
@@ -47,9 +48,18 @@ def resume_parameters(ext, record):
         argv += ['--thinking', model['effort']]
     env = environment(account, runtime_environment('pi', runtime))
     env['VQRO_PRINCIPAL'] = record['principal']
+    launcher = runtime.get('bridge_argv', default_bridge())
+    testing = []
+    # Only this agent's recorded launch selection can enable optional hooks. A new global
+    # default or another agent's configuration cannot fill a missing legacy selection.
+    if record.get('testing_enabled') is True:
+        testing, env = rpc_testing_launch(ext, EXTENSIONS, launcher, default_bridge(), env)
+    else:
+        for key in ('VQRO_TESTING_SOCKET', 'VQRO_TESTING_STATE_DIR'):
+            env.pop(key, None)
     return {'bridge': True, 'provider': record['provider'], 'name': 'pi-restore-' + uuid.uuid4().hex[:12],
             'cwd': record['cwd'], 'env': env,
-            'argv': [*runtime.get('bridge_argv', default_bridge()), '--', *argv]}
+            'argv': [*launcher, *testing, '--', *argv]}
 
 
 def restore(pi, args):
@@ -113,6 +123,11 @@ def restore(pi, args):
                 not actual.get('available') or actual_facts.get('state') != 'idle'):
             return {'outcome': 'could_not_resume', 'resource': agent, 'host': host,
                     'reason': 'native session identity/idle state did not confirm exact resume; no input sent'}
-        return {'outcome': 'resumed', 'resource': agent, 'host': host}
+        result = {'outcome': 'resumed', 'resource': agent, 'host': host}
+        if 'testing_enabled' not in record:
+            result['notice'] = 'testing hooks not restored: original setting unknown'
+        elif record.get('testing_enabled') is True:
+            result['testing_plugin'] = actual_facts.get('testing_plugin') or {'state': 'unverified'}
+        return result
     except VqroError as error:
         return {'outcome': 'could_not_resume', 'reason': str(error)}

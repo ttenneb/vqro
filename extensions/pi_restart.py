@@ -102,7 +102,7 @@ class PiRestarts:
         provider = self.ext.providers.get(source.get('provider')) or {}
         session = native.get('session') or {}
         model = session.get('model') or {}
-        from pi import default_bridge, EXTENSIONS
+        from pi import default_bridge
         settings = (entries['doc/settings/pi'] or {}).get('value')
         programs = settings.get('runtimes', []) if isinstance(settings, dict) else []
         programs = programs if isinstance(programs, list) else []
@@ -137,15 +137,12 @@ class PiRestarts:
             raise VqroError('Recorded execution backend changed; nothing stopped.', 'conflict')
         # Reject a bad configuration BEFORE stop. Reuse reboot restore's native argv and account checks.
         params = resume_parameters(self.ext, record)
-        from pi_testing import rpc_testing_launch
         separator = len(params['argv']) - 1 - params['argv'][::-1].index('--')
         launcher = params['argv'][:separator]
-        testing, env = rpc_testing_launch(self.ext, EXTENSIONS, launcher, default_bridge(), params['env'])
         from agent_launch import pi_launch_argv
         selector = model['id'] if record.get('account') else model['native']['provider'] + '/' + model['id']
         native_argv = pi_launch_argv(params['argv'][separator + 1:], {'model': selector, 'thinking': model['effort']})
-        params['argv'] = [*launcher, *testing, '--', *native_argv]
-        params['env'] = env
+        params['argv'] = [*launcher, '--', *native_argv]
         with self.lock:
             if source['id'] in self.sources:
                 raise VqroError('Agent is already restarting; cancel or finish its existing restart first.', 'busy')

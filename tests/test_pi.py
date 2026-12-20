@@ -100,12 +100,14 @@ class PiTests(unittest.TestCase):
             self.assertEqual(params["env"]["VQRO_TESTING_SOCKET"], "/private/core.sock")
             self.assertEqual(params["env"]["VQRO_TESTING_STATE_DIR"], "/private/state")
             self.assertEqual(result["testing_plugin"]["state"], "unverified")  # argv alone is never loading evidence.
+            self.assertIs(self.core.value('doc/agent-restore/views/agents-r2')['testing_enabled'], True)
             self.assertEqual(len(self.native()), 1)
             self.core.info = {}
             self.command("new")
             unbound = self.native()[1][1]
             self.assertNotIn("--testing-plugin", unbound["argv"])
             self.assertFalse(any(key.startswith("VQRO_TESTING_") for key in unbound["env"]))
+            self.assertIs(self.core.value('doc/agent-restore/views/agents-r4')['testing_enabled'], False)
             self.assertEqual(len(self.native()), 2, "each request launches once, never retries a downgrade")
             self.core.info = {"socket": "/private/core.sock", "state_dir": "/private/state"}
             host_launcher = ["py", "-3", "-I", str(root / "pi_bridge/launch.py")]

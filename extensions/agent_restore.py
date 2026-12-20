@@ -274,6 +274,8 @@ def launch_record(ext, resource, runtime, metadata=None):
               'model': native.get('model'),
               'principal': resource.get('principal') or facts(resource).get('principal') or facts(resource).get('tool_principal'),
               'title': resource.get('title') or native.get('title') or resource.get('name') or runtime}
+    if record['runtime'] == 'pi' and type(metadata.get('testing_enabled')) is bool:
+        record['testing_enabled'] = metadata['testing_enabled']
     # The launch callback supplies a proven launcher; this records no membership or grant.
     from agent_notices_setup import recorded_parent
     try:
@@ -851,6 +853,9 @@ class Restore:
                 if claim.get('linked') else 'Restored after restart. Unpause subagents separately for now.')
         if claim.get('reason'):
             text += ' Reporting membership not linked: ' + label(claim['reason'], 128) + '.'
+        record = mapping(self.ext.value(PREFIX + view))
+        if record.get('runtime') == 'pi' and 'testing_enabled' not in record:
+            text += ' testing hooks not restored: original setting unknown.'
         return [{'type': 'chips', 'id': 'restart-unpause', 'pin': 'bottom', 'style': 'warn',
                  'text': text,
                  'chips': [{'text': 'Unpause', 'command': 'agent-restore.unpause', 'args': {'view': view}}]}]

@@ -17,7 +17,7 @@ class Restore(unittest.TestCase):
         self.record = {'runtime': 'pi', 'configuration': 'pi', 'provider': 'herdr',
                        'session': {'id': 'native', 'native': {'file': '/native/history.jsonl'}},
                        'cwd': '/work', 'principal': 'p:original', 'account': None,
-                       'model': {'id': 'model', 'effort': 'high'}}
+                       'model': {'id': 'model', 'effort': 'high'}, 'testing_enabled': False}
         self.calls = []
         self.rows = []
         self.ext = SimpleNamespace(vqro=SimpleNamespace(call=self.call), cache_lock=threading.Lock(),
@@ -54,6 +54,28 @@ class Restore(unittest.TestCase):
         self.assertEqual(params['argv'][-6:], ['--session', '/native/history.jsonl', '--model', 'model', '--thinking', 'high'])
         self.assertEqual(launch.call_args.kwargs['show_agent']('new'), {})
         self.assertFalse(any(method == 'resource.invoke' for method, _ in self.calls))
+
+    def test_restore_preserves_only_the_original_testing_selection(self):
+        for original in (True, False, None):
+            with self.subTest(original=original):
+                _attempted.clear()
+                if original is None:
+                    self.record.pop('testing_enabled', None)
+                else:
+                    self.record['testing_enabled'] = original
+                def testing(_ext, _root, _launcher, _default, env):
+                    return ['--testing-plugin', '/installed/testing.ts'], dict(
+                        env, VQRO_TESTING_SOCKET='private.sock', VQRO_TESTING_STATE_DIR='/private/state')
+                with patch('pi_testing.rpc_testing_launch', side_effect=testing) as select, patch(
+                        'pi_restore.launch', return_value={'agent': 'new', 'host': 'terminal'}) as launch:
+                    result = restore(self.pi, {'view': 'agent-pane', 'record': self.record})
+                self.assertEqual(result['outcome'], 'resumed')
+                params = launch.call_args.args[1]
+                self.assertEqual('--testing-plugin' in params['argv'], original is True)
+                self.assertEqual('VQRO_TESTING_SOCKET' in params['env'], original is True)
+                self.assertEqual(select.call_count, int(original is True))
+                if original is None:
+                    self.assertEqual(result['notice'], 'testing hooks not restored: original setting unknown')
 
     def test_normal_login_restore_qualifies_the_observed_model_provider(self):
         self.record['model']['native'] = {'provider':'observed-provider'}

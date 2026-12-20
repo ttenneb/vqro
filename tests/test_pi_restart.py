@@ -119,6 +119,7 @@ class Restart(unittest.TestCase):
         self.assertNotIn('error_timestamp', json.loads(stop['args']['args']))
 
     def test_observed_model_thinking_replace_configured_flags_and_load_current_testing_assets(self):
+        self.record['testing_enabled'] = True
         self.ext.entries['doc/settings/pi']['value']['runtimes'][0]['argv'] += ['--model', 'old/default', '--thinking', 'low']
         with patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env:
                    (['--testing-plugin', '/fake/new-plugin.ts'], dict(env, VQRO_TESTING_SOCKET='private-endpoint', VQRO_TESTING_STATE_DIR='/fake/state'))):

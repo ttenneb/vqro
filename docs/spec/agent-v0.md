@@ -22,7 +22,11 @@ compensates (D10, D14). There are no per-protocol profiles; adapters are judged 
 (maximum 1024 records, 16 KiB each). Each contains runtime/configuration, native session reference
 (Pi's observed history file plus id, Codex thread id, Claude session id), cwd, backend provider,
 account binding (`account`, opaque credential `ref`, registry `revision`; null means shared login),
-model/effort, title and endpoint principal. Records are written at launch, observed native
+model/effort, title and endpoint principal. Pi launch records also carry the actual per-launch
+`testing_enabled` selection. Exact resume restores installed testing assets/selectors only when that
+original selection is `true`; `false` stays off. Legacy records without per-agent selection evidence
+stay off and the restore result and pane notice say “testing hooks not restored: original setting unknown”.
+A current/global default never supplies another agent's missing setting. Records are written at launch, observed native
 session-reference changes, and account/credential binding changes, not status/token/label churn.
 Binding observations keep only public account identity/reference/revision fields. In-place
 Codex/Claude switches with an unchanged session update the binding only when native reference
