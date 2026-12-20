@@ -93,7 +93,7 @@ Conversion does not spawn, stop, rebind or copy resources/views. Tabs → Stack 
 container/entry IDs; entries otherwise retain their titles, nodes, order, fallback selection and metadata.
 No body-height override is imposed: existing sizes/defaults survive; omitted ones use the Stack contract.
 New Stacks explicitly bind `agent-view` to `doc/collections/profiles/<stack-id>` with
-`{"values":{"tools":"summary","thinking":"hide","history":"show"}}`, matching Helpers rather than
+`{"values":{"tools":"summary","thinking":"hide"}}`, matching Helpers rather than
 inheriting agents' standalone preferences. The record is created in the **same transaction**; Undo
 removes that newly created record along with restoring the group. An existing explicit profile binding
 and its preferences are preserved, including when converting back from tabs.

@@ -49,7 +49,9 @@ Native `core/agent-session.js:1521-1524` emits live role `custom` through `messa
 The existing bridge already displayed those as `message` entities, but did not check `display`. A separately
 approved follow-up filters live custom records before projection unless `display` is strictly boolean true,
 including full-message updates. Hidden text/details never enter retained items or the transcript. Displayed
-live custom messages keep their existing message presentation, not the restored notice/label styling.
+live custom records keep their existing native-kind presentation. This projection metadata does not introduce
+an ordinary Agents-pane history tag or History-label setting: relay-104 retired history-only labels/styles for
+conversation messages, while retaining native provenance facts.
 
 A giant single record, unreadable file, mismatched/unknown header, malformed records or unusable
 tail gets the plain omission notice, not another history fetch. The file read runs off the bridge's

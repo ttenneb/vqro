@@ -171,7 +171,9 @@ freshness. Missing/ambiguous leaves or interior parent holes show no
 messages; a chain reaching an evidenced window edge shows a notice for the missing remainder. Unknown format,
 missing/ambiguous paths, read errors or a two-second timeout produce a visible notice, never raw JSON,
 input or model calls. New activity, a changed epoch or a replaced process discards a late result.
-Historical messages may carry a plain `history_label`; clients render them distinctly from live messages.
+Historical messages may retain `historical`/`history_label` as provenance metadata, not a UI distinction.
+The ordinary publisher renders restored and live conversation with the same headers/styles; own user
+messages say `You` without changing provenance. There is no History-label setting or presentation axis.
 The State publishes the resume cut with ordered negative integer `position`s before the positive live
 timeline; existing entity values and positions are never replaced or renumbered by history projection. See [recognition evidence](../research/claude-transcript-history.md).
 Only after successful replacement may the old explicitly
@@ -793,20 +795,22 @@ A per-viewer credited stream of JSON records (core addition §9.1). P3 confirmed
 - **Bounded display windows.** The bundled Agents pane is a display consumer, not a complete inventory replica.
   Its declared-bound clamp remains 4096 entities / 4 MiB (or the producer's smaller declaration). Instead of
   rejecting `over_bound`, it drops oldest timeline positions until the retained window fits, keeps following
-  contiguous live records, and shows one updating note: `older history not shown: N items dropped to stay within
-  the view limit`. A single entity larger than the byte bound loses its body with a display-only oversized-part
+  contiguous live records, and shows one short informational `Earlier messages not shown` notice for actual loss,
+  deduplicated with typed producer/pane/publication gaps. Unknown `tail` coverage alone does not create that notice.
+  A single entity larger than the byte bound loses its body with a display-only oversized-part
   note; a declaration too small even for that note retains no entity. Appends/removes for omitted history advance
   only the display cursor after structural/sequence validation, without retaining an unbounded omitted-id ledger.
   Snapshot windows install only at a valid `end`; partial cuts never replace the installed display. Window loss is
   `tail` coverage. Non-timeline state has an independent half-count/half-byte ceiling; it cannot evict the last
   timeline entity. State loss is separately counted as omitted control details and revokes native inventory
-  readiness, never live following. A clean, current, epoch-matching attachment can still witness positive
+  readiness, never live following; the old per-loss counter labels are not separate presentation rows.
+  A clean, current, epoch-matching attachment can still witness positive
   receipt or exact delivery-linked final message evidence without exhaustive control inventory. Stale, broken,
   unfinished or mismatched reconstructions cannot supply that witness. The pane distinguishes unconfirmed
-  updates from omitted controls, offers a read-only **Refresh history** snapshot request, and retains labelled
-  display until a valid replacement cut. Refresh never sends native input or recreates producer-pruned history;
-  an empty reported tail explains that a saved session may need restoring instead of promising recovery by waiting.
-  An omission envelope that itself cannot fit is explicitly reported, not mislabelled as older history. Scope,
+  updates from omitted controls, offers a read-only **Refresh history** snapshot request, and retains the current
+  displayed rows until a valid replacement cut. Refresh never sends native input or recreates producer-pruned history;
+  an empty unknown tail shows available-content state without claiming either completeness or a proven gap.
+  An actual timeline/body/envelope omission joins the one short gap notice without an invented count. Scope,
   position and attribution survive body clipping; tool-body omissions are visible outside collapsed details.
   Live age indices and running totals make head eviction amortised O(1); out-of-order snapshots use a bounded
   positional heap and sort the retained index once at a completed cut. Malformed records/unknown operations still report incompatible stream

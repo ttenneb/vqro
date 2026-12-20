@@ -90,8 +90,10 @@ Stack-title menu **Agent view…** and `collections.agent_view` edit the same re
 - record: `{"values":{"tools":"summary","thinking":"hide"}}`
 
 History is ordinary conversation content, not a presentation axis or separate transcript section.
-The retired `history`/`history_label` preference is ignored in old records. An actual coverage gap
-may add one concise informational notice; it is not required pre-submit context.
+Restored and live conversation use the same headers/styles. The retired `history`/`history_label`
+preference is ignored in old records; an optional one-time undoable cleanup removes saved values,
+which stay ignored when cleanup cannot run or is undone. An actual omission may add one concise
+informational notice; it is not required pre-submit context.
 
 The nearest explicit Stack profile is shared by current/future agent descendants; a nested
 Stack without a binding inherits. A missing/malformed selected record uses declared defaults.

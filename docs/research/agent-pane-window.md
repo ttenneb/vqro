@@ -71,8 +71,9 @@ state loss and a clean same-epoch reconstruction.
 
 State is capped at half the declared/clamped count and bytes; under shared byte pressure it may lose more to
 preserve the last timeline entity. State omission revokes native inventory readiness, not stream progress, and
-has its own truthful count/note. Body clipping preserves scope, position and attribution; if even that envelope
-cannot fit, the pane says so explicitly instead of relabelling lost new content as older history.
+has its own tracked count and native-control warning, not a separate visible history counter. Body clipping
+preserves scope, position and attribution. Since relay-104, proven timeline/body/envelope loss joins one short
+`Earlier messages not shown` notice; the former counter labels are retired and unknown coverage alone is not loss.
 
 Live retention uses age-ordered `OrderedDict` indices and cached byte totals. Snapshot admission uses a bounded
 positional heap (O(log N), approved separately) to handle out-of-order wire input without scanning history; one
