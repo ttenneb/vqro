@@ -66,9 +66,17 @@ def _plan(keep, grace, include_unavailable, cached_due):
         for key, entry in ext.entries.items():
             if key.startswith("layout/") and isinstance(entry.get("value"), dict):
                 for view in views_in(entry["value"]):
-                    rid = view_resource(ext, view)
-                    if rid:
-                        shown.add(rid)
+                    # Hiding/collapse is not deletion. A restore-paused view
+                    # still retains its declared binding and recorded host.
+                    value = ext.value('view/' + view) or {}
+                    rid = value.get('resource') or view_resource(ext, view)
+                    record = ext.value('doc/agent-restore/views/' + view) or {}
+                    shown.update(item for item in (rid, record.get('resource'), record.get('host'))
+                                 if isinstance(item, str) and item)
+        # Keep a referenced agent's ordinary host recovery surface too; never
+        # retain collection annotation docs as a parallel membership graph.
+        shown.update(ext.resources[rid]['host'] for rid in list(shown)
+                     if rid in ext.resources and isinstance(ext.resources[rid].get('host'), str))
         resources = dict(ext.resources)
         providers = dict(ext.providers)
     was_shown.intersection_update(resources)
@@ -84,7 +92,7 @@ def _plan(keep, grace, include_unavailable, cached_due):
     hosts_seen.intersection_update(set(resources) | {r.get("host") for r in agents.values()})
     # Observed end only; no timer (an unexplained disconnect is shown as unknown, not forgotten).
     expired = [rid for rid, r in agents.items() if not r.get("available", False)
-               and host_dead(r.get("host"), resources)] if include_unavailable else []
+               and rid not in shown and host_dead(r.get("host"), resources)] if include_unavailable else []
 
     def forgettable(r):
         caps = (providers.get(r.get("provider")) or {}).get("capabilities") or {}

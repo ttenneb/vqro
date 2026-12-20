@@ -1,0 +1,102 @@
+# Helpers and Stack policy
+
+The bundled `collections` extension organizes **ordinary view occurrences** in the generic
+Stack layout. `layout/*.tabs` is the only authoritative child list. Its documents contain
+parent/launch/work annotations, never a parallel order or child tree.
+
+## Launch and placement
+
+`agent_launch` and terminal-agent launchers prepare a default Helpers destination before
+spawn, using the actual direct authenticated SDK caller. A unique current endpoint principal,
+or its core-tagged bridge terminal, identifies the parent; names, focus, cwd, environment
+claims and supplied parent labels do not. A repeated parent occurrence requires explicit
+occurrence context or placement. Layout paths retain their captured version.
+
+After one observed spawn, the existing launcher records its ordinary exact restart receipt.
+Only then can `collections.observe` declare the ordinary worker view and place it in Helpers
+in one version-checked transaction. The first child lazily creates Helpers beside that parent
+occurrence. Appending does not select another tab, focus the child, collapse siblings or send
+input. The normal agents extension owns that view's projection and composer.
+
+An explicit placement always wins, including runtime/account picker round trips:
+
+```json
+{"placement":{"where":"stack","layout":"main","path":[1],"stack_id":"helpers-id","expect":7}}
+```
+
+`stack` joins existing `tab`, `right`, `below`, `replace` and `popup` choices. Stack placement
+requires its stable ID and captured path/version; it cannot target a normal tab group.
+It preserves existing children and fallback selection. Explicit placement does not create a
+second worker or automatic second Helpers occurrence.
+
+A placement conflict, unavailable collections extension or unknown transaction reply leaves
+the already-observed resource intact and offers **Open existing resource**. It never repeats
+spawn/session setup, sends a prompt, stops the host or retries a stale path with a new version.
+Custom native restore presenters bypass new-launch placement altogether.
+
+## Work and archive
+
+- `collections.done` explicitly records `done by <authenticated actor>`. Runtime idle, settled,
+  ended, delivery acceptance and transcript prose never imply work completion.
+- `collections.archive` moves the whole child subtree under a collapsed **Archived** Stack.
+  It keeps ordinary view references. A possibly-running/unavailable worker requires a
+  Cancel-first confirmation naming source/destination and saying it will not stop execution.
+  Confirmation pins both layout and annotation/binding versions.
+- `collections.unarchive` moves the same child back to its origin and removes an emptied
+  archive subtree in the same transaction. Order is read from the current layout, not a roster.
+- These actions preserve all other child metadata and create no execution effects. Undo
+  restores organization, not a stopped process, old draft, sent prompt or native session.
+
+Workspace owner edits are attributed directly. Parent edits additionally require the exact
+recorded parent and existing membership rights for the affected resources; Helpers ownership
+is not a grant. Transactions guard the authorization snapshot against concurrent revocation.
+
+## One presentation profile and output preference
+
+Stack-title menu **Agent view…** and `collections.agent_view` edit the same record:
+
+- profile: `agent-view`
+- axes: `tools: summary|show`, `thinking: show|hide`, `history: show|hide`
+- defaults: `summary`, `hide`, `show`
+- default Stack binding: `profiles: {"agent-view":"doc/collections/profiles/<stack-id>"}`
+- record: `{"values":{"tools":"summary","thinking":"hide","history":"show"}}`
+
+The nearest explicit Stack profile is shared by current/future agent descendants; a nested
+Stack without a binding inherits. A missing/malformed selected record uses declared defaults.
+No per-child preference copies, native model/account/thinking-level/input-mode settings,
+execution changes or draft transfers occur. Commands without a unique occurrence show a
+Stack picker instead of guessing from a repeated view ID. Standalone agent settings remain
+with the agents extension. Clients resolve profile axes locally from one ordinary publication.
+
+**Collection settings…** is the single output-density settings view. Its typed
+`doc/settings/collections.expanded_tail_lines` is 1–100, default **10**. Future Helper bodies
+request `tail + 4` rows (initially 14) for output/disclosure/input, with minimum 6. Changing the
+preference does not overwrite saved/manual body sizes. **Apply to existing Helper bodies**
+is an explicit, single undoable layout transaction. The agents publisher uses the preference
+as its generic adaptive tail hint; local fitting and safety context take precedence.
+
+## Restore, retention and fallback
+
+Confirmed native restore advances exact annotation/parent bindings in the existing
+restore/view-binding CAS transaction. The original launch annotation remains historical.
+First-session observation only enriches unknown native fields on the same exact endpoint;
+a known session/epoch change never follows a name. Hooks do not create a second restore
+registry, replay launch-notice receipts or arm notices. Existing coordination routing and
+launch-notice state remain independent of Helpers membership.
+
+Retention walks all ordinary layout references, including collapsed/Archived children and
+restore-paused bindings, retaining their ordinary resource/host recovery references. Collection
+annotation documents are **not** a second retention graph. Current safe mode and older-client
+tab fallback work without a collection publisher.
+
+Generic conversion/move commands remain owned by `tabs`: `tabs.convert_to_stack`,
+`tabs.convert_to_tabs`, `tabs.migrate_to_stack`, `tabs.move_stack_child`. Collections contributes
+Stack-title and child menu entries using `where: stack` / `stack_child`; the ordinary tab menu
+owns conversion into a Stack. All clients pass the frozen Stack occurrence context.
+
+## Verification boundary
+
+`tests/test_stack_policy.py`, `tests/test_launch_placement.py`, and `tests/test_retention.py`
+exercise policy/receipts/CAS/references with in-memory public primitives and no sleeps/native
+sessions. Native restore qualification and joined two-window/renderer acceptance are separate
+release checks, not established by these policy tests.

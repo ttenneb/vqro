@@ -35,7 +35,8 @@ class CodexLaunchMembershipTests(unittest.TestCase):
                     return inspect_route(Policy(core.entries, core.resources, now_ms=1000), args['agent'])
                 launcher = Codex(core)
                 with patch.object(core, 'invoke', side_effect=invoke):
-                    result = launcher.new({'account': 'normal', 'reports_to': 'forged-pane-name'})
+                    result = launcher.new({'account': 'normal', 'reports_to': 'forged-pane-name',
+                                           'placement': {'where': 'popup'}})
                 self.assertEqual(result['agent'], 'r2')
                 self.assertEqual(len(initialized), 1)
                 self.assertEqual(initialized[0]['agent'], 'r2')

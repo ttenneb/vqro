@@ -166,11 +166,16 @@ def put_record(ext, view, record, *, create=False, expected=None):
     if not create and expected is None and ext.value(key) == record:
         return
     version = 0 if create else ext.version(key) if expected is None else expected
-    result = ext.apply([{'op': 'set', 'key': key, 'value': record, 'expect': version}],
-                       'agent-restore: launch/session changed')
+    ops = [{'op': 'set', 'key': key, 'value': record, 'expect': version}]
+    from collections_state import observe_membership_ops
+    previous = ext.value(key)
+    if isinstance(previous, dict):
+        ops.extend(observe_membership_ops(ext, view, previous, record))
+    result = ext.apply(ops, 'agent-restore: launch/session changed')
+    values = {op['key']: op['value'] for op in ops}
     for change in result.get('changes', []):
-        if change['key'] == key and ext.version(key) <= change['version']:
-            ext.entries[key] = {'value': record, 'version': change['version']}
+        if change['key'] in values and ext.version(change['key']) <= change['version']:
+            ext.entries[change['key']] = {'value': values[change['key']], 'version': change['version']}
 
 
 def launch_metadata(ext, runtime, account):
@@ -259,6 +264,7 @@ def launch_record(ext, resource, runtime, metadata=None):
     binding_unknown = binding_conflicts(metadata.get('account'), observed_account)
     native = session(resource)
     host = ext.resources.get(resource.get('host'), {})
+    from collections_state import endpoint_principal
     record = {'resource': resource['id'], 'host': resource.get('host'),
               'runtime': {'Pi': 'pi', 'Pi resume': 'pi', 'Codex': 'codex', 'Claude': 'claude-code'}.get(runtime, runtime),
               'session': native, 'cwd': native.get('cwd') or resource.get('cwd'),
@@ -267,7 +273,8 @@ def launch_record(ext, resource, runtime, metadata=None):
               'account_observation': observed_account,
               'account_unknown': binding_unknown,
               'model': native.get('model'),
-              'principal': resource.get('principal') or facts(resource).get('principal') or facts(resource).get('tool_principal'),
+              'principal': resource.get('principal') or facts(resource).get('principal') or facts(resource).get('tool_principal')
+                           or endpoint_principal(resource, ext.resources),
               'title': resource.get('title') or native.get('title') or resource.get('name') or runtime}
     if record['runtime'] == 'pi' and type(metadata.get('testing_enabled')) is bool:
         record['testing_enabled'] = metadata['testing_enabled']
@@ -1013,6 +1020,7 @@ class Restore:
         presentation = dict(claim['value'], resource=result['resource'], agent_binding=True, publication_paused=True)
         ops = [{'op': 'set', 'key': PREFIX + view, 'value': updated, 'expect': record_version},
                {'op': 'set', 'key': 'view/' + view, 'value': presentation, 'expect': claim['version']}]
+        ops.extend(self.collection_binding_ops(view, record, updated))
         try:
             receipt = self.ext.apply(ops, 'agent-restore: commit observed runtime and view binding')
         except VqroError as error:
@@ -1025,6 +1033,19 @@ class Restore:
             if self.ext.version(op['key']) <= version:
                 self.ext.entries[op['key']] = {'value': op['value'], 'version': version}
         return updated, self.binding_snapshot(view, updated, versions.get('view/' + view) or self.ext.version('view/' + view))
+
+    def collection_binding_ops(self, view, original, restored):
+        """Exact annotations join native restore's existing CAS; never rediscover by name."""
+        from collections_state import restore_membership_ops
+        # No extra read when no collection annotation can be affected.
+        from collections_state import MEMBERS, COLLECTIONS
+        if not any(key.startswith((MEMBERS, COLLECTIONS)) for key in self.ext.entries):
+            return []
+        target = self.ext.resources.get(restored.get('resource'))
+        if target is None:
+            current = self.ext.vqro.call('resource.list', {'id': restored['resource']})
+            target = next((row for row in current.get('resources', []) if row.get('id') == restored['resource']), None)
+        return restore_membership_ops(self.ext, view, original, restored, resource=target)
 
     def remember_restore(self, view, original, restored, pause=None):
         """Protected identity receipts only: membership remains ordinary coordination data."""
@@ -1675,14 +1696,15 @@ class Restore:
             if not isinstance(template, dict) or template.get('kind') != 'terminal':
                 raise VqroError('Original terminal presentation is unavailable; native outcome retained', 'stale')
         value = dict(template, resource=result['resource'])
-        receipt = self.ext.apply([
-            {'op': 'set', 'key': PREFIX + view, 'expect': version, 'value': updated},
-            {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': value}],
-            'agent-restore: terminal session in original pane')
+        ops = [{'op': 'set', 'key': PREFIX + view, 'expect': version, 'value': updated},
+               {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': value}]
+        if result.get('outcome') == 'resumed':
+            ops.extend(self.collection_binding_ops(view, rec, updated))
+        receipt = self.ext.apply(ops, 'agent-restore: terminal session in original pane')
         versions = {change['key']: change['version'] for change in receipt.get('changes', [])}
-        for key, val in ((PREFIX + view, updated), ('view/' + view, value)):
-            if key in versions:
-                self.ext.entries[key] = {'version': versions[key], 'value': val}
+        for op in ops:
+            if op['key'] in versions:
+                self.ext.entries[op['key']] = {'version': versions[op['key']], 'value': op['value']}
         return updated
 
     def terminal_shell(self, view, rec, record_version, binding, epoch):

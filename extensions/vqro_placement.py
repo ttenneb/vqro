@@ -21,11 +21,13 @@ def prepare(ext, args, *, terminal=False):
     if 'placement' not in args:
         return args
     choice = args['placement']
-    if not isinstance(choice, dict) or set(choice) - {'where', 'layout', 'path', 'expect'}:
-        raise VqroError('placement must contain where and optional layout, path, expect', 'invalid')
+    if not isinstance(choice, dict) or set(choice) - {'where', 'layout', 'path', 'expect', 'stack_id'}:
+        raise VqroError('placement must contain where and optional layout, path, expect, stack_id', 'invalid')
     where = choice.get('where')
-    if where not in ('tab', 'right', 'below', 'replace', 'popup'):
-        raise VqroError('placement.where must be tab, right, below, replace or popup', 'invalid')
+    if where not in ('tab', 'stack', 'right', 'below', 'replace', 'popup'):
+        raise VqroError('placement.where must be tab, stack, right, below, replace or popup', 'invalid')
+    if where != 'stack' and 'stack_id' in choice:
+        raise VqroError('stack_id is only valid for Stack placement', 'invalid')
     if where == 'popup':
         if terminal:
             raise VqroError('a terminal cannot open as a popup in this client; choose tab, right, below or replace', 'unsupported')
@@ -47,17 +49,22 @@ def prepare(ext, args, *, terminal=False):
         raise VqroError('placement.expect must be a layout version', 'invalid')
     if version != expected:
         raise VqroError('placement layout changed; inspect the existing resource, never replay launch', 'conflict')
-    path = choice.get('path', context.get('tab_path' if where == 'tab' else 'path'))
+    path = choice.get('path', context.get('stack_path' if where == 'stack' else 'tab_path' if where == 'tab' else 'path'))
     if path is not None and (not isinstance(path, list) or len(path) > 64 or
                              any(type(index) is not int or index < 0 for index in path)):
         raise VqroError('placement.path must be a list of nonnegative child indices', 'invalid')
     if path is None and where != 'tab':
-        raise VqroError('split/replace placement needs path or context.path', 'invalid')
+        raise VqroError('stack/split/replace placement needs a prepared target path', 'invalid')
     target = node_at(root, path) if path is not None else None
-    if path is not None and (target is None or (('tabs' not in target or is_stack(target)) if where == 'tab' else 'view' not in target)):
+    if where == 'stack':
+        sid = choice.get('stack_id', context.get('stack_id'))
+        if not isinstance(sid, str) or not sid or not is_stack(target) or target.get('id') != sid:
+            raise VqroError('Stack placement target changed; select it again', 'conflict')
+    elif path is not None and (target is None or (('tabs' not in target or is_stack(target)) if where == 'tab' else 'view' not in target)):
         raise VqroError('placement target is gone or is not a ' + ('tab group' if where == 'tab' else 'view pane'), 'conflict')
     args['placement'] = {'where': where, 'layout': key[len('layout/'):], 'expect': expected,
-                         **({'path': path} if path is not None else {})}
+                         **({'path': path} if path is not None else {}),
+                         **({'stack_id': sid} if where == 'stack' else {})}
     return args
 
 
@@ -105,7 +112,11 @@ def place(ext, view, title, view_value, args, *, tab_metadata=None):
     node = {'view': view}
     where = choice['where']
     replaced = None
-    if where == 'tab':
+    if where == 'stack':
+        from collections_state import entry
+        group = node_at(root, path)
+        group['tabs'].append(entry(ext, view, title))
+    elif where == 'tab':
         group = node_at(root, path) if path is not None else first_tabs(root)
         tab = {**(tab_metadata or {}), 'title': title, 'node': node}
         if group is None:
@@ -126,7 +137,8 @@ def place(ext, view, title, view_value, args, *, tab_metadata=None):
     parent = root
     for index in path or []:
         if 'tabs' in parent:
-            parent['active'] = index
+            if where != 'stack':
+                parent['active'] = index
             parent = parent['tabs'][index]['node']
         else:
             parent = parent['children'][index]
@@ -136,6 +148,8 @@ def place(ext, view, title, view_value, args, *, tab_metadata=None):
         result['replaced'] = replaced
         if replaced.get('notice'):
             ext.notify(replaced['notice'], 'warn')
+    if where == 'stack':
+        return dict(result, view=view, client={})
     occurrence = next(context['occurrence'] for context in layout_occurrences(root, view)
                       if node_at(root, context['path']) is node)
     return dict(result, view=view, client={'layout': choice['layout'], 'reveal': {'occurrence': occurrence},

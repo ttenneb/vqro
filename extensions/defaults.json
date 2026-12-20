@@ -1,5 +1,5 @@
 {
-  "version": 20,
+  "version": 21,
   "extension_names": {"version": 1, "entries": [
     {"id": "terminal-agents", "backing": "tier1", "aliases": ["tier1"]},
     {"id": "coordination", "backing": "coord", "aliases": ["coord"]},
@@ -94,6 +94,11 @@
       "name": "agent-restore",
       "since": 16,
       "argv": ["python3", "agent_restore.py"]
+    },
+    {
+      "name": "collections",
+      "since": 21,
+      "argv": ["python3", "agent_collections.py"]
     },
     {
       "name": "agents",

@@ -70,6 +70,18 @@
       "destination": "agent_integrations_store.py"
     },
     {
+      "source": "extensions/agent_collections.py",
+      "destination": "agent_collections.py"
+    },
+    {
+      "source": "extensions/collections_state.py",
+      "destination": "collections_state.py"
+    },
+    {
+      "source": "extensions/manifests/collections.json",
+      "destination": "manifests/collections.json"
+    },
+    {
       "source": "extensions/agent_context.py",
       "destination": "agent_context.py"
     },

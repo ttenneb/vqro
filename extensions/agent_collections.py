@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""Helpers organization over real Stack children. Layout owns order and references.
+
+Documents contain only parent/launch/work annotations and presentation preferences.
+No native execution, send, forget, polling or automatic notice arming lives here.
+"""
+import copy
+from pathlib import Path
+import sys
+import threading
+import time
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from vqro_ext import Extension, VqroError, replace_at, views_in
+from vqro_command_args import node_at
+from vqro_views import ended
+from collections_state import (COLLECTIONS, MEMBERS, SETTINGS, PROFILE, PROFILE_DEFAULTS, PROFILE_AXES,
+                               MAX_MEMBERS, mapping, text, walk, same_owner, parent_identity,
+                               prepare_launch, receipt_member, same_identity, body_rows, tail_lines, entry)
+
+
+class Collections:
+    def __init__(self, ext):
+        self.ext = ext
+        self.lock = threading.RLock()
+        for name in ('list', 'get', 'observe', 'done', 'archive', 'unarchive', 'configure', 'settings', 'apply_defaults', 'agent_view'):
+            ext.command('collections.' + name, 'Collections: ' + name.replace('_', ' '))(getattr(self, name))
+
+    def fresh(self):
+        self.ext.fresh()
+        if getattr(self.ext, 'degraded', None):
+            raise VqroError('collection observations have a gap; refresh before editing', 'unavailable')
+        with self.ext.cache_lock:
+            self.auth_entries = dict(self.ext.entries)
+            self.auth_resources = dict(self.ext.resources)
+
+    def principal(self):
+        caller = self.ext.caller() or {}
+        principal = caller.get('principal')
+        if (not principal or principal in ('undeclared', 'owner-unset') or caller.get('actor') != principal
+                or caller.get('initiator') != principal):
+            raise VqroError('collection edits require a direct authenticated caller', 'forbidden')
+        return principal
+
+    def authorize(self, annotation, targets=()):
+        principal = self.principal()
+        if principal == self.ext.owner():
+            return principal
+        owner = parent_identity(self.ext, required=True)
+        if not same_owner(mapping(annotation).get('owner'), owner):
+            raise VqroError('only workspace owner or this exact parent may edit Helpers', 'forbidden')
+        from coordination_policy import Policy, PolicyError
+        try:
+            policy = Policy(self.auth_entries, self.auth_resources, int(time.time() * 1000))
+            policy.require(principal, 'membership', owner['identity']['resource'])
+            for target in targets:
+                policy.require(principal, 'membership', target)
+        except PolicyError as error:
+            raise VqroError(str(error), error.kind) from error
+        return principal
+
+    def commit(self, ops, note, *, extra=()):
+        # A concurrent authorization edit refuses. A transient/unknown write is
+        # never retried; the UI can inspect the existing resource/transaction.
+        from coordination_policy import MEMBERSHIP_REVISION
+        human = self.principal() == self.ext.owner()
+        guards = {key: row['version'] for key, row in self.auth_entries.items()
+                  if key == 'doc/principals/owner' or not human and key.startswith((
+                      'doc/agents/grants/', 'doc/agents/members/', 'doc/agents/names/', 'doc/agents/terminals/'))}
+        if not human:
+            guards[MEMBERSHIP_REVISION] = self.auth_entries.get(MEMBERSHIP_REVISION, {}).get('version', 0)
+        guards.update(extra)
+        if len(guards) > 1024:
+            raise VqroError('authorization snapshot exceeds 1024 guards; use workspace owner recovery', 'too_large')
+        result = self.ext.vqro.call('workspace.apply', {'ops': ops, 'preconditions': [
+            {'key': key, 'expect': version} for key, version in guards.items()], 'note': note})
+        versions = {row['key']: row.get('version') for row in result.get('changes', [])}
+        with self.ext.cache_lock:
+            for op in ops:
+                version = versions.get(op['key'])
+                if version is not None and self.ext.version(op['key']) <= version:
+                    if op['op'] == 'delete':
+                        self.ext.entries.pop(op['key'], None)
+                    else:
+                        self.ext.entries[op['key']] = {'value': copy.deepcopy(op['value']), 'version': version}
+        return result
+
+    def locate(self, args, *, changing=False):
+        context = mapping(args.get('context'))
+        stack_id = args.get('stack_id', context.get('stack_id'))
+        layout = context.get('layout', args.get('layout'))
+        matches = []
+        for key, row in self.ext.entries.items():
+            if not key.startswith('layout/') or layout and key != 'layout/' + layout:
+                continue
+            for node, path in walk(row.get('value')):
+                if node.get('presentation') != 'stack' or stack_id and node.get('id') != stack_id:
+                    continue
+                if not stack_id:
+                    leaf_path = context.get('path')
+                    if not isinstance(leaf_path, list) or leaf_path[:len(path)] != path:
+                        continue
+                matches.append((key, row, node, path))
+        if not stack_id and matches:
+            depth = max(len(match[3]) for match in matches)
+            matches = [match for match in matches if len(match[3]) == depth]
+        if len(matches) != 1:
+            raise VqroError('Stack occurrence missing or ambiguous; choose an occurrence', 'conflict')
+        key, row, _, path = matches[0]
+        expected = context.get('layout_version', args.get('expect_layout'))
+        if changing and (type(expected) is not int or row['version'] != expected):
+            raise VqroError('Stack layout changed; select the child again', 'conflict')
+        root = copy.deepcopy(row['value'])
+        return key, row['version'], root, node_at(root, path), path
+
+    def list(self, args):
+        self.fresh()
+        return {'stacks': [{'id': node['id'], 'title': node['title'], 'context': {
+            'layout': key[7:], 'layout_version': row['version'], 'stack_path': path, 'stack_id': node['id']}}
+            for key, row in self.ext.entries.items() if key.startswith('layout/')
+            for node, path in walk(row.get('value')) if node.get('presentation') == 'stack']}
+
+    def annotation(self, stack_id):
+        return mapping(self.ext.value(COLLECTIONS + stack_id))
+
+    def get(self, args):
+        self.fresh()
+        _, version, _, stack, _ = self.locate(args)
+        return {'id': stack['id'], 'title': stack['title'], 'version': version, 'children': [
+            dict(copy.deepcopy(child), work=mapping(self.ext.value(MEMBERS + child['id'])).get('work'))
+            for child in stack['tabs']]}
+
+    def observe(self, args):
+        with self.lock:
+            self.fresh()
+            prepared = mapping(args.get('_helpers'))
+            if not prepared:
+                prepared = mapping(prepare_launch(self.ext, {}).get('_helpers'))
+            if not prepared:
+                raise VqroError('automatic Helpers requires an observed parent', 'invalid')
+            owner = mapping(prepared.get('owner'))
+            if not isinstance(owner.get('principal'), str) or not isinstance(mapping(owner.get('identity')).get('resource'), str):
+                raise VqroError('captured parent identity is unavailable', 'invalid')
+            if self.principal() != self.ext.owner() and not same_owner(owner, parent_identity(self.ext, required=True)):
+                raise VqroError('launching parent changed; use the existing resource', 'stale')
+            annotation = {'purpose': 'helpers', 'owner': owner}
+            self.authorize(annotation, [args.get('resource')])
+            member = receipt_member(self.ext, args.get('resource'), args.get('view'))
+            key = 'layout/' + str(prepared.get('layout'))
+            if self.ext.version(key) != prepared.get('expect'):
+                raise VqroError('launch destination changed; use the existing resource', 'conflict')
+            root = copy.deepcopy(self.ext.value(key))
+            path = prepared.get('path')
+            if not isinstance(path, list) or any(type(i) is not int or i < 0 for i in path):
+                raise VqroError('invalid captured Helpers path', 'invalid')
+            target = node_at(root, path)
+            if target is None:
+                raise VqroError('launch destination is gone', 'conflict')
+            child = entry(self.ext, args['view'], member['label'])
+            sid = prepared.get('stack_id')
+            ops = []
+            if sid:
+                if target.get('presentation') != 'stack' or target.get('id') != sid:
+                    raise VqroError('Helpers destination changed', 'conflict')
+                saved = self.annotation(sid)
+                if saved.get('purpose') != 'helpers' or not same_owner(saved.get('owner'), owner):
+                    raise VqroError('Helpers ownership changed', 'conflict')
+                for existing in target['tabs']:
+                    annotation_row = mapping(self.ext.value(MEMBERS + existing['id']))
+                    if annotation_row.get('identity') == member['identity'] and annotation_row.get('receipt') == member['receipt']:
+                        return {'state': 'recorded', 'stack_id': sid, 'entry_id': existing['id'], 'view': args['view']}
+                target['tabs'].append(child)  # active/focus/other expansion defaults stay untouched
+            else:
+                if mapping(self.ext.value('view/' + str(target.get('view')))).get('resource') != mapping(owner.get('identity')).get('resource'):
+                    raise VqroError('parent occurrence changed', 'conflict')
+                sid = 'helpers-' + uuid.uuid4().hex
+                profile_key = 'doc/collections/profiles/' + sid
+                stack = {'presentation': 'stack', 'id': sid, 'title': 'Helpers', 'tabs': [child], 'active': 0,
+                         'profiles': {PROFILE: profile_key}}
+                root = replace_at(root, path, {'split': 'h', 'children': [target, stack], 'sizes': [1, 1]})
+                ops.append({'op': 'set', 'key': COLLECTIONS + sid, 'expect': 0,
+                            'value': dict(annotation, stack=sid)})
+            if sum(key.startswith(MEMBERS) for key in self.ext.entries) >= MAX_MEMBERS:
+                raise VqroError('collection annotation limit reached', 'too_large')
+            member.update(stack=sid, entry=child['id'])
+            ops.append({'op': 'set', 'key': MEMBERS + child['id'], 'value': member, 'expect': 0})
+            view_key = 'view/' + args['view']
+            existing_view = self.ext.value(view_key)
+            if existing_view is not None and existing_view.get('resource') != args['resource']:
+                raise VqroError('ordinary view now binds another resource', 'conflict')
+            if existing_view is None:
+                value = {'kind': 'terminal', 'resource': args['resource']}
+                if member['identity']['kind'] == 'agent':
+                    value = {'kind': 'panel', 'owner': 'agents', 'resource': args['resource'], 'agent_binding': True,
+                             'title': member['label'], 'items': [{'type': 'text', 'text': 'Agent view unavailable; use the resource picker.'}]}
+                ops.append({'op': 'set', 'key': view_key, 'value': value, 'expect': 0})
+            ops.append({'op': 'set', 'key': key, 'value': root, 'expect': prepared['expect']})
+            result = self.commit(ops, 'collections: observed worker in Helpers (execution unchanged)', extra=[
+                ('doc/agent-restore/views/' + args['view'], self.ext.version('doc/agent-restore/views/' + args['view']))])
+            return dict(result, state='recorded', stack_id=sid, entry_id=child['id'], view=args['view'])
+
+    def selected(self, args):
+        key, version, root, stack, path = self.locate(args, changing=True)
+        eid = args.get('entry_id', mapping(args.get('context')).get('stack_entry_id'))
+        child = next((child for child in stack['tabs'] if child['id'] == eid), None)
+        if child is None:
+            raise VqroError('Stack child is gone', 'conflict')
+        annotation_key = MEMBERS + eid
+        annotation = copy.deepcopy(mapping(self.ext.value(annotation_key)))
+        if not annotation:
+            raise VqroError('child has no worker annotation', 'invalid')
+        holder = mapping(annotation.get('binding')) or annotation
+        identity = mapping(holder.get('identity'))
+        self.authorize(self.annotation(annotation.get('stack', stack['id'])), [identity.get('resource')])
+        # Confirmations bind the annotation version too, so restored/rebound
+        # workers cannot inherit an old confirmation prepared against an old run.
+        expected = args.get('annotation_version', self.ext.version(annotation_key))
+        if type(expected) is not int or self.ext.version(annotation_key) != expected:
+            raise VqroError('worker binding/annotation changed', 'conflict')
+        return key, version, root, stack, path, child, annotation_key, annotation
+
+    def done(self, args):
+        with self.lock:
+            self.fresh()
+            key, version, root, stack, _, child, annotation_key, annotation = self.selected(args)
+            flag = args.get('done', True)
+            if type(flag) is not bool:
+                raise VqroError('done must be boolean', 'invalid')
+            actor = self.principal()
+            annotation['work'] = {'state': 'done', 'by': actor, 'label': 'done by ' + actor} if flag else None
+            child['title'] = annotation['label'] + (' · done by ' + actor if flag else '')
+            return self.commit([
+                {'op': 'set', 'key': key, 'value': root, 'expect': version},
+                {'op': 'set', 'key': annotation_key, 'value': annotation, 'expect': self.ext.version(annotation_key)}],
+                'collections: explicitly record work done (not runtime state)')
+
+    def archive(self, args):
+        if args.get('cancel') is True:
+            return {'client': {'close': True}}
+        with self.lock:
+            self.fresh()
+            key, version, root, stack, _, child, annotation_key, annotation = self.selected(args)
+            holder = mapping(annotation.get('binding')) or annotation
+            identity = mapping(holder.get('identity'))
+            resource = self.ext.resources.get(identity.get('resource'))
+            current = resource is not None and same_identity(identity, resource, self.ext.entries, getattr(self.ext, 'epoch', None))
+            native = mapping(mapping((resource or {}).get('data')).get('agent'))
+            running = not current or not ended(resource) and native.get('lifecycle') != 'ended'
+            if running and args.get('confirm') is not True:
+                popup = 'collections-archive-' + child['id']
+                saved = dict(args, annotation_version=self.ext.version(annotation_key))
+                self.ext.publish(popup, {'title': 'Archive ' + annotation['label'] + '?', 'items': [
+                    {'type': 'text', 'style': 'warn', 'text': annotation['label'] + ' is still running or unavailable; this will not stop it.'},
+                    {'type': 'text', 'text': 'Move from ' + stack['title'] + ' to Archived. Undo restores the organization, not execution.'},
+                    {'text': 'Cancel', 'command': 'collections.archive', 'args': dict(saved, cancel=True)},
+                    {'text': 'Archive ' + annotation['label'], 'command': 'collections.archive', 'args': dict(saved, confirm=True)}]})
+                return {'client': {'popup': {'view': popup, 'width': 72}}, 'state': 'confirmation opened; not archived'}
+            archived = next((row for row in stack['tabs'] if mapping(row.get('node')).get('id') == stack['id'] + '-archived'), None)
+            stack['tabs'].remove(child)
+            if archived is None:
+                archived = {'id': 'entry-' + uuid.uuid4().hex, 'title': 'Archived', 'expanded': False, 'size': 1,
+                            'node': {'presentation': 'stack', 'id': stack['id'] + '-archived', 'title': 'Archived', 'tabs': [child], 'active': 0}}
+                stack['tabs'].append(archived)
+            else:
+                archived['node']['tabs'].append(child)
+            stack['active'] = min(stack.get('active', 0), len(stack['tabs']) - 1)
+            # Annotation stores origin identity, never an ordered roster or a
+            # second archived flag. The child's actual location is the layout.
+            annotation['archive_origin'] = stack['id']
+            return self.commit([
+                {'op': 'set', 'key': key, 'value': root, 'expect': version},
+                {'op': 'set', 'key': annotation_key, 'value': annotation, 'expect': self.ext.version(annotation_key)}],
+                'collections: archive child (still running; no stop)')
+
+    def unarchive(self, args):
+        with self.lock:
+            self.fresh()
+            key, version, root, source, source_path, child, annotation_key, annotation = self.selected(args)
+            destination = next((node for node, _ in walk(root) if node.get('presentation') == 'stack'
+                                and node.get('id') == annotation.get('archive_origin')), None)
+            if destination is None or source is destination:
+                raise VqroError('archive origin is unavailable; use Move child', 'conflict')
+            source['tabs'].remove(child)
+            if not source['tabs']:
+                parent = node_at(root, source_path[:-1])
+                if parent is not destination:
+                    raise VqroError('archived subtree moved; use Move child', 'conflict')
+                destination['tabs'].pop(source_path[-1])
+            else:
+                source['active'] = min(source.get('active', 0), len(source['tabs']) - 1)
+            destination['tabs'].append(child)
+            destination['active'] = min(destination.get('active', 0), len(destination['tabs']) - 1)
+            annotation.pop('archive_origin', None)
+            return self.commit([
+                {'op': 'set', 'key': key, 'value': root, 'expect': version},
+                {'op': 'set', 'key': annotation_key, 'value': annotation, 'expect': self.ext.version(annotation_key)}],
+                'collections: unarchive child (execution unchanged)')
+
+    def configure(self, args):
+        with self.lock:
+            self.fresh()
+            if self.principal() != self.ext.owner():
+                raise VqroError('workspace owner changes collection defaults', 'forbidden')
+            lines = args.get('expanded_tail_lines', args.get('text'))
+            if 'expanded_tail_lines' not in args and isinstance(lines, str) and lines.isascii() and lines.isdigit():
+                lines = int(lines)
+            if type(lines) is not int or not 1 <= lines <= 100:
+                raise VqroError('expanded_tail_lines must be an integer 1–100', 'invalid')
+            expected = args.get('expect', self.ext.version(SETTINGS))
+            value = dict(mapping(self.ext.value(SETTINGS)), expanded_tail_lines=lines)
+            result = self.commit([{'op': 'set', 'key': SETTINGS, 'value': value, 'expect': expected}],
+                                 'collections: expanded output preference (existing sizes unchanged)')
+            return dict(result, expanded_tail_lines=lines, client={'close': True})
+
+    def settings(self, args):
+        self.fresh()
+        self.ext.publish('collections-settings', {'title': 'Collection settings', 'items': [
+            {'type': 'text', 'text': 'Expanded tail rows: ' + str(tail_lines(self.ext)) + ' · desired output density, not a size guarantee.'},
+            {'text': 'Expanded tail rows… (1–100)', 'command': 'collections.configure', 'input': 'Rows',
+             'args': {'expect': self.ext.version(SETTINGS)}, 'prefill': str(tail_lines(self.ext))},
+            {'type': 'text', 'text': 'Future Helper bodies use tail rows + 4 for input/disclosure. Manually resized bodies do not change.'},
+            {'text': 'Apply to existing Helper bodies', 'command': 'collections.apply_defaults', 'args': args}]})
+        return {'client': {'popup': {'view': 'collections-settings', 'width': 72}}}
+
+    def apply_defaults(self, args):
+        with self.lock:
+            self.fresh()
+            key, version, root, stack, _ = self.locate(args, changing=True)
+            annotation = self.annotation(stack['id'])
+            self.authorize(annotation)
+            if annotation.get('purpose') != 'helpers':
+                raise VqroError('select a Helpers Stack', 'invalid')
+            for node, _ in walk(stack):
+                if node.get('presentation') == 'stack':
+                    for child in node['tabs']:
+                        if self.ext.value(MEMBERS + child['id']) is not None:
+                            child['size'] = {'cells': body_rows(self.ext)}
+            return self.commit([{'op': 'set', 'key': key, 'value': root, 'expect': version}],
+                               'collections: explicitly apply output default to existing Helper bodies')
+
+    def agent_view(self, args):
+        with self.lock:
+            self.fresh()
+            try:
+                key, version, root, stack, path = self.locate(args)
+            except VqroError:
+                if 'axis' in args:
+                    raise
+                choices = self.list({})['stacks']
+                view = 'collections-profile-picker'
+                self.ext.publish(view, {'title': 'Agent view — choose Stack occurrence', 'items': [
+                    {'text': row['title'], 'command': 'collections.agent_view', 'args': {'context': row['context']}}
+                    for row in choices] or [{'type': 'text', 'text': 'No Stack occurrence available.'}]})
+                return {'client': {'popup': {'view': view}}}
+            profile_key = mapping(stack.get('profiles')).get(PROFILE)
+            profile_stack = stack
+            # A nested Stack without an explicit binding inherits its nearest
+            # explicit Stack ancestor, including that record's edit authority.
+            if not profile_key:
+                ancestors = [(ancestor, ancestor_path) for ancestor, ancestor_path in walk(root)
+                             if ancestor.get('presentation') == 'stack' and ancestor_path != path
+                             and path[:len(ancestor_path)] == ancestor_path
+                             and mapping(ancestor.get('profiles')).get(PROFILE)]
+                if ancestors:
+                    profile_stack, _ = max(ancestors, key=lambda pair: len(pair[1]))
+                    profile_key = profile_stack['profiles'][PROFILE]
+            profile_key = profile_key or 'doc/collections/profiles/' + stack['id']
+            defaults = dict(PROFILE_DEFAULTS)
+            for axis, value in mapping(mapping(self.ext.value(profile_key)).get('values')).items():
+                if axis in PROFILE_AXES and value in PROFILE_AXES[axis]:
+                    defaults[axis] = value
+            if 'axis' in args:
+                self.authorize(self.annotation(profile_stack['id']))
+                axis, value = args.get('axis'), args.get('value')
+                if not isinstance(axis, str) or axis not in PROFILE_AXES or value not in PROFILE_AXES[axis]:
+                    raise VqroError('unknown presentation axis/value; no execution settings here', 'invalid')
+                expected = args.get('expect')
+                if type(expected) is not int:
+                    raise VqroError('profile edits require the selected version', 'invalid')
+                defaults[axis] = value
+                ops = [{'op': 'set', 'key': profile_key, 'value': {'values': defaults}, 'expect': expected}]
+                if not mapping(stack.get('profiles')).get(PROFILE) and profile_key.endswith('/' + stack['id']):
+                    stack.setdefault('profiles', {})[PROFILE] = profile_key
+                    ops.append({'op': 'set', 'key': key, 'value': root, 'expect': version})
+                self.commit(ops, 'collections: all agent children presentation only', extra=[(key, version)])
+            context = {'layout': key[7:], 'layout_version': self.ext.version(key), 'stack_id': stack['id'], 'stack_path': path}
+            labels = {'tools': 'Tool calls', 'thinking': 'Thinking text', 'history': 'History labels'}
+            items = [{'type': 'text', 'text': 'All agent children · presentation only. Current and future descendants inherit.'}]
+            for axis, values in PROFILE_AXES.items():
+                for value in values:
+                    items.append({'text': labels[axis] + ': ' + value.title() + (' ✓' if defaults[axis] == value else ''),
+                                  'command': 'collections.agent_view', 'args': {'context': context, 'axis': axis,
+                                  'value': value, 'expect': self.ext.version(profile_key)}})
+            items.append({'text': 'Collection settings…', 'command': 'collections.settings', 'args': {'context': context}})
+            popup = 'collections-agent-view'
+            self.ext.publish(popup, {'title': 'Agent view for ' + stack['title'], 'items': items})
+            return {'client': {'popup': {'view': popup, 'width': 64}}}
+
+
+def main():
+    ext = Extension('collections', event_types=['entries', 'resource', 'resource.removed', 'provider'])
+    Collections(ext)
+    ext.contribute({
+        'menu/collections.agent-view': {'where': 'stack', 'label': 'Agent view…', 'command': 'collections.agent_view', 'order': 10},
+        'menu/collections.settings': {'where': 'stack', 'label': 'Collection settings…', 'command': 'collections.settings', 'order': 20},
+        'menu/collections.to-tabs': {'where': 'stack', 'label': 'Convert this Stack to tabs', 'command': 'tabs.convert_to_tabs', 'order': 30},
+        'menu/collections.move-child': {'where': 'stack_child', 'label': 'Move child to Stack or tab group…', 'command': 'tabs.move_stack_child', 'order': 30},
+        'menu/collections.done': {'where': 'stack_child', 'label': 'Mark work done (by me)', 'command': 'collections.done', 'order': 40},
+        'menu/collections.archive': {'where': 'stack_child', 'label': 'Archive… (does not stop)', 'command': 'collections.archive', 'order': 50},
+        'menu/collections.unarchive': {'where': 'stack_child', 'label': 'Unarchive', 'command': 'collections.unarchive', 'order': 51},
+    })
+    ext.run()
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,352 @@
+"""Collections policy over public in-memory transactions; no core, clocks or sessions."""
+import copy
+from pathlib import Path
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(os.environ.get('VQRO_TEST_EXTENSIONS_DIR', Path(__file__).resolve().parents[1] / 'extensions'))))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_workspace_tabs import Core
+from vqro_ext import VqroError, views_in
+from vqro_views import resource_identity
+from agent_collections import Collections
+from collections_state import (COLLECTIONS, MEMBERS, PROFILE, PROFILE_DEFAULTS, SETTINGS,
+                               endpoint_principal, parent_identity, prepare_launch, restore_membership_ops)
+
+
+class PolicyCore(Core):
+    def __init__(self):
+        super().__init__()
+        self.epoch = 'core-1'
+        self.degraded = False
+        self.who = 'human'
+        self.notices = []
+        self.apply([{'op': 'set', 'key': 'doc/principals/owner', 'value': 'human'}], 'owner')
+
+    def caller(self):
+        return {'principal': self.who, 'actor': self.who, 'initiator': self.who}
+
+    def owner(self):
+        return 'human'
+
+    def notify(self, *args):
+        self.notices.append(args)
+
+    def call(self, method, params=None):
+        if method == 'workspace.apply':
+            for pre in params.get('preconditions', []):
+                if self.version(pre['key']) != pre['expect']:
+                    raise VqroError('authorization changed', 'conflict')
+            return self.apply(params['ops'], params['note'])
+        if method == 'workspace.get':
+            return copy.deepcopy(self.entries.get(params['key']))
+        if method == 'resource.list':
+            return {'resources': [copy.deepcopy(row) for row in self.resources.values()
+                                  if params.get('id', row['id']) == row['id']]}
+        return super().call(method, params)
+
+    def apply(self, ops, note, **kwargs):
+        result = super().apply(ops, note, **kwargs)
+        for change in result['changes']:
+            change['version'] = self.version(change['key'])
+        return result
+
+
+def agent(rid, principal, native=None):
+    return {'id': rid, 'name': rid, 'kind': 'agent', 'provider': 'runtime', 'instance': 'i',
+            'incarnation': rid + '-inc', 'backend_ref': rid, 'principal': principal,
+            'host': 'host-' + rid, 'available': True, 'state': 'live',
+            'data': {'agent': {'epoch': rid + '-epoch', 'session': {'id': native or rid + '-session'}}}}
+
+
+class StackPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.core = PolicyCore()
+        self.service = Collections(self.core)
+        self.parent = agent('parent', 'p:parent')
+        self.child = agent('child', 'p:child')
+        self.core.resources = {row['id']: row for row in (self.parent, self.child)}
+        self.core.apply([
+            {'op': 'set', 'key': 'view/parent', 'value': {'kind': 'panel', 'owner': 'agents', 'resource': 'parent'}},
+            {'op': 'set', 'key': 'layout/main', 'value': {'tabs': [{'title': 'Parent', 'node': {'view': 'parent'}}], 'active': 0}},
+            {'op': 'set', 'key': 'workspace/active', 'value': {'layout': 'main'}},
+        ], 'fixture')
+        self.receipt('child', 'agents-child')
+
+    def receipt(self, rid, view):
+        resource = self.core.resources[rid]
+        record = {'resource': rid, 'host': resource['host'], 'runtime': 'pi',
+                  'principal': resource['principal'], 'session': resource['data']['agent']['session']}
+        self.core.apply([{'op': 'set', 'key': 'doc/agent-restore/views/' + view, 'value': record}], 'receipt')
+        return record
+
+    def observe(self, **kwargs):
+        # Human can explicitly organize a receipt-qualified launch, but automatic Helpers
+        # must resolve the actual SDK caller. Authorization is exercised separately below.
+        self.core.who = 'p:parent'
+        prepared = prepare_launch(self.core, {})
+        self.core.who = 'human'
+        return self.service.observe(dict(prepared, resource='child', view='agents-child', **kwargs))
+
+    def stack(self):
+        root = self.core.value('layout/main')
+        def walk(node):
+            if node.get('presentation') == 'stack':
+                yield node
+            for child in node.get('children', []):
+                yield from walk(child)
+            for tab in node.get('tabs', []):
+                yield from walk(tab['node'])
+        return next(walk(root))
+
+    def target(self, **extra):
+        stack = self.stack()
+        entry = next(row for row in stack['tabs'] if row['node'].get('view') == 'agents-child')
+        return dict(context={'layout': 'main', 'layout_version': self.core.version('layout/main'),
+                             'stack_id': stack['id'], 'stack_entry_id': entry['id']}, **extra)
+
+    def test_helpers_is_real_stack_layout_only_and_does_not_focus(self):
+        result = self.observe()
+        stack = self.stack()
+        self.assertEqual(stack['title'], 'Helpers')
+        self.assertEqual(views_in(stack), ['agents-child'])
+        self.assertEqual(stack['tabs'][0]['size'], {'cells': 14})
+        self.assertEqual(stack['profiles'][PROFILE], 'doc/collections/profiles/' + stack['id'])
+        self.assertNotIn('focus', result.get('client', {}))
+        annotation = self.core.value(COLLECTIONS + stack['id'])
+        self.assertNotIn('members', annotation)
+        self.assertNotIn('children', annotation)
+        self.assertNotIn('order', annotation)
+        self.assertEqual(self.core.value('view/agents-child')['resource'], 'child')
+
+    def test_parent_is_not_name_focus_environment_or_claimed_role(self):
+        self.core.who = 'p:unbound'
+        self.assertIsNone(parent_identity(self.core))
+        self.assertNotIn('placement', prepare_launch(self.core, {}))
+        self.core.who = 'p:parent'
+        self.core.resources['another'] = agent('another', 'p:parent')
+        with self.assertRaises(VqroError):
+            parent_identity(self.core, required=True)
+        self.core.resources.pop('another')
+        with mock.patch.object(self.core, 'caller', return_value={'principal': 'p:parent', 'actor': 'extension:pi', 'initiator': 'p:parent'}):
+            with self.assertRaises(VqroError):
+                parent_identity(self.core, required=True)
+
+    def test_pi_parent_uses_core_bridge_relation_not_native_process_namespace(self):
+        self.parent.pop('principal')
+        self.parent['data']['agent']['host'] = {'id':'boot.child','kind':'process','provider':'pi'}
+        self.parent['data']['agent']['tool_principal'] = 'p:parent'
+        self.core.resources['host-parent'] = {'id':'host-parent','kind':'terminal','bridge':True,
+                                              'available':True,'state':'live','principal':'p:parent'}
+        self.assertEqual(endpoint_principal(self.parent, self.core.resources), 'p:parent')
+        self.core.who = 'p:parent'
+        self.assertEqual(parent_identity(self.core)['identity']['resource'], 'parent')
+        self.parent['data']['agent']['tool_principal'] = 'p:forged'
+        self.assertIsNone(endpoint_principal(self.parent, self.core.resources))
+
+    def test_parent_cannot_edit_without_grants_and_revoke_conflicts_at_commit(self):
+        self.observe()
+        self.core.who = 'p:parent'
+        with self.assertRaises(VqroError):
+            self.service.done(self.target())
+        self.core.apply([{'op':'set','key':'doc/agents/grants/parent','value':{
+            'who':'p:parent','on':'*','can':['membership']}}], 'grant')
+        args = self.target()
+        original = self.core.call
+        def call(method, params=None):
+            if method == 'workspace.apply':
+                self.core.apply([{'op':'delete','key':'doc/agents/grants/parent'}], 'revoke at barrier')
+            return original(method, params)
+        with mock.patch.object(self.core, 'call', side_effect=call), self.assertRaises(VqroError):
+            self.service.done(args)
+        self.assertIsNone(self.service.get(self.target())['children'][0]['work'])
+
+    def test_stale_occurrence_context_is_not_restamped(self):
+        self.core.who = 'p:parent'
+        with self.assertRaises(VqroError):
+            prepare_launch(self.core, {'context':{'layout':'main','layout_version':0,'path':[0]}})
+
+    def test_explicit_placement_is_not_overridden(self):
+        self.core.who = 'p:parent'
+        args = {'placement': {'where': 'right'}, 'context': {'layout': 'main', 'path': [0]}}
+        self.assertEqual(prepare_launch(self.core, args)['placement'], args['placement'])
+
+    def test_stale_parent_location_refuses_without_relaunch_or_partial_view(self):
+        self.core.who = 'p:parent'
+        args = prepare_launch(self.core, {})
+        self.core.who = 'human'
+        self.core.apply([{'op': 'set', 'key': 'layout/main', 'value': {'view': 'parent'}}], 'concurrent edit')
+        with self.assertRaises(VqroError) as error:
+            self.service.observe(dict(args, resource='child', view='agents-child'))
+        self.assertEqual(error.exception.kind, 'conflict')
+        self.assertIsNone(self.core.value('view/agents-child'))
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in self.core.calls))
+
+    def test_receipt_mismatch_and_spoofed_parent_refuse(self):
+        self.core.entries['doc/agent-restore/views/agents-child']['value']['resource'] = 'other'
+        with self.assertRaises(VqroError):
+            self.observe()
+        self.assertFalse(any(key.startswith(MEMBERS) for key in self.core.entries))
+
+    def test_layout_reorder_is_authoritative(self):
+        self.observe()
+        root = copy.deepcopy(self.core.value('layout/main'))
+        stack = root['tabs'][0]['node']['children'][1]
+        stack['tabs'].insert(0, {'id': 'ordinary', 'title': 'Parent again', 'node': {'view': 'parent'}})
+        self.core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'generic writer')
+        got = self.service.get({'context': {'layout': 'main', 'stack_id': stack['id']}})
+        self.assertEqual([row['id'] for row in got['children']], ['ordinary', stack['tabs'][1]['id']])
+
+    def test_done_is_explicit_named_actor_and_not_native_settled(self):
+        self.observe()
+        self.assertIsNone(self.service.get(self.target())['children'][0]['work'])
+        self.service.done(self.target())
+        work = self.service.get(self.target())['children'][0]['work']
+        self.assertEqual(work['state'], 'done')
+        self.assertEqual(work['by'], 'human')
+        self.assertIn('done by human', self.stack()['tabs'][0]['title'])
+        self.assertEqual(self.child['state'], 'live')
+
+    def test_archive_requires_cancel_first_confirmation_and_keeps_references(self):
+        self.observe()
+        args = self.target()
+        before = copy.deepcopy(self.core.value('layout/main'))
+        result = self.service.archive(args)
+        self.assertEqual(self.core.value('layout/main'), before)
+        popup = self.core.live[result['client']['popup']['view']]
+        actions = [row for row in popup['items'] if row.get('command')]
+        self.assertEqual(actions[0]['text'], 'Cancel')
+        self.assertIn('will not stop', str(popup))
+        self.service.archive(dict(args, confirm=True))
+        stack = self.stack()
+        self.assertFalse(stack['tabs'][0]['expanded'])
+        self.assertEqual(stack['tabs'][0]['title'], 'Archived')
+        self.assertEqual(views_in(stack), ['agents-child'])
+        self.assertIsNotNone(self.core.value('view/agents-child'))
+        self.assertFalse(any(method in ('resource.kill', 'resource.forget', 'resource.spawn') for method, _ in self.core.calls))
+
+    def test_archive_confirm_is_fenced_to_structure_and_binding(self):
+        self.observe()
+        args = self.target()
+        self.service.archive(args)
+        self.core.apply([{'op': 'set', 'key': 'layout/main', 'value': self.core.value('layout/main')}], 'concurrent resize')
+        with self.assertRaises(VqroError):
+            self.service.archive(dict(args, confirm=True))
+
+    def test_preferences_only_change_future_bodies_until_explicit_apply(self):
+        self.observe()
+        self.service.configure({'expanded_tail_lines': 20})
+        self.assertEqual(self.core.value(SETTINGS)['expanded_tail_lines'], 20)
+        self.assertEqual(self.stack()['tabs'][0]['size'], {'cells': 14})
+        self.service.apply_defaults({'context': {'layout': 'main', 'layout_version': self.core.version('layout/main'), 'stack_id': self.stack()['id']}})
+        self.assertEqual(self.stack()['tabs'][0]['size'], {'cells': 24})
+        for value in (0, 101, True, '10'):
+            with self.assertRaises(VqroError):
+                self.service.configure({'expanded_tail_lines': value})
+
+    def test_shared_profile_is_one_document_and_has_no_execution_settings(self):
+        self.observe()
+        args = self.target()
+        result = self.service.agent_view(args)
+        self.assertIn('popup', result['client'])
+        self.service.agent_view(dict(args, axis='thinking', value='show', expect=0))
+        key = self.stack()['profiles'][PROFILE]
+        self.assertEqual(self.core.value(key)['values'], dict(PROFILE_DEFAULTS, thinking='show'))
+        self.assertEqual(self.stack()['tabs'][0]['size'], {'cells': 14})
+        with self.assertRaises(VqroError):
+            self.service.agent_view(dict(args, axis='model', value='new', expect=1))
+        self.assertFalse(any(method.startswith('agent.') for method, _ in self.core.calls))
+
+    def test_unarchive_last_child_never_leaves_an_empty_nested_stack(self):
+        self.observe()
+        original_id = self.stack()['tabs'][0]['id']
+        self.service.archive(self.target(confirm=True))
+        archive = self.stack()['tabs'][0]['node']
+        args = {'context': {'layout':'main', 'layout_version':self.core.version('layout/main'),
+                            'stack_id':archive['id'], 'stack_entry_id':original_id}}
+        self.service.unarchive(args)
+        self.assertEqual([row['id'] for row in self.stack()['tabs']], [original_id])
+        self.assertEqual(views_in(self.stack()), ['agents-child'])
+
+    def test_archive_confirmation_does_not_follow_a_restored_binding(self):
+        self.observe()
+        result = self.service.archive(self.target())
+        actions = self.core.live[result['client']['popup']['view']]['items']
+        confirmation = next(row['args'] for row in actions if row.get('args', {}).get('confirm'))
+        annotation_key = next(key for key in self.core.entries if key.startswith(MEMBERS))
+        changed = dict(self.core.value(annotation_key), binding={'identity':{'resource':'another-run'}})
+        self.core.apply([{'op':'set','key':annotation_key,'value':changed}], 'restore binding')
+        with self.assertRaises(VqroError):
+            self.service.archive(confirmation)
+        self.assertEqual(self.stack()['tabs'][0]['node'], {'view':'agents-child'})
+
+    def test_parent_repeated_occurrence_requires_explicit_context(self):
+        root = self.core.value('layout/main')
+        root['tabs'].append({'title':'Same parent','node':{'view':'parent'}})
+        self.core.apply([{'op':'set','key':'layout/main','value':root}], 'repeat')
+        self.core.who = 'p:parent'
+        with self.assertRaises(VqroError):
+            prepare_launch(self.core, {})
+        prepared = prepare_launch(self.core, {'context':{'layout':'main','path':[1]}})
+        self.assertEqual(prepared['_helpers']['path'], [1])
+
+    def test_nested_stack_edits_the_inherited_profile_not_a_child_copy(self):
+        self.observe()
+        self.service.archive(self.target(confirm=True))
+        archive = self.stack()['tabs'][0]['node']
+        args = {'context':{'layout':'main','stack_id':archive['id']}, 'axis':'tools','value':'show','expect':0}
+        self.service.agent_view(args)
+        key = self.stack()['profiles'][PROFILE]
+        self.assertEqual(self.core.value(key)['values']['tools'], 'show')
+        self.assertIsNone(self.core.value('doc/collections/profiles/' + archive['id']))
+        self.assertNotIn('profiles', self.stack()['tabs'][0]['node'])
+
+    def test_confirmed_restore_commits_view_and_annotation_atomically(self):
+        from agent_restore import Restore
+        self.observe()
+        original = self.core.value('doc/agent-restore/views/agents-child')
+        restored_resource = agent('child-restored', 'p:restored', 'child-session')
+        self.core.resources[restored_resource['id']] = restored_resource
+        restore = Restore.__new__(Restore)
+        restore.ext = self.core
+        restore.attempts = mock.Mock(get=lambda _: None)
+        claim = copy.deepcopy(self.core.entries['view/agents-child'])
+        version = self.core.version('doc/agent-restore/views/agents-child')
+        before = copy.deepcopy(self.core.entries)
+        original_apply = self.core.apply
+        seen = []
+        def apply(ops, note, **kwargs):
+            seen.append(copy.deepcopy(ops))
+            return original_apply(ops, note, **kwargs)
+        with mock.patch.object(self.core, 'apply', side_effect=apply):
+            restore.commit_binding('agents-child', original, version, claim,
+                                   {'resource':'child-restored','host':restored_resource['host']})
+        ops, = seen
+        self.assertTrue(any(op['key'].startswith(MEMBERS) for op in ops))
+        self.assertTrue(any(op['key'] == 'view/agents-child' for op in ops))
+        self.assertEqual(self.core.value('view/agents-child')['resource'], 'child-restored')
+        # Restoring the transaction's prior values recovers organization only;
+        # the already-observed restored runtime is not touched or replayed.
+        self.core.entries = before
+        self.assertEqual(self.core.value('view/agents-child')['resource'], 'child')
+        self.assertIn('child-restored', self.core.resources)
+        self.assertFalse(any(method == 'resource.spawn' for method, _ in self.core.calls))
+
+    def test_restore_binding_follows_exact_receipt_not_a_name(self):
+        self.observe()
+        original = self.core.value('doc/agent-restore/views/agents-child')
+        restored_resource = agent('child-restored', 'p:restored', 'child-session')
+        self.core.resources[restored_resource['id']] = restored_resource
+        restored = dict(original, resource='child-restored', host=restored_resource['host'], principal='p:restored')
+        ops = restore_membership_ops(self.core, 'agents-child', original, restored, resource=restored_resource)
+        self.assertEqual(len(ops), 1)
+        self.assertEqual(ops[0]['value']['binding']['identity']['resource'], 'child-restored')
+        self.assertFalse(any(op['key'].startswith('layout/') for op in ops))
+        wrong = dict(original, resource='unrelated')
+        self.assertEqual(restore_membership_ops(self.core, 'agents-child', wrong, restored, resource=restored_resource), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

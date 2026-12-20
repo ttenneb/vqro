@@ -5,7 +5,7 @@
   "requires":{"protocol":1},
   "provides":["command/tabs.open","command/tabs.new_in_group","command/tabs.move_to_group","command/tabs.move_stack_child","command/tabs.convert_to_stack","command/tabs.convert_to_tabs","command/tabs.migrate_to_stack","command/tabs.show","command/tabs.show_unplaced","command/tabs.close","command/tabs.rename","command/tabs.close_ended","command/tabs.move","command/tabs.move_to_workspace","command/tabs.settings","command/tabs.set","view/tabs-settings","view/tabs-empty","view/tabs.new-group","view/tabs.migrate-stack","doc/collections/profiles/*","doc/settings/tabs"],
   "settings_command":"tabs.settings",
-  "works_with":[{"cap":"ability/vqro.terminals","suggest":"herdr","without":"New tab cannot start a shell; closing the last tab leaves the layout unchanged"},
+  "works_with":[{"cap":"doc/agents/terminals/*","suggest":"coord","without":"No terminal-agent identity facts for optional Stack placement."},{"cap":"doc/collections/*","suggest":"collections","without":"No Helpers organization annotations."},{"cap":"doc/settings/collections","suggest":"collections","without":"Stack placement uses ten-line output defaults."},{"cap":"ability/vqro.terminals","suggest":"herdr","without":"New tab cannot start a shell; closing the last tab leaves the layout unchanged"},
                 {"cap":"command/pi.new","suggest":"pi","without":"No Pi launch action in the group menu"},
                 {"cap":"command/codex.new","suggest":"codex","without":"No Codex launch action in the group menu"},
                 {"cap":"command/claude-code.new","suggest":"claude-code","without":"No Claude Code launch action in the group menu"},

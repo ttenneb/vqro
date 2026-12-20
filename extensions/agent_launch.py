@@ -203,6 +203,28 @@ def describe_launch_error(resource, host, source='resource-event'):
                                'retention': 'backend-owned bounded history; may expire'}}
 
 
+def membership_failed(ext, resource, error, *, terminal_view=False):
+    """Presentation recovery for an observed launch; never repeat native effects."""
+    from vqro_display import label
+    message = label(str(error), 256)
+    recovery = {'label': 'Open existing resource', 'command': 'tabs.show' if terminal_view else 'agents.show',
+                'args': {'resource': resource}}
+    result = {'resource': resource, 'membership': {'state': 'failed', 'error': error.kind,
+              'message': message, 'recovery': recovery}}
+    ext.notify('Resource ' + resource + ' exists; Helpers placement failed (' + error.kind + '). '
+               'Open existing resource; do not replay launch.', 'warn')
+    view = 'launch-membership-recovery-' + resource
+    try:
+        ext.publish(view, {'title': 'Worker exists — placement unavailable', 'items': [
+            {'type': 'text', 'text': 'Resource ' + resource + ' already exists. ' + message, 'style': 'warn'},
+            {'type': 'text', 'text': 'No launch, prompt or session setup will be replayed.'},
+            {'text': recovery['label'], 'command': recovery['command'], 'args': recovery['args']}]})
+        result['client'] = {'popup': {'view': view, 'width': 72}}
+    except VqroError:
+        pass  # Recovery UI failure cannot change the observed launch outcome.
+    return result
+
+
 def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None, restore=None,
            show_agent=None, placement_args=None, setup_fields=None):
     import agent_launch_wait as waiting
@@ -218,8 +240,11 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
 
 def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=None, expected_agents=None, restore=None,
             show_agent=None, placement_args=None, setup_fields=None):
-    prepared = prepare_placement(ext, placement_args or {})
-    presentation = {k: prepared[k] for k in ('placement', 'context') if k in prepared}
+    from collections_state import prepare_launch
+    choices = prepare_launch(ext, placement_args or {}) if show_agent is None else placement_args or {}
+    prepared = prepare_placement(ext, choices)
+    presentation = {k: prepared[k] for k in ('placement', 'context', '_helpers') if k in prepared}
+    helpers = '_helpers' in presentation
     from agent_launch_wait import install
     launches = install(ext)
     ticket = launches.reserve()
@@ -235,6 +260,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
     show_terminal = show_terminal or (lambda rid: terminal(ext, rid, presentation))
     if presentation:
         show_terminal = lambda rid: terminal(ext, rid, presentation)
+    if helpers:
+        show_terminal = lambda rid: membership_failed(ext, rid, VqroError('agent not observed', 'unavailable'), terminal_view=True)
     def checkpoint():
         import agent_launch_wait as waiting
         if record['cancel'].is_set() or record.get('setup_deadline', deadline) - waiting.time.monotonic() <= waiting.REPLY_MARGIN:
@@ -251,7 +278,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             record['progress'].update(copy.deepcopy(setup_fields()))
         checkpoint()
         try:
-            shown = show_agent(resource['id']) if show_agent else ext.invoke('agents.show', dict(presentation, resource=resource['id']))
+            shown = (None if helpers else show_agent(resource['id']) if show_agent
+                     else ext.invoke('agents.show', dict(presentation, resource=resource['id'])))
         except VqroError as error:
             if 'placement' in presentation:
                 placement_result = placement_failed(ext, resource['id'], error)
@@ -293,6 +321,19 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             record_confirmed = False
             ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
         checkpoint()
+        membership = None
+        if helpers:
+            try:
+                if not record_confirmed:
+                    raise VqroError('exact launch record unconfirmed', 'unavailable')
+                shown = ext.invoke('collections.observe', dict(presentation, resource=resource['id'], view=view))
+                if not isinstance(shown, dict) or shown.get('state') != 'recorded':
+                    raise VqroError('Helpers placement unconfirmed', 'indeterminate')
+                membership = {'state': 'recorded', 'stack_id': shown['stack_id'], 'entry_id': shown['entry_id']}
+            except VqroError as error:
+                shown = membership_failed(ext, resource['id'], error)
+                membership = shown['membership']
+        checkpoint()
         if deferred:
             # A finish caller did not spawn this host. Never reattest the saved
             # spawn as that caller's launch, or replay a protected launch receipt.
@@ -304,6 +345,8 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
                   **notice_setup, 'client': dict((shown or {}).get('client') or {})}
         if not answer['client'].get('popup'):
             answer['client']['close'] = True
+        if membership is not None:
+            answer['membership'] = membership
         if placement_result:
             answer['placement'] = placement_result['placement']
         if shown and 'replaced' in shown:
@@ -348,6 +391,7 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
         return {'outcome': result['outcome'], 'host': host, 'ready': False, 'state': state, 'notice': notice,
                 **({'launch_error': error} if error else {}),
                 **({'placement': shown['placement']} if shown and 'placement' in shown else {}),
+                **({'membership': shown['membership']} if shown and 'membership' in shown else {}),
                 'client': (shown or {}).get('client', {})}
 
     record = launches.add(result['resource'], complete, failure, ticket=ticket, deadline=deadline, outcome=result['outcome'])

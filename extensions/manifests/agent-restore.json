@@ -8,6 +8,7 @@
   "provides": ["command/agent-restore.elsewhere", "doc/agent-restore/views/*", "command/agent-restore.unpause", "command/agent-restore.configure", "command/agent-restore.fresh", "command/agent-restore.close"],
   "needs": [{"cap": "ability/vqro.operational-domains@1", "why": "Durable bounded restore no-replay claims"}],
   "works_with": [
+    {"cap":"doc/collections/*","suggest":"collections","without":"No collection annotations to advance alongside an exact native restore binding."},
     {"cap": "command/agent-integrations.observation.inspect", "suggest": "session-observer", "without": "Hand-typed native identity cannot be selected; plain shell only."},
     {"cap": "doc/agent-integrations/observations/*", "suggest": "session-observer", "without": "No candidate hints for hand-typed adoption; raw documents never authorize effects."},
     {"cap": "doc/settings/agent-integrations", "suggest": "agent-integrations", "without": "No approved enabled identity-only resume profile."},

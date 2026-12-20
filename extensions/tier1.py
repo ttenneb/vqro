@@ -159,7 +159,8 @@ class Tier1:
         from agent_launch import pi_launch_settings, pi_launch_argv, pi_launch_observation, unsupported_launch_settings
         requested = pi_launch_settings(args) if runtime == 'pi' else {}
         if runtime != 'pi': unsupported_launch_settings(args, TITLES[runtime])
-        args = prepare(self.ext, args, terminal=True)
+        from collections_state import prepare_launch
+        args = prepare(self.ext, prepare_launch(self.ext, args), terminal=True)
         settings = self.ext.value(SETTINGS, DEFAULTS)
         argv = settings.get(runtime) if isinstance(settings, dict) else None
         argv = argv if valid_argv(argv) else DEFAULTS[runtime]
@@ -179,12 +180,14 @@ class Tier1:
         result = self.spawn(runtime, argv, settings, cwd, account, launcher_argv=configured_argv, descriptor=descriptor)
         rid, principal, problems = result["resource"], result["principal"], result["problems"]
         # Reserve the known pane before tabs publishes it; no crash window with an unreserved visible pane.
+        record_confirmed = True
         try:
             from agent_restore import tier1_record_launch
             if sys.platform != 'win32':
                 tier1_record_launch(self.ext, result['spawn_resource'], 'term-' + rid, runtime, configured_argv, cwd,
                                     account=descriptor)
         except VqroError as error:
+            record_confirmed = False
             problems.append(f"restore record not saved ({error.kind})")
         if result['granted']:
             try:
@@ -194,9 +197,20 @@ class Tier1:
                 problems.append(f"inbox left paused ({label(str(error), 160)}; {error.kind})")
         shown = None
         try:
-            shown = self.ext.invoke("tabs.show", dict({k: args[k] for k in ('placement', 'context') if k in args}, resource=rid))
+            if '_helpers' in args:
+                if not record_confirmed or sys.platform == 'win32':
+                    raise VqroError('exact terminal launch record unavailable', 'unavailable')
+                shown = self.ext.invoke('collections.observe', {'_helpers': args['_helpers'], 'resource': rid, 'view': 'term-' + rid})
+                if not isinstance(shown, dict) or shown.get('state') != 'recorded':
+                    raise VqroError('Helpers placement unconfirmed', 'indeterminate')
+            else:
+                shown = self.ext.invoke("tabs.show", dict({k: args[k] for k in ('placement', 'context') if k in args}, resource=rid))
         except VqroError as error:
-            shown = placement_failed(self.ext, rid, error)
+            if '_helpers' in args:
+                from agent_launch import membership_failed
+                shown = membership_failed(self.ext, rid, error, terminal_view=True)
+            else:
+                shown = placement_failed(self.ext, rid, error)
             problems.append("placement unavailable; open the existing resource from the sidebar; never replay launch")
         name = TITLES[runtime]
         if problems:
@@ -205,6 +219,9 @@ class Tier1:
             self.ext.notify(f"{name} agent {rid} started with its inbox open; no prompt sent.", "ok")
         return {"outcome": result["outcome"], "resource": rid, "principal": principal,
                 **({'placement': shown['placement']} if shown and 'placement' in shown else {}),
+                **({'membership': shown['membership']} if shown and 'membership' in shown else {}),
+                **({'membership': {'state':'recorded','stack_id':shown['stack_id'],'entry_id':shown['entry_id']}}
+                   if '_helpers' in args and shown and shown.get('state') == 'recorded' else {}),
                 **({'replaced': shown['replaced']} if shown and 'replaced' in shown else {}),
                 **({'configuration': pi_launch_observation(self.ext, rid, requested, terminal=True)} if requested else {}),
                 "client": (shown or {}).get("client", {})}

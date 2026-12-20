@@ -23,6 +23,22 @@ class PlacementTests(unittest.TestCase):
             {'op':'set','key':'workspace/active','value':{'layout':'main'}}], 'fixture')
         self.args = {'placement':{'where':'tab','layout':'main','path':[1],'expect':1}}
 
+    def test_stack_placement_preserves_order_metadata_and_no_focus(self):
+        stack = {'presentation':'stack','id':'helpers','title':'Helpers','tabs':[
+            {'id':'old-entry','title':'old','expanded':False,'node':{'view':'old'},'custom':'keep'}], 'active':0}
+        self.core.apply([{'op':'set','key':'layout/main','value':stack}], 'stack')
+        args = prepare(self.core, {'placement':{'where':'stack','layout':'main','path':[],
+                                               'stack_id':'helpers','expect':2}})
+        result = place(self.core, 'new', 'new', {'kind':'panel'}, args)
+        current = self.core.value('layout/main')
+        self.assertEqual(current['tabs'][0], stack['tabs'][0])
+        self.assertEqual(current['tabs'][1]['node'], {'view':'new'})
+        self.assertEqual(current['tabs'][1]['size'], {'cells':14})
+        self.assertEqual(current['active'], 0)
+        self.assertNotIn('focus', result.get('client', {}))
+        with self.assertRaises(VqroError):
+            prepare(self.core, {'placement':{'where':'tab','layout':'main','path':[],'expect':3}})
+
     def test_tab_targets_nested_group(self):
         args = prepare(self.core, self.args)
         result = place(self.core, 'new', 'new', {'kind':'panel'}, args)
@@ -249,6 +265,30 @@ class LauncherPlacementTests(unittest.TestCase):
             result = launch(core, {'argv':['native']}, brand='Pi', initialize_route=lambda _: None)
         self.assertEqual(result['replaced'], replaced)
         self.assertEqual(sum(m == 'resource.spawn' for m, _ in core.calls), 1)
+
+    def test_helpers_launch_lands_after_recording_and_never_falls_back_or_replays(self):
+        from agent_launch import launch
+        core = self.fixture()
+        parent = {'principal':'p:parent','identity':{'resource':'parent'}}
+        captured = {'_helpers':{'owner':parent,'layout':'main','expect':1,'path':[0],'stack_id':None}}
+        original = core.invoke
+        order = []
+        def invoke(name, args=None):
+            if name == 'collections.observe':
+                order.append('observe')
+                self.assertEqual(args['_helpers'], captured['_helpers'])
+                self.assertEqual(args['resource'], 'r2')
+                raise VqroError('layout changed', 'conflict')
+            return original(name, args)
+        with mock.patch('collections_state.prepare_launch', return_value=captured), \
+             mock.patch.object(core, 'invoke', side_effect=invoke), \
+             mock.patch('agent_restore.record_launch', side_effect=lambda *a, **k: order.append('record')):
+            result = launch(core, {'argv':['native']}, brand='Pi', initialize_route=lambda _: None)
+        self.assertEqual(order, ['record','observe'])
+        self.assertEqual(result['membership']['state'], 'failed')
+        self.assertEqual(sum(m == 'resource.spawn' for m, _ in core.calls), 1)
+        self.assertFalse(any(m in ('agents.show','tabs.show') for m, _ in core.calls))
+        self.assertEqual(result['membership']['recovery']['command'], 'agents.show')
 
     def test_restore_custom_presenter_does_not_reapply_launch_choice(self):
         from agent_launch import launch

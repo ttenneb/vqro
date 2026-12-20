@@ -121,7 +121,7 @@ class CodexLauncherTests(unittest.TestCase):
         self.core.caller_record = {'principal': 'coordinator:one', 'actor': 'coordinator:one'}
         self.core.resources['r77'] = {'id': 'r77', 'kind': 'agent', 'host': 'other',
             'data': {'agent': {'principal': 'coordinator:one'}}}
-        result = self.new(role='human')
+        result = self.new(role='human', placement={'where':'popup'})
         writes = [args for name, args in self.core.calls if name == 'coord.request_route' and args.get('action') == 'initialize']
         self.assertEqual(len(writes), 1); self.assertNotIn('route', writes[0])
         self.assertEqual(writes[0]['expect'], 0)

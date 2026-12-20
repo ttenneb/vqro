@@ -91,6 +91,23 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(sorted(ids), ["r2", "r4"])
         self.assertEqual(cached, {"r2", "r4"}, "retired as cached facts, never a native forget")
 
+    def test_archived_collapsed_and_restore_paused_layout_references_are_roots(self):
+        self.core.resources['host'] = {'id':'host','kind':'terminal','provider':'other','state':'finished','available':True}
+        self.core.resources['worker'] = {'id':'worker','kind':'agent','host':'host','state':'live','available':False}
+        self.core.providers['other']['capabilities']['resource.forget'] = {}
+        self.core.entries['view/worker'] = {'version':1,'value':{'kind':'panel','owner':'agents',
+            'resource':'worker','publication_paused':True}}
+        self.core.entries['layout/main'] = {'version':1,'value':{
+            'presentation':'stack','id':'helpers','title':'Helpers','tabs':[
+                {'id':'archived','title':'Archived','expanded':False,'node':{
+                    'presentation':'stack','id':'archive','title':'Archived','tabs':[
+                        {'id':'worker','title':'Worker','expanded':False,'node':{'view':'worker'}}]}}]}}
+        self.assertEqual(self.plan(100, keep=0, grace=0), ([], None))
+        # The document annotation is NOT a second retention graph. Removing the
+        # layout reference deliberately returns the old resource to normal policy.
+        del self.core.entries['layout/main']
+        self.assertEqual(set(self.plan(101, keep=0, grace=0)[0]), {'host','worker'})
+
     def test_bridge_cleanup_preserves_live_referenced_and_user_views(self):
         for i in range(1, 5):
             self.core.entries[f"view/agent-r{i}"] = {"version": 1, "value": {"kind": "panel", "bridge": {"instance": "i", "ref": "agent"}}}

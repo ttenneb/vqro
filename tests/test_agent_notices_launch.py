@@ -36,7 +36,7 @@ class LaunchTests(unittest.TestCase):
         return launch(core, {'bridge': True, 'argv': ['never-run']}, brand='Pi', initialize_route=lambda _: None, **kwargs)
     def test_agent_launcher_attests_only_local_child_spawn_and_effect_never_parent_argument(self):
         core = Core(); core.caller_record = dict.fromkeys(('principal', 'actor', 'initiator'), 'p:parent')
-        result = self.run_launch(core)
+        result = self.run_launch(core, placement_args={'placement': {'where': 'popup'}})
         self.assertEqual(result['notices']['state'], 'armed')
         sent = [args for name, args in core.calls if name == 'coordination.notice.launch']
         self.assertEqual(len(sent), 1)
