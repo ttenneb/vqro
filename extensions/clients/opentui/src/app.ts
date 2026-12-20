@@ -220,7 +220,7 @@ export class App {
   }
   focusLast: string | null = null;
   hits: Hit[] = [];
-  listed = new Map<string, { rows: m.Row[]; hits: RowHit[]; area?: Rect }>();
+  listed = new Map<string, { rows: m.Row[]; hits: RowHit[]; area?: Rect; bodyStart?:number }>();
   terminals: Terminals;
   quit = false;
   private resyncing = false;
@@ -585,14 +585,22 @@ export class App {
       if(detail)required.push({x:area.x,y:area.y-1,w:area.w,h:1});
       const checkWarnings=(value:Json,panelKey:string,page:number)=>{
         const declared=m.rows(value,page,"",new Proxy({},{has:()=>true,get:()=>true}),FEATURES),snapshot=this.listed.get(panelKey),panelArea=this.paintedPanels.get(panelKey)?.area;
-        for(const row of declared.filter(row=>m.kind(row.item)!=="composer"&&(row.item.essential===true||["warn","error"].includes(row.item.style)||["warning","error"].includes(row.item.type)))) {
-          const rect=this.rowSurfaces.get(panelKey)?.get(row.id),shown=snapshot?.rows.find(shown=>shown.id===row.id);
+        for(const [index,row] of declared.entries()) {
+          if(m.kind(row.item)==="composer"||!(row.item.essential===true||["warn","error"].includes(row.item.style)||["warning","error"].includes(row.item.type)))continue;
+          const rect=this.rowSurfaces.get(panelKey)?.get(row.id),at=snapshot?.rows.findIndex(shown=>shown.id===row.id)??-1,shown=at>=0?snapshot!.rows[at]:undefined;
+          const pinned=row.pinned||row.bottom,adjacent=m.kind(declared[index+1]?.item)==="composer",first=snapshot?.bodyStart??-1;
+          const boundary=first>=0?declared.findIndex(item=>item.id===snapshot?.rows[first]?.id):-1;
+          // Only the body's own scroll history is exempt: never pinned/input-adjacent rows or ancestor clips.
+          if(!pinned&&!adjacent&&at>=0&&at<first&&boundary>=0&&index<boundary)continue;
+          // Historical non-essential errors are not send warnings merely because the declaration retains them.
+          if(row.item.essential!==true&&!pinned&&!adjacent&&at>=0&&!rect)continue;
           const same=shown&&["text","body","title","description","style","type","format","wrap","fold","expanded","look","frame","essential"].every(field=>shown.item[field]===row.item[field]);
           if(!rect||!panelArea||!same){warnings=false;fits=false;continue;}
           required.push(rect);warnings&&=contains(rect)&&contains(rect,leaf.inner)&&contains(rect,panelArea);
         }
       };
-      checkWarnings(rootValue,key,rootState.page);if(detail)checkWarnings(value,presentation,st.page);
+      // Source context/ancestor requirements are a Stack enhancement, not ordinary-pane admission policy.
+      if(leaf.chain?.length){checkWarnings(rootValue,key,rootState.page);if(detail)checkWarnings(value,presentation,st.page);}
       const rows=rowsOf(value,st),id=target?.row??st.editing,composer=id?rows.find(row=>row.id===id&&m.kind(row.item)==="composer"):null;
       if((target||id)&&!composer){surface=false;fits=false;}
       if(composer) {
@@ -2108,7 +2116,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     text(buf, area.x, bottom, fit(`${n} of ${total} · PgUp/PgDn${extra} · Tab: details`, area.w), p.color("dim"));
   }
   const rows = rowsOf(value, st);
-  const listed = { rows, hits: [] as RowHit[], area };
+  const listed = { rows, hits: [] as RowHit[], area, bodyStart:-1 };
   a.listed.set(key, listed);a.rowSurfaces.set(key,new Map());
   if (!rows.length) {
     // The facet line stays, so a choice that leaves nothing (a facet with 0 items) can be undone with the mouse.
@@ -2242,7 +2250,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     while (st.sel >= pinned && used > visible && st.top + pinned < st.sel) { used -= heights[st.top + pinned]; st.top++; }
   }
   st.top = Math.max(0, Math.min(st.top, end - pinned - 1));
-  for (let i = pinned + st.top; i < end && y < bottom; i++) y += line(i, y, bottom, listWidth);
+  for (let i = pinned + st.top; i < end && y < bottom; i++) {if(listed.bodyStart<0&&heights[i]>0)listed.bodyStart=i;y += line(i, y, bottom, listWidth);}
   if (scrollbar) {
     const n = end - pinned;
     const thumb = Math.floor((st.top / Math.max(1, n)) * visible);

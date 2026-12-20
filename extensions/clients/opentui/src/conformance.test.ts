@@ -297,6 +297,12 @@ function paintComposerViewport(a:any,Screen:any,key="p") {
   a.leaves=[leaf];a.rowSurfaces.clear();a.paintedPanels.clear();a.paintedLeaves.clear();
   const screen=new Screen({},{});screen.app=a;screen.pane({drawText(){},fillRect(){}},leaf,0);
 }
+function paintStackComposerViewport(a:any,Screen:any) {
+  const root={presentation:"stack",id:"guard",title:"Guard",tabs:[{id:"entry",title:"Target",size:{cells:28},node:{view:"p"}}]};
+  a.ws.entries.set("workspace/active",{layout:"guard-test"});a.ws.entries.set("layout/guard-test",root);
+  const screen=new Screen({},{});screen.app=a;const buf={drawText(){},fillRect(){}},leaves:any[]=[];screen.walk(buf,root,{x:0,y:0,w:100,h:32},[],leaves);a.leaves=leaves;
+  a.rowSurfaces.clear();a.paintedPanels.clear();a.paintedLeaves.clear();screen.pane(buf,leaves[0],0);return a.keyOf(leaves[0]);
+}
 function withComposerViewport(a:any,Screen:any) {
   const submit=a.sendComposer.bind(a);
   a.sendComposer=(key:any,row:any,composer:any,ctx:any)=>{paintComposerViewport(a,Screen,key.replace(/#detail$/,""));submit(key,row,composer,ctx);};
@@ -550,7 +556,7 @@ test("O1 guards the exact root/detail composer and too-small ordinary adaptive s
     const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
     const compose=(id:string,pin?:string)=>({id,type:"composer",text:id,command:"send",args:{target:id},prefill:`${id} draft`,pin});
     const detail=kind.includes("detail"),ordinary=kind==="tiny-ordinary";
-    const value=detail?{kind:"panel",list_detail:true,items:[{id:"owner",text:"Owner",detail_panel:{items:kind==="hidden-detail-warning"?[{id:"warning",type:"text",text:"Unresolved warning",style:"warn"},{id:"output",type:"text",text:"Output"},compose("detail","bottom")]:[compose("detail","bottom")]}}]}:
+    const value=detail?{kind:"panel",list_detail:true,items:[{id:"owner",text:"Owner",detail_panel:{items:kind==="hidden-detail-warning"?[{id:"warning",type:"text",text:"Historical warning",style:"warn"},{id:"output",type:"text",text:"Output"},compose("detail","bottom")]:[compose("detail","bottom")]}}]}:
       {kind:"panel",...(ordinary?{adaptive:{below_rows:18}}:{}),items:ordinary?[compose("only")]:[compose("first"),compose("second","bottom")]};
     a.ws.entries.set("view/p",value);let leaf:any,key="p";
     if(ordinary)leaf={view:"p",rect:{x:0,y:0,w:10,h:8},inner:{x:1,y:1,w:8,h:6},path:[]};
@@ -567,9 +573,10 @@ test("O1 guards the exact root/detail composer and too-small ordinary adaptive s
     const target=detail?"detail":ordinary?"only":"second",state=a.state(detail?`${key}#detail`:key);
     const calls:any[]=[];a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
     a.composerCommand({panel:key,row:target,action:"send"},{});
-    expect(calls.length,kind).toBe(kind==="visible-second"?1:0);
-    if(kind!=="visible-second")expect(state.composers.get(target)!.editor.string(),kind).toBe(`${target} draft`);
-    else expect(calls[0][1].args.target).toBe("second");
+    const allowed=kind==="visible-second"||kind==="hidden-detail-warning"; // own-scroll history is not current send context
+    expect(calls.length,kind).toBe(allowed?1:0);
+    if(!allowed)expect(state.composers.get(target)!.editor.string(),kind).toBe(`${target} draft`);
+    else expect(calls[0][1].args.target).toBe(target);
   }
 });
 
@@ -748,18 +755,18 @@ test("T7 narrow long-name Stack headings reserve publisher status text before fi
   }
 });
 
-test("T8 protected message bodies and geometry require current root/detail paint without retiring stable drafts",async()=>{
+test("T8 Stack protected message bodies and geometry require current root/detail paint without retiring stable drafts",async()=>{
   mockRenderer();const {App,Screen}=await import("./app");
   for(const protection of ["warn","error","essential"])for(const detail of [false,true])for(const change of ["body","long-body","look","title"]) {
     const a=new App({requestRender(){}} as any,{} as any,"unused");
     const source=(changed:boolean)=>{const warning:any={id:"warning",type:"message",text:"Context",body:"old warning",...(protection==="essential"?{essential:true}:{style:protection})};
       if(changed){if(change==="body")warning.body="new warning";if(change==="long-body")warning.body="new required context\n".repeat(80);if(change==="look")warning.look="card";if(change==="title")warning.title="New required heading";}
       const value={items:[warning,{id:"c",type:"composer",command:"send",args:{revision:changed?2:1}}]};return detail?{kind:"panel",list_detail:true,items:[{id:"owner",text:"Owner",detail_panel:value}]}:{kind:"panel",...value};};
-    a.ws.entries.set("view/p",source(false));paintComposerViewport(a,Screen);if(detail)a.state("p").detailFocus=true;
-    a.composerCommand({panel:"p",row:"c",action:"focus"},{});const key=detail?"p#detail":"p",composer=a.state(key).composers.get("c")!;composer.editor.insert("retained draft");paintComposerViewport(a,Screen);
+    a.ws.entries.set("view/p",source(false));const root=paintStackComposerViewport(a,Screen);if(detail)a.state(root).detailFocus=true;
+    a.composerCommand({panel:"p",row:"c",action:"focus"},{});const key=detail?`${root}#detail`:root,composer=a.state(key).composers.get("c")!;composer.editor.insert("retained draft");paintStackComposerViewport(a,Screen);
     let calls=0;a.peer={closed:false,call:async()=>{calls++;return {};}} as any;a.ws.entries.set("view/p",source(true));
     a.composerCommand({panel:"p",row:"c",action:"send"},{});expect(calls,`${protection}/${detail}/${change}: before paint`).toBe(0);expect(composer.editor.string()).toBe("retained draft");expect(a.closedDrafts).toEqual([]);
-    paintComposerViewport(a,Screen);a.composerCommand({panel:"p",row:"c",action:"send"},{});expect(calls,`${protection}/${detail}/${change}: current paint`).toBe(change==="long-body"?0:1);
+    paintStackComposerViewport(a,Screen);a.composerCommand({panel:"p",row:"c",action:"send"},{});expect(calls,`${protection}/${detail}/${change}: current paint`).toBe(change==="long-body"?0:1);
     if(change==="long-body")expect(composer.editor.string()).toBe("retained draft");
   }
 });
@@ -767,9 +774,9 @@ test("T8 protected message bodies and geometry require current root/detail paint
 test("T8 optional transcript and opaque args churn preserve protected context and submit latest same-ID args before repaint",async()=>{
   mockRenderer();const {App,Screen}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
   const source=(revision:number)=>({kind:"panel",items:[{id:"warning",type:"message",body:"Necessary context unchanged",essential:true},{id:"optional",type:"text",text:`stream ${revision}`},{id:"c",type:"composer",command:"send",args:{revision,opaque:{value:revision}}}]});
-  a.ws.entries.set("view/p",source(1));a.composerCommand({panel:"p",row:"c",action:"focus"},{});const composer=a.state("p").composers.get("c")!;composer.editor.insert("retained");paintComposerViewport(a,Screen);
+  a.ws.entries.set("view/p",source(1));const root=paintStackComposerViewport(a,Screen);a.composerCommand({panel:"p",row:"c",action:"focus"},{});const composer=a.state(root).composers.get("c")!;composer.editor.insert("retained");paintStackComposerViewport(a,Screen);
   const calls:any[]=[];a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;a.ws.entries.set("view/p",source(2));a.reconcileComposers();a.composerCommand({panel:"p",row:"c",action:"send"},{});
-  expect(calls.length,a.message).toBe(1);expect(calls[0][1].args).toMatchObject({text:"retained",revision:2,opaque:{value:2}});expect(a.state("p").composers.get("c")).toBe(composer);expect(a.closedDrafts).toEqual([]);
+  expect(calls.length,a.message).toBe(1);expect(calls[0][1].args).toMatchObject({text:"retained",revision:2,opaque:{value:2}});expect(a.state(root).composers.get("c")).toBe(composer);expect(a.closedDrafts).toEqual([]);
 });
 
 test("T9 palette open/close cannot certify nested stale geometry after outer collapse without paint",async()=>{
@@ -822,9 +829,9 @@ test("joined P1 ordinary e2e Alt-Enter sequence never drops local typing/paste b
 test("joined local navigation is free but native row actions still require current protected context",async()=>{
   mockRenderer();const {App,Screen}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
   const source=(body:string)=>({kind:"panel",items:[{id:"w",type:"message",body,style:"warn"},{id:"action",text:"Apply",command:"e2e.effect"}]});
-  a.ws.entries.set("view/p",source("old warning"));a.state("p").sel=1;paintComposerViewport(a,Screen);let calls=0;a.peer={closed:false,call:async()=>{calls++;return {};}} as any;
+  a.ws.entries.set("view/p",source("old warning"));const root=paintStackComposerViewport(a,Screen);a.state(root).sel=1;paintStackComposerViewport(a,Screen);let calls=0;a.peer={closed:false,call:async()=>{calls++;return {};}} as any;
   a.ws.entries.set("view/p",source("new warning"));a.onKey({name:"return",sequence:"\r"} as any);expect(calls).toBe(0);
-  paintComposerViewport(a,Screen);a.onKey({name:"return",sequence:"\r"} as any);expect(calls,a.message).toBe(1);
+  paintStackComposerViewport(a,Screen);a.onKey({name:"return",sequence:"\r"} as any);expect(calls,a.message).toBe(1);
 });
 
 test("joined shared viewport fixtures reserve exactly one pinned Stack heading row",async()=>{
