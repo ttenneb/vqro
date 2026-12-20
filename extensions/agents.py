@@ -2600,13 +2600,30 @@ class Agents:
             if entry.get("type") == "boolean":
                 options = [{"label": "On", "value": True}, {"label": "Off", "value": False}]
             else:
-                options = [{"label": label(str(c.get("label") or c.get("value")), 120), "value": c.get("value")}
-                           for c in entry.get("choices") or [] if isinstance(c, dict)]
-            # `rev` makes a choice made on an outdated popup fail as stale instead of overriding a newer value.
-            items.append({"type": "select", "text": label(entry.get("label") or entry["id"], 80), "value": entry.get("value"),
-                          "options": options, "command": "agents.configure",
-                          "args": {"resource": rid, "id": entry["id"], **({"rev": entry["rev"]} if "rev" in entry else {})},
-                          "description": label(entry.get("description") or self.shown_value(entry), 300)})
+                options = []
+            groups = {"": options} if entry.get("type") == "boolean" else {}
+            choices = (entry.get("choices") or []) if entry.get("type") != "boolean" else []
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    continue
+                group = choice.get("group") if isinstance(choice.get("group"), str) else ""
+                shown = label(str(choice.get("label") or choice.get("value")), 120)
+                # This is a provider-declared hint, never inferred from a model/provider name.
+                if entry.get("choice_status") == "switchable_now":
+                    shown += " — switchable now"
+                groups.setdefault(group, []).append({"label": shown, "value": choice.get("value")})
+            if not groups:
+                groups[""] = []
+            for group, options in groups.items():
+                # `rev` and the original resource/id still guard every grouped choice.
+                items.append({"type": "select", "text": label(entry.get("label") or entry["id"], 80) + (" · " + label(group, 80) if group else ""),
+                              "value": entry.get("value") if not group or any(c['value'] == entry.get('value') for c in options) else None,
+                              "options": options, "command": "agents.configure",
+                              "args": {"resource": rid, "id": entry["id"], **({"rev": entry["rev"]} if "rev" in entry else {})},
+                              "description": label(entry.get("description") or self.shown_value(entry), 300)})
+            if entry.get("choice_status") == "switchable_now" and entry.get("description"):
+                # Keep omission counts and account/restart guidance visible, not hidden in a select description.
+                items.append({"type": "text", "text": label(entry["description"], 1000), "style": "dim", "wrap": True})
         if commands:
             items.append({"type": "header", "text": "Commands", "style": "heading"})
         for entry in commands:
@@ -2626,7 +2643,7 @@ class Agents:
             items = [{"type": "text", "text": "This agent declares no settings or commands."}]
         if not r.get("available") or ended(r):
             items.insert(0, {"type": "text", "style": "warn", "text": "Agent unavailable; nothing will be sent."})
-        return selected_panel({"title": "Agent settings: "+label(r.get("name") or "Agent")+" "+rid, "requires": ["menu", "input"], "items": items})
+        return selected_panel({"title": "Agent settings: "+label(r.get("name") or "Agent")+" "+rid, "requires": ["menu", "input", "wrap"], "items": items})
 
     def settings(self, args):
         self.ext.fresh()

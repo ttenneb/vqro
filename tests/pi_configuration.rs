@@ -35,9 +35,35 @@ fn unresolved_setter_masks_old_values_and_prevents_another_claim(){
     c.pending=false;c.rebuild(&state());assert!(!option(&c,"model")["value"].is_null());
 }
 #[test]
-fn catalog_cut_is_explicit_and_current_model_remains_declared(){
-    let mut c=Configuration::default();let rows:Vec<_>=(0..100).map(|n|json!({"provider":"p","id":format!("model-{n}"),"name":"bounded"})).collect();c.observe_models(&json!({"models":rows}));c.rebuild(&state());
-    assert!(c.incomplete);assert_eq!(option(&c,"model")["choices"].as_array().unwrap().len(),configuration::MAX_CHOICES+1);
-    assert!(c.prepare("model",&option(&c,"model")["value"],None,&state()).is_ok());
+fn recorded_catalogue_keeps_every_provider_and_late_model_switchable(){
+    let recorded:Value=serde_json::from_str(include_str!("fixtures/pi_metadata_1.5.2.json")).unwrap();
+    let rows=recorded["get_available_models"]["models"].as_array().unwrap();
+    let mut c=Configuration::default();c.observe_models(&recorded["get_available_models"]);c.rebuild(&recorded["get_state"]);
+    let choices=option(&c,"model")["choices"].as_array().unwrap();
+    assert_eq!(choices.len(),rows.len());assert!(!c.incomplete);
+    for row in rows {
+        let value=json!(json!([row["provider"],row["id"]]).to_string());
+        let change=c.prepare("model",&value,None,&recorded["get_state"]).unwrap();
+        assert_eq!(change.args,json!({"provider":row["provider"],"modelId":row["id"]}));
+    }
+    assert!(serde_json::to_vec(c.options()).unwrap().len()<56*1024);
+    assert_eq!(option(&c,"model")["choice_status"],"switchable_now");
+    assert!(choices.iter().all(|choice|choice["group"].is_string()));
+}
+#[test]
+fn current_model_outside_native_availability_is_display_only(){
+    let mut c=Configuration::default();c.observe_models(&json!({"models":[{"provider":"other-account","id":"new"}]}));c.rebuild(&state());
+    let value=option(&c,"model")["value"].clone();
+    assert!(c.prepare("model",&value,None,&state()).is_err(),"a current model is not evidence of native set_model availability");
+}
+#[test]
+fn catalog_limits_disclose_omissions_and_never_promote_unoffered_current(){
+    let mut c=Configuration::default();let count=configuration::MAX_MODELS+1;
+    let rows:Vec<_>=(0..count).map(|n|json!({"provider":"p","id":format!("model-{n}"),"name":"bounded"})).collect();c.observe_models(&json!({"models":rows}));c.rebuild(&state());
+    let shown=option(&c,"model")["choices"].as_array().unwrap().len();
+    assert!(c.incomplete);assert!(shown<count);assert!(shown<=configuration::MAX_MODELS);
+    assert!(serde_json::to_vec(&option(&c,"model")["choices"]).unwrap().len()<=configuration::MODEL_CHOICES_BYTES);
+    assert!(option(&c,"model")["description"].as_str().unwrap().contains(&format!("{} more models not shown",count-shown)));
+    assert!(c.prepare("model",&option(&c,"model")["value"],None,&state()).is_err());
     let mut unknown=Configuration::default();unknown.observe_models(&json!({"wrong":[]}));unknown.observe_levels(&json!({"wrong":[]}));unknown.rebuild(&json!({}));assert!(unknown.options().is_empty());assert!(unknown.incomplete);
 }

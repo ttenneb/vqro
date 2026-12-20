@@ -256,7 +256,8 @@ Public calls stay resource-centric: `resource.spawn {provider?, kind, ...}`, `re
 - **Config options and commands: agent standard v0 section 6.3, adopted ahead of the rest of `data.agent`.** A
   runtime that has them declares `agent.configure` / `agent.command` and publishes, republished whenever they change:
   - `data.agent.config: [{id, label, description?, category?, type: select|boolean|string|number, value,
-    choices?: [{value, label, description?}], rev}]` (`category` open: `model | mode | thought_level | _…`);
+    choices?: [{value, label, description?, group?}], choice_status?, rev}]` (`category` open: `model | mode | thought_level | _…`);
+    optional grouping/status hints follow agent-v0 §6.3; they do not change native admission.
     `agent.configure {v, id, value, rev?}`. A stale `rev`, an undeclared id or a value outside `choices` rejects
     (`stale` / `unsupported`) before any native write. The outcome is `observed` only once the runtime reports the
     new value, else `accepted` or `dispatched`.
@@ -267,7 +268,7 @@ Public calls stay resource-centric: `resource.spawn {provider?, kind, ...}`, `re
   Pi's own `get_commands` entries (templates, skills, extension commands), which `agent.command` sends as the prompt
   `/name args`. Because Pi expands such text in any prompt, a plain `agent.prompt`/`steer`/`follow_up` that starts
   with an advertised `/name` (or `/skill:`) is rejected `unsupported`, nothing sent. Config: `model` (category
-  `model`, value `provider/modelId`, choices from `get_available_models`), `thinking_level` (`thought_level`),
+  `model`, opaque value encoding the native `[provider, modelId]` pair, choices from `get_available_models`), `thinking_level` (`thought_level`),
   `steering_mode` / `follow_up_mode` (`_queue`: `one-at-a-time` | `all`), `auto_compaction` (`_compaction`,
   boolean); every value is read back with `get_state`. Not yet: `caps.rev` bumps for queue-mode changes (the bridge
   does not publish `data.agent.caps`). Clients show both generically (the agents extension's Agent settings popup).

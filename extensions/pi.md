@@ -23,6 +23,20 @@ On first activation, existing `doc/settings/agents.runtimes` is copied to `doc/s
 
 Use the separate runtime-neutral agents extension for declared native controls, request answers and panels. No prompt is sent automatically by the launcher. Spawn/registration/tab failures report what happened without automatically repeating effects. Existing agents are unaffected by later settings changes.
 
+## Running-agent models
+
+Agent settings lists Pi's native `get_available_models` snapshot grouped by provider, each choice marked
+**switchable now**. Both bridges allow up to **4096 choices / 53,248 bytes** of compact UTF-8 choice JSON,
+whichever is reached first, instead of the old first-64 cutoff. The 457-model recorded catalogue fits whole;
+the byte budget leaves room inside the existing 64 KiB resource-facts envelope. If a larger catalogue hits
+either bound, settings says **N more models not shown**. No omitted or current-only model is selectable.
+Choice values are opaque; use the exact declaration, never construct a provider/model path.
+
+A missing model's requirements are unknown, not inferred from its name. Accounts → Sign in… opens native
+sign-in; **New Pi agent…** lets you choose another configured runtime. **Restart agent…** reloads startup
+configuration, preserving the current runtime/model/account rather than selecting a missing one. There is no emulated switch or
+automatic restart, login, input replay or model call. See `docs/research/pi-model-settings.md` for evidence.
+
 ## Confirmed in-place session restart
 
 The runtime-neutral `agents.restart` / `agents.restart_all` UI owns confirmation, waiting/cancellation and reports.

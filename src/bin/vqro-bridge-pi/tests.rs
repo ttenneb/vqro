@@ -3,6 +3,19 @@ use super::*;
 #[path="../../../tests/support/frame_metadata.rs"] mod frame_metadata;
 use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader,DuplexStream,ReadHalf,WriteHalf};
 #[test]
+fn full_recorded_model_catalogue_survives_resource_facts_budget(){
+    let recorded:Value=serde_json::from_str(include_str!("../../../tests/fixtures/pi_metadata_1.5.2.json")).unwrap();
+    let mut agent=Agent::new("fixture".into(),admission::Signals::new());
+    for command in ["get_state","get_available_models","get_available_thinking_levels","get_commands"]{
+        agent.observe(&native::Event::Record(json!({"type":"response","command":command,"success":true,"data":recorded[command]})));
+    }
+    let facts=agent.facts("fixture",".");
+    let config=facts["data"]["agent"]["config"].as_array().unwrap();
+    let model=config.iter().find(|row|row["id"]=="model").expect("full model catalogue must not disappear at the outer facts cap");
+    assert_eq!(model["choices"].as_array().unwrap().len(),recorded["get_available_models"]["models"].as_array().unwrap().len());
+    assert!(serde_json::to_vec(&facts["data"]).unwrap().len()<60*1024);
+}
+#[test]
 fn live_custom_hidden_absent_and_non_boolean_display_never_leak(){
     for display in [None,Some(json!(false)),Some(Value::Null),Some(json!("true")),Some(json!(1)),Some(json!({})),Some(json!([]))]{
         let mut agent=Agent::new("fixture".into(),admission::Signals::new());

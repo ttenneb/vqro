@@ -66,11 +66,13 @@ unconfirmed automatic cancellations and24 UI control/fence tasks. Cancellation-c
 stopping the owned child, not by approving or silently dropping a question.
 
 ## Native configuration
-Ports the existing Python control declarations: up to64 model choices plus the current native model,64 reported
-thinking levels, native queue delivery modes and auto-compaction. Model choice values are collision-free opaque
-encodings of the native provider/ID pair (a provider containing `/` is not split). A cut/invalid catalog is marked
-incomplete; it never becomes a known-empty inventory. Revisions change with values/descriptors; stale revisions,
-wrong types and values outside advertised choices reject before write.
+Both bridges retain the native model snapshot up to4096 choices and53,248 bytes of compact UTF-8 choice JSON,
+with an explicit **N more models not shown** notice at either bound (see [model-settings evidence](pi-model-settings.md)).
+The current model is display-only if absent from native availability, never added as a selectable fallback.
+Thinking levels remain bounded at64; native queue delivery modes and auto-compaction are unchanged. Model
+choice values are collision-free opaque encodings of the native provider/ID pair (a provider containing `/` is
+not split). A cut/invalid catalogue remains explicitly incomplete. Revisions change with values/descriptors;
+stale revisions, wrong types and values outside advertised choices reject before write.
 
 A setter is written once. Its unresolved workflow masks old model/image and queue-batch semantics, blocks sends
 and another setter, but not native controls. A native ACK is only accepted; observed requires the later reported

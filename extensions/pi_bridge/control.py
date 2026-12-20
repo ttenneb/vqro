@@ -7,6 +7,7 @@ Facts (republished whenever Pi's answers change; `data.agent.config` / `data.age
 outside these declarations is rejected before any native write. Pi's own slash commands (templates, skills,
 extension commands) run only through `agent.command` for advertised names; plain sends never expand them.
 """
+import json
 from vqro_display import label
 
 BUILTIN = [
@@ -16,12 +17,27 @@ BUILTIN = [
     {"name": "cycle_model", "description": "Switch to Pi's next available model."},
 ]
 MODES = [{"value": "one-at-a-time", "label": "One at a time"}, {"value": "all", "label": "All at once"}]
-MAX_CHOICES = 64
+MAX_CHOICES = 64  # thinking levels, not the model catalogue
+MAX_MODELS = 4096
+MODEL_CHOICES_BYTES = 52 * 1024
 MAX_COMMANDS = 64
+MODEL_DESCRIPTION = (
+    "Switchable now in this running Pi (all providers). Missing? Access is unreported: Accounts → Sign in… "
+    "or New Pi agent… with another runtime. Restart agent… reloads startup configuration; "
+    "it preserves the current runtime, model and account."
+)
 
 
 def model_value(model):
-    return f"{model['provider']}/{model['id']}" if isinstance(model, dict) and model.get("provider") and model.get("id") else None
+    if not isinstance(model, dict):
+        return None
+    provider, ident = model.get('provider'), model.get('id')
+    if not isinstance(provider, str) or not provider or len(provider.encode()) > 128:
+        return None
+    if not isinstance(ident, str) or not ident or len(ident.encode()) > 256:
+        return None
+    # Match the Rust bridge: an opaque, collision-free native pair, not a split pathname.
+    return json.dumps([provider, ident], ensure_ascii=False, separators=(',', ':'))
 
 
 async def _data(pi, command, field):
@@ -40,11 +56,33 @@ async def read(pi, *, observe_commands=None):
         current = model_value(data.get("model"))
         models = await _data(pi, "get_available_models", "models")
         if models is not None:
-            choices = [{"value": model_value(m), "label": label(m.get("name") or m.get("id"), 80)} for m in models if model_value(m)][:MAX_CHOICES]
-            if current and not any(c["value"] == current for c in choices):
-                choices.insert(0, {"value": current, "label": label(data["model"].get("name") or current, 80)})
-            if choices:
-                options.append({"id": "model", "label": "Model", "category": "model", "type": "select", "value": current, "choices": choices})
+            # Keep the entire native availability snapshot, not a provider-ordered prefix.
+            # Never promote a current-but-unoffered model into a set_model choice.
+            choices, seen, size, omitted = [], set(), 2, 0
+            for m in models:
+                value = model_value(m)
+                if value is None:
+                    omitted += 1
+                    continue
+                if value in seen:
+                    continue
+                name = m.get('name') if isinstance(m.get('name'), str) else m['id']
+                choice = {'value': value, 'label': name[:80], 'group': m['provider']}
+                cost = len(json.dumps(choice, ensure_ascii=False, separators=(',', ':')).encode()) + bool(choices)
+                if len(choices) >= MAX_MODELS or size + cost > MODEL_CHOICES_BYTES:
+                    omitted += 1
+                    continue
+                size += cost
+                seen.add(value)
+                choices.append(choice)
+            description = ''
+            if omitted:
+                description += f'{omitted} more models not shown (settings limits: {MAX_MODELS} models, {MODEL_CHOICES_BYTES} bytes). '
+            if current and current not in seen:
+                description += 'Current model is display-only, not offered for switching. '
+            description += MODEL_DESCRIPTION
+            options.append({"id": "model", "label": "Model", "category": "model", "type": "select", "value": current,
+                            "description": description, 'choice_status': 'switchable_now', "choices": choices})
         levels = await _data(pi, "get_available_thinking_levels", "levels")
         if levels is not None and isinstance(data.get("thinkingLevel"), str):
             options.append({"id": "thinking_level", "label": "Thinking level", "category": "thought_level", "type": "select",
@@ -112,7 +150,7 @@ class Declarations:
         if option["type"] == "select" and not any(c["value"] == value for c in option.get("choices", [])):
             return "unsupported", f"value is not one of the declared choices for {option['id']}"
         if option["id"] == "model":
-            provider, _, model = value.partition("/")
+            provider, model = json.loads(value)
             return "set_model", {"provider": provider, "modelId": model}
         if option["id"] == "thinking_level":
             return "set_thinking_level", {"level": value}

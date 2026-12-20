@@ -14,6 +14,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "extensions"))
 from pi_bridge.client import Limits as PiLimits
+from pi_bridge.control import model_value
 from pi_bridge.display import Fallback, Transcript, agent_data
 from pi_bridge.program import Bridge, CAPABILITIES
 from vqro_provider import Limits, Provider, ProviderError
@@ -370,8 +371,8 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         agent = lambda: self.core.resources.get("r7", {}).get("data", {}).get("agent") or {}
         await self.core.wait(lambda: agent().get("config"))
         options = {c["id"]: c for c in agent()["config"]}
-        self.assertEqual(options["model"]["value"], "openai-codex/gpt-6-luna")
-        self.assertEqual(len(options["model"]["choices"]), 64, "bounded choices from the full list")
+        self.assertEqual(options["model"]["value"], model_value({"provider": "openai-codex", "id": "gpt-6-luna"}))
+        self.assertEqual(len(options["model"]["choices"]), len(models['models']), "the full native availability catalogue")
         self.assertEqual(len(options["thinking_level"]["choices"]), 7)
         self.assertGreater(len(agent()["commands"]), 10, "Pi's own commands are advertised")
         self.assertTrue(bridge.pi.snapshot()["available"], bridge.pi.diagnostics()["failure"])
@@ -389,27 +390,29 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c["name"] for c in agent()["commands"]], ["new_session", "compact", "cycle_model", "fixture-template", "skill:fixture"])
         self.assertTrue(all(set(c) <= {"name", "description", "input"} for c in agent()["commands"]))
         model = options()["model"]
-        self.assertEqual((model["category"], model["type"], model["value"], model["rev"]), ("model", "select", "fixture/fake-small", 1))
-        self.assertEqual([c["value"] for c in model["choices"]], ["fixture/fake-small", "fixture/fake-large"])
+        small = model_value({'provider': 'fixture', 'id': 'fake-small'})
+        large = model_value({'provider': 'fixture', 'id': 'fake-large'})
+        self.assertEqual((model["category"], model["type"], model["value"], model["rev"]), ("model", "select", small, 1))
+        self.assertEqual([c["value"] for c in model["choices"]], [small, large])
         self.assertEqual(options()["thinking_level"]["category"], "thought_level")
         self.assertEqual((options()["auto_compaction"]["type"], options()["auto_compaction"]["value"]), ("boolean", True))
 
         # Stale rev or a value outside the choices: rejected before any native write.
-        for args, kind in (({"v": 0, "id": "model", "value": "fixture/fake-large", "rev": 0}, "stale"),
+        for args, kind in (({"v": 0, "id": "model", "value": large, "rev": 0}, "stale"),
                            ({"v": 0, "id": "model", "value": "nobody/unknown"}, "unsupported"),
                            ({"v": 0, "id": "temperature", "value": 1}, "unsupported"),
                            ({"v": 0, "id": "auto_compaction", "value": "yes"}, "unsupported"),
                            ({"v": 1, "id": "auto_compaction", "value": False}, "unsupported")):
             result = (await self.effect("configure", args))["result"]
             self.assertEqual((result["outcome"], result["error"]["kind"]), ("rejected", kind), args)
-        self.assertEqual(options()["model"]["value"], "fixture/fake-small", "nothing changed")
+        self.assertEqual(options()["model"]["value"], small, "nothing changed")
 
-        result = (await self.effect("configure", {"v": 0, "id": "model", "value": "fixture/fake-large", "rev": 1}))["result"]
-        self.assertEqual(result, {"outcome": "observed", "data": {"id": "model", "value": "fixture/fake-large"}})
-        await self.core.wait(lambda: options()["model"]["value"] == "fixture/fake-large")
+        result = (await self.effect("configure", {"v": 0, "id": "model", "value": large, "rev": 1}))["result"]
+        self.assertEqual(result, {"outcome": "observed", "data": {"id": "model", "value": large}})
+        await self.core.wait(lambda: options()["model"]["value"] == large)
         self.assertEqual(options()["model"]["rev"], 2, "rev bumps when the value changes")
         self.assertEqual([c["value"] for c in options()["thinking_level"]["choices"]], ["off", "low", "high"], "choices follow the model")
-        stale = (await self.effect("configure", {"v": 0, "id": "model", "value": "fixture/fake-small", "rev": 1}))["result"]
+        stale = (await self.effect("configure", {"v": 0, "id": "model", "value": small, "rev": 1}))["result"]
         self.assertEqual(stale["error"]["kind"], "stale")
         self.assertEqual((await self.effect("configure", {"v": 0, "id": "auto_compaction", "value": False}))["result"]["outcome"], "observed")
 
@@ -418,7 +421,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         result = (await self.effect("command", {"v": 0, "name": "compact", "args": {"not": "a string"}}))["result"]
         self.assertEqual(result["error"]["kind"], "unsupported", "args is a string")
         self.assertEqual((await self.effect("command", {"v": 0, "name": "compact", "args": "keep the plan"}))["result"]["outcome"], "accepted")
-        self.assertEqual((await self.effect("command", {"v": 0, "name": "cycle_model"}))["result"], {"outcome": "accepted", "data": {"model": "fixture/fake-small"}})
+        self.assertEqual((await self.effect("command", {"v": 0, "name": "cycle_model"}))["result"], {"outcome": "accepted", "data": {"model": small}})
         # Pi's own commands run as prompt text only through agent.command; a plain send stays literal.
         self.assertEqual((await self.effect("command", {"v": 0, "name": "fixture-template", "args": "for tests"}))["result"]["outcome"], "accepted")
         accepted = (await bridge.pi.request("test_accepted"))["data"]["accepted"]

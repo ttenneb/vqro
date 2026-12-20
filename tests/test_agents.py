@@ -634,6 +634,24 @@ class AgentsTests(unittest.TestCase):
             run({"resource": "r2", "name": "rm"})
         self.assertEqual(len(self.native()), 4, "undeclared requests send nothing")
 
+    def test_model_choices_group_by_declared_provider_and_report_native_availability(self):
+        self.declare_settings()
+        entry = self.core.resources['r2']['data']['agent']['config'][0]
+        entry.update(choice_status='switchable_now', description='Switchable now. Missing models may need Accounts → Sign in… or Restart agent….',
+                     choices=[{'value': 'p/a', 'label': 'A', 'group': 'Anthropic'},
+                              {'value': 'q/luna', 'label': 'Luna', 'group': 'OpenAI'},
+                              {'value': 'p/b', 'label': 'B', 'group': 'Anthropic'}])
+        popup = self.command('config', resource='r2')
+        rows = self.core.live[popup['client']['popup']['view']]['items']
+        models = [r for r in rows if r.get('command') == 'agents.configure' and r['args']['id'] == 'model']
+        self.assertEqual([r['text'] for r in models], ['Model · Anthropic', 'Model · OpenAI'])
+        self.assertEqual([[o['value'] for o in r['options']] for r in models], [['p/a', 'p/b'], ['q/luna']])
+        self.assertTrue(all('switchable now' in o['label'] for r in models for o in r['options']))
+        self.assertTrue(all(r['args']['resource'] == 'r2' and r['args']['rev'] == 3 for r in models))
+        self.assertTrue(any('Accounts' in r.get('text', '') and 'Restart agent…' in r.get('text', '') for r in rows))
+        self.command('configure', **models[-1]['args'], value='q/luna')
+        self.assertEqual(self.native()[-1][1]['args']['value'], 'q/luna')
+
     def test_prefix_shift_p_opens_agent_settings_on_agent_panes(self):
         binding = self.core.value("binding/agents.config")
         self.assertEqual((binding["key"], binding["command"], binding["when"]), ("P", "agents.config", {"resource_kind": "agent"}))

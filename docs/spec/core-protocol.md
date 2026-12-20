@@ -989,6 +989,11 @@ args}`. The core checks only the declared capability; the agent resource's `data
 stale or undeclared before a native write. The bundled agents extension wraps them as `agents.config` (popup),
 `agents.configure {id, value, rev?}` and `agents.command {name, text?}`; grants (Control) come later, so for now
 any connected client may use them, as with every other agent op.
+Optional config-choice `group` strings produce separate select rows without changing the original
+resource/option/value/revision guards. Optional config `choice_status:"switchable_now"` is an explicit adapter
+observation rendered on each choice; absent/unknown statuses add no availability claim. Neither hint authorizes
+a write or infers provider/account access. Pi uses them for its running native availability snapshot; settings
+show omission counts and general Accounts → Sign in… / Restart agent… guidance, never guessed per-model requirements.
 
 A provider may expose an optional, explicitly declared conditional-admission capability and bind its lifetime
 into the existing agent `caps_rev` plus epoch/session guards. A client using that condition must preserve the
