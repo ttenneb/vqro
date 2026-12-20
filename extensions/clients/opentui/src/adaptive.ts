@@ -1,4 +1,5 @@
 /** Local, display-only panel adaptation. The full declaration remains the composer reconciliation source. */
+import {BASE_FEATURES,toolbarRows} from "./model";
 type Json=any;
 const compactValues=new WeakSet<object>();
 export const isCompact=(value:Json)=>obj(value)&&compactValues.has(value);
@@ -19,7 +20,7 @@ function display(r:Json,hint:Json):Json|null {
   if(Number.isInteger(hint.fold)&&hint.fold>=1&&hint.fold<=65535)out.fold=hint.fold;
   return out;
 }
-export function project(panel:Json,rows:number,columns:number,bindings:Json[],record:(key:string)=>Json) {
+export function project(panel:Json,rows:number,columns:number,bindings:Json[],record:(key:string)=>Json,features:string[]=BASE_FEATURES) {
   const p=panel.presentation, axes:Record<string,string>={};
   if(obj(p?.axes)&&obj(p.defaults)) {
     for(const [axis,values] of Object.entries(p.axes)) if(Array.isArray(values)&&values.includes(p.defaults[axis])) axes[axis]=p.defaults[axis];
@@ -41,11 +42,13 @@ export function project(panel:Json,rows:number,columns:number,bindings:Json[],re
     if(r&&compact) r=display(r,r.compact);
     if(!r)return [];
     const out={...r}; if(Array.isArray(r.children))out.children=walk(r.children,`${id}/`);
-    if(obj(r.detail_panel))out.detail_panel=project(r.detail_panel,rows,columns,bindings,record).value;
+    if(obj(r.detail_panel))out.detail_panel=project(r.detail_panel,rows,columns,bindings,record,features).value;
     return [out];
   });
   const value={...panel};if(compact)compactValues.add(value);
   if(Array.isArray(panel.items))value.items=walk(panel.items);
-  if(Array.isArray(panel.pages))value.pages=panel.pages.map((page:Json)=>({...page,items:walk(page.items??[])}));
+  const toolbar=(items:Json[])=>walk(toolbarRows(items,features).map(([row,id])=>({...row,id})),"toolbar/");
+  if(Array.isArray(panel.toolbar))value.toolbar=toolbar(panel.toolbar);
+  if(Array.isArray(panel.pages))value.pages=panel.pages.map((page:Json)=>({...page,items:walk(page.items??[]),...(Array.isArray(page.toolbar)?{toolbar:toolbar(page.toolbar)}:{})}));
   return {value,axes,compact};
 }

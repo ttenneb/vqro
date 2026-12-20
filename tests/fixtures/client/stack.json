@@ -93,6 +93,18 @@
     {"text":"essential","essential":true},
     {"text":"warning","children":[{"text":"Warning","style":"warn"}]}
   ],
+  "toolbar_presentation": {
+    "panel":{"adaptive":{"below_rows":18},"presentation":{"profile":"example","axes":{"tools":["summary","show"]},"defaults":{"tools":"summary"}},"toolbar":[
+      {"type":"text","text":"Optional toolbar context","compact":"omit"},
+      {"id":"toolbar-tool","type":"text","text":"Full toolbar tool","presentation":{"when":{"tools":["show"]},"otherwise":{"text":"Toolbar summary"}},"compact":{"text":"Compact toolbar summary"},"detail_panel":{"items":[{"id":"toolbar-detail","type":"composer","command":"example.send","text":"Detail target"}]}},
+      {"id":"toolbar-input","type":"composer","text":"Toolbar target","command":"example.send","args":{"target":"exact"},"essential":true}
+    ],"items":[]},
+    "cases":[
+      {"name":"toolbar-summary","rows":20,"columns":80,"bindings":[{"example":"doc/profile/b"}],"ids":["toolbar/0","toolbar-tool","toolbar-input"],"texts":["Optional toolbar context","Toolbar summary","Toolbar target"]},
+      {"name":"toolbar-show","rows":20,"columns":80,"bindings":[{"example":"doc/profile/a"}],"ids":["toolbar/0","toolbar-tool","toolbar-input"],"texts":["Optional toolbar context","Full toolbar tool","Toolbar target"]},
+      {"name":"toolbar-compact-keeps-input-id","rows":6,"columns":80,"bindings":[{"example":"doc/profile/b"}],"ids":["toolbar-tool","toolbar-input"],"texts":["Compact toolbar summary","Toolbar target"]}
+    ]
+  },
   "visibility": [
     {"name":"agent-visible","kind":"agent","label":true,"warnings":true,"surface":true,"cursor":null,"fits":true,"expected":"forward"},
     {"name":"title-cut-through","kind":"agent","label":false,"warnings":true,"surface":true,"cursor":null,"fits":true,"expected":"reveal-consume"},

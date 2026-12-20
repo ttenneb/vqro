@@ -168,6 +168,16 @@ export function expand(item: Json, rid: string, features: string[], depth = 0): 
 const shownRows = (items: Json[], prefix: string, features: string[]): [Json, string][] =>
   items.flatMap((item, i) => (isObj(item) ? expand(item, `${prefix}${i}`, features) : []));
 
+/** Toolbar fallback keeps its legacy visible ordinals; explicit author IDs take precedence. Projection can
+ * stamp these declaration IDs before omission without renumbering the surviving controls. */
+export function toolbarRows(items:Json,features:string[]):[Json,string][] {
+  const out:[Json,string][]=[];
+  (Array.isArray(items)?items:[]).forEach((item:Json,index:number)=>{
+    if(!isObj(item))return;
+    for(const [row,id] of expand(item,`toolbar/${index}`,features))out.push([row,isStr(item.id)||isStr(row.id)?id:`toolbar/${out.length}`]);
+  });return out;
+}
+
 /** A row's own match: the text filter (lower case) and every chosen facet. */
 const rowOk = (item: Json, f: string, chosen: [string, string][]) => (!f || matches(item, f)) && chosen.every(([k, w]) => hasFacet(item, k, w));
 
@@ -369,8 +379,8 @@ export function rows(value: Json, page = 0, filter = "", open: Record<string, bo
     out.push({ item: shown, depth, id: rid, parent, has_children: children.length > 0, expanded, pinned: false, bottom });
     if (expanded) for (const [c, cid] of (bottom ? sortedRows(shownRows(children, rid + "/", features), by) : order(shownRows(children, rid + "/", features)))) one(c, cid, depth + (kind(item) !== "header" ? 1 : 0), me, f, bottom);
   };
-  shownRows(Array.isArray(value.toolbar) ? value.toolbar : [], "toolbar/", features).forEach(([item], n) =>
-    out.push({ item, depth: 0, id: `toolbar/${n}`, parent: null, has_children: false, expanded: false, pinned: true, bottom: false }));
+  toolbarRows(value.toolbar,features).forEach(([item,id]) =>
+    out.push({ item, depth: 0, id, parent: null, has_children: false, expanded: false, pinned: true, bottom: false }));
   // pin: "bottom" rows (feature pin) come last and are never filtered out; without the feature they stay in place.
   const pin = features.includes("pin");
   const top = shownRows(pageItems(value, page), "", features);
@@ -1388,7 +1398,7 @@ export function declaredComposers(value: Json, features: string[]): { rows: Set<
   const walk = (items: Json, prefix: string) => {
     for (const [row, id] of shownRows(Array.isArray(items) ? items : [], prefix, features)) item(row, id);
   };
-  shownRows(Array.isArray(value?.toolbar) ? value.toolbar : [], "toolbar/", features).forEach(([row], i) => item(row, `toolbar/${i}`));
+  toolbarRows(value?.toolbar,features).forEach(([row,id]) => item(row,id));
   if (Array.isArray(value?.pages)) for (const page of value.pages) walk(page.items, "");
   else walk(value?.items, "");
   return { rows, owners,slots,ownerSlots };

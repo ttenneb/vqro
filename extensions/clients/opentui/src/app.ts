@@ -176,7 +176,7 @@ export class App {
   }
   effectiveValue(key:string,view:string) {
     const leaf=this.leaves.find(l=>this.keyOf(l)===key);
-    return leaf?.inner ? adaptive.project(this.panelValue(view),leaf.inner.h,leaf.inner.w,leaf.profiles??[],k=>this.ws.entries.get(k)).value : this.panelValue(view);
+    return leaf?.inner ? adaptive.project(this.panelValue(view),leaf.inner.h,leaf.inner.w,leaf.profiles??[],k=>this.ws.entries.get(k),FEATURES).value : this.panelValue(view);
   }
   /** The focused view at the last draw and the one before it (`client.focus {dir: "last"}`). */
   focusNow: string | null = null;
@@ -536,11 +536,11 @@ export class App {
     if(terminal) {surface=contains(leaf.inner);fits=leaf.inner.h+1<=clip.h&&this.terminals.inputReady(this.keyOf(leaf),leaf.inner);required.push(leaf.inner);}
     else {
       const rootPaint=this.paintedPanels.get(key),rootArea=rootPaint?.area??leaf.inner;
-      const rootValue=adaptive.project(this.panelValue(leaf.view),rootArea.h,rootArea.w,leaf.profiles??[],id=>this.ws.entries.get(id)).value;
+      const rootValue=adaptive.project(this.panelValue(leaf.view),rootArea.h,rootArea.w,leaf.profiles??[],id=>this.ws.entries.get(id),FEATURES).value;
       const detail=target?target.key.endsWith("#detail"):rootState.detailFocus&&!rootState.editing&&listDetailOn(rootValue,rootState.page);
       const selected=detail?this.selectedDetail(key,rootValue):null,presentation=detail?`${key}#detail`:key;
       const paint=this.paintedPanels.get(presentation),area=paint?.area??leaf.inner,st=this.state(presentation);
-      const value=detail?adaptive.project(selected?.value??{},area.h,area.w,leaf.profiles??[],id=>this.ws.entries.get(id)).value:rootValue;
+      const value=detail?adaptive.project(selected?.value??{},area.h,area.w,leaf.profiles??[],id=>this.ws.entries.get(id),FEATURES).value:rootValue;
       if(!paint||detail&&(!selected||paint.owner!==selected.id||target?.owner!==undefined&&target.owner!==selected.id))fits=false;
       if(detail)required.push({x:area.x,y:area.y-1,w:area.w,h:1});
       const checkWarnings=(value:Json,panelKey:string,page:number)=>{
@@ -1950,7 +1950,7 @@ const listDetailOn = (value: Json, page: number): boolean => {
 /** A panel value: missing notice, page bar, filter line, then the list, or list and detail (list_detail). */
 export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
   const occurrence=a.leaves.find(l=>a.keyOf(l)===key.replace(/#detail$/,""));
-  if(value.adaptive||value.presentation)value=adaptive.project(value,area.h,area.w,occurrence?.profiles??[],k=>a.ws.entries.get(k)).value;
+  if(value.adaptive||value.presentation)value=adaptive.project(value,area.h,area.w,occurrence?.profiles??[],k=>a.ws.entries.get(k),FEATURES).value;
   a.paintedPanels.set(key,{area:{...area},owner:key.endsWith("#detail")?a.state(key.slice(0,-7)).detailFor:null,value});
   const p = a.pal;
   const missing = m.missingFor(value, FEATURES);

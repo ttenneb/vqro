@@ -65,6 +65,23 @@ test("shared occurrence selectors survive reorder/zoom and refuse ambiguity or m
   expect(s.resolve(f.nested.tree,f.nested.view,f.nested.occurrence).path).toEqual(f.nested.path);
   expect(s.resolve(f.duplicate_inside_entry.tree,f.duplicate_inside_entry.view,f.duplicate_inside_entry.occurrence).kind).toBe("ambiguous");
 });
+test("O5 shared toolbar profiles/compact variants preserve declaration IDs, owners and input args",async()=>{
+  const f=await fixture(),toolbar=f.toolbar_presentation,features=[...m.BASE_FEATURES,"composer"];
+  for(const c of toolbar.cases) {
+    const projected=a.project(toolbar.panel,c.rows,c.columns,c.bindings,(key:string)=>f.presentation.records[key],features).value;
+    const rows=m.rows(projected,0,"",{},features);
+    expect(rows.map(r=>r.id),c.name).toEqual(c.ids);expect(rows.map(r=>r.item.text),c.name).toEqual(c.texts);
+    const input=rows.find(r=>r.id==="toolbar-input")!;expect(input.item.command).toBe("example.send");expect(input.item.args).toEqual({target:"exact"});
+    expect(m.declaredComposers(toolbar.panel,features).rows.has("toolbar-input")).toBe(true);
+    expect(m.declaredComposers(projected,features).owners.get("toolbar-tool")?.has("toolbar-detail")).toBe(true);
+  }
+  const page=a.project({adaptive:{below_rows:20},pages:[{toolbar:[{type:"text",text:"omit",compact:"omit"},{text:"stay"}],items:[]}]},6,40,[],()=>null).value.pages[0];
+  expect(page.toolbar.map((row:any)=>row.id)).toEqual(["toolbar/1"]);
+  const filtered={adaptive:{below_rows:20},toolbar:[{type:"text",text:"legacy fallback",requires_absent:["composer"]},{type:"text",text:"optional",compact:"omit"},{type:"composer",command:"send"}],items:[]};
+  const projected=a.project(filtered,6,40,[],()=>null,features).value;
+  expect(m.rows(projected,0,"",{},features).map(row=>row.id)).toEqual(["toolbar/1"]);
+  expect(m.declaredComposers(filtered,features).rows.has("toolbar/1")).toBe(true);
+});
 test("safe arithmetic refuses impossible extents, without allocating a virtual buffer", () => {
   expect(() => s.allocate([{size:{cells:Number.MAX_SAFE_INTEGER}}], 10,80)).toThrow();
 });
