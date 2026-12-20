@@ -57,7 +57,7 @@ try {
   const sent=calls.filter(c=>c.method==="stream.input").length;
   app.onKey({name:"x",sequence:"x",ctrl:false,meta:false,shift:false} as any);await setup.flush();
   assert.equal(calls.filter(c=>c.method==="stream.input").length,sent,"first hidden-target key is consumed, never replayed");
-  assert(app.message.includes("Cannot fit terminal context"));
+  assert(app.message==="Pane too small — zoom to use");
   app.clientCommand("client.stack",{action:"scroll",by:100,stack_id:"s"},{});app.redraw();await setup.flush();
   assert(setup.captureCharFrame().startsWith(" Helpers"),"clipped normal panel cannot overwrite pinned heading");
   setup.resize(48,14);await setup.flush();

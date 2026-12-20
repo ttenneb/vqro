@@ -823,6 +823,57 @@ test("T10 ordinary palette preserves active program capture; prefix recovery can
   expect(a.overlay?.kind).toBe("prefix");expect((a as any).mouseOwner).toBe(null);expect(a.message).toContain("recovery");expect(actions).toEqual(["press","motion","release","press"]);expect(calls.length).toBe(4);
 });
 
+test("painted tiny compact composers refuse local input with a readable 50-column recovery footer",async()=>{
+  mockRenderer();const {App,Screen,fit,drawValue}=await import("./app");
+  const hint="Pane too small — zoom to use";
+  for(const [paneWidth,height] of [[5,40],[6,40],[8,40],[50,7]])for(const surface of ["pane","value"])for(const action of ["type","paste","enter","backspace"]) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;Object.assign(screen,{width:50,height});
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",paneWidth===50?{view:"p"}:{split:"h",sizes:[44-paneWidth,paneWidth,6],children:[{view:"side"},{view:"p"},{view:"other"}]});
+    a.ws.entries.set("view/side",{kind:"panel",items:[]});a.ws.entries.set("view/other",{kind:"panel",items:[]});
+    a.ws.entries.set("view/p",{kind:"panel",adaptive:{below_rows:18,below_cols:72},items:[{id:"c",type:"composer",prefill:"retained draft",command:"test.send",autofocus:true,pin:"bottom"}]});
+    a.composerCommand({panel:"p",row:"c",action:"focus"},{});a.focus=paneWidth===50?0:1;const c=a.state("p").composers.get("c")!,calls:any[]=[];a.peer={closed:false,call:async(...args:any[])=>{calls.push(args);return {};}} as any;
+    a.ws.menuEntries=()=>[{label:"Status menu fills remaining footer space"}];a.toast={text:"Unrelated toast",style:"muted",until:Infinity};
+    const cells=Array.from({length:height},()=>Array(50).fill(" ")),draws:any[]=[];
+    const buf={fillRect(x:number,y:number,w:number,h:number){for(let row=Math.max(0,y);row<Math.min(height,y+h);row++)for(let col=Math.max(0,x);col<Math.min(50,x+w);col++)cells[row][col]=" ";},drawText(s:string,x:number,y:number,fg:any,_bg:any,attr:number){draws.push({s,x,y,fg,attr});if(y>=0&&y<height)for(const char of s){if(x>=0&&x<50)cells[y][x]=char;x++;}}};
+    try {
+      (screen as any).renderSelf(buf);expect(a.paintedTinyComposers.has("p")).toBe(true);
+      const area=a.leaves[a.focus].inner;
+      if(surface==="value"){a.paintedTinyComposers.delete("p");drawValue(a,buf as any,area,"p",a.panelValue("p"),true);expect(a.paintedTinyComposers.has("p")).toBe(true);}
+      expect(cells[area.y].slice(area.x,area.x+area.w).join("").trimEnd()).toBe(fit(hint,area.w));
+      const zoom=fit(area.w>=6?"[Zoom]":"Zoom",area.w);
+      expect(cells[area.y+1].slice(area.x,area.x+area.w).join("").trimEnd()).toBe(zoom);
+      const actionPaint=draws.findLast(d=>d.s===zoom&&d.x===area.x&&d.y===area.y+1);expect(actionPaint?.fg).toBe(a.pal.color("control"));expect(actionPaint?.attr).toBe(attributes.NONE);
+      if(action==="paste")a.onPaste({bytes:new TextEncoder().encode("new text")} as any);
+      else a.onKey({name:action==="enter"?"return":action==="backspace"?"backspace":"x",sequence:action==="enter"?"\r":action==="backspace"?"\x7f":"x"} as any);
+      expect(c.editor.string(),`${surface}/${paneWidth}/${height}/${action}`).toBe("retained draft");expect(calls).toEqual([]);expect(a.message).toBe(hint);
+      (screen as any).renderSelf(buf);expect(cells[height-1].join("")).toContain(hint);
+      a.ws.safeMode=true;(screen as any).status(buf,{x:0,y:height-1,w:50,h:1});const footer=cells[height-1].join("");
+      expect(footer).toContain(hint);expect(footer.indexOf("vqro")).toBeLessThan(footer.indexOf("safe mode"));expect(footer.indexOf("safe mode")).toBeGreaterThanOrEqual(0);expect(footer.indexOf("safe mode")).toBeLessThan(footer.indexOf(hint));a.ws.safeMode=false;
+      expect(a.guardComposer("p","c")).toBe(false);expect(a.message).toBe(hint);
+      a.onMouse({type:"down",button:0,x:area.x,y:area.y+1,modifiers:{},preventDefault(){}} as any);expect(a.zoomed).toBe("p");expect(calls).toEqual([]);
+      a.onKey({name:"g",sequence:"\u0007",ctrl:true} as any);expect(a.overlay?.kind).toBe("prefix");
+      if(height===40) {
+        a.overlay=null;a.ws.entries.set("layout/main",{view:"p"});(screen as any).renderSelf(buf);expect(a.paintedTinyComposers.has("p")).toBe(false);
+        a.onKey({name:"x",sequence:"x"} as any);expect(c.editor.string()).toBe("retained draftx");expect(calls).toEqual([]);
+      }
+    } finally {a.spinner.finish();}
+  }
+});
+
+test("tiny Zoom in an unfocused sibling targets that pane without sending or changing either draft",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app"),screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;Object.assign(screen,{width:50,height:7});
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",{split:"h",sizes:[44,6],children:[{view:"left"},{view:"right"}]});
+  for(const view of ["left","right"]){a.ws.entries.set(`view/${view}`,{kind:"panel",adaptive:{below_rows:18,below_cols:72},items:[{id:"c",type:"composer",prefill:`${view} draft`,command:"test.send",autofocus:true,pin:"bottom"}]});a.composerCommand({panel:view,row:"c",action:"focus"},{});}
+  a.focus=0;const calls:any[]=[];a.peer={closed:false,call:async(...args:any[])=>{calls.push(args);return {};}} as any;
+  try {
+    (screen as any).renderSelf({drawText(){},fillRect(){}});expect(a.leaves[a.focus].view).toBe("left");expect([...a.paintedTinyComposers]).toEqual(["left","right"]);
+    const area=a.leaves.find(l=>l.view==="right")!.inner;expect(area.w).toBe(4);
+    a.onMouse({type:"down",button:0,x:area.x,y:area.y+1,modifiers:{},preventDefault(){}} as any);
+    expect(a.zoomed).toBe("right");expect(a.leaves[a.focus].view).toBe("right");expect(calls).toEqual([]);
+    for(const view of ["left","right"])expect(a.state(view).composers.get("c")!.editor.string()).toBe(`${view} draft`);
+  } finally {a.spinner.finish();}
+});
+
 test("joined P1 ordinary e2e Alt-Enter sequence never drops local typing/paste before repaint; submit stays fenced",async()=>{
   mockRenderer();const {App,Screen}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
   a.ws.entries.set("view/p",{kind:"panel",title:"Compose",items:[{text:"conversation row"},{type:"composer",id:"c1",text:"Message Pi",pin:"bottom",autofocus:true,command:"e2e.echo",args:{resource:"r2"},placeholder:"Message Pi",controls:[{type:"chips",arg:"mode",chips:[{text:"auto",value:"auto",checked:true},{text:"steer",value:"steer"}]}]}]});

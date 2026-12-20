@@ -14,6 +14,7 @@ import { Spinner, labels as spinnerLabels, requested as spinnerRequested } from 
 export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "fold", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card", "spinner", "compact_header", "compact_facets", "list_footer", "layout_stack@1", "adaptive_panel@1", "presentation_profile@1"];
 export const PROFILES = ["base", "keys", "terminal"];
 const KINDS = ["panel", "terminal"];
+const TINY_COMPOSER_HINT = "Pane too small — zoom to use";
 
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Leaf { view: string; rect: Rect; inner: Rect; path: number[]; key?:string; clip?:Rect; title?:Rect; label?:Rect; chain?:string[]; profiles?:Json[]; stackId?:string; entryId?:string; plain?:boolean; paintToken?:string }
@@ -157,6 +158,12 @@ export class App {
   terminalAssignment:string|null=null;
   rowSurfaces = new Map<string,Map<string,Rect>>();
   paintedPanels=new Map<string,{area:Rect;owner:string|null;value:Json;token:string}>();
+  // Only the painted read-only fallback refuses local edits; ordinary draft growth stays paint-independent.
+  paintedTinyComposers=new Set<string>();
+  private refuseTinyComposerInput(key:string):boolean {
+    if(!this.paintedTinyComposers.has(key))return false;
+    this.message=TINY_COMPOSER_HINT;return true;
+  }
   paintedLeaves=new Map<string,Leaf>();
   private inputEpoch=0;
   private inputQueueEpoch=0;
@@ -616,7 +623,7 @@ export class App {
     let decision=stack.inputDecision({label:contains(title),warnings,surface,fits});
     if(decision==="forward"){this.revealedInputs.delete(key);this.inputWarning=null;return true;}
     if(decision==="reveal-consume"&&this.revealedInputs.has(key))decision="refuse-cannot-fit";
-    this.inputWarning=decision==="refuse-cannot-fit"?`Cannot fit ${terminal?"terminal":"panel"} context — Zoom this occurrence / Resize body / Enlarge window`:"Input paused — reveal focused child";
+    this.inputWarning=decision==="refuse-cannot-fit"?TINY_COMPOSER_HINT:"Input paused — reveal focused child";
     if(paintOnly)return false;
     this.message=this.inputWarning;
     if(this.mouseOwner===this.keyOf(leaf)){this.mouseOwner=null;this.message+="; terminal capture ended locally, nothing replayed";this.redraw();return false;}
@@ -953,7 +960,7 @@ export class App {
       const ctx = this.ctxLeaf(this.focus);
       const key=this.keyOf(leaf),root=this.pstate.get(key),typing=(root?.detailFocus&&!root.editing?this.pstate.get(`${key}#detail`):root)?.editing!=null;
       const b = this.ws.scopedBinding(name, typing ? "composer" : "pane", ctx);
-      if (b) {if(String(b.command).startsWith("client.")||this.guardEffect(key))this.activate(b, { ...ctx, panel: key, panel_view: leaf.view });}
+      if (b) {if(String(b.command).startsWith("client.")||!this.refuseTinyComposerInput(root?.detailFocus&&!root.editing?`${key}#detail`:key)&&this.guardEffect(key))this.activate(b, { ...ctx, panel: key, panel_view: leaf.view });}
       else this.panelKey(key, leaf.view, name, ctx);
     }
     this.redraw();
@@ -970,7 +977,8 @@ export class App {
       else this.overlay.text += text.replace(/\n/g, " ");
       this.redraw();
     } else if (!this.overlay && leaf) {
-      const root=this.keyOf(leaf),outer=this.pstate.get(root),st=this.pstate.get(outer?.detailFocus&&!outer.editing?`${root}#detail`:root);
+      const root=this.keyOf(leaf),outer=this.pstate.get(root),key=outer?.detailFocus&&!outer.editing?`${root}#detail`:root,st=this.pstate.get(key);
+      if(this.refuseTinyComposerInput(key)){this.redraw();return;}
       const c = st?.editing ? st.composers.get(st.editing) : undefined;
       if (c?.blocked()) this.message = "still sending…";
       else if (c) { c.notice = null; if (c.editor.insert(new TextDecoder().decode(e.bytes)) === "refused") this.message = "paste refused: over the composer's size limit"; }
@@ -1331,6 +1339,7 @@ export class App {
 
   valueKey(key: string, value: Json, name: string, ctx: Json) {
     const st = this.state(key);
+    if((st.editing!==null&&!["Esc","Tab","BackTab"].includes(name)||["Enter","Space"].includes(name)||[...name].length===1)&&this.refuseTinyComposerInput(key))return;
     initializeSort(value,st);
     const rows = rowsOf(value, st);
     const sel = (i: number) => rows.findIndex((r, j) => j >= i && m.selectable(r.item));
@@ -1531,7 +1540,7 @@ export class Screen extends Renderable {
     a.spinner.begin(this.width, this.height);
     buf = a.spinner.buffer(buf);
     a.pal = new Palette(a.ws.entries.get("doc/settings/theme"), a.ws.safeMode);
-    a.hits = [];a.stacks.clear();a.stackHandles=[];a.rowSurfaces.clear();a.paintedPanels.clear();a.paintedLeaves.clear();a.listed.clear();
+    a.hits = [];a.stacks.clear();a.stackHandles=[];a.rowSurfaces.clear();a.paintedPanels.clear();a.paintedTinyComposers.clear();a.paintedLeaves.clear();a.listed.clear();
     const previous=a.leaves[a.focus],previousKey=previous?a.keyOf(previous):null;
     const W = this.width, H = this.height;
     buf.fillRect(0, 0, W, H, a.pal.bg);
@@ -1834,15 +1843,19 @@ export class Screen extends Renderable {
       text(buf, x, r.y, fit(line, r.w - x), p.color("prompt"));
       return;
     }
+    const tooSmall=a.message===TINY_COMPOSER_HINT;
     const failed = [...a.ws.extensions.values()].filter((s) => s?.status === "failed").length;
     const notes: [string, string, () => void][] = [];
     if (a.ws.safeMode) notes.push(["safe mode", "warn", () => a.clientCommand("client.safe_mode", {}, {})]);
-    if (failed) notes.push([`${failed} failed · recover`, "error", () => { a.overlay = { kind: "prefix", sel: 0 }; }]);
-    if (a.ws.backendNotice) notes.push([a.ws.backendNotice, "warn", () => a.clientCommand("client.safe_mode", {}, {})]);
+    if (!tooSmall&&failed) notes.push([`${failed} failed · recover`, "error", () => { a.overlay = { kind: "prefix", sel: 0 }; }]);
+    if (!tooSmall&&a.ws.backendNotice) notes.push([a.ws.backendNotice, "warn", () => a.clientCommand("client.safe_mode", {}, {})]);
     for (const [label, style, act] of notes) {
       text(buf, x, r.y, fit(label, r.w - x), p.color(style));
       a.hits.push({ rect: { x, y: r.y, w: width(label), h: 1 }, act });
       x += width(label) + 2;
+    }
+    if(tooSmall) {
+      text(buf,x,r.y,fit(TINY_COMPOSER_HINT,Math.max(0,r.w-x)),p.color("warn"));return;
     }
     if(a.inputWarning) {
       text(buf,x,r.y,fit(a.inputWarning,Math.max(0,r.w-x)),p.color("warn"));
@@ -1978,12 +1991,22 @@ function paintStatus(a:App,buf:OptimizedBuffer,x:number,y:number,w:number,badge:
 
 /** A panel: page bar, pinned toolbar, rows with selection and scrolling, descriptions, badges, chips, toggles. */
 function drawPanel(a: App, buf: OptimizedBuffer, area: Rect, key: string, view: string, focused: boolean) {
+  a.paintedTinyComposers.delete(key);
   const value=a.effectiveValue(key,view),leaf=a.leaves.find(l=>a.keyOf(l)===key);
   if((leaf?.stackId||adaptive.isCompact(value))&&(area.h<6||area.w<12)&&m.declaredComposers(value,FEATURES).rows.size) {
-    text(buf,area.x,area.y,fit("Zoom this occurrence / Resize body / Enlarge window",area.w),a.pal.color("warn"));
-    if(area.h>1)text(buf,area.x,area.y+1,fit("Draft retained · read-only",area.w),a.pal.color("dim"));return;
+    drawTooSmall(a,buf,area,key);return;
   }
   drawValue(a, buf, area, key, value, focused);
+}
+function drawTooSmall(a:App,buf:OptimizedBuffer,area:Rect,key:string) {
+  a.paintedTinyComposers.add(key);
+  if(area.h>0)text(buf,area.x,area.y,fit(TINY_COMPOSER_HINT,area.w),a.pal.color("warn"));
+  if(area.h>1&&area.w>0) {
+    const label=fit(area.w>=6?"[Zoom]":"Zoom",area.w);
+    text(buf,area.x,area.y+1,label,a.pal.color("control"));
+    a.hits.push({rect:{x:area.x,y:area.y+1,w:width(label),h:1},act:()=>a.clientCommand("client.zoom",{panel:key.replace(/#detail$/,""),enabled:true},{})});
+  }
+  if(area.h>2)text(buf,area.x,area.y+2,fit("Draft retained · read-only",area.w),a.pal.color("dim"));
 }
 
 /** A pane's rows with its own page, filter, expansion, facets and sort. */
@@ -2007,6 +2030,7 @@ export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string,
   }
 }
 function drawValueInner(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
+  a.paintedTinyComposers.delete(key);
   const occurrence=a.leaves.find(l=>a.keyOf(l)===key.replace(/#detail$/,""));
   if(value.adaptive||value.presentation)value=adaptive.project(value,area.h,area.w,occurrence?.profiles??[],k=>a.ws.entries.get(k),FEATURES).value;
   a.paintedPanels.set(key,{area:{...area},owner:key.endsWith("#detail")?a.state(key.slice(0,-7)).detailFor:null,value,token:a.leaves.find(leaf=>a.keyOf(leaf)===key)?.paintToken??a.inputToken({view:a.viewForKey(key),key})});
@@ -2019,9 +2043,7 @@ function drawValueInner(a: App, buf: OptimizedBuffer, area: Rect, key: string, v
   }
   const st = a.state(key);
   if(adaptive.isCompact(value)&&(area.h<6||area.w<12)&&m.declaredComposers(value,FEATURES).rows.size) {
-    a.rowSurfaces.delete(key);a.listed.delete(key);
-    if(area.h>0)text(buf,area.x,area.y,fit("Zoom this occurrence / Enlarge window",area.w),p.color("warn"));
-    if(area.h>1)text(buf,area.x,area.y+1,fit("Draft retained · read-only",area.w),p.color("dim"));return;
+    a.rowSurfaces.delete(key);a.listed.delete(key);drawTooSmall(a,buf,area,key);return;
   }
   let y = area.y;
   if (Array.isArray(value.pages) && value.pages.length) {
@@ -2445,7 +2467,7 @@ function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected:
   const editing = focused && !c.blocked();
   if(it._compact_composer) {
     const {layout,rows,textWidth,hint,editorRows}=compactComposerLayout(it,r.w,c),height=Math.min(r.h,rows+(c.status()?1:0)),first=layout.firstVisible(editorRows);
-    if(r.w<12||r.h<rows){if(r.h>0)text(buf,r.x,r.y,fit("Zoom to edit · draft retained",r.w),p.color("warn"));return Math.max(0,height);}
+    if(r.w<12||r.h<rows){if(r.h>0)text(buf,r.x,r.y,fit(TINY_COMPOSER_HINT,r.w),p.color("warn"));return Math.max(0,height);}
     buf.fillRect(r.x,r.y,r.w,rows,p.color("surface"));
     const empty=c.editor.text.length===0;
     for(let dy=0;dy<rows;dy++) {
