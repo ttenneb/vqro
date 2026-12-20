@@ -55,7 +55,15 @@ No input is replayed and no model call is made on start.
 
 The pass reserves `runtime:session` before dispatching `<runtime>.restore {view,record}`. Launchers
 validate the supplied record against its durable entry, return `resumed` with new resource/host
-IDs or `could_not_resume` with a reason, and never silently switch account. The generic extension
+IDs or `could_not_resume` with a reason, and never silently switch account. Several recorded views of
+that exact original agent are aliases, not new native work: after one confirmed restore, the pass uses
+its existing protected identity receipt to bind every matching recorded alias to the same new endpoint,
+without a second resume, pause or membership re-key. Matching requires original resource plus session,
+runtime and recorded launch selection, and a fresh live target observation. Session id alone is never
+alias evidence. A newer public view binding wins; missing/ambiguous identity evidence leaves that
+view's explicit reserved-session card in place. Each alias handoff is fenced before effect; an uncertain
+bind is reported with that view's name and is not replayed after extension restart.
+The generic extension
 command `agents.bind {view,resource}` binds an existing agents-owned panel to a live agent without
 opening a tab, changing layouts, launching, sending input or opening gates. Optional `expect`
 compares the persisted view version and returns the committed `version`; a conflicting bind is

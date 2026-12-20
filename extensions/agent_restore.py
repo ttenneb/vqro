@@ -1834,12 +1834,74 @@ class Restore:
         else:
             self.ext.notify('Terminal resume unconfirmed; observed terminal preserved, no automatic replay.', 'warn')
 
+    def finish_agent_binding(self, view, rec, claim, source, pause=None):
+        """Adopt one presentation only; no runtime launch or gate admission."""
+        self.binding_snapshot(view, rec, claim['version'])
+        self.ext.publish(view, None)  # release BEFORE agents.bind synchronously publishes
+        try:
+            self.ext.invoke('agents.bind', {'view': view, 'resource': rec['resource'], 'expect': claim['version'],
+                                           'notice_items': self.notice_items(view)})
+        except VqroError as error:
+            if error.kind == 'conflict':
+                raise ViewSuperseded() from error
+            raise
+        self.cards.discard(view)
+        self.menu(view, True)
+        self.attempts.put(view, {'epoch': self.ext.epoch, 'resource': rec['resource'],
+            'source': source, 'pause_receipt': (pause or {}).get('receipt'),
+            'session': (rec.get('session') or {}).get('id'), 'reason': 'restart', 'state': 'resumed'})
+
+    def restore_alias(self, view, rec, record_version, binding, plan):
+        """Reuse this exact original agent's protected restore receipt, never just a shared session id."""
+        if not restart_candidate(rec, self.ext.resources):
+            return False
+        self.attempts.refresh('membership')
+        matches = [(rid, claim) for rid, claim in self.restored_claims().items()
+                   if claim.get('source') == rec.get('resource')
+                   and claim.get('session') == mapping(rec.get('session')).get('id')]
+        if len(matches) != 1:
+            return False  # the ordinary reserved-session card explains why this view stays put
+        rid, identity = matches[0]
+        canonical = self.ext.vqro.call('workspace.get', {'key': PREFIX + identity['view']})
+        current = mapping((canonical or {}).get('value'))
+        if current.get('resource') != rid or any(current.get(key) != rec.get(key)
+                for key in ('runtime', 'principal', 'configuration', 'account', 'testing_enabled')):
+            return False
+        rows = self.ext.vqro.call('resource.list', {}).get('resources', [])
+        resources = {row['id']: row for row in rows}
+        target = resources.get(rid, {})
+        if (self.ext.epoch != plan['epoch'] or not restart_candidate(rec, resources)
+                or target.get('kind') != 'agent' or target.get('available') is not True
+                or target.get('state') != 'live' or session(target).get('id') != identity['session']):
+            return False
+        # The alias shares the existing pause/identity receipt. It neither re-pauses nor
+        # rekeys membership and cannot reserve or launch another native instance.
+        claim = self.notice(view, rec, 'Binding recorded alias to restored agent ' + rid + '; no new native resume.', binding['version'])
+        self.attempts.put(view, {'epoch': plan['epoch'], 'source': rec['resource'], 'resource': rid,
+            'session': identity['session'], 'state': 'alias_binding',
+            'reason': 'Alias binding unconfirmed; no automatic replay.', 'binding_version': claim['version']})
+        original = rec
+        try:
+            rec, claim = self.commit_binding(view, rec, record_version, claim, {'resource': rid, 'host': target.get('host')})
+            self.finish_agent_binding(view, rec, claim, original['resource'], {'receipt': identity.get('pause_receipt')})
+        except ViewSuperseded:
+            raise
+        except VqroError as error:
+            self.ext.notify('Restore alias ' + label(view, 128) + ' to ' + rid + ' unconfirmed (' + error.kind
+                            + '); inspect this view; no automatic replay.', 'warn')
+        return True
+
     def restore_view(self, view, rec, record_version, binding, plan, reserved, selected=False, retry_token=None):
             if self.defer_original_restore(view, rec):
                 reserved.add(restore_key(rec))
                 return  # fresh-live original overrides a stale/missing event cache, across epochs
             prior = self.attempts.get(view)
             key = restore_key(rec)
+            if mapping(prior).get('state') == 'alias_binding':
+                return  # uncertain presentation handoff is not replayed, including after extension restart
+            if self.restore_alias(view, rec, record_version, binding, plan):
+                reserved.add(key)
+                return
             retrying = bool(selected and retry_token and mapping(prior).get('state') == 'retry_ready'
                             and prior.get('retry_token') == retry_token)
             if prior and prior.get('retry_token') and prior.get('state') not in ('blocked_elsewhere', 'retry_ready', 'resumed', 'unpaused'):
@@ -1933,22 +1995,7 @@ class Restore:
                         'reason': 'paused for restart; pause could not be recorded'})
                     self.remember_restore(view, original, rec)
                     return
-                # Live content has a single author. Release BEFORE agents.bind
-                # synchronously publishes, never after it has claimed the view.
-                self.binding_snapshot(view, rec, claim['version'])
-                self.ext.publish(view, None)
-                try:
-                    self.ext.invoke('agents.bind', {'view': view, 'resource': result['resource'], 'expect': claim['version'],
-                                                   'notice_items': self.notice_items(view)})
-                except VqroError as error:
-                    if error.kind == 'conflict':
-                        raise ViewSuperseded() from error
-                    raise
-                self.cards.discard(view)
-                self.menu(view, True)
-                self.attempts.put(view, {'epoch': plan['epoch'], 'resource': result['resource'],
-                    'source': original['resource'], 'pause_receipt': (pause or {}).get('receipt'),
-                    'session': (rec.get('session') or {}).get('id'), 'reason': 'restart', 'state': 'resumed'})
+                self.finish_agent_binding(view, rec, claim, original['resource'], pause)
                 self.remember_restore(view, original, rec, pause)
                 self.cleanup(original)
             except ViewSuperseded:
