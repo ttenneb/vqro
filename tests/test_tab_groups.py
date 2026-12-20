@@ -101,7 +101,7 @@ class TabGroups(unittest.TestCase):
         destination = root["tabs"][0]["node"]
         self.assertEqual([t["title"] for t in destination["tabs"]], ["dest", "one"])
         self.assertEqual((root["active"], destination["active"]), (0, 1))
-        self.assertEqual(result["client"]["focus"], {"view": "one"})
+        self.assertEqual(result["client"]["focus"], {"view": "one", "occurrence": {"entries": [], "view": "one"}})
         self.assertEqual(len(self.core.transactions), 1)
         ops = self.core.transactions[0][1]
         self.assertEqual([(o["key"], o["expect"]) for o in ops], [("layout/main", 1)])
@@ -270,7 +270,7 @@ class TabGroups(unittest.TestCase):
         args = self.move_args()
         del args["context"]["view"]  # Tab-menu contexts do not contain a focused pane identity.
         result = self.invoke("tabs.move_to_group", args)
-        self.assertEqual(result["client"]["focus"], {"view": "one"})
+        self.assertEqual(result["client"]["focus"], {"view": "one", "occurrence": {"entries": [], "view": "one"}})
         self.assertEqual(self.root()["tabs"][0]["node"]["tabs"][-1]["node"], moving)
         self.no_effects()
 

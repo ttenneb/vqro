@@ -25,7 +25,7 @@ class EventClient(Client):
         self.events = threading.Condition()
         self.revision = 0
         super().__init__(endpoint)
-        self.call("events.subscribe", {"types": ["entries", "command", "view"]})
+        self.call("events.subscribe", {"types": ["entries", "command"]})
 
     def read(self):
         for wire in self.reader:
@@ -114,7 +114,12 @@ def main():
             resources = client.call("resource.list")["resources"]
 
             ctx = context("source", tab_path=[])
-            client.run("tabs.convert_to_stack", context=ctx)
+            history = client.call("workspace.history", {"limit": 1})
+            popup = client.run("tabs.migrate_to_stack")["client"]["popup"]["view"]
+            assert client.call("workspace.history", {"limit": 1}) == history
+            rows = client.call("workspace.snapshot")["live"][popup]["items"]
+            row = next(r for r in rows if r.get("args", {}).get("_conversion_target") == ctx)
+            client.run(row["command"], **dict(row["args"], context=context("dest", stack_path=[], stack_id="destination")))
             converted = value("source")
             assert converted["presentation"] == "stack" and converted["active"] == 1
             assert [e["node"] for e in converted["tabs"]] == [e["node"] for e in source["tabs"]]
@@ -136,9 +141,12 @@ def main():
                        destination_version=entry("dest")["version"])
             assert value("dest")["tabs"][-1] == converted["tabs"][0]
             undo_exact({"source": converted, "dest": dest}, ["layout/source", "layout/dest"])
-            client.run("tabs.move_stack_child", context=context("source", stack_path=[], stack_id=converted["id"],
-                       stack_entry_id=converted["tabs"][0]["id"]), destination="source", destination_path=[1],
-                       destination_version=entry("source")["version"])
+            moved = client.run("tabs.move_stack_child", context=context("source", stack_path=[], stack_id=converted["id"],
+                       stack_entry_id=converted["tabs"][0]["id"], view="a", occurrence={"view": "a", "entries": [
+                           {"stack_id": converted["id"], "stack_entry_id": converted["tabs"][0]["id"]}]}),
+                       destination="source", destination_path=[1], destination_version=entry("source")["version"])
+            assert moved["client"]["focus"] == {"view": "a", "occurrence": {"view": "a", "entries": [
+                {"stack_id": converted["id"], "stack_entry_id": converted["tabs"][1]["id"]}]}}
             shifted = value("source")
             assert shifted["tabs"][0]["node"]["tabs"][-1] == converted["tabs"][0]
             undo_exact({"source": converted}, ["layout/source"])

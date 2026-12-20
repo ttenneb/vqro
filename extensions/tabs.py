@@ -12,7 +12,7 @@ from vqro_ext import Extension, VqroError, first_tabs, is_stack, select_occurren
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
-from tab_stacks import convert, migration_picker, stack_entry, stack_target, walk as layout_nodes
+from tab_stacks import convert, migration_picker, moved_focus, stack_entry, stack_target, walk as layout_nodes
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
 
@@ -586,10 +586,10 @@ def move_between(args, *, strict=False, stack_source=False):
                              "items": items or [{"text": "No other layouts. Open another workspace first.", "style": "dim"}]})
         return {"client": {"popup": {"view": picker, "width": 64}}}
 
-    destination_views = []
+    focus_reply = None
 
     def attempt():
-        nonlocal destination_views
+        nonlocal focus_reply
         # Capture values AND versions under one cache lock. Never stamp an old tree with a new version.
         with ext.cache_lock:
             source = copy.deepcopy(ext.value(key))
@@ -631,7 +631,12 @@ def move_between(args, *, strict=False, stack_source=False):
         ops = [{"op": "set", "key": key, "value": source, "expect": source_version}]
         if not same_layout:
             ops.append({"op": "set", "key": destination_key, "value": dest, "expect": dest_version})
-        destination_views = views_in(dest)
+        if same_layout:
+            moved_node = selected if moving_group else selected["node"]
+            focus = ctx.get("view") or (None if stack_source else selected_view(moved_node))
+            if focus:
+                focus_reply = moved_focus(root, moved_path, dest, path_to(dest, moved["node"]),
+                                          focus, ctx.get("occurrence"))
         return ext.apply(ops, "tabs: move to workspace")
 
     try:
@@ -641,11 +646,8 @@ def move_between(args, *, strict=False, stack_source=False):
             raise VqroError(f"Move conflicted ({error}); nothing moved; select the tab and destination again", "conflict") from error
         raise  # Unknown/durability outcomes are NOT proof of no move and must never be replayed.
     client = {"close": True} if args.get("close") else {}
-    if same_layout:
-        moved_node = selected if moving_group else selected["node"]
-        focus = ctx.get("view") or selected_view(moved_node)
-        if focus in views_in(moved_node) and destination_views.count(focus) == 1:
-            client["focus"] = {"view": focus}  # Never retarget a repeated view's other occurrence.
+    if focus_reply:
+        client["focus"] = focus_reply
     return dict(result or {}, client=client) if client else result
 
 

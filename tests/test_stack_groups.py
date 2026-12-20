@@ -213,6 +213,24 @@ class StackGroups(unittest.TestCase):
         self.assertNotIn("focus", result.get("client", {}))
         self.no_effects()
 
+    def test_repeated_views_in_distinct_entries_focus_only_the_moved_occurrence(self):
+        nested = stack("destination", tab("one"))
+        self.set_root(stack("source", tab("one"), tab("destination", nested)))
+        result = self.invoke("tabs.move_stack_child", self.context(stack_path=[], stack_id="source", stack_entry_id="entry-0", view="one"),
+                             destination="main", destination_path=[1], destination_version=self.core.version("layout/main"))
+        moved = self.root()["tabs"][0]["node"]["tabs"][-1]
+        self.assertEqual(result["client"]["focus"], {"view": "one", "occurrence": {"view": "one", "entries": [
+            {"stack_id": "source", "stack_entry_id": "entry-1"},
+            {"stack_id": "destination", "stack_entry_id": moved["id"]}]}})
+        self.no_effects()
+
+    def test_structural_stack_title_does_not_invent_a_first_descendant_focus(self):
+        self.set_root(stack("s", tab("moving", group(tab("one"))), tab("destination", group(tab("dest")))))
+        result = self.invoke("tabs.move_stack_child", self.context(stack_path=[], stack_id="s", stack_entry_id="entry-0"),
+                             destination="main", destination_path=[1], destination_version=self.core.version("layout/main"))
+        self.assertNotIn("focus", result.get("client", {}))
+        self.no_effects()
+
     def test_conversion_preserves_existing_ids_and_rekeys_only_duplicates(self):
         root = copy.deepcopy(self.original)
         root.update(id="container", title="Named")

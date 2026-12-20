@@ -80,6 +80,21 @@ def convert(ext, args, *, to_stack):
     return dict(result or {}, client={"close": True})
 
 
+def moved_focus(before, old_path, after, new_path, view, occurrence=None):
+    """Transfer focus only when both the source leaf and resulting selector are unambiguous."""
+    from vqro_ext import layout_occurrences
+    sources = [c for c in layout_occurrences(before, view) if c["path"][:len(old_path)] == old_path
+               and (occurrence is None or c["occurrence"] == occurrence)]
+    if len(sources) != 1:
+        return None
+    path = new_path + sources[0]["path"][len(old_path):]
+    destinations = layout_occurrences(after, view)
+    target = next((c for c in destinations if c["path"] == path), None)
+    if target and sum(c["occurrence"] == target["occurrence"] for c in destinations) == 1:
+        return {"view": view, "occurrence": target["occurrence"]}
+    return None
+
+
 def walk(node):
     yield node
     for child in node.get("children", []):

@@ -111,8 +111,11 @@ An explicit move accepts `destination`, `destination_version`, `destination_path
 `tabs.move_to_group`. Both source and destination are fenced; stale selections, self/descendant moves
 and CAS conflicts refuse without retry. A moved entry keeps all metadata; only a missing/colliding
 entry ID at a Stack destination is assigned a new container-local ID. Empty sources use the existing
-recovery view, never a new shell. One Undo restores both exact trees/IDs. Legacy tab close/cleanup
-does not delete Stack children; use explicitly named Stack removal/stop actions instead.
+recovery view, never a new shell. One Undo restores both exact trees/IDs. Same-layout focus replies
+carry the resulting `occurrence:{entries:[{stack_id,stack_entry_id},…],view}` selector, not just a
+view ID. A structural Stack title with no focused leaf never invents a first descendant. If a selector
+still matches several leaves within the moved subtree, no focus request is emitted. Legacy tab
+close/cleanup does not delete Stack children; use explicitly named Stack removal/stop actions instead.
 
 Checks: `tests/test_stack_groups.py` covers conversion, migration and Stack moves; real core history/
 Undo is checked by `tests/e2e_stack_groups.py`. `tests/test_tab_groups.py` covers the registered examples, deep index shifts, source/target
