@@ -476,6 +476,15 @@ class RestartContinuityTests(unittest.TestCase):
         result = self.command('notice.restart.cancel', self.fresh(reservation=reservation), 'extension:pi')
         self.assertEqual(result['state'], 'cancelled')
         self.assertFalse(any(key.startswith('restart-sources/') for key in self.service.engine.store.view()))
+        intent = self.command('notice.restart.prepare', self.fresh(source='r2', attempt='no-reservation', launcher='pi'),
+                              'p:owner', 'client:boot:owner')['intent']
+        result = self.command('notice.restart.cancel', self.fresh(intent=intent), 'extension:pi')
+        self.assertEqual(result['state'], 'cancelled')
+        for _ in range(8):
+            self.service.engine.lifecycle_sweep()
+        finals = [row['value'] for key, row in self.service.engine.store.view().items()
+                  if key.startswith(('restart-intents/', 'restart-reservations/'))]
+        self.assertLessEqual(len(finals), 64)
 
     def test_owner_cannot_fabricate_immediate_launcher_spawn_witness(self):
         self.launch()

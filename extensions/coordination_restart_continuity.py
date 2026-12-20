@@ -8,6 +8,7 @@ import copy
 
 from coordination_engine import digest, nonce
 from coordination_policy import PolicyError
+from coordination_store import PAGE_ITEMS
 from coordination_launch_notices import binding, pin, text, fail
 
 INTENTS = 'restart-intents/'
@@ -95,7 +96,7 @@ class RestartContinuity:
                       final_order=value.get('final_order', order))
         return result
 
-    def reclaim(self, work, resources=None, providers=None, budget=64):
+    def reclaim(self, work, resources=None, providers=None, budget=PAGE_ITEMS):
         """Bound cancelled audit; retire only unreferenced, positively ended leaves.
 
         No clock/TTL is evidence. A live successor, downstream association,
@@ -518,7 +519,8 @@ class RestartContinuity:
                     fail('conflict', 'intent is consumed; inspect its reservation instead')
                 order = max((value['version'] for value in work.rows.values()), default=0) + 1
                 work.put(INTENTS + row['intent'], self.compact_cancelled(row, order))
-                self.reclaim(work)
+                # _mutate adds its result bucket and meta AFTER this callback.
+                self.reclaim(work, budget=PAGE_ITEMS - 2)
                 return {'state': 'cancelled', 'intent': row['intent']}
             return self.engine._mutate('coord.notice.restart.cancel', args, context, cancel_intent, control=True)
         self._exact(args, ('op', 'reservation'), ('no_effect',))
@@ -538,6 +540,8 @@ class RestartContinuity:
             intent = work.get(INTENTS + row['intent'])
             if intent:
                 work.put(INTENTS + row['intent'], self.compact_cancelled(dict(intent, reservation=row['reservation']), order))
-            self.reclaim(work)
+            # Cleanup may spend only the enclosing transaction's remaining
+            # capacity; the existing separate sweep drains historical backlog.
+            self.reclaim(work, budget=PAGE_ITEMS - 2)
             return {'state': 'cancelled', 'reservation': row['reservation']}
         return self.engine._mutate('coord.notice.restart.cancel', args, context, write, control=True)
