@@ -417,6 +417,57 @@ class Bulk(unittest.TestCase):
             move.assert_not_called()
             pending.assert_not_called()
 
+    def test_initial_startup_failure_is_visible_under_details(self):
+        plan = self.flow.prepare({'resource': 'r1'})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        row.update(state='pending', stopped=True, finish_host='new-host',
+                   startup={'state': 'ended', 'notice': 'Pi restart agent not ready (host ended).'})
+        self.flow.report({'job': plan['job'], 'details': True})
+        self.assertIn('host ended', str(self.ext.live['agents-restart-details']))
+
+    def test_uncertain_binding_is_not_reported_as_a_changed_pane(self):
+        plan = self.flow.prepare({'resource': 'r1'})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        row.update(state='failed', stopped=True, resumed=True, bound=False,
+                   binding_attempted=True, reason='binding reply lost', error='timeout')
+        self.flow.report({'job': plan['job']})
+        text = str(self.ext.live['agents-restart-report'])
+        self.assertNotIn('original pane changed', text)
+        self.assertIn('unconfirmed', text)
+
+    def test_stale_pending_finish_reply_cannot_overwrite_completed_recovery(self):
+        plan = self.flow.prepare({'resource': 'r1'})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        row.update(state='pending', finish_host='observed-host', inbox={'source': 'r1'})
+        pending_read, completed = threading.Event(), threading.Event()
+        original = self.ext.call
+        def call(method, args):
+            if method != 'command.invoke':
+                return original(method, args)
+            if threading.current_thread().name == 'pending-finish':
+                pending_read.set()
+                self.assertTrue(completed.wait(2))
+                return {'state': 'pending', 'finish_host': 'observed-host', 'resumed': False, 'bound': False}
+            self.assertTrue(pending_read.wait(2))
+            return {'state': 'restarted', 'resumed': True, 'bound': True, 'agent': 'r9'}
+        self.ext.call = call
+        errors = []
+        def run_pending():
+            try:
+                self.flow.finish({'job': plan['job'], 'resource': 'r1'})
+            except Exception as error:
+                errors.append(error)
+        thread = threading.Thread(target=run_pending, name='pending-finish')
+        with patch.object(self.flow, 'after_resume', side_effect=lambda _row, result, _binding: result):
+            thread.start()
+            self.flow.finish({'job': plan['job'], 'resource': 'r1'})
+            completed.set()
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(row['state'], 'restarted')
+        self.assertNotIn('finish_host', row)
+
     def test_pending_report_is_short_and_details_keep_diagnostics(self):
         plan = self.flow.prepare({'resource': 'r1'})
         row = self.flow.jobs[plan['job']]['agents'][0]

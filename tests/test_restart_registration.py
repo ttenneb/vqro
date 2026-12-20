@@ -88,6 +88,37 @@ class RestartRegistration(unittest.TestCase):
         self.assertEqual(result['state'], 'restarted')
         self.pi.initialize_request_route.assert_not_called()
 
+    def test_terminal_shared_launch_finishes_with_no_impossible_retry(self):
+        self.pending_with_adopted_replacement()
+        from agent_launch_wait import Launches
+        driver = Launches(self.ext)
+        self.ext.resources['new-host']['state'] = 'finished'
+        self.ext.resources['new']['data']['agent']['lifecycle'] = 'ended'
+        record = {'host': copy.deepcopy(self.ext.resources['new-host']), 'principal': 'owner',
+                  'initiator': 'owner', 'stage': 'retired', 'terminal': 'ended'}
+        with driver.changed:
+            driver._archive(record, {'host': 'new-host', 'ready': False, 'state': 'ended',
+                'notice': 'Host new-host ended; setup was not replayed.'})
+        self.ext._agent_launches = driver
+        result = self.flow.finish({'host': 'new-host'})
+        self.assertNotEqual(result['state'], 'pending')
+        self.assertNotIn('finish_host', result)
+        self.assertNotIn('new-host', self.flow.pending)
+        self.assertIn('saved conversation', result['reason'])
+
+    def test_initial_terminal_startup_never_installs_a_finish_plan(self):
+        for state in ('ended', 'replaced', 'lost', 'ambiguous'):
+            with self.subTest(state=state):
+                self.setUp()
+                reply = {'outcome': 'observed', 'host': 'new-host', 'ready': False, 'state': state,
+                         'notice': 'Original startup diagnostic: ' + state}
+                with patch('pi_restart.launch', return_value=reply):
+                    result = self.flow.restart({'ticket': self.prepare()['ticket']})
+                self.assertNotEqual(result['state'], 'pending')
+                self.assertNotIn('finish_host', result)
+                self.assertFalse(self.flow.pending)
+                self.assertEqual(result['startup']['notice'], reply['notice'])
+
     def test_uncertain_binding_write_is_not_reoffered_as_readback_recovery(self):
         self.pending_with_adopted_replacement()
         apply = self.ext.apply
