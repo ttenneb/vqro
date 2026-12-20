@@ -634,6 +634,22 @@ test("O4 structural child titles never imply Zoom of a first descendant",async()
   expect(a.zoomed).toBe(a.keyOf(out[1]));
 });
 
+test("O6 double-prefix forwards once to the visible terminal occurrence, never a duplicate or hidden target",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const root={presentation:"stack",id:"s",title:"Stack",tabs:["a","b"].map(id=>({id,title:id,size:{cells:6},node:{view:"t"}}))};
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/t",{kind:"terminal",resource:"r"});a.ws.resources.set("r",{state:"live",available:true});
+  const paint=()=>{const out:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:40,h:30},[],out);a.leaves=out;a.settleNavigation();};paint();
+  const calls:any[]=[],terms:any[]=[];a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
+  a.leaves.forEach((leaf,i)=>{const term={view:a.keyOf(leaf),resource:"r",stream:100+i,generation:0,resizing:false,inputBlocked:null,attaching:false,size:[40,6],queue:Promise.resolve(),r:{getScroll:()=>({offset:0}),encodeKey:()=>new Uint8Array([7])}};terms.push(term);(a.terminals as any).terms.set(term.view,term);});
+  const prefix={name:"g",sequence:"\u0007",ctrl:true,meta:false,shift:false} as any;
+  a.focus=1;a.onKey(prefix);expect(a.overlay?.kind).toBe("prefix");expect(calls).toEqual([]);a.onKey(prefix);await terms[1].queue;
+  expect(calls.map(call=>call[1].stream)).toEqual([101]);expect(calls[0][1].data).toBe("Bw==");
+  const leaf=a.leaves[1];leaf.clip={x:0,y:leaf.title!.y+1,w:40,h:20};
+  a.onKey(prefix);expect(a.overlay?.kind).toBe("prefix");a.onKey(prefix);await terms[1].queue;expect(calls.length).toBe(1);
+  for(let frame=0;frame<3;frame++)paint();expect(calls.length).toBe(1);
+  a.focus=0;a.onKey(prefix);a.onKey(prefix);await terms[0].queue;expect(calls.map(call=>call[1].stream)).toEqual([101,100]);
+});
+
 test("split renderer applies fixed-cell geometry on both axes", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");

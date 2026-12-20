@@ -937,7 +937,7 @@ export class App {
         if (name === this.prefix()) {  // twice: to the program
           this.overlay = null;
           const leaf = this.leaves[this.focus];
-          if (leaf && this.viewKind(leaf.view) === "terminal") this.terminals.key(leaf.view, k);
+          if (leaf && this.viewKind(leaf.view) === "terminal"&&this.guardInput(leaf)) this.terminals.key(this.keyOf(leaf), k);
           return;
         }
         const b = this.ws.bindingFor(name, this.ctxLeaf(this.focus));
