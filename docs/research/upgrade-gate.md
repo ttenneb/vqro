@@ -51,10 +51,15 @@ Named checks cover:
 - no panel-item validation errors and no owned surviving processes.
 
 Receipts record the harness hash, resolved source pins, installed core/bridge hashes, timings and named checks.
-Screens, build/install logs and core/extension logs remain beside the receipt. All private installs, worktrees
-and processes are removed on success or failure. Child environments are constructed explicitly, without inherited
-Herdr identity, credentials or endpoints; HOME, state, config, runtime directory and backend endpoint are private.
-Cargo uses preexisting toolchain/dependency caches offline. The script refuses builds below 30 GiB free.
+Screens, build/install logs and core/extension logs remain beside the receipt. Native-stop errors cannot skip
+owned-process signaling/reaping, other worktree removals or directory unfreezing; teardown errors fail the cleanup
+receipt, and final receipt writing is attempted even when cleanup raises. Child environments are constructed
+explicitly, without inherited Herdr identity, credentials or endpoints; HOME, state, config, runtime directory and
+backend endpoint are private. Cargo uses preexisting toolchain/dependency caches offline.
+
+Private temporary children default to the checkout's ignored `.run/`. `VQRO_UPGRADE_SCRATCH` explicitly selects
+another root (including a shorter endpoint path); only this setting is forwarded by the gate/supervisor. The
+30 GiB free-space guard applies to whichever root is selected, and endpoint-length guards still apply.
 
 ## Shared-target freshness
 

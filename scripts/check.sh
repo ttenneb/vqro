@@ -488,6 +488,7 @@ if [ "$MODE" = full ]; then
   # Real base/candidate release builds share this target; drain sibling suites first.
   step e2e-upgrade "${CARGO[@]}" VQRO_UPGRADE_BASE="${VQRO_UPGRADE_BASE:-}" \
     VQRO_UPGRADE_OPENTUI_MODULES="${VQRO_UPGRADE_OPENTUI_MODULES:-}" \
+    VQRO_UPGRADE_SCRATCH="${VQRO_UPGRADE_SCRATCH:-}" \
     python3 tests/e2e_upgrade.py --target "$TARGET" --receipt "$LOGS/upgrade-receipt.json"
   step e2e-providers "${CLEAN[@]}" python3 tests/e2e_providers.py "$TARGET"
   step e2e-rex "${CLEAN[@]}" python3 tests/e2e_rex.py "$TARGET"  # optional: SKIP without /usr/bin/rex

@@ -89,6 +89,13 @@ def wait(predicate, timeout=30):
     raise AssertionError(f'fact did not settle within {timeout}s; last error: {last}')
 
 
+def scratch_root():
+    root = Path(os.environ.get('VQRO_UPGRADE_SCRATCH') or REPO / '.run').resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    assert shutil.disk_usage(root).free >= 30 * 1024**3, 'less than 30 GiB free; refusing upgrade release builds'
+    return root
+
+
 def settings_preserved(current, original):
     """Additive profile adoption is allowed; changing a user's existing values is not."""
     if not all(current.get(key) == value for key, value in original.items()):
@@ -433,39 +440,103 @@ class Upgrade:
                    not re.search(r'every panel item|panel item.*(?:invalid|needs)|invalid.*panel item', text, re.I))
 
     def cleanup(self):
-        self.tmux('kill-server', check=False)
-        recorded = owned_processes(self.root)
-        try:
-            self.call('core.shutdown')
-        except (OSError, RuntimeError):
-            pass
-        if Path(self.env['HC_SOCKET']).exists():
-            subprocess.run([self.tools['hc'], 'server', 'stop'], env=self.env, capture_output=True, timeout=15)
-        # Installer-started detached cores/bridges are scoped by private root + birth identity.
-        for sig in (signal.SIGTERM, signal.SIGKILL):
+        errors, recorded = [], {}
+
+        def attempt(stage, action):
+            # Teardown must finish even if a native stop times out or cleanup itself
+            # is interrupted. Preserve every error as a failed cleanup receipt.
+            try:
+                return action()
+            except BaseException as error:
+                errors.append({'stage': stage, 'error': repr(error)})
+                return None
+
+        def observe():
             recorded.update(owned_processes(self.root))
-            for pid, row in recorded.items():
-                if identity(pid) == row['start']:
-                    try:
-                        os.kill(int(pid), sig)
-                    except ProcessLookupError:
-                        pass
+
+        attempt('initial ownership scan', observe)
+        attempt('tmux stop', lambda: self.tmux('kill-server', check=False))
+
+        def stop_core():
+            try:
+                self.call('core.shutdown')
+            except (FileNotFoundError, ConnectionRefusedError):
+                pass  # A failed install need not have started a core.
+        attempt('core stop', stop_core)
+        if Path(self.env['HC_SOCKET']).exists():
+            attempt('backend stop', lambda: subprocess.run([self.tools['hc'], 'server', 'stop'],
+                    env=self.env, capture_output=True, check=True, timeout=15))
+
+        def stop_pid(pid, birth, sig):
+            if identity(pid) == birth:
+                try:
+                    os.kill(int(pid), sig)
+                except ProcessLookupError:
+                    pass
+
+        def stop_child_group(process, sig):
+            row = recorded.get(str(process.pid))
+            if row and process.poll() is None and identity(process.pid) == row['start']:
+                try:
+                    # Only our still-live, birth-verified session leaders authorize
+                    # group signals. Never signal a recycled completed-child pgid.
+                    if os.getpgid(process.pid) == process.pid:
+                        os.killpg(process.pid, sig)
+                except ProcessLookupError:
+                    pass
+
+        def await_owned_exit():
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline and any(identity(pid) == row['start'] for pid, row in recorded.items()):
                 time.sleep(.05)
+
+        # These stages are unconditional: native stop, scans, signals, each reap,
+        # every worktree removal and directory unfreezing cannot skip one another.
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            attempt('ownership scan', observe)
+            for process in self.children:
+                attempt('owned child group signal', lambda p=process: stop_child_group(p, sig))
+            for pid, row in recorded.items():
+                attempt('owned process signal', lambda p=pid, b=row['start']: stop_pid(p, b, sig))
+            attempt('owned process exit observation', await_owned_exit)
         for process in self.children:
             try:
                 process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=3)
-        self.check('cleanup: no owned processes survive', not owned_processes(self.root))
+            except BaseException as error:
+                errors.append({'stage': 'child reap', 'error': repr(error)})
+                attempt('child kill', process.kill)
+                attempt('child final reap', lambda p=process: p.wait(timeout=3))
+        survivors = attempt('final ownership scan', lambda: owned_processes(self.root))
+        attempt('survivor receipt', lambda: self.check('cleanup: no owned processes survive', survivors == {}, survivors))
         for path in reversed(self.checkouts):
-            subprocess.run(['git', '-C', str(REPO), 'worktree', 'remove', '--force', str(path)], check=True, timeout=30)
-        # The real installer freezes closures. Make only our private directories removable;
-        # never traverse the shared OpenTUI dependency symlink.
-        for directory, _, _ in os.walk(self.root, followlinks=False):
-            Path(directory).chmod(0o700)
+            attempt('worktree removal ' + str(path), lambda p=path: subprocess.run(
+                ['git', '-C', str(REPO), 'worktree', 'remove', '--force', str(p)], check=True, timeout=30))
+        # The installer freezes closures; never traverse the shared dependency symlink.
+        directories = attempt('list frozen directories', lambda: list(os.walk(self.root, followlinks=False))) or []
+        for directory, _, _ in directories:
+            attempt('unfreeze ' + directory, lambda p=directory: Path(p).chmod(0o700))
+        self.check('cleanup: every teardown stage completed without errors', not errors, json.dumps(errors))
+
+
+def finish(test):
+    log_error = cleanup_error = None
+    try:
+        test.logs()
+    except BaseException as error:
+        log_error = error
+    finally:
+        try:
+            test.cleanup()
+        except BaseException as error:
+            cleanup_error = error
+        finally:
+            try:
+                if log_error is not None:
+                    test.check('upgrade: log collection completed', False, repr(log_error))
+                if cleanup_error is not None:
+                    test.check('cleanup: teardown completed', False, repr(cleanup_error))
+            finally:
+                test.receipt()
 
 
 def main():
@@ -499,9 +570,7 @@ def main():
     assert all(value and Path(value).is_file() for value in tools.values()), f'upgrade tools missing: {tools}'
     modules = (args.opentui_modules or REPO / 'extensions/clients/opentui/node_modules').resolve()
     assert (modules / '@opentui').is_dir(), 'upgrade requires OpenTUI dependencies; provide --opentui-modules (no automatic installation)'
-    scratch = Path.home() / '.local/share/herdr/scratch'
-    scratch.mkdir(parents=True, exist_ok=True)
-    assert shutil.disk_usage(scratch).free >= 30 * 1024**3, 'less than 30 GiB free; refusing upgrade release builds'
+    scratch = scratch_root()
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     with tempfile.TemporaryDirectory(prefix='ug-', dir=scratch) as temporary:
         root = Path(temporary)
@@ -531,11 +600,7 @@ def main():
             import traceback
             traceback.print_exc()
         finally:
-            try:
-                test.logs()
-            finally:
-                test.cleanup()
-                test.receipt()
+            finish(test)
         return 1 if any(row['status'] == 'FAIL' for row in test.rows) else 0
 
 

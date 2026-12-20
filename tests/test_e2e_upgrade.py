@@ -7,7 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import e2e_upgrade as upgrade
 
@@ -90,6 +91,115 @@ class UpgradeTests(unittest.TestCase):
         self.assertIn("['cargo', 'clean', '--release', '--package', 'vqro']", source)
         self.assertLess(source.index("['cargo', 'clean'"), source.index("str(checkout / 'scripts/dev-install.sh')"))
         self.assertIn('release package compiled from the requested checkout', source)
+
+    def test_native_stop_and_reap_timeouts_do_not_skip_forced_cleanup_or_worktrees(self):
+        for fault in ('tmux', 'backend', 'interruption', 'worktree'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory(prefix='upgrade-cleanup-') as temporary:
+                root = Path(temporary)
+                (root / 'h').touch()
+                checkouts = [root / 'other', root / 'bad']
+                for path in checkouts:
+                    path.mkdir()
+                    path.chmod(0o500)
+                test = upgrade.Upgrade.__new__(upgrade.Upgrade)
+                test.root, test.rows, test.installs, test.started = root, [], [], 0
+                test.args = SimpleNamespace(base='base', candidate='candidate', receipt=root / 'receipt.json')
+                test.env, test.tools, test.checkouts = {'HC_SOCKET': str(root / 'h')}, {'hc': 'fake-hc'}, checkouts
+                child = Mock(pid=987654321)
+                child.poll.return_value = None
+                child.wait.side_effect = [subprocess.TimeoutExpired('child reap wait', 3), 0]
+                test.children = [child]
+                test.call = Mock(return_value={})
+                test.tmux = Mock()
+                if fault == 'tmux':
+                    test.tmux.side_effect = subprocess.TimeoutExpired('tmux', 10)
+                elif fault == 'interruption':
+                    test.tmux.side_effect = KeyboardInterrupt()
+                alive = [True]
+                def observed(_):
+                    return {str(child.pid): {'start': 'birth'}} if alive[0] else {}
+                def signaled(pid, sig):
+                    self.assertEqual(int(pid), child.pid)
+                    if sig == upgrade.signal.SIGKILL:
+                        alive[0] = False
+                def run(argv, **kwargs):
+                    if argv[0] == 'fake-hc' and fault == 'backend':
+                        raise subprocess.TimeoutExpired(argv, 15)
+                    if argv[0] == 'git' and argv[-1] == str(checkouts[-1]) and fault == 'worktree':
+                        raise subprocess.TimeoutExpired(argv, 30)
+                    return subprocess.CompletedProcess(argv, 0)
+                ticks = iter(range(0, 10000, 10))
+                with patch.object(upgrade, 'owned_processes', side_effect=observed) as scan, \
+                     patch.object(upgrade, 'identity', side_effect=lambda pid: 'birth' if alive[0] else None), \
+                     patch.object(upgrade.os, 'kill', side_effect=signaled) as kill, \
+                     patch.object(upgrade.os, 'killpg', side_effect=signaled) as killpg, \
+                     patch.object(upgrade.os, 'getpgid', return_value=child.pid), \
+                     patch.object(upgrade.time, 'monotonic', side_effect=lambda: next(ticks)), \
+                     patch.object(upgrade.subprocess, 'run', side_effect=run) as commands:
+                    test.cleanup()
+                self.assertGreaterEqual(scan.call_count, 4)
+                self.assertTrue(kill.called)
+                killpg.assert_any_call(child.pid, upgrade.signal.SIGKILL)
+                child.kill.assert_called_once()
+                self.assertEqual(child.wait.call_count, 2)
+                removed = [call.args[0][-1] for call in commands.call_args_list if call.args[0][0] == 'git']
+                self.assertEqual(removed, list(map(str, reversed(checkouts))))
+                self.assertTrue(all(path.stat().st_mode & 0o700 == 0o700 for path in checkouts))
+                receipt = json.loads(test.args.receipt.read_text())
+                errors = next(row for row in receipt['checks'] if row['name'].endswith('without errors'))
+                self.assertEqual(errors['status'], 'FAIL')
+                self.assertIn('child reap', errors['detail'])
+                self.assertIn({'tmux': 'tmux stop', 'backend': 'backend stop', 'interruption': 'KeyboardInterrupt',
+                               'worktree': 'worktree removal'}[fault], errors['detail'])
+                self.assertEqual(next(row['status'] for row in receipt['checks']
+                                      if row['name'] == 'cleanup: no owned processes survive'), 'PASS')
+
+    def test_installer_sigterm_wait_timeout_keeps_the_child_registered_for_cleanup(self):
+        with tempfile.TemporaryDirectory(prefix='upgrade-installer-timeout-') as temporary:
+            root = Path(temporary)
+            test = upgrade.Upgrade.__new__(upgrade.Upgrade)
+            test.evidence, test.env, test.children = root, {}, []
+            process = Mock(pid=987654321)
+            process.wait.side_effect = [subprocess.TimeoutExpired('installer', 540),
+                                        subprocess.TimeoutExpired('installer SIGTERM wait', 15)]
+            test.logs, test.cleanup, test.receipt = Mock(), Mock(), Mock()
+            with patch.object(upgrade.subprocess, 'run'), \
+                 patch.object(upgrade.subprocess, 'Popen', return_value=process), \
+                 patch.object(upgrade.os, 'killpg') as killpg:
+                try:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        test.install(root, 'candidate')
+                finally:
+                    upgrade.finish(test)
+            self.assertEqual(test.children, [process])
+            killpg.assert_called_once_with(process.pid, upgrade.signal.SIGTERM)
+            test.cleanup.assert_called_once()
+            test.receipt.assert_called_once()
+
+    def test_final_receipt_is_attempted_after_log_and_cleanup_errors(self):
+        test = Mock()
+        test.logs.side_effect = subprocess.TimeoutExpired('logs', 1)
+        test.cleanup.side_effect = RuntimeError('cleanup failed')
+        upgrade.finish(test)
+        self.assertEqual([call[0] for call in test.mock_calls], ['logs', 'cleanup', 'check', 'check', 'receipt'])
+        self.assertEqual([call.args[1] for call in test.check.call_args_list], [False, False])
+
+    def test_scratch_root_defaults_to_repository_and_guards_explicit_override(self):
+        with tempfile.TemporaryDirectory(prefix='upgrade-root-') as temporary:
+            repo, explicit = Path(temporary) / 'repo', Path(temporary) / 'explicit'
+            with patch.object(upgrade, 'REPO', repo), patch.dict(os.environ, {}, clear=True), \
+                 patch.object(upgrade.shutil, 'disk_usage', return_value=SimpleNamespace(free=30 * 1024**3)) as space:
+                self.assertEqual(upgrade.scratch_root(), repo / '.run')
+                space.assert_called_once_with(repo / '.run')
+            with patch.dict(os.environ, {'VQRO_UPGRADE_SCRATCH': str(explicit)}, clear=True), \
+                 patch.object(upgrade.shutil, 'disk_usage', return_value=SimpleNamespace(free=29 * 1024**3)) as space:
+                with self.assertRaisesRegex(AssertionError, 'less than 30 GiB'):
+                    upgrade.scratch_root()
+                space.assert_called_once_with(explicit)
+            self.assertTrue(explicit.is_dir())
+        source = (upgrade.REPO / 'scripts/check.sh').read_text()
+        self.assertIn('VQRO_UPGRADE_SCRATCH="${VQRO_UPGRADE_SCRATCH:-}"', source)
+        self.assertIn('"VQRO_UPGRADE_SCRATCH"', (upgrade.REPO / 'scripts/check_lifetime.py').read_text())
 
     def test_fake_pi_reports_retained_synthetic_history_without_model_or_config(self):
         with tempfile.TemporaryDirectory(prefix='upgrade-unit-') as temporary:
