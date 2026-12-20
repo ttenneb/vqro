@@ -5,12 +5,13 @@ not a retained or fabricated owner callback. Inbox transfer is an explicit owner
 finish action when the original callback did not finish it.
 """
 import copy
+import contextlib
 import threading
 import time
 import uuid
 
 from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, HUMAN_CONFIRM
-from agent_restart_watch import LegacyWatches
+from agent_restart_watch import LegacyWatches, facts
 from agent_restart_admission import AdmissionLeases
 from vqro_ext import VqroError
 from vqro_display import label
@@ -358,6 +359,10 @@ class AgentRestarts:
             holder=caller.get('author')
             if action=='enter':return self.leases.enter(rid,holder,args.get('lease_ms',30000))
             return self.leases.leave(args.get('lease'),holder)
+        if action=='stop':
+            if caller.get('actor')!='extension:pi':
+                raise VqroError('Only managed Pi can dispatch its exact admitted legacy stop.','forbidden',data={'outcome':'rejected','sent':False})
+            return self.stop_legacy(args)
         if caller.get('actor') != 'extension:pi': self.owner()
         if action in ('arm','inspect'):
             if caller.get('actor')!='extension:pi':
@@ -376,10 +381,11 @@ class AgentRestarts:
         deadline = deadline or time.monotonic() + 30
         reservation = args.get('reservation') or uuid.uuid4().hex
         with self.admissions:
-            if args.get('event') is True:
+            if args.get('event') is True or args.get('human_confirmed') is True:
                 watch=self.legacy.inspect(args)
-                if watch['state']!='observed':
-                    raise VqroError(watch.get('reason','No qualifying live bridge publication; nothing stopped.'),'conflict')
+                valid=watch['state']=='observed' if args.get('event') is True else watch['state'] in ('armed','observed','consumed')
+                if not valid:
+                    raise VqroError(watch.get('reason','No qualifying restart authorization; nothing stopped.'),'conflict')
             self.block(rid, reservation)
             draining=[row for row in self.leases.rows.values() if row['resource']==rid]
             while self.in_flight.get(rid, 0):
@@ -397,9 +403,48 @@ class AgentRestarts:
                     raise VqroError(watch.get('reason','No qualifying live bridge publication; nothing stopped.'),'conflict')
                 self.legacy.rows[rid]['state']='consumed'
                 publication=watch['settlement']
-            elif args.get('human_confirmed') is True and rid in self.legacy.rows:
-                self.legacy.rows[rid]['state']='consumed'
+            elif args.get('human_confirmed') is True:
+                watch=self.legacy.rows[rid]
+                if watch['state']!='consumed':
+                    watch.update(kind='human_confirmation',confirmed_seq=(facts(self.ext.resources.get(rid,{})).get('settled') or {}).get('seq'))
+                watch['state']='consumed'
+                self.legacy.validate(watch)
         return {'closed': True, 'resource': rid, 'reservation': reservation, **({'settlement':publication} if publication else {})}
+
+    def stop_legacy(self,args):
+        """Pi's one fixed stop, beside its revocable cut. No caller-selected native payload."""
+        if set(args)-{'action','resource','reservation','context'} or not isinstance(args.get('reservation'),str):
+            raise VqroError('Stop accepts only its exact source reservation.','invalid',data={'outcome':'rejected','sent':False})
+        rid=args['resource']; reservation=args['reservation']
+        def check():
+            try:watch=self.legacy.rows[rid]
+            except KeyError:raise VqroError('Restart watch is absent; nothing stopped.','conflict',data={'outcome':'rejected','sent':False}) from None
+            if watch['reservation']!=reservation:
+                raise VqroError('Restart watch was superseded; nothing stopped.','conflict',data={'outcome':'rejected','sent':False})
+            row=self.legacy.validate(watch)
+            if watch['state']!='consumed' or self.block_owners.get(rid)!=reservation or self.in_flight.get(rid):
+                raise VqroError('Exact owned-send cut is not closed; nothing stopped.','conflict',data={'outcome':'rejected','sent':False})
+            return watch,facts(row)
+        with self.ext.cache_lock,self.admissions:
+            watch,native=check()
+            if not isinstance(native.get('caps',{}).get('agent.stop'),dict):
+                raise VqroError('Bridge no longer declares stop; nothing stopped.','unsupported',data={'outcome':'rejected','sent':False})
+            wire={'v':0,'caps_rev':native['caps']['rev'],'epoch':native['epoch'],
+                  'guard':{'session':native['session']['id']},'covers':['foreground','queued']}
+        @contextlib.contextmanager
+        def guard():
+            # Same order as SDK snapshot invalidation. No network or reply wait inside.
+            with self.ext.cache_lock,self.admissions:
+                current,native=check()
+                if native.get('caps',{}).get('rev')!=wire['caps_rev'] or not isinstance(native.get('caps',{}).get('agent.stop'),dict):
+                    self.legacy.disarm(current,'Bridge capabilities changed before stop')
+                    raise VqroError(current['reason'],'conflict',data={'outcome':'rejected','sent':False})
+                current['state']='stop_issued'
+                yield  # retain the exact local cut through sendall, even a partial failed write
+        invoke=getattr(self.ext.vqro,'guarded_call',None)
+        if invoke is None:
+            raise VqroError('SDK cannot guard the physical dispatch cut; nothing stopped.','unsupported',data={'outcome':'rejected','sent':False})
+        return invoke('resource.invoke',{'resource':rid,'op':'agent.stop','args':wire},guard)
 
     def dispatch(self, params):
         rid = params['resource']
@@ -571,6 +616,8 @@ class AgentRestarts:
                 else:
                     text="The agent's bridge reported its turn finished with nothing queued; this coalesced report is not a native guard."
                 items.append({'type':'text','text':text})
+            if row.get('stop_actor'):
+                items.append({'type':'text','text':'Legacy stop dispatch service: '+row['stop_actor']+'; live principal/initiator forwarded.'})
             if row.get('pane_placement'):
                 items.append({'type':'text','text':'New pane placement: '+row['pane_placement']})
             if row.get('model'):

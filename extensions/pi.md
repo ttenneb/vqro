@@ -108,7 +108,12 @@ claims native proof. Bulk only arms event waiting; `agents.restart.confirm_idle 
 button. A worker cannot fabricate the human authorization. `authorization` is persisted in the existing protected
 Pi attempt fence before stop; publication records include the retained settled reference and the coalesced
 queue/requests/provider generation, labelled `source:coalesced_bridge_publication`, never native proof.
-Both routes stop once, require positive old exit, and retain normal exact-session readback/no-replay rules. No
+Both routes delegate their ONE fixed legacy `agent.stop` to the Pi-only `agents.restart.admission` stop action.
+Its local watch/identity/provider-generation guard covers the SDK physical write, not the reply wait; consumed
+human/publication authority still revokes before that write. Native actor is **extension:agents**, with the actual
+live effective principal/original initiator forwarded by core, never a fabricated Pi/human actor. Pi journals this
+stop actor before dispatch and keeps exit observation, spawn, readback and binding. Once the write begins,
+uncertainty retains admission; no duplicate stop is permitted. Positive old exit and no replay remain required. No
 quiet interval or artificial model turn is introduced. Guard/read paths remain preferred where actually advertised.
 Coordination, composer and agents CLI share actual-caller-bound admission leases (at most 30 seconds). Expiry is
 not a drained reply: the restart disarms and reports the unreturned send. Each producer retains its own effect

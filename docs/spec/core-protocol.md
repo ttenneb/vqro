@@ -2353,7 +2353,15 @@ but DISARMS the restart, never reporting a drained reply. Raw recovery **sends m
 resource.invoke are not held**. A reply overlapping the publication reopens sends while the watch awaits a new
 publication; no quiet timer supplies evidence. SDK `on_snapshot(fn)` invalidates local observations before cache
 or cursor replacement; callbacks must be local-only, no I/O, and failure aborts replacement.
-These legacy observations are not an atomic native quiescence guarantee. Physical endpoint/host/epoch change;
+For legacy routes, only managed Pi may call `agents.restart.admission {action:"stop",resource,reservation}`.
+No arbitrary native payload is accepted. Current exact identity/generation, closed admission, and revocable
+human/publication watch are validated together at the physical write under a local lock. Generic SDK
+`Vqro.guarded_call(method,params,guard)` holds that local-only context through the one `sendall`, never through
+response waiting or a retry. The native stop actor is **extension:agents**, not forged Pi; core forwards the live
+effective principal and original initiator. Pi retains the protected journal, positive exit, spawn and binding.
+Consumed authority still revokes before write; after a begun write, unknown effects remain fenced and duplicate
+stop dispatch is refused. These legacy observations are not an atomic native quiescence guarantee.
+Physical endpoint/host/epoch change;
 launch-notice relations to and from the old endpoint do not carry over and protected launch receipts stay
 unchanged. Existing `coord.handover` moves only exact pending intent under a still-live owner's authority; later
 completion offers an explicit owner inbox-move action, never retained callback authority. See

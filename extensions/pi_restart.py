@@ -196,6 +196,7 @@ class PiRestarts:
         plan,source=self.current(args.get('ticket'))
         if plan['path']!=LEGACY_PATH or not idle(source):
             raise VqroError('This per-agent confirmation requires the selected older agent to be reported idle.','conflict')
+        if not plan.get('legacy_armed'):self.arm({'ticket':args['ticket']})
         authority={'kind':'human_confirmation','principal':owner['value'],'at_ms':int(time.time()*1000),
                    'resource':source['id'],'core_epoch':self.ext.epoch,'identity':plan['source']}
         closed=self.ext.invoke('agents.restart.admission',{'resource':source['id'],'reservation':plan['reservation'],'human_confirmed':True})
@@ -207,11 +208,15 @@ class PiRestarts:
         return {'state':'confirmed','authorization':authority}
 
     def legacy_authorization(self,plan):
-        if plan.get('authorization',{}).get('kind')=='human_confirmation': return plan['authorization']
-        if not plan.get('legacy_armed'): return None
+        human=plan.get('authorization',{}).get('kind')=='human_confirmation'
+        if not plan.get('legacy_armed') and not human:return None
         watch=self.ext.invoke('agents.restart.admission',{'action':'inspect','resource':plan['source']['id'],'reservation':plan['reservation']})
         plan['legacy_status']=watch
         if watch['state'] in ('disarmed','cancelled'): raise VqroError(watch['reason'],'conflict')
+        if human:
+            if watch['state']!='consumed' or watch.get('kind')!='human_confirmation':
+                raise VqroError('Human confirmation no longer owns a live pre-stop cut; nothing stopped.','conflict')
+            return plan['authorization']
         if watch['state']!='observed': return None
         return {'kind':'bridge_publication','settlement':watch['settlement'],'resource':plan['source']['id'],
                 'core_epoch':self.ext.epoch,'identity':plan['source']}
@@ -253,6 +258,7 @@ class PiRestarts:
             raise VqroError('This physical Pi restart was already attempted; inspect the outcome, never replay.', 'conflict')
         expected = entry['version'] if entry is not None else 0
         value = {'state': 'attempted', 'source': source, 'view': plan['view'], 'reservation': plan['reservation'],
+                 **({'stop_actor':'extension:agents'} if plan['path']==LEGACY_PATH else {}),
                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {})}
         receipt = self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
             {'op': 'set', 'key': key, 'expect': expected, 'value': value}],
@@ -412,7 +418,11 @@ class PiRestarts:
                 wire.update(name=COMMAND, args=json.dumps(request, separators=(',', ':')))
                 operation = 'agent.command'
             try:
-                stopped = self.ext.vqro.call('resource.invoke', {'resource': source['id'], 'op': operation, 'args': wire})
+                if plan['path']==LEGACY_PATH:
+                    result['stop_actor']='extension:agents'
+                    stopped=self.ext.invoke('agents.restart.admission',{'action':'stop','resource':source['id'],'reservation':plan['reservation']})
+                else:
+                    stopped = self.ext.vqro.call('resource.invoke', {'resource': source['id'], 'op': operation, 'args': wire})
             except Exception as error:
                 if isinstance(error, VqroError) and (error.data or {}).get('outcome') == 'rejected':
                     return self.no_effect(result, fence, str(error))

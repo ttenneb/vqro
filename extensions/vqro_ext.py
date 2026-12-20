@@ -264,7 +264,7 @@ class Vqro:
         finally:
             lock.release()
 
-    def _send(self, msg):
+    def _send(self, msg, *, dispatch_guard=None):
         request = 'method' in msg
         wire = (json.dumps(msg) + "\n").encode()
         cap = MAX_REQUEST_BYTES if request else MAX_RECORD_BYTES
@@ -272,7 +272,11 @@ class Vqro:
             raise VqroError("request exceeds 4 MiB; not sent" if request else "reply exceeds recovery envelope; handler may have already run", "too_large")
         # Do not alter the shared reader socket's timeout. Once sendall begins,
         # failure/expiry is indeterminate; it must never become a retry.
-        with self._locked(self.send_lock, budgeted=request):
+        with contextlib.ExitStack() as cut:
+            # Local guard precedes the send lock: cache users already acquire cache -> send.
+            # It covers the sole physical write, never the response wait or a retry.
+            if dispatch_guard is not None:cut.enter_context(dispatch_guard())
+            cut.enter_context(self._locked(self.send_lock, budgeted=request))
             if request:
                 remaining = self._budget_remaining()
                 params = msg.get('params')
@@ -354,7 +358,15 @@ class Vqro:
                 print(f"vqro: {getattr(self, 'name', 'ext')}: {method}: {e.kind} (core slow); retrying in {delay:.1f}s", file=sys.stderr, flush=True)
                 time.sleep(delay)
 
-    def _call(self, method, params=None, on_result=None):
+    def guarded_call(self, method, params, guard):
+        """One non-retried request; guard() is a local-only context held just through sendall.
+
+        Guard entry may refuse before any write. A begun write failure stays indeterminate.
+        Never perform I/O in the guard. The caller defines and owns its local lock ordering.
+        """
+        return self._call(method,params,dispatch_guard=guard)
+
+    def _call(self, method, params=None, on_result=None, *, dispatch_guard=None):
         """`on_result(result)` runs on the reader thread as the reply arrives, before anything after it is read
         (used to register a stream's sink before its first data)."""
         if getattr(self, "_observation_only", False) and method not in ("hello", "terminal.observe"):
@@ -393,7 +405,9 @@ class Vqro:
             self.next += 1
             slot = self.waiting[i] = [ev, None, on_result]
         try:
-            self._send({"jsonrpc": "2.0", "id": i, "method": method, "params": params or {}})
+            message={"jsonrpc": "2.0", "id": i, "method": method, "params": params or {}}
+            if dispatch_guard is None:self._send(message)
+            else:self._send(message,dispatch_guard=dispatch_guard)
             # Receipt already observed is evidence, even if scheduling consumed
             # the remaining budget meanwhile. Otherwise the wait shares the
             # whole callback budget, not a fresh 60 seconds per nested call.

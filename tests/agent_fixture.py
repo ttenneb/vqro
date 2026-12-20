@@ -26,6 +26,10 @@ class FakeCore:
         # The core's record of the current command's caller (D24); tests set another to act as someone else.
         self.caller_record = {"author": "client:1", "actor": "owner", "principal": "owner", "initiator": "owner"}
 
+    def guarded_call(self,method,params,guard):
+        # The fake call is its physical dispatch cut; real SDK transport has its own tests.
+        with guard():return self.call(method,params)
+
     def fresh(self):
         pass
 

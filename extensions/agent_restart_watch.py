@@ -58,6 +58,27 @@ class LegacyWatches:
             raise VqroError('Bridge-publication watch is absent or superseded; nothing stopped.','conflict')
         return copy.deepcopy(row)
 
+    def validate(self,watch):
+        """Local-only final-cut check; caller holds cache -> admission locks."""
+        if watch['state']=='stop_issued':
+            raise VqroError('The one stop was already issued; outcome must be inspected, never repeated.','indeterminate',
+                            data={'outcome':'indeterminate','sent':True})
+        if watch['state'] not in ('observed','consumed'):
+            raise VqroError(watch.get('reason','No live restart authorization remains.'),'conflict',data={'outcome':'rejected','sent':False})
+        rid=watch['resource']; row=self.ext.resources.get(rid,{})
+        provider=self.ext.providers.get(watch['identity']['provider']) or {}
+        seq=(facts(row).get('settled') or {}).get('seq')
+        expected=watch.get('confirmed_seq') if watch.get('kind')=='human_confirmation' else (watch.get('settlement') or {}).get('seq')
+        if (getattr(self.ext,'degraded',None) or self.ext.epoch!=watch['core_epoch']
+                or identity(row)!=watch['identity'] or self.generation(row)!=watch['generation']
+                or provider.get('connected') is not True or provider.get('synced') is False
+                or provider.get('generation')!=watch['generation'] or not idle(row) or seq!=expected
+                or self.parent.reservations.get(rid)!=watch['reservation']
+                or watch.get('kind')!='human_confirmation' and (facts(row).get('caps',{}).get('agent.settled') or {}).get('v')!=0):
+            self.disarm(watch,'Agent identity, activity or observation continuity changed before stop')
+            raise VqroError(watch['reason'],'conflict',data={'outcome':'rejected','sent':False})
+        return row
+
     def disarm(self,row,reason):
         row.update(state='disarmed',reason=reason+'; restart disarmed, nothing retried.')
         self.parent.release(row['resource'],row['reservation'])
@@ -71,7 +92,7 @@ class LegacyWatches:
 
     def observe(self,kind,data):
         for watch in list(self.rows.values()):
-            if watch['state'] not in ('armed','observed'): continue
+            if watch['state'] not in ('armed','observed','consumed'): continue
             rid=watch['resource']
             if kind in ('missed','snapshot') or watch['core_epoch']!=self.ext.epoch:
                 self.disarm(watch,'SDK snapshot replaced the event cut' if kind=='snapshot' else 'Event continuity was lost'); continue
@@ -86,16 +107,15 @@ class LegacyWatches:
             if kind!='resource' or not isinstance(data,dict) or data.get('id')!=rid: continue
             if identity(data)!=watch['identity'] or self.generation(data)!=watch['generation']:
                 self.disarm(watch,'Agent identity or provider generation changed'); continue
+            n=facts(data); event=n.get('settled') or {}; seq=event.get('seq')
+            if watch['state'] in ('observed','consumed'):
+                expected=watch.get('confirmed_seq') if watch.get('kind')=='human_confirmation' else watch['settlement']['seq']
+                if seq!=expected or not idle(data):self.disarm(watch,'Activity changed after restart authorization')
+                continue
             if not watch['settled_supported']: continue
             if not self.parent.in_flight.get(rid):self.drained(rid)
-            n=facts(data)
             if (n.get('caps',{}).get('agent.settled') or {}).get('v')!=0:
                 self.disarm(watch,'Bridge settled-publication capability changed'); continue
-            event=n.get('settled') or {}; seq=event.get('seq')
-            if watch['state']=='observed':
-                if seq!=watch['settlement']['seq'] or not idle(data):
-                    self.disarm(watch,'Activity changed after the settlement')
-                continue
             if type(seq) is not int or seq<=watch['last_seq']: continue
             if seq!=watch['last_seq']+1:
                 self.disarm(watch,'Bridge settlement sequence has a gap'); continue

@@ -79,6 +79,16 @@ class LegacyWatch(unittest.TestCase):
         self.assertNotIn('old',self.flow.reservations)
         self.assertEqual(self.inspect()['state'],'cancelled')
 
+    def test_consumed_watch_still_revokes_before_native_dispatch(self):
+        for kind,data in [('missed',{}),('resource.removed',{'id':'old'}),('snapshot',{})]:
+            with self.subTest(kind=kind):
+                self.setUp(); self.arm(); self.publication(1)
+                closed=self.flow.admission({'resource':'old','reservation':'R','event':True})
+                self.assertTrue(closed['closed']); self.assertEqual(self.inspect()['state'],'consumed')
+                self.flow.event(kind,data)
+                self.assertEqual(self.inspect()['state'],'disarmed')
+                self.assertNotIn('old',self.flow.blocked)
+
     def test_review_overlap_control_repeated_publication_reopens_after_reply_drained(self):
         self.arm(); self.flow.in_flight['old']=1; self.publication(1)
         self.assertIn('old',self.flow.blocked)

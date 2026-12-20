@@ -67,5 +67,55 @@ class InputBufferTests(unittest.TestCase):
             client.file.close()
 
 
+class GuardedDispatchTests(unittest.TestCase):
+    def test_refusal_never_writes_and_partial_write_failure_is_not_retried(self):
+        import contextlib
+        from vqro_ext import VqroError
+        for refuse in (True,False):
+            with self.subTest(refuse=refuse):
+                writes=[]; scope=[]
+                class Socket:
+                    def makefile(self,*args,**kwargs):return io.BytesIO()
+                    def sendall(self,wire):writes.append(wire); raise OSError('private fixture write failure')
+                with patch('vqro_ext.connect_endpoint',return_value=Socket()),patch('vqro_ext.threading.Thread.start'):
+                    client=Vqro('private-unused-endpoint',None)
+                @contextlib.contextmanager
+                def guard():
+                    if refuse:raise VqroError('revoked','conflict',data={'outcome':'rejected','sent':False})
+                    scope.append(True)
+                    try:yield
+                    finally:scope.pop()
+                with self.assertRaises(VqroError) as error:client.guarded_call('resource.invoke',{},guard)
+                self.assertEqual(error.exception.data['outcome'],'rejected' if refuse else 'indeterminate')
+                self.assertEqual(len(writes),0 if refuse else 1)
+                self.assertFalse(scope); self.assertFalse(client.waiting)
+
+    def test_local_guard_covers_only_the_physical_write_not_reply_wait(self):
+        import contextlib
+        from types import SimpleNamespace
+        active=[]; writes=[]
+        class Socket:
+            def makefile(self,*args,**kwargs):return io.BytesIO()
+            def sendall(self,wire):
+                if not active:raise AssertionError('write escaped local guard')
+                writes.append(wire)
+        with patch('vqro_ext.connect_endpoint',return_value=Socket()),patch('vqro_ext.threading.Thread.start'):
+            client=Vqro('private-unused-endpoint',None)
+        @contextlib.contextmanager
+        def guard():
+            active.append(True)
+            try:yield
+            finally:active.pop()
+        def reply(_timeout):
+            self.assertFalse(active,'guard must be released before waiting for the reply')
+            next(iter(client.waiting.values()))[1]={'result':{'outcome':'accepted'}}
+            return True
+        event=SimpleNamespace(is_set=lambda:False,wait=reply)
+        with patch('vqro_ext.threading.Event',return_value=event):
+            answer=client.guarded_call('resource.invoke',{'resource':'fixture','op':'agent.stop'},guard)
+        self.assertEqual(answer,{'outcome':'accepted'}); self.assertEqual(len(writes),1)
+        self.assertFalse(active); self.assertFalse(client.waiting)
+
+
 if __name__ == '__main__':
     unittest.main()

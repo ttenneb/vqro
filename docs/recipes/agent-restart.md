@@ -43,6 +43,15 @@ Both legacy routes preserve the existing positive-exit, one-spawn/readback/bindi
 Another route can start activity between observation/confirmation and stop; no native atomic-idle claim is made.
 Cancellation releases only known unstarted work; uncertain effects stay fenced.
 
+The legacy stop alone is delegated by managed Pi to a **Pi-only** agents admission action. Its fixed `agent.stop`
+payload comes from the exact reservation/current identity and provider generation, never caller-selected input.
+The watch remains revocable after admission, including human confirmation, until the same local lock guards the
+physical SDK `sendall`; the lock is released before waiting for its reply. Native effect actor is honestly
+**`extension:agents`**. The core forwards the live effective principal and original initiator; a human consent
+record does not lend the worker a human identity or retain a callback proof. Pi keeps the protected attempt
+journal, positive old-exit observation, one spawn, readback and binding. A begun write failure remains fenced
+and is never retried; a pre-write revocation reports no stop and reopens sends.
+
 Composer, supported agents CLI and coordination delivery use one public bounded admission lease, preserving
 each producer's native effect identity. The cap is 30 seconds, not a quiet-time test. Disconnect/expiry releases
 that counter so other sends are not held forever, but disarms the restart: **a send to this agent did not report
