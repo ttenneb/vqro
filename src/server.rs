@@ -891,6 +891,7 @@ async fn dispatch_identified(core: &Shared, conn: &Arc<Conn>, method: &str, mut 
                 return Err(RpcError::invalid("`content` is an object, or null to clear"));
             }
             crate::limits::json_depth(&content,crate::limits::JSON_DEPTH)?;
+            crate::panel_contract::validate(&content)?;
             let next = if content.is_null() { 0 } else { crate::limits::encoded_bytes(&(&view, &content)) };
             let author=conn.author();
             let mut c = core.lock().unwrap();

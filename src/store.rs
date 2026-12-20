@@ -37,6 +37,7 @@ use serde_json::{json,Value};
 
 use crate::rpc::RpcError;
 mod persistence;
+mod stack;
 use persistence::Persistence;
 
 /// Only apply opts into deferred persistence; undo and all existing callers stay durable.
@@ -747,6 +748,7 @@ fn validate_entry(key: &str, v: &Value) -> Result<(), RpcError> {
                 return Err(invalid(key, "a terminal view needs a string `resource`"));
             }
             if kind == "panel" {
+                crate::panel_contract::validate(v)?;
                 if let Some(items) = v.get("items") {
                     let items = items.as_array().ok_or_else(|| invalid(key, "`items` must be an array"))?;
                     for it in items {
@@ -797,6 +799,7 @@ fn validate_node(key: &str, n: &Value, depth: usize) -> Result<(), RpcError> {
     if depth > 32 {
         return Err(invalid(key, "layout is nested too deeply"));
     }
+    if stack::is_stack(n) { stack::validate(key, n)?; }
     if n.get("view").and_then(|v| v.as_str()).is_some() {
         return Ok(());
     }
@@ -841,9 +844,13 @@ fn validate_node(key: &str, n: &Value, depth: usize) -> Result<(), RpcError> {
 
 /// Cross-entry consistency: layouts only reference existing views, the active layout exists.
 fn validate_references(entries: &Entries) -> Result<(), RpcError> {
+    let mut stack_ids = std::collections::HashSet::new();
     for (key, e) in entries.range("layout/".to_string()..) {
         if !key.starts_with("layout/") {
             break;
+        }
+        if !stack::unique_ids(&e.value, &mut stack_ids) {
+            return Err(invalid(key, "Stack ids must be unique across workspace layouts"));
         }
         let mut views = Vec::new();
         collect_views(&e.value, &mut views);
@@ -862,16 +869,16 @@ fn validate_references(entries: &Entries) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// The first `tabs` node in a layout (depth-first), where new tabs go and digits select.
+/// The first actual tab group, skipping Stack containers but traversing their children.
 pub fn first_tabs_mut(n: &mut Value) -> Option<&mut Value> {
+    if n.get("tabs").is_some() && !stack::is_stack(n) { return Some(n); }
     if n.get("tabs").is_some() {
-        return Some(n);
-    }
-    if let Some(children) = n.get_mut("children").and_then(|c| c.as_array_mut()) {
-        for c in children {
-            if let Some(t) = first_tabs_mut(c) {
-                return Some(t);
-            }
+        for entry in n.get_mut("tabs")?.as_array_mut()? {
+            if let Some(t) = first_tabs_mut(entry.get_mut("node")?) { return Some(t); }
+        }
+    } else if let Some(children) = n.get_mut("children").and_then(Value::as_array_mut) {
+        for child in children {
+            if let Some(t) = first_tabs_mut(child) { return Some(t); }
         }
     }
     None

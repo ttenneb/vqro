@@ -11,7 +11,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, replace_at, views_in, spawn_shell  # noqa: E402
+from vqro_ext import Extension, VqroError, is_stack, stack_ancestor, replace_at, views_in, spawn_shell  # noqa: E402
 
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
@@ -29,6 +29,9 @@ def target(args):
     pane = node_at(root, ctx["path"])
     if pane is None or (ctx.get("view") and pane.get("view") != ctx["view"]):
         raise VqroError("that pane is gone or moved: the layout changed since it was selected", "conflict")
+    ancestor = stack_ancestor(root, ctx["path"])
+    if ancestor and (ctx.get("stack_id") != ancestor[1].get("id") or ctx.get("stack_entry_id") != ancestor[2].get("id")):
+        raise VqroError("ambiguous legacy Stack occurrence; reveal it and use its labelled pane/Stack action", "conflict")
     return ctx, key, ctx.get("layout_version"), root
 
 
@@ -106,6 +109,9 @@ def close(args):
     if ver is not None and ext.version(key) != ver:
         raise VqroError('layout changed; reopen close confirmation; nothing stopped or closed', 'conflict')
     root = copy.deepcopy(root)
+    parent = node_at(root, ctx['path'][:-1]) if ctx['path'] else None
+    if is_stack(parent):
+        raise VqroError("use the explicitly labelled Stack remove/stop action; pane close does not own Stack membership", "invalid")
     view = (node_at(root, ctx['path']) or {}).get('view')
     if ctx.get('view') and ctx['view'] != view:
         raise VqroError('pane changed; reopen close confirmation; nothing stopped or closed', 'stale')
@@ -234,7 +240,7 @@ def arrange(args):
     scope = scope_of(ctx)
     if scope:
         group = node_at(root, ctx["tab_path"])
-        if not group or not 0 <= ctx["tab_index"] < len(group.get("tabs", [])):
+        if not group or is_stack(group) or not 0 <= ctx["tab_index"] < len(group.get("tabs", [])):
             raise VqroError("that tab is gone: the layout changed since it was selected", "conflict")
     found = units(node_at(root, scope), scope)
     path = ctx["path"]
@@ -292,7 +298,10 @@ def take_out(root, path):
 def tab_group(root, ctx):
     """The pane's tab group and its tab index; a layout without tabs gets one (its content as tab `main`)."""
     if scope_of(ctx):
-        return root, node_at(root, ctx["tab_path"]), ctx["tab_index"]
+        group = node_at(root, ctx["tab_path"])
+        if is_stack(group):
+            raise VqroError("a Stack is not a tab group; use a labelled Stack move", "invalid")
+        return root, group, ctx["tab_index"]
     group = {"tabs": [{"title": "main", "node": root}], "active": 0}
     return group, group, 0
 

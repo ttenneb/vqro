@@ -277,10 +277,11 @@ def git_badges(w):
 
 
 def first_tabs_path(node, path=()):
-    """(path, node) of a layout's first tabs node (where new tabs go and digits select), or None."""
-    if "tabs" in node:
+    """First real tab group; Stack ancestors are traversed but never selected as launch/tab targets."""
+    if "tabs" in node and node.get("presentation") != "stack":
         return list(path), node
-    for i, child in enumerate(node.get("children", [])):
+    children = [t["node"] for t in node["tabs"]] if "tabs" in node else node.get("children", [])
+    for i, child in enumerate(children):
         found = first_tabs_path(child, (*path, i))
         if found:
             return found

@@ -340,7 +340,7 @@ UTF-8 string of at most 128 bytes, workspace-unique among Stacks; child IDs have
 within their container. Titles are strings of at most 4096 bytes. `expanded` is boolean (default true);
 `size` is an integer weight 1–10000 (default 1) or EXACT `{cells:N}`, N integer 1–65535; `min_rows` is integer
 1–65535 (default 1). `active`, when present, is an integer index into the nonempty list (default 0).
-`presentation:"stack"` cannot coexist with `view` or `split` discriminants. Ordinary tab metadata and unknown
+`presentation:"stack"` cannot coexist with `view`/`split` discriminants or a `children` list. Ordinary tab metadata and unknown
 presentation values retain existing compatibility. Unknown metadata is preserved by supported editors.
 `profiles`, if present, is an object of at most 32 nonempty profile identifiers (1–128 bytes) to nonempty
 `doc/…` workspace keys (at most 512 bytes). `resize` has the same exact command declaration as splits.
@@ -431,7 +431,7 @@ Clients do not infer safety/omission from text or agent kind. No dimension publi
 transactions, per-occurrence transcript copies or last-window-wins shared republishing.
 
 Rows may supply `compact:"omit"` or `compact:{text,description?,fold?}`. Summary keys are display-only,
-`text`/`description` strings ≤8192 bytes, `fold` boolean; no command/args/ID/target/control override. Summary
+`text`/`description` strings ≤8192 bytes, `fold` integer 1–65535 (the existing fold-line hint); no command/args/ID/target/control override. Summary
 keeps the original row ID, descendants and action identity; fold is only an initial presentation hint, not a
 forced local expansion reset. Omission removes that row's visible subtree, not its declaration. Omit is invalid
 on `essential:true`, warning/error rows, interactive controls/actions/composers or ancestors containing them;

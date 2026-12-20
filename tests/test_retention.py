@@ -39,6 +39,15 @@ class RetentionTests(unittest.TestCase):
         for now in (0, 60, 3600, 10**6):
             self.assertEqual(self.plan(now), ([], None))
 
+    def test_collapsed_archived_stack_children_remain_retention_roots(self):
+        self.core.entries['view/archived'] = {'version': 1, 'value': {
+            'kind': 'panel', 'bridge': {'instance': 'i', 'ref': 'agent'}}}
+        self.core.entries['layout/main'] = {'version': 1, 'value': {
+            'presentation': 'stack', 'id': 'archive', 'title': 'Archived', 'tabs': [
+                {'id': 'old', 'title': 'Old', 'expanded': False, 'node': {'view': 'archived'}}]}}
+        self.module['prune_bridge_views']()
+        self.assertIn('view/archived', self.core.entries)
+
     def test_explicit_finished_only_command_never_forgets_agents(self):
         self.core.resources["r1"] = {"id": "r1", "kind": "agent", "state": "live", "available": False}
         self.assertEqual(self.module["forget_ended"]({}), {"forgotten": 0})

@@ -5,7 +5,7 @@ layout version; a late conflict never moves a different pane or repeats executio
 """
 import copy
 
-from vqro_ext import VqroError, first_tabs, replace_at
+from vqro_ext import VqroError, first_tabs, is_stack, replace_at
 from vqro_command_args import node_at
 from vqro_views import ended, view_resource
 
@@ -54,7 +54,7 @@ def prepare(ext, args, *, terminal=False):
     if path is None and where != 'tab':
         raise VqroError('split/replace placement needs path or context.path', 'invalid')
     target = node_at(root, path) if path is not None else None
-    if path is not None and (target is None or ('tabs' not in target if where == 'tab' else 'view' not in target)):
+    if path is not None and (target is None or (('tabs' not in target or is_stack(target)) if where == 'tab' else 'view' not in target)):
         raise VqroError('placement target is gone or is not a ' + ('tab group' if where == 'tab' else 'view pane'), 'conflict')
     args['placement'] = {'where': where, 'layout': key[len('layout/'):], 'expect': expected,
                          **({'path': path} if path is not None else {})}

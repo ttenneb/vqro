@@ -141,20 +141,23 @@ def elsewhere_locations(entries, resource):
              and mapping(entry.get('value')).get('resource') == resource
              and mapping(entry.get('value')).get('publication_paused') is not True}
     result = []
-    def walk(node, path, tab, layout, version, depth=0):
+    def walk(node, path, tab, layout, version, depth=0, stack_context=None):
         if depth > 64 or not isinstance(node, dict):
             return
         if node.get('view') in views:
             result.append({'view': node['view'], 'tab': tab, 'pane': node['view'],
-                           'context': {'layout': layout, 'layout_version': version, 'path': path, 'view': node['view']}})
+                           'context': {'layout': layout, 'layout_version': version, 'path': path, 'view': node['view'],
+                                       **(stack_context or {})}})
         if isinstance(node.get('tabs'), list):
             for i, child in enumerate(node['tabs']):
                 if isinstance(child, dict):
+                    context = ({'stack_path': path, 'stack_id': node.get('id'), 'stack_entry_id': child.get('id')}
+                               if node.get('presentation') == 'stack' else stack_context)
                     walk(child.get('node'), path + [i], child.get('title') or tab,
-                         layout, version, depth + 1)
+                         layout, version, depth + 1, context)
         if isinstance(node.get('children'), list):
             for i, child in enumerate(node['children']):
-                walk(child, path + [i], tab, layout, version, depth + 1)
+                walk(child, path + [i], tab, layout, version, depth + 1, stack_context)
     for key, entry in sorted(entries.items()):
         if key.startswith('layout/'):
             walk(entry.get('value'), [], '', key[7:], entry.get('version'))

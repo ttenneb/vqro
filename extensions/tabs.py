@@ -8,7 +8,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, first_tabs, replace_at, views_in, spawn_shell  # noqa: E402
+from vqro_ext import Extension, VqroError, first_tabs, is_stack, replace_at, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
@@ -183,6 +183,8 @@ def tab_target(args):
     if root is None:
         raise VqroError(f"layout {ctx['layout']!r} does not exist", "conflict")
     tabs = node_at(root, ctx["tab_path"])
+    if is_stack(tabs):
+        raise VqroError("this is a Stack child, not a tab; use the explicitly labelled Stack action", "invalid")
     if not tabs or "tabs" not in tabs:
         raise VqroError("that tab is gone: the layout changed since it was selected", "conflict")
     if not isinstance(ctx["tab_index"], int) or not 0 <= ctx["tab_index"] < len(tabs["tabs"]):
@@ -408,7 +410,8 @@ def group_paths(node, path=None, crumbs=None):
     """Original-tree group paths with readable tab/pane breadcrumbs, including hidden tabs."""
     path, crumbs = path or [], crumbs or []
     if "tabs" in node:
-        yield path, crumbs
+        if not is_stack(node):
+            yield path, crumbs
         for index, tab in enumerate(node["tabs"]):
             yield from group_paths(tab["node"], path + [index], crumbs + [f"Tab {index + 1}: {tab.get('title') or 'tab'}"])
     for index, child in enumerate(node.get("children", [])):
@@ -504,7 +507,7 @@ def move_between(args, *, strict=False):
             if "destination_version" in args and args["destination_version"] != ext.version(destination_key):
                 raise VqroError("destination layout changed since selection; choose it again; nothing moved", "conflict")
             destination_group = copy.deepcopy(node_at(ext.value(destination_key), args["destination_path"])) if "destination_path" in args else None
-            if "destination_path" in args and (not destination_group or "tabs" not in destination_group):
+            if "destination_path" in args and (not destination_group or "tabs" not in destination_group or is_stack(destination_group)):
                 raise VqroError("destination tab group is gone or moved; select it again; nothing moved", "conflict")
     if destination is None:
         items = []
@@ -543,7 +546,7 @@ def move_between(args, *, strict=False):
         source_tabs = node_at(source, ctx["tab_path"]) if source is not None else None
         current = source_tabs if moving_group else ((source_tabs or {}).get("tabs") or [])[index:index + 1]
         expected = selected if moving_group else [selected]
-        if not source_tabs or "tabs" not in source_tabs or current != expected:
+        if not source_tabs or "tabs" not in source_tabs or is_stack(source_tabs) or current != expected:
             raise VqroError("source tab changed or moved; select it again; nothing moved", "conflict")
         if dest is None:
             raise VqroError(f"destination layout {destination!r} does not exist; nothing moved", "conflict")
@@ -596,8 +599,8 @@ def prune_ended(node, shell, cwd=None):
     tabs = node.get("tabs", [])
     for tab in tabs:
         prune_ended(tab["node"], shell, cwd)
-    if not tabs:
-        return
+    if not tabs or is_stack(node):
+        return  # Stack membership/archive is not tab cleanup; never spawn to fill it.
     active = tabs[min(node.get("active", 0), len(tabs)-1)]
     def dead(tab):
         resources = [view_resource(ext, view) for view in views_in(tab["node"])]
@@ -643,6 +646,8 @@ def mark_ended(node):
         mark_ended(child)
     for tab in node.get("tabs", []):
         mark_ended(tab["node"])
+        if is_stack(node):
+            continue  # Runtime status belongs to live view facts, not Stack layout history.
         ids = [view_resource(ext, view) for view in views_in(tab["node"])]
         state = None
         if ids and all(rid and ended(ext.resources.get(rid)) for rid in ids):

@@ -67,3 +67,85 @@ class StackLayoutTests(unittest.TestCase):
             panes['target']({'context': {'layout': 'main', 'layout_version': 1, 'path': [0], 'view': 'a'}})
         self.assertEqual(core.entries, before)
         self.assertFalse(core.calls)
+
+    def test_explicit_occurrence_context_allows_safe_pane_edits_but_not_membership_close(self):
+        core = fixture_core()
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': stack()}], 'fixture')
+        panes = load(core, 'panes')['panes']
+        args = {'context': {'layout': 'main', 'layout_version': 1, 'path': [0], 'view': 'a',
+                            'stack_id': 's', 'stack_entry_id': 'a'}}
+        self.assertEqual(panes['target'](args)[0]['view'], 'a')
+        with self.assertRaises(VqroError):
+            panes['close'](args)
+        self.assertFalse(core.calls)
+
+    def test_close_ended_and_runtime_annotations_do_not_rewrite_stack_membership(self):
+        core = fixture_core()
+        for view in ('a', 'b'):
+            core.entries['view/' + view]['value']['resource'] = view
+            core.resources[view] = {'id': view, 'kind': 'terminal', 'state': 'finished'}
+        tabs = load(core, 'tabs')['tabs']
+        root = stack()
+        before = copy.deepcopy(root)
+        tabs['prune_ended'](root, tabs['Shell']())
+        tabs['mark_ended'](root)
+        self.assertEqual(root, before)
+        self.assertFalse(core.calls)
+
+    def test_move_cannot_use_a_stack_as_destination_tab_group(self):
+        core = fixture_core()
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': {'tabs': [
+            {'title': 'source', 'node': {'view': 'a'}}]}},
+            {'op': 'set', 'key': 'layout/other', 'value': stack()}], 'fixture')
+        tabs = load(core, 'tabs')['tabs']
+        args = {'context': {'layout': 'main', 'layout_version': 1, 'tab_path': [], 'tab_index': 0},
+                'destination': 'other', 'destination_version': 1, 'destination_path': []}
+        before = copy.deepcopy(core.entries)
+        with self.assertRaises(VqroError):
+            tabs['move_to_group'](args)
+        self.assertEqual(core.entries, before)
+        self.assertFalse(core.calls)
+
+    def test_workspace_add_tab_wraps_stack_instead_of_appending_an_invalid_child(self):
+        core = fixture_core()
+        root = stack()
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'fixture')
+        workspaces = load(core, 'workspaces')['workspaces']
+        ops = workspaces['add_tab']('main', {'id': 'new', 'kind': 'terminal', 'argv': ['sh']})
+        result = next(op['value'] for op in ops if op['key'] == 'layout/main')
+        self.assertEqual(result['tabs'][0]['node'], root)
+        self.assertEqual(result['tabs'][1]['node'], {'view': 'term-new'})
+
+    def test_workspace_frame_does_not_clone_stack_identity_into_another_layout(self):
+        core = fixture_core()
+        workspaces = load(core, 'workspaces')['workspaces']
+        tabs = {'tabs': [{'title': 'main', 'node': {'view': 'a'}}]}
+        root = {'split': 'h', 'children': [stack(), copy.deepcopy(tabs)]}
+        self.assertEqual(workspaces['frame'](root, tabs), tabs)
+
+    def test_sidebar_group_discovery_skips_stack_but_keeps_nested_group_path(self):
+        from test_sidebar_tree import load as load_sidebar
+        sidebar, _ = load_sidebar()
+        root = stack()
+        self.assertIsNone(sidebar['first_tabs_path'](root))
+        root['tabs'][0]['node'] = {'tabs': [{'title': 'nested', 'node': {'view': 'a'}}]}
+        self.assertEqual(sidebar['first_tabs_path'](root)[0], [0])
+
+    def test_scratch_does_not_claim_or_clean_user_stack(self):
+        import vqro_scratch
+        core = fixture_core()
+        root = stack()
+        self.assertFalse(vqro_scratch.empty(core, root))
+        result = vqro_scratch.shell_tree(core, root, {'title': 'new', 'node': {'view': 'new'}})
+        self.assertEqual(result['tabs'][0]['node'], root)
+
+    def test_restore_locations_retain_collapsed_occurrence_context(self):
+        from agent_restore import elsewhere_locations
+        core = fixture_core()
+        core.entries['view/a']['value']['resource'] = 'resource'
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': stack()}], 'fixture')
+        locations = elsewhere_locations(core.entries, 'resource')
+        self.assertEqual(len(locations), 1)
+        context = locations[0]['context']
+        self.assertEqual((context['path'], context['stack_path'], context['stack_id'], context['stack_entry_id']),
+                         ([0], [], 's', 'a'))

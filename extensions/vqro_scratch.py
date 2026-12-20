@@ -7,7 +7,7 @@ of a never-shown shell is different: its cleanup record and notice must survive.
 import copy
 import uuid
 
-from vqro_ext import VqroError, first_tabs, spawn_shell
+from vqro_ext import VqroError, first_tabs, is_stack, spawn_shell
 from vqro_display import key_labels, label
 
 CLAIM = "doc/workspaces/first-shell"
@@ -24,6 +24,8 @@ def empty(ext, root=None):
     root = ext.value("layout/main") if root is None else root
     if root is None:
         return True
+    if is_stack(root):
+        return False  # A declared Stack is user layout, never empty Scratch to populate.
     if "tabs" in root:
         return all(placeholder(ext, tab["node"]) for tab in root["tabs"])
     if "view" in root:
@@ -34,6 +36,8 @@ def empty(ext, root=None):
 def shell_tree(ext, root, tab):
     """Replace only the known recovery placeholder; keep arbitrary user panels/splits."""
     def clean(node):
+        if is_stack(node):
+            return copy.deepcopy(node)  # Placeholder cleanup must not delete Stack membership.
         if placeholder(ext, node):
             return {"tabs": [], "active": 0}
         node = copy.deepcopy(node)

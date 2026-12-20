@@ -1269,10 +1269,33 @@ def replace_at(root, path, new):
     return root
 
 
+def is_stack(node):
+    """The compatible Stack variant shares tabs' one authoritative child list."""
+    return isinstance(node, dict) and node.get("presentation") == "stack"
+
+
+def stack_ancestor(root, path):
+    """Nearest (container path, Stack node, entry) on the ORIGINAL occurrence path."""
+    node, found = root, None
+    for depth, index in enumerate(path):
+        if "tabs" in node:
+            entry = node["tabs"][index]
+            if is_stack(node):
+                found = (path[:depth], node, entry)
+            node = entry["node"]
+        elif "children" in node:
+            node = node["children"][index]
+        else:
+            return None
+    return found
+
+
 def first_tabs(n):
-    if "tabs" in n:
+    """First real tab group, descending through Stacks without selecting them."""
+    if "tabs" in n and not is_stack(n):
         return n
-    for c in n.get("children", []):
+    children = n.get("children", []) if "tabs" not in n else [t["node"] for t in n["tabs"]]
+    for c in children:
         t = first_tabs(c)
         if t is not None:
             return t

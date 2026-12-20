@@ -30,7 +30,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, views_in, spawn_shell  # noqa: E402
+from vqro_ext import Extension, VqroError, first_tabs, is_stack, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import required_string
 from vqro_views import title  # noqa: E402
 from vqro_process import background_kwargs  # noqa: E402
@@ -164,7 +164,7 @@ def shown_in_window(result, name):
 
 
 def has_tabs(node):
-    return "tabs" in node or any(has_tabs(c) for c in node.get("children", []))
+    return first_tabs(node) is not None
 
 
 def is_panel(view):
@@ -182,7 +182,7 @@ def frame(node, tabs):
     for i, child in enumerate(node.get("children", [])):
         if not placed and has_tabs(child):
             kept, placed = frame(child, tabs), True
-        elif views_in(child) and all(is_panel(v) for v in views_in(child)):
+        elif views_in(child) and all(is_panel(v) for v in views_in(child)) and not any(is_stack(n) for n in walk(child)):
             kept = copy.deepcopy(child)
         else:
             continue
@@ -218,7 +218,7 @@ def add_tab(name, resource):
     """Ops that add a tab showing `resource` to the existing layout `name` (a concurrent creator won)."""
     view = f"term-{resource['id']}"
     root = copy.deepcopy(ext.value(f"layout/{name}"))
-    tabs = root if "tabs" in root else next((n for n in walk(root) if "tabs" in n), None)
+    tabs = first_tabs(root)
     ops = [] if ext.value(f"view/{view}") else [{"op": "set", "key": f"view/{view}", "value": {"kind": "terminal", "resource": resource["id"]}}]
     if tabs is None:
         root = {"tabs": [{"title": "main", "node": root}], "active": 0}

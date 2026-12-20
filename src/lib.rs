@@ -42,6 +42,7 @@ pub mod shared_files;
 #[cfg(unix)]
 pub mod session_observer;
 pub mod store;
+mod panel_contract;
 pub mod operational;
 pub mod tui;
 pub mod ui_launch;
