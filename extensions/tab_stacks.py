@@ -5,6 +5,8 @@ import uuid
 from vqro_ext import VqroError
 from vqro_command_args import context_fields, node_at
 
+AGENT_PROFILE_DEFAULTS = {"tools": "summary", "thinking": "hide", "history": "show"}
+
 
 def identifier(value):
     return isinstance(value, str) and 0 < len(value.encode("utf-8")) <= 128
@@ -53,6 +55,7 @@ def convert(ext, args, *, to_stack):
     if "_conversion_target" in args:
         args = dict(args, context=args["_conversion_target"])
     ext.fresh()
+    profile_op = None
     with ext.cache_lock:
         if to_stack:
             ctx = context_fields(args, "layout", "layout_version", "tab_path")
@@ -71,12 +74,25 @@ def convert(ext, args, *, to_stack):
             for index, entry in enumerate(node["tabs"]):
                 stack_entry(entry, node["tabs"][:index])
             node["presentation"] = "stack"
+            # Match Helpers' one shared presentation profile, never standalone/per-child copies.
+            profiles = node.setdefault("profiles", {})
+            if not isinstance(profiles, dict):
+                raise VqroError("Stack profiles must be an object", "invalid")
+            profile_key = profiles.setdefault("agent-view", "doc/collections/profiles/" + node["id"])
+            if (not isinstance(profile_key, str) or not profile_key.startswith("doc/") or
+                    not 4 < len(profile_key.encode("utf-8")) <= 512):
+                raise VqroError("agent-view profile must name a bounded doc/ key", "invalid")
+            if ext.value(profile_key) is None:
+                profile_op = {"op": "set", "key": profile_key, "expect": ext.version(profile_key),
+                              "value": {"values": dict(AGENT_PROFILE_DEFAULTS)}}
         else:
             key, version, root, node, _ = stack_target(ext, args)
             # Retain IDs, sizes, saved expansion, profiles and unknown metadata for converting back.
             del node["presentation"]
-    result = ext.apply([{"op": "set", "key": key, "value": root, "expect": version}],
-                       "tabs: convert to " + ("Stack" if to_stack else "tabs"))
+    ops = [{"op": "set", "key": key, "value": root, "expect": version}]
+    if profile_op:
+        ops.append(profile_op)
+    result = ext.apply(ops, "tabs: convert to " + ("Stack" if to_stack else "tabs"))
     return dict(result or {}, client={"close": True})
 
 

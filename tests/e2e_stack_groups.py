@@ -123,7 +123,12 @@ def main():
             converted = value("source")
             assert converted["presentation"] == "stack" and converted["active"] == 1
             assert [e["node"] for e in converted["tabs"]] == [e["node"] for e in source["tabs"]]
-            undo_exact({"source": source}, ["layout/source"])
+            profile = converted["profiles"]["agent-view"]
+            assert profile == "doc/collections/profiles/" + converted["id"]
+            assert client.call("workspace.get", {"key": profile})["value"] == {
+                "values": {"tools": "summary", "thinking": "hide", "history": "show"}}
+            undo_exact({"source": source}, ["layout/source", profile])
+            assert client.call("workspace.get", {"key": profile}) is None
             stale = client.call("command.invoke", {"name": "tabs.convert_to_stack", "args": {"context": ctx}}, ok=False)
             assert stale["error"]["data"]["kind"] == "conflict", stale
             assert value("source") == source

@@ -92,6 +92,11 @@ CAS transaction and one Undo**, restoring the exact previous tree, including unk
 Conversion does not spawn, stop, rebind or copy resources/views. Tabs → Stack supplies missing stable
 container/entry IDs; entries otherwise retain their titles, nodes, order, fallback selection and metadata.
 No body-height override is imposed: existing sizes/defaults survive; omitted ones use the Stack contract.
+New Stacks explicitly bind `agent-view` to `doc/collections/profiles/<stack-id>` with
+`{"values":{"tools":"summary","thinking":"hide","history":"show"}}`, matching Helpers rather than
+inheriting agents' standalone preferences. The record is created in the **same transaction**; Undo
+removes that newly created record along with restoring the group. An existing explicit profile binding
+and its preferences are preserved, including when converting back from tabs.
 Stack → tabs changes only the presentation tag, retaining IDs, sizes, saved expansion and profile bindings
 for conversion back. Current expansion/focus/drafts remain client-local; arbitrary moves/conversion do
 not promise local draft transfer. Older clients see this same list as ordinary tabs.

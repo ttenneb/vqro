@@ -44,8 +44,9 @@ class StackGroups(unittest.TestCase):
     def undo(self):
         self.assertEqual(len(self.core.transactions), 1)
         before, ops, _ = self.core.transactions[0]
-        self.core.apply([{"op": "set", "key": op["key"], "value": before[op["key"]]["value"],
-                         "expect": self.core.version(op["key"])} for op in ops], "Undo")
+        self.core.apply([dict(op="set", key=op["key"], value=before[op["key"]]["value"],
+                              expect=self.core.version(op["key"])) if op["key"] in before else
+                         dict(op="delete", key=op["key"], expect=self.core.version(op["key"])) for op in ops], "Undo")
 
     def no_effects(self):
         self.assertFalse([c for c in self.core.calls if c[0].startswith("resource.")])
@@ -64,6 +65,63 @@ class StackGroups(unittest.TestCase):
         self.assertEqual(self.core.transactions[0][1][0]["expect"], 1)
         self.undo()
         self.assertEqual(self.root(), self.original)
+        self.no_effects()
+
+    def test_conversion_creates_one_explicit_collection_profile_with_exact_undo(self):
+        before = copy.deepcopy(self.core.entries)
+        self.invoke("tabs.convert_to_stack", self.context(tab_path=[]))
+        result = self.root()
+        key = "doc/collections/profiles/" + result["id"]
+        self.assertEqual(result["profiles"]["agent-view"], key)
+        self.assertEqual(self.core.value(key), {"values": {"tools": "summary", "thinking": "hide", "history": "show"}})
+        ops = self.core.transactions[0][1]
+        self.assertEqual({o["key"] for o in ops}, {"layout/main", key})
+        self.assertEqual(next(o["expect"] for o in ops if o["key"] == key), 0)
+        self.undo()
+        self.assertEqual({k: v["value"] for k, v in self.core.entries.items()}, {k: v["value"] for k, v in before.items()})
+        self.no_effects()
+
+    def test_conversion_keeps_an_existing_explicit_profile_and_its_preferences(self):
+        profile = {"values": {"tools": "show", "thinking": "show", "history": "hide"}, "future": 1}
+        root = copy.deepcopy(self.original)
+        root["profiles"] = {"agent-view": "doc/existing-profile", "other": "doc/other-profile"}
+        self.core.apply([{"op": "set", "key": "doc/existing-profile", "value": profile}], "fixture")
+        self.set_root(root)
+        self.invoke("tabs.convert_to_stack", self.context(tab_path=[]))
+        self.assertEqual(self.root()["profiles"], root["profiles"])
+        self.assertEqual(self.core.value("doc/existing-profile"), profile)
+        self.assertEqual(len(self.core.transactions[0][1]), 1)
+        self.undo()
+        self.assertEqual(self.root(), root)
+        self.no_effects()
+
+    def test_profile_creation_conflict_refuses_the_whole_conversion_without_retry(self):
+        apply = self.core.apply
+        concurrent = {"values": {"tools": "show"}}
+        attempts = []
+        def conflict(ops, note):
+            attempts.append(ops)
+            profile = next(o for o in ops if o["key"].startswith("doc/collections/profiles/"))
+            self.core.entries[profile["key"]] = {"version": 1, "value": concurrent}
+            return apply(ops, note)
+        with mock.patch.object(self.core, "apply", side_effect=conflict):
+            with self.assertRaises(VqroError) as error:
+                self.invoke("tabs.convert_to_stack", self.context(tab_path=[]))
+        self.assertEqual(error.exception.kind, "conflict")
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(self.root(), self.original)
+        self.assertEqual(self.core.value(attempts[0][1]["key"]), concurrent)
+        self.no_effects()
+
+    def test_malformed_explicit_profile_bindings_refuse_without_partial_changes(self):
+        for profiles in ([], {"agent-view": None}, {"agent-view": "view/not-a-profile"}):
+            root = dict(self.original, profiles=profiles)
+            self.set_root(root)
+            before = copy.deepcopy(self.core.entries)
+            with self.assertRaises(VqroError) as error:
+                self.invoke("tabs.convert_to_stack", self.context(tab_path=[]))
+            self.assertEqual(error.exception.kind, "invalid")
+            self.assertEqual(self.core.entries, before)
         self.no_effects()
 
     def test_tabs_conversion_retains_all_stack_metadata_and_exact_undo(self):
