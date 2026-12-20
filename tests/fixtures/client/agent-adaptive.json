@@ -63,6 +63,16 @@
       "style": "dim",
       "text": "Step 1 · ┊ Authorized retained reasoning",
       "copy": "Authorized retained reasoning",
+      "expanded": false,
+      "children": [
+        {
+          "type": "text",
+          "wrap": true,
+          "focusable": true,
+          "style": "dim",
+          "text": "┊ Authorized retained reasoning"
+        }
+      ],
       "columns": [
         "1",
         "",
