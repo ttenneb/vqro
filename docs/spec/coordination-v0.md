@@ -410,7 +410,9 @@ Results use one **coordination envelope** `{state, reason?, attempt?: {id, steps
   A registration event racing the failed call is retained by the claim's captured dependency generation. A service
   restart retains the same delivery; normal scope recovery and all current rights/session/expiry/order checks
   still apply. The existing lane head fences newer same-target/sender/mode mail behind the deferred original,
-  including higher priority, with the same plain status. Producer-local pre-write budget failures instead wait for
+  including higher priority, with the same plain status. If a head becomes terminal (for example expiry) during
+  eligibility scanning, the bounded durable batch commits and that scheduling pass re-reads lane heads before
+  returning idle; a valid successor never needs an unrelated event/timer to be offered. Producer-local pre-write budget failures instead wait for
   a new dispatch-context event; their own lease-leave hint cannot cause a retry loop. A started recipe tail, native
   rejection or uncertain effect does not enter this path or replay.
 - **`agent_blocked`:** held while the target's `availability.state` is `blocked` (`agent-v0.md` §7, the runtime's

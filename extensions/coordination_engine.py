@@ -1179,6 +1179,8 @@ class Coordinator:
             # Scan-local derived facts only: never reused across claims, writes
             # or native calls. Current rights/facts still follow their old path.
             heads, frozen = self._ordering_heads(records), self._frozen_records(work.rows)
+            head_ids = {head[1] for head in heads.values()}
+            head_departed = False
             in_flight = {r["to"]["agent"] for r in records if r["state"] == "claimed"} | set(self.native_inflight)
             eligible = []
             for record in records:
@@ -1195,6 +1197,8 @@ class Coordinator:
                     continue  # the native dispatcher cannot erase the active pull consumer's precise hold
                 if reason:
                     desired = "expired" if reason == "expired" else "held"
+                    if desired not in PENDING and record['delivery'] in head_ids:
+                        head_departed = True
                     if record.get("reason") != reason or record["state"] != desired:
                         record.update(state=desired, reason=reason)
                         work.put("message/" + record["delivery"], record)
@@ -1206,6 +1210,12 @@ class Coordinator:
             work.commit(control=True)
             selected = self.fair.pick(eligible)
             if selected is None:
+                if head_departed:
+                    # Re-read only AFTER the bounded durable batch. Successors
+                    # excluded by the old head need this same scheduling pass,
+                    # not an unrelated event or a timer. Each rescan makes
+                    # progress through terminal heads/bounded changed records.
+                    return self.claim_one(agent)
                 return None
             work = Working(self)
             selected = self._record(work, selected["delivery"])
