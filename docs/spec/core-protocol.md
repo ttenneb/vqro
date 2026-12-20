@@ -2116,11 +2116,13 @@ New row types, components and view kinds are progressive enhancements: every cli
   to delivery claims; a popup-only reply has no fabricated send status. Draft identity includes the detail owner
   and row, independently of which detail is selected: navigating away and back preserves the draft, cursor and
   pending guard, and an offscreen reply settles that same draft. Filtering, folding, page changes and routine
-  content publication do not close a declared input box. Removing its row or view does: discard its draft and
-  pending identity, report once in the message line “<target>: send outcome unknown (its input box closed)” for
-  a pending send, or “<target>: unsent draft discarded (its input box closed)” for a nonempty unsent draft.
-  Nothing is archived or resent. A same-id replacement starts fresh; replies from the retired identity cannot
-  clear its draft or apply popup/focus/close hints.
+  content publication do not close a declared input box. Removing its row or view retires its pending identity
+  and retains nonempty draft text as local **Copy-only** recovery, until explicitly removed or the window closes;
+  it is not a durable archive or a resend queue. Report the closure plainly and any pending send outcome as
+  unknown. No old command arguments, selected mode or submit token transfer to another input. A replacement
+  row ID at the closed slot starts empty; reappearance after closure gets a fresh input identity. Ordinary
+  argument/fence revisions of a still-declared same-ID row retain its draft. Nothing is automatically resent;
+  replies from the retired identity cannot clear a replacement draft or apply popup/focus/close hints.
   The Rust TUI puts
   full-width rules above and below the draft: `accent` while editing, `border` otherwise. Draft text uses `text`,
   the placeholder uses `dim`, and a single dim controls line sits below the bottom rule (including Send when
