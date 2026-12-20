@@ -121,6 +121,49 @@ class Bulk(unittest.TestCase):
         self.assertIn('new pane',text)
         self.assertFalse(any(name=='tabs.show' for name,_ in self.calls))
 
+    def test_exact_r201_same_resource_alias_prefers_canonical_and_discloses_without_rewrite(self):
+        rid='r201'; view='agents-r201'
+        self.ext.resources={rid:dict(self.ext.resources['r1'],id=rid,host='r200')}; self.states[rid]='ready'
+        self.ext.entries['view/'+view]={'version':1,'value':{'kind':'panel','owner':'agents','resource':rid}}
+        old='doc/agent-restore/views/agents-r165'; canonical='doc/agent-restore/views/'+view
+        self.ext.entries[old]={'version':4,'value':{'runtime':'pi','resource':rid,'host':'r200','pause_reason':'restart'}}
+        self.ext.entries[canonical]={'version':3,'value':{'runtime':'pi','resource':rid,'host':'r200','adopted':True}}
+        self.ext.entries['layout/main']['value']={'tabs':[]}
+        before=copy.deepcopy({old:self.ext.entries[old],canonical:self.ext.entries[canonical]})
+        plan=self.flow.prepare({}); row=self.flow.report({'job':plan['job']})['agents'][0]
+        self.assertEqual(row['state'],'waiting')
+        self.assertEqual(row['view'],view)
+        self.assertEqual(next(args['view'] for name,args in self.calls if name=='pi.restart.prepare'),view)
+        text=str(self.ext.live['agents-restart-confirm'])
+        self.assertIn('agents-r165',text)
+        self.assertIn('left unchanged',text)
+        self.assertIn('not placed in any pane',text)
+        self.assertEqual({old:self.ext.entries[old],canonical:self.ext.entries[canonical]},before)
+        self.assertFalse(self.executed)
+
+    def test_unrelated_resource_record_is_never_borrowed_for_an_unplaced_agent(self):
+        rid='r201'; view='agents-r201'
+        self.ext.resources={rid:dict(self.ext.resources['r1'],id=rid)}
+        self.ext.entries['view/'+view]={'version':1,'value':{'kind':'panel','owner':'agents','resource':rid}}
+        self.ext.entries['doc/agent-restore/views/'+view]={'version':3,'value':{'runtime':'pi','resource':'r165'}}
+        self.ext.entries['layout/main']['value']={'tabs':[]}
+        plan=self.flow.prepare({}); row=self.flow.report({'job':plan['job']})['agents'][0]
+        self.assertEqual(row['state'],'skipped')
+        self.assertIn('agents-r201',row['reason'])
+        self.assertIn('matching resource r201',row['reason'])
+        self.assertFalse(any(name=='pi.restart.prepare' for name,_ in self.calls))
+
+    def test_no_matching_record_refuses_naming_both_candidate_records(self):
+        rid='r201'; self.ext.resources={rid:dict(self.ext.resources['r1'],id=rid)}
+        for view,wrong in (('agents-r201','r199'),('agents-r165','r165')):
+            self.ext.entries['view/'+view]={'version':1,'value':{'kind':'panel','owner':'agents','resource':rid}}
+            self.ext.entries['doc/agent-restore/views/'+view]={'version':1,'value':{'runtime':'pi','resource':wrong}}
+        self.ext.entries['layout/main']['value']={'tabs':[]}
+        plan=self.flow.prepare({}); row=self.flow.report({'job':plan['job']})['agents'][0]
+        self.assertEqual(row['state'],'skipped')
+        for name in ('agents-r201','agents-r165'): self.assertIn(name,row['reason'])
+        self.assertFalse(any(name=='pi.restart.prepare' for name,_ in self.calls))
+
     def test_one_bulk_confirmation_lists_supported_waiting_and_unsupported(self):
         plan = self.flow.prepare({})
         self.assertEqual(self.executed, [])

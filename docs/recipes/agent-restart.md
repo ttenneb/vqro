@@ -46,7 +46,9 @@ and names it in confirmation/report, including which other panes remain unchange
 ignored when a saved placed pane exists. If a verified saved agent view is not placed in any pane, confirmation
 says restart will open it in a new pane using normal launch placement. That placement occurs only after exact
 resume/readback and binding; failed readback opens nothing, a newer human placement is not duplicated, and an
-uncertain placement is reported rather than replayed. An absent saved view, differently owned visible panel and
+uncertain placement is reported rather than replayed. For an unplaced agent with several valid same-resource
+records, the canonical saved view is preferred; confirmation names the other records and leaves them unchanged.
+An old view name legitimately rebound to its successor is not treated as corrupt identity. An absent saved view, differently owned visible panel and
 missing matching resume record have distinct messages. An all-skipped selection has no restart action or
 misleading waiting-cancellation footer.
 
