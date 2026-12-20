@@ -115,7 +115,9 @@ from the new declaration instead of inheriting the old binding. Joined manual-ad
 publisher/navigation → Done/Archive/Unarchive regressions cover these paths.
 
 Confirmed native restore advances the binding version and exact annotation/parent bindings in
-the existing restore/view-binding CAS transaction. The original launch annotation remains historical.
+the existing restore/view-binding CAS transaction. Ordinary unrelated views receive no
+Collections binding metadata; only an existing binding or an annotation touched by that restore
+requires the token. The original launch annotation remains historical.
 First-session observation only enriches unknown native fields on the same exact endpoint;
 a known session/epoch change never follows a name. Hooks do not create a second restore
 registry, replay launch-notice receipts or arm notices. Existing coordination routing and

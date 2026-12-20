@@ -501,6 +501,23 @@ class StackPolicyTests(unittest.TestCase):
         self.assertIsNone(self.core.value('doc/collections/profiles/' + archive['id']))
         self.assertNotIn('profiles', self.stack()['tabs'][0]['node'])
 
+    def test_restore_without_collection_references_does_not_stamp_policy_metadata(self):
+        from agent_restore import Restore
+        original = self.core.value('doc/agent-restore/views/agents-child')
+        value = {'kind':'panel','owner':'agents','resource':'child','custom':{'keep':True}}
+        self.core.apply([{'op':'set','key':'view/agents-child','value':value}], 'ordinary unrelated view')
+        target = agent('child-restored', 'p:restored', 'child-session')
+        self.core.resources[target['id']] = target
+        restore = Restore.__new__(Restore)
+        restore.ext = self.core
+        restore.attempts = mock.Mock(get=lambda _: None)
+        restore.commit_binding('agents-child', original, self.core.version('doc/agent-restore/views/agents-child'),
+                               copy.deepcopy(self.core.entries['view/agents-child']),
+                               {'resource':target['id'],'host':target['host']})
+        self.assertEqual(self.core.value('view/agents-child'), dict(
+            value, resource=target['id'], agent_binding=True, publication_paused=True))
+        self.assertFalse(any(key.startswith((COLLECTIONS, MEMBERS)) for key in self.core.entries))
+
     def test_confirmed_restore_commits_view_and_annotation_atomically(self):
         from agent_restore import Restore
         self.observe()

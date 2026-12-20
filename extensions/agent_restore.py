@@ -1018,11 +1018,13 @@ class Restore:
         updated = dict(record if canonical is None else canonical,
                        resource=result['resource'], host=result.get('host'), pause_reason='restart')
         from collections_state import new_view_binding
-        presentation = dict(claim['value'], resource=result['resource'], agent_binding=True, publication_paused=True,
-                            collections_binding=new_view_binding(result['resource']))
+        presentation = dict(claim['value'], resource=result['resource'], agent_binding=True, publication_paused=True)
+        binding = new_view_binding(result['resource'])
+        annotations = self.collection_binding_ops(view, record, updated, view_binding=binding)
+        if annotations or 'collections_binding' in presentation:
+            presentation['collections_binding'] = binding
         ops = [{'op': 'set', 'key': PREFIX + view, 'value': updated, 'expect': record_version},
-               {'op': 'set', 'key': 'view/' + view, 'value': presentation, 'expect': claim['version']}]
-        ops.extend(self.collection_binding_ops(view, record, updated, view_binding=presentation['collections_binding']))
+               {'op': 'set', 'key': 'view/' + view, 'value': presentation, 'expect': claim['version']}, *annotations]
         try:
             receipt = self.ext.apply(ops, 'agent-restore: commit observed runtime and view binding')
         except VqroError as error:
@@ -1698,11 +1700,14 @@ class Restore:
             if not isinstance(template, dict) or template.get('kind') != 'terminal':
                 raise VqroError('Original terminal presentation is unavailable; native outcome retained', 'stale')
         from collections_state import new_view_binding
-        value = dict(template, resource=result['resource'], collections_binding=new_view_binding(result['resource']))
+        value = dict(template, resource=result['resource'])
+        view_binding = new_view_binding(result['resource'])
+        annotations = (self.collection_binding_ops(view, rec, updated, view_binding=view_binding)
+                       if result.get('outcome') == 'resumed' else [])
+        if annotations or 'collections_binding' in value:
+            value['collections_binding'] = view_binding
         ops = [{'op': 'set', 'key': PREFIX + view, 'expect': version, 'value': updated},
-               {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': value}]
-        if result.get('outcome') == 'resumed':
-            ops.extend(self.collection_binding_ops(view, rec, updated, view_binding=value['collections_binding']))
+               {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': value}, *annotations]
         receipt = self.ext.apply(ops, 'agent-restore: terminal session in original pane')
         versions = {change['key']: change['version'] for change in receipt.get('changes', [])}
         for op in ops:
