@@ -27,6 +27,55 @@ class SendQueueTests(unittest.TestCase):
     def queue(self):
         return [r for r in self.core.live['agents-r2']['items'] if r.get('id', '').startswith('send:')]
 
+    def test_relay100_unmatched_acceptance_uses_plain_words_without_claiming_delivery(self):
+        record = self.agents.send_queue.admit(self.resource, 'private queue fixture', 'start', principal='owner')
+        self.agents.send_queue.update(record, 'admitted')
+        self.agents.publish_panel(self.resource)
+        shown = self.queue()[0]['text']
+        self.assertIn('not yet seen in conversation', shown)
+        self.assertNotIn('placement unconfirmed', shown)
+        self.assertNotIn('Delivered', shown)
+
+    def test_relay100_lost_control_inventory_does_not_hide_an_exact_current_message(self):
+        record = self.agents.send_queue.admit(self.resource, 'private queue fixture', 'start', principal='owner')
+        delivery = record['delivery']
+        self.agents.send_queue.update(record, 'admitted')
+        values = {('message', 'native-user'): {'position': 1, 'role': 'user', 'final': True,
+                  'delivery': delivery, 'content': pane.text('private queue fixture')}}
+        values.update({('task', 'task-' + str(i)): {'title': 'private control', 'status': 'completed'} for i in range(40)})
+        self.feed(pane.snapshot(values))
+        conversation = self.agents.conversations['r2']
+        self.assertFalse(self.agents.view_ready(conversation, self.resource), 'native controls remain fenced')
+        self.assertTrue(conversation.reconstruction_ready, 'clean matching snapshot was reconstructed')
+        self.assertEqual(record['stage'], 'inserted', 'exact current message proves placement without complete control inventory')
+        self.assertTrue(record['echoed'])
+        self.assertEqual(self.queue(), [])
+
+    def test_relay100_partial_inventory_still_requires_a_matching_clean_stream(self):
+        for mismatch in ('epoch', 'ended', 'pending', 'invalid'):
+            with self.subTest(mismatch=mismatch):
+                self.setUp()
+                record = self.agents.send_queue.admit(self.resource, 'private queue fixture', 'start', principal='owner')
+                self.agents.send_queue.update(record, 'admitted')
+                values = {('message', 'native-user'): {'position': 1, 'role': 'user', 'final': True,
+                          'delivery': record['delivery'], 'content': pane.text('private queue fixture')}}
+                values.update({('task', 'task-' + str(i)): {'title': 'private control', 'status': 'completed'} for i in range(40)})
+                if mismatch == 'epoch':
+                    self.resource['data']['agent']['epoch'] = 'other'
+                self.feed(pane.snapshot(values))
+                if mismatch == 'ended':
+                    self.agents.conversations['r2'].ended('closed', {})
+                elif mismatch == 'pending':
+                    self.feed(pane.line({'op': 'snapshot', 'phase': 'begin', 'epoch': 'e1', 'coverage': 'tail'}))
+                elif mismatch == 'invalid':
+                    self.feed(pane.line({'op': 'snapshot', 'phase': 'begin', 'epoch': 'e1', 'coverage': 'tail'}) + b'bad json\n')
+                # The admission was matched before the end/pending event; a fresh unresolved row must not reuse it.
+                record.pop('echoed', None)
+                record['stage'] = 'admitted'
+                self.agents.bottom_rows(self.resource)
+                self.assertEqual(record['stage'], 'admitted')
+                self.assertFalse(record.get('echoed', False))
+
     def test_entry_published_before_blocked_native_ack_and_identity_reused(self):
         entered, release = threading.Event(), threading.Event()
         original = self.core.call

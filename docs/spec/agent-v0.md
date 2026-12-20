@@ -793,8 +793,13 @@ A per-viewer credited stream of JSON records (core addition §9.1). P3 confirmed
   only the display cursor after structural/sequence validation, without retaining an unbounded omitted-id ledger.
   Snapshot windows install only at a valid `end`; partial cuts never replace the installed display. Window loss is
   `tail` coverage. Non-timeline state has an independent half-count/half-byte ceiling; it cannot evict the last
-  timeline entity. State loss is separately disclosed as `state not shown: N items dropped to reserve space for
-  live output; native controls may be incomplete` and revokes native inventory readiness, never live following.
+  timeline entity. State loss is separately counted as omitted control details and revokes native inventory
+  readiness, never live following. A clean, current, epoch-matching attachment can still witness positive
+  receipt or exact delivery-linked final message evidence without exhaustive control inventory. Stale, broken,
+  unfinished or mismatched reconstructions cannot supply that witness. The pane distinguishes unconfirmed
+  updates from omitted controls, offers a read-only **Refresh history** snapshot request, and retains labelled
+  display until a valid replacement cut. Refresh never sends native input or recreates producer-pruned history;
+  an empty reported tail explains that a saved session may need restoring instead of promising recovery by waiting.
   An omission envelope that itself cannot fit is explicitly reported, not mislabelled as older history. Scope,
   position and attribution survive body clipping; tool-body omissions are visible outside collapsed details.
   Live age indices and running totals make head eviction amortised O(1); out-of-order snapshots use a bounded
@@ -806,6 +811,11 @@ A per-viewer credited stream of JSON records (core addition §9.1). P3 confirmed
   no timeline). `tail`/`state_only` is never shown as complete; current state and pending requests survive pruning.
   The shared Rust producer uses `Coverage::{AllRetained, Tail, StateOnly}` and `set_coverage`; adapters must choose
   honestly rather than rely on its `AllRetained` default after a new epoch.
+- **Private Pi UI retention.** Native status/widget updates replace their natural key; title/editor updates
+  replace their singleton state. Noninteractive `_ui` mirrors have an independent 64-entity / 64-KiB ceiling
+  inside the unchanged shared journal bounds. They may evict only each other, never conversation/tool history;
+  incoming conversation or native controls reclaim private UI space first. Their publication IDs are not keys
+  for new history entries. The legacy Python bridge does not retain these methods as dialog requests.
 - **Producer bounds.** An append must fit both its encoded record and the resulting entity's whole snapshot `put`.
   The shared producer's `append_text` / `append_bytes` return `too_large` before changing the entity, revision or
   sequence if either exceeds the record bound. Adapters must handle that refusal explicitly, never silently lose

@@ -13,6 +13,10 @@ pub const ENTITY_COUNT:usize=512;
 const TOOL_INPUT_BYTES:usize=8*1024; // Preserve small native arguments even when a large result is omitted.
 const OPEN_MESSAGES:usize=8; // concurrently open native messages tracked; Pi streams one at a time
 pub const ENTITY_TOTAL:usize=512*1024;
+// Optional, noninteractive native UI observations may use at most one eighth of the
+// journal. They replace natural keys and may evict only each other, never conversation.
+const PRIVATE_UI_COUNT:usize=ENTITY_COUNT/8;
+const PRIVATE_UI_BYTES:usize=ENTITY_TOTAL/8;
 fn project_content(content:&Value)->Value{
     if let Some(text)=content.as_str(){return json!([{"type":"text","text":text}]);}
     if let Some(blocks)=content.as_array(){return Value::Array(blocks.iter().map(|block|{
@@ -66,6 +70,7 @@ pub struct Agent {
     pub requests:super::requests::Requests,ui_cancels:Vec<(String,Value)>,ui_unconfirmed:BTreeSet<String>,pub ui_overflow:bool,
     receipt_order:VecDeque<String>,
     history:VecDeque<(String,String)>,
+    private_ui:VecDeque<(String,usize)>, // bounded age/size index, never a second copy of native UI bodies
     tools:HashMap<String,String>,
     // Open message entities by native identity (role, creation timestamp), oldest first, bounded: a record for one
     // message never writes into another's entity, and an interleaved stray record does not lose an open message.
@@ -93,7 +98,7 @@ impl Agent {
         let boot=bytes.iter().map(|byte|format!("{byte:02x}")).collect::<String>();
         let mut journal=ItemJournal::new(format!("{boot}.e1"),JournalConfig {max_entities:ENTITY_COUNT,max_entity_bytes:ENTITY_TOTAL,snapshot_buffer_bytes:1024*1024,..Default::default()});
         journal.set_coverage(Coverage::Tail);
-        let mut agent=Self {journal,signals,incomplete:BTreeSet::new(),receipts:BTreeMap::new(),queue:None,queue_version:0,account:None,account_model_provider:None,testing_plugin:None,tool_principal_env:false,view:None,view_error:None,configuration:Default::default(),commands:Default::default(),availability:None,origins:Default::default(),start_origin:None,current_origin:None,requests:Default::default(),ui_cancels:Vec::new(),ui_unconfirmed:BTreeSet::new(),ui_overflow:false,receipt_order:VecDeque::new(),history:VecDeque::new(),tools:HashMap::new(),open:Vec::new(),starting:false,
+        let mut agent=Self {journal,signals,incomplete:BTreeSet::new(),receipts:BTreeMap::new(),queue:None,queue_version:0,account:None,account_model_provider:None,testing_plugin:None,tool_principal_env:false,view:None,view_error:None,configuration:Default::default(),commands:Default::default(),availability:None,origins:Default::default(),start_origin:None,current_origin:None,requests:Default::default(),ui_cancels:Vec::new(),ui_unconfirmed:BTreeSet::new(),ui_overflow:false,receipt_order:VecDeque::new(),history:VecDeque::new(),private_ui:VecDeque::new(),tools:HashMap::new(),open:Vec::new(),starting:false,
             current_assistant:None,native_draft:None,ignored_message_updates:0,settled_deltas:None,position:0,serial:0,epoch_number:1,instance,boot,session:None,session_pending:false,run:None,completion:None,settled:None,settled_seq:0,reason:"unknown".into(),error:None,native_error:None,exit:None,caps:Value::Null,launch_cwd:None,startup:Default::default(),expanders_on:true,usage:None,usage_revision:0};
         agent.refresh();agent
     }
@@ -208,7 +213,7 @@ impl Agent {
     pub fn startup_failed(&mut self,fields:&[&str]){self.startup.failed(fields);self.publish_startup();}
     pub fn new_session_epoch(&mut self){
         self.invalidate_usage();
-        self.cancel_requests("epoch_changed");self.epoch_number+=1;self.journal.new_epoch(format!("{}.e{}",self.boot,self.epoch_number));self.journal.set_coverage(Coverage::Tail);self.history.clear();self.tools.clear();self.availability=None;self.open.clear();self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;self.origins.reset();self.start_origin=None;self.current_origin=None;self.run=None;self.completion=None;self.settled=None;self.settled_seq=0;self.native_error=None;
+        self.cancel_requests("epoch_changed");self.epoch_number+=1;self.journal.new_epoch(format!("{}.e{}",self.boot,self.epoch_number));self.journal.set_coverage(Coverage::Tail);self.history.clear();self.private_ui.clear();self.tools.clear();self.availability=None;self.open.clear();self.current_assistant=None;self.native_draft=None;self.settled_deltas=None;self.origins.reset();self.start_origin=None;self.current_origin=None;self.run=None;self.completion=None;self.settled=None;self.settled_seq=0;self.native_error=None;
         self.publish_startup(); // same process, same native reports: the new epoch carries them again
     }
     pub fn ensure_session_epoch(&mut self,prior:&str){if self.epoch()==prior{self.new_session_epoch();if let Some(session)=self.session.clone(){self.store("session","current",session,false);}self.refresh();}}
@@ -291,13 +296,42 @@ impl Agent {
                 let (kind,mut value)=match notify_notice(&value){Some(notice)=>("notice",notice),None=>("_ui",value)};
                 self.position+=1;value["position"]=json!(self.position);
                 if kind=="notice" && content::fit_text(&mut value,"Notice",ENTITY_BYTES){self.incomplete.insert("native_ui".into());}
-                if vqro::limits::encoded_bytes(&value)<=ENTITY_BYTES{self.store(kind,&id,value,true);}else{self.incomplete.insert("native_ui".into());}
+                if vqro::limits::encoded_bytes(&value)>ENTITY_BYTES {self.incomplete.insert("native_ui".into());}
+                else if kind=="_ui" {self.store_private_ui(&id,value);}
+                else {self.store(kind,&id,value,true);}
             }
         }
     }
     pub fn invalidate_queue(&mut self) {self.queue=None;self.queue_version=self.queue_version.wrapping_add(1);}
     pub fn control_result(&mut self,id:&str,value:Value) {self.store("_control",id,value,true);}
+    fn prune_private_ui(&mut self,except:&str)->bool {
+        while let Some(index)=self.private_ui.iter().position(|(id,_)|id!=except) {
+            let (id,_)=self.private_ui.remove(index).unwrap();
+            if self.journal.entity("_ui",&id).is_some() {return self.journal.remove("_ui",&id).is_ok();}
+        }
+        false
+    }
+    fn store_private_ui(&mut self,id:&str,value:Value) {
+        let size=vqro::limits::encoded_bytes(&value);
+        if size>PRIVATE_UI_BYTES {self.incomplete.insert("native_ui".into());return;}
+        let existed=self.journal.entity("_ui",id).is_some();
+        loop {
+            let count=self.private_ui.iter().filter(|(key,_)|key!=id).count()+1;
+            let bytes=self.private_ui.iter().filter(|(key,_)|key!=id).map(|(_,size)|size).sum::<usize>()+size;
+            if count<=PRIVATE_UI_COUNT && bytes<=PRIVATE_UI_BYTES && (existed || self.journal.len()<ENTITY_COUNT) {break;}
+            if !self.prune_private_ui(id) {self.incomplete.insert("native_ui".into());return;}
+        }
+        loop {
+            match self.journal.put("_ui",id,value.clone()) {
+                Ok(_)=>{self.private_ui.retain(|(key,_)|key!=id);self.private_ui.push_back((id.into(),size));break;},
+                Err(error) if error.kind=="overloaded" && self.prune_private_ui(id)=>{},
+                Err(_)=>{self.incomplete.insert("native_ui".into());break;},
+            }
+        }
+    }
     fn prune(&mut self,except:(&str,&str))->bool {
+        // Incoming conversation/native controls have priority over optional UI mirrors.
+        if self.prune_private_ui("") {return true;}
         let count=self.history.len();
         for _ in 0..count {
             let Some((kind,id))=self.history.pop_front() else {break;};

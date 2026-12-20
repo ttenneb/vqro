@@ -19,7 +19,7 @@ async fn claim_inner(provider:&Provider,name:&str,instance:&str)->Result<Setup,P
     let setup=async{
         let mut entry=provider.call("workspace.get",json!({"key":key})).await?;
         if entry.is_null(){
-            let value=json!({"kind":"panel","title":format!("Pi {rid}"),"bridge":marker,"items":[{"type":"text","text":"Pi bridge reconnecting; use its backend terminal."}]});
+            let value=json!({"kind":"panel","title":format!("Pi {rid}"),"bridge":marker,"items":[{"type":"text","text":"For this agent's conversation, use Show agent or inspect the bridge terminal."}]});
             match provider.call("workspace.apply",json!({"note":"Declare Pi agent fallback view","ops":[{"op":"set","key":key,"expect":0,"value":value}]})).await{
                 Ok(_)=>return Ok(Setup {view:Some(view),error:None}),
                 Err(error) if error.kind=="conflict"=>entry=provider.call("workspace.get",json!({"key":key})).await?,

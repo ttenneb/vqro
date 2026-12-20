@@ -1,5 +1,23 @@
 # Build plan
 
+## Keep Pi conversation through private UI churn (2026-12-20, candidate)
+
+Fire-and-forget status/widget/title/editor publications previously minted fresh private `_ui` entities and
+shared the conversation FIFO, eventually pruning every message/tool while idle. Native UI now replaces
+natural keys within a separate 64-entity / 64-KiB budget and cannot evict conversation; conversation/native
+controls reclaim optional UI space first. Shared bounds do not grow. The Python legacy path does not retain
+these methods as requests and has no equivalent item-journal eviction path.
+
+The pane distinguishes a clean current snapshot from complete control inventory. Lost inventory still fences
+native controls but cannot hide exact current delivery placement. Plain omission/update/empty-history notices
+replace the perpetual reconstruction warning; **Refresh history** requests only a new reported snapshot,
+keeps labelled retained content until a valid cut, and never replays input. Already-pruned history requires
+restoring the saved session; startup's bounded matching-file loader is covered by a private fixture. A static
+Pi fallback no longer claims the bridge is reconnecting: workspace entry reads are not live-content probes.
+REDs cover pinned old/current producers, same/distinct UI keys, byte pressure, delivery matching with lost
+inventory, stale/pending/invalid fences, refresh callbacks/partial cuts, and truthful fallback guidance.
+QUICK, secondary adapter review and merge FULL precede integration; no live restart is performed here.
+
 ## Bound sender display names (2026-12-19, candidate)
 
 Pi, Codex and shared Claude input framing use a short sender name from the unique launcher-bound agent's public

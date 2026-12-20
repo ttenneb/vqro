@@ -763,6 +763,59 @@ class AgentPane(unittest.TestCase):
         self.agents.later = lambda delay, rid: self.timers.append((delay, rid))
         self.agents.flush_conversations()
 
+    def test_relay100_empty_reported_history_has_plain_guidance_and_a_read_only_refresh(self):
+        self.feed(snapshot({('notice', 'history'): {'text': 'Showing reported history'}}, coverage='tail'))
+        rows = self.agents.conversation_rows(self.core.resources['r2'])
+        recovery = next((row for row in rows if 'No conversation messages' in row.get('text', '')), None)
+        self.assertIsNotNone(recovery, rows)
+        self.assertIn('saved session', recovery['text'])
+        action = next(action for action in recovery['actions'] if action['text'] == 'Refresh history')
+        self.assertEqual(recovery.get('command'), action['command'], 'clients without action suffixes can activate the row')
+        self.assertEqual(recovery.get('args'), action['args'])
+        c = self.agents.conversations['r2']
+        old_stream, old_generation = c.stream, c.generation
+        old_sink = self.core.sinks[old_stream]
+        retained = dict(c.view.entities)
+        close_stream = self.core.close_stream
+        def unlocked_close(stream):
+            self.assertTrue(c.lock.acquire(blocking=False), 'refresh never closes under the callback lock')
+            c.lock.release()
+            close_stream(stream)
+        self.core.close_stream = unlocked_close
+        self.core.calls.clear()
+        self.core.handlers[action['command']](action['args'])
+        old_sink.data(snapshot({('message', 'late-old'): {'position': 99, 'role': 'assistant',
+                              'final': True, 'content': text('late callback must not replace history')}}))
+        self.assertEqual(c.view.entities, retained, 'refresh keeps labelled retained content until a valid replacement cut')
+        self.assertFalse(c.reconstruction_ready)
+        self.assertGreater(c.generation, old_generation)
+        self.assertIn(('stream.close', {'stream': old_stream}), self.core.calls)
+        self.agents.flush_conversations()
+        attaches = [args for name, args in self.core.calls if name == 'resource.attach']
+        self.assertEqual(attaches, [{'resource': 'r2', 'items': {}}], 'read-only full reported snapshot, not native input')
+        self.assertFalse(any(name == 'resource.invoke' for name, _ in self.core.calls))
+        self.feed(line({'op': 'snapshot', 'phase': 'begin', 'epoch': 'e1', 'coverage': 'tail'}) +
+                  line({'op': 'put', 'kind': 'message', 'id': 'partial', 'rev': 1,
+                        'value': {'position': 100, 'role': 'assistant', 'content': text('not yet committed')}}))
+        self.assertEqual(c.view.entities, retained, 'partial replacement cannot blank the installed display')
+        self.feed(snapshot(CONVERSATION))
+        self.assertNotIn('No conversation messages', json.dumps(self.agents.conversation_rows(self.core.resources['r2'])))
+
+    def test_relay100_inventory_loss_is_not_described_as_waiting_for_a_snapshot(self):
+        values = dict(CONVERSATION)
+        values.update({('task', 'task-' + str(i)): {'title': 'private control', 'status': 'completed'} for i in range(40)})
+        self.feed(snapshot(values))
+        c = self.agents.conversations['r2']
+        self.assertTrue(c.reconstruction_ready)
+        self.assertFalse(c.view.inventory_complete)
+        rows = self.agents.conversation_rows(self.core.resources['r2'])
+        shown = json.dumps(rows)
+        self.assertNotIn('waiting for matching valid reconstruction', shown)
+        self.assertNotIn('reserve space for live output', shown)
+        recovery = next(row for row in rows if 'Some agent controls are unavailable' in row.get('text', ''))
+        self.assertTrue(any(action['command'] == 'agents.refresh_history' for action in recovery['actions']))
+        self.assertIn('Why is the build red?', shown)
+
     def test_published_working_is_last_conversation_row_before_pinned_controls(self):
         r = self.core.resources['r2']
         r['data']['agent'] = {'v': 0, 'lifecycle': 'live', 'state': 'running', 'epoch': 'e1'}
@@ -1633,7 +1686,7 @@ class AgentPane(unittest.TestCase):
             self.feed(line({'op': 'put', 'seq': 10 + i, 'kind': 'message', 'id': f'live{i}', 'rev': 1,
                             'value': {'position': 1 + i, 'role': 'assistant', 'content': text(f'LIVE {i}'), 'final': True}}))
             self.assertIn(f'LIVE {i}', self.texts())
-        self.assertEqual(sum(value.startswith('state not shown:') for value in self.texts()), 1)
+        self.assertEqual(sum(value.startswith('Control details not shown:') for value in self.texts()), 1)
         self.assertEqual(c.stream, stream)
         self.assertFalse(c.view.broken)
         self.feed(snapshot({('_inventory', 'new'): {'commands': []}, ('message', 'cut'): {

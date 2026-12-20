@@ -34,7 +34,13 @@ async fn scoped_view_claim_reuses_only_owned_markers_and_fences_cas_races(){
         core.reply(&get,match scenario{"owned"=>owned,"foreign"=>foreign.clone(),_=>Value::Null}).await;
         if scenario=="new" || scenario=="raced-foreign"{
             let apply=core.recv().await;assert_eq!(apply["method"],"workspace.apply");assert_eq!(apply["params"]["ops"][0]["expect"],0);assert_eq!(apply["params"]["ops"][0]["value"]["bridge"],json!({"instance":"instance","ref":"agent"}));
-            if scenario=="new"{core.reply(&apply,json!({})).await;}else{core.conflict(&apply).await;let reread=core.recv().await;assert_eq!(reread["method"],"workspace.get");core.reply(&reread,foreign).await;}
+            if scenario=="new"{
+                let text=apply["params"]["ops"][0]["value"]["items"][0]["text"].as_str().unwrap();
+                assert!(!text.contains("reconnecting"),"a persisted fallback cannot attest current connection status");
+                assert!(!text.contains("No live transcript"),"entry reads cannot attest whether a live overlay exists either");
+                assert!(text.contains("Show agent"),"fallback gives a concrete way to open the conversation");
+                core.reply(&apply,json!({})).await;
+            }else{core.conflict(&apply).await;let reread=core.recv().await;assert_eq!(reread["method"],"workspace.get");core.reply(&reread,foreign).await;}
         }
         let setup=task.await.unwrap();if ["new","owned"].contains(&scenario){assert_eq!(setup.view.as_deref(),Some("agent-r42"));assert!(setup.error.is_none());}else{assert!(setup.view.is_none());assert!(setup.error.unwrap().contains("someone else"));}provider.close();
     }

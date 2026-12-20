@@ -24,6 +24,11 @@ impl Requests {
         let native=row.get("id").cloned().unwrap_or(Value::Null);
         let method=row["method"].as_str().unwrap_or("");
         if matches!(method,"notify"|"setStatus"|"setWidget"|"setTitle"|"set_editor_text") {
+            // Pi's RPC id identifies this publication, not the status/widget it replaces.
+            // Bound natural keys; malformed/unknown keys remain separately bounded observations.
+            let key=match method {"setStatus"=>text(&row["statusKey"],128),"setWidget"=>text(&row["widgetKey"],128),
+                "setTitle"|"set_editor_text"=>Some(""),_=>None};
+            let id=key.map(|key|format!("ui:{method}:{key}")).unwrap_or(id);
             return Incoming::Notice {id,value:row.clone()};
         }
         let build=||->Option<(String,Value)> {

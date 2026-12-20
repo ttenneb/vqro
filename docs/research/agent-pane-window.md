@@ -87,3 +87,28 @@ Pi (`state.rs:236-244`), Claude (`state.rs:1016-1022`) and Codex (`src/codex.rs:
 timeline position. Keeping these display facts in the timeline family avoids applying the new control-state
 half-cap/readiness penalty to them. Live age follows first publication, so a fresh unpositioned notice cannot
 become its own eviction victim merely because its missing position defaults below retained messages.
+
+## Empty-history correction (relay-100)
+
+The `state_dropped` reserve counter counts non-timeline state, not lost conversation items. The Pi producer
+could already have removed all messages: every native status/widget/title/editor publication received a fresh
+`qN` entity and shared the history pruning FIFO. Private producer tests against both the old implementation
+and current source reproduce 20 messages becoming zero under either repeated status updates or distinct widgets.
+The notice/receipt retention correction above does not prevent that upstream deletion.
+
+Pi now replaces natural UI keys and bounds private observations separately to 64 entities / 64 KiB within the
+unchanged journal. UI can evict only UI; incoming conversation/native controls reclaim UI first. Count pressure,
+byte pressure and natural-key separation have independent regressions in `tests/pi_state.rs`. A saved-session
+fixture also verifies the existing read-only startup restoration path (matching v3 file/id; bounded recent tail),
+not recovery of input absent from the saved session.
+
+A clean matching snapshot is distinct from exhaustive native control inventory. Only the latter is revoked by
+state loss; positive receipt or exact final delivery-linked message evidence can still settle the local send
+ledger on a clean current stream. Controls remain fenced. The pane now explains omitted controls separately
+from unconfirmed updates, and offers `agents.refresh_history`: read-only replacement snapshot, late-callback
+fencing, retained display until a valid end, no native input/restart/resend. It cannot restore producer-pruned
+history and says to restore a saved session if the reported tail stays empty.
+
+Finally, `workspace.get` reads a persisted entry, not live content. The old static Pi fallback said reconnecting
+even on initial healthy setup; it cannot establish a reconnect. The replacement makes no connection or
+publication claim and points to Show agent or the bridge terminal (a read-only RPC monitor).

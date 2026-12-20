@@ -792,6 +792,7 @@ class Agents:
         remember(ext)
         ext.command('agents.finish_launch', 'Finish an observed launch under your authority (host); never spawn or send a prompt')(lambda args: finish(ext, args))
         for name, fn, title in [("list", self.list_agents, "Show agents"), ("show", self.show, 'Show an agent in a tab (resource or context.resource). Example: {"resource":"r2"}'),
+                                ("refresh_history", self.refresh_history, "Refresh the agent's reported history (read-only; never resends input)"),
                                 ("bind", self.bind, "Bind an agent to an existing agent view (args: view, resource)"),
                                 ("child_view", self.child_view, "Open an observed child's endpoint or read-only scoped view"),
                                 ("config", self.settings, "Agent settings and commands (popup)"),
@@ -1402,14 +1403,26 @@ class Agents:
                               f"older history not shown: {c.view.dropped} items dropped to stay within the view limit"})
             if c.view.state_dropped:
                 notes.append({'type': 'text', 'style': 'dim', 'text':
-                              f"state not shown: {c.view.state_dropped} items dropped to reserve space for live output; native controls may be incomplete"})
+                              f"Control details not shown: {c.view.state_dropped} items exceeded the view limit."})
             if c.view.window['unshown']:
                 notes.append({'type': 'text', 'style': 'dim', 'text':
                               f"{c.view.window['unshown']} items not shown: their scope/attribution envelopes cannot fit the view limit"})
             if c.view.epoch is None:
                 return notes + [{"type": "text", "style": "dim", "text": "Loading the conversation…"}]
-            if not self.view_ready(c, r):
-                notes.append({"type": "text", "style": "warn", "text": "Retained conversation and native work may be stale; waiting for matching valid reconstruction on this stream."})
+            refresh = {'command': 'agents.refresh_history', 'args': {'resource': r['id']},
+                       'actions': [{'text': 'Refresh history', 'command': 'agents.refresh_history', 'args': {'resource': r['id']}}]}
+            if not self.stream_current(c, r):
+                notes.append({'type': 'text', 'style': 'warn', 'text':
+                              'Conversation updates are not confirmed. Refresh history to reconnect.', **refresh})
+            elif not c.view.inventory_complete:
+                notes.append({'type': 'text', 'style': 'warn', 'text':
+                              'Some agent controls are unavailable because their details did not fit. Refresh history to try again.',
+                              **refresh})
+            if c.view.coverage != 'all_retained' and not any(kind in ('message', 'tool') and isinstance(value, dict)
+                    and value.get('child') is None for (kind, _), (_, value) in c.view.entities.items()):
+                notes.append({'type': 'text', 'style': 'warn', 'text':
+                              'No conversation messages are available from this agent. Refresh history; if it stays empty, restore its saved session.',
+                              **refresh})
             session = agent_facts(r).get("session") if isinstance(agent_facts(r).get("session"), dict) else {}
             live = agent_transcript.notice_rows(c.notices, names.agent_name(r["id"]))
             saved = self.table_pages.get(r["id"])
@@ -1596,6 +1609,33 @@ class Agents:
                 **({'replaced': result['replaced']} if 'replaced' in result else {}),
                 "client": dict(result.get('client') or {}, **({} if (result.get('client') or {}).get('popup') else {'close': True}))}
 
+    def refresh_history(self, args):
+        """Request a new reported snapshot, not a native history RPC, prompt, restart or resend."""
+        self.ext.fresh()
+        r = self.agent(args, inspect=True)
+        if not r.get('available') or r.get('state') != 'live':
+            raise VqroError('Agent is unavailable; history was not refreshed.', 'unavailable')
+        c = self.conversations.get(r['id'])
+        if c is None:
+            raise VqroError('This agent does not report a conversation stream.', 'unsupported')
+        with c.lock:
+            old, c.stream = c.stream, None
+            c.generation += 1  # late callbacks from the closed attachment have no authority
+            c.view.stream_ended()
+            c.reconstruction_ready = c.reconstruction_clean = False
+            c.compatible_again()
+            fresh, c.clamped, c.declared = self.fresh_view(r['id'])
+            for field in ('max_record_bytes', 'max_entities', 'max_entity_bytes'):
+                setattr(c.view, field, getattr(fresh, field))
+            # Retained display stays labelled until this attachment installs a valid replacement snapshot.
+        try:
+            if old is not None:
+                self.ext.close_stream(old)  # never hold c.lock across a synchronous SDK call
+        finally:
+            self.wake(r['id'], reattach=True)
+        self.publish_panel(r)
+        return {'resource': r['id'], 'requested': 'reported_history', 'native_input': 'none'}
+
     def write_binding(self, target, value, expected):
         key = 'view/' + target
         result = self.ext.apply([{'op': 'set', 'key': key, 'value': value, 'expect': expected}],
@@ -1639,14 +1679,23 @@ class Agents:
         return {'view': target, 'resource': resource['id'], 'bound': True, 'version': version}
 
     @staticmethod
-    def view_ready(c, r):
-        """One freshness predicate for native inventory and child display; caller holds the view lock."""
+    def stream_current(c, r):
+        """A clean cut on this live attachment, matching the agent's epoch; caller holds the view lock.
+
+        Positive message/receipt evidence does not require an exhaustive control inventory.
+        Missing inventory still fences native controls through view_ready.
+        """
         epoch = c.view.epoch
         reported_epoch = agent_facts(r).get("epoch")
-        return bool(c.reconstruction_ready and c.view.inventory_complete and epoch is not None and not c.view.broken
+        return bool(c.reconstruction_ready and epoch is not None and not c.view.broken
                     and not c.view.snapshot_pending and c.stream is not None
                     and r.get("available") and r.get("state") == "live"
                     and (reported_epoch is None or reported_epoch == epoch))
+
+    @staticmethod
+    def view_ready(c, r):
+        """Fresh, complete native inventory for controls and child display; caller holds the view lock."""
+        return c.view.inventory_complete and Agents.stream_current(c, r)
 
     def child_snapshot(self, r):
         c = self.conversations.get(r["id"])
@@ -2796,7 +2845,7 @@ class Agents:
         c = self.conversations.get(r['id'])
         if c is not None:
             with c.lock:
-                self.send_queue.reconcile(r, c.view.entities, self.view_ready(c, r))
+                self.send_queue.reconcile(r, c.view.entities, self.stream_current(c, r))
         else:
             self.send_queue.reconcile(r, {}, False)
         declared = data(r).get("views")

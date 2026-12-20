@@ -11,6 +11,7 @@
 #[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/startup.rs"] mod startup;
 #[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/testing.rs"] mod testing;
 #[path="../src/bin/vqro-bridge-pi/state.rs"] mod state;
+#[allow(dead_code)] #[path="../src/bin/vqro-bridge-pi/history.rs"] mod history;
 use admission::Signals;
 use native::{Event,Exit};
 use serde_json::{json,Value};
@@ -1105,6 +1106,81 @@ fn full_history_requires_an_evidenced_empty_native_session(){
     native_session(&mut a,"loaded",json!(3));assert_eq!(coverage(&a),"tail");native_session(&mut a,"loaded",json!(0));assert_eq!(coverage(&a),"tail","zero at a later observation is not proof of earlier completeness");
     native_session(&mut a,"new",json!(0));assert_eq!(coverage(&a),"all_retained");let epoch=a.epoch().to_owned();a.ensure_session_epoch(&epoch);assert_eq!(coverage(&a),"tail","new observation epoch/command ACK alone does not prove history");
 }
+#[test]
+fn relay100_private_ui_churn_cannot_replace_the_conversation_with_control_state(){
+    let mut a=make();
+    for i in 0..20 {message(&mut a,&format!("retained conversation {i}"),"stop");}
+    for i in 0..1500 {
+        event(&mut a,json!({"type":"extension_ui_request","id":format!("native-{i}"),"method":"setStatus","statusKey":"activity","statusText":format!("tick {i}")}));
+    }
+    let messages=entities(&a,"message");
+    assert_eq!(messages.len(),20,"private UI state must not consume the conversation retention budget");
+    assert!(a.transcript().to_string().contains("retained conversation 19"));
+    assert_eq!(entities(&a,"_ui").len(),1,"updates replace the natural status key, not the publication id");
+}
+
+#[test]
+fn relay100_distinct_private_ui_keys_also_leave_room_for_recent_conversation(){
+    let mut a=make();
+    for i in 0..20 {message(&mut a,&format!("retained conversation {i}"),"stop");}
+    for i in 0..1500 {
+        event(&mut a,json!({"type":"extension_ui_request","id":format!("native-{i}"),"method":"setWidget","widgetKey":format!("widget-{i}"),"widgetLines":["private"]}));
+    }
+    assert_eq!(entities(&a,"message").len(),20,"distinct UI keys must not starve the latest conversation either");
+    assert!(a.transcript().to_string().contains("retained conversation 19"));
+    assert!(a.journal.entity_bytes()<=state::ENTITY_TOTAL);
+}
+
+#[test]
+fn relay100_private_ui_replaces_each_native_key_without_crossing_methods(){
+    let mut a=make();
+    for i in 0..100 {
+        for row in [json!({"method":"setStatus","statusKey":"same","statusText":format!("status {i}")}),
+                    json!({"method":"setWidget","widgetKey":"same","widgetLines":[format!("widget {i}")]}),
+                    json!({"method":"setTitle","title":format!("title {i}")}),
+                    json!({"method":"set_editor_text","text":format!("editor {i}")})] {
+            let mut row=row;row["type"]=json!("extension_ui_request");row["id"]=json!(format!("publication-{i}"));event(&mut a,row);
+        }
+    }
+    let rows=entities(&a,"_ui");assert_eq!(rows.len(),4);
+    for (method,field,expected) in [("setStatus","statusText",json!("status 99")),("setWidget","widgetLines",json!(["widget 99"])),
+                                  ("setTitle","title",json!("title 99")),("set_editor_text","text",json!("editor 99"))] {
+        assert_eq!(rows.iter().find(|row|row["value"]["method"]==method).unwrap()["value"][field],expected);
+    }
+}
+
+#[test]
+fn relay100_private_ui_byte_pressure_cannot_prune_an_already_full_conversation(){
+    let mut a=make();
+    for _ in 0..20 {message(&mut a,&"x".repeat(24*1024),"stop");}
+    assert_eq!(entities(&a,"message").len(),20);
+    for i in 0..100 {
+        event(&mut a,json!({"type":"extension_ui_request","id":format!("native-{i}"),"method":"setWidget",
+            "widgetKey":format!("widget-{i}"),"widgetLines":["private".repeat(6000)]}));
+    }
+    assert_eq!(entities(&a,"message").len(),20,"UI must give up its own optional observation, not conversation");
+    assert!(a.journal.entity_bytes()<=state::ENTITY_TOTAL);
+    message(&mut a,"newest conversation fence","stop");
+    assert!(a.transcript().to_string().contains("newest conversation fence"));
+}
+
+#[test]
+fn relay100_same_session_startup_rebuilds_the_persisted_conversation_tail(){
+    let root=tempfile::tempdir().unwrap();let path=root.path().join("private-session.jsonl");
+    let mut bytes=format!("{}\n",json!({"type":"session","version":3,"id":"s1"}));
+    for i in 0..20 {
+        bytes+=&format!("{}\n",json!({"type":"message","id":format!("m{i}"),"parentId":if i==0{Value::Null}else{json!(format!("m{}",i-1))},
+            "message":{"role":"assistant","content":[{"type":"text","text":format!("saved conversation {i}")}]}}));
+    }
+    std::fs::write(&path,bytes).unwrap();
+    let metadata=json!({"sessionId":"s1","sessionFile":path});
+    let tail=history::load(&metadata).expect("matching saved session tail");
+    let mut resumed=make();resumed.historical_messages(&tail.messages);
+    assert_eq!(entities(&resumed,"message").len(),20);
+    assert!(resumed.transcript().to_string().contains("saved conversation 19"));
+    let mut wrong=metadata;wrong["sessionId"]=json!("other");assert!(history::load(&wrong).is_none());
+}
+
 #[test]
 fn pruning_or_omission_downgrades_full_history_but_new_empty_session_recovers(){
     let mut a=make();native_session(&mut a,"fresh",json!(0));assert_eq!(coverage(&a),"all_retained");

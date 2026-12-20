@@ -20,7 +20,7 @@ RETENTION_NOTE = ('Delivered sends stay until matched to their native transcript
                   'Restart clears this live history; unresolved sends are never automatically resent.')
 SETTLED = frozenset(('inserted', 'read', 'completed', 'handled', 'supplied', 'rejected', 'cancelled'))
 CAPTIONS = {'recorded': 'Queued / sending', 'dispatched': 'Sending — not yet confirmed',
-            'admitted': 'Accepted by agent — placement unconfirmed', 'accepted': 'Accepted by agent — placement unconfirmed',
+            'admitted': 'Accepted by agent — not yet seen in conversation', 'accepted': 'Accepted by agent — not yet seen in conversation',
             'inserted': 'Delivered', 'read': 'Delivered', 'completed': 'Delivered', 'handled': 'Handled by command',
             'supplied': 'Provided as context', 'unknown': 'Outcome unknown — not resent',
             'rejected': 'Failed', 'choosing': 'Choose how to send', 'cancelled': 'Cancelled — not sent'}
