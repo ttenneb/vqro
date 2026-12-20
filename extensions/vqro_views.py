@@ -5,6 +5,20 @@ from vqro_ext import VqroError, views_in
 from vqro_display import label
 
 
+def redeclare_view(ext, view, declaration):
+    """A same-resource writer replaces its fields, not another extension's metadata.
+
+    Different renderer/resource bindings start from the new declaration, never
+    inheriting occurrence annotations or opaque binding versions by view ID.
+    """
+    previous = ext.value('view/' + view)
+    if (isinstance(previous, dict) and isinstance(declaration, dict)
+            and declaration.get('resource') is not None and previous.get('resource') == declaration['resource']
+            and previous.get('kind') == declaration.get('kind')):
+        return dict(previous, **declaration)
+    return declaration
+
+
 def ended(resource):
     return resource is None or resource.get("state") in ("finished", "gone", "ended", "closed")
 

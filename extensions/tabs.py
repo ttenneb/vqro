@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, first_tabs, is_stack, select_occurrence, replace_at, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
-from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
+from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource, redeclare_view
 from tab_stacks import convert, migration_picker, moved_focus, stack_entry, stack_target, walk as layout_nodes
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
@@ -57,8 +57,9 @@ def show(view, title, view_value=None, args=None, *, auto_resource=None):
             preconditions.append({'key':'workspace/active','expect':ext.version('workspace/active')})
         ops = []
         selection_only = False
-        if view_value is not None and ext.value(f"view/{view}") != view_value:
-            ops.append({"op": "set", "key": f"view/{view}", "value": view_value, "expect": ext.version(f"view/{view}")})
+        declared = redeclare_view(ext, view, view_value) if view_value is not None else None
+        if declared is not None and ext.value(f"view/{view}") != declared:
+            ops.append({"op": "set", "key": f"view/{view}", "value": declared, "expect": ext.version(f"view/{view}")})
         tab = {"title": title, "node": {"view": view}, **automatic}
         mark_ended({"tabs": [tab]})
         lay = ext.context_layout(args)  # the invoking window's layout (or the shared one)

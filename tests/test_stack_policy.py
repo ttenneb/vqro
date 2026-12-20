@@ -186,6 +186,61 @@ class StackPolicyTests(unittest.TestCase):
         self.assertIsNone(self.core.value('view/agents-child'))
         self.assertFalse(any(key.startswith(MEMBERS) for key in self.core.entries))
 
+    def test_generic_same_resource_redeclaration_preserves_only_the_same_binding(self):
+        from vqro_views import redeclare_view
+        original = {'kind':'terminal','resource':'shell','foreign':{'keep':True},
+                    'collections_binding':{'resource':'shell','version':'opaque'}}
+        self.core.apply([{'op':'set','key':'view/existing','value':original}], 'existing')
+        same = redeclare_view(self.core, 'existing', {'kind':'terminal','resource':'shell','title':'Owned title'})
+        self.assertEqual(same['foreign'], original['foreign'])
+        self.assertEqual(same['collections_binding'], original['collections_binding'])
+        for replacement in ({'kind':'terminal','resource':'different'}, {'kind':'panel','resource':'shell'}):
+            changed = redeclare_view(self.core, 'existing', replacement)
+            self.assertNotIn('foreign', changed)
+            self.assertNotIn('collections_binding', changed)
+
+    def assert_manual_organization(self, entry_id):
+        def context(stack_id):
+            return {'context':{'layout':'main','layout_version':self.core.version('layout/main'),
+                               'stack_id':stack_id,'stack_entry_id':entry_id}}
+        sid = self.stack()['id']
+        resources = copy.deepcopy(self.core.resources)
+        self.service.done(context(sid))
+        self.service.archive(dict(context(sid), confirm=True))
+        archive = next(row['node'] for row in self.stack()['tabs'] if row['node'].get('id') == sid + '-archived')
+        self.service.unarchive(context(archive['id']))
+        self.assertEqual(self.core.resources, resources)
+        self.assertTrue(any(row['id'] == entry_id for row in self.stack()['tabs']))
+
+    def test_manual_agent_survives_actual_publisher_then_done_archive_unarchive(self):
+        self.observe()
+        self.core.apply([{'op':'set','key':'view/agents-parent','value':{
+            'kind':'panel','owner':'agents','resource':'parent','title':'Existing canonical', 'foreign':{'keep':True}}}], 'existing')
+        added = self.service.add_existing({'resource':'parent','context':{'layout':'main',
+            'layout_version':self.core.version('layout/main'),'stack_id':self.stack()['id']}})
+        from agents import Agents
+        publisher = Agents.__new__(Agents)
+        publisher.ext = self.core
+        publisher.supported = publisher.can_stop = publisher.has_settings = lambda *_: False
+        expected = copy.deepcopy(self.core.value('view/agents-parent')['collections_binding'])
+        with mock.patch.object(self.core, 'name', 'agents'):
+            self.core.contribute(publisher.declarations([self.core.resources['parent']]))
+        self.assertEqual(self.core.value('view/agents-parent')['collections_binding'], expected)
+        self.assertEqual(self.core.value('view/agents-parent')['foreign'], {'keep':True})
+        self.assert_manual_organization(added['entry_id'])
+
+    def test_manual_terminal_survives_actual_tabs_navigation_then_organization(self):
+        self.observe()
+        self.core.resources['shell'] = {'id':'shell','kind':'terminal','state':'live','available':True,
+                                         'provider':'host','instance':'i'}
+        added = self.service.add_existing({'resource':'shell','context':{'layout':'main',
+            'layout_version':self.core.version('layout/main'),'stack_id':self.stack()['id']}})
+        expected = copy.deepcopy(self.core.value('view/term-shell')['collections_binding'])
+        from test_workspace_tabs import load
+        load(self.core, 'tabs')['tabs']['show_cmd']({'resource':'shell'})
+        self.assertEqual(self.core.value('view/term-shell')['collections_binding'], expected)
+        self.assert_manual_organization(added['entry_id'])
+
     def test_manual_terminal_add_existing_needs_no_launch_receipt_or_membership(self):
         self.observe()
         self.core.resources['shell'] = {'id':'shell','kind':'terminal','name':'Existing shell',

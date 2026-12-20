@@ -104,7 +104,11 @@ title/fallback edits preserve that binding version; actions additionally CAS the
 workspace view-entry version so a binding change between selection and commit refuses. A
 resource or binding-version mismatch drops/refuses stale annotations instead of labelling a new
 worker through an old view ID. This metadata is not authority or a substitute for protected
-launch proof.
+launch proof. Ordinary same-resource view writers preserve unknown/extension metadata:
+`Agents.declarations`, tab resource navigation and the common explicit-placement writer merge
+fields they do not own when renderer kind and resource match. A different kind/resource starts
+from the new declaration instead of inheriting the old binding. Joined manual-add → normal
+publisher/navigation → Done/Archive/Unarchive regressions cover these paths.
 
 Confirmed native restore advances the binding version and exact annotation/parent bindings in
 the existing restore/view-binding CAS transaction. The original launch annotation remains historical.

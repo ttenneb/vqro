@@ -7,7 +7,7 @@ import copy
 
 from vqro_ext import VqroError, first_tabs, is_stack, layout_occurrences, replace_at
 from vqro_command_args import node_at
-from vqro_views import ended, view_resource
+from vqro_views import ended, view_resource, redeclare_view
 
 
 def forwarded(args):
@@ -96,7 +96,9 @@ def replaced_program(ext, view):
 
 
 def place(ext, view, title, view_value, args, *, tab_metadata=None):
-    """Place an already existing resource/view; optional extension-owned tab metadata is copied with it."""
+    """Place an existing view with optional tab metadata; no execution or absolute-path retry."""
+    if view_value is not None:
+        view_value = redeclare_view(ext, view, view_value)
     args = prepare(ext, args, terminal=(view_value or ext.value('view/' + view) or {}).get('kind') == 'terminal')
     choice = args['placement']
     ops = []

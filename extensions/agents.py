@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from vqro_command_args import context_fields, required
 from vqro_ext import Extension, VqroError, views_in
 from vqro_display import label, plain
-from vqro_views import ended, unknown_since
+from vqro_views import ended, unknown_since, redeclare_view
 from vqro_items import ItemView, encoded_size
 from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
@@ -3012,7 +3012,8 @@ class Agents:
                 continue
             rid = r["id"]
             # `resource` names the agent this pane shows: context.resource / resource_kind for keys and menus.
-            entries.setdefault("view/"+view(rid), self.declaration_fallback("view/"+view(rid), {"kind": "panel", "title": "Agent "+rid, "resource": rid}))
+            entries.setdefault("view/"+view(rid), self.declaration_fallback("view/"+view(rid),
+                redeclare_view(self.ext, view(rid), {"kind": "panel", "title": "Agent "+rid, "resource": rid})))
             # Every popup this agent can open is declared with the agent, not on click. A popup reply names a view the
             # client must already know: a view written by the same click can reach a client after the reply, and the
             # popup is then dropped ("popup: no view"). Opening a popup writes no workspace state.
