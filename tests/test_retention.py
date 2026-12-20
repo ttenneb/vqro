@@ -108,6 +108,46 @@ class RetentionTests(unittest.TestCase):
         del self.core.entries['layout/main']
         self.assertEqual(set(self.plan(101, keep=0, grace=0)[0]), {'host','worker'})
 
+    def test_requested_host_kill_retires_cached_agent_despite_paused_archive_reference(self):
+        self.core.resources['host'] = {'id': 'host', 'kind': 'terminal', 'state': 'finished',
+                                       'available': True, 'exit': {'reason': 'killed'}}
+        self.core.resources['worker'] = {'id': 'worker', 'kind': 'agent', 'host': 'host',
+                                         'state': 'live', 'available': False}
+        self.core.entries.update({
+            'view/worker': {'version': 1, 'value': {'kind': 'panel', 'owner': 'agents',
+                                                  'resource': 'worker', 'publication_paused': True}},
+            'layout/main': {'version': 1, 'value': {'presentation': 'stack', 'id': 'archive',
+                'title': 'Archived', 'tabs': [{'id': 'worker', 'title': 'Worker', 'expanded': False,
+                                              'node': {'view': 'worker'}}]}},
+            'doc/agent-restore/views/worker': {'version': 1, 'value': {'resource': 'worker', 'host': 'host'}},
+            'doc/collections/annotations/worker': {'version': 1, 'value': {'entry': 'worker',
+                'identity': {'resource': 'worker'}, 'receipt': {'view': 'worker'}}},
+        })
+        cached = set()
+        self.assertEqual(self.plan(0, cached_due=cached), (['worker'], None))
+        self.assertEqual(cached, {'worker'}, 'retire cached facts, never native forget or another stop')
+        self.assertIn('doc/collections/annotations/worker', self.core.entries)
+        self.assertIn('view/worker', self.core.entries, 'normal gone-pane handling owns presentation')
+        self.assertEqual(self.core.calls, [])
+
+    def test_non_requested_or_unconfirmed_host_end_keeps_referenced_agent(self):
+        self.core.resources['host'] = {'id': 'host', 'kind': 'terminal', 'state': 'finished', 'available': True}
+        self.core.resources['worker'] = {'id': 'worker', 'kind': 'agent', 'host': 'host',
+                                         'state': 'live', 'available': False}
+        self.core.entries['view/worker'] = {'version': 1, 'value': {'kind': 'panel', 'resource': 'worker'}}
+        self.core.entries['layout/main'] = {'version': 1, 'value': {'view': 'worker'}}
+        for reason in (None, 'exited', 'server_stop', 'holder_lost', 'stopped_by_restart', 'host_shutdown', 'unknown'):
+            with self.subTest(reason=reason):
+                self.core.resources['host']['exit'] = {'reason': reason, 'signal': 9}
+                self.assertEqual(self.plan(0), ([], None))
+        self.core.resources['host'].update(state='live', exit={'reason': 'killed'})
+        self.assertEqual(self.plan(1), ([], None), 'a reason without observed host end is insufficient')
+        self.core.resources['host'].update(state='finished')
+        self.core.resources['worker']['available'] = True
+        self.assertEqual(self.plan(2), ([], None), 'a connected agent must not be retired')
+        self.core.resources['worker']['available'] = False
+        self.assertEqual(self.plan(3, include_unavailable=False), ([], None), 'finished-only Forget excludes agents')
+
     def test_collection_annotations_expire_after_last_layout_reference_and_undo_grace(self):
         original_call = self.core.call
         def call(method, params=None):

@@ -18,7 +18,10 @@ finished, or was removed after this run saw it, so the bridge cannot reconnect. 
 an agent: an unexplained disconnect stays visible as unknown until it reconnects or someone stops or
 forgets it (agents extension). A host merely not reported yet (e.g. right after a core restart) is not
 evidence. Unavailable live terminals are not expired. Stopgap until bounded tombstones arrive with the
-agent standard. Orphan bridge-marked panels are pruned only when no layout references them. `retention.forget_ended` remains finished-only.
+agent standard. Layout references retain unavailable agents unless the host positively reports a requested
+kill (`state=finished`, `exit.reason=killed`): explicit Stop retires cached facts even for an archived or
+restore-paused pane. Other/unknown host-end reasons do not override reference retention. Orphan bridge-marked
+panels are pruned only when no layout references them. `retention.forget_ended` remains finished-only.
 Turn this extension off to disable the policy; core mechanical admission limits still apply.
 """
 import os
@@ -97,7 +100,8 @@ def _plan(keep, grace, include_unavailable, cached_due):
     hosts_seen.intersection_update(set(resources) | {r.get("host") for r in agents.values()})
     # Observed end only; no timer (an unexplained disconnect is shown as unknown, not forgotten).
     expired = [rid for rid, r in agents.items() if not r.get("available", False)
-               and rid not in shown and host_dead(r.get("host"), resources)] if include_unavailable else []
+               and host_dead(r.get("host"), resources)
+               and (rid not in shown or host_was_stopped(r.get("host"), resources))] if include_unavailable else []
 
     def forgettable(r):
         caps = (providers.get(r.get("provider")) or {}).get("capabilities") or {}
@@ -126,6 +130,14 @@ def host_dead(host, resources):
     if r is None:
         return host in hosts_seen
     return r.get("kind") == "terminal" and r.get("state") == "finished"
+
+
+def host_was_stopped(host, resources):
+    """Only a backend-reported requested kill overrides layout/restore reference retention."""
+    resource = resources.get(host) or {}
+    exit_ = resource.get('exit')
+    return (resource.get('kind') == 'terminal' and resource.get('state') == 'finished'
+            and isinstance(exit_, dict) and exit_.get('reason') == 'killed')
 
 
 def forget(rid, cached=False):

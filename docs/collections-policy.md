@@ -6,8 +6,10 @@ parent/launch/work annotations, never a parallel order or child tree.
 
 ## Launch and placement
 
-`agent_launch` prepares a default Helpers destination before spawn, using the actual
-direct authenticated SDK caller. A unique current endpoint principal,
+`agent_launch` prepares a default Helpers destination before spawn only when the public
+`collections.observe` service is available. An absent/disabled service keeps ordinary launch
+placement; installed helper modules alone do not activate policy. Explicit placement bypasses
+this choice. When enabled, Helpers uses the actual direct authenticated SDK caller. A unique current endpoint principal,
 or its core-tagged bridge terminal, identifies the parent; names, focus, cwd, environment
 claims and supplied parent labels do not. A repeated parent occurrence requires explicit
 occurrence context or placement. Layout paths retain their captured version. Parent annotations capture the exact view,
@@ -41,8 +43,9 @@ requires its stable ID and captured path/version; it cannot target a normal tab 
 It preserves existing children and fallback selection. Explicit placement does not create a
 second worker or automatic second Helpers occurrence.
 
-A placement conflict, unavailable collections extension or unknown transaction reply leaves
-the already-observed resource intact and offers **Open existing resource**. It never repeats
+After Helpers was selected before spawn, a placement conflict, subsequently unavailable
+collections extension or unknown transaction reply leaves the already-observed resource intact
+and offers **Open existing resource**. It never repeats
 spawn/session setup, sends a prompt, stops the host or retries a stale path with a new version.
 Custom native restore presenters bypass new-launch placement altogether.
 
@@ -124,8 +127,13 @@ registry, replay launch-notice receipts or arm notices. Existing coordination ro
 launch-notice state remain independent of Helpers membership.
 
 Retention walks all ordinary layout references, including collapsed/Archived children and
-restore-paused bindings, retaining their ordinary resource/host recovery references. Collection
-annotation documents are **not** a second retention graph. Through retention's existing timer,
+restore-paused bindings, retaining their ordinary resource/host recovery references. Explicit
+Stop is the exception: an unavailable agent whose exact host reports `state: finished` and
+`exit.reason: killed` is retired with `resource.forget_cached`, even while referenced. Normal
+ended/gone-pane handling remains unchanged; no layout/view removal or repeated stop is added.
+Other/unknown end reasons do not bypass reference retention. Historical Done/Archived annotations
+may remain, but never keep that explicitly stopped agent resource alive. Collection annotation
+documents are **not** a second retention graph. Through retention's existing timer,
 unreferenced annotation/Stack/profile documents get the same **60-second Undo grace** as closed
 resource policy (the existing test grace override applies). A returning layout reference cancels
 expiry; at most 64 orphan documents are reclaimed per transaction. Exact-key CAS fences every
