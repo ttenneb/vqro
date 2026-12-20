@@ -54,8 +54,16 @@ class BundledStartupContracts(unittest.TestCase):
         if not binary.is_file():
             self.skipTest('build vqro before checking the real private startup contract')
         bundled = manifests()
-        defaults = json.loads((EXT / 'defaults.json').read_text(encoding='utf-8'))['extensions']
-        self.assertEqual({row['name'] for row in defaults}, set(bundled),
+        document = json.loads((EXT / 'defaults.json').read_text(encoding='utf-8'))
+        defaults = document['extensions']
+        declared = {row['name'] for row in defaults}
+        # A canonical extension name (extension_names, e.g. coordination -> coord)
+        # ships its own manifest but starts through its backing row; it is
+        # declared exactly when that backing row is.
+        families = {entry['id']: entry['backing']
+                    for entry in document.get('extension_names', {}).get('entries', [])}
+        declared |= {name for name, backing in families.items() if backing in declared}
+        self.assertEqual(declared, set(bundled),
                          'every bundled manifest must have a startup declaration')
         # Exercise disabled policy extensions too. Existing Sandbox.audit keeps
         # providers OFF on --fake; no native provider/runtime is started.
