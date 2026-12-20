@@ -79,8 +79,8 @@ test("O5 shared toolbar profiles/compact variants preserve declaration IDs, owne
   expect(page.toolbar.map((row:any)=>row.id)).toEqual(["toolbar/1"]);
   const filtered={adaptive:{below_rows:20},toolbar:[{type:"text",text:"legacy fallback",requires_absent:["composer"]},{type:"text",text:"optional",compact:"omit"},{type:"composer",command:"send"}],items:[]};
   const projected=a.project(filtered,6,40,[],()=>null,features).value;
-  expect(m.rows(projected,0,"",{},features).map(row=>row.id)).toEqual(["toolbar/1"]);
-  expect(m.declaredComposers(filtered,features).rows.has("toolbar/1")).toBe(true);
+  expect(m.rows(projected,0,"",{},features).map(row=>row.id)).toEqual(["toolbar/2"]);
+  expect(m.declaredComposers(filtered,features).rows.has("toolbar/2")).toBe(true);
 });
 test("safe arithmetic refuses impossible extents, without allocating a virtual buffer", () => {
   expect(() => s.allocate([{size:{cells:Number.MAX_SAFE_INTEGER}}], 10,80)).toThrow();

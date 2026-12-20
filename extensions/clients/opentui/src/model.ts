@@ -168,14 +168,10 @@ export function expand(item: Json, rid: string, features: string[], depth = 0): 
 const shownRows = (items: Json[], prefix: string, features: string[]): [Json, string][] =>
   items.flatMap((item, i) => (isObj(item) ? expand(item, `${prefix}${i}`, features) : []));
 
-/** Toolbar fallback keeps its legacy visible ordinals; explicit author IDs take precedence. Projection can
- * stamp these declaration IDs before omission without renumbering the surviving controls. */
+/** Authored IDs take precedence; implicit IDs use the DECLARED toolbar index, never the visible ordinal.
+ * Resolve them before compatibility filtering or adaptive omission so later controls cannot be renumbered. */
 export function toolbarRows(items:Json,features:string[]):[Json,string][] {
-  const out:[Json,string][]=[];
-  (Array.isArray(items)?items:[]).forEach((item:Json,index:number)=>{
-    if(!isObj(item))return;
-    for(const [row,id] of expand(item,`toolbar/${index}`,features))out.push([row,isStr(item.id)||isStr(row.id)?id:`toolbar/${out.length}`]);
-  });return out;
+  return shownRows(Array.isArray(items)?items:[],"toolbar/",features);
 }
 
 /** A row's own match: the text filter (lower case) and every chosen facet. */
