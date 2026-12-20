@@ -542,6 +542,45 @@ class Bulk(unittest.TestCase):
         self.assertNotIn('finish_host', row)
         self.assertEqual(continuation.call_count, 1)
 
+    def test_protected_reservation_finish_keeps_fencing_in_both_reply_orders(self):
+        for pending_first in (False, True):
+            with self.subTest(pending_first=pending_first):
+                self.setUp()
+                plan = self.flow.prepare({'resource': 'r1'})
+                row = self.flow.jobs[plan['job']]['agents'][0]
+                row.update(state='pending', finish_reservation='reserved:fixture', inbox={'source': 'r1'})
+                entered, release = threading.Event(), threading.Event()
+                original = self.ext.call
+                pending = {'state':'pending', 'finish_reservation':'reserved:fixture', 'resumed':False, 'bound':False}
+                complete = {'state':'restarted', 'resumed':True, 'bound':True, 'agent':'r9'}
+                def call(method, args):
+                    if method != 'command.invoke':
+                        return original(method, args)
+                    self.assertEqual(args['args'], {'reservation':'reserved:fixture'})
+                    if threading.current_thread().name == 'slow-reservation-finish':
+                        entered.set()
+                        self.assertTrue(release.wait(3))
+                        return dict(complete if pending_first else pending)
+                    self.assertTrue(entered.wait(3))
+                    return dict(pending if pending_first else complete)
+                self.ext.call = call
+                errors = []
+                def slow():
+                    try: self.flow.finish({'job':plan['job'], 'resource':'r1'})
+                    except Exception as error: errors.append(error)
+                thread = threading.Thread(target=slow, name='slow-reservation-finish')
+                with patch.object(self.flow, 'after_resume', side_effect=lambda _row, result, _binding: result) as continuation:
+                    thread.start()
+                    try: self.flow.finish({'job':plan['job'], 'resource':'r1'})
+                    finally: release.set()
+                    thread.join(4)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(errors, [])
+                self.assertEqual(row['state'], 'restarted')
+                self.assertNotIn('finish_host', row)
+                self.assertNotIn('finish_reservation', row)
+                self.assertEqual(continuation.call_count, 1)
+
     def test_final_result_replaces_the_old_panes_live_finish_action(self):
         for terminal in (True, False):
             with self.subTest(terminal=terminal):

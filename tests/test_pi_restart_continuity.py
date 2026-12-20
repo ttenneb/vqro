@@ -39,6 +39,17 @@ class PiContinuityPipelineTests(unittest.TestCase):
         self.receipt = self.command('notice.launch', {'op':window+':original','child':'r1','spawn':'host','effect':'effect:original'},
                                     'p:lead','p:lead')['receipt']
         self.original_receipt = copy.deepcopy(self.coordination.engine.launch_notices.get(self.receipt))
+        # The mocked native launch still has the shared driver's read-only
+        # observed-host API. Relay103 consults it even after partial setup;
+        # this fixture must not require a synthetic production shortcut.
+        from types import SimpleNamespace
+        def observed_finish(args):
+            agents = [r for r in self.ext.resources.values() if r.get('kind') == 'agent'
+                      and r.get('host') == args['host'] and r.get('available')]
+            if len(agents) != 1:
+                return {'outcome': 'observed', 'host': args['host'], 'ready': False, 'state': 'starting'}
+            return {'outcome': 'observed', 'host': args['host'], 'agent': agents[0]['id'], 'ready': True}
+        self.ext._agent_launches = SimpleNamespace(finish=observed_finish)
 
     def command(self, name, args, principal='owner', initiator='owner'):
         return self.coordination.handle('command.invoke', {'name':'coordination.'+name,'args':args,
