@@ -19,7 +19,8 @@ if sys.platform != "linux":
 
 from python_interpreter import python
 from extension_layout import install_extensions
-import json, os, shutil, socket, subprocess, sys, tempfile, time
+from e2e_barriers import held_status_mark
+import json, os, shlex, shutil, socket, subprocess, sys, tempfile, time
 
 TARGET = sys.argv[1]
 VQRO, PHERDR = (os.path.join(TARGET, "debug", b) for b in ("vqro", "vqro-herdr"))
@@ -163,6 +164,7 @@ def side_of(text):
 
 
 core = None
+status_control = None
 try:
     core = subprocess.Popen([VQRO, "serve", "--fake", "--safe"], env=ENV, stdout=open(f"{R}/serve.log", "w"), stderr=subprocess.STDOUT)
     wait(lambda: os.path.exists(ENV["VQRO_SOCKET"]), 10)
@@ -192,25 +194,32 @@ try:
     chip = next((line for line in colored.splitlines() if "MYTITLE" in line), "")
     check("the active (live) tab chip is bold", "\x1b[1m" in chip or ";1m" in chip or "[1;" in chip, repr(chip))
 
-    # Marks on other tabs (opt-in): this tab's program reports working, then blocked, then done (OSC 7501)
-    # while the first tab is shown. Each next state waits for the test to release it (a file), after the test
-    # observed the previous one: no timed windows that load could miss (testing audit item 5).
+    # One foreground reporter holds each status until the controller observes the actual publication/frame.
+    # Shell sleep subprocesses are not a status lifetime barrier: native status may clear on command completion.
     call("command.invoke", {"name": "tabs.set", "args": {"field": "marks", "value": True}})
-    gate = f"{R}/home/release"
-    keys("printf '\\033]7501;state=working:app=e2e\\007';"
-         f" until [ -e {gate}-blocked ]; do /usr/bin/sleep 0.1; done; printf '\\033]7501;state=blocked:app=e2e\\007';"
-         f" until [ -e {gate}-done ]; do /usr/bin/sleep 0.1; done; printf '\\033]7501;state=done:app=e2e\\007'", literal=True)
+    gate = f"{R}/status-control"
+    os.mkfifo(gate, 0o600)
+    status_control = os.open(gate, os.O_RDWR | os.O_CLOEXEC)
+    send_status = lambda state: os.write(status_control, (state + '\n').encode())
+    reporter = os.path.join(REPO, 'tests/fixtures/held_status.py')
+    keys(' '.join(shlex.quote(arg) for arg in (python(), reporter, gate)), literal=True)
     keys("Enter")
     resource = lambda view: call("workspace.snapshot")["entries"][f"view/{view}"]["value"]["resource"]
     status = lambda: next(r.get("status") or {} for r in call("workspace.snapshot")["resources"] if r["id"] == resource(second))
     check("the core sees the agent working", wait(lambda: status().get("state") == "working", 10), status())
     prefix("1")
-    open(f"{gate}-blocked", "w").close()
-    check("a background agent that waits for you marks its tab ⚠", wait(lambda: "MYTITLE₂ ⚠" in bar(), 10), bar())
+    warning = held_status_mark('blocked', lambda: tabs()['active'] == 0, lambda: send_status('blocked'),
+                               status, lambda: 'MYTITLE₂ ⚠' in bar(), wait, 10)
+    check("a background agent that waits for you marks its tab ⚠", warning['ok'],
+          bar() + '\n' + str({'barrier': warning, 'active': tabs()['active'], 'status': status()}))
     print("CAPTURE mark-blocked\n" + bar(), flush=True)
-    open(f"{gate}-done", "w").close()
-    check("one that finished since you looked marks it ✓", wait(lambda: "MYTITLE₂ ✓" in bar(), 10),
-          bar() + "\n" + str([{k: r.get(k) for k in ("id", "state", "status", "available", "stale")} for r in call("workspace.snapshot")["resources"]]))
+    if not warning['ok']:
+        raise RuntimeError('blocked barrier failed; not releasing the done phase')
+    finish = held_status_mark('done', lambda: tabs()['active'] == 0, lambda: send_status('done'),
+                              status, lambda: 'MYTITLE₂ ✓' in bar(), wait, 10)
+    check("one that finished since you looked marks it ✓", finish['ok'],
+          bar() + '\n' + str({'barrier': finish, 'active': tabs()['active'], 'status': status()}))
+    send_status('exit')
     prefix("2")
     check("showing the tab clears its mark", wait(lambda: "✓" not in bar()), bar())
     prefix("1")
@@ -308,6 +317,8 @@ try:
     keys("C-b"); keys("d")
     check("TUI quits", wait(lambda: subprocess.run([*HARNESS, "list-sessions"], capture_output=True).returncode != 0, 10))
 finally:
+    if status_control is not None:
+        os.close(status_control)
     subprocess.run([*HARNESS, "kill-server"], capture_output=True)
     if core:
         core.terminate()

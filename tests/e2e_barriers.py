@@ -46,6 +46,30 @@ def initial_layout(call, wait):
         raise RuntimeError(f'initial layout: {error}; command_reply={reply!r}; snapshot={snapshot!r}') from error
 
 
+def held_status_mark(state, inactive, emit, read_status, visible, wait, timeout=10):
+    """Release one fixture state only after the inactive-tab publication, then observe native state and frame.
+
+    All three barriers share the caller's existing state budget; no extra grace period or repeated emit.
+    """
+    deadline = time.monotonic() + timeout
+    remaining = lambda: max(0, deadline - time.monotonic())
+    report = {'ok': False, 'barrier': 'inactive tab', 'status': None}
+    if not wait(inactive, remaining()):
+        return report
+    emit()
+    report['barrier'] = 'native status'
+
+    def published():
+        report['status'] = read_status()
+        return report['status'].get('state')
+
+    if not wait(lambda: published() == state, remaining()):
+        return report
+    report['barrier'] = 'warning/finish frame'
+    report['ok'] = bool(wait(visible, remaining()))
+    return report
+
+
 def identity(pid):
     """Linux birth identity; zombies no longer execute and are waiting to be reaped."""
     try:
