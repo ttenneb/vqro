@@ -102,7 +102,7 @@ export class Terminals {
     const a = this.app;t.paintedVersion=-1;t.paintedToken=null;
     if (t.r) { t.host.remove(t.r); t.r.destroyRecursively?.(); }
     const [cols, rows] = t.size;
-    t.r = new EmbeddedTerminalRenderable(a.renderer, { cols, rows, width: cols, height: rows, position: "absolute", maxScrollback: 5000, zIndex: 1 });
+    t.r = new EmbeddedTerminalRenderable(a.renderer, { cols, rows, width: cols, height: rows, position: "absolute", maxScrollback: 5000, transparentBackground: true, zIndex: 1 });
     t.r.onData = (data, source) => { if (source === "input") this.send(t, data,false); };  // never answer queries as a viewer
     t.r.onScreenChange = () => {if(t.host.visible)a.redraw();};
     // Keys reach programs through the client (the prefix comes first), never through OpenTUI focus.

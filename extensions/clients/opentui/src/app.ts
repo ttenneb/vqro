@@ -1654,14 +1654,14 @@ export class Screen extends Renderable {
     const drag=a.stackDrag;
     const entries=node.tabs.map((e:Json)=>({...e,expanded:state!.expanded.get(e.id)??e.expanded,
       ...(drag&&drag.stackId===node.id&&drag.entryId===e.id?{size:{cells:drag.preview}}:{})}));
-    const list={x:r.x,y:r.y+Math.min(2,r.h),w:r.w,h:Math.max(0,r.h-2)},clip=inherited?intersect(list,inherited.clip):list;
+    const list={x:r.x,y:r.y+Math.min(1,r.h),w:r.w,h:Math.max(0,r.h-1)},clip=inherited?intersect(list,inherited.clip):list;
     const signature=JSON.stringify([[...state.expanded],drag&&drag.stackId===node.id?[drag.entryId,drag.preview]:null]);
     const geometry=a.geometryCache.get(key,node,entries,list.h,list.w,signature);stack.anchored(state,entries,geometry);
     const headingClip=inherited?intersect(r,inherited.clip):r;
     const frame={node,path,rect:r,list,clip,outerClip:headingClip,entries,geometry,state};a.stacks.set(node.id,frame);
     const draw=(x:number,y:number,s:string,role="text")=>{if(inside(headingClip,x,y))text(buf,x,y,fit(s,Math.max(0,Math.min(r.x+r.w,headingClip.x+headingClip.w)-x)),a.pal.color(role));};
-    draw(r.x,r.y,clean(node.title));
-    a.hits.push({rect:intersect({...r,h:Math.min(2,r.h)},headingClip),act:e=>{
+    draw(r.x+1,r.y,clean(node.title));
+    a.hits.push({rect:intersect({...r,h:Math.min(1,r.h)},headingClip),act:e=>{
       a.openOver({kind:"menu",title:node.title,ctx:a.stackContext(node.id),sel:0,items:[
         ...["next","prev","reveal","choose"].map(action=>({label:({next:"Next child",prev:"Previous child",reveal:"Reveal focused child",choose:"Choose child"} as Json)[action],command:"client.stack",args:{action,stack_id:node.id,entry_id:state!.focused}})),
         ...a.ws.menuEntries("stack",a.stackContext(node.id))]});
@@ -1671,14 +1671,14 @@ export class Screen extends Renderable {
       const titleVisible=intersect(title,clip),viewId=typeof entry.node?.view==="string"?a.shownView(entry.node.view)??entry.node.view:null;
       const v=viewId?m.merged(viewId,a.ws.entries,a.ws.live):null,resource=v?a.ws.resources.get(v.resource):null;
       const status=stack.titleStatus(entry,v,resource),badge=stack.declaredBadge({title_right:status.status,title_right_style:status.style})??{glyph:"●",role:"dim",text:""},word=clean(badge.text);
-      const statusW=Math.min(Math.max(0,title.w-4),width(word)),nameW=Math.max(0,title.w-4-(statusW?statusW+1:0)),name=clean(status.title);
-      const label={x:title.x+4,y:title.y,w:nameW<2&&width(name)>nameW?0:Math.min(nameW,width(name)),h:1};
+      const statusW=Math.min(Math.max(0,title.w-5),width(word)),nameW=Math.max(0,title.w-5-statusW-(statusW?3:0)),name=clean(status.title),shownName=fit(name,nameW);
+      const label={x:title.x+5,y:title.y,w:nameW<2&&width(name)>nameW?0:Math.min(nameW,width(name)),h:1};
       if(titleVisible.h&&titleVisible.w) {
         const prefix=`${entry.expanded===false?"▸":"▾"} `;
-        text(buf,title.x,title.y,fit(prefix,title.w),a.pal.color("text"));
-        if(title.w>2)text(buf,title.x+2,title.y,badge.glyph,a.pal.style(badge.role)[0]);
-        text(buf,title.x+4,title.y,fit(name,nameW),a.pal.color("text"));
-        if(statusW)text(buf,title.x+title.w-statusW,title.y,fit(word,statusW),a.pal.color("dim"));
+        text(buf,title.x+1,title.y,fit(prefix,Math.max(0,title.w-1)),a.pal.color("text"));
+        if(title.w>3)text(buf,title.x+3,title.y,badge.glyph,a.pal.style(badge.role)[0]);
+        text(buf,title.x+5,title.y,shownName,a.pal.color("text"));
+        if(statusW){const x=title.x+5+width(shownName);if(shownName)text(buf,x,title.y," · ",a.pal.color("dim"));text(buf,x+(shownName?3:0),title.y,fit(word,statusW),a.pal.color("dim"));}
         a.hits.push({rect:titleVisible,act:e=>{
           state!.focused=entry.id;state!.body=false;a.titleFocus={stackId:node.id,entryId:entry.id};
           const target=a.leaves.findIndex(l=>l.stackId===node.id&&l.entryId===entry.id);if(target>=0)a.focus=target;
@@ -1699,7 +1699,7 @@ export class Screen extends Renderable {
           const color=a.pal.color(on?"accent":"dim");
           text(buf,row.x,row.y,BorderChars.single.bottomLeft,color);
           if(row.w>1)text(buf,row.x+row.w-1,row.y,BorderChars.single.bottomRight,color);
-          if(on)text(buf,row.x+2,row.y,fit(a.stackDrag?`${geometry.body_rows[i]} rows · resizing`:"drag to resize",Math.max(0,row.w-4)),a.pal.color(a.stackDrag?"accent":"dim"));
+          if(on){const hint=fit(a.stackDrag?`${geometry.body_rows[i]} rows · resizing`:"drag to resize",Math.max(0,row.w-4));text(buf,row.x+Math.floor((row.w-width(hint))/2),row.y,hint,a.pal.color(a.stackDrag?"accent":"dim"));}
           a.stackHandles.push({rect:visible,stackId:node.id,entryId:entry.id,rows:geometry.body_rows[i]});
         }
       }

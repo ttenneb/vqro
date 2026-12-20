@@ -382,8 +382,8 @@ test("Stack renders real simultaneous child viewports and title-only collapse", 
   app.ws.entries.set("layout/main",root);
   const writes:any[]=[],out:any[]=[];const buf={drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}};
   (screen as any).walk(buf,root,{x:0,y:0,w:40,h:25},[],out);
-  expect(out.filter(l=>l.inner.h>0).map(l=>[l.view,l.inner.y,l.inner.h])).toEqual([["term",3,4],["agent",10,6]]);
-  expect(writes.find(w=>w.s==="└")?.y).toBe(7);
+  expect(out.filter(l=>l.inner.h>0).map(l=>[l.view,l.inner.y,l.inner.h])).toEqual([["term",2,4],["agent",9,6]]);
+  expect(writes.find(w=>w.s==="└")?.y).toBe(6);
   expect(writes.some(w=>w.s.includes("Settings"))).toBe(true);
   expect(writes.some(w=>w.s.includes("─"))).toBe(false);
 });
@@ -629,7 +629,7 @@ test("O4 structural child titles never imply Zoom of a first descendant",async()
   const ctx=a.stackContext("s","group");expect(ctx.occurrence).toBe(null);
   a.clientCommand("client.stack",{action:"zoom",stack_id:"s",entry_id:"group"},ctx);expect(a.zoomed).toBe(null);
   a.clientCommand("client.zoom",{},ctx);expect(a.zoomed).toBe(null);
-  a.onMouse({type:"down",button:2,x:1,y:2,modifiers:{}} as any);
+  a.onMouse({type:"down",button:2,x:1,y:a.stacks.get("s")!.list.y,modifiers:{}} as any);
   expect(a.overlay?.kind).toBe("menu");if(a.overlay?.kind==="menu")expect(a.overlay.items.some(item=>item.args?.action==="zoom")).toBe(false);
   a.overlay=null;a.clientCommand("client.stack",{action:"zoom",occurrence:{entries:[{stack_id:"s",stack_entry_id:"group"}],view:"b"}},{});
   expect(a.zoomed).toBe(a.keyOf(out[1]));
@@ -738,7 +738,7 @@ test("T4 one-leaf split/tab/nested-Stack titles remain structural, never synthes
 
 test("T7 narrow long-name Stack headings reserve publisher status text before fitting names",async()=>{
   mockRenderer();const {App,Screen}=await import("./app");
-  for(const columns of [16,24,40]) {
+  for(const columns of [17,24,40]) {
     const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
     const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"e",title:"N".repeat(300),size:{cells:4},node:{view:"p"}}]};
     a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/p",{kind:"panel",title_right:"● needs answer",title_right_style:"warn"});
@@ -825,6 +825,27 @@ test("joined local navigation is free but native row actions still require curre
   a.ws.entries.set("view/p",source("old warning"));a.state("p").sel=1;paintComposerViewport(a,Screen);let calls=0;a.peer={closed:false,call:async()=>{calls++;return {};}} as any;
   a.ws.entries.set("view/p",source("new warning"));a.onKey({name:"return",sequence:"\r"} as any);expect(calls).toBe(0);
   paintComposerViewport(a,Screen);a.onKey({name:"return",sequence:"\r"} as any);expect(calls,a.message).toBe(1);
+});
+
+test("joined shared viewport fixtures reserve exactly one pinned Stack heading row",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app"),f=await fixture("stack.json");expect(f.heading_rows).toBe(1);
+  for(const c of f.allocation.filter((c:any)=>c.viewport_rows!==undefined)) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    const root={presentation:"stack",id:"s",title:"Helpers",tabs:c.entries.map((entry:any,i:number)=>({...entry,id:`e${i}`,title:`Entry ${i}`,node:{view:`p${i}`}}))};
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);
+    const leaves:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:c.columns,h:c.viewport_rows},[],leaves);
+    const frame=a.stacks.get("s")!;expect(frame.list.y,c.name).toBe(f.heading_rows);expect(frame.list.h,c.name).toBe(c.rows);expect(frame.geometry.body_rows,c.name).toEqual(c.expected.body_rows);expect(frame.geometry.width,c.name).toBe(c.expected.width);expect(frame.geometry.max_scroll,c.name).toBe(c.expected.max_scroll);
+    expect(a.hits[0].rect.h,c.name).toBe(1);
+  }
+});
+
+test("joined Stack title status follows its plain name with leading blank and centered hover hint",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app"),screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const root={presentation:"stack",id:"s",title:"Helpers",tabs:[{id:"e",title:"Shell",size:{cells:6},node:{view:"t"}}]};a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/t",{kind:"terminal",resource:"r"});a.ws.resources.set("r",{state:"live",available:true});a.stackHover="s/e";
+  const calls:any[]=[];(screen as any).walk({drawText(text:string,x:number,y:number,fg:any){calls.push({text,x,y,fg});},fillRect(){}} as any,root,{x:0,y:0,w:48,h:20},[],[]);
+  const titleY=a.stacks.get("s")!.list.y,at=(text:string)=>calls.find(call=>call.text===text&&call.y===titleY);
+  expect(calls.find(call=>call.text.startsWith("▾"))?.x).toBe(1);expect(at("●")?.x).toBe(3);expect(at("Shell")?.x).toBe(5);expect(at(" · ")?.x).toBe(10);expect(at("running")?.x).toBe(13);expect(at("running")?.fg).toBe(a.pal.color("dim"));
+  const hint=calls.find(call=>call.text==="drag to resize");expect(hint?.x).toBe(Math.floor((48-Bun.stringWidth("drag to resize"))/2));
 });
 
 test("split renderer applies fixed-cell geometry on both axes", async () => {
