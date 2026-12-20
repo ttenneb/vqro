@@ -1572,7 +1572,14 @@ class AgentPane(unittest.TestCase):
         self.assertIn("Run git push?", waiting["text"])
         self.assertEqual([a["text"] for a in waiting["actions"]], ["Answer…"], "a visible [Answer…] (mockup Screen D)")
         self.assertEqual(self.core.live["agents-r2"]["title_right_style"], "warn", "waiting for you: the frame's state warns")
-        self.assertFalse(any(r.get('id') == 'queue' for r in items))
+        summary = next(r for r in items if r.get('id') == 'queue')
+        self.assertEqual(summary['text'], "1 message waiting in Pi's queue")
+        self.assertEqual(summary['pin'], 'bottom')
+        self.assertEqual(summary['menu'][0]['command'], 'agents.clear_queue')
+        self.assertNotIn('children', summary)
+        self.assertNotIn('settle', str(summary))
+        self.assertNotIn('trigger=', str(summary))
+        self.assertNotIn('bump the lockfile', str(summary))
         self.core.handlers['agents.pane']({'resource': 'r2'})
         details = self.core.live['agents-pane-r2']['items']
         queue = next(r for r in details if r.get('id') == 'queue')
@@ -1580,6 +1587,18 @@ class AgentPane(unittest.TestCase):
         self.assertNotIn('pin', queue)
         self.assertEqual(queue["menu"][0]["command"], "agents.clear_queue")
         self.assertIn('Queue (settle)', queue['children'][0]['text'])
+
+    def test_native_queue_summary_has_plural_count_and_disappears_when_empty_or_unknown(self):
+        for queue in (None, [], [{'mode': 'settle'}, {'mode': 'boundary'}]):
+            with self.subTest(queue=queue):
+                items = self.make_v0(queue=queue)
+                summaries = [row for row in items if row.get('id') == 'queue']
+                if queue:
+                    self.assertEqual(len(summaries), 1)
+                    self.assertEqual(summaries[0]['text'], "2 messages waiting in Pi's queue")
+                    self.assertNotIn('children', summaries[0])
+                else:
+                    self.assertEqual(summaries, [])
 
     def test_provider_bounds_are_clamped_and_overflow_keeps_a_live_window(self):
         self.core.providers["items"]["capabilities"]["items.stream"] = {"entities": 10 ** 9, "entity_bytes": 10 ** 10}

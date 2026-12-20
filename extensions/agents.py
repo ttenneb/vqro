@@ -1309,6 +1309,13 @@ class Agents:
         for you, the composer. The facts line follows."""
         rid, name = r["id"], plain(str(r.get("name") or r["id"]))
         rows = self.send_queue.rows(rid, self.modes(r), section='pinned')
+        queue = agent_facts(r).get('queue')
+        if isinstance(queue, list) and queue:
+            count = len(queue)
+            rows.append({'id': 'queue', 'pin': 'bottom', 'style': 'dim',
+                         'text': f"{count} message{'s' if count != 1 else ''} waiting in {name}'s queue",
+                         'menu': [{'label': 'Clear queue', 'command': 'agents.clear_queue', 'args': {'resource': rid}}]
+                                 if self.supported(r, 'clear_queue') else []})
         waiting = self.requests_v0(r) if self.v0(r, "respond") else None
         human, fallback = self.request_presentation(r, waiting) if waiting else (False, None)
         # Exactly one waiting row; non-transcript panels also select it by id.

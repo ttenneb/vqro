@@ -905,7 +905,7 @@ class AgentV0Tests(unittest.TestCase):
         self.assertEqual(caught.exception.kind, "unsupported")
         self.assertEqual(len(self.native()), 1)
 
-    def test_delivery_details_queue_menu_keeps_its_displayed_binding(self):
+    def test_native_queue_menus_pin_popup_target_but_follow_inline_binding(self):
         for rid in ('r8', 'r9'):
             self.core.resources[rid] = copy.deepcopy(self.core.resources['r2'])
             self.core.resources[rid]['id'] = rid
@@ -921,6 +921,12 @@ class AgentV0Tests(unittest.TestCase):
         self.core.handlers[action['command']](dict(action['args'], context=context))
         self.assertEqual(action['args']['selected_resource'], 'r8')
         self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r8'])
+        summary = next(row for row in self.agents.bottom_rows(self.core.resources['r8']) if row.get('id') == 'queue')
+        inline = summary['menu'][0]
+        self.assertNotIn('selected_resource', inline['args'])
+        self.core.calls.clear()
+        self.core.handlers[inline['command']](dict(inline['args'], context=context))
+        self.assertEqual([params['resource'] for method, params in self.native() if method == 'resource.invoke'], ['r9'])
 
     def test_interrupt_and_queue_clear_use_v0_ops(self):
         self.command("abort", resource="r2")

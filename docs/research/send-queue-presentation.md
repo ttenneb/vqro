@@ -23,15 +23,17 @@ bare green **Delivered** below the agent's reply. The native transcript was not 
 - Unknown and failed entries retain **Retry** and **Edit** (including feature-free chip fallback). Strong,
   exactly matched late native input replaces that problem entry without replaying anything.
 
-Native queue observations formerly emitted as the pinned **Messages** row, including
-`Queue (settle) · trigger=would_stop`, now live only under **⚙ → Delivery details**. The existing native queue
-clear menu remains there, pinned to the resource displayed in that popup. This is separate from the human
+The native queue keeps a plain, count-only pinned summary when non-empty, such as **1 message waiting in
+Pi's queue**, with its existing Clear queue menu. Per-entry observations, including
+`Queue (settle) · trigger=would_stop`, live only under **⚙ → Delivery details**. The native queue clear menu
+is also available there, pinned to the resource displayed in that popup. This is separate from the human
 composer ledger and does not change sender provenance or `agents.send` outcome reporting.
 
 ## Evidence
 
 `tests/test_agent_send_queue.py`: exact linkage vs text resemblance; wrong role/final/delivery/epoch and
 unready streams; late unknown/failed settlement without replay; alias/history-drop non-resurrection;
-unmatched-delivery retention. `tests/test_agent_pane.py` and `tests/test_agent_send_evidence.py`: native queue
-diagnostics absent from conversation/pinned controls, present in Delivery details with clear action.
-`tests/test_agents.py`: relocated popup action retains its displayed resource after an originating alias rebind.
+unmatched-delivery retention. `tests/test_agent_pane.py` and `tests/test_agent_send_evidence.py`: a non-empty native queue retains its plain
+pinned count and clear menu; empty/unknown queues show no summary; per-entry diagnostics remain only in Delivery
+details. `tests/test_agents.py`: the popup action retains its displayed resource after an originating alias
+rebind, while the inline count row's clear menu follows the pane's current binding.
