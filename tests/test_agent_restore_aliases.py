@@ -35,6 +35,67 @@ class RestoreAliases(unittest.TestCase):
         fixture.Restore(self.ext, self.attempts, asynchronous=False).reconcile()
         self.assertEqual(len(self.launches), 1)
 
+    def test_primary_testing_selection_follows_to_alias_with_absent_metadata(self):
+        for alias_view in ('aa-alias', 'zz-alias'):
+            with self.subTest(alias_view=alias_view):
+                self.setUp()
+                self.aliases()
+                if alias_view != 'zz-alias':
+                    for prefix in ('view/', fixture.PREFIX):
+                        self.ext.entries[prefix + alias_view] = self.ext.entries.pop(prefix + 'zz-alias')
+                primary = self.ext.value(fixture.PREFIX + 'agents-r2')
+                primary.update(testing_enabled=True, configuration='pi')
+                alias = self.ext.value(fixture.PREFIX + alias_view)
+                alias.pop('testing_enabled', None)
+                alias.pop('configuration', None)
+                alias['adopted'] = True
+                self.policy.reconcile()
+                self.assertEqual(len(self.launches), 1)
+                self.assertEqual(self.ext.value('view/' + alias_view)['resource'], 'r3')
+                rebound = self.ext.value(fixture.PREFIX + alias_view)
+                self.assertEqual(rebound, self.ext.value(fixture.PREFIX + 'agents-r2'))
+                self.assertIs(rebound['testing_enabled'], True)
+
+    def test_positive_conflicts_name_the_field_and_preserve_alias(self):
+        for field in ('runtime', 'account'):
+            with self.subTest(field=field):
+                self.setUp()
+                self.aliases()
+                if field == 'runtime':
+                    self.ext.value(fixture.PREFIX + 'zz-alias')['runtime'] = 'codex'
+                else:
+                    self.ext.value(fixture.PREFIX + 'zz-alias')['account'] = {'account': 'other', 'ref': {}, 'revision': 1}
+                    self.ext.value(fixture.PREFIX + 'zz-alias')['account_unknown'] = False
+                before = copy.deepcopy(self.ext.entries['view/zz-alias'])
+                self.policy.reconcile()
+                self.assertEqual(len(self.launches), 1)
+                self.assertEqual(self.ext.entries['view/zz-alias'], before)
+                self.assertTrue(any('zz-alias' in str(note) and 'conflicting ' + field in str(note)
+                                    for note in self.ext.notices))
+
+    def test_account_revision_and_absent_reference_fields_are_not_positive_conflicts(self):
+        from agent_restore import conflicting_account
+        canonical = {'account': {'account': 'same', 'ref': {'native_provider': 'one', 'login_ref': 'native'}, 'revision': 7}}
+        partial = {'account': {'account': 'same', 'ref': {'native_provider': 'one'}, 'revision': 1}}
+        self.assertFalse(conflicting_account(partial, canonical))
+        self.assertFalse(conflicting_account({}, canonical))
+        self.assertFalse(conflicting_account({'account': {'account': 'other'}, 'account_unknown': True}, canonical))
+        self.assertTrue(conflicting_account({'account': None}, canonical))
+        self.assertTrue(conflicting_account({'account': {'account': 'other'}}, canonical))
+        self.assertTrue(conflicting_account({'account': {'account': 'same', 'ref': {'native_provider': 'two'}}}, canonical))
+
+    def test_conflicting_runtime_cannot_split_an_uncertain_source_reservation(self):
+        from agent_restore import restore_key
+        self.aliases()
+        alias = self.ext.value(fixture.PREFIX + 'zz-alias')
+        alias['runtime'] = 'codex'
+        self.assertEqual(restore_key(alias), restore_key(self.ext.value(fixture.PREFIX + 'agents-r2')))
+        self.resumed = False  # no confirmed identity-map receipt is available to the second view
+        self.policy.reconcile()
+        self.assertEqual(len(self.launches), 1)
+        fixture.Restore(self.ext, self.attempts, asynchronous=False).reconcile()
+        self.assertEqual(len(self.launches), 1)
+
     def test_same_session_but_different_original_agent_is_not_an_alias(self):
         self.aliases()
         self.ext.entries[fixture.PREFIX + 'zz-alias']['value']['resource'] = 'different'

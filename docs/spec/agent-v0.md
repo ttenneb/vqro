@@ -53,15 +53,23 @@ pause could not be recorded”. Unpause's normal scope resume can open such a de
 endpoint once normal resume authority and current resource/membership binding are present.
 No input is replayed and no model call is made on start.
 
-The pass reserves `runtime:session` before dispatching `<runtime>.restore {view,record}`. Launchers
+The pass reserves the protected original `resource:session` identity before dispatching
+`<runtime>.restore {view,record}`. Runtime/configuration metadata cannot split that reservation and
+cause another native launch, even when the first outcome is uncertain. Distinct source records naming
+the same native session remain competing writers, not aliases. Launchers
 validate the supplied record against its durable entry, return `resumed` with new resource/host
 IDs or `could_not_resume` with a reason, and never silently switch account. Several recorded views of
 that exact original agent are aliases, not new native work: after one confirmed restore, the pass uses
 its existing protected identity receipt to bind every matching recorded alias to the same new endpoint,
-without a second resume, pause or membership re-key. Matching requires original resource plus session,
-runtime and recorded launch selection, and a fresh live target observation. Session id alone is never
-alias evidence. A newer public view binding wins; missing/ambiguous identity evidence leaves that
-view's explicit reserved-session card in place. Each alias handoff is fenced before effect; an uncertain
+without a second resume, pause or membership re-key. Matching requires protected original resource
+plus session identity and a fresh live target observation; session id alone is never alias evidence.
+Within one source/session group the actual launch record precedes partial adopted records, independent
+of view name. An absent configuration/testing/account field is not a conflict: the rebound alias record
+copies the canonical confirmed restore metadata, including that agent's own testing selection. Only
+positive conflicting runtime or account identity/reference evidence refuses the alias and names the
+view and conflicting field; it never authorizes a second launch. Account-registry revision churn alone
+is not a different account. A newer public view binding or explicit publication hold wins;
+missing/ambiguous identity evidence leaves that view's explicit reserved-session card in place. Each alias handoff is fenced before effect; an uncertain
 bind is reported with that view's name and is not replayed after extension restart.
 The generic extension
 command `agents.bind {view,resource}` binds an existing agents-owned panel to a live agent without

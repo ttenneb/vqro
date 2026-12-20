@@ -299,8 +299,29 @@ def is_tier1(record):
 
 
 def restore_key(record):
-    runtime = {'tier1-pi': 'pi', 'tier1-claude': 'claude-code', 'tier1-codex': 'codex'}.get(record.get('runtime'), record.get('runtime'))
-    return runtime, mapping(record.get('session')).get('id')
+    # Runtime/configuration are observations, not identity: conflicting metadata on
+    # two views must never split one original agent into two launch reservations.
+    return record.get('resource'), mapping(record.get('session')).get('id')
+
+
+def session_reserved(key, reserved):
+    # Distinct sources naming the same native session are competing writers, not aliases.
+    return key in reserved or bool(key[1] and any(other[1] == key[1] for other in reserved))
+
+
+def conflicting_account(left, right):
+    if ('account' not in left or 'account' not in right
+            or left.get('account_unknown') is True or right.get('account_unknown') is True):
+        return False
+    a, b = left['account'], right['account']
+    if a is None or b is None:
+        return a is not b  # explicit shared login conflicts with an explicit named binding
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    pairs = [(a, b, 'account')] + [(mapping(a.get('ref')), mapping(b.get('ref')), field)
+            for field in ('native_provider', 'login_ref', 'secret_ref', 'host')]
+    return any(field in x and field in y and x[field] is not None and y[field] is not None
+               and x[field] != y[field] for x, y, field in pairs)
 
 
 def terminal_session(ext, resource, *, fresh=False):
@@ -986,8 +1007,9 @@ class Restore:
             self.attempts.put(view, dict(prior, binding_version=claimed['version'], reason=label(str(reason), 256)))
         return claimed
 
-    def commit_binding(self, view, record, record_version, claim, result):
-        updated = dict(record, resource=result['resource'], host=result.get('host'), pause_reason='restart')
+    def commit_binding(self, view, record, record_version, claim, result, *, canonical=None):
+        updated = dict(record if canonical is None else canonical,
+                       resource=result['resource'], host=result.get('host'), pause_reason='restart')
         presentation = dict(claim['value'], resource=result['resource'], agent_binding=True, publication_paused=True)
         ops = [{'op': 'set', 'key': PREFIX + view, 'value': updated, 'expect': record_version},
                {'op': 'set', 'key': 'view/' + view, 'value': presentation, 'expect': claim['version']}]
@@ -1607,6 +1629,16 @@ class Restore:
             if view not in planned and prior.get('epoch') == plan['epoch'] \
                     and (prior.get('state') in ('resumed', 'unpaused') or prior.get('confirmed_restore') is True):
                 views.append(view)  # rescue views have protected receipts but are outside the original frozen plan
+        # A partial adopted alias must not reserve the source before its actual launch record.
+        # Keep source groups in the frozen order, preferring explicit launcher metadata only
+        # within one source/session group; all other views then follow its confirmed instance.
+        groups, ranked = {}, []
+        for index, view in enumerate(views):
+            rec = mapping(self.ext.value(PREFIX + view))
+            group = groups.setdefault(restore_key(rec), index)
+            ranked.append(((group, not bool(rec.get('configuration')),
+                            type(rec.get('testing_enabled')) is not bool, bool(rec.get('adopted')), index), view))
+        views = [view for _, view in sorted(ranked)]
         for view in views:
             if self.ext.epoch != plan['epoch']:
                 return
@@ -1743,7 +1775,7 @@ class Restore:
         known = isinstance(native.get('id'), str) and bool(native['id'])
         resumable = known and rec.get('argv') and (rec['runtime'] not in ('tier1-pi', 'tier1-pi1') or native.get('file'))
         retry_claim = retrying and claim.get('state') == 'retry_ready' and claim.get('retry_token') == retry_token
-        if not resumable or key in reserved or (claim.get('epoch') == epoch and claim.get('state') != 'deferred' and not retry_claim) \
+        if not resumable or session_reserved(key, reserved) or (claim.get('epoch') == epoch and claim.get('state') != 'deferred' and not retry_claim) \
                 or claim.get('state') in ('claimed', 'unknown'):
             if retrying:
                 raise VqroError('Native target or session reservation is unavailable; no fresh shell started', 'unavailable')
@@ -1853,6 +1885,15 @@ class Restore:
             'source': source, 'pause_receipt': (pause or {}).get('receipt'),
             'session': (rec.get('session') or {}).get('id'), 'reason': 'restart', 'state': 'resumed'})
 
+    def alias_refusal(self, view, rid, field, plan):
+        reason = ('Restore alias ' + label(view, 128) + ' left unchanged: conflicting ' + field
+                  + ' evidence; restored agent is ' + rid + '.')
+        prior = mapping(self.attempts.get(view))
+        if prior.get('epoch') != plan['epoch'] or prior.get('reason') != reason:
+            self.attempts.put(view, {'epoch': plan['epoch'], 'state': 'alias_conflict', 'reason': reason})
+            self.ext.notify(reason, 'warn')
+        return True  # conflict is a refusal, NEVER permission to launch another runtime
+
     def restore_alias(self, view, rec, record_version, binding, plan):
         """Reuse this exact original agent's protected restore receipt, never just a shared session id."""
         if not restart_candidate(rec, self.ext.resources):
@@ -1866,9 +1907,14 @@ class Restore:
         rid, identity = matches[0]
         canonical = self.ext.vqro.call('workspace.get', {'key': PREFIX + identity['view']})
         current = mapping((canonical or {}).get('value'))
-        if current.get('resource') != rid or any(current.get(key) != rec.get(key)
-                for key in ('runtime', 'principal', 'configuration', 'account', 'testing_enabled')):
+        if self.ext.epoch != plan['epoch']:
+            return True
+        if current.get('resource') != rid:
             return False
+        if (rec.get('runtime') and current.get('runtime') and rec['runtime'] != current['runtime']):
+            return self.alias_refusal(view, rid, 'runtime', plan)
+        if conflicting_account(rec, current):
+            return self.alias_refusal(view, rid, 'account', plan)
         rows = self.ext.vqro.call('resource.list', {}).get('resources', [])
         resources = {row['id']: row for row in rows}
         target = resources.get(rid, {})
@@ -1893,7 +1939,8 @@ class Restore:
         self.attempts.put(view, attempt)
         original = rec
         try:
-            rec, claim = self.commit_binding(view, rec, record_version, claim, {'resource': rid, 'host': target.get('host')})
+            rec, claim = self.commit_binding(view, rec, record_version, claim,
+                                             {'resource': rid, 'host': current.get('host')}, canonical=current)
             self.attempts.put(view, dict(attempt, binding_version=claim['version']))
             self.finish_agent_binding(view, rec, claim, original['resource'], plan['epoch'],
                                       {'receipt': identity.get('pause_receipt')})
@@ -1944,7 +1991,7 @@ class Restore:
             if not restart_candidate(rec, self.ext.resources):
                 reserved.add(key)
                 return
-            if key in reserved and key[1]:
+            if session_reserved(key, reserved) and key[1]:
                 claim = self.notice(view, rec, 'Session already reserved by another pane; use Start fresh.', binding['version'])
                 self.attempts.put(view, {'epoch': plan['epoch'], 'binding_version': claim['version'],
                                          'reason': 'Session already reserved; use Start fresh.'})
