@@ -153,7 +153,8 @@ Pi may read its own published session file in a bounded read-only tail (approved
 it never fetches unbounded `get_messages`. Codex resume excludes turns; after session/idle
 publication an optional native descending item page projects at most 128 historical items / 512 KiB.
 Its native-only, single-flight transport discards over-cap replies without decoding them; unavailable,
-oversized or omitted history gets a neutral notice (no invented omitted count). The caller wait is
+oversized or omitted history gets one short `notice` with `display_hint: "conversation_gap"`, with its diagnostic
+under `native.reason` (no invented omitted count). Loading or complete history adds no status message. The caller wait is
 bounded; an unresolved reply retains its admission tombstone until it drains, so native controls may
 fail with `still loading earlier messages` at their own deadline. Process-level Stop bypasses this gate.
 Native peers without this optional discard support retain the earlier-messages-not-shown fallback.

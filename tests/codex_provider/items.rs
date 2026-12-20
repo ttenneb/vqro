@@ -152,8 +152,9 @@ async fn restored_native_page_shows_historical_tail_without_a_turn() {
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("historical fixture 0"));
     assert!(text.contains("\"historical\":true"));
-    core.wait_items(|c| c.view(71).entity("message", "resume-history-notice")
-        .is_some_and(|(_, value)| value["content"][0]["text"].as_str().is_some_and(|s| s.contains("Some earlier messages")))).await;
+    core.wait_items(|c| c.view(71).entity("notice", "resume-history-notice")
+        .is_some_and(|(_, value)| value["display_hint"] == "conversation_gap"
+            && value["native"]["reason"].as_str().is_some_and(|s| s.contains("Some earlier messages")))).await;
     let log = std::fs::read_to_string(root.path().join("native.jsonl")).unwrap();
     let rows: Vec<Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(rows.iter().filter(|r| r["method"] == "thread/items/list").count(), 1);
@@ -173,8 +174,9 @@ async fn oversized_history_page_is_omitted_and_same_native_control_pipe_survives
     assert_eq!(core.effect("large-resume", "endpoint-1", "agent.session",
         json!({"v":0,"action":"resume","session":session}), 1000).await["outcome"], "observed");
     core.open_items(72, Value::Null, 262144).await; core.credit(72);
-    core.wait_items(|c| c.view(72).entity("message", "resume-history-notice")
-        .is_some_and(|(_, value)| value["content"][0]["text"].as_str().is_some_and(|s| s.contains("too large")))).await;
+    core.wait_items(|c| c.view(72).entity("notice", "resume-history-notice")
+        .is_some_and(|(_, value)| value["display_hint"] == "conversation_gap"
+            && value["native"]["reason"].as_str().is_some_and(|s| s.contains("too large")))).await;
     assert!(child.try_wait().unwrap().is_none());
     assert_eq!(core.effect("large-list", "endpoint-1", "agent.session", json!({"v":0,"action":"list"}), 1000).await["outcome"], "observed");
     let log = std::fs::read_to_string(root.path().join("native.jsonl")).unwrap();
@@ -195,8 +197,9 @@ async fn late_oversized_history_after_timeout_does_not_disconnect_the_next_contr
     let session = core.facts.lock().unwrap()["endpoint-1"]["data"]["agent"]["session"]["id"].clone();
     assert_eq!(core.effect("late-resume", "endpoint-1", "agent.session", json!({"v":0,"action":"resume","session":session}), 1000).await["outcome"], "observed");
     core.open_items(73, Value::Null, 262144).await; core.credit(73);
-    core.wait_items(|c| c.view(73).entity("message", "resume-history-notice")
-        .is_some_and(|(_, value)| value["content"][0]["text"].as_str().is_some_and(|s| s.contains("still loading earlier messages")))).await;
+    core.wait_items(|c| c.view(73).entity("notice", "resume-history-notice")
+        .is_some_and(|(_, value)| value["display_hint"] == "conversation_gap"
+            && value["native"]["reason"].as_str().is_some_and(|s| s.contains("still loading earlier messages")))).await;
     let incarnation = core.facts.lock().unwrap()["endpoint-1"]["incarnation"].clone();
     let blocked = core.peer.call_with_timeout("effect.invoke", json!({"generation":core.generation,"effect":"blocked-control",
         "author":"client:test","actor":"actor:test","principal":"p:test","initiator":"caller:original",

@@ -1,6 +1,57 @@
 use super::*;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+async fn relay104_history_result(response: Result<Value, RpcError>) -> Vec<Change> {
+    let (client, _server) = tokio::io::duplex(8192);
+    let (reader, writer) = tokio::io::split(client);
+    let (peer, _incoming) = Peer::spawn(reader, writer);
+    let records = Arc::new(Mutex::new(Vec::<Change>::new()));
+    let observed = records.clone();
+    let runtime = Runtime::new(peer.clone(), 1, "inc".into(), Some(Arc::new(move |_, _, items, _| {
+        observed.lock().unwrap().extend(items);
+    })));
+    let (epoch, activity) = {
+        let mut endpoint = runtime.slots[0].endpoint.lock().unwrap();
+        endpoint.set_session_response_from(&json!({"thread":{"id":"native","status":{"type":"idle"}}}),
+            "history-epoch".into(), "rpc:thread/resume").unwrap();
+        assert_eq!(endpoint.state, "idle");
+        assert!(endpoint.own_inputs_quiescent());
+        (endpoint.epoch.clone(), endpoint.history_activity)
+    };
+    assert!(activity.is_some());
+    runtime.finish_history_read(HistoryRead { index: 0, thread: "native".into(), epoch, activity, response });
+    peer.close();
+    let result = records.lock().unwrap().clone();
+    result
+}
+
+#[tokio::test]
+async fn relay104_complete_codex_history_has_no_distinction_notice() {
+    let changes = relay104_history_result(Ok(json!({"data":[{"turnId":"old","item":{
+        "type":"agentMessage","id":"old","text":"past answer"}}],"nextCursor":null}))).await;
+    assert!(changes.iter().any(|change| change.value["historical"] == true));
+    assert!(!changes.iter().any(|change| change.id == "resume-history-notice"));
+}
+
+#[tokio::test]
+async fn relay104_omitted_codex_history_uses_the_generic_gap_marker() {
+    let changes = relay104_history_result(Ok(json!({"data":[],"nextCursor":"more"}))).await;
+    let gap = changes.iter().find(|change| change.id == "resume-history-notice").unwrap();
+    assert_eq!(gap.kind, "notice");
+    assert_eq!(gap.value["text"], "Earlier messages not shown");
+    assert_eq!(gap.value["display_hint"], "conversation_gap");
+    assert!(gap.value["native"]["reason"].as_str().unwrap().contains("count unknown"));
+}
+
+#[tokio::test]
+async fn relay104_failed_codex_history_uses_the_generic_gap_marker() {
+    let changes = relay104_history_result(Err(RpcError::new("too_large", "synthetic reply limit"))).await;
+    let gap = changes.iter().find(|change| change.id == "resume-history-notice").unwrap();
+    assert_eq!(gap.kind, "notice");
+    assert_eq!(gap.value["display_hint"], "conversation_gap");
+    assert!(gap.value["native"]["reason"].as_str().unwrap().contains("too large"));
+}
+
 #[tokio::test]
 async fn completed_public_send_before_held_history_completion_keeps_live_items() {
     let (client, server) = tokio::io::duplex(8192);
@@ -53,6 +104,8 @@ async fn completed_public_send_before_held_history_completion_keeps_live_items()
         }
     });
     assert!(matches!(runtime.invoke("endpoint-1", "inc", "agent.session", json!({"v":0,"action":"resume","session":"native"}), Instant::now()+Duration::from_secs(2)).await.unwrap(), Outcome::Observed(_)));
+    assert!(!records.lock().unwrap().iter().any(|change| change.id == "resume-history-notice"),
+        "pending history does not publish an unconditional loading distinction");
     let history = tokio::time::timeout(Duration::from_secs(2), held.recv()).await.unwrap().unwrap();
     let sent = runtime.invoke("endpoint-1", "inc", "agent.send", json!({"v":0,"mode":"admit","delivery":"live-delivery","origin":{"principal":"p","actor":"a","kind":"agent"},"content":[{"type":"text","text":"synthetic live input"}]}), Instant::now()+Duration::from_secs(2)).await.unwrap();
     assert!(!matches!(sent, Outcome::Rejected { .. }));
@@ -69,7 +122,9 @@ async fn completed_public_send_before_held_history_completion_keeps_live_items()
     runtime.finish_history_read(history);
     let records = records.lock().unwrap();
     let late = &records[before..];
-    assert!(late.iter().any(|c| c.id == "resume-history-notice" && c.value["content"][0]["text"].as_str().is_some_and(|s| s.contains("new activity"))));
+    assert!(late.iter().any(|c| c.kind == "notice" && c.id == "resume-history-notice"
+        && c.value["display_hint"] == "conversation_gap"
+        && c.value["native"]["reason"].as_str().is_some_and(|s| s.contains("new activity"))));
     assert!(!late.iter().any(|c| c.value["historical"] == true), "old items cannot append after a completed live cycle");
     let live = records.iter().rev().find(|c| c.kind == "message" && c.value["content"][0]["text"] == "live answer").unwrap();
     assert_ne!(live.value["historical"], true);

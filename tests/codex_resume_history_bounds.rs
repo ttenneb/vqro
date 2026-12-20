@@ -20,9 +20,11 @@ async fn oversized_saved_history_is_not_requested_and_resumed_rpc_survives() {
     let (notice_sent, notice_observed) = tokio::sync::oneshot::channel();
     let notice_sent = Mutex::new(Some(notice_sent));
     let runtime = Runtime::new(peer.clone(), 1, "inc".into(), Some(Arc::new(move |_, _, changes, _| {
-        let fallback_notice = changes.iter().any(|change| change.kind == "message"
+        let fallback_notice = changes.iter().any(|change| change.kind == "notice"
             && change.id == "resume-history-notice"
-            && change.value["content"][0]["text"] == "Earlier messages could not be shown.");
+            && change.value["text"] == "Earlier messages not shown"
+            && change.value["display_hint"] == "conversation_gap"
+            && change.value["native"]["reason"] == "Earlier messages could not be shown.");
         observed.lock().unwrap().extend(changes);
         if fallback_notice {
             if let Some(sent) = notice_sent.lock().unwrap().take() { let _ = sent.send(()); }
@@ -77,7 +79,8 @@ async fn oversized_saved_history_is_not_requested_and_resumed_rpc_survives() {
     assert!(!log.iter().any(|r| matches!(r["method"].as_str(), Some("thread/turns/list" | "thread/items/list"))));
     drop(log);
     let changes = records.lock().unwrap();
-    assert!(changes.iter().any(|c| c.kind == "message" && c.value["content"][0]["text"].as_str().is_some_and(|s| s.contains("Earlier messages could not be shown"))));
+    assert!(changes.iter().any(|c| c.kind == "notice" && c.value["display_hint"] == "conversation_gap"
+        && c.value["native"]["reason"].as_str().is_some_and(|s| s.contains("Earlier messages could not be shown"))));
     assert!(changes.iter().any(|c| c.kind == "state" && c.value["state"] == "idle"));
     drop(changes);
     peer.close();

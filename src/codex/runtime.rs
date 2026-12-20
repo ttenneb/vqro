@@ -986,7 +986,7 @@ impl Runtime {
         let mut changes = Vec::new();
         let notice = if result.activity.is_none() || endpoint.history_activity != result.activity
             || endpoint.state != "idle" || !endpoint.own_inputs_quiescent() {
-            "Earlier messages could not be shown because new activity began.".to_owned()
+            Some("Earlier messages could not be shown because new activity began.".to_owned())
         } else {
             match result.response {
                 Ok(page) => match page["data"].as_array().filter(|items| items.len() <= 128) {
@@ -996,19 +996,21 @@ impl Runtime {
                         let omitted = !page["nextCursor"].is_null() || changes.len() != items.len()
                             || changes.iter().any(|c| c.value["incomplete"] == true)
                             || items.iter().any(|entry| entry["outputDeferred"] == true);
-                        if omitted { "Some earlier messages could not be shown (count unknown).".to_owned() }
-                        else { "Earlier conversation loaded.".to_owned() }
+                        if omitted { Some("Some earlier messages could not be shown (count unknown).".to_owned()) }
+                        else { None }
                     }
-                    None => "Earlier messages could not be shown: native history page unavailable.".to_owned(),
+                    None => Some("Earlier messages could not be shown: native history page unavailable.".to_owned()),
                 },
-                Err(error) if error.kind() == "too_large" => "Earlier messages could not be shown: native history reply is too large.".to_owned(),
-                Err(error) if error.message.contains("still loading earlier messages") => "Earlier messages could not be shown: still loading earlier messages.".to_owned(),
-                Err(_) => "Earlier messages could not be shown.".to_owned(),
+                Err(error) if error.kind() == "too_large" => Some("Earlier messages could not be shown: native history reply is too large.".to_owned()),
+                Err(error) if error.message.contains("still loading earlier messages") => Some("Earlier messages could not be shown: still loading earlier messages.".to_owned()),
+                Err(_) => Some("Earlier messages could not be shown.".to_owned()),
             }
         };
-        changes.push(Change::new("message", "resume-history-notice", json!({
-            "role":"system","content":[{"type":"text","text":notice}],"final":true
-        })));
+        if let Some(reason) = notice {
+            changes.push(Change::new("notice", "resume-history-notice", json!({
+                "text":"Earlier messages not shown", "display_hint":"conversation_gap", "native":{"reason":reason}
+            })));
+        }
         self.emit(result.index, &endpoint, changes, false);
     }
 
@@ -1140,7 +1142,7 @@ impl Runtime {
         // after the session/idle observation is published, never on this path.
         let mut endpoint = self.slots[index].endpoint.lock().unwrap();
         let next_epoch = unique_epoch(&self.incarnation);
-        let mut changes = endpoint
+        let changes = endpoint
             .set_session_response_from(
                 &result,
                 next_epoch,
@@ -1151,11 +1153,6 @@ impl Runtime {
                 },
             )
             .map_err(Fault::Unknown)?;
-        if action == "resume" {
-            changes.push(Change::new("message", "resume-history-notice", json!({
-                "role":"system", "content":[{"type":"text","text":"Loading earlier messages…"}], "final":true
-            })));
-        }
         let session = endpoint.session_info();
         let history_epoch = endpoint.epoch.clone();
         let history_activity = endpoint.history_activity;

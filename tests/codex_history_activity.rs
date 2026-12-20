@@ -18,8 +18,9 @@ async fn queued_completed_activity_precedes_history_application_and_preserves_li
     let (notice, notice_seen) = tokio::sync::oneshot::channel();
     let notice = Mutex::new(Some(notice));
     let runtime = Runtime::new(peer.clone(), 1, "inc".into(), Some(Arc::new(move |_, _, changes, _| {
-        let fenced = changes.iter().any(|c| c.id == "resume-history-notice"
-            && c.value["content"][0]["text"].as_str().is_some_and(|s| s.contains("new activity")));
+        let fenced = changes.iter().any(|c| c.kind == "notice" && c.id == "resume-history-notice"
+            && c.value["display_hint"] == "conversation_gap"
+            && c.value["native"]["reason"].as_str().is_some_and(|s| s.contains("new activity")));
         observed.lock().unwrap().extend(changes);
         if fenced { if let Some(done) = notice.lock().unwrap().take() { let _ = done.send(()); } }
     })));
