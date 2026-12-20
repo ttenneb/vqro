@@ -77,7 +77,9 @@ class Notifier(AutoExt):
 
 notifier_ext = Notifier()
 notifier = AgentNotices(notifier_ext)
-result = launch(launcher, {'bridge': True, 'argv': ['never-executed']}, brand='Pi', initialize_route=lambda _: None)
+# This fixture isolates notice forwarding, not automatic Helpers placement.
+result = launch(launcher, {'bridge': True, 'argv': ['never-executed']}, brand='Pi', initialize_route=lambda _: None,
+                placement_args={'placement': {'where': 'popup'}})
 assert (result.get('notices') or {}).get('state') == 'armed', result
 assert notifier_ext._command_context.invocation == 'private-fixture-callback'
 receipts = policy.engine.launch_notices.listing({'children': ['r2']})['receipts']
