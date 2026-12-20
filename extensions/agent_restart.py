@@ -688,7 +688,7 @@ class AgentRestarts:
             elif state == 'waiting':
                 text = 'Waiting for this turn to finish.'
             elif row.get('resumed') and not row.get('bound'):
-                text = 'Replacement is running; the original pane changed.'
+                text = 'Reconnection is unconfirmed. Check the current pane.'
             elif row.get('stopped'):
                 text = 'Old agent stopped; restart needs attention.'
             else:
@@ -738,7 +738,7 @@ class AgentRestarts:
                 items.append({'type': 'text', 'text': 'Stop reply: ' + row.get('stop_reply', 'not observed')
                     + '; old native exit: ' + ('observed ' + str(row.get('old_exit', {})) if row.get('stopped') else 'not confirmed')
                     + '; same-session readback: ' + ('confirmed' if row.get('resumed') else 'not confirmed')
-                    + '; original pane: ' + ('bound' if row.get('bound') else 'not rebound')})
+                    + '; original pane: ' + ('bound' if row.get('bound') else 'unconfirmed' if row.get('binding_attempted') else 'not attempted')})
             if row.get('path')==LEGACY_PATH:
                 items.append({'type':'text','style':'warn','text':LEGACY_NOTICE})
                 if row['state']=='waiting' and row.get('human_available') and job['state']=='confirmed':
