@@ -242,6 +242,9 @@ def arrange(args):
         group = node_at(root, ctx["tab_path"])
         if not group or is_stack(group) or not 0 <= ctx["tab_index"] < len(group.get("tabs", [])):
             raise VqroError("that tab is gone: the layout changed since it was selected", "conflict")
+    ancestor = stack_ancestor(root, ctx['path'])
+    if ancestor and len(scope) <= len(ancestor[0]):
+        scope = ctx['path'][:len(ancestor[0]) + 1]  # Arrange inside this entry, never its whole Stack.
     found = units(node_at(root, scope), scope)
     path = ctx["path"]
     here = next((i for i, p in enumerate(found) if path[:len(p)] == p), None)
@@ -372,6 +375,8 @@ def move(args):
     if not 0 <= to < len(tabs) or to == here:
         raise VqroError(f"pick another tab, 1 to {len(tabs)}", "invalid")
     unit = found[i]
+    if unit == scope and stack_ancestor(root, ctx['path']):
+        raise VqroError("use the labelled Stack move action for a whole child entry", "invalid")
     destination = tabs[to]
     if unit == scope:  # the pane is the whole tab: the tab goes away
         node = tabs.pop(here)["node"]
@@ -414,7 +419,11 @@ def resize(args):
         here = node_at(root, path) if root is not None else None
         if here is None or (ctx.get("view") and here.get("view") != ctx["view"]):
             raise VqroError("that pane moved; nothing resized", "conflict")
-        for depth in range(len(path) - 1, len(scope) - 1, -1):
+        ancestor = stack_ancestor(root, path)
+        if ancestor and (ctx.get('stack_id') != ancestor[1].get('id') or ctx.get('stack_entry_id') != ancestor[2].get('id')):
+            raise VqroError("ambiguous legacy Stack occurrence; use its labelled resize action", "conflict")
+        boundary = max(len(scope), len(ancestor[0]) + 1 if ancestor else 0)
+        for depth in range(len(path) - 1, boundary - 1, -1):
             split = node_at(root, path[:depth])
             if split.get("split") == axis and len(split["children"]) > 1:
                 break
@@ -497,6 +506,8 @@ def layout(args):
 @ext.command("panes.kill", "Kill the program in a pane")
 def kill(args):
     ctx = context_fields(args, "resource", "kind")
+    if 'layout' in ctx and 'path' in ctx:
+        target(args)  # Refuse an ambiguous old Stack occurrence before any stop effect.
     # Panels may name the resource they show (agent panels); only a terminal pane's program is killed.
     if ctx.get("kind") != "terminal":
         raise VqroError("no program here", "invalid")

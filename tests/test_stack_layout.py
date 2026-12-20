@@ -139,6 +139,51 @@ class StackLayoutTests(unittest.TestCase):
         result = vqro_scratch.shell_tree(core, root, {'title': 'new', 'node': {'view': 'new'}})
         self.assertEqual(result['tabs'][0]['node'], root)
 
+    def test_rearrangement_cannot_move_whole_stack_from_a_child_pane_label(self):
+        core = fixture_core()
+        root = {'split': 'h', 'children': [{'view': 'b'}, stack()], 'sizes': [1, 1]}
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'fixture')
+        panes = load(core, 'panes')['panes']
+        args = {'context': {'layout': 'main', 'layout_version': 1, 'path': [1, 0], 'view': 'a',
+                            'stack_id': 's', 'stack_entry_id': 'a'}}
+        with self.assertRaises(VqroError):
+            panes['swap'](args)
+        self.assertEqual(core.value('layout/main'), root)
+
+    def test_explicit_pane_rearrangement_stays_inside_entry_subtree(self):
+        core = fixture_core()
+        root = stack()
+        root['tabs'][0]['node'] = {'split': 'h', 'children': [{'view': 'a'}, {'view': 'b'}], 'sizes': [1, 1]}
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'fixture')
+        panes = load(core, 'panes')['panes']
+        args = {'context': {'layout': 'main', 'layout_version': 1, 'path': [0, 0], 'view': 'a',
+                            'stack_id': 's', 'stack_entry_id': 'a'}}
+        panes['swap'](args)
+        result = core.value('layout/main')
+        self.assertEqual(result['tabs'][0]['node']['children'], [{'view': 'b'}, {'view': 'a'}])
+        self.assertEqual(result['tabs'][1], root['tabs'][1])
+        self.assertEqual(result['id'], root['id'])
+
+    def test_legacy_and_child_resize_cannot_reach_above_stack_boundary(self):
+        core = fixture_core()
+        root = {'split': 'h', 'children': [{'view': 'b'}, stack()], 'sizes': [1, 1]}
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'fixture')
+        panes = load(core, 'panes')['panes']
+        for context in ({}, {'stack_id': 's', 'stack_entry_id': 'a'}):
+            with self.assertRaises(VqroError):
+                panes['resize']({'dir': 'right', 'context': dict(context, layout='main', path=[1, 0], view='a')})
+        self.assertEqual(core.value('layout/main'), root)
+
+    def test_legacy_pane_kill_context_under_stack_is_refused_before_effect(self):
+        core = fixture_core()
+        core.resources['a'] = {'id': 'a', 'kind': 'terminal', 'state': 'live'}
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': stack()}], 'fixture')
+        panes = load(core, 'panes')['panes']
+        with self.assertRaises(VqroError):
+            panes['kill']({'context': {'layout': 'main', 'path': [0], 'view': 'a', 'kind': 'terminal', 'resource': 'a'}})
+        self.assertFalse(core.calls)
+        self.assertEqual(core.resources['a']['state'], 'live')
+
     def test_restore_locations_retain_collapsed_occurrence_context(self):
         from agent_restore import elsewhere_locations
         core = fixture_core()

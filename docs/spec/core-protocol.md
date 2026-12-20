@@ -413,7 +413,9 @@ Contexts carry `stack_path`, `stack_id`, `stack_entry_id`, `occurrence` (stable 
 layout/version/path/view. `tab_path`/`tab_index` name the nearest actual tab group, skipping Stack ancestors.
 Generic walks still descend through its one list; default tab-launch/picker discovery must not select a Stack
 as a tab group. Ambiguous legacy `tabs.close` or pane stop/close contexts crossing a Stack refuse BEFORE
-spawn/stop; current extensions offer explicitly named Stack removal/stop instead. Old clients are supported
+spawn/stop; current extensions offer explicitly named Stack removal/stop instead. With explicit occurrence
+context, pane rearrangement/edge resizing stays within that entry's ordinary subtree, never moves/resizes the
+whole enclosing Stack from a child label; whole-entry moves use a labelled Stack action. Old clients are supported
 renderers, NOT arbitrary lossless old layout writers. Unsupported core/extension downgrades require backup.
 Resolve source and destination in the ORIGINAL tree before move/removal shifts positional paths; refuse
 self/descendant moves and stale versions, never stamp stale paths with new versions. Multi-layout moves use
