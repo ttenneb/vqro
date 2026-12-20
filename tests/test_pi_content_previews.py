@@ -1,4 +1,4 @@
-"""Preview notices are visible without expanding the transcript's independently bounded folds."""
+"""Thinking loss is row-local; other preview notes remain visible outside folds."""
 import pathlib
 import sys
 import unittest
@@ -13,12 +13,16 @@ class ContentPreviews(unittest.TestCase):
         names = agent_transcript.Names({"r1": {"name": "Pi"}}, "r1")
         return agent_transcript.rows({("message", "m"): (1, value)}, names, "tail", agent_transcript.view_settings())
 
-    def test_thinking_preview_note_is_visible_outside_long_thinking_fold(self):
+    def test_thinking_loss_is_only_inside_long_thinking_row(self):
         prefix = ("A thinking line.\n" * 3000)[:48 * 1024]
         note = "Thinking too long to show in full (95 KB); first 48 KB shown. The full text is in Pi."
         block = {"type": "thought", "text": prefix + "\n\n" + note, "_preview_bytes": 95 * 1024,
                  "_preview_shown": len(prefix.encode())}
-        self.assertIn(note, [row.get("text") for row in self.render([block])])
+        rows = self.render([block])
+        self.assertNotIn(note, [row.get("text") for row in rows])
+        step = next(row for row in rows if row.get("id") == "th:m")
+        expected = f"This thinking is no longer retained here: {len(prefix.encode())} of {95 * 1024} bytes kept"
+        self.assertIn(expected, [row.get("text") for row in step["children"]])
 
     def test_text_preview_note_is_visible_outside_inline_fold(self):
         prefix = "界\n" * 2000
@@ -55,7 +59,11 @@ class ContentPreviews(unittest.TestCase):
                 block = {"type": kind, "text": prefix + "\n\n" + note,
                          "_preview_bytes": 100000, "_preview_shown": len(prefix.encode())}
                 original = dict(block)
-                self.assertEqual(sum(t.count(note) for t in texts(self.render([block]))), 1, (kind, len(prefix)))
+                rendered = list(texts(self.render([block])))
+                expected = note if kind == "text" else f"This thinking is no longer retained here: {len(prefix.encode())} of 100000 bytes kept"
+                self.assertEqual(sum(t.count(expected) for t in rendered), 1, (kind, len(prefix)))
+                if kind == "thought":
+                    self.assertFalse(any(note in t for t in rendered))
                 self.assertEqual(block, original, "rendering must not alter canonical source")
             note = "Custom message too long to show in full; the full text is in Pi."
             notice = {"text": prefix + "\n\n" + note, "_preview_bytes": 100000,
@@ -72,4 +80,6 @@ class ContentPreviews(unittest.TestCase):
 
     def test_invalid_byte_offsets_are_not_used(self):
         for shown in [-1, 1, 999, True, "0"]:
-            self.assertEqual(agent_transcript.preview_notices({"content": [{"type": "thought", "text": "界", "_preview_shown": shown}]}), [])
+            block = {"type": "text", "text": "界", "_preview_bytes": 100, "_preview_shown": shown}
+            self.assertEqual(agent_transcript.preview_notices({"content": [block]}), [])
+            self.assertEqual(agent_transcript.thinking_preview_notices({"content": [{**block, "type": "thought"}]}), [])

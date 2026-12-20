@@ -22,7 +22,10 @@ fn compact(block:&Value,limit:usize)->Value{
         let mut value=json!({"type":"toolCall","id":block["id"],"name":block["name"],"arguments":null});
         if let Some(status)=block.get("status"){value["status"]=status.clone();}value
     }else{json!({"type":if block["type"]=="thought"{"thought"}else{"text"}})};
-    out["text"]=json!(prefix(&text,limit));out["_source_bytes"]=json!(bytes);
+    let kept=prefix(&text,limit);
+    out["text"]=json!(kept);
+    // Dropping opaque metadata alone must not turn subsequent deltas into count-only updates.
+    if (kept.len() as u64)<bytes{out["_source_bytes"]=json!(bytes);}
     if encoded_bytes(&out)<encoded_bytes(block){out}else{block.clone()}
 }
 fn fit_source(message:&mut Value)->bool{

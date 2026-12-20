@@ -258,15 +258,30 @@ def preview_body(block):
 
 
 def preview_notices(value):
-    """Emit each recognized note once, outside folds and independently bounded line/byte budgets."""
+    """Non-thinking cut notes stay visible outside folds; thinking belongs only in its row."""
     rows = []
     blocks = value.get("content", []) if isinstance(value.get("content"), list) else []
     for block in [value] + blocks:
-        if not isinstance(block, dict):
+        if not isinstance(block, dict) or block.get("type") in THOUGHT_BLOCKS or value.get("role") == "thought":
             continue
         _, note = preview_parts(block)
         if note:
             rows.append({"type": "text", "wrap": True, "style": "dim", "text": clip(plain(note), 512)})
+    return rows
+
+
+def thinking_preview_notices(value):
+    """Only witnessed byte loss merits a Thinking detail notice, including legacy fitted blocks."""
+    rows = []
+    blocks = value.get("content", []) if isinstance(value.get("content"), list) else []
+    for block in blocks:
+        if not isinstance(block, dict) or not (block.get("type") in THOUGHT_BLOCKS or value.get("role") == "thought"):
+            continue
+        _, note = preview_parts(block)  # validates the UTF-8 offset and the separated suffix
+        original, shown = block.get("_preview_bytes"), block.get("_preview_shown")
+        if note and type(original) is int and type(shown) is int and 0 <= shown < original:
+            rows.append({"type": "text", "wrap": True, "style": "dim",
+                         "text": f"This thinking is no longer retained here: {shown} of {original} bytes kept"})
     return rows
 
 
@@ -934,11 +949,13 @@ def thinking_turns(entities):
             if thoughts:
                 turns[thoughts[0][0]] = thoughts
             thoughts, number, leader, run = [], 0, None, None
-        text = thought_text(value) if kind == "message" and value.get("role") in ("assistant", "thought") else ""
-        if kind == "tool" or text:
+        thought_message = kind == "message" and value.get("role") in ("assistant", "thought")
+        text = thought_text(value) if thought_message else ""
+        lost = bool(thinking_preview_notices(value)) if thought_message else False
+        if kind == "tool" or text or lost:
             number += 1
             numbers[kind, eid] = number
-        if text:
+        if text or lost:
             leader = {**value, "__thought__": text, "__step__": number, "__links__": []}
             thoughts.append((eid, leader))
         if kind == "tool":
@@ -960,7 +977,13 @@ def thinking_step(eid, value, resource=None, available=None):
         # The client cuts a one-line step at the column width, which only it knows (relay-98): open every step the
         # same way, so no row that is cut on screen lacks the caret.
         row.update(expanded=False, children=hidden_rows(["┊ " + value["__thought__"].strip()], "dim"))
+    notices = thinking_preview_notices(value)
+    if notices:
+        row["children"] = notices + row.get("children", [])
     first = clip(plain(next((line.strip() for line in value["__thought__"].split("\n") if line.strip()), "")), STEP_BYTES)
+    if not first and notices:
+        first = "Thinking"
+        row["text"] = "┊ Thinking"
     number, at = value["__step__"], value.get("at_ms")
     row.update(columns=[str(number), when(at) or "", first], column_styles=["dim", "dim", "dim"],
                column_sort=[number, at if type(at) is int else None, first],

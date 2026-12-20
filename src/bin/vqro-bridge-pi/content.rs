@@ -9,6 +9,7 @@ const OMIT_NOTE_BYTES:usize=384; // Both counted notes, including their display-
 fn size(bytes:usize)->String{if bytes<1024{format!("{bytes} bytes")}else{format!("{} KB",bytes.div_ceil(1024))}}
 fn shown_size(bytes:usize)->String{if bytes<1024{format!("{bytes} bytes")}else{format!("{} KB",bytes/1024)}}
 fn note(label:&str,bytes:usize,shown:usize)->String{
+    if label=="Thinking"{return format!("This thinking is no longer retained here: {shown} of {bytes} bytes kept");}
     format!("{label} too long to show in full ({}); first {} shown. The full text is in Pi.",size(bytes),shown_size(shown))
 }
 fn prefix(text:&str,budget:usize)->usize{
@@ -44,11 +45,20 @@ fn fit_part(block:&Value,budget:usize)->Value{
         value
     }else{json!({"type":if block["type"]=="thought"{"thought"}else{"text"}})};
     let candidate=|shown:usize|{
-        let mut value=base.clone();value["text"]=json!(format!("{}\n\n{}",&text[..shown],note(label,bytes,shown)));
-        // Delta accounting/refitting needs byte counts, never an unbounded second document.
-        value["_preview_bytes"]=json!(bytes);value["_preview_shown"]=json!(shown);
+        let mut value=base.clone();
+        value["text"]=json!(&text[..shown]);
+        if shown<bytes{
+            value["text"]=json!(format!("{}\n\n{}",&text[..shown],note(label,bytes,shown)));
+            // Delta accounting/refitting needs byte counts, never an unbounded second document.
+            value["_preview_bytes"]=json!(bytes);value["_preview_shown"]=json!(shown);
+        }
         value
     };
+    // Metadata removal is not text loss. Try the complete body first: omitting its suffix makes the final
+    // point cheaper than a shortened prefix, so the prefix-cost binary search is not monotonic there.
+    if bytes==text.len() && text.len()<=PREFIX_BYTES && text.len()<=budget{
+        let complete=candidate(text.len());if encoded_bytes(&complete)<=budget{return complete;}
+    }
     // A caller reserves the minimum metadata/note size even for an unusually long name or id.
     candidate(fitted_end(&text,budget,|shown|encoded_bytes(&candidate(shown))))
 }

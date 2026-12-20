@@ -13,9 +13,12 @@ its fitted display list (which can omit slots in the pathological case). Splitti
 would change the item model unnecessarily. The fitter reserves compact tool-call representations first, then text, other
 content and finally thinking. Allocation priority never changes the published native order.
 
-- An oversized part keeps a grapheme-safe beginning and a plain note describing its original UTF-8 byte size,
-  displayed prefix size and that Pi has the full text. A preview prefix is at most 48 KiB; escaped JSON plus the note
-  must also fit the remaining entity budget. Small complete parts stay unchanged.
+- An oversized part keeps a grapheme-safe beginning and a plain note. Thinking uses exact original/shown UTF-8
+  byte counts: `This thinking is no longer retained here: N of M bytes kept`, not a promise of a native full copy.
+  Other part notes retain their size/open-in-Pi wording. A preview prefix is at most 48 KiB; escaped JSON plus the
+  note must also fit the remaining entity budget. Small complete parts stay unchanged. Metadata-only refitting
+  does not generate a cut suffix or preview counters when every text byte survived; a complete draft prefix still
+  accepts later deltas rather than switching to count-only updates because opaque metadata was discarded.
 - Large tool arguments are explicitly labelled **previews**, with `arguments: null`, never partially parsed or
   invented argument objects. The call's name, id and any reported status remain. A compact minimum form fits as
   much of the argument beginning as its budget permits (at most a few dozen bytes for a crowded message).
@@ -43,11 +46,13 @@ content and finally thinking. Allocation priority never changes the published na
   witness. A delta after that hook continues the same entity and epoch. Only native lifecycle/session boundaries
   revoke it; a core-link reconnect alone never loses an otherwise live message.
 
-`extensions/agent_transcript.py` renders only preview **notes**, outside independently bounded thinking/text folds.
+`extensions/agent_transcript.py` keeps non-thinking preview notes outside independently bounded text folds.
+Thinking notes never appear inline in the conversation: only witnessed exact byte loss gets a plain note inside
+its Thinking row, before its bounded body details. A fully lost thought still has that row, with no fabricated
+copy payload. Legacy rounded notes with equal original/shown bytes are suppressed, not mistaken for loss.
 Tool calls still render through their separate tool entities in Activity, never duplicated in the message body.
-The old whole-message replacement did not affect those independently projected tool entities. A note hidden past
-the transcript's own hidden-row byte limit would not be a visible explanation of the cut. Clients unaware of the
-optional byte-count fields still have the plain note in the block's text; no new core primitive is needed.
+Clients unaware of the optional byte-count fields still have the plain note in the block's text; no new core
+primitive, chunk store, history loader, limit increase or full-thinking retention promise is added by relay-101(a).
 
 ## Retention and shared paths
 
@@ -67,14 +72,16 @@ or full-tool-output retention promise. Existing tool execution-result omission h
   escaped prefixes, exact escaped notice budgets after metadata removal, custom/notify notes, repeated-message
   journal limits, old-jargon absence, deltas after clipping, live cumulative call overflow, native draft caps/clear,
   terminal settled/aborted messages without an end, late-delta refusal once, and core-reconnect continuity.
-- `tests/test_pi_content_previews.py`: thinking/text/tool-argument cut notes outside folds without duplicating
-  Activity, exactly-once text/thinking/notice rendering, custom/notify cut notes outside the notice line limit,
+- `tests/test_pi_content_previews.py` and `tests/test_thinking_notice.py`: thinking loss inside its row only;
+  text/tool-argument notes outside folds without duplicating Activity; complete 17,000-byte legacy previews,
+  exact UTF-8 counts, zero-kept thinking, invalid counters, all Thinking modes/table and canonical immutability;
+  exactly-once text/thinking/notice rendering, custom/notify cut notes outside the notice line limit,
   generated overflow/capacity notes outside folds, and invalid UTF-8 byte offsets ignored.
 - `tests/pi_resumed_bridge_history.rs` additionally launches the actual production bridge against a private
   provider-wire peer and a Python Pi fixture. A harmless native configuration response emits a synthetic message
   with exactly 95 KiB of thinking and a read call/result; the actual item stream passes through Python ItemView,
   transcript and Activity rendering. It asserts one completed Activity row with `fixture.txt`, the thinking prefix
-  (including folded content), and the exact plain preview note outside folds. No real core, runtime/session,
+  (including folded content), and the exact byte-loss note only inside its Thinking row. No real core, runtime/session,
   model, credentials or tool execution is involved; the child's environment is allowlisted without Herdr identity.
 - Relay-78 qualification: `main` at `45f92aa4` includes the original fitter `f771eed0` and settlement follow-up
   `afcaf577` (the main equivalent of the offered `c7ab5373`, not that branch's literal commit id). The Pi bridge

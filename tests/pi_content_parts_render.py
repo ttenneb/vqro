@@ -1,4 +1,4 @@
-"""Synthetic Pi snapshot -> production Activity and visible preview notes; no native sessions."""
+"""Synthetic Pi snapshot -> Activity and Thinking-local loss evidence; no native sessions."""
 import json
 from pathlib import Path
 import sys
@@ -23,7 +23,16 @@ labels = [column["label"] for column in popup["columns"]]
 assert popup["items"][0]["columns"][labels.index("What")] == "fixture.txt", popup
 rows = transcript.rows(entities, transcript.Names({"r1": {"name": "Pi"}}, "r1"), "tail",
                        transcript.view_settings({"tools": "summary"}))
-assert any("Thinking too long to show in full (95 KB); first 48 KB shown. The full text is in Pi." == row.get("text") for row in rows), "plain thinking preview note absent"
+def descendants(rows):
+    for row in rows:
+        yield row
+        yield from descendants(row.get("children", []))
+
+note = "This thinking is no longer retained here: 49152 of 97280 bytes kept"
+assert not any(note == row.get("text") or "Thinking too long" in row.get("text", "") for row in rows), "inline thinking cut note"
+steps = [row for row in descendants(rows) if row.get("id", "").startswith("th:")]
+assert any(note == child.get("text") for step in steps for child in descendants(step.get("children", []))), "Thinking-local loss evidence absent"
+assert sum(note == row.get("text") for row in descendants(rows)) == 1, "duplicated thinking loss evidence"
 assert "Thinking prefix. " in json.dumps(rows), "thinking prefix absent from transcript/fold"
 assert "Tool arguments (preview)" not in json.dumps(rows), rows
-print("Pi 95 KB thinking -> ItemView -> one Activity tool, transcript thinking prefix and visible plain cut note PASS")
+print("Pi 95 KB thinking -> ItemView -> one Activity tool, thinking prefix and row-local exact-byte loss PASS")

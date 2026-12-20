@@ -828,12 +828,17 @@ A core-link reconnect intentionally keeps the draft: Pi and its native stream ha
 bounds are unchanged. These are observed-output normalization/diagnostics, not model input or sender evidence.
 
 **Pi display previews.** An oversized message keeps one entity and its content order. Tool calls and text reserve
-space before thinking; shortened parts carry a grapheme-safe beginning (at most 48 KiB) and a plain size/open-in-Pi
-note. A tool-argument preview has `arguments: null`, never invented parsed arguments. Adapter-derived optional
-`_preview_bytes` and `_preview_shown` count original/prefix UTF-8 bytes, not native token usage; the note is also in
-`text` for viewers unaware of these fields. The bundled transcript shows these notes outside its independently
-bounded folds exactly once (stripping suffixes only in render-time copies), but still renders tools only from
-their separate Activity entities. Generated `_display_note` blocks similarly stay outside body folds. Hundreds of compact calls can
+space before thinking; shortened parts carry a grapheme-safe beginning (at most 48 KiB) and a plain note.
+Thinking loss says `This thinking is no longer retained here: N of M bytes kept`, using exact original/shown
+UTF-8 bytes, never rounded sizes or an unverified promise of a full native copy. Removing only metadata produces
+no text-cut note or preview counters, and does not switch a complete working prefix to count-only delta updates.
+A tool-argument preview has `arguments: null`, never invented parsed arguments. Adapter-derived optional
+`_preview_bytes` and `_preview_shown` count original/prefix UTF-8 bytes, not native token usage; a real cut note is
+also in `text` for viewers unaware of these fields. The bundled transcript puts actual thinking loss only inside
+its Thinking row, including when zero text bytes survived; no thinking-cut notice is emitted in the conversation.
+Other preview notes remain outside bounded folds exactly once (stripping suffixes only in render-time copies),
+and tools still render only from their separate Activity entities. Generated `_display_note` blocks similarly
+stay outside body folds. Hundreds of compact calls can
 share a message; if even minimum representations cannot fit, a visible counted note identifies the excess calls.
 Custom/notify text and restored messages use the same fitter. Entity/journal/history limits and explicit tail
 coverage remain in force; no full native-history retention is claimed. See `../research/pi-content-previews.md`.
