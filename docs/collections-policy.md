@@ -103,6 +103,27 @@ preference does not overwrite saved/manual body sizes. **Apply to existing Helpe
 is an explicit, single undoable layout transaction. The agents publisher uses the preference
 as its generic adaptive tail hint; local fitting and safety context take precedence.
 
+## Upgrade and an explicit temporary-disable recovery
+
+Defaults version 21 offers Collections once to a version-20 workspace. Declaration and defaults
+ledger are committed together before the core opens its listener. An existing declaration is
+preserved, including `enabled: false`; a recorded removal is not offered again. Dependency or
+client-feature checks do not silently omit a default declaration.
+
+For the fix-forward release after an operator temporarily disabled Collections, the install
+handoff must **offer**, never automatically run, this separate step after the build's quick,
+agent and upgrade-shaped typing qualification:
+
+```sh
+vqro run vqro.extension.enable '{"name":"collections"}'
+```
+
+Record its returned transaction in the install handoff so the operator can Undo it. This uses the
+normal extension toggle and requires an existing declaration; it is not a defaults-version bump,
+background migration, or permission to re-enable other extensions. A later user disable/removal
+remains sticky on every subsequent upgrade. Enabling does not convert existing ordinary panes to
+Stacks or replay native input.
+
 ## Restore, retention and fallback
 
 Annotations fence the exact view/resource/native identity and an opaque extension-owned

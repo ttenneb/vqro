@@ -177,6 +177,84 @@ async fn every_spawn_gets_the_core_endpoint_but_not_a_bridge_token() {
     assert!(args["env"].as_object().is_none_or(|e| e.is_empty()), "{args}");
 }
 
+/// Ordinary pre-Collections workspaces gain the new default once. Existing Off/removal choices
+/// survive upgrades, including an explicit temporary disable followed by an operator's enable.
+#[tokio::test]
+async fn collections_upgrade_preserves_choices_and_explicit_enable_is_not_a_migration() {
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("extensions");
+    let current: Value = serde_json::from_slice(&std::fs::read(bundled.join("defaults.json")).unwrap()).unwrap();
+    assert!(current["version"].as_u64().unwrap() >= 21);
+    for already_disabled in [false, true] {
+        let root = tempfile::Builder::new().prefix("pcu").tempdir_in("/tmp").unwrap();
+        let old_dir = tempfile::tempdir().unwrap();
+        let mut old = current.clone();
+        old["version"] = json!(20);
+        old["extensions"].as_array_mut().unwrap().retain(|row| {
+            row["name"] != "collections" && row["since"].as_u64().unwrap_or(1) <= 20
+        });
+        std::fs::write(old_dir.path().join("defaults.json"), old.to_string()).unwrap();
+        let layout = json!({"split":"h","children":[
+            {"tabs":(0..8).map(|i|json!({"title":format!("Agent {i}"),"node":{"view":format!("upgrade-agent-{i}")}})).collect::<Vec<_>>(),"active":0},
+            {"split":"v","children":[
+                {"tabs":(8..12).map(|i|json!({"title":format!("Agent {i}"),"node":{"view":format!("upgrade-agent-{i}")}})).collect::<Vec<_>>(),"active":0},
+                {"tabs":(12..15).map(|i|json!({"title":format!("Agent {i}"),"node":{"view":format!("upgrade-agent-{i}")}})).collect::<Vec<_>>(),"active":0}
+            ]}
+        ]});
+        {
+            let (old_core, socket) = core(root.path(), "old", Some(old_dir.path()));
+            let (peer, _, _) = client::connect(&socket, "upgrade-test").await.unwrap();
+            let mut tabs = entries(&old_core)["extension/tabs"]["value"].clone();
+            tabs["enabled"] = json!(false);
+            tabs["custom"] = json!("preserve this user's choice");
+            let mut ops: Vec<Value> = (0..15).map(|i|json!({"op":"set","key":format!("view/upgrade-agent-{i}"),
+                "value":{"kind":"panel","owner":"agents","resource":format!("r{}",i+1),"items":[]}})).collect();
+            ops.extend([
+                json!({"op":"set","key":"extension/tabs","value":tabs}),
+                json!({"op":"delete","key":"extension/icons"}),
+                json!({"op":"set","key":"layout/upgrade","value":layout}),
+            ]);
+            if already_disabled {
+                ops.push(json!({"op":"set","key":"extension/collections","value":{"argv":["/bin/false"],"enabled":false,"custom":"temporary operator mitigation"}}));
+            }
+            peer.call("workspace.apply", json!({"ops":ops})).await.unwrap();
+            vqro::server::shutdown(&old_core).await;
+        }
+        let (upgraded, socket) = core(root.path(), "new", Some(&bundled));
+        let snapshot = entries(&upgraded);
+        assert!(snapshot["extension/collections"].is_object(), "new default is declared");
+        assert_eq!(snapshot["extension/collections"]["value"]["enabled"].as_bool().unwrap_or(true), !already_disabled);
+        assert_eq!(snapshot["extension/tabs"]["value"]["enabled"], false);
+        assert_eq!(snapshot["extension/tabs"]["value"]["custom"], "preserve this user's choice");
+        assert!(snapshot["extension/icons"].is_null(), "removed defaults stay removed");
+        assert_eq!(snapshot["layout/upgrade"]["value"], layout, "upgrade does not convert ordinary panes to Stacks");
+        assert_eq!(snapshot["doc/vqro/defaults"]["value"]["installed"].as_array().unwrap().iter().filter(|name|*name=="collections").count(), 1);
+        let (peer, _, _) = client::connect(&socket, "upgrade-test").await.unwrap();
+        let history = peer.call("workspace.history", json!({"limit":100})).await.unwrap();
+        vqro::server::shutdown(&upgraded).await;
+        let (restarted, socket) = core(root.path(), "again", Some(&bundled));
+        let (peer, _, _) = client::connect(&socket, "upgrade-test").await.unwrap();
+        assert_eq!(peer.call("workspace.history", json!({"limit":100})).await.unwrap(), history, "defaults offered exactly once");
+        if !already_disabled {
+            peer.call("command.invoke", json!({"name":"vqro.extension.disable","args":{"name":"collections"}})).await.unwrap();
+        }
+        let enabled = peer.call("command.invoke", json!({"name":"vqro.extension.enable","args":{"name":"collections"}})).await.unwrap();
+        assert_eq!(enabled["changes"].as_array().unwrap().iter().map(|row|row["key"].as_str().unwrap()).collect::<Vec<_>>(), vec!["extension/collections"]);
+        assert_eq!(entries(&restarted)["extension/collections"]["value"]["enabled"], true);
+        assert_eq!(entries(&restarted)["layout/upgrade"]["value"], layout);
+        assert_eq!(entries(&restarted)["extension/tabs"]["value"]["enabled"], false);
+        peer.call("command.invoke", json!({"name":"vqro.extension.disable","args":{"name":"collections"}})).await.unwrap();
+        vqro::server::shutdown(&restarted).await;
+        let (later, socket) = core(root.path(), "later", Some(&bundled));
+        assert_eq!(entries(&later)["extension/collections"]["value"]["enabled"], false, "a later user disable is never overridden");
+        let (peer, _, _) = client::connect(&socket, "upgrade-test").await.unwrap();
+        peer.call("workspace.apply", json!({"ops":[{"op":"delete","key":"extension/collections"}]})).await.unwrap();
+        vqro::server::shutdown(&later).await;
+        let (removed, _) = core(root.path(), "removed", Some(&bundled));
+        assert!(entries(&removed)["extension/collections"].is_null(), "a later user removal is never overridden");
+        vqro::server::shutdown(&removed).await;
+    }
+}
+
 /// The real bundled defaults: a workspace that applied the previous defaults version before `coord` was declared
 /// gains it exactly once; a fresh workspace gets it; a workspace that was offered it and removed it is not
 /// re-offered. (`coord` first shipped as `since: 5` after workspaces had already applied v5, so it was never
