@@ -62,6 +62,13 @@ class LegacyWatches:
         row.update(state='disarmed',reason=reason+'; restart disarmed, nothing retried.')
         self.parent.release(row['resource'],row['reservation'])
 
+    def drained(self,rid):
+        watch=self.rows.get(rid)
+        if watch and watch['state']=='armed' and watch.pop('overlap',False):
+            if self.parent.block_owners.get(rid)==watch['reservation']:
+                self.parent.block_owners.pop(rid,None); self.parent.blocked.discard(rid)
+            watch['reason']='Earlier owned input drained; sends reopened, waiting for a new bridge publication.'
+
     def observe(self,kind,data):
         for watch in list(self.rows.values()):
             if watch['state'] not in ('armed','observed'): continue
@@ -80,6 +87,7 @@ class LegacyWatches:
             if identity(data)!=watch['identity'] or self.generation(data)!=watch['generation']:
                 self.disarm(watch,'Agent identity or provider generation changed'); continue
             if not watch['settled_supported']: continue
+            if not self.parent.in_flight.get(rid):self.drained(rid)
             n=facts(data)
             if (n.get('caps',{}).get('agent.settled') or {}).get('v')!=0:
                 self.disarm(watch,'Native settlement capability changed'); continue
@@ -102,7 +110,8 @@ class LegacyWatches:
             # Same event callback, under the admission lock: no owned send can slip past this cut.
             self.parent.block(rid,watch['reservation'])
             if self.parent.in_flight.get(rid,0):
-                watch['reason']='Owned input overlaps this boundary; waiting for a new native settlement.'
+                watch['reason']='Owned input overlaps this boundary; waiting for its reply to drain.'
+                watch['overlap']=True
                 continue
             watch.update(state='observed',settlement=proof)
             watch.pop('reason',None)

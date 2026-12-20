@@ -210,6 +210,7 @@ class PiRestarts:
         if plan.get('authorization',{}).get('kind')=='human_confirmation': return plan['authorization']
         if not plan.get('legacy_armed'): return None
         watch=self.ext.invoke('agents.restart.admission',{'action':'inspect','resource':plan['source']['id'],'reservation':plan['reservation']})
+        plan['legacy_status']=watch
         if watch['state'] in ('disarmed','cancelled'): raise VqroError(watch['reason'],'conflict')
         if watch['state']!='observed': return None
         return {'kind':'native_settlement','settlement':watch['settlement'],'resource':plan['source']['id'],
@@ -220,7 +221,8 @@ class PiRestarts:
         if plan['path']==LEGACY_PATH:
             authority=self.legacy_authorization(plan)
             return {'resource':source['id'],'state':'ready' if authority and idle(source) else 'waiting',
-                    'human_available':idle(source),'legacy_notice':LEGACY_NOTICE}
+                    'human_available':idle(source),'legacy_notice':LEGACY_NOTICE,
+                    'waiting_reason':(plan.get('legacy_status') or {}).get('reason')}
         return {'resource': source['id'], 'state': 'ready' if idle(source) else 'waiting'}
 
     def cancel(self, args):

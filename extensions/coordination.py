@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from vqro_ext import Extension, VqroError
 from coordination_store import OperationalStore, StoreError
-from coordination_engine import (Coordinator, digest, refusal_receipt, SCOPE_CAPACITY, WINDOW,
+from coordination_engine import (Coordinator, NativeNotInvoked, digest, refusal_receipt, SCOPE_CAPACITY, WINDOW,
                                  CONTROL_ADMISSION_BYTES, CONTROL_ADMISSION_RECORDS, ARCHIVE_FUTURE_BYTES,
                                  ARCHIVE_ESCROW_BYTES, ARCHIVE_ESCROW_RECORDS, IDENTITY_SUMMARY_BYTES)
 from coordination_policy import PolicyError, bounded_page, QuotaLimits
@@ -301,7 +301,28 @@ class CoordinationService:
             origin.update(principal=identity.get("principal") or "undeclared",
                           actor=identity.get("actor") or "undeclared", kind="tool")
             origin.pop("agent", None)
-        return self.rpc("resource.invoke", {"resource": target, "op": operation, "args": args, "deadline_ms": deadline_ms})
+        params={"resource":target,"op":operation,"args":args,"deadline_ms":deadline_ms}
+        owned_input=operation in ('agent.send','agent.command') or operation=='agent.queue' and args.get('action')!='list'
+        if not owned_input:return self.rpc('resource.invoke',params)
+        deadline=time.monotonic()+deadline_ms/1000
+        try:
+            lease=self.rpc('command.invoke',{'name':'agents.restart.admission','args':{
+                'action':'enter','resource':target,'lease_ms':max(1,min(30000,deadline_ms))},'deadline_ms':deadline_ms})
+            if not isinstance(lease.get('lease'),str):raise VqroError('Shared send admission is unconfirmed.','unavailable')
+        except Exception as error:
+            # This managed producer has not invoked the native route at all.
+            raise NativeNotInvoked(error) from error
+        try:
+            remaining=int((deadline-time.monotonic())*1000)
+            if remaining<=0:raise NativeNotInvoked(VqroError('Sender deadline expired before native dispatch.','timeout'))
+            params['deadline_ms']=remaining
+            return self.rpc('resource.invoke',params)  # keep this producer's actual effect identity
+        finally:
+            try:
+                self.rpc('command.invoke',{'name':'agents.restart.admission','args':{
+                    'action':'leave','resource':target,'lease':lease['lease']}})
+            except Exception as error:
+                self.ext.log('Shared send lease release unconfirmed; bounded expiry will invalidate restart evidence:',str(error))
 
     def config_apply(self, ops, context):
         # The live core callback proof supplies attribution; the effective principal

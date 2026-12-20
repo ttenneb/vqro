@@ -1,0 +1,97 @@
+"""One bounded owned-send lease; no core/native effects or real clients."""
+import unittest
+import test_restart_legacy as fixture
+from vqro_ext import VqroError
+
+
+class Admission(unittest.TestCase):
+    setUp=fixture.LegacyWatch.setUp
+    arm=fixture.LegacyWatch.arm
+    def inspect(self):
+        before=self.ext.caller_record
+        self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:pi')
+        try:return self.flow.admission({'action':'inspect','resource':'old','reservation':'R'})
+        finally:self.ext.caller_record=before
+    publication=fixture.LegacyWatch.publication
+
+    def caller(self,author):
+        self.ext.caller_record={'author':author,'principal':'extension:coord','actor':'extension:coord','initiator':'extension:coord'}
+
+    def enter(self):
+        self.caller('client:coord')
+        return self.flow.admission({'action':'enter','resource':'old','lease_ms':1000})
+
+    def test_coordination_and_local_dispatch_share_the_same_cut(self):
+        self.arm(); self.publication(1)
+        with self.assertRaises(VqroError):self.enter()
+        with self.assertRaises(VqroError):self.flow.dispatch({'resource':'old','op':'agent.send','args':{}})
+        self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
+
+    def test_overlap_drain_reopens_sends_and_stays_armed_for_a_new_publication(self):
+        self.arm(); lease=self.enter(); self.publication(1)
+        self.assertIn('old',self.flow.blocked)
+        self.flow.admission({'action':'leave','resource':'old','lease':lease['lease']})
+        self.assertNotIn('old',self.flow.blocked)
+        self.assertEqual(self.inspect()['state'],'armed')
+        self.publication(1); self.assertNotIn('old',self.flow.blocked)
+        self.publication(2); self.assertIn('old',self.flow.blocked)
+
+    def test_deadline_or_disconnect_releases_counter_but_never_supplies_restart_proof(self):
+        for why in ('deadline','disconnect'):
+            with self.subTest(why=why):
+                self.setUp(); self.arm(); lease=self.enter(); self.publication(1)
+                if why=='deadline':self.flow.leases.reap(now=float('inf'))
+                else:self.flow.leases.reap(alive_authors=set())
+                self.assertFalse(self.flow.in_flight)
+                self.assertNotIn('old',self.flow.blocked)
+                self.assertEqual(self.inspect()['state'],'disarmed')
+                self.assertIn('A send to this agent did not report back',self.inspect()['reason'])
+                self.publication(2); self.assertEqual(self.inspect()['state'],'disarmed')
+                self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
+
+    def test_expiry_during_human_close_is_not_a_drained_reply(self):
+        from unittest.mock import patch
+        self.arm(); self.enter()
+        self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:pi')
+        with patch.object(self.flow.admissions,'wait',side_effect=lambda _remaining:self.flow.leases.reap(now=float('inf'))):
+            with self.assertRaisesRegex(VqroError,'A send to this agent did not report back'):
+                self.flow.admission({'resource':'old','reservation':'R','human_confirmed':True})
+        self.assertFalse(self.flow.in_flight)
+        self.assertNotIn('old',self.flow.blocked)
+        self.assertEqual(self.inspect()['state'],'disarmed')
+        self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
+
+    def test_actual_coordination_producer_joins_gate_without_proxying_its_effect_identity(self):
+        import test_coordination_service as coord_fixture
+        ext=coord_fixture.FakeExtension(); service=coord_fixture.CoordinationService(ext)
+        rpc=ext.vqro.call
+        def route(method,args=None):
+            if method=='command.invoke' and (args or {}).get('name')=='agents.restart.admission':
+                self.caller('client:coord')
+                return self.flow.admission(args['args'])
+            return rpc(method,args)
+        ext.vqro.call=route
+        sent=service.invoke('old','agent.send',{'origin':{},'content':[{'type':'text','text':'owned'}]},1000)
+        self.assertEqual(sent['outcome'],'accepted')
+        native=next(args for method,args in ext.vqro.calls if method=='resource.invoke')
+        self.assertEqual(native['args']['origin']['actor'],ext.info['actor'])
+        self.assertFalse(self.flow.in_flight)
+        self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:pi')
+        self.arm(); self.publication(1)
+        before=sum(method=='resource.invoke' for method,_ in ext.vqro.calls)
+        from coordination_engine import Coordinator,NativeNotInvoked
+        with self.assertRaises(NativeNotInvoked) as error:service.invoke('old','agent.send',{},1000)
+        self.assertEqual(error.exception.data['outcome'],'rejected')
+        outcome,native=Coordinator._rpc_outcome(error.exception)
+        self.assertEqual(outcome['outcome'],'rejected'); self.assertIsNone(native)
+        self.assertEqual(sum(method=='resource.invoke' for method,_ in ext.vqro.calls),before)
+
+    def test_lease_cannot_be_released_by_another_holder(self):
+        lease=self.enter(); self.caller('client:other')
+        with self.assertRaises(VqroError):self.flow.admission({'action':'leave','resource':'old','lease':lease['lease']})
+        self.assertEqual(self.flow.in_flight,{'old':1})
+        self.caller('client:coord'); self.flow.admission({'action':'leave','resource':'old','lease':lease['lease']})
+        self.assertFalse(self.flow.in_flight)
+
+
+if __name__=='__main__':unittest.main()

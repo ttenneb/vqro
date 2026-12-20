@@ -122,6 +122,10 @@
       "destination": "agent_restart_watch.py"
     },
     {
+      "source": "extensions/agent_restart_admission.py",
+      "destination": "agent_restart_admission.py"
+    },
+    {
       "source": "extensions/agent_transcript.py",
       "destination": "agent_transcript.py"
     },

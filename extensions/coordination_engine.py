@@ -32,6 +32,14 @@ ARCHIVE_ESCROW_RECORDS = 16
 IDENTITY_SUMMARY_BYTES = 3 * 1024
 
 
+class NativeNotInvoked(RuntimeError):
+    """Managed producer rejected BEFORE resource.invoke; never a fabricated native receipt."""
+    def __init__(self,error):
+        super().__init__(str(error))
+        self.kind=getattr(error,'kind',None) or 'unavailable'
+        self.data={'outcome':'rejected','sent':False,'source':'restart_admission'}
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
@@ -1309,7 +1317,7 @@ class Coordinator:
         data = getattr(error, "data", None)
         reported = getattr(error, "wire_error", None)
         reported = reported if isinstance(reported, dict) else None
-        outcome = data.get("outcome") if reported is not None and isinstance(data, dict) else None
+        outcome = 'rejected' if isinstance(error,NativeNotInvoked) else data.get("outcome") if reported is not None and isinstance(data, dict) else None
         if outcome not in ("rejected", "indeterminate"):
             outcome = "indeterminate"  # a kind or missing reply is never certainty
         return ({"outcome": outcome, "error": {"kind": getattr(error, "kind", None) or "transport",

@@ -79,6 +79,14 @@ class LegacyWatch(unittest.TestCase):
         self.assertNotIn('old',self.flow.reservations)
         self.assertEqual(self.inspect()['state'],'cancelled')
 
+    def test_review_overlap_control_repeated_publication_reopens_after_reply_drained(self):
+        self.arm(); self.flow.in_flight['old']=1; self.publication(1)
+        self.assertIn('old',self.flow.blocked)
+        self.flow.in_flight.clear(); self.publication(1)
+        self.assertEqual(self.inspect()['state'],'armed')
+        self.assertNotIn('old',self.flow.blocked)
+        self.publication(2); self.assertEqual(self.inspect()['state'],'observed')
+
     def test_actual_sdk_snapshot_replacement_disarms_a_swallowed_nonempty_publication(self):
         from vqro_ext import Extension
         self.arm()

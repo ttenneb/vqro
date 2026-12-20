@@ -11,6 +11,7 @@ import uuid
 
 from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, HUMAN_CONFIRM
 from agent_restart_watch import LegacyWatches
+from agent_restart_admission import AdmissionLeases
 from vqro_ext import VqroError
 from vqro_display import label
 
@@ -27,6 +28,7 @@ class AgentRestarts:
         self.admissions = threading.Condition(self.lock)
         self.in_flight = {}
         self.legacy = LegacyWatches(self)
+        self.leases = AdmissionLeases(self)
         self.wake, self.finished = threading.Event(), threading.Event()
         self.slots = threading.BoundedSemaphore(8)
         self.worker_started = False
@@ -38,7 +40,7 @@ class AgentRestarts:
         ext.command('agents.restart.report', 'Show the per-agent restart report')(self.report)
         ext.command('agents.restart.finish', 'Finish an observed delayed restart in its original pane')(self.finish)
         ext.command('agents.restart.move_inbox', 'Move pending inbox messages to a restarted agent')(self.move_inbox)
-        ext.command('agents.restart.admission', 'Close local UI admission for a Pi restart')(self.admission)
+        ext.command('agents.restart.admission', 'Manage bounded owned-send admission and the exact Pi restart cut')(self.admission)
         ext.contribute({
             'view/agents-restart-confirm': {'kind': 'panel', 'title': 'Restart agents', 'items': []},
             'view/agents-restart-report': {'kind': 'panel', 'title': 'Agent restart report', 'items': [
@@ -151,6 +153,7 @@ class AgentRestarts:
             self.jobs[job_id] = {'owner': owner, 'agents': rows, 'state': 'confirm', 'job': job_id}
         items = [{'type': 'text', 'text': 'Restart the listed agents in their existing panes. No earlier input is replayed.'},
                  {'type': 'text', 'style': 'warn', 'text': NOTICE},
+                 {'type':'text','style':'warn','text':'sends made directly through resource.invoke are not held'},
                  {'type': 'text', 'text': 'Busy agents wait until settled; cancel waiting work in the report. Later restarts may need an explicit inbox move.'}]
         for row in rows:
             items.append({'type': 'text', 'text': row['label'] + ' · ' + row['resource'] + ' · ' + row.get('view', 'no pane')
@@ -251,6 +254,8 @@ class AgentRestarts:
                 if row.get('path')==LEGACY_PATH:
                     with self.lock:
                         row['human_available']=readiness.get('human_available',False)
+                        if readiness.get('waiting_reason'):row['reason']=readiness['waiting_reason']
+                        elif row['state']=='waiting':row.pop('reason',None)
                     if readiness.get('state')!='ready':
                         self.publish(job_id)
                         continue
@@ -346,10 +351,14 @@ class AgentRestarts:
 
     def admission(self, args):
         caller = self.ext.caller() or {}
-        if caller.get('actor') != 'extension:pi': self.owner()
         rid = args.get('resource')
         if not isinstance(rid, str): raise VqroError('Exact source resource required.', 'invalid')
         action = args.get('action', 'close')
+        if action in ('enter','leave'):
+            holder=caller.get('author')
+            if action=='enter':return self.leases.enter(rid,holder,args.get('lease_ms',30000))
+            return self.leases.leave(args.get('lease'),holder)
+        if caller.get('actor') != 'extension:pi': self.owner()
         if action in ('arm','inspect'):
             if caller.get('actor')!='extension:pi':
                 raise VqroError('Only managed Pi can arm or inspect a restart publication watch.','forbidden')
@@ -372,11 +381,15 @@ class AgentRestarts:
                 if watch['state']!='observed':
                     raise VqroError(watch.get('reason','No new native settlement; nothing stopped.'),'conflict')
             self.block(rid, reservation)
+            draining=[row for row in self.leases.rows.values() if row['resource']==rid]
             while self.in_flight.get(rid, 0):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise VqroError('Local input is still settling; restarting admission stays closed, nothing stopped.', 'timeout')
                 self.admissions.wait(remaining)
+            if any(row.get('completion')=='unreported' for row in draining):
+                self.release(rid,reservation)
+                raise VqroError('A send to this agent did not report back; nothing stopped.','conflict')
             proof = None
             if args.get('event') is True:
                 watch=self.legacy.inspect(args)
@@ -390,17 +403,15 @@ class AgentRestarts:
 
     def dispatch(self, params):
         rid = params['resource']
-        with self.admissions:
-            if rid in self.blocked:
-                raise VqroError('Agent is restarting; local input and queue controls are closed.', 'busy')
-            self.in_flight[rid] = self.in_flight.get(rid, 0) + 1
+        caller=self.ext.caller() or {}
+        holder=caller.get('author') or (getattr(self.ext,'info',{}) or {}).get('author') or 'local:'+self.ext.name
+        budget=params.get('deadline_ms',30000)
+        budget=max(1,min(30000,budget)) if type(budget) is int else 30000
+        lease=self.leases.enter(rid,holder,budget)
         try:
             return self.ext.vqro.call('resource.invoke', params)
         finally:
-            with self.admissions:
-                self.in_flight[rid] -= 1
-                if not self.in_flight[rid]: self.in_flight.pop(rid)
-                self.admissions.notify_all()
+            self.leases.leave(lease['lease'],holder)
 
     def restart_one(self, row):
         # Save pre-stop inbox/identity facts, not authority. The clicking owner

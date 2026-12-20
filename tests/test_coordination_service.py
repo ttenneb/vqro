@@ -41,6 +41,8 @@ class FakeRPC:
             for change in result["changes"]:
                 change["key"] = "operational/coord/" + change["key"]
             return result
+        if method == 'command.invoke' and params.get('name')=='agents.restart.admission':
+            return {'lease':'fixture-owned-send-lease'} if params['args'].get('action')=='enter' else {'released':True}
         if method == "resource.invoke":
             return {"outcome": "accepted", "data": {"receipt": {"stage": "admitted"}}}
         if method == "workspace.apply":
