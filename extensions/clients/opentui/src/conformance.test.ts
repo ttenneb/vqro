@@ -650,6 +650,12 @@ test("O6 double-prefix forwards once to the visible terminal occurrence, never a
   a.focus=0;a.onKey(prefix);a.onKey(prefix);await terms[0].queue;expect(calls.map(call=>call[1].stream)).toEqual([101,100]);
 });
 
+test("O2 panel/popup page controls also stay inside their painted viewport",async()=>{
+  mockRenderer();const {App,drawValue}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
+  const area={x:10,y:5,w:12,h:8};drawValue(a,{drawText(){},fillRect(){}} as any,area,"@popup",{pages:[{title:"long popup page".repeat(20),items:[]},{title:"outside",items:[]}]},false);
+  expect(a.hits.filter(hit=>hit.rect.w>0&&hit.rect.h>0).every(hit=>hit.rect.x>=area.x&&hit.rect.y>=area.y&&hit.rect.x+hit.rect.w<=area.x+area.w&&hit.rect.y+hit.rect.h<=area.y+area.h)).toBe(true);
+});
+
 test("split renderer applies fixed-cell geometry on both axes", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");

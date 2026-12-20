@@ -1949,6 +1949,13 @@ const listDetailOn = (value: Json, page: number): boolean => {
 
 /** A panel value: missing notice, page bar, filter line, then the list, or list and detail (list_detail). */
 export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
+  const first=a.hits.length,clip={...area,w:Math.max(0,area.w),h:Math.max(0,area.h)};
+  buf.pushScissorRect?.(clip.x,clip.y,clip.w,clip.h);
+  try{drawValueInner(a,buf,area,key,value,focused);}finally{
+    buf.popScissorRect?.();for(let i=first;i<a.hits.length;i++)a.hits[i].rect=intersect(a.hits[i].rect,clip);
+  }
+}
+function drawValueInner(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
   const occurrence=a.leaves.find(l=>a.keyOf(l)===key.replace(/#detail$/,""));
   if(value.adaptive||value.presentation)value=adaptive.project(value,area.h,area.w,occurrence?.profiles??[],k=>a.ws.entries.get(k),FEATURES).value;
   a.paintedPanels.set(key,{area:{...area},owner:key.endsWith("#detail")?a.state(key.slice(0,-7)).detailFor:null,value});
