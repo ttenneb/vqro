@@ -434,6 +434,48 @@ class RestartContinuityTests(unittest.TestCase):
         self.service.engine.launch_notices.sweep()
         self.assertNotIn('launch-lineage/'+lineage,self.service.engine.store.view())
 
+    def test_retained_prior_epoch_relation_isolates_fresh_owner_and_agent_launches(self):
+        receipt = self.launch()['receipt']
+        original = copy.deepcopy(self.ext.resources['r2'])
+        reservation = self.reserve('r2')
+        self.replace('r2', 'r4', 'r14')
+        self.witness(reservation, 'r14')
+        self.attest(reservation, 'r4')
+        self.ext.resources.pop('r2')
+        self.ext.providers['pi-r2'].update(connected=False, synced=False)
+        self.ext.epoch = 'next-core'
+        self.service = fixture.CoordinationService(self.ext)
+        self.service.engine.lifecycle_sweep()
+        saved = copy.deepcopy(self.service.engine.launch_notices.get(receipt))
+        self.assertEqual(self.service.bootstrap_state, 'ready')
+        for child, host, initiator in [('r5', 'r15', 'p:owner'), ('r6', 'r16', 'p:lead'),
+                                       ('r7', 'r17', 'p:child')]:
+            self.ext.resources[host] = dict(self.ext.resources['r10'], id=host, incarnation='host-' + host)
+            self.ext.resources[child] = existing.endpoint(child, 'p:new-' + child, host)
+            self.ext.providers['pi-' + child] = {'role': 'runtime', 'software': {'name': 'vqro-bridge-pi'},
+                                               'connected': True, 'synced': True, 'generation': 1}
+            answer = self.command('notice.launch', self.fresh(child=child, spawn=host, effect='effect-' + child), initiator)
+            self.assertEqual(answer['state'], 'recorded')
+        self.assertEqual(self.service.engine.launch_notices.get(receipt), saved)
+        with self.assertRaises(fixture.PolicyError):
+            self.service.engine.launch_notices.effective(receipt)
+        # The old original incarnation remains immutable even if observed again.
+        self.ext.resources['r2'] = original
+        with self.assertRaises(fixture.PolicyError):
+            self.launch(child='r2', spawn='r10', effect='not-a-new-original')
+
+    def test_cancel_historical_backlog_reserves_enclosing_transaction_bookkeeping(self):
+        self.launch()
+        with patch.object(self.service.engine.restart_continuity, 'reclaim'):
+            for _ in range(90):
+                reservation = self.reserve('r2')
+                self.command('notice.restart.cancel', self.fresh(reservation=reservation), 'extension:pi')
+        self.service = fixture.CoordinationService(self.ext)
+        reservation = self.reserve('r2')
+        result = self.command('notice.restart.cancel', self.fresh(reservation=reservation), 'extension:pi')
+        self.assertEqual(result['state'], 'cancelled')
+        self.assertFalse(any(key.startswith('restart-sources/') for key in self.service.engine.store.view()))
+
     def test_owner_cannot_fabricate_immediate_launcher_spawn_witness(self):
         self.launch()
         reservation = self.reserve('r2')
