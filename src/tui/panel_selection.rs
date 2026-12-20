@@ -165,21 +165,6 @@ impl Selected {
     }
 }
 
-/// Wrapping joins paragraphs with newlines, words with spaces, and split long words without added blanks.
-pub fn wrapped_joins(text: &str, width: u16) -> Vec<&'static str> {
-    let mut joins = Vec::new();
-    for paragraph in text.split('\n') {
-        let normalized = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
-        let lines = super::panel::wrap_text(paragraph, width);
-        let mut rest = normalized.as_str();
-        for (i, line) in lines.iter().enumerate() {
-            joins.push(if i == 0 { "\n" } else if rest.starts_with(' ') { " " } else { "" });
-            rest = rest.trim_start().strip_prefix(line).unwrap_or("");
-        }
-    }
-    joins
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

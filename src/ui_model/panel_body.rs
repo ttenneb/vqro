@@ -1,4 +1,4 @@
-//! Renderer-independent, process-wide bounded panel body layouts. Each live row retains at most
+//! Renderer-independent, process-wide bounded panel body/copy-join layouts. Each live row retains at most
 //! two widths; a byte-qualified LRU across every panel bounds retained source/layout allocations.
 use std::{collections::BTreeMap, sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}}};
 use serde_json::Value;
@@ -10,6 +10,8 @@ const BUDGET: usize = 32 * 1024 * 1024;
 const ENTRY_OVERHEAD: usize = 256;
 #[cfg(test)]
 thread_local! { pub(crate) static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static WRAP_PROBE: std::cell::RefCell<Option<(&'static str, usize)>> = const { std::cell::RefCell::new(None) }; }
 
 // These fixtures model one TUI process each; do not make parallel clients evict one another's
 // large-body residency while asserting zero-layout warm frames. Budget pressure has its own test.
@@ -21,7 +23,9 @@ pub(crate) fn large_fixture() -> std::sync::MutexGuard<'static, ()> {
 
 pub(crate) struct Cache { id: u64, store: Arc<Mutex<Store>> }
 struct Store { entries: BTreeMap<u64, Cached>, bytes: usize, limit: usize, clock: u64 }
-struct Cached { source: Option<Source>, widths: Vec<(u16, Arc<Vec<markdown::Line>>)>, heights: Vec<(u16, usize)>, touched: u64, bytes: usize }
+struct Cached { source: Option<Source>, widths: Vec<(u16, Layout)>, heights: Vec<(u16, usize)>, touched: u64, bytes: usize }
+#[derive(Clone)]
+struct Layout { lines: Arc<Vec<markdown::Line>>, joins: Arc<Vec<&'static str>> }
 struct Source { text: String, markdown: bool, wrap: bool }
 impl Store {
     fn new(limit: usize) -> Self { Self { entries: BTreeMap::new(), bytes: 0, limit, clock: 0 } }
@@ -64,12 +68,13 @@ impl Cached {
     fn charge(&self) -> usize {
         ENTRY_OVERHEAD + self.source.as_ref().map_or(0, |s| s.text.capacity())
             + self.heights.capacity() * std::mem::size_of::<(u16, usize)>()
-            + self.widths.capacity() * std::mem::size_of::<(u16, Arc<Vec<markdown::Line>>)>()
-            + self.widths.iter().map(|(_, lines)| {
-                std::mem::size_of::<Vec<markdown::Line>>() + 2 * std::mem::size_of::<usize>()
-                    + lines.capacity() * std::mem::size_of::<markdown::Line>()
-                    + lines.iter().map(|line| line.capacity() * std::mem::size_of::<markdown::Span>()
+            + self.widths.capacity() * std::mem::size_of::<(u16, Layout)>()
+            + self.widths.iter().map(|(_, layout)| {
+                std::mem::size_of::<Vec<markdown::Line>>() + std::mem::size_of::<Vec<&'static str>>() + 4 * std::mem::size_of::<usize>()
+                    + layout.lines.capacity() * std::mem::size_of::<markdown::Line>()
+                    + layout.lines.iter().map(|line| line.capacity() * std::mem::size_of::<markdown::Span>()
                         + line.iter().map(|(text, _)| text.capacity()).sum::<usize>()).sum::<usize>()
+                    + layout.joins.capacity() * std::mem::size_of::<&'static str>()
             }).sum::<usize>()
     }
 }
@@ -120,7 +125,12 @@ impl Cache {
         height
     }
 
-    pub(crate) fn lines(&self, item: &Value, width: u16) -> Arc<Vec<markdown::Line>> {
+    pub(crate) fn lines(&self, item: &Value, width: u16) -> Arc<Vec<markdown::Line>> { self.layout(item, width).lines }
+
+    /// Copy joins share the source/width lifetime and byte budget with the painted body.
+    pub(crate) fn joins(&self, item: &Value, width: u16) -> Arc<Vec<&'static str>> { self.layout(item, width).joins }
+
+    fn layout(&self, item: &Value, width: u16) -> Layout {
         let (text, markdown, wrap) = source(item);
         let mut store = self.store.lock().unwrap();
         store.clock = store.clock.saturating_add(1);
@@ -130,13 +140,14 @@ impl Cache {
         if matches {
             let entry = store.entries.get_mut(&self.id).unwrap();
             entry.touched = touched;
-            if let Some((_, lines)) = entry.widths.iter().find(|(w, _)| *w == width) { return lines.clone(); }
+            if let Some((_, layout)) = entry.widths.iter().find(|(w, _)| *w == width) { return layout.clone(); }
         }
         #[cfg(test)]
         LAYOUTS.with(|n| n.set(n.get() + 1));
         let lines = Arc::new(if markdown { super::markdown::lines(text, width as usize) }
             else if wrap { wrap_text(text, width).into_iter().map(|line| vec![(line, "")]).collect() }
             else { vec![vec![(text.into(), "")]] });
+        let layout = Layout { lines, joins: Arc::new(if !markdown && wrap { wrapped_joins(text, width) } else { Vec::new() }) };
         let mut entry = store.entries.remove(&self.id).map(|entry| { store.bytes -= entry.bytes; entry })
             .unwrap_or_else(|| Cached::empty(touched));
         if !matches {
@@ -145,15 +156,32 @@ impl Cache {
         }
         entry.touched = touched;
         if entry.widths.len() == 2 { entry.widths.remove(0); }
-        entry.widths.push((width, lines.clone()));
+        entry.widths.push((width, layout.clone()));
         entry.bytes = entry.charge();
         store.admit(self.id, entry);
-        lines
+        layout
     }
+}
+
+/// Copy joins from the same word wrapping as body paint, retained in the bounded layout.
+fn wrapped_joins(text: &str, width: u16) -> Vec<&'static str> {
+    let mut joins = Vec::new();
+    for paragraph in text.split('\n') {
+        let normalized = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+        let lines = wrap_text(paragraph, width);
+        let mut rest = normalized.as_str();
+        for (i, line) in lines.iter().enumerate() {
+            joins.push(if i == 0 { "\n" } else if rest.starts_with(' ') { " " } else { "" });
+            rest = rest.trim_start().strip_prefix(line).unwrap_or("");
+        }
+    }
+    joins
 }
 
 /// Word wrapping shared by body paint, height and copy joins; widths are terminal cells.
 pub(crate) fn wrap_text(text: &str, width: u16) -> Vec<String> {
+    #[cfg(test)]
+    WRAP_PROBE.with(|probe| { if let Some((needle, count)) = probe.borrow_mut().as_mut() { if text.contains(*needle) { *count += 1; } } });
     let width = width.max(1);
     let cells = |s: &str| u16::try_from(s.width()).unwrap_or(u16::MAX);
     let mut out = Vec::new();
@@ -223,6 +251,35 @@ mod tests {
         { let store = store.lock().unwrap(); assert!(store.bytes <= store.limit); }
         drop(caches);
         assert_eq!(store.lock().unwrap().bytes, 0);
+    }
+
+    #[test]
+    fn copy_joins_share_body_source_width_limits_and_payload_eviction() {
+        let store = Arc::new(Mutex::new(Store::new(BUDGET)));
+        let cache = Cache::with_store(store.clone());
+        let mut item = json!({"type":"text","wrap":true,"text":"one two\nthreeverylongword"});
+        let first = cache.joins(&item, 4);
+        assert_eq!(*first, vec!["\n", " ", "\n", "", "", "", ""]);
+        assert!(Arc::ptr_eq(&first, &cache.joins(&item, 4)));
+        item["title"] = json!("different chrome");
+        assert!(Arc::ptr_eq(&first, &cache.joins(&item, 4)));
+        cache.joins(&item, 5);
+        cache.joins(&item, 6);
+        assert_eq!(store.lock().unwrap().entries[&cache.id].widths.len(), 2);
+        assert!(!Arc::ptr_eq(&first, &cache.joins(&item, 4)), "third width evicts the old layout and joins together");
+        item["text"] = json!("changed");
+        assert!(!Arc::ptr_eq(&first, &cache.joins(&item, 4)), "source changes invalidate copy joins");
+        item["text"] = json!("one two three ".repeat(200));
+        cache.len(&item, 20);
+        cache.joins(&item, 20);
+        store.lock().unwrap().limit = 512;
+        cache.joins(&item, 21);
+        let store = store.lock().unwrap();
+        assert!(store.bytes <= store.limit);
+        let entry = &store.entries[&cache.id];
+        assert!(entry.source.is_none());
+        assert!(entry.widths.is_empty(), "copy joins cannot outlive evicted body payloads");
+        assert!(!entry.heights.is_empty(), "exact height remains usable after payload eviction");
     }
 
     #[test]

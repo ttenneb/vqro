@@ -1166,8 +1166,8 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
     if selectable(item) { hits.rows.push((row, i)); }
     let body_width = row.width.saturating_sub(indent + if framed { 2 } else { 0 } + 2 * pad + marker).max(1);
     let joins = if item["format"] != "markdown" && (message || item["wrap"] == true) {
-        super::panel_selection::wrapped_joins(if message { item["body"].as_str().or(item["text"].as_str()) } else { item["text"].as_str() }.unwrap_or(""), body_width)
-    } else { Vec::new() };
+        Some(r.body.joins(item, body_width))
+    } else { None };
     let body_start = usize::from(card) + usize::from(message);
     for (dy, (line, part)) in block_lines_window(r, row.width, open, skip as usize, row.height as usize).into_iter().enumerate() {
         let y = row.y + dy as u16;
@@ -1224,7 +1224,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
         if !message && item["spinner"] == true && skip as usize + dy == body_start {
             hits.record_spinner(buf, row, text_x, y);
         }
-        hits.text.capture(buf, Rect::new(text_x, y, right.saturating_sub(text_x), 1), joins.get(body_line).copied().unwrap_or("\n"));
+        hits.text.capture(buf, Rect::new(text_x, y, right.saturating_sub(text_x), 1), joins.as_ref().and_then(|joins| joins.get(body_line)).copied().unwrap_or("\n"));
     }
 }
 
@@ -1275,8 +1275,8 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
         return;
     }
     let joins = if kind == "text" && item["wrap"] == true && item["format"] != "markdown" {
-        super::panel_selection::wrapped_joins(item["text"].as_str().unwrap_or(""), text.width)
-    } else { Vec::new() };
+        Some(r.body.joins(item, text.width))
+    } else { None };
     let drawn = if kind == "text" && (item["format"] == "markdown" || item["wrap"] == true) {
         body_lines(r, text.width).len().min(u16::MAX as usize) as u16
     } else { lines(item, row.width, icons) };
@@ -1286,7 +1286,7 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
         let right = hits.actions.iter().map(|(r, _, _)| r).chain(hits.action_overflows.iter().map(|(r, _)| r))
             .filter(|r| r.y == row.y + dy).map(|r| r.x.saturating_sub(1)).min().unwrap_or(row.right());
         let rect = Rect::new(x, row.y + dy, right.saturating_sub(x), 1);
-        hits.text.capture(buf, rect, joins.get((dy + skip) as usize).copied().unwrap_or("\n"));
+        hits.text.capture(buf, rect, joins.as_ref().and_then(|joins| joins.get((dy + skip) as usize)).copied().unwrap_or("\n"));
     }
     hits.text.identify(row, &r.id, skip);
 }

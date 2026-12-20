@@ -40,6 +40,32 @@ fn fixture() -> Value {
 }
 
 #[tokio::test]
+async fn updating_one_stack_child_does_not_rewrap_its_unchanged_sibling() {
+    use crate::ui_model::panel_body::{large_fixture, WRAP_PROBE};
+    let _fixture = large_fixture();
+    for kind in ["text", "message"] {
+        let mut root = mixed();
+        root["tabs"][0]["size"] = json!({"cells":8});
+        root["tabs"][1]["size"] = json!({"cells":8});
+        let mut app = setup(root);
+        app.ws.entries.insert("view/t".into(), json!({"kind":"panel","items":[{"id":"output","type":"text","wrap":true,"text":"BEFORE"}]}));
+        let text = format!("UNCHANGED-SIBLING {}", "same text ".repeat(50));
+        app.ws.entries.insert("view/q".into(), json!({"kind":"panel","items":[{"id":"output","type":kind,"wrap":true,"text":text}]}));
+        WRAP_PROBE.with(|probe| *probe.borrow_mut() = Some(("UNCHANGED-SIBLING", 0)));
+        paint(&mut app, 80, 30);
+        let initial = WRAP_PROBE.with(|probe| probe.borrow().unwrap().1);
+        assert!(initial > 0, "positive control must reach the production wrap function");
+        WRAP_PROBE.with(|probe| *probe.borrow_mut() = Some(("UNCHANGED-SIBLING", 0)));
+        app.on_event_record(&json!({"epoch":"e","seq":1,"type":"view.content","data":{"view":"t","content":{"kind":"panel","items":[{"id":"output","type":"text","wrap":true,"text":"AFTER"}]}}}));
+        let buf = paint(&mut app, 80, 30);
+        assert!((0..buf.area.height).any(|y| (0..buf.area.width).map(|x| buf[(x,y)].symbol()).collect::<String>().contains("AFTER")));
+        let wraps = WRAP_PROBE.with(|probe| probe.borrow_mut().take().unwrap().1);
+        eprintln!("sibling_reflow_receipt={}", json!({"kind":kind,"initial_sibling_wrap_calls":initial,"sibling_wrap_calls_after_other_child_update":wraps,"required_zero_sibling_reflows":wraps==0,"renderer":"production Rust TUI / TestBackend"}));
+        assert_eq!(wraps, 0, "{kind}: unchanged sibling must reuse body and copy-join layouts");
+    }
+}
+
+#[tokio::test]
 async fn shared_occurrence_navigation_and_context_vectors_reach_the_real_renderer() {
     let f = fixture();
     for case in f["cases"].as_array().unwrap() {
