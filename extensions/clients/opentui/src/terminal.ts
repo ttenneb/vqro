@@ -2,8 +2,8 @@
 // backend history, feed `stream.data`, send typed bytes as ordered `stream.input`, follow pane size with
 // `stream.resize`, and on a gap or close discard the emulator and reattach for a fresh repaint (core-protocol.md,
 // Resources). A viewer never answers terminal queries: the emulator's `response` bytes are dropped.
-import { EmbeddedTerminalRenderable, type KeyEvent, type MouseEvent } from "@opentui/core";
-import type { App, Rect } from "./app";
+import { EmbeddedTerminalRenderable, Renderable, type KeyEvent, type MouseEvent } from "@opentui/core";
+import { intersect, type App, type Leaf, type Rect } from "./app";
 import { commandLabel } from "./model";
 
 const CHUNK = 64 * 1024;
@@ -14,7 +14,11 @@ interface Term {
   view: string;
   resource: string;
   r: EmbeddedTerminalRenderable;
+  host: Renderable;
   stream: number | null;
+  generation:number;
+  resizing:boolean;
+  inputBlocked:string|null;
   attaching: boolean;
   closed: string | null;
   retryAt: number;
@@ -23,6 +27,8 @@ interface Term {
   queue: Promise<void>;
 }
 
+class TerminalViewport extends Renderable {}
+
 export class Terminals {
   private terms = new Map<string, Term>();
   private byStream = new Map<number, Term>();
@@ -30,35 +36,54 @@ export class Terminals {
 
   constructor(private app: App) {}
 
-  /** Place one emulator per visible terminal pane; remove the rest. Called on every frame. */
-  layout(leaves: { view: string; inner: Rect }[], _overlay: boolean) {
+  /** One emulator per occurrence. Hiding preserves ordered streams; clipping never resizes the PTY. */
+  layout(leaves: Leaf[], _overlay: boolean, preview = false,allowResize=true) {
     const a = this.app;
     const seen = new Set<string>();
     for (const leaf of leaves) {
       const shown = a.shownView(leaf.view) ?? leaf.view;
       const v = a.ws.entries.get(`view/${shown}`) ?? {};
       const rid = typeof v.resource === "string" ? v.resource : "";
-      seen.add(leaf.view);
-      let t = this.terms.get(leaf.view);
+      const key=a.keyOf(leaf),visible=leaf.clip?intersect(leaf.inner,leaf.clip):leaf.inner;
+      seen.add(key);
+      let t = this.terms.get(key);
       if (t && t.resource !== rid) { this.drop(t); t = undefined; }
-      const cols = Math.max(1, leaf.inner.w), rows = Math.max(1, leaf.inner.h);
-      if (!t) t = this.create(leaf.view, rid, cols, rows);
+      const assigned=leaf.inner.w>0&&leaf.inner.h>0;
+      const cols=assigned?leaf.inner.w:t?.size[0]??1,rows=assigned?leaf.inner.h:t?.size[1]??1;
+      if(cols>9999||rows>9999){if(t)t.host.visible=false;a.message="Cannot size terminal context — Resize body / Enlarge window";continue;}
+      if (!t) {if(!assigned||visible.w<=0||visible.h<=0||preview)continue;t = this.create(key, rid, cols, rows);}
+      t.host.position="absolute";t.host.left=visible.w>0?visible.x:0;t.host.top=visible.h>0?visible.y:0;t.host.width=Math.max(1,visible.w);t.host.height=Math.max(1,visible.h);
+      t.host.visible=visible.w>0&&visible.h>0;
       t.r.position = "absolute";
-      t.r.left = leaf.inner.x; t.r.top = leaf.inner.y; t.r.width = cols; t.r.height = rows;
-      t.r.visible = true;
-      if (t.size[0] !== cols || t.size[1] !== rows) {
-        t.size = [cols, rows];
-        if (t.stream !== null) a.peer.tell("stream.resize", { stream: t.stream, cols, rows });
+      t.r.left=leaf.inner.x-visible.x;t.r.top=leaf.inner.y-visible.y;
+      if(!preview&&allowResize&&assigned&&(t.size[0]!==cols||t.size[1]!==rows)) {
+        t.size=[cols,rows];if(t.stream!==null)this.resize(t,cols,rows);
       }
+      t.r.width=t.size[0];t.r.height=t.size[1];t.r.visible=true;
       const res = a.ws.resources.get(rid);
       const live = res?.state === "live" && res?.available !== false;
-      if (live && t.stream === null && !t.attaching && Date.now() >= t.retryAt) void this.attach(t);
+      if (t.host.visible && live && t.stream === null && !t.attaching && Date.now() >= t.retryAt) void this.attach(t);
     }
-    for (const [view, t] of this.terms) if (!seen.has(view)) this.drop(t);
+    for (const [key, t] of this.terms) if (!seen.has(key)) {
+      const declared=a.declaredOccurrenceView(key),shown=declared?a.shownView(declared)??declared:null;
+      if(shown&&a.ws.entries.get(`view/${shown}`)?.resource===t.resource)t.host.visible=false;
+      else this.drop(t);
+    }
+  }
+
+  private resize(t:Term,cols:number,rows:number) {
+    const peer=this.app.peer,generation=t.generation,stream=t.stream;t.resizing=true;t.inputBlocked=null;
+    void peer.call("stream.resize",{stream,cols,rows}).then(()=>{
+      if(t.generation===generation&&this.app.peer===peer&&t.size[0]===cols&&t.size[1]===rows){t.resizing=false;this.app.redraw();}
+    }).catch((e:Error)=>{
+      if(t.generation===generation&&this.app.peer===peer){t.resizing=false;t.inputBlocked=`terminal resize refused or unconfirmed: ${e.message}`;this.app.message=t.inputBlocked;this.app.redraw();}
+    });
   }
 
   private create(view: string, resource: string, cols: number, rows: number): Term {
-    const t = { view, resource, stream: null, attaching: false, closed: null, retryAt: 0, size: [cols, rows], queue: Promise.resolve() } as unknown as Term;
+    const host=new TerminalViewport(this.app.renderer,{position:"absolute",width:cols,height:rows,overflow:"hidden",zIndex:1});
+    this.app.renderer.root.add(host);
+    const t = { view, resource,host, stream: null,generation:0,resizing:false,inputBlocked:null, attaching: false, closed: null, retryAt: 0, size: [cols, rows], queue: Promise.resolve() } as unknown as Term;
     this.emulator(t);
     this.terms.set(view, t);
     return t;
@@ -68,42 +93,43 @@ export class Terminals {
    *  parser state across streams). */
   private emulator(t: Term) {
     const a = this.app;
-    if (t.r) { a.renderer.root.remove(t.r); t.r.destroyRecursively?.(); }
+    if (t.r) { t.host.remove(t.r); t.r.destroyRecursively?.(); }
     const [cols, rows] = t.size;
     t.r = new EmbeddedTerminalRenderable(a.renderer, { cols, rows, width: cols, height: rows, position: "absolute", maxScrollback: 5000, zIndex: 1 });
-    t.r.onData = (data, source) => { if (source === "input") this.send(t, data); };  // never answer queries as a viewer
-    t.r.onScreenChange = () => a.redraw();
+    t.r.onData = (data, source) => { if (source === "input") this.send(t, data,false); };  // never answer queries as a viewer
+    t.r.onScreenChange = () => {if(t.host.visible)a.redraw();};
     // Keys reach programs through the client (the prefix comes first), never through OpenTUI focus.
     t.r.focus = () => {};
-    a.renderer.root.add(t.r);
+    t.host.add(t.r);
   }
 
   private drop(t: Term) {
+    t.generation++;
     if (t.stream !== null) { this.app.peer.tell("stream.close", { stream: t.stream }); this.byStream.delete(t.stream); }
-    this.app.renderer.root.remove(t.r);
-    t.r.destroyRecursively?.();
+    this.app.renderer.root.remove(t.host);
+    t.host.destroyRecursively?.();
     this.terms.delete(t.view);
   }
 
   private async attach(t: Term) {
-    const a = this.app;
+    const a = this.app,peer=a.peer,generation=t.generation;
     t.attaching = true;
     this.emulator(t);
     try {
-      const reply = await a.peer.call("resource.attach", { resource: t.resource, cols: t.size[0], rows: t.size[1], history: 2000 });
-      if (!this.terms.has(t.view) || this.terms.get(t.view) !== t) { a.peer.tell("stream.close", { stream: reply.stream }); return; }
+      const reply = await peer.call("resource.attach", { resource: t.resource, cols: t.size[0], rows: t.size[1], history: 2000 });
+      if (this.terms.get(t.view)!==t||t.generation!==generation||a.peer!==peer) {peer.tell("stream.close", { stream: reply.stream }); return; }
       t.stream = reply.stream;
-      t.closed = null;
+      t.closed = null;t.inputBlocked=null;t.resizing=false;
       this.byStream.set(reply.stream, t);
       for (const chunk of this.early.get(reply.stream) ?? []) t.r.write(chunk);
       this.early.delete(reply.stream);
     } catch (e) {
+      if(t.generation!==generation||a.peer!==peer)return;
       t.closed = (e as Error).message;
       t.retryAt = Date.now() + 1000;
-      setTimeout(() => a.redraw(), 1050);
+      setTimeout(() => {if(t.host.visible)a.redraw();}, 1050);
     } finally {
-      t.attaching = false;
-      a.redraw();
+      if(t.generation===generation&&a.peer===peer){t.attaching = false;a.redraw();}
     }
   }
 
@@ -111,7 +137,7 @@ export class Terminals {
   reset() {
     this.byStream.clear();
     this.early.clear();
-    for (const t of this.terms.values()) { t.stream = null; t.attaching = false; t.closed = "core disconnected"; t.retryAt = Date.now() + 1000; }
+    for (const t of this.terms.values()) {t.generation++; t.stream = null;t.resizing=false; t.attaching = false; t.closed = "core disconnected"; t.retryAt = Date.now() + 1000; }
   }
 
   onStream(method: string, params: any) {
@@ -130,15 +156,16 @@ export class Terminals {
       if (method === "stream.gap") this.app.peer.tell("stream.close", { stream: sid });
       if (t) {
         this.byStream.delete(sid);
-        t.stream = null;
+        t.generation++;t.stream = null;
         t.closed = params.reason?.reason ?? params.reason ?? "closed";
         t.retryAt = Date.now() + 1000;
-        setTimeout(() => this.app.redraw(), 1050);
+        setTimeout(() => {if(t.host.visible)this.app.redraw();}, 1050);
       }
     } else if (method === "stream.error") {
+      if(t)t.inputBlocked=params.error?.message??"stream rejected";
       this.app.message = `stream input rejected (not replayed): ${params.error?.message ?? "error"}`;
     }
-    this.app.redraw();
+    if(method!=="stream.data"||!t||t.host.visible)this.app.redraw();
   }
 
   onResource(id: string, available: boolean, live: boolean, restored: boolean) {
@@ -147,19 +174,25 @@ export class Terminals {
       if (!available && t.stream !== null) {
         this.app.peer.tell("stream.close", { stream: t.stream });
         this.byStream.delete(t.stream);
-        t.stream = null; t.closed = "resource unavailable"; t.retryAt = Date.now() + 1000;
+        t.generation++;t.stream = null; t.closed = "resource unavailable"; t.retryAt = Date.now() + 1000;
       } else if (available && live && restored) t.retryAt = Date.now();
     }
   }
 
-  private send(t: Term, data: Uint8Array) {
+  private send(t: Term, data: Uint8Array,allowReveal=true) {
     if (t.stream === null || !data.length) return;
-    const stream = t.stream;
+    const leaf=this.app.leaves.find(l=>this.app.keyOf(l)===t.view);
+    if(!leaf||!this.app.guardInput(leaf,false,allowReveal))return;
+    const stream = t.stream,generation=t.generation,peer=this.app.peer;
     t.queue = t.queue.then(async () => {
       for (let at = 0; at < data.length; at += CHUNK) {
         const chunk = data.subarray(at, at + CHUNK);
         for (let tries = 0; ; tries++) {
-          try { await this.app.peer.call("stream.input", { stream, data: b64(chunk) }, 30_000); break; }
+          const current=this.app.leaves.find(l=>this.app.keyOf(l)===t.view);
+          if(t.generation!==generation||t.stream!==stream||this.app.peer!==peer||this.terms.get(t.view)!==t||!current||!this.app.guardInput(current,false,false)) {
+            this.app.message=`input stopped after ${at} of ${data.length} bytes: context or connection changed; nothing replayed`;this.app.redraw();return;
+          }
+          try { await peer.call("stream.input", { stream, data: b64(chunk) }, 30_000); break; }
           catch (e: any) {
             if (e?.kind === "overloaded" && tries < 300) { await Bun.sleep(100); continue; }  // refused, no effect: offer again
             this.app.message = `input stopped after ${at} of ${data.length} bytes: ${e?.message ?? e}; nothing resent`;
@@ -169,6 +202,11 @@ export class Terminals {
         }
       }
     });
+  }
+
+  inputReady(view:string,logical:Rect):boolean {
+    const t=this.terms.get(view);
+    return !!t&&t.stream!==null&&!t.attaching&&!t.resizing&&!t.inputBlocked&&t.size[0]===logical.w&&t.size[1]===logical.h&&t.r.getScroll().offset===0;
   }
 
   key(view: string, k: KeyEvent) {
@@ -181,7 +219,7 @@ export class Terminals {
     if (!t) return;
     const wrapped = t.r.encodePaste(bytes);
     if (wrapped.length > MAX_PASTE) { this.app.message = `paste of ${wrapped.length} bytes refused (limit 4 MiB); nothing sent`; this.app.redraw(); return; }
-    this.send(t, wrapped);
+    this.send(t, wrapped,false);
   }
 
   /** Offer a mouse event to the program: encoded in its mouse mode when it asked for the mouse (returns true);
@@ -194,12 +232,12 @@ export class Terminals {
     return e.defaultPrevented;
   }
 
-  title(view: string, fallback: string): string {
+  title(view: string, fallback: string, originalView = view, preferTitle = false): string {
     const a = this.app;
     const t = this.terms.get(view);
-    const v = a.ws.entries.get(`view/${a.shownView(view) ?? view}`) ?? {};
+    const v = a.ws.entries.get(`view/${a.shownView(originalView) ?? originalView}`) ?? {};
     const r = a.ws.resources.get(v.resource);
-    const name = v.title ?? r?.name ?? (r ? commandLabel(r) : fallback);
+    const name = preferTitle?fallback:v.title ?? r?.name ?? (r ? commandLabel(r) : fallback);
     const state = !r ? " (gone)" : r.available === false ? " (unavailable)" : r.state === "finished" ? " (finished)" : t?.closed ? ` (${t.closed}; reattaching)` : "";
     return `${name}${state}`;
   }

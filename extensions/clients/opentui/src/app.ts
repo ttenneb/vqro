@@ -1,20 +1,26 @@
 // The OpenTUI trial client: renders the workspace through the shared client model (model.ts). Base profile
 // (layout, panels, menus, prompts, recovery, safe-mode chooser) and `keys`; terminal views come from terminal.ts.
-import { Renderable, RGBA, TextAttributes, type CliRenderer, type KeyEvent, type MouseEvent, type OptimizedBuffer, type PasteEvent } from "@opentui/core";
+import { BorderChars, Renderable, RGBA, TextAttributes, type CliRenderer, type KeyEvent, type MouseEvent, type OptimizedBuffer, type PasteEvent } from "@opentui/core";
 import * as m from "./model";
 import * as compact from "./compact";
+import * as stack from "./stack";
+import * as adaptive from "./adaptive";
 import { Peer, RpcError, type Json } from "./rpc";
 import { Palette } from "./theme";
 import { Terminals } from "./terminal";
 import { Spinner, labels as spinnerLabels, requested as spinnerRequested } from "./spinner";
 
-export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card", "spinner", "compact_header", "compact_facets", "list_footer"];
+export const FEATURES = [...m.BASE_FEATURES, "icon_names", "current_when", "follow", "list_detail", "embedded_views", "markdown", "fold", "pin", "composer", "multiline", "search", "facets", "sort", "columns", "column_sort", "column_actions", "message", "card", "spinner", "compact_header", "compact_facets", "list_footer", "layout_stack@1", "adaptive_panel@1", "presentation_profile@1"];
 export const PROFILES = ["base", "keys", "terminal"];
 const KINDS = ["panel", "terminal"];
 
 export interface Rect { x: number; y: number; w: number; h: number }
-interface Leaf { view: string; rect: Rect; inner: Rect; path: number[] }
-interface PState { sel: number; top: number; page: number; filter: string; open: Record<string, boolean>; chip: number; followEnd: number | null; manual: boolean; detailFocus: boolean; detailFor: string; detailComposers: Map<string, Map<string, m.Composer>>; composers: Map<string, m.Composer>; editing: string | null; search: string; searchHit: number; seenPages: string[]; facets: Record<string, string>; sort: number | null; sortInitialized: Set<string>; columnSort: m.ColumnSort }
+export interface Leaf { view: string; rect: Rect; inner: Rect; path: number[]; key?:string; clip?:Rect; title?:Rect; label?:Rect; chain?:string[]; profiles?:Json[]; stackId?:string; entryId?:string; plain?:boolean }
+interface WalkContext {chain:string[];leafPath:number[];clip:Rect;profiles:Json[];title?:Rect;label?:Rect;stackId?:string;entryId?:string;plain?:boolean}
+interface StackFrame { node:Json; path:number[]; rect:Rect; clip:Rect; outerClip:Rect; list:Rect; entries:Json[]; geometry:ReturnType<typeof stack.allocate>; state:stack.Local }
+interface StackHandle {rect:Rect; stackId:string; entryId:string; rows:number}
+interface StackDrag {stackId:string;entryId:string;startY:number;rows:number;preview:number;root:Json;layout:string;version:number;path:number[]}
+interface PState { sel: number; top: number; tailOffset:number; page: number; filter: string; open: Record<string, boolean>; chip: number; followEnd: number | null; manual: boolean; detailFocus: boolean; detailFor: string; detailComposers: Map<string, Map<string, m.Composer>>; composers: Map<string, m.Composer>; editing: string | null; search: string; searchHit: number; seenPages: string[]; facets: Record<string, string>; sort: number | null; sortInitialized: Set<string>; columnSort: m.ColumnSort }
 type Overlay =
   | { kind: "prefix"; sel: number }
   | { kind: "palette"; query: string; sel: number }
@@ -24,7 +30,7 @@ type Overlay =
   | { kind: "popup"; view: string; width: number; ctx: Json }
   | { kind: "filter"; key: string; search?: string };  // search: typing a search in that view (feature search)
 type Hit = { rect: Rect; act: (e: MouseEvent) => void };
-type RowHit = { y: number; x: number; w: number; i: number; chip?: number; column?: number; visual?: number };
+type RowHit = { y: number; x: number; w: number; i: number; chip?: number; column?: number; visual?: number; foldToggle?:boolean };
 
 /** How long a popup waits for its view's entries event (see App.openPopup). */
 const POPUP_WAIT_MS = 2000;
@@ -76,6 +82,69 @@ export class App {
   actualAuthor = "";
   toast: { text: string; style: string | null; until: number } | null = null;
   leaves: Leaf[] = [];
+  stackStates = new Map<string,stack.Local>();
+  geometryCache=new stack.GeometryCache();
+  stacks = new Map<string,StackFrame>();
+  stackHandles:StackHandle[]=[];
+  stackHover:string|null=null;
+  stackDrag:StackDrag|null=null;
+  titleFocus:{stackId:string;entryId:string}|null=null;
+  pendingStackFocus:{stackId:string;entryId:string}|null=null;
+  pendingFocus:{view:string;occurrence?:stack.Selector}|null=null;
+  pendingReveal:stack.Selector|null=null;
+  pendingZoom:{occurrence:stack.Selector;enabled:boolean}|null=null;
+  settleNavigation() {
+    if(this.pendingReveal) {
+      const occurrence=this.pendingReveal,matches=this.matchingLeaves(occurrence.view,occurrence);
+      if(!matches.length)return;
+      this.pendingReveal=null;
+      if(matches.length>1){this.message="Ambiguous occurrence; Reveal refused";this.pendingFocus=null;return;}
+      if(occurrence.entries.length)this.stackCommand({action:"reveal",occurrence},{});
+      this.redraw();return; // Focus is rechecked against the next painted geometry, never a guessed delay.
+    }
+    if(this.pendingZoom) {const request=this.pendingZoom;this.pendingZoom=null;this.clientCommand("client.zoom",request,{});this.redraw();return;}
+    this.settleFocus();
+  }
+  matchingLeaves(view:string,occurrence?:Json) {return this.leaves.filter(l=>l.view===view&&(!occurrence||stack.selects(occurrence,l.chain??[],l.view)));}
+  settleFocus() {
+    if(!this.pendingFocus)return;const request=this.pendingFocus,matches=this.matchingLeaves(request.view,request.occurrence);
+    if(matches.length===1){
+      const leaf=matches[0],visible=!leaf.inner||intersect(leaf.inner,leaf.clip??leaf.inner).h>0&&leaf.inner.w>0;
+      if(visible){this.focus=this.leaves.indexOf(leaf);this.titleFocus=null;}else this.message="Occurrence hidden — Reveal it first";
+      this.pendingFocus=null;
+    }
+    else if(matches.length>1){this.occurrencePicker("client.focus",{},request.view,{occurrence:request.occurrence});this.pendingFocus=null;}
+  }
+  revealedInputs=new Set<string>();
+  inputWarning:string|null=null;
+  terminalAssignment:string|null=null;
+  rowSurfaces = new Map<string,Map<string,Rect>>();
+  keyOf(leaf:Leaf) {return leaf.key ?? leaf.view;}
+  viewForKey(key:string) {return this.leaves.find(l=>this.keyOf(l)===key)?.view ?? this.declaredOccurrenceView(key) ?? key;}
+  /** Resolve hidden occurrences against declarations, not visible indices or resource IDs. */
+  declaredOccurrenceView(key:string):string|null {
+    if(!key.startsWith("["))return null;
+    let parts:Json;try{parts=JSON.parse(key);}catch{return null;}
+    const marker=parts.length-2;if(marker<1||typeof parts[marker]!=="string"||!/^leaf:(?:\d+(?:,\d+)*)?$/.test(parts[marker]))return null;
+    let node=this.ws.entries.get(`layout/${parts[0]}`);
+    const find=(n:Json,id:string):Json=>{
+      if(!isObj(n))return null;if(n.presentation==="stack"&&n.id===id)return n;
+      for(const child of [...(n.children??[]),...(n.tabs??[]).map((t:Json)=>t.node)]){const got=find(child,id);if(got)return got;}return null;
+    };
+    for(let i=1;i<marker;i+=2){const container=find(node,parts[i]);node=container?.tabs?.find((e:Json)=>e.id===parts[i+1])?.node;if(!node)return null;}
+    const suffix=parts[marker].slice(5),path=suffix?suffix.split(",").map(Number):[];
+    for(const i of path)node=node?.children?node.children[i]:node?.tabs?.[i]?.node;
+    return typeof node?.view==="string"&&node.view===parts.at(-1)?node.view:null;
+  }
+  occurrencePicker(command:string,args:Json,view:string,ctx:Json):boolean {
+    const candidates=this.matchingLeaves(view,args.occurrence);
+    if(candidates.length<2)return false;
+    this.openOver({kind:"menu",title:"Choose occurrence",ctx,sel:0,items:candidates.map(leaf=>({label:`${leaf.stackId??"pane"} / ${leaf.entryId??leaf.view}`,command,args:{...args,panel:this.keyOf(leaf)}}))});return true;
+  }
+  effectiveValue(key:string,view:string) {
+    const leaf=this.leaves.find(l=>this.keyOf(l)===key);
+    return leaf?.inner ? adaptive.project(this.panelValue(view),leaf.inner.h,leaf.inner.w,leaf.profiles??[],k=>this.ws.entries.get(k)).value : this.panelValue(view);
+  }
   /** The focused view at the last draw and the one before it (`client.focus {dir: "last"}`). */
   focusNow: string | null = null;
   /** Until this time (ms), keys with a `repeat` binding run without the prefix (binding `repeat`). */
@@ -106,7 +175,7 @@ export class App {
 
   /** Retain drafts, never replay input, and fence all replies from the retired connection. */
   disconnected() {
-    this.connection++;
+    this.connection++;this.pendingFocus=null;this.pendingReveal=null;this.pendingZoom=null;
     let pending = false;
     for (const st of this.pstate.values()) for (const composers of [st.composers, ...st.detailComposers.values()]) for (const c of composers.values()) {
       for (const recovery of c.recoveries) recovery.pending = false;
@@ -144,6 +213,7 @@ export class App {
     try {
       const snap = await this.peer.call("workspace.snapshot", {}, 10_000);
       const was = this.ws.load(snap);
+      this.reconcileStackDeclarations();
       const closed = this.reconcileComposers();
       this.settlePendingPopup();
       this.settlePopupReveal();
@@ -175,6 +245,7 @@ export class App {
     this.clientCommand("client.panel", p.args, { panel: "@popup", panel_view: p.view }, true);
   }
   openPopup(view: string, width: number, ctx: Json, reveal?: string) {
+    if(this.mouseOwner){this.message="Popup refused during captured terminal gesture; nothing replayed";return;}
     this.dropPopupReveal();
     this.pendingPopup = null;
     const kind = this.viewKind(view);
@@ -206,6 +277,7 @@ export class App {
       switch (c.type) {
         case "resync": void this.resync(); return;
         case "entries": {
+          this.reconcileStackDeclarations();
           this.settlePendingPopup();
           const s = this.win.settle(this.ws);
           if (typeof s === "object" && "Closed" in s) this.message = `workspace ${s.Closed.was} was closed`;
@@ -298,9 +370,11 @@ export class App {
       zoomed: this.zoomed !== null };
     let n = this.layoutRoot();
     for (let d = 0; d < leaf.path.length && n; d++) {
-      if (n.tabs) { ctx.tab_path = leaf.path.slice(0, d); ctx.tab_index = leaf.path[d]; ctx.tab_title = n.tabs[leaf.path[d]]?.title ?? null; }
+      if (n.tabs && n.presentation === "stack") {ctx.stack_path=leaf.path.slice(0,d);ctx.stack_id=n.id;ctx.stack_entry_id=n.tabs[leaf.path[d]]?.id;ctx.title=n.tabs[leaf.path[d]]?.title??ctx.title;}
+      else if (n.tabs) { ctx.tab_path = leaf.path.slice(0, d); ctx.tab_index = leaf.path[d]; ctx.tab_title = n.tabs[leaf.path[d]]?.title ?? null; }
       n = n.children ? n.children[leaf.path[d]] : n.tabs ? n.tabs[leaf.path[d]]?.node : null;
     }
+    if(leaf.key) ctx.occurrence=stack.selector(leaf.chain??[],leaf.view);
     const shown = this.shownView(leaf.view);
     if (shown && shown !== leaf.view) ctx.shown_view = shown;
     // A panel's live `menu_context` joins as `menu.<key>` (core-protocol.md, menus).
@@ -308,6 +382,143 @@ export class App {
     if (extra && typeof extra === "object" && !Array.isArray(extra))
       for (const [k, x] of Object.entries(extra)) if (x === null || typeof x !== "object") ctx[`menu.${k}`] = x;
     return ctx;
+  }
+
+  reconcileStackDeclarations() {
+    const declared=new Set<string>();
+    const walk=(node:Json,layout:string)=>{
+      if(!isObj(node))return;
+      if(node.presentation==="stack") {
+        const key=JSON.stringify([layout,node.id]);declared.add(key);
+        const state=this.stackStates.get(key);if(state)stack.reconcile(state,node.tabs);
+      }
+      for(const child of [...(node.children??[]),...(node.tabs??[]).map((e:Json)=>e.node)])walk(child,layout);
+    };
+    for(const [key,value] of this.ws.entries)if(key.startsWith("layout/"))walk(value,key.slice(7));
+    for(const key of this.stackStates.keys())if(!declared.has(key))this.stackStates.delete(key);
+    if(this.zoomed?.startsWith("[")&&!this.declaredOccurrenceView(this.zoomed))this.zoomed=null;
+    if(this.titleFocus) {
+      const state=this.stackStates.get(JSON.stringify([this.win.shown(this.ws),this.titleFocus.stackId]));
+      if(!state)this.titleFocus=null;
+      else if(!state.order.includes(this.titleFocus.entryId))this.titleFocus=state.focused?{stackId:this.titleFocus.stackId,entryId:state.focused}:null;
+    }
+  }
+
+  stackContext(stackId:string,entryId?:string):Json {
+    const frame=this.stacks.get(stackId),w=this.win.context(this.ws);
+    if(!frame)return {...w,stack_id:stackId,stack_entry_id:entryId,occurrence:null};
+    const index=entryId==null?-1:frame.entries.findIndex(e=>e.id===entryId),entry=frame.entries[index];
+    const matches=entry?this.leaves.filter(leaf=>leaf.chain?.some((id,i)=>i%2===0&&id===stackId&&leaf.chain?.[i+1]===entryId)):[];
+    const leaf=typeof entry?.node?.view==="string"&&matches.length===1?matches[0]:null;
+    const ctx=leaf?this.ctxLeaf(this.leaves.indexOf(leaf)):{...w,path:index>=0?[...frame.path,index]:frame.path,occurrence:null,view:null,kind:null,resource:null,resource_kind:null};
+    return {...ctx,stack_path:frame.path,stack_id:stackId,...(entry?{stack_entry_id:entryId}:{}),title:entry?.title??frame.node.title};
+  }
+  titleFocusContext() {return this.titleFocus?this.stackContext(this.titleFocus.stackId,this.titleFocus.entryId):{};}
+  prefixRows():m.PrefixRow[] {
+    const ctx=this.titleFocus?this.titleFocusContext():this.ctxLeaf(this.focus),rows=m.prefixRows(this.ws,ctx);
+    if(ctx.stack_id) {
+      for(const [action,label] of [["next","Next child"],["prev","Previous child"],["reveal","Reveal focused child"],["choose","Choose child"],["zoom","Zoom this occurrence"]])rows.push({key:null,label,binding:{command:"client.stack",args:{action,stack_id:ctx.stack_id,entry_id:ctx.stack_entry_id}}});
+      const frame=this.stacks.get(ctx.stack_id),i=frame?.entries.findIndex(e=>e.id===ctx.stack_entry_id)??-1,entry=frame?.entries[i];
+      if(entry)rows.push({key:null,label:"Resize child body…",binding:{command:"client.stack",args:{action:"resize",stack_id:ctx.stack_id,entry_id:entry.id},input:`Body rows (${entry.min_rows??1}–${typeof entry.node?.view==="string"&&this.viewKind(entry.node.view)==="terminal"?9999:65535})`,prefill:String(frame!.geometry.body_rows[i])}});
+    }
+    return rows;
+  }
+
+  stackCommand(args:Json,ctx:Json) {
+    if(this.mouseOwner&&["scroll","collapse","expand","zoom","next","prev","reveal","enter"].includes(args.action)){this.message="Finish captured terminal gesture before changing visibility";return;}
+    const requested=args.occurrence,nearest=requested?.entries?.at(-1);
+    const id=args.stack_id??nearest?.stack_id??ctx.stack_id, frames=[...this.stacks.entries()].filter(([sid])=>id==null||sid===id);
+    if(frames.length!==1){this.message="Stack target missing or ambiguous";return;}
+    const [stackId,f]=frames[0],st=f.state;
+    if(args.action==="choose") {
+      this.openOver({kind:"menu",title:f.node.title,ctx:{...ctx,stack_id:stackId},sel:0,items:f.entries.map(e=>({label:e.title,command:"client.stack",args:{action:"reveal",stack_id:stackId,entry_id:e.id}}))});return;
+    }
+    if(args.action==="scroll") {if(Number.isSafeInteger(args.by)){this.revealedInputs.clear();stack.scrollTo(st,f.entries,f.geometry,st.scroll+args.by);}return;}
+    let entryId=args.entry_id??nearest?.stack_entry_id??ctx.stack_entry_id??st.focused;
+    let i=f.entries.findIndex(e=>e.id===entryId);
+    if(args.action==="next"||args.action==="prev")i=Math.max(0,Math.min(f.entries.length-1,i+(args.action==="next"?1:-1)));
+    if(i<0){this.message="Stack child missing";return;}
+    const entry=f.entries[i];entryId=entry.id;st.focused=entryId;
+    if(["reveal","enter","zoom"].includes(args.action))for(const leaf of this.leaves)if(leaf.stackId===stackId&&leaf.entryId===entryId)this.revealedInputs.delete(this.keyOf(leaf));
+    const maxRows=typeof entry.node?.view==="string"&&this.viewKind(entry.node.view)==="terminal"?9999:65535;
+    const candidates=this.leaves.filter(l=>l.stackId===stackId&&l.entryId===entryId&&(!requested||stack.selects(requested,l.chain??[],l.view))&&(!args.panel||this.keyOf(l)===args.panel));
+    if(requested&&["zoom","reveal","enter"].includes(args.action)&&candidates.length!==1) {
+      if(candidates.length>1)this.occurrencePicker("client.stack",{...args,stack_id:stackId,entry_id:entryId},requested.view,ctx);
+      else this.message="Occurrence missing";return;
+    }
+    if(args.action==="zoom") {
+      const target=candidates[0]?this.leaves.indexOf(candidates[0]):-1;
+      if(target<0){this.message="Occurrence missing";return;}
+      this.focus=target;this.zoomed=this.keyOf(this.leaves[target]);this.titleFocus=null;return;
+    }
+    if(args.action==="resize") {
+      const rows=Number(args.value??args.text??args.size?.cells),minimum=entry.min_rows??1;
+      if(!Number.isInteger(rows)||rows<minimum||rows>maxRows){this.message=`Body rows must be ${minimum}–${maxRows}`;return;}
+      const w=this.win.context(this.ws);
+      this.stackDrag={stackId,entryId,startY:0,rows:f.geometry.body_rows[i],preview:rows,root:structuredClone(this.layoutRoot()),layout:w.layout,version:w.layout_version,path:f.path};
+      void this.finishStackResize();return;
+    }
+    if(args.action==="collapse") {st.expanded.set(entryId,false);st.body=false;this.titleFocus={stackId,entryId};}
+    else if(args.action==="expand")st.expanded.set(entryId,true);
+    else if(["reveal","enter","next","prev"].includes(args.action)) {
+      if(args.action==="reveal"||args.action==="enter")st.expanded.set(entryId,true);
+      stack.scrollTo(st,f.entries,f.geometry,f.geometry.title_rows[i]);st.anchor={id:entryId,offset:0};
+      const target=candidates[0]?this.leaves.indexOf(candidates[0]):-1;
+      if(target>=0)this.focus=target;
+      else {this.pendingStackFocus={stackId,entryId};this.zoomed=null;}
+      st.body=args.action==="enter"||args.action==="reveal";
+      this.titleFocus=st.body?null:{stackId,entryId};
+    }
+  }
+
+  /** Additional visibility fence, never a replacement for native admission/identity fences. */
+  guardInput(leaf:Leaf,paintOnly=false,allowReveal=true):boolean {
+    if(leaf.key&&!this.declaredOccurrenceView(leaf.key)){if(!paintOnly){this.message="Occurrence changed; input refused";this.redraw();}return false;}
+    if(!leaf.clip||!leaf.title)return true;
+    if(this.overlay){this.inputWarning="Input paused — close overlay to reveal target";if(!paintOnly){this.message=this.inputWarning;if(this.mouseOwner===this.keyOf(leaf)){this.mouseOwner=null;this.message+="; terminal capture ended locally";}this.redraw();}return false;}
+    const contains=(r:Rect)=>r.w>0&&r.h>0&&r.x>=leaf.clip!.x&&r.y>=leaf.clip!.y&&r.x+r.w<=leaf.clip!.x+leaf.clip!.w&&r.y+r.h<=leaf.clip!.y+leaf.clip!.h;
+    // Title and body share the enclosing list clip, not just the visible body intersection.
+    const terminal=this.viewKind(leaf.view)==="terminal",key=this.keyOf(leaf),st=this.pstate.get(key);
+    let warnings=true,surface=true,fits=terminal?leaf.inner.h+1<=leaf.clip.h:true;
+    if(terminal){surface=contains(leaf.inner);fits&&=this.terminals.inputReady(key,leaf.inner);}
+    else {
+      const declared=m.rows(this.effectiveValue(key,leaf.view),st?.page??0,"",new Proxy({},{has:()=>true,get:()=>true}),FEATURES);
+      const bodyContains=(r:Rect)=>contains(r)&&r.x>=leaf.inner.x&&r.y>=leaf.inner.y&&r.x+r.w<=leaf.inner.x+leaf.inner.w&&r.y+r.h<=leaf.inner.y+leaf.inner.h;
+      const surfaces=this.rowSurfaces.get(key);
+      const relevant=declared.filter(r=>["warn","error"].includes(r.item.style)||["warning","error"].includes(r.item.type));
+      warnings=relevant.every(r=>{const rect=surfaces?.get(r.id);return !!rect&&bodyContains(rect);});
+      const composer=declared.find(r=>m.kind(r.item)==="composer"&&(st?.editing==null||r.id===st.editing));
+      if(composer) {
+        const rect=surfaces?.get(composer.id);
+        surface=!!rect&&bodyContains(rect);
+        const needed=composerHeight(composer.item,leaf.inner.w,st?.composers.get(composer.id))+relevant.reduce((n,r)=>n+rowHeight(r,leaf.inner.w),0);
+        fits=leaf.inner.h>=Math.max(6,needed)&&leaf.inner.w>=12&&leaf.clip.h>=needed+1;
+      }
+    }
+    let decision=stack.inputDecision({label:contains(leaf.label??leaf.title),warnings,surface,fits});
+    if(decision==="forward"){this.revealedInputs.delete(key);this.inputWarning=null;return true;}
+    if(decision==="reveal-consume"&&this.revealedInputs.has(key))decision="refuse-cannot-fit";
+    this.inputWarning=decision==="refuse-cannot-fit"?`Cannot fit ${terminal?"terminal":"panel"} context — Zoom this occurrence / Resize body / Enlarge window`:"Input paused — reveal focused child";
+    if(paintOnly)return false;
+    this.message=this.inputWarning;
+    if(this.mouseOwner===key){this.mouseOwner=null;this.message+="; terminal capture ended locally, nothing replayed";this.redraw();return false;}
+    if(decision==="reveal-consume"&&allowReveal){this.stackCommand({action:"reveal",stack_id:leaf.stackId,entry_id:leaf.entryId},{});this.revealedInputs.add(key);}
+    this.redraw();return false; // Consumed; no saved key and no replay after repaint.
+  }
+
+  async finishStackResize() {
+    const d=this.stackDrag;this.stackDrag=null;if(!d||d.preview===d.rows){this.redraw();return;}
+    const copy=structuredClone(d.root);let node=copy;
+    for(const i of d.path)node=node.children?node.children[i]:node.tabs[i].node;
+    const entry=node.tabs.find((e:Json)=>e.id===d.entryId);
+    if(!entry){this.message="Resize target missing";this.redraw();return;}
+    entry.size={cells:d.preview};
+    try {
+      if(node.resize?.command)await this.peer.call("command.invoke",{name:node.resize.command,args:{size:{cells:d.preview},entry_id:d.entryId,context:{layout:d.layout,layout_version:d.version,path:d.path}}});
+      else await this.peer.call("workspace.apply",{note:"resize Stack child body",ops:[{op:"set",key:`layout/${d.layout}`,value:copy,expect:d.version}]});
+      this.message="Resize requested";
+    }catch(e){this.message=`Resize refused or unconfirmed: ${(e as Error).message}; not retried`;}
+    this.redraw();
   }
 
   // ---- commands ---------------------------------------------------------------------------------------------------
@@ -332,6 +543,7 @@ export class App {
   }
 
   openOver(o: Overlay) {
+    if(this.mouseOwner){this.message="Finish captured terminal gesture before opening a menu";return;}
     if (this.overlay?.kind === "popup") this.under = this.overlay;
     this.overlay = o;
   }
@@ -368,12 +580,14 @@ export class App {
       const layout = m.replyLayout(name, reply);
       if (layout) this.win.show(this.ws, layout);
       if (isObj(hints)) {
+        if(isObj(hints.reveal?.occurrence))this.pendingReveal=hints.reveal.occurrence;
+        if(isObj(hints.zoom?.occurrence)&&typeof hints.zoom.enabled==="boolean")this.pendingZoom=hints.zoom;
         if (isObj(hints.composer)) this.composerCommand(hints.composer, ctx);
         if (hints.close === true) { this.pendingPopup = null; this.dropPopupReveal(); if (this.overlay?.kind === "popup") this.overlay = null; }
         if (isObj(hints.popup) && typeof hints.popup.view === "string") this.openPopup(hints.popup.view, hints.popup.width ?? 60, ctx, typeof hints.popup.reveal === "string" ? hints.popup.reveal : undefined);
-        if (isObj(hints.focus) && typeof hints.focus.view === "string") {
+        if (isObj(hints.focus) && typeof (hints.focus.occurrence?.view??hints.focus.view) === "string") {
           this.zoomed = null;
-          setTimeout(() => { if (connection !== this.connection) return; const i = this.leaves.findIndex((l) => l.view === hints.focus.view); if (i >= 0) this.focus = i; this.redraw(); }, 50);
+          this.pendingFocus={view:hints.focus.occurrence?.view??hints.focus.view,occurrence:hints.focus.occurrence??(ctx.occurrence?.view===hints.focus.view?ctx.occurrence:undefined)};
         }
       }
       if (this.message === `running ${name}…`) this.message = `${name}: done`;
@@ -403,6 +617,14 @@ export class App {
   }
 
   clientCommand(name: string, args: Json, ctx: Json, popupReply = false) {
+    if((args.occurrence||ctx.occurrence)&&typeof ctx.layout==="string"&&ctx.layout!==this.win.shown(this.ws)){this.message="Occurrence belongs to another layout";return;}
+    if(args.occurrence&&typeof args.view==="string"&&args.view!==args.occurrence.view){this.message="Invalid occurrence/view mismatch";return;}
+    const requestedView=args.occurrence?.view??args.view??(typeof args.panel==="string"&&!args.panel.startsWith("[")&&args.panel!=="@popup"?args.panel:null),root=this.layoutRoot();
+    if(root&&typeof requestedView==="string"&&!(typeof args.panel==="string"&&args.panel.startsWith("["))) {
+      const occurrence=args.occurrence??(ctx.occurrence?.view===requestedView?ctx.occurrence:undefined),resolved=stack.resolve(root,requestedView,occurrence);
+      if(resolved.kind!=="ok"&&(resolved.kind!=="ambiguous"||this.matchingLeaves(requestedView,occurrence).length<2)){this.message=`Occurrence ${resolved.kind}`;return;}
+    }
+    if(this.mouseOwner&&["client.tab","client.layout"].includes(name)){this.message="Finish captured terminal gesture before changing visibility";return;}
     switch (name) {
       case "client.prefix": this.overlay = { kind: "prefix", sel: 0 }; break;
       case "client.palette": this.overlay = { kind: "palette", query: "", sel: 0 }; break;
@@ -415,16 +637,32 @@ export class App {
       }
       case "client.focus": {
         const n = this.leaves.length || 1;
+        if(typeof args.panel==="string") {const i=this.leaves.findIndex(l=>this.keyOf(l)===args.panel);if(i>=0){this.focus=i;this.titleFocus=null;}else this.message="Occurrence missing";break;}
+        if(args.occurrence||typeof args.view==="string") {
+          const view=args.occurrence?.view??args.view,matches=this.matchingLeaves(view,args.occurrence);
+          if(matches.length>1)this.occurrencePicker(name,args,view,ctx);
+          else if(matches.length===1){const leaf=matches[0];if(leaf.inner&&intersect(leaf.inner,leaf.clip??leaf.inner).h<=0)this.message="Occurrence hidden — Reveal it first";else {this.focus=this.leaves.indexOf(leaf);this.titleFocus=null;}}
+          else this.message="Occurrence missing";break;
+        }
         if (args.dir === "last") {
-          const i = this.leaves.findIndex((l) => l.view === this.focusLast);
+          const i = this.leaves.findIndex((l) => this.keyOf(l) === this.focusLast);
           if (i < 0) { this.message = "no other pane was focused here"; break; }
           this.focus = i;
         } else this.focus = (this.focus + (args.dir === "prev" ? n - 1 : 1)) % n;
         this.zoomed = null;
         break;
       }
+      case "client.stack": this.stackCommand(args,ctx); break;
       case "client.tab": this.tabTo(args.to, ctx); break;
-      case "client.zoom": this.zoomed = this.zoomed ? null : this.leaves[this.focus]?.view ?? null; break;
+      case "client.zoom": {
+        if(this.mouseOwner){this.message="Finish captured terminal gesture before changing visibility";break;}
+        const view=args.occurrence?.view??args.view,matches=typeof args.panel==="string"?this.leaves.filter(l=>this.keyOf(l)===args.panel):view?this.matchingLeaves(view,args.occurrence):[this.leaves[this.focus]].filter(Boolean);
+        if(matches.length>1){this.occurrencePicker(name,args,view,ctx);break;}
+        if(matches.length!==1){this.message="Occurrence missing";break;}
+        const key=this.keyOf(matches[0]),enabled=typeof args.enabled==="boolean"?args.enabled:!this.zoomed;
+        if(!enabled&&this.zoomed&&this.zoomed!==key){this.message="Zoom occurrence mismatch";break;}
+        this.focus=this.leaves.indexOf(matches[0]);this.titleFocus=null;this.zoomed=enabled?key:null;break;
+      }
       case "client.layout": { const [ok, r] = this.win.clientLayout(this.ws, args); if (!ok) this.message = String(r); break; }
       case "client.quit": this.quit = true; this.renderer.destroy(); process.exit(0);
       case "client.safe_mode":
@@ -445,10 +683,17 @@ export class App {
       case "client.safe_mode.leave": void this.run("vqro.safe_mode", { on: false }, ctx); break;
       case "client.panel": {
         let outerKey = ctx.panel, view = ctx.panel_view ?? outerKey;
-        if (args.action === "reveal" && typeof args.panel === "string") {
-          view = args.panel;
+        const requestedPanel=args.panel??args.occurrence?.view;
+        if (args.action === "reveal" && typeof requestedPanel === "string") {
+          view = requestedPanel;
           if (this.overlay?.kind === "popup" && this.overlay.view === view) outerKey = "@popup";
-          else if (this.leaves.some(l => l.view === view) && this.viewKind(view) === "panel") outerKey = view;
+          else if (this.leaves.some(l => this.keyOf(l) === view)) {outerKey=view;view=this.viewForKey(view);}
+          else if (this.leaves.some(l => l.view === view) && this.viewKind(view) === "panel") {
+            const occurrence=args.occurrence??(ctx.occurrence?.view===view?ctx.occurrence:undefined),matches=this.matchingLeaves(view,occurrence);
+            if(matches.length>1){this.occurrencePicker("client.panel",args,view,ctx);break;}
+            if(!matches.length){this.message="Occurrence missing";break;}
+            outerKey=this.keyOf(matches[0]);
+          }
           else { this.message = `client.panel: panel ${view} is not shown`; break; }
         }
         if (!outerKey) break;
@@ -457,7 +702,7 @@ export class App {
         const previousOwner = previous?.detailFor, previousComposers = previous && new Map(previous.detailComposers);
         const outer = this.state(outerKey);
         // `pane`: "list" or "detail"; by default the focused one.
-        let value = this.panelValue(view), key = outerKey, st = outer;
+        let value = this.effectiveValue(outerKey,view), key = outerKey, st = outer;
         const pane = args.pane ?? ctx.panel_pane;
         const wantDetail = pane === "detail" || (pane !== "list" && outer.detailFocus);
         const det = wantDetail && listDetailOn(value, outer.page) ? this.selectedDetail(outerKey, value) : null;
@@ -532,7 +777,7 @@ export class App {
     const copy = structuredClone(root);
     let n = copy;
     for (const i of path) n = n.children ? n.children[i] : n.tabs[i].node;
-    if (!n?.tabs) return;
+    if (!n?.tabs || n.presentation === "stack") return;
     const count = n.tabs.length, cur = n.active ?? 0;
     const next = to === "next" ? (cur + 1) % count : to === "prev" ? (cur + count - 1) % count : Number(to) - 1;
     if (!(next >= 0 && next < count) || next === cur) return;
@@ -547,6 +792,7 @@ export class App {
   prefix(): string { const p = this.prefixKey(); return /^(C-|M-)/.test(p) || /^F\d+$/.test(p) ? p : "C-g"; }
 
   onKey(k: KeyEvent) {
+    this.pendingFocus=null;
     this.settlePendingPopup();
     const pending = this.pendingPopupReveal !== null;
     this.dropPopupReveal(true);
@@ -558,10 +804,12 @@ export class App {
   private onKeyInner(k: KeyEvent) {
     const name = keyName(k);
     if (!name) return;
+    if(this.stackDrag && name==="Esc") {this.stackDrag=null;this.message="Resize cancelled";this.redraw();return;}
     const o = this.overlay;
     const isPrefix = name === this.prefix();
     // The prefix always wins (recovery): it cancels a prompt and reaches the prefix menu even while typing.
-    if (isPrefix && o?.kind !== "prefix") { if (o?.kind === "input") this.closeOverlay(); this.overlay = { kind: "prefix", sel: 0 }; this.redraw(); return; }
+    if (isPrefix && o?.kind !== "prefix") {this.stackDrag=null;if(this.mouseOwner){this.mouseOwner=null;this.message="Terminal capture ended locally for recovery; nothing replayed";} if (o?.kind === "input") this.closeOverlay(); this.overlay = { kind: "prefix", sel: 0 }; this.redraw(); return; }
+    if(this.stackDrag){this.message="Resizing — release or Escape to cancel";this.redraw();return;}
     if (o) { this.overlayKey(o, name, k); this.redraw(); return; }
     // After a `repeat` binding: its key (or another `repeat` key) runs again without the prefix for a moment.
     const until = this.repeatUntil;
@@ -570,29 +818,38 @@ export class App {
       const b = this.ws.bindingFor(name, this.ctxLeaf(this.focus));
       if (b?.repeat === true) { this.activate(b, this.ctxLeaf(this.focus)); this.armRepeat(b); this.redraw(); return; }
     }
+    if(this.titleFocus) {
+      if(name==="Up"||name==="Down") this.stackCommand({action:name==="Up"?"prev":"next"},this.titleFocusContext());
+      else if(name==="Enter")this.stackCommand({action:"enter"},this.titleFocusContext());
+      else if(name==="m"||name==="S-F10")this.clientCommand("client.menu",{where:"stack_child"},this.titleFocusContext());
+      else if(name==="Space"||name==="Left"||name==="Right")this.stackCommand({action:name==="Left"?"collapse":"expand"},this.titleFocusContext());
+      this.redraw();return;
+    }
     const leaf = this.leaves[this.focus];
-    if (leaf && this.viewKind(leaf.view) === "terminal") { this.terminals.key(leaf.view, k); return; }
+    if(leaf&&!this.guardInput(leaf))return;
+    if (leaf && this.viewKind(leaf.view) === "terminal") { this.terminals.key(this.keyOf(leaf), k); return; }
     if (leaf && this.viewKind(leaf.view) === "panel") {
       // Pane- and composer-scoped bindings (D29): keys without the prefix, before the panel's own keys.
       const ctx = this.ctxLeaf(this.focus);
-      const typing = this.pstate.get(leaf.view)?.editing != null;
+      const key=this.keyOf(leaf), typing = this.pstate.get(key)?.editing != null;
       const b = this.ws.scopedBinding(name, typing ? "composer" : "pane", ctx);
-      if (b) this.activate(b, { ...ctx, panel: leaf.view, panel_view: leaf.view });
-      else this.panelKey(leaf.view, leaf.view, name, ctx);
+      if (b) this.activate(b, { ...ctx, panel: key, panel_view: leaf.view });
+      else this.panelKey(key, leaf.view, name, ctx);
     }
     this.redraw();
   }
 
   onPaste(e: PasteEvent) {
     const leaf = this.leaves[this.focus];
-    if (!this.overlay && leaf && this.viewKind(leaf.view) === "terminal") this.terminals.paste(leaf.view, e.bytes);
+    if(!this.overlay&&leaf&&(this.titleFocus||!this.guardInput(leaf,false,false)))return;
+    if (!this.overlay && leaf && this.viewKind(leaf.view) === "terminal") this.terminals.paste(this.keyOf(leaf), e.bytes);
     else if (this.overlay?.kind === "input") {
       const text = new TextDecoder().decode(e.bytes);
       if (this.overlay.multi) { if (this.overlay.multi.insert(text) === "refused") this.message = "paste refused: over the prompt's size limit"; }
       else this.overlay.text += text.replace(/\n/g, " ");
       this.redraw();
     } else if (!this.overlay && leaf) {
-      const st = this.pstate.get(leaf.view);
+      const st = this.pstate.get(this.keyOf(leaf));
       const c = st?.editing ? st.composers.get(st.editing) : undefined;
       if (c?.blocked()) this.message = "still sending…";
       else if (c) { c.notice = null; if (c.editor.insert(new TextDecoder().decode(e.bytes)) === "refused") this.message = "paste refused: over the composer's size limit"; }
@@ -604,7 +861,7 @@ export class App {
     const list = (n: number, sel: number) => name === "Up" ? Math.max(0, sel - 1) : name === "Down" ? Math.min(n - 1, sel + 1) : sel;
     switch (o.kind) {
       case "prefix": {
-        const rows = m.prefixRows(this.ws, this.ctxLeaf(this.focus));
+        const rows = this.prefixRows();
         if (name === this.prefix()) {  // twice: to the program
           this.overlay = null;
           const leaf = this.leaves[this.focus];
@@ -614,7 +871,7 @@ export class App {
         const b = this.ws.bindingFor(name, this.ctxLeaf(this.focus));
         if (b) { this.overlay = null; this.activate(b, this.ctxLeaf(this.focus)); this.armRepeat(b); return; }
         if (name === "Up" || name === "Down") { o.sel = list(rows.length, o.sel); return; }
-        if (name === "Enter") { const r = rows[o.sel]; this.overlay = null; if (r) this.activate(r.binding, this.ctxLeaf(this.focus)); return; }
+        if (name === "Enter") { const r = rows[o.sel]; this.overlay = null; if (r) this.activate(r.binding, this.titleFocus?this.titleFocusContext():this.ctxLeaf(this.focus)); return; }
         this.overlay = null;
         if (name !== "Esc") this.message = `no binding for ${this.prefix()} ${name}`;
         return;
@@ -731,12 +988,12 @@ export class App {
 
   state(key: string): PState {
     let st = this.pstate.get(key);
-    if (!st) { st = { sel: 0, top: 0, page: 0, filter: "", open: {}, chip: 0, followEnd: null, manual: false, detailFocus: false, detailFor: "", detailComposers: new Map(), composers: new Map(), editing: null, search: "", searchHit: 0, seenPages: [], facets: {}, sort: null, sortInitialized: new Set(), columnSort: null }; this.pstate.set(key, st); }
+    if (!st) { st = { sel: 0, top: 0, tailOffset:0, page: 0, filter: "", open: {}, chip: 0, followEnd: null, manual: false, detailFocus: false, detailFor: "", detailComposers: new Map(), composers: new Map(), editing: null, search: "", searchHit: 0, seenPages: [], facets: {}, sort: null, sortInitialized: new Set(), columnSort: null }; this.pstate.set(key, st); }
     return st;
   }
 
   panelKey(key: string, view: string, name: string, ctx: Json) {
-    const value = this.panelValue(view);
+    const value = this.effectiveValue(key,view);
     const st = this.state(key);
     // list_detail (core-protocol.md, Optional list with detail): Tab switches list/detail; keys go to the focused one.
     const detail = listDetailOn(value, st.page) ? this.selectedDetail(key, value) : null;
@@ -800,9 +1057,8 @@ export class App {
       const active = this.pstate.get(`${key}#detail`);
       if (!st.composers.size && !st.detailComposers.size && !active?.composers.size) continue;
       const popup = [this.overlay, this.under].find(o => o?.kind === "popup");
-      const view = key === "@popup" ? popup?.kind === "popup" ? popup.view : null : key;
-      if (!view) continue;
-      const declared = m.declaredComposers(this.panelValue(view), FEATURES), empty = new Set<string>();
+      const view = key === "@popup" ? popup?.kind === "popup" ? popup.view : null : key.startsWith("[") ? this.declaredOccurrenceView(key) : key;
+      const declared = m.declaredComposers(view?this.panelValue(view):{}, FEATURES), empty = new Set<string>();
       retire(st.composers, declared.rows);
       if (st.editing && !st.composers.has(st.editing)) st.editing = null;
       if (active) {
@@ -813,6 +1069,7 @@ export class App {
         retire(composers, declared.owners.get(owner) ?? empty);
         if (!composers.size) st.detailComposers.delete(owner);
       }
+      if(!view&&key.startsWith("[")){this.pstate.delete(key);this.pstate.delete(`${key}#detail`);}
     }
     return notice;
   }
@@ -825,6 +1082,9 @@ export class App {
 
   /** Mark pending before invoking, retaining the draft and target until the actual command reply. */
   sendComposer(key: string, row: m.Row, c: m.Composer, ctx: Json) {
+    const leaf=this.leaves.find(l=>this.keyOf(l)===key.replace(/#detail$/,""));
+    if(!leaf&&key.startsWith("[")){this.message="Input target is not visible in this window";return;}
+    if(leaf&&!this.guardInput(leaf))return;
     if (c.blocked()) { this.message = "still sending…"; return; }
     if (typeof row.item.command !== "string") { this.message = "composer has no command"; return; }
     if (this.peer.closed) { this.message = "core disconnected; nothing sent"; return; }
@@ -839,19 +1099,26 @@ export class App {
 
   /** `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local). */
   composerCommand(args: Json, ctx: Json) {
-    const requested = args.panel ?? ctx.panel ?? this.leaves[this.focus]?.view;
+    const requested = args.panel ?? args.occurrence?.view ?? ctx.panel ?? (this.leaves[this.focus]?this.keyOf(this.leaves[this.focus]):null);
     if (!requested) return;
     const popup = this.overlay?.kind === "popup" ? this.overlay : this.under?.kind === "popup" ? this.under : null;
     let key = requested === "@popup" || popup?.view === requested ? "@popup" : requested;
+    if(key!=="@popup"&&!this.leaves.some(l=>this.keyOf(l)===key)) {
+      const candidates=this.leaves.filter(l=>l.view===key);
+      const occurrence=args.occurrence??(ctx.occurrence?.view===key?ctx.occurrence:undefined),matches=occurrence?candidates.filter(l=>stack.selects(occurrence,l.chain??[],l.view)):candidates;
+      if(matches.length>1){this.occurrencePicker("client.composer",args,key,ctx);return;}
+      if(occurrence&&!matches.length){this.message="Occurrence missing";return;}
+      key=matches[0]?this.keyOf(matches[0]):key;
+    }
     if (key === "@popup" && (!popup || args.panel == null && ctx.panel_view != null && ctx.panel_view !== popup.view)) {
       this.message="input target is not available";return;
     }
-    const view = key === "@popup" ? popup!.view : args.panel != null ? key : ctx.panel_view ?? key;
-    if (["edit","recover","forget"].includes(args.action) && key !== "@popup" && !this.leaves.some(leaf=>leaf.view===key)) {
+    const view = key === "@popup" ? popup!.view : args.panel!=null ? this.viewForKey(key) : ctx.panel_view ?? this.viewForKey(key);
+    if (["edit","recover","forget"].includes(args.action) && key !== "@popup" && !this.leaves.some(leaf=>this.keyOf(leaf)===key)) {
       this.message="input target is not available";return;
     }
     const rootKey=key;
-    const value = this.panelValue(view);
+    const value = this.effectiveValue(key,view);
     const detail = this.state(key).detailFocus ? this.selectedDetail(key, value) : null;
     if (detail) key = `${key}#detail`;
     const st = this.state(key);
@@ -884,7 +1151,7 @@ export class App {
         if(rootKey==="@popup") this.overlay=popup;
         else {
           this.overlay=null;this.zoomed=null;
-          const target=this.leaves.findIndex(leaf=>leaf.view===rootKey);if(target>=0)this.focus=target;
+          const target=this.leaves.findIndex(leaf=>this.keyOf(leaf)===rootKey);if(target>=0)this.focus=target;
         }
       }
       return;
@@ -898,12 +1165,12 @@ export class App {
   /** Composer `autofocus`: when a pane gains focus, typing goes straight into its composer. */
   private autofocused: string | null = null;
   autofocus() {
-    const view = this.leaves[this.focus]?.view;
-    if (!view || view === this.autofocused) return;
-    this.autofocused = view;
+    const leaf=this.leaves[this.focus],view=leaf?.view,key=leaf?this.keyOf(leaf):null;
+    if (!view || !key || key === this.autofocused || this.titleFocus) return;
+    this.autofocused = key;
     if (this.viewKind(view) !== "panel") return;
-    const st = this.state(view);
-    const rows = rowsOf(this.panelValue(view), st);
+    const st = this.state(key);
+    const rows = rowsOf(this.effectiveValue(key,view), st);
     const at = rows.findIndex((r) => m.kind(r.item) === "composer" && r.item.autofocus === true);
     if (at >= 0) { st.sel = at; st.editing = rows[at].id; }
   }
@@ -925,7 +1192,7 @@ export class App {
       if (r) {
         const c = this.composerOf(st, r);
         if (!c.blocked()) c.notice = null;
-        if (name === "Tab") { st.editing = null; st.chip = 1; return; }
+        if (name === "Tab") { st.editing = null; st.chip = r.item._compact_composer?0:1;if(r.item._compact_composer)this.message="Zoom this occurrence to change input choice";return; }
         if (c.blocked()) { if (name === "Esc") st.editing = null; else this.message = "still sending…"; return; }
         const draft = this.listed.get(key)?.hits.find(h => h.visual !== undefined && rows[h.i]?.id === r.id);
         const outcome = draft ? c.editor.keyWrapped(name, draft.w) : c.editor.key(name);
@@ -943,10 +1210,14 @@ export class App {
       return;
     }
     const row = rows[st.sel];
+    if(row&&m.fold(row.item)!==null&&["Enter","Space","Right","Left"].includes(name)&&(!row.item.command||["Right","Left"].includes(name))) {
+      const current=st.open[row.id]??row.item.expanded===true;st.open[row.id]=name==="Right"?true:name==="Left"?false:!current;return;
+    }
     if (row && m.kind(row.item) === "composer") {
       const c = this.composerOf(st, row);
       if (!c.blocked()) c.notice = null;
-      const buttons = composerButtons(row.item);
+      const buttons = row.item._compact_composer?[]:composerButtons(row.item);
+      if(row.item._compact_composer)st.chip=0;
       if (name === "Left") { st.chip = Math.max(0, st.chip - 1); return; }
       if (name === "Right") { st.chip = Math.min(buttons.length, st.chip + 1); return; }
       if ((name === "Enter" || name === "Space" || name === "i") && st.chip === 0) { st.editing = row.id; return; }
@@ -1011,8 +1282,13 @@ export class App {
 
   /** The terminal view a press started in keeps its drag and release, even outside its pane. */
   private mouseOwner: string | null = null;
+  recheckCapture() {
+    if(!this.mouseOwner)return;const leaf=this.leaves.find(l=>this.keyOf(l)===this.mouseOwner);
+    if(!leaf||!this.guardInput(leaf,true)) {this.mouseOwner=null;this.message="Terminal capture ended locally after visibility changed; nothing replayed";}
+  }
 
   onMouse(e: MouseEvent) {
+    if(e.type==="down"||e.type==="scroll")this.pendingFocus=null;
     const pending = this.pendingPopupReveal !== null && this.overlay?.kind === "popup" && (e.type === "down" || e.type === "scroll");
     if (pending) this.dropPopupReveal(true);
     const report = pending ? this.message : null;
@@ -1021,22 +1297,52 @@ export class App {
   }
 
   private onMouseInner(e: MouseEvent) {
+    if(this.stackDrag) {
+      if(e.type==="drag"||e.type==="move") {
+        const f=this.stacks.get(this.stackDrag.stackId),entry=f?.entries.find(x=>x.id===this.stackDrag!.entryId);
+        const max=typeof entry?.node?.view==="string"&&this.viewKind(entry.node.view)==="terminal"?9999:65535;
+        this.stackDrag.preview=Math.max(entry?.min_rows??1,Math.min(max,this.stackDrag.rows+e.y-this.stackDrag.startY));this.redraw();
+      }else if(e.type==="up"||e.type==="drag-end")void this.finishStackResize();
+      return;
+    }
+    const handle=this.overlay?undefined:this.stackHandles.find(h=>inside(h.rect,e.x,e.y));
+    if(e.type==="move") {const hover=handle?`${handle.stackId}/${handle.entryId}`:null;if(hover!==this.stackHover){this.stackHover=hover;this.redraw();}}
+    if(handle&&e.type==="down"&&e.button===0) {
+      if(this.mouseOwner){this.message="Finish captured terminal gesture before changing visibility";this.redraw();return;}
+      const frame=this.stacks.get(handle.stackId)!,w=this.win.context(this.ws);
+      this.stackDrag={...handle,startY:e.y,preview:handle.rows,root:structuredClone(this.layoutRoot()),layout:w.layout,version:w.layout_version,path:frame.path};
+      this.redraw();return;
+    }
+    if(e.type==="scroll"&&!this.overlay) {
+      const body=this.leaves.some(l=>inside(l.clip?intersect(l.inner,l.clip):l.inner,e.x,e.y));
+      const frame=[...this.stacks.values()].reverse().find(f=>inside(f.outerClip,e.x,e.y));
+      if(frame&&(!body||e.modifiers?.alt)) {
+        if(this.mouseOwner){this.message="Finish captured terminal gesture before changing visibility";this.redraw();return;}
+        this.revealedInputs.clear();stack.scrollTo(frame.state,frame.entries,frame.geometry,frame.state.scroll+(e.scroll?.direction==="up"?-3:3));this.redraw();return;
+      }
+    }
     // Terminals: the program gets the mouse when it asked for it (its own encoding); otherwise wheel is scrollback.
     const owner = this.mouseOwner && (e.type === "drag" || e.type === "move" || e.type === "up" || e.type === "drag-end") ? this.mouseOwner : null;
-    const at = this.overlay ? -1 : this.leaves.findIndex((l) => inside(l.inner, e.x, e.y));
-    const view = owner ?? (at >= 0 ? this.leaves[at].view : null);
-    if (view && this.viewKind(view) === "terminal") {
-      if (e.type === "down") { this.focus = at; this.mouseOwner = view; }
+    const at = this.overlay ? -1 : this.leaves.findIndex((l) => inside(l.clip?intersect(l.inner,l.clip):l.inner, e.x, e.y));
+    const leaf=owner?this.leaves.find(l=>this.keyOf(l)===owner):at>=0?this.leaves[at]:null;
+    const view=leaf?.view;
+    if (view && leaf && this.viewKind(view) === "terminal") {
+      if (e.type === "down") { this.focus = at;this.titleFocus=null; }
+      if (e.type === "down") this.mouseOwner=this.keyOf(leaf);
       if (e.type === "up" || e.type === "drag-end") this.mouseOwner = null;
-      if (this.terminals.mouse(view, e) || e.type !== "down") { this.redraw(); return; }
+      if (this.terminals.mouse(this.keyOf(leaf), e) || e.type !== "down") { this.redraw(); return; }
     } else if (e.type === "scroll") {
       // Panels: the list or, under the pointer, its detail scrolls by hand (independently).
-      const key = this.overlay?.kind === "popup" ? "@popup" : at >= 0 ? this.leaves[at].view : null;
+      const key = this.overlay?.kind === "popup" ? "@popup" : at >= 0 ? this.keyOf(this.leaves[at]) : null;
       if (key) {
         const detail = this.listed.get(`${key}#detail`);
         const st = this.state(detail?.area && inside(detail.area, e.x, e.y) ? `${key}#detail` : key);
         st.manual = true;
-        st.top = Math.max(0, st.top + (e.scroll?.direction === "up" ? -3 : 3));
+        const leaf=at>=0?this.leaves[at]:null;
+        const value=leaf?this.effectiveValue(key,leaf.view):this.panelValue(this.overlay?.kind==="popup"?this.overlay.view:key);
+        if(adaptive.isCompact(value)&&value.adaptive?.tail_group&&value.adaptive?.tail_rows) {
+          st.tailOffset=Math.max(0,st.tailOffset+(e.scroll?.direction==="up"?3:-3));if(st.tailOffset===0)st.manual=false;
+        }else st.top = Math.max(0, st.top + (e.scroll?.direction === "up" ? -3 : 3));
       }
       this.redraw();
       return;
@@ -1058,6 +1364,7 @@ export class Top extends Renderable {
   }
 }
 
+export const intersect=(a:Rect,b:Rect):Rect=>({x:Math.max(a.x,b.x),y:Math.max(a.y,b.y),w:Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)),h:Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y))});
 const inside = (r: Rect, x: number, y: number) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 
 /** The whole window: tab bars, panes, panels, status bar and overlays; terminals are separate renderables on top. */
@@ -1069,30 +1376,59 @@ export class Screen extends Renderable {
     a.spinner.begin(this.width, this.height);
     buf = a.spinner.buffer(buf);
     a.pal = new Palette(a.ws.entries.get("doc/settings/theme"), a.ws.safeMode);
-    a.hits = [];
+    a.hits = [];a.stacks.clear();a.stackHandles=[];a.rowSurfaces.clear();a.listed.clear();
+    const previous=a.leaves[a.focus],previousKey=previous?a.keyOf(previous):null;
     const W = this.width, H = this.height;
     buf.fillRect(0, 0, W, H, a.pal.bg);
     const body: Rect = { x: 0, y: 0, w: W, h: Math.max(0, H - 1) };
     const leaves: Leaf[] = [];
     const root = a.layoutRoot();
     if (!root) text(buf, 1, 1, "no workspace yet: Ctrl-g R resets the layout", a.pal.color("muted"));
-    else if (a.zoomed) leaves.push({ view: a.zoomed, rect: body, inner: inset(body), path: a.leaves.find((l) => l.view === a.zoomed)?.path ?? [] });
+    else if (a.zoomed) {
+      const occurrence=a.leaves.find(l=>a.keyOf(l)===a.zoomed);
+      if(occurrence) {
+        this.walk(buf,root,body,[],[],{chain:[],leafPath:[],clip:{x:0,y:0,w:0,h:0},profiles:[]});
+        leaves.push({...occurrence,rect:body,inner:inset(body),clip:body,title:{...body,h:1},label:undefined,plain:false});
+      }
+      else a.zoomed=null;
+    }
     else this.walk(buf, root, body, [], leaves);
     a.leaves = leaves;
+    const retained=previousKey?leaves.findIndex(l=>a.keyOf(l)===previousKey):-1;
+    if(retained>=0)a.focus=retained;
+    if(a.pendingStackFocus){const target=leaves.findIndex(l=>l.stackId===a.pendingStackFocus!.stackId&&l.entryId===a.pendingStackFocus!.entryId);if(target>=0)a.focus=target;a.pendingStackFocus=null;}
     if (a.focus >= leaves.length) a.focus = Math.max(0, leaves.length - 1);
-    const now = leaves[a.focus]?.view ?? null;
+    a.settleNavigation();
+    const now = leaves[a.focus]?a.keyOf(leaves[a.focus]):null;
     if (now !== null && now !== a.focusNow) { a.focusLast = a.focusNow; a.focusNow = now; }
+    const focused=leaves[a.focus],stackFrame=focused?.stackId?a.stacks.get(focused.stackId):null;
+    if(stackFrame&&!a.titleFocus){stackFrame.state.focused=focused.entryId;stackFrame.state.body=true;}
     a.autofocus();
     const seen = new Set<string>();
     leaves.forEach((leaf, i) => { seen.add(leaf.view); this.pane(buf, leaf, i); });
-    a.terminals.layout(leaves.filter((l) => a.viewKind(l.view) === "terminal"), a.overlay !== null && a.overlay.kind !== "input" && a.overlay.kind !== "filter");
+    const assignment=JSON.stringify([a.win.shown(a.ws),a.ws.versions.get(`layout/${a.win.shown(a.ws)}`),W,H,a.zoomed]);
+    a.terminals.layout(leaves.filter((l) => a.viewKind(l.view) === "terminal"), a.overlay !== null && a.overlay.kind !== "input" && a.overlay.kind !== "filter",a.stackDrag!==null,a.terminalAssignment!==assignment);
+    if(!a.stackDrag)a.terminalAssignment=assignment;
+    a.recheckCapture();a.inputWarning=null;if(!a.titleFocus&&leaves[a.focus]?.stackId)a.guardInput(leaves[a.focus],true);
     this.status(buf, { x: 0, y: H - 1, w: W, h: 1 });
   }
 
-  private walk(buf: OptimizedBuffer, node: Json, r: Rect, path: number[], out: Leaf[]) {
+  private walk(buf: OptimizedBuffer, node: Json, r: Rect, path: number[], out: Leaf[], inherited?:WalkContext) {
+    const clip=inherited?intersect(r,inherited.clip):null;
+    if(clip)buf.pushScissorRect?.(clip.x,clip.y,clip.w,clip.h);
+    try{this.walkNode(buf,node,r,path,out,inherited);}finally{if(clip)buf.popScissorRect?.();}
+  }
+
+  private walkNode(buf: OptimizedBuffer, node: Json, r: Rect, path: number[], out: Leaf[], inherited?:WalkContext) {
     const a = this.app;
-    if (r.w <= 0 || r.h <= 0 || !isObj(node)) return;
-    if (typeof node.view === "string") { out.push({ view: node.view, rect: r, inner: inset(r), path }); return; }
+    if (!isObj(node)) return;
+    if (typeof node.view === "string") {
+      if(!inherited&&(r.w<=0||r.h<=0))return;
+      out.push({view:node.view,rect:r,inner:inherited?.plain?r:inset(r),path,...inherited,
+        key:inherited?stack.occurrence(a.win.shown(a.ws)??"",inherited.chain,inherited.leafPath,node.view):undefined});return;
+    }
+    if(!inherited&&(r.w<=0||r.h<=0))return;
+    if(node.presentation==="stack"&&Array.isArray(node.tabs)&&node.tabs.length) {this.walkStack(buf,node,r,path,out,inherited);return;}
     if (Array.isArray(node.children) && node.children.length) {
       const n = node.children.length;
       const sizes = Array.isArray(node.sizes) && node.sizes.length === n ? node.sizes : Array(n).fill(1);
@@ -1106,7 +1442,7 @@ export class Screen extends Renderable {
         const len = fixed ? fixed[i] : i === n - 1 ? span - at : Math.round((span * weights[i]) / total);
         const sub = side ? { x: r.x + at, y: r.y, w: len, h: r.h } : { x: r.x, y: r.y + at, w: r.w, h: len };
         at += len;
-        this.walk(buf, c, sub, [...path, i], out);
+        this.walk(buf, c, sub, [...path, i], out,inherited?{...inherited,leafPath:[...inherited.leafPath,i]}:undefined);
       });
       return;
     }
@@ -1123,7 +1459,7 @@ export class Screen extends Renderable {
         let label = m.tabLabel(style, i, clean(shown));
         const on = i === active;
         const bg = on ? a.pal.color("tab_active") : style.chips ? a.pal.color("surface") : a.pal.color("tab_bar");
-        const mark = a.tabMark(t, on);
+        const mark = a.tabMark(t, on&&(!inherited||intersect({...r,h:1},inherited.clip).h>0));
         const glyph = mark ? iconText(a, { name: mark, text: ({ blocked: "⚠", error: "✗", done: "✓" } as Json)[mark] ?? "•" }) : "";
         if (glyph) label = label.replace(/ $/, "");
         const ended = m.tabState(t) !== null || t.title === "unknown command";  // programs ended (tabs extension hint): dim, title unchanged
@@ -1156,7 +1492,70 @@ export class Screen extends Renderable {
           x += width(label);
         }
       }
-      this.walk(buf, node.tabs[active]?.node, { x: r.x, y: r.y + 1, w: r.w, h: r.h - 1 }, [...path, active], out);
+      this.walk(buf, node.tabs[active]?.node, { x: r.x, y: r.y + 1, w: r.w, h: Math.max(0,r.h - 1) }, [...path, active], out,inherited?{...inherited,leafPath:[...inherited.leafPath,active]}:undefined);
+    }
+  }
+
+  private walkStack(buf:OptimizedBuffer,node:Json,r:Rect,path:number[],out:Leaf[],inherited?:WalkContext) {
+    const a=this.app,key=JSON.stringify([a.win.shown(a.ws),node.id]);
+    let state=a.stackStates.get(key);if(!state){state=stack.local();a.stackStates.set(key,state);}
+    stack.reconcile(state,node.tabs);
+    const drag=a.stackDrag;
+    const entries=node.tabs.map((e:Json)=>({...e,expanded:state!.expanded.get(e.id)??e.expanded,
+      ...(drag&&drag.stackId===node.id&&drag.entryId===e.id?{size:{cells:drag.preview}}:{})}));
+    const list={x:r.x,y:r.y+Math.min(2,r.h),w:r.w,h:Math.max(0,r.h-2)},clip=inherited?intersect(list,inherited.clip):list;
+    const signature=JSON.stringify([[...state.expanded],drag&&drag.stackId===node.id?[drag.entryId,drag.preview]:null]);
+    const geometry=a.geometryCache.get(key,node,entries,list.h,list.w,signature);stack.anchored(state,entries,geometry);
+    const headingClip=inherited?intersect(r,inherited.clip):r;
+    const frame={node,path,rect:r,list,clip,outerClip:headingClip,entries,geometry,state};a.stacks.set(node.id,frame);
+    const draw=(x:number,y:number,s:string,role="text")=>{if(inside(headingClip,x,y))text(buf,x,y,fit(s,Math.max(0,Math.min(r.x+r.w,headingClip.x+headingClip.w)-x)),a.pal.color(role));};
+    draw(r.x,r.y,clean(node.title));
+    a.hits.push({rect:intersect({...r,h:Math.min(2,r.h)},headingClip),act:e=>{
+      a.openOver({kind:"menu",title:node.title,ctx:a.stackContext(node.id),sel:0,items:[
+        ...["next","prev","reveal","choose"].map(action=>({label:({next:"Next child",prev:"Previous child",reveal:"Reveal focused child",choose:"Choose child"} as Json)[action],command:"client.stack",args:{action,stack_id:node.id,entry_id:state!.focused}})),
+        ...a.ws.menuEntries("stack",a.stackContext(node.id))]});
+    }});
+    for(let i=0;i<entries.length;i++) {
+      const entry=entries[i],title={x:list.x,y:list.y+geometry.title_rows[i]-state.scroll,w:geometry.width,h:1};
+      const titleVisible=intersect(title,clip),viewId=typeof entry.node?.view==="string"?a.shownView(entry.node.view)??entry.node.view:null;
+      const v=viewId?m.merged(viewId,a.ws.entries,a.ws.live):null,resource=v?a.ws.resources.get(v.resource):null;
+      const status=stack.titleStatus(entry,v,resource),badge=stack.declaredBadge({title_right:status.status,title_right_style:status.style})??{glyph:"●",role:"dim",text:""},word=clean(badge.text);
+      const statusW=Math.min(Math.max(0,title.w-4),width(word)),nameW=Math.max(0,title.w-4-(statusW?statusW+1:0)),name=clean(status.title);
+      const label={x:title.x+4,y:title.y,w:nameW<2&&width(name)>nameW?0:Math.min(nameW,width(name)),h:1};
+      if(titleVisible.h&&titleVisible.w) {
+        const prefix=`${entry.expanded===false?"▸":"▾"} `;
+        text(buf,title.x,title.y,fit(prefix,title.w),a.pal.color("text"));
+        if(title.w>2)text(buf,title.x+2,title.y,badge.glyph,a.pal.style(badge.role)[0]);
+        text(buf,title.x+4,title.y,fit(name,nameW),a.pal.color("text"));
+        if(statusW)text(buf,title.x+title.w-statusW,title.y,fit(word,statusW),a.pal.color("dim"));
+        a.hits.push({rect:titleVisible,act:e=>{
+          state!.focused=entry.id;state!.body=false;a.titleFocus={stackId:node.id,entryId:entry.id};
+          const target=a.leaves.findIndex(l=>l.stackId===node.id&&l.entryId===entry.id);if(target>=0)a.focus=target;
+          if(e.button===0)a.stackCommand({action:entry.expanded===false?"expand":"collapse",stack_id:node.id,entry_id:entry.id},{});
+          else a.openOver({kind:"menu",title:entry.title,ctx:a.stackContext(node.id,entry.id),sel:0,items:[
+            {label:"Zoom this occurrence",command:"client.stack",args:{action:"zoom",stack_id:node.id,entry_id:entry.id}},
+            {label:"Resize body…",input:`Body rows (${entry.min_rows??1}–${v?.kind==="terminal"?9999:65535})`,prefill:String(geometry.body_rows[i]),command:"client.stack",args:{action:"resize",stack_id:node.id,entry_id:entry.id}},
+            ...a.ws.menuEntries("stack_child",a.stackContext(node.id,entry.id))]});
+        }});
+      }
+      const inner={x:list.x,y:title.y+1,w:geometry.width,h:geometry.body_rows[i]};
+      this.walk(buf,entry.node,inner,[...path,i],out,{chain:[...(inherited?.chain??[]),node.id,entry.id],leafPath:[],clip,profiles:[node.profiles??{},...(inherited?.profiles??[])],title,label,stackId:node.id,entryId:entry.id,plain:true});
+      const handleY=geometry.handle_rows[i];
+      if(handleY!==null) {
+        const row={x:list.x,y:list.y+handleY-state.scroll,w:geometry.width,h:1},visible=intersect(row,clip);
+        if(visible.w&&visible.h) {
+          const on=a.stackHover===`${node.id}/${entry.id}`||!!drag&&drag.stackId===node.id&&drag.entryId===entry.id;
+          const color=a.pal.color(on?"accent":"dim");
+          text(buf,row.x,row.y,BorderChars.single.bottomLeft,color);
+          if(row.w>1)text(buf,row.x+row.w-1,row.y,BorderChars.single.bottomRight,color);
+          if(on)text(buf,row.x+2,row.y,fit(a.stackDrag?`${geometry.body_rows[i]} rows · resizing`:"drag to resize",Math.max(0,row.w-4)),a.pal.color(a.stackDrag?"accent":"dim"));
+          a.stackHandles.push({rect:visible,stackId:node.id,entryId:entry.id,rows:geometry.body_rows[i]});
+        }
+      }
+    }
+    if(geometry.overflow&&list.w>0)for(let yy=clip.y;yy<clip.y+clip.h;yy++) {
+      const thumb=Math.floor(state.scroll/Math.max(1,geometry.max_scroll)*Math.max(0,list.h-1));
+      text(buf,list.x+list.w-1,yy,yy-list.y===thumb?"┃":"│",a.pal.color(yy-list.y===thumb?"accent":"dim"));
     }
   }
 
@@ -1164,23 +1563,34 @@ export class Screen extends Renderable {
     const a = this.app;
     const focused = i === a.focus && !a.overlay;
     const border = focused ? a.pal.color("border_focus") : a.pal.color("border");
-    box(buf, leaf.rect, border, a.pal.bg);
+    const visible=leaf.clip?intersect(leaf.inner,leaf.clip):leaf.inner;
+    if(visible.w<=0||visible.h<=0)return;
+    if(!leaf.plain)box(buf, leaf.rect, border, a.pal.bg);
     const kind = a.viewKind(leaf.view);
-    let title = a.viewTitle(leaf.view);
-    if (kind === "panel") title = a.panelValue(leaf.view).title ?? title;
-    if (kind === "terminal") title = a.terminals.title(leaf.view, title);
-    text(buf, leaf.rect.x + 1, leaf.rect.y, fit(` ${clean(title)} `, leaf.rect.w - 2), title.startsWith("unknown command") ? a.pal.color("dim") : border);
-    a.hits.push({ rect: leaf.rect, act: (e) => {
-      a.focus = i;
-      if (kind === "panel") this.click(leaf.view, leaf.view, e, a.ctxLeaf(i));
+    let title = (leaf.stackId?a.stacks.get(leaf.stackId)?.entries.find(e=>e.id===leaf.entryId)?.title:null)??a.viewTitle(leaf.view);
+    if (kind === "panel"&&!leaf.stackId) title = a.panelValue(leaf.view).title ?? title;
+    if (kind === "terminal") title = a.terminals.title(a.keyOf(leaf), title,leaf.view,!!leaf.stackId);
+    if(!leaf.plain) {
+      const badge=kind==="panel"?stack.declaredBadge(a.panelValue(leaf.view)):null;
+      const badgeW=badge?Math.min(Math.max(0,leaf.rect.w-4),width(badge.text)+2):0;
+      text(buf, leaf.rect.x + 1, leaf.rect.y, fit(` ${clean(title)} `, Math.max(0,leaf.rect.w-2-(badgeW?badgeW+1:0))), title.startsWith("unknown command") ? a.pal.color("dim") : border);
+      if(badge&&badgeW)paintStatus(a,buf,leaf.rect.x+leaf.rect.w-1-badgeW,leaf.rect.y,badgeW,badge);
+      leaf.label={x:leaf.rect.x+2,y:leaf.rect.y,w:Math.min(width(clean(title)),Math.max(0,leaf.rect.w-4-(badgeW?badgeW+1:0))),h:1};
+    }
+    const first=a.hits.length;
+    a.hits.push({ rect: visible, act: (e) => {
+      a.focus = i;a.titleFocus=null;
+      if (kind === "panel"&&a.guardInput(leaf)) this.click(a.keyOf(leaf), leaf.view, e, a.ctxLeaf(i));
       const gesture = e.button === 2 ? a.ws.gesture("mouse.right", "pane") : e.button === 1 ? a.ws.gesture("mouse.middle", "pane") : null;
       if (gesture) a.activate(gesture, a.ctxLeaf(i));  // what a gesture means comes from bindings (D17)
     } });
-    if (kind === "panel") drawPanel(a, buf, leaf.inner, leaf.view, leaf.view, focused);
+    if(leaf.clip)buf.pushScissorRect?.(visible.x,visible.y,visible.w,visible.h);
+    if (kind === "panel") drawPanel(a, buf, leaf.inner, a.keyOf(leaf), leaf.view, focused&&!a.titleFocus);
     else if (kind !== "terminal") {
       const v = a.ws.entries.get(`view/${leaf.view}`);
       text(buf, leaf.inner.x, leaf.inner.y, fit(v ? `view ${leaf.view}: kind \`${v.kind}\` is not supported by this client` : `view ${leaf.view} is missing`, leaf.inner.w), a.pal.color("muted"));
     }
+    if(leaf.clip){buf.popScissorRect?.();for(let h=first;h<a.hits.length;h++)a.hits[h].rect=intersect(a.hits[h].rect,visible);}
   }
 
   private click(key: string, _view: string, e: MouseEvent, ctx: Json) {
@@ -1197,6 +1607,10 @@ export class Screen extends Renderable {
       st.sel = hit.i;
       const row = detail.rows[hit.i];
       if (this.draftClick(`${key}#detail`, row, hit, e)) return;
+      if(e.button===0&&m.fold(row.item)!==null) {
+        if(hit.foldToggle){st.open[row.id]=!(st.open[row.id]??row.item.expanded===true);return;}
+        if(!row.item.command&&!row.has_children)return;
+      }
       if (e.button === 0 && hit.column === undefined && hit.chip === undefined && m.kind(row.item) === "text" && row.has_children && e.x >= hit.x + row.depth * 2 && e.x < hit.x + row.depth * 2 + 2) { st.open[row.id] = !row.expanded; return; }
       if (hit.column !== undefined && e.button === 0) { st.manual = false; a.columnAction(detail.rows[hit.i].item.column_actions[hit.column], ctx, e); return; }
       if (hit.chip !== undefined) st.chip = hit.chip;
@@ -1211,6 +1625,10 @@ export class Screen extends Renderable {
     st.sel = hit.i;
     const row = listed!.rows[hit.i];
     if (this.draftClick(key, row, hit, e)) return;
+    if(e.button===0&&m.fold(row.item)!==null) {
+      if(hit.foldToggle){st.open[row.id]=!(st.open[row.id]??row.item.expanded===true);return;}
+      if(!row.item.command&&!row.has_children)return;
+    }
     if (e.button === 0 && hit.column === undefined && hit.chip === undefined && m.kind(row.item) === "text" && row.has_children && e.x >= hit.x + row.depth * 2 && e.x < hit.x + row.depth * 2 + 2) { st.open[row.id] = !row.expanded; return; }
     if (hit.column !== undefined && e.button === 0) { st.manual = false; a.columnAction(row.item.column_actions[hit.column], ctx, e); return; }
     if (hit.chip !== undefined) st.chip = hit.chip;
@@ -1265,6 +1683,10 @@ export class Screen extends Renderable {
       a.hits.push({ rect: { x, y: r.y, w: width(label), h: 1 }, act });
       x += width(label) + 2;
     }
+    if(a.inputWarning) {
+      text(buf,x,r.y,fit(a.inputWarning,Math.max(0,r.w-x)),p.color("warn"));
+      a.hits.push({rect:{x,y:r.y,w:Math.max(0,r.w-x),h:1},act:()=>{a.overlay={kind:"prefix",sel:0};}});return;
+    }
     const wctx = a.win.context(a.ws);
     for (const item of a.ws.menuEntries("status", a.win.invocationContext(a.ws, {}))) {
       let label = item.label ?? "";
@@ -1316,11 +1738,11 @@ export class Screen extends Renderable {
       }
       let title = "", items: string[] = [], sel = 0, acts: (() => void)[] = [];
       if (o.kind === "prefix") {
-        const rows = m.prefixRows(a.ws, a.ctxLeaf(a.focus));
+        const rows = a.prefixRows();
         const kw = Math.max(2, ...rows.map((r) => width(r.key ?? "")));
         title = ` vqro (${a.prefix()} then a key, or click) `;
         items = rows.map((r) => ` ${(r.key ?? "·").padStart(kw)}  ${r.label}`);
-        acts = rows.map((r) => () => { a.overlay = null; a.activate(r.binding, a.ctxLeaf(a.focus)); });
+        acts = rows.map((r) => () => { a.overlay = null; a.activate(r.binding, a.titleFocus?a.titleFocusContext():a.ctxLeaf(a.focus)); });
         sel = o.sel;
       } else if (o.kind === "palette") {
         const names = a.paletteItems(o.query);
@@ -1388,13 +1810,26 @@ function box(buf: OptimizedBuffer, r: Rect, fg: RGBA, bg: RGBA) {
   for (let y = r.y + 1; y < r.y + r.h - 1; y++) { text(buf, r.x, y, "│", fg, bg); text(buf, r.x + r.w - 1, y, "│", fg, bg); }
 }
 
+function paintStatus(a:App,buf:OptimizedBuffer,x:number,y:number,w:number,badge:ReturnType<typeof stack.badge>) {
+  if(w<1)return;text(buf,x,y,badge.glyph,a.pal.style(badge.role)[0]);
+  if(w>2)text(buf,x+2,y,fit(clean(badge.text),w-2),a.pal.color("dim"));
+}
+
 /** A panel: page bar, pinned toolbar, rows with selection and scrolling, descriptions, badges, chips, toggles. */
 function drawPanel(a: App, buf: OptimizedBuffer, area: Rect, key: string, view: string, focused: boolean) {
-  drawValue(a, buf, area, key, a.panelValue(view), focused);
+  const value=a.effectiveValue(key,view),leaf=a.leaves.find(l=>a.keyOf(l)===key);
+  if(leaf?.stackId&&(area.h<6||area.w<12)&&m.declaredComposers(value,FEATURES).rows.size) {
+    text(buf,area.x,area.y,fit("Zoom this occurrence / Resize body / Enlarge window",area.w),a.pal.color("warn"));
+    if(area.h>1)text(buf,area.x,area.y+1,fit("Draft retained · read-only",area.w),a.pal.color("dim"));return;
+  }
+  drawValue(a, buf, area, key, value, focused);
 }
 
 /** A pane's rows with its own page, filter, expansion, facets and sort. */
-const rowsOf = (value: Json, st: PState) => m.rows(value, st.page, st.filter, st.open, FEATURES, st.facets, st.sort, st.columnSort);
+const rowsOf = (value: Json, st: PState) => m.rows(value, st.page, st.filter, st.open, FEATURES, st.facets, st.sort, st.columnSort).map(row=>{
+  const fold=m.fold(row.item)!==null,composer=m.kind(row.item)==="composer"&&adaptive.isCompact(value);
+  return fold||composer?{...row,item:{...row.item,...(fold?{_fold_open:st.open[row.id]??row.item.expanded===true}:{}),...(composer?{_compact_composer:true}:{})}}:row;
+});
 
 const listDetailOn = (value: Json, page: number): boolean => {
   const pg = Array.isArray(value.pages) && value.pages.length ? value.pages[Math.min(page, value.pages.length - 1)] : value;
@@ -1404,6 +1839,8 @@ const listDetailOn = (value: Json, page: number): boolean => {
 
 /** A panel value: missing notice, page bar, filter line, then the list, or list and detail (list_detail). */
 export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: Json, focused: boolean) {
+  const occurrence=a.leaves.find(l=>a.keyOf(l)===key.replace(/#detail$/,""));
+  if(value.adaptive||value.presentation)value=adaptive.project(value,area.h,area.w,occurrence?.profiles??[],k=>a.ws.entries.get(k)).value;
   const p = a.pal;
   const missing = m.missingFor(value, FEATURES);
   if (missing.length) {
@@ -1435,7 +1872,8 @@ export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string,
   initializeSort(value,st);
   const root = key.replace(/#detail$/,"");
   const popup = a.overlay?.kind === "popup" ? a.overlay : a.under?.kind === "popup" ? a.under : null;
-  const ctx = {...a.ctxLeaf(a.focus),panel:root,panel_view:root==="@popup" ? popup?.view ?? root : root,panel_pane:key.endsWith("#detail")?"detail":"list"};
+  const leafIndex=a.leaves.findIndex(l=>a.keyOf(l)===root);
+  const ctx = {...a.ctxLeaf(leafIndex>=0?leafIndex:a.focus),panel:root,panel_view:root==="@popup" ? popup?.view ?? root : a.viewForKey(root),panel_pane:key.endsWith("#detail")?"detail":"list"};
   const heading = compact.option(value,st.page,"compact_header");
   const headerY = typeof heading?.title === "string" && y < area.y+area.h ? y : null;
   if (headerY !== null) {
@@ -1479,9 +1917,10 @@ export function drawValue(a: App, buf: OptimizedBuffer, area: Rect, key: string,
   if (detail.h < 2) return;
   const selected = a.selectedDetail(key, value);
   if (!selected) { st.detailFocus = false; a.listed.delete(`${key}#detail`); text(buf, detail.x, detail.y, "Select an item for details", p.color("dim")); return; }
-  const right=clean(selected.value.title_right ?? ""), rw=Math.min(detail.w,width(right));
+  const right=clean(selected.value.title_right ?? ""),badge=stack.declaredBadge(selected.value),rw=Math.min(detail.w,badge?width(badge.text)+2:width(right));
   text(buf, detail.x, detail.y, fit(clean(selected.value.title ?? "Details"), Math.max(0,detail.w-(rw?rw+2:0))), p.color("heading"), undefined, TextAttributes.BOLD);
-  if(rw) text(buf,detail.x+detail.w-rw,detail.y,fit(right,rw),p.color("badge_text"),p.color(selected.value.title_right_style ?? "surface"));
+  if(badge&&rw)paintStatus(a,buf,detail.x+detail.w-rw,detail.y,rw,badge);
+  else if(rw) text(buf,detail.x+detail.w-rw,detail.y,fit(right,rw),p.color("badge_text"),p.color(selected.value.title_right_style ?? "surface"));
   const dbody = { x: detail.x, y: detail.y + 1, w: detail.w, h: detail.h - 1 };
   drawValue(a, buf, dbody, `${key}#detail`, selected.value, focused && st.detailFocus);
   const dl = a.listed.get(`${key}#detail`);
@@ -1504,7 +1943,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   }
   const rows = rowsOf(value, st);
   const listed = { rows, hits: [] as RowHit[], area };
-  a.listed.set(key, listed);
+  a.listed.set(key, listed);a.rowSurfaces.set(key,new Map());
   if (!rows.length) {
     // The facet line stays, so a choice that leaves nothing (a facet with 0 items) can be undone with the mouse.
     y += y < bottom ? facetLine(a, buf, area, y, value, st) : 0;
@@ -1531,10 +1970,26 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   st.sel = Math.min(st.sel, rows.length - 1);
   if (!m.selectable(rows[st.sel].item)) { const j = rows.findIndex((r, i) => i >= st.sel && m.selectable(r.item)); st.sel = j >= 0 ? j : rows.findIndex((r) => m.selectable(r.item)); if (st.sel < 0) st.sel = 0; }
   const pinned = rows.filter((r) => r.pinned).length;
+  const heights=rows.map(r=>rowHeight(r,area.w,st.composers.get(r.id)));
+  const slices=new Map<number,{skip:number;take:number}>();
+  const fitTail=(width:number)=>{
+    if(!adaptive.isCompact(value)||!Number.isInteger(value.adaptive?.tail_rows)||!value.adaptive?.tail_group)return;
+    const group=value.adaptive.tail_group,budget=value.adaptive.tail_rows;
+    const eligible=rows.map((r,i)=>r.item.group===group&&adaptive.tailSafe(r.item)&&!r.pinned&&!r.bottom?i:-1).filter(i=>i>=0);
+    const natural=new Map(eligible.map(i=>[i,rowHeight(rows[i],width,st.composers.get(rows[i].id))]));
+    const total=[...natural.values()].reduce((a,b)=>a+b,0);
+    st.tailOffset=Math.min(st.tailOffset,Math.max(0,total-1));
+    const end=total-st.tailOffset,start=Math.max(0,end-budget);let at=0;
+    for(const i of eligible){const h=natural.get(i)!,from=Math.max(at,start),to=Math.min(at+h,end),take=Math.max(0,to-from);slices.set(i,{skip:Math.max(0,from-at),take});heights[i]=take;at+=h;}
+  };
+  fitTail(area.w);
   const line = (i: number, yy: number, limit: number, width = area.w) => {
-    const r = rows[i];
+    const r = rows[i],slice=slices.get(i);if(slice?.take===0)return 0;
+    if(slice)limit=Math.min(limit,yy+slice.take);
+    let surfaces=a.rowSurfaces.get(key);if(!surfaces){surfaces=new Map();a.rowSurfaces.set(key,surfaces);}
+    surfaces.set(r.id,{x:area.x,y:yy,w:width,h:rowHeight(r,width,st.composers.get(r.id))});
     const comp: [m.Composer, boolean] | null = m.kind(r.item) === "composer" ? [a.composerOf(st, r), focused && st.editing === r.id] : null;
-    return drawRow(a, buf, { x: area.x, y: yy, w: width, h: limit - yy }, r, focused && i === st.sel, st.chip, (x, w, chip, hy, column, visual) => listed.hits.push({ y: hy ?? yy, x, w, i, chip, column, visual }), comp);
+    return drawRow(a, buf, { x: area.x, y: yy, w: width, h: limit - yy }, r, focused && i === st.sel, st.chip, (x, w, chip, hy, column, visual, foldToggle) => listed.hits.push({ y: hy ?? yy, x, w, i, chip, column, visual,foldToggle }), comp,slice?.skip??0);
   };
   for (let i = 0; i < pinned && y < bottom; i++) y += line(i, y, bottom);
   const lineH = y < bottom ? facetLine(a, buf, area, y, value, st) : 0;
@@ -1590,7 +2045,6 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
     }
   }
   if ((pinned || lineH || header) && y < bottom) { text(buf, area.x, y, "─".repeat(area.w), p.color("border")); y += 1; }
-  const heights = rows.map((r) => rowHeight(r, area.w, st.composers.get(r.id)));
   // pin: "bottom" rows (feature pin): below the list, never scrolled, at most half of what is left.
   let end = rows.findIndex((r) => r.bottom);
   if (end < 0) end = rows.length;
@@ -1610,7 +2064,7 @@ function drawList(a: App, buf: OptimizedBuffer, area: Rect, key: string, value: 
   const visible = bottom - y;
   const scrollbar = heights.slice(pinned, end).reduce((n, h) => n + h, 0) > visible && area.w > 1;
   const listWidth = area.w - (scrollbar ? 1 : 0);
-  if (scrollbar) for (let i = pinned; i < end; i++) heights[i] = rowHeight(rows[i], listWidth, st.composers.get(rows[i].id));
+  if (scrollbar) {for (let i = pinned; i < end; i++) heights[i] = rowHeight(rows[i], listWidth, st.composers.get(rows[i].id));fitTail(listWidth);}
   if (following) {  // selection on a pinned row: keep the list at its end
     let top = end - pinned, used = 0;
     while (top > 0 && used + heights[pinned + top - 1] <= visible) { top--; used += heights[pinned + top]; }
@@ -1719,14 +2173,20 @@ const messageBody = (it: Json, w: number): m.Span[][] => {
   return it.format === "markdown" ? m.markdownLines(body, Math.max(1, w)) : wrapText(body, Math.max(1, w)).map((s) => [[s, ""]]);
 };
 
-type MessageLine = { spans: m.Span[]; part: "pad" | "top" | "title" | "body" | "bottom" };
+type MessageLine = { spans: m.Span[]; part: "pad" | "top" | "title" | "body" | "bottom" | "fold" };
+const folded=(it:Json,total:number)=>{
+  const count=m.fold(it),open=it._fold_open??it.expanded===true;
+  return {count:count!==null&&!open?Math.min(total,count):total,label:m.foldLabel(it,total,open)};
+};
+const foldHeight=(it:Json,total:number)=>{const f=folded(it,total);return f.count+(f.label?1:0);};
 /** One layout for height and drawing: card padding, title/frame, styled body, closing frame. */
 const messageLines = (it: Json, w: number): MessageLine[] => {
   const [card, framed] = m.messageLook(it, FEATURES);
   const inner = w - (card ? 2 : 0);
   const title = clean(it.title ?? it.text ?? "");
-  const body = messageBody(it, inner - (framed ? 2 : 0));
-  const lines: MessageLine[] = [{ spans: [[title, ""]], part: framed ? "top" : "title" }, ...body.map((spans): MessageLine => ({ spans, part: "body" }))];
+  const body = messageBody(it, inner - (framed ? 2 : 0)),f=folded(it,body.length);
+  const lines: MessageLine[] = [{ spans: [[title, ""]], part: framed ? "top" : "title" }, ...body.slice(0,f.count).map((spans): MessageLine => ({ spans, part: "body" }))];
+  if(f.label)lines.push({spans:[[f.label,""]],part:"fold"});
   if (framed) lines.push({ spans: [], part: "bottom" });
   return card ? [{ spans: [], part: "pad" }, ...lines, { spans: [], part: "pad" }] : lines;
 };
@@ -1764,8 +2224,8 @@ const rowHeight = (row: m.Row, w: number, c?: m.Composer) => {
   const r = spinnerRequested(row.item) ? { ...row, item: spinnerLabels(row.item, 0) } : row;
   return m.kind(r.item) === "composer" ? composerHeight(r.item, w, c)
     : m.kind(r.item) === "message" ? messageLines(r.item, w - r.depth * 2).length
-    : m.kind(r.item) === "text" && r.item.format === "markdown" ? Math.max(1, m.markdownLines(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length)
-    : m.kind(r.item) === "text" && r.item.wrap === true ? wrapText(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length
+    : m.kind(r.item) === "text" && r.item.format === "markdown" ? Math.max(1, foldHeight(r.item,m.markdownLines(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length))
+    : m.kind(r.item) === "text" && r.item.wrap === true ? foldHeight(r.item,wrapText(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length)
     : m.kind(r.item) === "separator" ? 1 : 1 + (typeof r.item.description === "string" && r.item.description ? 1 : 0);
 };
 
@@ -1774,6 +2234,12 @@ const clean2 = (s: any) => String(s ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, 
 /** Word-wrap a paragraph (feature `wrap`); newlines start new lines, long words break. */
 export function wrapText(text: string, w: number): string[] {
   return m.wrapPlainText(text, Math.max(1, w));
+}
+
+function compactComposerLayout(it:Json,width:number,c:m.Composer) {
+  const hint=Math.min(16,Math.max(0,Math.floor(width/2))),textWidth=Math.max(1,width-hint-3);
+  const layout=c.editor.layout(textWidth),editorRows=Math.min(Math.min(12,Math.max(1,it.rows??3)),layout.rows.length),rows=Math.max(2,editorRows);
+  return {hint,textWidth,layout,rows,editorRows};
 }
 
 /** A composer's control-line buttons: each control's choices (a select is one button), then Send. */
@@ -1790,6 +2256,10 @@ function composerButtons(row: Json): { arg: string; value?: Json; send?: boolean
 const composerHeight = (it: Json, width: number, c = new m.Composer(it)) => {
   // Measurement and painting must use the same pending declaration, including its rows cap.
   it = c.sending ?? it;
+  if(it._compact_composer) {
+    const rows=compactComposerLayout(it,width,c).rows;
+    return rows+(c.status()?1:0);
+  }
   return Math.min(Math.min(12, Math.max(1, Number.isInteger(it.rows) ? it.rows : 3)), c.editor.layout(Math.max(1, width - 2)).rows.length) + 3;
 };
 
@@ -1799,6 +2269,27 @@ function drawComposer(a: App, buf: OptimizedBuffer, r: Rect, it: Json, selected:
   const [c, focused] = comp ?? [new m.Composer(it), false];
   it = c.sending ?? it;
   const editing = focused && !c.blocked();
+  if(it._compact_composer) {
+    const {layout,rows,textWidth,hint,editorRows}=compactComposerLayout(it,r.w,c),height=Math.min(r.h,rows+(c.status()?1:0)),first=layout.firstVisible(editorRows);
+    if(r.w<12||r.h<rows){if(r.h>0)text(buf,r.x,r.y,fit("Zoom to edit · draft retained",r.w),p.color("warn"));return Math.max(0,height);}
+    buf.fillRect(r.x,r.y,r.w,rows,p.color("surface"));
+    const empty=c.editor.text.length===0;
+    for(let dy=0;dy<rows;dy++) {
+      const y=r.y+dy,shown=dy>=editorRows?"":empty&&dy===0?clean(it.placeholder??"Message"):layout.rows[first+dy]?.text??"";
+      text(buf,r.x+(dy===0?0:2),y,dy===0?"> ":"",p.color("dim"));
+      text(buf,r.x+2,y,draftFit(shown,textWidth),p.color(empty?"dim":"text"));
+      if(editing&&dy<editorRows&&layout.cursor[0]===first+dy) {
+        const cc=layout.cursor[1];let used=0;
+        const under=[...draftSegmenter.segment(shown)].find(({segment})=>{const at=used;used+=m.markdownWidth(segment);return at===(empty?0:cc);})?.segment??" ";
+        text(buf,r.x+2+Math.min(cc,textWidth-1),y,draftFit(under,Math.max(1,textWidth-cc))||" ",p.color("text"),undefined,TextAttributes.INVERSE);
+      }
+      if(dy<editorRows)hit(r.x+2,textWidth,undefined,y,undefined,first+dy);
+    }
+    const hints=editing?[it.submit==="C-Enter"?"Ctrl-Enter send":"Enter send",it.submit==="C-Enter"?"Enter line":"Alt-Enter line"]:["Enter to edit","Zoom for choices"];
+    hints.forEach((s,i)=>{if(i<rows)text(buf,r.x+r.w-hint,r.y+i,fit(s,hint),p.color("dim"));});
+    if(c.status()&&rows<height)text(buf,r.x,r.y+rows,fit(c.status()!,r.w),p.color("dim"));
+    return height;
+  }
   if (r.w < 2 || r.h <= 0) return 0;
   const height = Math.min(r.h, composerHeight(it, r.w, c));
   const rowsN = Math.min(Math.max(1, height - 3), Math.max(0, height - 1));
@@ -1867,7 +2358,7 @@ function labelStyle(p: Palette, item: Json, fallback: string | null): [RGBA, num
 }
 
 /** `hit(x, w, chip?, y?)` records a click target; `y` defaults to the row's first line (multi-line rows pass it). */
-export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number) => void, comp: [m.Composer, boolean] | null = null): number {
+export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selected: boolean, chipSel: number, hit: (x: number, w: number, chip?: number, y?: number, column?: number, visual?: number,foldToggle?:boolean) => void, comp: [m.Composer, boolean] | null = null, skipLines = 0): number {
   if (spinnerRequested(row.item)) {
     row = { ...row, item: spinnerLabels(row.item, a.spinner?.frame ?? 0) };
     if (a.spinner) buf = a.spinner.buffer(buf, true, r);
@@ -1890,10 +2381,11 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     const bg = card ? p.background("card") : undefined;
     const w = Math.max(0, r.w - indent - (card ? 2 : 0));
     const x0 = x + (card ? 1 : 0);
-    lines.slice(0, r.h).forEach(({ spans, part }, j) => {
+    lines.slice(skipLines, skipLines+r.h).forEach(({ spans, part }, j) => {
       if (bg) buf.fillRect(r.x, r.y + j, r.w, 1, bg);
       const y = r.y + j;
       if (part === "pad") return;
+      if(part==="fold") {text(buf,x0,y,fit(spans[0][0],w),p.color("control"),bg);hit(r.x,r.w,undefined,y,undefined,undefined,true);return;}
       if (part === "top" || part === "bottom") {
         const label = part === "top" ? `┏━ ${spans[0][0]} ` : "┗";
         text(buf, x0, y, fit(label + "━".repeat(Math.max(0, w - width(label))), w), frame, bg,
@@ -1913,30 +2405,33 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     const layout = textLayout(row, r.w);
     x = r.x + layout.indent + layout.marker;
     const lines = m.markdownLines(clean2(it.text), Math.max(1, layout.width));
-    const base = p.style(it.style ?? null);
+    const f=folded(it,lines.length),base = p.style(it.style ?? null);
     const inverse = selected && !p.maybe("selection");
-    lines.slice(0, r.h).forEach((l, j) => {
+    lines.slice(skipLines, Math.min(f.count,skipLines+r.h)).forEach((l, j) => {
       if (selected) buf.fillRect(r.x, r.y + j, r.w, 1, p.maybe("selection") ?? p.bg);
       drawMarkdownLine(buf, x, r.y + j, Math.max(0, end - x), l, p, base, undefined, inverse,
         selected && !inverse ? p.maybe("selection_text") ?? undefined : undefined);
     });
     if (layout.marker) text(buf, r.x + layout.indent, r.y, row.expanded ? "▾ " : "▸ ", p.color("control"));
+    if(f.label&&f.count<r.h){text(buf,x,r.y+f.count,fit(f.label,Math.max(0,end-x)),p.color("control"));hit(r.x,r.w,undefined,r.y+f.count,undefined,undefined,true);}
     hit(r.x, r.w);
-    return Math.min(lines.length, Math.max(1, r.h));
+    return Math.min(f.count+(f.label?1:0), Math.max(1, r.h));
   }
   if (k === "text" && it.wrap === true) {
     const layout = textLayout(row, r.w);
     x = r.x + layout.indent + layout.marker;
     const lines = wrapText(clean2(it.text), Math.max(1, layout.width));
+    const f=folded(it,lines.length);
     const [fg, attr] = labelStyle(p, it, "muted");
-    lines.slice(0, r.h).forEach((l, j) => {
+    lines.slice(skipLines, Math.min(f.count,skipLines+r.h)).forEach((l, j) => {
       if (selected) buf.fillRect(r.x, r.y + j, r.w, 1, p.maybe("selection") ?? p.bg);
       const inverse = selected && !p.maybe("selection");
       text(buf, x, r.y + j, l, selected && !inverse ? p.maybe("selection_text") ?? fg : fg, undefined, inverse ? attr | TextAttributes.INVERSE : attr);
     });
     if (layout.marker) text(buf, r.x + layout.indent, r.y, row.expanded ? "▾ " : "▸ ", p.color("control"));
+    if(f.label&&f.count<r.h){text(buf,x,r.y+f.count,fit(f.label,Math.max(0,end-x)),p.color("control"));hit(r.x,r.w,undefined,r.y+f.count,undefined,undefined,true);}
     hit(r.x, r.w);
-    return Math.min(lines.length, Math.max(1, r.h));
+    return Math.min(f.count+(f.label?1:0), Math.max(1, r.h));
   }
   if (k === "chips") {
     (Array.isArray(it.chips) ? it.chips : []).forEach((c: Json, j: number) => {
@@ -1951,6 +2446,7 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     });
     return 1;
   }
+  if(skipLines>0&&k==="text"&&typeof it.description==="string") {text(buf,r.x+indent+2,r.y,fit(clean(it.description),Math.max(0,r.w-indent-2)),p.color("dim"));hit(r.x,r.w);return 1;}
   let [fg, attr] = labelStyle(p, it, it.disabled ? "dim" : k === "text" ? "muted" : null);
   let bg: RGBA | undefined;
   if (selected) {

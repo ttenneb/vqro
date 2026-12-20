@@ -3,6 +3,7 @@
 import { expect, mock, test } from "bun:test";
 import { join } from "path";
 import * as m from "./model";
+import "./stack.test";
 
 const dir = join(import.meta.dir, "../../../../tests/fixtures/client");
 const fixture = async (name: string) => JSON.parse(await Bun.file(join(dir, name)).text());
@@ -279,6 +280,8 @@ const attributes = { NONE: 0, BOLD: 1, INVERSE: 2, UNDERLINE: 4, ITALIC: 8 };
 function mockRenderer() {
   mock.module("@opentui/core", () => ({
     Renderable: class {}, EmbeddedTerminalRenderable: class {}, TextAttributes: attributes,
+    BorderChars:{single:{bottomLeft:"└",bottomRight:"┘"}},
+
     RGBA: {
       fromIndex: (n: number) => `index:${n}`, fromHex: (s: string) => `hex:${s}`,
       defaultForeground: () => "foreground", defaultBackground: () => "background",
@@ -352,6 +355,180 @@ test("compact popup f reaches each facet without new shortcuts", async () => {
   const pick=a.overlay.items[1];a.closeOverlay();a.clientCommand(pick.command,pick.args,context);
   expect(a.state("@popup").facets.category).toBe("Agents");
   a.panelKey("@popup","test","s",ctx);expect(a.state("@popup").sel).toBe(1);
+});
+
+test("Stack renders real simultaneous child viewports and title-only collapse", async () => {
+  mockRenderer();
+  const {App,Screen}=await import("./app"); const screen=new Screen({} as any,{});
+  const app=new App({requestRender(){}} as any,screen,"unused");screen.app=app;
+  app.ws.entries.set("workspace/active",{layout:"main"});
+  const root={presentation:"stack",id:"helpers",title:"Helpers",tabs:[
+    {id:"a",title:"Shell",size:{cells:4},node:{view:"term"}},
+    {id:"b",title:"Agent",size:{cells:6},node:{view:"agent"}},
+    {id:"c",title:"Settings",expanded:false,node:{view:"settings"}}]};
+  app.ws.entries.set("layout/main",root);
+  const writes:any[]=[],out:any[]=[];const buf={drawText(s:string,x:number,y:number){writes.push({s,x,y});},fillRect(){}};
+  (screen as any).walk(buf,root,{x:0,y:0,w:40,h:25},[],out);
+  expect(out.filter(l=>l.inner.h>0).map(l=>[l.view,l.inner.y,l.inner.h])).toEqual([["term",3,4],["agent",10,6]]);
+  expect(writes.find(w=>w.s==="└")?.y).toBe(7);
+  expect(writes.some(w=>w.s.includes("Settings"))).toBe(true);
+  expect(writes.some(w=>w.s.includes("─"))).toBe(false);
+});
+
+test("Stack occurrence drafts survive collapse/reorder and retire only on declared removal",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{});
+  const a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  a.ws.entries.set("workspace/active",{layout:"main"});
+  const child=(id:string)=>({id,title:id,size:{cells:8},node:{view:"shared"}});
+  let root={presentation:"stack",id:"leaf",title:"Helpers",tabs:[child("leaf"),child("b")]};
+  a.ws.entries.set("view/shared",{kind:"panel",items:[{id:"draft",type:"composer",command:"send",autofocus:true,pin:"bottom"}]});
+  const buf={drawText(){},fillRect(){}},draw=()=>{a.ws.entries.set("layout/main",root);const out:any[]=[];(screen as any).walk(buf,root,{x:0,y:0,w:40,h:24},[],out);a.leaves=out;};
+  draw();const first=a.keyOf(a.leaves[0]),second=a.keyOf(a.leaves[1]);expect(first).not.toBe(second);
+  a.composerCommand({panel:first,row:"draft",action:"focus"},{});a.state(first).composers.get("draft")!.editor.insert("first draft");
+  a.composerCommand({panel:second,row:"draft",action:"focus"},{});a.state(second).composers.get("draft")!.editor.insert("second draft");
+  a.composerCommand({panel:"shared",action:"focus"},{});expect(a.overlay?.kind).toBe("menu");a.overlay=null;
+  a.clientCommand("client.stack",{action:"collapse",stack_id:"leaf",entry_id:"leaf"},{});draw();
+  expect(a.leaves[0].inner.h).toBe(0);expect(a.reconcileComposers()).toBe(null);
+  expect(a.state(first).composers.get("draft")!.editor.string()).toBe("first draft");
+  root={...root,tabs:[root.tabs[1],root.tabs[0]]};draw();
+  expect(a.keyOf(a.leaves[1])).toBe(first);expect(a.declaredOccurrenceView(first)).toBe("shared");
+  root={...root,tabs:[root.tabs[0]]};a.ws.entries.set("layout/main",root);a.reconcileStackDeclarations();
+  expect(a.reconcileComposers()).toContain("draft");expect(a.pstate.has(first)).toBe(false);
+  expect(a.state(second).composers.get("draft")!.editor.string()).toBe("second draft");
+});
+
+test("Stack whole-row hover/drag preview cancels or makes one version-fenced body write",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{});
+  const a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.versions.set("layout/main",9);
+  const root={presentation:"stack",id:"s",title:"Stack",future:"keep",tabs:[{id:"a",title:"A",size:{cells:8},min_rows:4,node:{view:"p"},future:123}]};
+  a.ws.entries.set("layout/main",root);a.ws.entries.set("view/p",{kind:"panel",items:[]});
+  const writes:any[]=[],calls:any[]=[],buf={drawText(s:string,x:number,y:number,fg:any){writes.push({s,x,y,fg});},fillRect(){}};
+  a.peer={call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
+  const draw=()=>{a.stackHandles=[];a.hits=[];writes.length=0;const out:any[]=[];(screen as any).walk(buf,root,{x:0,y:0,w:40,h:24},[],out);a.leaves=out;};
+  const mouse=(type:string,y:number)=>a.onMouse({type,button:0,x:20,y,modifiers:{}} as any);
+  draw();const y=a.stackHandles[0].rect.y;
+  mouse("move",y);draw();expect(writes.some(w=>w.s==="drag to resize")).toBe(true);expect(calls.length).toBe(0);
+  mouse("move",y-1);draw();expect(writes.some(w=>w.s==="drag to resize")).toBe(false);
+  mouse("down",y);mouse("drag",y+4);draw();expect(a.stackDrag?.preview).toBe(12);expect(calls.length).toBe(0);
+  a.onKey({name:"escape",sequence:"\u001b",ctrl:false,meta:false,shift:false} as any);expect(a.stackDrag).toBe(null);expect(calls.length).toBe(0);
+  draw();mouse("down",y);mouse("drag",y+3);await a.finishStackResize();
+  expect(calls.length).toBe(1);expect(calls[0][0]).toBe("workspace.apply");
+  expect(calls[0][1].ops[0].expect).toBe(9);expect(calls[0][1].ops[0].value.tabs[0].size).toEqual({cells:11});
+  expect(calls[0][1].ops[0].value.tabs[0].future).toBe(123);expect(root.tabs[0].size.cells).toBe(8);
+  draw();mouse("down",y);mouse("drag",y+2);a.peer={call:async()=>{calls.push("refused");throw Error("conflict");}} as any;
+  await a.finishStackResize();expect(calls.length).toBe(2);expect(a.message).toContain("not retried");
+});
+
+test("compact tails fit rendered lines locally while ordinary source scrolling remains available",async()=>{
+  mockRenderer();const {App,drawValue}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
+  const value={adaptive:{below_rows:30,tail_rows:3,tail_group:"out"},items:[{id:"output",type:"text",wrap:true,group:"out",text:"one\ntwo\nthree\nfour\nfive\nsix"},{id:"warning",type:"text",text:"Warning retained",style:"warn",essential:true}]};
+  const writes:string[]=[],buf={drawText(s:string){writes.push(s);},fillRect(){}};
+  const draw=()=>{writes.length=0;drawValue(a,buf as any,{x:0,y:0,w:40,h:20},"p",value,false);};
+  draw();expect(writes).toContain("four");expect(writes).toContain("six");expect(writes).not.toContain("one");expect(writes).toContain("Warning retained");
+  a.state("p").tailOffset=3;a.state("p").manual=true;draw();expect(writes).toContain("one");expect(writes).toContain("three");expect(writes).not.toContain("six");
+  expect(value.items[0].text).toBe("one\ntwo\nthree\nfour\nfive\nsix");
+});
+
+test("agent title_right colours only the same dot in a Stack title",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  a.ws.entries.set("view/p",{kind:"panel",title_right:"● requires action",title_right_style:"warn",items:[]});
+  const root={presentation:"stack",id:"s",title:"Helpers",tabs:[{id:"a",title:"plain-name",expanded:false,node:{view:"p"}}]};
+  const writes:any[]=[],buf={drawText(s:string,x:number,y:number,fg:any,bg:any,attr:number){writes.push({s,x,y,fg,bg,attr});},fillRect(){}};
+  (screen as any).walk(buf,root,{x:0,y:0,w:48,h:12},[],[]);
+  expect(writes.find(w=>w.s==="●")?.fg).toEqual(a.pal.color("warn"));
+  expect(writes.find(w=>w.s==="plain-name")?.fg).toEqual(a.pal.color("text"));
+  const status=writes.find(w=>w.s.includes("requires action"));expect(status.fg).toEqual(a.pal.color("dim"));expect(status.bg).toBeUndefined();
+});
+
+test("qualified occurrence selectors route focus/zoom and profile settings without a first-view guess",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const f=(await fixture("stack.json")).presentation;
+  const container=(id:string,key:string)=>({presentation:"stack",id,title:id,profiles:{example:key},tabs:[{id:"same",title:"entry-name",size:{cells:20},node:{view:"shared"}}]});
+  const root={split:"h",children:[container("a","doc/profile/a"),container("b","doc/profile/b")]};
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/shared",{kind:"panel",...f.panel});
+  for(const [key,value] of Object.entries(f.records))a.ws.entries.set(key,value);
+  const out:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:160,h:26},[],out);a.leaves=out;
+  const selector={entries:[{stack_id:"b",stack_entry_id:"same"}],view:"shared"};
+  expect(a.ctxLeaf(1).occurrence).toEqual(selector);expect(a.stackContext("a").occurrence).toBe(null);
+  expect(a.stackContext("a","same").occurrence.entries[0].stack_id).toBe("a");
+  expect(a.effectiveValue(a.keyOf(out[0]),"shared").items.map((r:any)=>r.text)).toContain("Full tool output");
+  expect(a.effectiveValue(a.keyOf(out[1]),"shared").items.map((r:any)=>r.text)).toContain("Tool summary");
+  a.clientCommand("client.focus",{occurrence:selector},{});expect(a.focus).toBe(1);
+  a.clientCommand("client.zoom",{occurrence:selector},{});expect(a.zoomed).toBe(a.keyOf(out[1]));
+  a.zoomed=null;a.clientCommand("client.focus",{view:"shared"},{});expect(a.overlay?.kind).toBe("menu");a.overlay=null;
+  a.peer={call:async()=>({client:{focus:{occurrence:selector}}})} as any;await a.run("focus.same",{},{});
+  a.leaves.reverse();a.settleFocus();expect(a.focus).toBe(0);expect(a.leaves[a.focus].stackId).toBe("b");
+});
+
+test("numeric fold keeps retained text/message content and only hint clicks toggle",async()=>{
+  mockRenderer();const {App,Screen,drawValue}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const value={items:[{id:"t",type:"text",wrap:true,fold:1,text:"one\ntwo\nthree"},{id:"m",type:"message",look:"plain",title:"Sender",body:"alpha\nbeta\ngamma",fold:1}]};
+  a.ws.entries.set("view/p",{kind:"panel",...value});const writes:string[]=[],buf={drawText(s:string){writes.push(s);},fillRect(){}};
+  const draw=()=>{writes.length=0;drawValue(a,buf as any,{x:0,y:0,w:40,h:20},"p",value,true);};
+  draw();expect(writes).toContain("one");expect(writes).not.toContain("two");expect(writes.filter(s=>s==="▸ 2 more lines").length).toBe(2);
+  const body=a.listed.get("p")!.hits.find(h=>h.i===0&&!h.foldToggle)!;
+  (screen as any).click("p","p",{button:0,x:body.x,y:body.y},{});expect(a.state("p").open.t).toBeUndefined();
+  const hint=a.listed.get("p")!.hits.find(h=>h.i===0&&h.foldToggle)!;
+  (screen as any).click("p","p",{button:0,x:hint.x,y:hint.y},{});draw();expect(writes).toContain("two");expect(writes).toContain("▾ less");
+  a.valueKey("p",value,"Left",{});draw();expect(writes).not.toContain("two");expect(value.items[0].text).toBe("one\ntwo\nthree");
+});
+
+test("shared input event sequences drive the real Stack guard and ordered input path",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");
+  for(const sequence of (await fixture("stack.json")).input_sequences) {
+    const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+    const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"e",title:"Terminal",size:{cells:6},node:{view:"t"}}]};
+    a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/t",{kind:"terminal",resource:"r"});a.ws.resources.set("r",{state:"live",available:true});
+    const draw=()=>{a.stackHandles=[];a.hits=[];const out:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:40,h:14},[],out);a.leaves=out;};draw();
+    const key=a.keyOf(a.leaves[0]);let forwarded=0;
+    a.peer={closed:false,call:async(method:string)=>{if(method==="stream.input")forwarded++;return {};},tell(){}} as any;
+    const term:any={view:key,resource:"r",stream:99,generation:0,attaching:false,resizing:false,inputBlocked:null,size:[40,6],host:{visible:true},queue:Promise.resolve(),r:{getScroll:()=>({offset:0}),encodeKey:()=>new Uint8Array([120]),encodePaste:(b:Uint8Array)=>b,forwardMouse:(e:any)=>{(a.terminals as any).send(term,new Uint8Array([109]),false);e.preventDefault();}}};
+    (a.terminals as any).terms.set(key,term);
+    const mouse=(type:string,handle=false)=>{const leaf=a.leaves[0],row=a.stackHandles[0]?.rect;const event:any={type,button:0,x:20,y:handle?row.y:leaf.inner.y+1,modifiers:{},defaultPrevented:false,preventDefault(){this.defaultPrevented=true;}};a.onMouse(event);};
+    for(const e of sequence.events) {
+      if(e.visible!==undefined) {
+        if(e.visible){if(e.event==="repaint"||e.event==="zoom-same-occurrence")draw();}
+        else a.leaves[0].clip={x:0,y:e.fits?3:2,w:40,h:e.fits?10:3};
+      }
+      switch(e.event) {
+        case "key":a.onKey({name:"x",sequence:"x",ctrl:false,meta:false,shift:false} as any);break;
+        case "paste":a.onPaste({bytes:new TextEncoder().encode("paste")} as any);break;
+        case "mouse-press":mouse("down");break;
+        case "mouse-motion":mouse("drag");break;
+        case "mouse-release":mouse("up");break;
+        case "outer-scroll":a.clientCommand("client.stack",{action:"scroll",stack_id:"s",by:3},{});break;
+        case "collapse":a.clientCommand("client.stack",{action:"collapse",stack_id:"s",entry_id:"e"},{});if(e.expected!=="prevent-transition")draw();break;
+        case "handle-drag":mouse("down",true);break;
+        case "window-resize":a.recheckCapture();break;
+        case "enter-body":a.clientCommand("client.stack",{action:"enter",stack_id:"s",entry_id:"e"},{});break;
+        case "zoom-same-occurrence":a.clientCommand("client.zoom",{enabled:true,occurrence:{entries:[{stack_id:"s",stack_entry_id:"e"}],view:"t"}},{});break;
+        case "repaint":draw();break;
+      }
+      await term.queue;
+      expect(forwarded,`${sequence.name}: ${e.event}`).toBe(e.forwarded);
+      if(e.expected==="prevent-transition"){expect(a.message).toContain("Finish captured");expect(a.stackDrag).toBe(null);}
+      if(e.expected==="cancel-capture-locally-notice"){expect((a as any).mouseOwner).toBe(null);expect(a.message).toContain("capture ended locally");}
+      if(e.expected==="focus-title-retain-draft")expect(a.titleFocus).not.toBe(null);
+    }
+  }
+});
+
+test("shared occurrence contexts, reply ordering, structural menus and legacy fallback",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const f=await fixture("stack-occurrence.json"),buf={drawText(){},fillRect(){}};
+  const draw=(tree:any,name="main",version=7)=>{a.ws.entries.set("workspace/active",{layout:name});a.ws.entries.set(`layout/${name}`,tree);a.ws.versions.set(`layout/${name}`,version);a.stacks.clear();const out:any[]=[];(screen as any).walk(buf,tree,{x:0,y:0,w:80,h:24},[],out);a.leaves=out;};
+  a.ws.entries.set("view/a",{kind:"panel",title:"Ignored view title",items:[]});draw(f.tree);
+  for(let i=0;i<f.contexts.length;i++){const ctx=a.ctxLeaf(i);for(const [key,value] of Object.entries(f.contexts[i].expected))expect(ctx[key],key).toEqual(value);}
+  for(const m of f.menu_contexts.slice(0,2)){const ctx=a.stackContext(m.context.stack_id,m.context.stack_entry_id);for(const [key,value] of Object.entries(m.context))expect(ctx[key],`${m.where}.${key}`).toEqual(value);}
+  a.peer={call:async()=>({client:f.replies[0].client})} as any;await a.run("navigate",{},{});a.settleNavigation();expect(a.pendingFocus).not.toBe(null);draw(f.tree);a.settleNavigation();expect(a.leaves[a.focus].stackId).toBe("B");
+  for(const reply of f.replies.slice(1)){a.peer={call:async()=>({client:reply.client})} as any;await a.run("navigate",{},{});a.settleNavigation();expect(a.zoomed!==null).toBe(reply.client.zoom.enabled);}
+  draw(f.nested.tree,"nested",9);const m=f.menu_contexts[2],ctx=a.stackContext(m.context.stack_id,m.context.stack_entry_id);for(const [key,value] of Object.entries(m.context))expect(ctx[key],key).toEqual(value);
+  for(const c of f.legacy_fallback) {
+    const legacy=c.tree.presentation==="stack"?{...c.tree,presentation:undefined}:c.tree,out:any[]=[];
+    (screen as any).walk(buf,legacy,{x:0,y:0,w:80,h:24},[],out);
+    expect(out.map(l=>l.view),c.name).toEqual([c.expected_view]);expect(out[0].path,c.name).toEqual(c.expected_path);expect(legacy.tabs.length).toBe(c.expected_tab_count);expect(legacy.tabs).toBe(c.tree.tabs);
+  }
 });
 
 test("split renderer applies fixed-cell geometry on both axes", async () => {
@@ -983,6 +1160,17 @@ test("crowded message statuses never hide the composer controls in a short pane"
   (screen as any).pane({drawText(text:string) {painted.push(text);},fillRect() {}},leaf,0);
   expect(painted.some(text=>text.includes("Message human"))).toBe(true);
   expect(painted.some(text=>text.includes("Send"))).toBe(true);
+});
+
+test("Stack clipping preserves native buffer API and keeps hidden spinners asleep",async()=>{
+  const {Spinner,FRAMES}=await import("./spinner");let scheduled=0;
+  const spinner=new Spinner(()=>{},((()=>{scheduled++;return 1;}) as any),(()=>{}) as any);
+  const calls:string[]=[],base={drawText(..._args:any[]){},fillRect(..._args:any[]){},pushScissorRect(..._args:any[]){calls.push("push");},popScissorRect(){calls.push("pop");},extra(){return this===base;}};
+  spinner.begin(40,20);const buf=spinner.buffer(base);expect(buf.extra()).toBe(true);
+  buf.pushScissorRect(0,5,40,5);const marked=spinner.buffer(buf,true,{x:0,y:0,w:40,h:20});
+  marked.drawText(FRAMES[0],0,1);spinner.finish();expect(scheduled).toBe(0);
+  marked.drawText(FRAMES[0],0,5);spinner.finish();expect(scheduled).toBe(1);
+  buf.popScissorRect();expect(calls).toEqual(["push","pop"]);expect(spinner.points).toEqual([[0,5]]);
 });
 
 test("spinner tick is client-local and armed only for painted, uncovered glyphs", async () => {

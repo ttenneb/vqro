@@ -12,7 +12,7 @@ client.
 - `src/model.ts`: the client model, a third independent implementation (after Rust and Python) checked against
   `tests/fixtures/client/*.json` (`bun test`; `scripts/check.sh` step `opentui-model`).
 - `src/rpc.ts`: LF JSON-RPC over the core's local endpoint; deadlines, nothing resent.
-- `src/app.ts`: layout (splits, tabs), panels (pages, tree, toolbar, chips, select/options, prompts, wrap, follow,
+- `src/app.ts`: layout (splits, tabs, Stack occurrences), panels (pages, tree, toolbar, chips, select/options, prompts, wrap, follow,
   element and view-kind fallbacks), menus, palette, prefix menu with recovery, the safe-mode chooser, reply hints,
   `ui.notify`, themes and icon sets (ignored in safe mode), reconnect after a core restart. Drawn on OpenTUI's
   buffer by two layers: the screen, and menus/popups above terminal panes.
@@ -20,6 +20,16 @@ client.
   ordered `stream.input` (64 KiB chunks, 4 MiB paste limit, `overloaded` retried, nothing resent), keys encoded in
   the program's own keyboard mode, bracketed paste, `stream.resize`, fresh emulator and reattach after a gap.
   Query responses from the emulator are dropped: viewers never answer terminal queries.
+- `src/stack.ts` and `src/adaptive.ts`: wide Stack geometry, stable qualified occurrence selectors, local presentation
+  profiles and size adaptation. Expanded children use ordinary panel/terminal renderers with clipped logical viewports;
+  collapsing and outer scrolling retain drafts and ordered terminal streams. The whole corner row resizes a body through
+  one version-fenced write; preview/Escape and navigation never replay input. Numeric `fold` uses the ordinary disclosure
+  row (unknown `fold_style` values, including the optional inline style, fall back to that presentation).
+
+`bun tests/stack-renderer.ts` runs the native renderer qualification with an in-memory RPC recorder, a canned terminal
+stream and synthetic panels/composer. It uses no core, provider, credentials or sessions. Model tests consume the shared
+`stack.json` and `stack-occurrence.json` fixtures, including input sequences, profiles and legacy tabs fallback. These
+checks are not joined visual/performance acceptance or a claim that the optional Stack contract is stable.
 
 Versions (2026-11-19): Bun 1.4.2 (already user-local at `~/.local/bin/bun`), `@opentui/core` 0.9.5 (MIT; its
 Linux native library also contains FFmpeg, LGPL-2.1-or-later), TypeScript 7.0.2 and `@types/bun` 1.4.5 for

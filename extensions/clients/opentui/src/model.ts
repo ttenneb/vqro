@@ -109,7 +109,7 @@ export const selectable = (item: Json): boolean =>
 /** `fold: N` on a text row or message block (feature fold): its first N lines show until unfolded. */
 export function fold(item: Json): number | null {
   if (!["text", "message"].includes(kind(item)) || !Number.isInteger(item.fold) || item.fold < 0) return null;
-  return Math.min(Math.max(item.fold, 1), 10000);
+  return Math.min(Math.max(item.fold, 1), 65535);
 }
 
 export function foldLabel(item: Json, total: number, open: boolean): string | null {
