@@ -94,8 +94,10 @@ then inherited pipes are abandoned without signalling unowned descendants. Stdou
 U+2028/U+2029 and UTF-8 split across reads. Malformed records within the bound fail the connection.
 Oversized records are discarded through LF without retaining/parsing the remaining payload; a
 `native_record_omitted` event gives the byte count and limit and produces a transcript warning. Activity becomes
-unknown and facts/transcript are marked incomplete, never synthetically settled. An omitted response reaches
-its caller's existing unknown-outcome deadline; size alone never terminates Pi. EOF before LF is still truncation.
+unknown and facts/transcript are marked incomplete, never synthetically settled. An omitted response (or
+unclassifiable envelope) resolves retained requests as indeterminate and releases prompt preflight, never by
+guessing a response id or fabricating an ACK. Known non-response envelopes leave pending calls alone.
+Size alone never terminates Pi. EOF before LF is still truncation.
 Stdin records serialize under a lock and honor `drain()` backpressure. A drain
 timeout fails the write side closed: repeated deadlines cannot accumulate an unbounded transport buffer.
 Journal overflow evicts old events with an explicit cursor gap, but current facts continue to update.

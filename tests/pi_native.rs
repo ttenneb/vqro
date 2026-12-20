@@ -99,16 +99,22 @@ async fn oversized_agent_end_and_other_frames_do_not_kill_pi() {
         assert!(native.call(&format!("oversized_{frame}"),json!({}),Duration::from_secs(2)).await.unwrap().success);
         assert!(native.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap().success);
     }
-    // An omitted reply is not a fabricated rejection or success; existing deadline reports unknown.
-    let error=native.call("oversized_response",json!({}),Duration::from_millis(250)).await.unwrap_err();
-    assert!(error.may_have_acted);
-    assert!(native.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap().success);
+    // Exercise retained submit(), not just timeout-protected call(): the read barrier
+    // must retire an omitted response even if no caller is enforcing a reply deadline.
+    for command in ["oversized_response","oversized_unclassified_response"] {
+        let mut ticket=native.submit(command,json!({}),Instant::now()+Duration::from_secs(2)).unwrap();
+        let error=tokio::time::timeout(Duration::from_secs(2),ticket.reply()).await
+            .expect("omitted response must resolve the retained Ticket").unwrap_err();
+        assert!(error.may_have_acted);assert_eq!(error.kind,"incomplete");
+        assert_eq!(native.pending(),0,"an omitted response must not strand a retained Ticket");
+        assert!(native.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap().success);
+    }
     for bytes in [MAX_RECORD,MAX_RECORD+1] {
         assert!(native.call("boundary",json!({"bytes":bytes}),Duration::from_secs(2)).await.unwrap().success);
     }
     let rows=events.lock().unwrap();
     assert_eq!(rows.iter().filter(|e|matches!(e,Event::Record(r) if r["type"]=="boundary_event")).count(),1);
-    assert_eq!(rows.iter().filter(|e|matches!(e,Event::Record(r) if r["type"]=="native_record_omitted")).count(),7);
+    assert_eq!(rows.iter().filter(|e|matches!(e,Event::Record(r) if r["type"]=="native_record_omitted")).count(),8);
     assert!(rows.iter().any(|e|matches!(e,Event::Record(r) if r["type"]=="native_record_omitted" && r["bytes"]==MAX_RECORD+1)));
     assert!(!rows.iter().any(|e|matches!(e,Event::ProtocolError(_))));drop(rows);
     native.stop();native.exited().await;

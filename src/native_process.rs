@@ -74,6 +74,10 @@ impl WriteToken {
     pub fn write_begun(&self) -> bool { matches!(self.phase.load(Ordering::SeqCst),WRITING|WRITTEN|REPLIED) }
 }
 
+/// Adapter-owned loss observation; a missing/ambiguous reply envelope retires retained
+/// requests as unknown rather than leaving detached Tickets and admission guards waiting forever.
+pub struct RecordOmission { pub record:Value, pub may_be_reply:bool }
+
 /// A native runtime's request/reply envelope, without process or admission policy.
 /// Unknown reply ids are still observed, never attached to a different request.
 pub trait Codec: Send + Sync {
@@ -83,9 +87,10 @@ pub trait Codec: Send + Sync {
     fn reply(&self, record: &Value, command: &str) -> Result<Reply, String>;
     /// Opt-in lossy observation for an oversized frame. The reader retains at most MAX_RECORD,
     /// drains to LF without parsing the discarded JSON, then emits this adapter-owned notice.
-    /// No reply is fabricated: any affected pending call keeps its existing unknown-outcome deadline.
-    /// Other runtimes retain the strict default. Never include discarded native data in the notice.
-    fn oversized_record(&self, _bytes: u64) -> Option<Value> { None }
+    /// No reply is fabricated: may_be_reply retires all retained requests as unknown because
+    /// a matching id cannot be established. Other runtimes retain the strict default.
+    /// The bounded prefix is only for envelope classification, never guessing a reply id.
+    fn oversized_record(&self, _prefix: &[u8], _bytes: u64) -> Option<RecordOmission> { None }
 }
 
 /// Exclusive monotonic intervals for an opt-in native ticket. No request/output data retained.
@@ -165,11 +170,12 @@ mod timing_tests;
 mod admission_tests;
 
 impl Inner {
-    fn fail_pending(&self, message: &str) {
+    fn fail_pending(&self, message: &str) { self.fail_pending_kind("unavailable",message); }
+    fn fail_pending_kind(&self, kind: &'static str, message: &str) {
         for (_, pending) in self.pending.lock().unwrap().drain() {
             let error = if revoke_unwritten(&pending.phase) {
-                Error::new("unavailable",message)
-            } else { Error::unknown("unavailable",message) };
+                Error::new(kind,message)
+            } else { Error::unknown(kind,message) };
             let _ = pending.result.send(Err(error));
         }
     }
@@ -442,8 +448,8 @@ async fn read_native(stdout: impl AsyncRead + Unpin, state: Arc<Inner>) {
                 let take = end.map(|at|at+1).unwrap_or(bytes.len());
                 record_bytes=record_bytes.saturating_add(take as u64);
                 if record_bytes>MAX_RECORD as u64 {
-                    if !oversized && state.codec.oversized_record(record_bytes).is_none() { return Err("native stdout record exceeds byte limit".into()); }
-                    oversized=true;line.clear();
+                    if !oversized && state.codec.oversized_record(&line,record_bytes).is_none() { return Err("native stdout record exceeds byte limit".into()); }
+                    oversized=true; // Keep only the already-bounded envelope prefix, never append payload.
                 } else { line.extend_from_slice(&bytes[..take]); }
                 stdout.consume(take);
                 if end.is_some() { return Ok(true); }
@@ -461,8 +467,11 @@ async fn read_native(stdout: impl AsyncRead + Unpin, state: Arc<Inner>) {
         }
         if oversized {
             // Partial framing/count/discard state lives outside the cancellable read future above.
-            if let Some(record)=state.codec.oversized_record(record_bytes) { (state.observe)(Event::Record(record)); }
-            oversized=false;record_bytes=0;continue;
+            if let Some(omitted)=state.codec.oversized_record(&line,record_bytes) {
+                (state.observe)(Event::Record(omitted.record));
+                if omitted.may_be_reply { state.fail_pending_kind("incomplete","native reply unobserved after oversized record; outcome unknown, never resent"); }
+            }
+            oversized=false;record_bytes=0;line.clear();continue;
         }
         record_bytes=0;
         if line.iter().all(u8::is_ascii_whitespace) { line.clear(); continue; }

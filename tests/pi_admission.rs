@@ -51,6 +51,7 @@ for line in sys.stdin:
         elif row.get('message')=='gated':
             pending=True
             threading.Thread(target=released,args=(row,),daemon=True).start()
+        elif row.get('message')=='oversized-ack': response(row,{'text':'x'*1100000})
         elif row.get('message')=='broken': print('{broken',flush=True)
         else: response(row)
 "#;
@@ -137,6 +138,29 @@ async fn queued_admission_returns_before_ack_and_keeps_the_guard_until_evidence(
     assert!(receipts[0].1.as_ref().unwrap().success);
     drop(receipts);
     assert_eq!(f.prompts(),1,"late ACK must not replay input");
+    f.close().await;
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn omitted_prompt_ack_releases_queued_admission_as_unknown() {
+    let f=Fixture::new().await;f.idle().await;
+    let receipts=f.receipts.clone();let mut timing=vqro::send_timing::Trace::for_pi("omitted-ack",None);
+    let (done,completed)=tokio::sync::oneshot::channel();let done=Mutex::new(Some(done));
+    assert!(matches!(f.starts.start_queued_traced(json!({"message":"oversized-ack"}),
+        Instant::now()+Duration::from_secs(2),Arc::new(move|id,result|{
+            receipts.lock().unwrap().push((id,result));
+            if let Some(done)=done.lock().unwrap().take(){let _=done.send(());}
+        }),Box::new(||{}),&mut timing).await,Admission::Queued{..}));
+    // The receipt is the event barrier. An unclassified reply retires all retained
+    // requests, so do not race an unrelated metadata request into that conservative cut.
+    tokio::time::timeout(Duration::from_secs(2),completed).await.expect("omitted prompt ACK did not resolve").unwrap();
+    assert!(f.native.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap().success);
+    assert_eq!(f.native.pending(),0,"an omitted ACK must not leave an immortal Ticket");
+    f.fence().await;
+    assert!(f.starts.session_guard().is_ok());
+    let receipts=f.receipts.lock().unwrap();assert_eq!(receipts.len(),1);
+    let error=receipts[0].1.as_ref().unwrap_err();assert!(error.may_have_acted);assert_eq!(error.kind,"incomplete");drop(receipts);
+    assert!(f.signals.current().idle());assert_eq!(f.prompts(),1);assert!(f.native.alive());
     f.close().await;
 }
 

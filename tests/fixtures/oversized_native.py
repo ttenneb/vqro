@@ -31,6 +31,8 @@ for line in sys.stdin:
         emit({'type': 'agent_end', 'messages': messages, 'willRetry': False})
         emit({'type': 'agent_settled', 'aborted': False})
         data = {'commands': []}
+    elif kind == 'prompt' and command.get('message') == 'oversized-ack':
+        data = {'text': 'x' * 5000000}
     elif kind == 'boundary':
         record = {'type': 'boundary_event', 'text': ''}
         record['text'] = 'x' * (command['bytes'] - len(json.dumps(record).encode()) - 1)
@@ -45,10 +47,16 @@ for line in sys.stdin:
         elif frame == 'tool_execution_end':
             emit({'type': frame, 'toolCallId': 'fixture-tool', 'toolName': 'read', 'isError': False,
                   'result': {'content': [{'type': 'text', 'text': 'x' * 5000000}]}})
+        elif frame == 'unclassified_response':
+            # The type is after an unretainable value: do not guess which reply id was lost.
+            emit({'data': {'text': 'x' * 5000000}, 'type': 'response', 'id': command['id'],
+                  'command': kind, 'success': True})
         elif frame == 'response':
             data = {'text': 'x' * 5000000}
         else:
             emit({'type': frame, 'text': 'x' * 5000000})
-    emit({'type': 'response', 'id': command['id'], 'command': kind, 'success': True, 'data': data})
     if kind == 'get_commands' and '--exit-after-inventory' in sys.argv:
+        # EOF while this metadata request is outstanding is the exit barrier. An ACK
+        # followed by immediate exit races the bridge's optional follow-up writes.
         sys.exit(0)
+    emit({'type': 'response', 'id': command['id'], 'command': kind, 'success': True, 'data': data})

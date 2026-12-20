@@ -44,6 +44,37 @@ class Limits:
 DIALOGS = frozenset({"select", "confirm", "input", "editor"})
 NOTICES = frozenset({"notify", "setStatus", "setWidget", "setTitle", "set_editor_text"})
 EFFECTS = frozenset({"prompt", "steer", "follow_up", "abort", "clear_queue", "answer"})
+OMITTED_REPLY = 'native reply unobserved after oversized record; outcome unknown, never resent'
+
+
+def _envelope_type(prefix):
+    """Read only the bounded envelope type, never guess a matching response id."""
+    decoder = json.JSONDecoder()
+    text = prefix.decode('utf-8', errors='ignore')
+    position = 0
+    def whitespace(at):
+        while at < len(text) and text[at] in ' \t\r\n':
+            at += 1
+        return at
+    try:
+        position = whitespace(position)
+        if text[position] != '{':
+            return None
+        position = whitespace(position + 1)
+        while True:
+            key, position = decoder.raw_decode(text, position)
+            position = whitespace(position)
+            if not isinstance(key, str) or text[position] != ':':
+                return None
+            value, position = decoder.raw_decode(text, whitespace(position + 1))
+            if key == 'type':
+                return value if isinstance(value, str) else None
+            position = whitespace(position)
+            if text[position] != ',':
+                return None
+            position = whitespace(position + 1)
+    except (ValueError, IndexError, RecursionError):
+        return None
 
 
 class _ExitProtocol(asyncio.subprocess.SubprocessStreamProtocol):
@@ -299,7 +330,7 @@ class PiRpcClient:
             self._poke()
             result = await self.request("prompt", args, timeout=max(0.001, deadline - loop.time()))
             disposition = (result.get("data") or {}).get("disposition") if isinstance(result.get("data"), dict) else None
-            if result.get("outcome") == "rejected" or disposition in ("handled", "queued") or self._starts > starts:
+            if result.get("outcome") == "rejected" or result.get('reason') == OMITTED_REPLY or disposition in ("handled", "queued") or self._starts > starts:
                 return result  # nothing more to wait for
             # Started (or unknown): hold the gate, not the caller, until Pi shows agent_start.
             task = asyncio.create_task(self._confirm_start(starts))
@@ -416,6 +447,8 @@ class PiRpcClient:
     async def _read_stdout(self):
         wire = bytearray()
         size = 0
+        oversized = False
+        may_be_reply = True
         try:
             while True:
                 chunk = await self.process.stdout.read(8192)
@@ -431,13 +464,18 @@ class PiRpcClient:
                     if size <= self.limits.response_bytes:
                         wire.extend(chunk[offset:stop])
                     else:
+                        if not oversized:
+                            room = max(0, self.limits.response_bytes - len(wire))
+                            wire.extend(chunk[offset:offset + min(room, stop - offset)])
+                            may_be_reply = _envelope_type(wire) in (None, 'response')
+                            oversized = True
                         wire.clear()  # discard until LF, never allocate the rest of this frame
                     offset = stop
                     if end < 0:
                         continue
                     if size > self.limits.response_bytes:
                         self._record({'type': 'native_record_omitted', 'bytes': size,
-                                      'limit': self.limits.response_bytes})
+                                      'limit': self.limits.response_bytes, 'may_be_reply': may_be_reply})
                     else:
                         record = json.loads(wire, parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
                         if not isinstance(record, dict) or not isinstance(record.get('type'), str):
@@ -445,6 +483,8 @@ class PiRpcClient:
                         self._record(record)
                     wire.clear()
                     size = 0
+                    oversized = False
+                    may_be_reply = True
         except (ValueError, UnicodeError, RecursionError) as error:
             self._disconnect(f"protocol error: {error}")
             self._signal_child()
@@ -482,6 +522,10 @@ class PiRpcClient:
             # No synthetic settlement, success, failure, dialog answer or native reply.
             self._facts['run'] = {'active': None, 'settled': None, 'aborted': None}
             self._facts['incomplete'] = ['native', 'items', 'queues', 'requests']
+            if record.get('may_be_reply', True):
+                for ident, (_, future) in self._waiting.items():
+                    if not future.done():
+                        future.set_result({'outcome': 'indeterminate', 'id': ident, 'reason': OMITTED_REPLY})
         elif kind == "agent_start":
             self._starts += 1
             # Pi has proved the start: preflight is over even if the prompt ACK arrived first and

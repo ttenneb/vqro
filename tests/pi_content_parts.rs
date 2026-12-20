@@ -30,12 +30,16 @@ fn bounded(agent:&Agent){
 #[test]
 fn omitted_native_frame_is_visible_and_does_not_claim_completion(){
     let mut agent=make();
-    observe(&mut agent,json!({"type":"agent_start"}));
     agent.signals.observe(&native::Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"isStreaming":false,"isCompacting":false}})));
     assert!(agent.signals.current().idle());
+    let start=native::Event::Record(json!({"type":"agent_start"}));agent.signals.observe(&start);agent.observe(&start);
+    assert_eq!(agent.state(),"running");
     let omitted=native::Event::Record(json!({"type":"native_record_omitted","bytes":1200000,"limit":1048576}));
     agent.signals.observe(&omitted);agent.observe(&omitted);
     assert!(!agent.signals.current().idle());assert_eq!(agent.signals.current().streaming,None);
+    assert_eq!(agent.state(),"unknown");
+    agent.signals.observe(&native::Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"isStreaming":false,"isCompacting":false}})));
+    assert_eq!(agent.state(),"idle");
     let notices=rows(&agent,"notice");assert_eq!(notices.len(),1);
     let text=notices[0]["text"].as_str().unwrap();
     assert!(text.contains("1200000"));assert!(text.contains("omitted"));assert!(text.contains("Pi"));

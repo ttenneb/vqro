@@ -43,10 +43,16 @@ truncated frame; a child that never finishes the line can leave observations una
 
 The adapter emits a bounded transcript warning with the omitted record's byte count and limit. Because the
 payload was not parsed, it honestly says message/tool/turn metadata may be missing, not a guessed record type.
-It marks the transcript incomplete, drops partial-message reconstruction, and invalidates cached activity;
-Rust also invalidates queue/usage and requests native metadata refresh. No settlement or native ACK is fabricated.
-An oversized response remains unobserved and its caller reaches the **existing** unknown-outcome deadline.
-The discard fallback also covers `message_start`, `message_update`, `message_end`, tool execution updates/results,
+It marks the transcript incomplete, drops partial-message reconstruction, and revokes cached activity (including
+the active-run latch): activity is unknown until fresh native observations, not stuck running. Rust also invalidates
+queue/usage and requests native metadata refresh. No settlement or native ACK is fabricated.
+
+Only the envelope type is read from the bounded prefix, never a response id or discarded result. A response or
+unknown envelope conservatively retires **all retained pending requests** as incomplete/unknown once the frame
+is drained. This releases detached Tickets and queued prompt/session guards as well as ordinary `call` callers;
+Ticket writer deadlines alone do not bound `Ticket::reply`. Known non-response events leave unrelated requests
+alone. A late ACK remains a late observation, never a replacement success or another native submission.
+Python reports the same indeterminate reply outcome and releases its prompt preflight. The discard fallback also covers `message_start`, `message_update`, `message_end`, tool execution updates/results,
 metadata responses, and unknown future frame types. JSON validation of the discarded payload is deliberately
 unavailable; LF is the only resynchronization boundary.
 
@@ -58,11 +64,16 @@ Other native codecs retain their strict oversized-record default.
 
 Regression evidence: `tests/fixtures/oversized_native.py` adapts the offline reproduction without sleeps;
 `tests/pi_native.rs::oversized_agent_end_and_other_frames_do_not_kill_pi` fences omission/settlement with native
-replies and checks subsequent command usability, message/tool/future frames, and unknown oversized responses.
-`tests/test_pi_bridge.py` covers Python's matching recovery and transcript warning.
+replies and checks subsequent command usability, message/tool/future frames, and unknown oversized responses
+through retained `submit` Tickets (not only timeout-protected calls). `tests/pi_admission.rs` covers an oversized
+prompt ACK through queued admission: one unknown receipt, zero retained requests/preflights, session guard
+available, and no replay. `tests/test_pi_bridge.py` covers Python's matching recovery and transcript warning.
 `tests/pi_content_parts.rs` checks bounded visible omission without false settlement; existing relay-74 tests
 cover accepted-frame sibling preservation. `tests/pi_bridge_exit.rs` checks Pi's own exits 71/72 pass through
-as `native_nonzero`, distinct from bridge-generated protocol 72.
+as `native_nonzero`, distinct from bridge-generated protocol 72. Its oversized clean-exit fixture leaves the
+inventory request outstanding until EOF: immediately ACKing and exiting permits optional metadata writes to race
+normal shutdown, so it is not an isolated test of the frame bound. This avoids that race by an ordered exit barrier,
+not by retries, sleeps or raised timeouts.
 
 ## Strict privacy / read-only launch observation (review correction)
 

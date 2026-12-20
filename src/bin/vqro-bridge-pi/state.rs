@@ -582,7 +582,7 @@ impl Agent {
               match record["type"].as_str() {
                 Some("native_record_omitted")=>{
                     self.incomplete.insert("native".into());self.incomplete.insert("items".into());
-                    self.current_assistant=None;self.native_draft=None;self.invalidate_queue();self.invalidate_usage();
+                    self.run=None;self.current_assistant=None;self.native_draft=None;self.invalidate_queue();self.invalidate_usage();
                     self.position+=1;let id=self.next("notice");
                     let mut value=json!({"position":self.position,"severity":"warn","text":format!(
                         "One native Pi record ({} bytes) was omitted because it exceeds the {}-byte display transport limit. Its message, tool result or turn metadata is not shown here; see Pi. The bridge is still running.",

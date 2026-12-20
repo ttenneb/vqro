@@ -35,7 +35,11 @@ impl Signals {
             Event::Exited(_) => { current.ended=true;current.run_active=false;current.streaming=Some(false); }
             Event::ProtocolError(_) => { current.streaming=None;current.compacting=None; }
             Event::Record(record) if !current.ended => match record["type"].as_str() {
-                Some("native_record_omitted") => { current.streaming=None;current.compacting=None;current.metadata=Arc::new(Value::Null); }
+                Some("native_record_omitted") => {
+                    // Revoke the cached start latch, not a synthetic settlement. Activity is unknown
+                    // until fresh metadata or a native start/settled observation supplies evidence.
+                    current.run_active=false;current.streaming=None;current.compacting=None;current.metadata=Arc::new(Value::Null);
+                }
                 Some("agent_start") => { current.starts+=1;current.run_active=true;current.streaming=Some(true); }
                 Some("agent_settled") => { current.run_active=false;current.streaming=Some(false); }
                 Some("auto_compaction_start") => current.compacting=Some(true),

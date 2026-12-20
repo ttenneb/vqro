@@ -361,12 +361,15 @@ class PiBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(client.snapshot()['run']['settled'])
         for frame in ('message_end', 'tool_execution_end', 'tool_message', 'future_event'):
             self.assertEqual((await client.request('oversized_' + frame))['outcome'], 'accepted')
-        # Existing request timeout, never a size-caused disconnect or a fabricated native ACK.
-        self.assertEqual((await client.request('oversized_response', timeout=.25))['outcome'], 'indeterminate')
+        # Omitted replies resolve explicitly unknown, without waiting for a reply deadline.
+        for command in ('oversized_response', 'oversized_unclassified_response'):
+            result = await client.request(command)
+            self.assertEqual(result['outcome'], 'indeterminate')
+            self.assertIn('unobserved after oversized record', result['reason'])
         self.assertEqual((await client.request('get_state'))['outcome'], 'accepted')
         self.assertTrue(client.snapshot()['available'])
         notices = [row for row in client.events()['events'] if row['type'] == 'native_record_omitted']
-        self.assertEqual(len(notices), 6)
+        self.assertEqual(len(notices), 7)
         # Exact encoded LF-inclusive boundary, followed by a normal reply in the same stream.
         for size in (1048576, 1048577):
             self.assertEqual((await client.request('boundary', {'bytes': size}))['outcome'], 'accepted')
@@ -380,6 +383,20 @@ class PiBridgeTests(unittest.IsolatedAsyncioTestCase):
             transcript.feed(notice)
         self.assertIn('omitted', '\n'.join(transcript.window()[0]))
         self.assertIsNone(client.diagnostics()['failure'])
+
+    async def test_omitted_prompt_reply_releases_preflight_and_does_not_fabricate_settlement(self):
+        client = await PiRpcClient.start([sys.executable, str(FIXTURE.with_name('oversized_native.py'))],
+                                       cwd=self.root.name, env={'HOME': self.root.name})
+        self.clients.append(client)
+        client._record({'type': 'agent_start'})
+        result = await client.prompt({'message': 'oversized-ack'})
+        self.assertEqual(result['outcome'], 'indeterminate')
+        self.assertFalse(client._start_gate.locked())
+        self.assertIsNone(client.snapshot()['run']['settled'])
+        self.assertEqual(client.snapshot()['status'], 'unknown')
+        self.assertEqual((await client.request('get_state'))['outcome'], 'accepted')
+        self.assertEqual(client.snapshot()['status'], 'idle')
+        self.assertIsNone(client.snapshot()['run']['settled'])
 
     async def test_default_four_mib_limit_also_recovers_oversized_tool_results(self):
         client = await PiRpcClient.start([sys.executable, str(FIXTURE.with_name('oversized_native.py'))],
