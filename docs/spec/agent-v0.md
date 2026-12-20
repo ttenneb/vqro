@@ -157,8 +157,8 @@ oversized or omitted history gets a neutral notice (no invented omitted count). 
 bounded; an unresolved reply retains its admission tombstone until it drains, so native controls may
 fail with `still loading earlier messages` at their own deadline. Process-level Stop bypasses this gate.
 Native peers without this optional discard support retain the earlier-messages-not-shown fallback.
-Claude may additionally show earlier messages from its own exact transcript file as a labelled **extra**,
-not a native history capability: the internal format can change. The version-qualified read-only reader
+Claude may additionally project earlier messages from its own exact transcript file, with their **extra**
+provenance retained in the entity facts, not as a UI history tag or native history capability: the internal format can change. The version-qualified read-only reader
 uses only the restored session and launch configuration directory, home and cwd, never enumerates sessions, and refuses
 unqualified path mappings before reading (Windows entirely; non-ASCII, explicit empty config, lexical
 `.`/`..`, repeated separators, and unsupported location overrides). This extra remains unavailable
@@ -941,6 +941,12 @@ reasoning the runtime exposes for display):
   inferred. Unlike the live `notice` record it is retained, with the normal entity and epoch lifecycle: a new epoch's
   snapshot replaces it like any other entity. Produced by the Pi bridge for native `notify`. For both the entity and
   the live record, an unknown or non-string `severity` is treated as absent.
+  Both forms may carry the optional presentation marker `display_hint: "conversation_gap"` only when earlier
+  conversation was actually omitted or could not be loaded. Viewers may replace it with one short informational
+  "Earlier messages not shown" row, deduplicated with their own evidenced omissions; it is not required pre-submit
+  context. Do not emit it for loading, complete history, or unknown completeness alone. Remove a retained gap notice
+  when a complete replacement is confirmed. Unknown/non-string hint values are ignored (ordinary notice rendering
+  remains). Native diagnostics can remain in `native`, separate from the short displayed notice.
 - `startup` (id `current`, at most one per epoch): what the runtime natively reports about itself at start-up, for a
   viewer's start-up card. Every field is optional; absent means not reported, never guessed, and no terminal output is
   scraped. Fields:

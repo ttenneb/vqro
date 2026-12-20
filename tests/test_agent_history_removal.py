@@ -61,6 +61,32 @@ class HistoryRemoval(unittest.TestCase):
         self.assertEqual(fitted['items'][0]['text'], 'Earlier messages not shown')
         self.assertFalse(fitted['items'][0].get('essential'))
 
+    def test_generic_upstream_gap_marker_deduplicates_with_local_loss(self):
+        fixture = source.AgentPane(); fixture.setUp(); self.addCleanup(fixture.doCleanups)
+        fixture.make_v0()
+        values = dict(source.CONVERSATION)
+        values['notice', 'upstream'] = {'text': 'Earlier messages not shown', 'display_hint': 'conversation_gap'}
+        fixture.feed(source.snapshot(values))
+        fixture.agents.conversations['r2'].view.window['dropped'] = 1
+        panel = fixture.agents.panel(fixture.core.resources['r2'])
+        gaps = [row for row in panel['items'] if row.get('id') == transcript.HISTORY_GAP['id']]
+        self.assertEqual(len(gaps), 1)
+        self.assertFalse(any('Pi notice: Earlier messages' in row.get('text', '') for row in panel['items']))
+        self.assertFalse(gaps[0].get('essential'))
+
+    def test_live_gap_hints_are_generic_and_unknown_values_are_ignored(self):
+        known = {'text': 'Earlier messages not shown', 'display_hint': 'conversation_gap'}
+        self.assertEqual(transcript.notice_rows([(None, known)], 'Any runtime'), [transcript.HISTORY_GAP])
+        for hint in ('future-hint', None, False, 7, {}, []):
+            unknown = {'text': 'ordinary notice', 'display_hint': hint}
+            rows = transcript.entity_rows('notice', 'future', unknown, 'Any runtime')
+            self.assertIn('ordinary notice', rows[0]['text'])
+            self.assertNotEqual(rows[0].get('id'), transcript.HISTORY_GAP['id'])
+            self.assertIn('ordinary notice', transcript.notice_rows([(None, unknown)])[0]['text'])
+        empty = {'text': '', 'display_hint': 'conversation_gap'}
+        self.assertEqual(transcript.entity_rows('notice', 'empty', empty), [])
+        self.assertEqual(transcript.notice_rows([(None, empty)]), [])
+
     def test_migration_drops_only_retired_values_in_all_three_namespaces(self):
         core = FakeCore()
         keys = [agents.VIEW_PANE + 'r2', agents.VIEW_DEFAULTS, 'doc/collections/profiles/s']

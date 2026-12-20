@@ -285,9 +285,6 @@ impl State {
         self.incomplete.insert("items".into());
         false
     }
-    pub fn restored_history_notice(&mut self) {
-        self.put("notice", "restore-history", json!({"text":"Earlier messages: Claude transcript extra is loading (internal format; may be unavailable)."}));
-    }
     pub fn apply_transcript_history(
         &mut self,
         session: &str,
@@ -311,13 +308,21 @@ impl State {
                 self.put("message", &id, value);
             }
         }
-        self.put("notice", "restore-history", json!({"text":if tail.omitted {
-            "Earlier messages from Claude's transcript (extra; internal format). Showing a bounded tail; earlier messages could not be shown beyond these limits."
-        } else {"Earlier messages from Claude's transcript (extra; internal format, not native history API)."}}));
+        if tail.omitted {
+            self.put("notice", "restore-history", json!({"text":"Earlier messages not shown", "display_hint":"conversation_gap"}));
+        } else if self.journal.entity("notice", "restore-history").is_some() {
+            if self.journal.remove("notice", "restore-history").is_ok() {
+                let key = ("notice".to_owned(), "restore-history".to_owned());
+                self.entries.remove(&key);
+                self.normal.retain(|entry| entry != &key);
+            } else {
+                self.incomplete.insert("items".into());
+            }
+        }
         true
     }
     pub fn transcript_history_failed(&mut self, reason: &str) {
-        self.put("notice", "restore-history", json!({"text":reason}));
+        self.put("notice", "restore-history", json!({"text":"Earlier messages not shown", "display_hint":"conversation_gap", "native":{"reason":reason}}));
     }
     pub fn refresh(&mut self) {
         let caps = self.declarations(false);
@@ -381,7 +386,6 @@ impl State {
         self.requests = Requests::default();
         self.generation = generation;
         self.history_activity = 0;
-        self.restored_history_notice();
         self.ready = false;
         self.exit = None;
         self.end_ready = false;

@@ -16,7 +16,9 @@ rows = agent_transcript.rows(entities, agent_transcript.Names({}, "agent", "owne
 rendered = json.dumps(rows)
 for text in ("earlier question", "earlier answer", "[tool call: Read]", "live before load", "live after load"):
     assert text in rendered, (text, rows)
-assert "Claude transcript history (extra)" in rendered, rows
+assert "Claude transcript history (extra)" not in rendered, rows
+assert any(row.get('text') == 'You' for row in rows), rows
+assert not any(row.get('id') == agent_transcript.HISTORY_GAP['id'] for row in rows), rows
 history = [value for (kind, _), (_, value) in entities.items() if kind == "message" and value.get("historical")]
 assert len(history) == 2
 positions = [value.get("position") for value in history]

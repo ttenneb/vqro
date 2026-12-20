@@ -132,12 +132,7 @@ fn small_transcript_projects_labelled_extra_and_never_replaces_live_message() {
         .1;
     assert_eq!(old["historical"], true);
     assert_eq!(old["history_source"], "claude-transcript-extra");
-    assert!(
-        state.journal.entity("notice", "restore-history").unwrap().1["text"]
-            .as_str()
-            .unwrap()
-            .contains("extra")
-    );
+    assert!(state.journal.entity("notice", "restore-history").is_none());
 }
 #[test]
 fn known_metadata_and_tool_blocks_are_summarized_without_raw_json() {

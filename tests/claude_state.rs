@@ -28,18 +28,13 @@ fn relay52_tool_seen_clock_is_observation_not_native_time_and_is_immutable() {
 }
 
 #[test]
-fn restore_history_notice_does_not_invent_native_session_or_messages() {
+fn restore_initialization_does_not_invent_session_messages_or_missing_history() {
     let mut s = State::new("boot".into());
-    s.restored_history_notice();
-    assert!(
-        s.journal.entity("notice", "restore-history").unwrap().1["text"]
-            .as_str()
-            .unwrap()
-            .contains("transcript extra")
-    );
+    s.replace_owned(json!({}), 1);
+    assert!(s.journal.entity("notice", "restore-history").is_none());
     assert!(s.session.is_none());
     s.refresh();
-    assert!(s.journal.entity("notice", "restore-history").is_some());
+    assert!(s.journal.entity("notice", "restore-history").is_none());
 }
 #[test]
 fn completed_content_blocks_sharing_api_id_do_not_overwrite_each_other() {

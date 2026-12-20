@@ -19,6 +19,30 @@ from extension_layout import install_extensions
 
 
 class ClaudeLaunch(E2E):
+    def check_conversation_presentation(self, rid, *, complete):
+        # agents.show publishes before replying: this is the public publication
+        # barrier, not a sleep or another native send.
+        self.call('command.invoke', {'name': 'agents.show', 'args': {'resource': rid}})
+        panel = self.snapshot()['live']['agents-' + rid]
+        assert set(panel['presentation']['axes']) == {'tools', 'thinking'}, panel
+        def walk(rows):
+            for row in rows:
+                yield row
+                yield from walk(row.get('children') or [])
+                if isinstance(row.get('fallback'), list):
+                    yield from walk(row['fallback'])
+        rows = list(walk(panel['items']))
+        labels = [row.get(key, '') for row in rows for key in ('text', 'title')]
+        assert not any(' · history' in text or 'transcript extra' in text for text in labels), labels
+        assert not any(text == 'User' or text.startswith('User ·') for text in labels), labels
+        gaps = [row for row in rows if row.get('id') == 'conversation-gap']
+        assert len(gaps) <= 1, gaps
+        assert all(row['text'] == 'Earlier messages not shown' and not row.get('essential') for row in gaps)
+        if complete:
+            assert not gaps, gaps
+        self.log.append({'relay104_presentation': {'axes': list(panel['presentation']['axes']),
+                                                 'gap_count': len(gaps), 'complete': complete}})
+
     def run(self):
         self.env['VQRO_PRINCIPAL'] = 'owner'
         (self.root / 'empty/vqro-bridge-claude').symlink_to(self.args.bridge)
@@ -152,6 +176,7 @@ class ClaudeLaunch(E2E):
             self.call('resource.invoke',{'resource':rid,'op':'agent.send','args':follow})
             self.wait(lambda:self.call('resource.invoke',{'resource':rid,'op':'agent.receipt','args':{'v':0,'delivery':'after-restart'}})['data']['stage']=='completed','new epoch explicit input completion')
             self.log.append({'restart_before':before,'restart_result':restarted,'restart_after':after,'private_helper_trace':checks,'caller_new_delivery':'after-restart','model_calls':0})
+        self.check_conversation_presentation(rid, complete=not self.args.restart_fixture)
 
 
 def main():

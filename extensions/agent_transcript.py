@@ -1171,6 +1171,8 @@ def entity_rows(kind, eid, value, who="Agent"):
     """An entity of a kind the pane has no special view for (a `notice`, a kind added later): its `text` and typed
     `content`, styled by `severity`, with the kind named unless it is a notice. Hidden metadata (`native`, ids) is
     never shown and never stands in for text: an entity with nothing to say shows nothing."""
+    if kind == 'notice' and value.get('display_hint') == 'conversation_gap' and isinstance(value.get('text'), str) and value['text'].strip():
+        return [dict(HISTORY_GAP)]
     style = severity_style(value)
     body = lines(preview_body(value), style, ENTITY_LINES) if isinstance(value.get("text"), str) and value["text"].strip() else []
     if isinstance(value.get("content"), list):
@@ -1188,6 +1190,9 @@ def notice_rows(notices, who="Agent"):
     for at, value in notices:
         text = value.get("text") if isinstance(value, dict) else value if isinstance(value, str) else None
         if isinstance(text, str) and text.strip():
+            if isinstance(value, dict) and value.get('display_hint') == 'conversation_gap':
+                out.append(dict(HISTORY_GAP))
+                continue
             style = severity_style(value)
             out.append({"type": "text", "wrap": True, "style": style,
                         "text": "· " + clip(plain(str(who)), 60) + " notice" + (" · " + when(at) if when(at) else "") + ": "

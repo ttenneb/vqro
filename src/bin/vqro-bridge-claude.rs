@@ -166,9 +166,6 @@ async fn run(args: Args) -> Result<()> {
         let mut state = shared.state.lock().unwrap();
         state.account = account;
         state.principal = args.endpoint_principal;
-        if args.restore_session.is_some() {
-            state.restored_history_notice();
-        }
     }
     let env: HashMap<_, _> = std::env::vars().collect();
     if let Some(session) = &args.restore_session {
