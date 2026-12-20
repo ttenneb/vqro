@@ -1326,3 +1326,10 @@ vqro-owned default, a separate optional extension, reverse engineering allowed w
 - RED-first real-handler and actual notifier/coordinator fixtures cover reservation races, role/owner checks,
   immutable originals, positive retirement/spawn/readback, recovery without replay, current policy and one native
   attempt. Targeted suites are green; full pin, private gate/scan and relay-81-class review remain pending.
+- Review deltas: old-core lineage is inspection-only and cannot prevent bootstrap; either parent/child activation
+  order preserves its validated held fixed arm. Final metadata now has bounded reclamation:64 compact no-effect
+  audit records with stable order; successful activation consumes its receipt-version snapshot; positive leaf
+  retirement reclaims unreferenced lineage/final records in the existing sweep. Live/downstream/message references
+  and uncertain reservations retain authority. RED controls separate each leak;600 cancellations, historical reload,
+  chain retirement and every fixed-message reference are covered. Wider1470 tests pass (one explicit skip); these
+  source fixes still require clean-pin qualification and independent review, not an install promise.

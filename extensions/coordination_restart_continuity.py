@@ -18,6 +18,7 @@ LINEAGE = 'launch-lineage/'
 HOLDING = frozenset(('reserved', 'stopping', 'witnessed', 'unknown', 'failed'))
 COMMANDS = ('prepare', 'reserve', 'stop_admitted', 'spawn_observed', 'attest', 'cancel', 'get')
 MAX_HOPS = 128
+MAX_CANCELLED_RECORDS = 64
 
 
 def future_cost(value):
@@ -84,6 +85,95 @@ class RestartContinuity:
             if row is None: rows.pop(key, None)
             else: rows[key] = row
         return rows
+
+    @staticmethod
+    def compact_cancelled(value, order):
+        # Inspection-only audit: no source pin, receipt whitelist or owner grant.
+        result = {key: value[key] for key in ('v', 'intent', 'reservation', 'launcher', 'attempt',
+                  'owner', 'authorizer', 'reserved_by', 'core_epoch') if key in value}
+        result.update(state='cancelled', source_id=value.get('source_id') or value.get('source', {}).get('id'),
+                      final_order=value.get('final_order', order))
+        return result
+
+    def reclaim(self, work, resources=None, providers=None, budget=64):
+        """Bound cancelled audit; retire only unreferenced, positively ended leaves.
+
+        No clock/TTL is evidence. A live successor, downstream association,
+        fixed-message reference or uncertain reservation keeps its authority.
+        Reclaim leaves first; subsequent sweeps can reclaim their predecessors.
+        """
+        newest = max((row.get('version', 0) for row in work.rows.values()), default=0) + 1
+        # Older persisted cancellations left the intent marked consumed. A
+        # protected cancelled reservation is the positive no-effect evidence;
+        # never infer this transition from a missing record or elapsed time.
+        for key, row in self._rows(work).items():
+            if len(work.changes) >= budget:
+                return
+            value = row['value']
+            if key.startswith(INTENTS) and value.get('state') == 'consumed':
+                reservation = work.get(RESERVATIONS + value.get('reservation', ''))
+                if reservation and reservation.get('state') == 'cancelled':
+                    work.put(key, self.compact_cancelled(value, reservation.get('final_order',
+                             work.version(RESERVATIONS + value['reservation']) or newest)))
+        rows = self._rows(work)
+        cancelled = [(key, row) for key, row in rows.items()
+                     if key.startswith((INTENTS, RESERVATIONS)) and row['value'].get('state') == 'cancelled']
+        cancelled.sort(key=lambda item: (item[1]['value'].get('final_order',
+                       work.version(item[0]) or newest), item[0]))
+        excess = max(0, len(cancelled) - MAX_CANCELLED_RECORDS)
+        for index, (key, row) in enumerate(cancelled):
+            if len(work.changes) >= budget:
+                return
+            if index < excess:
+                work.delete(key)
+            else:
+                compact = self.compact_cancelled(row['value'], work.version(key) or newest)
+                if compact != row['value']:
+                    work.put(key, compact)
+        if resources is None:
+            return
+        rows = self._rows(work)
+        held = [row['value'] for key, row in rows.items()
+                if key.startswith(RESERVATIONS) and row['value'].get('state') in HOLDING]
+        for key, stored in rows.items():
+            if not key.startswith(LINEAGE) or len(work.changes) + 4 > budget:
+                continue
+            link = stored['value']
+            if link.get('state') != 'active':
+                continue
+            source_head = HEADS + source_key(link['before'])
+            if (work.get(source_head) != {'lineage': link['lineage']}
+                    or work.get(HEADS + source_key(link['after'])) is not None):
+                continue
+            if not self.engine.launch_notices.retired_proof(resources, link['after'], providers):
+                continue
+            slots = {tuple(slot) for slot in link['slots']}
+            if any(work.get('launch-receipts/' + receipt) is not None
+                   or work.get('launch-retired/' + receipt) is not None for receipt, _ in slots):
+                continue
+            if any(row.get('source') in (link['before'], link['after'])
+                   or slots.intersection(tuple(slot) for slot in row.get('slots', [])) for row in held):
+                continue
+            referenced = False
+            for message_key, message in self._rows(work).items():
+                if not message_key.startswith('message/'):
+                    continue
+                notice = message['value'].get('launch_notice') or {}
+                if ((notice.get('continuity') or {}).get('lineage') == link['lineage']
+                        or link['reservation'] in notice.get('continuity_reservations', [])
+                        or notice.get('funded_by') == link['reservation']):
+                    referenced = True
+                    break
+            if referenced:
+                continue
+            reservation_key = RESERVATIONS + link['reservation']
+            reservation = work.get(reservation_key)
+            if not reservation or reservation.get('state') != 'active' or reservation.get('lineage') != link['lineage']:
+                continue
+            work.delete(key)
+            work.delete(source_head)
+            work.delete(reservation_key)
+            work.delete(INTENTS + reservation['intent'])
 
     def resolve(self, descriptor, receipt, role, work=None):
         """One source hop covers exactly its captured receipt/role whitelist."""
@@ -411,6 +501,7 @@ class RestartContinuity:
             work.put(HEADS + key, {'lineage': lineage})
             work.delete(SOURCES + key)
             row.update(state='active', lineage=lineage, successor=after, successor_pin=after_pin)
+            row.pop('receipt_versions', None)  # consumed check; never reusable stop/spawn authority
             work.put(RESERVATIONS + row['reservation'], row)
             self.engine.launch_notices.migrate_pending(work, row, lineage)
             return {'state': 'active', 'reservation': row['reservation'], 'lineage': lineage,
@@ -425,8 +516,9 @@ class RestartContinuity:
                 self.launcher(context, row['launcher'])
                 if row['state'] != 'prepared':
                     fail('conflict', 'intent is consumed; inspect its reservation instead')
-                row['state'] = 'cancelled'
-                work.put(INTENTS + row['intent'], row)
+                order = max((value['version'] for value in work.rows.values()), default=0) + 1
+                work.put(INTENTS + row['intent'], self.compact_cancelled(row, order))
+                self.reclaim(work)
                 return {'state': 'cancelled', 'intent': row['intent']}
             return self.engine._mutate('coord.notice.restart.cancel', args, context, cancel_intent, control=True)
         self._exact(args, ('op', 'reservation'), ('no_effect',))
@@ -441,7 +533,11 @@ class RestartContinuity:
             if work.get(key) != {'reservation': row['reservation']}:
                 fail('conflict', 'reservation does not own this continuity hold')
             work.delete(key)
-            row['state'] = 'cancelled'
-            work.put(RESERVATIONS + row['reservation'], row)
+            order = max((value['version'] for value in work.rows.values()), default=0) + 1
+            work.put(RESERVATIONS + row['reservation'], self.compact_cancelled(row, order))
+            intent = work.get(INTENTS + row['intent'])
+            if intent:
+                work.put(INTENTS + row['intent'], self.compact_cancelled(dict(intent, reservation=row['reservation']), order))
+            self.reclaim(work)
             return {'state': 'cancelled', 'reservation': row['reservation']}
         return self.engine._mutate('coord.notice.restart.cancel', args, context, write, control=True)

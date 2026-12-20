@@ -191,6 +191,7 @@ class LaunchNotices:
                     work.delete(key)
                 elif key.startswith(ARMS) and work.get(RECEIPTS + key[len(ARMS):]) is None:
                     work.delete(key)
+            self.engine.restart_continuity.reclaim(work, resources, providers)
             if work.changes:
                 work.commit(control=True)
             referenced = self.referenced()

@@ -49,15 +49,24 @@ native effects.
 Initial future-growth funding is128 KiB/16 records per reservation, including at most two fixed-notice allowances;
 normal domain quota remains the limit. At most128 incident slots and128 traversal steps are accepted; prospective
 chain exhaustion refuses before stop. Funding is spent as records grow, not borrowed from an unrelated reserve.
-History is not silently compacted into new authority. This provisional protocol has one implementation, not a
-stable cross-runtime contract; Codex/Claude restart continuity remains unsupported.
+History is not silently compacted into new authority. Cancelled/no-effect audit is limited to64 compact intent/
+reservation records, with stable finalization order across reload/compaction. Old cancelled reservations provide
+positive evidence to finalize their consumed intent; missing records and time do not. Evicted ids are no longer
+inspectable and never permit replay. Active reservations drop their consumed receipt-version snapshot. The
+existing notice sweep reclaims only positively retired, unreferenced leaf lineage and its final metadata, in
+bounded batches. Live/downstream associations, receipt/retired fences, fixed-message references and overlapping
+uncertain reservations retain metadata; no timeout or epoch transition releases authority. This provisional
+protocol has one implementation, not a stable cross-runtime contract; Codex/Claude restart continuity remains
+unsupported.
 
 ## Evidence
 
 - `tests/test_coordination_restart_continuity.py`: real handler authority before operation-cache lookup, immutable
   original versions, exact source/role capture, owner/runtime checks, quota and prospective depth refusal,
   concurrent activation, immediate witness and retirement, fixed-event holding/migration, no attempted replay,
-  current Off/rearm/declaration fences and unrelated session-reset denial.
+  current Off/rearm/declaration fences and unrelated session-reset denial. Reclamation controls run600 no-effect
+  cancellations beyond the domain's lifetime record capacity, reload historical full rows/consumed intents,
+  reclaim positively ended chains and preserve live associations, uncertain stops and each fixed-message reference.
 - `tests/test_pi_restart_continuity.py`: real Pi/coordinator composition, post-stop/readback failures, immediate
   witness ACK loss, delayed explicit finish and protected recovery after Pi lifetime loss without native replay.
 - `tests/test_notice_restart_pipeline.py`: actual notifier/coordinator live transition, held parent, one preserved

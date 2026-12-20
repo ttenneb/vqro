@@ -705,6 +705,18 @@ Traversal is bounded at128 steps (prospective exhaustion refuses pre-stop); an i
 Initial per-reservation future-growth funding is128 KiB/16 records, including at most two fixed-notice allowances;
 funding is spent as protected records grow. This is ordinary quota accounting, not a new queue or unbounded reserve.
 
+Cancelled/no-effect history is inspection-only: at most64 intent/reservation audit records total, ordered by their
+stable finalization order (compaction does not make an old record recent). Compact records retain identifiers,
+authorizer/owner attribution, attempt and core epoch, not source pins, owner revisions or receipt whitelists.
+Older persisted cancelled reservations positively finalize their consumed intents during bounded maintenance;
+missing records or elapsed time never do. Evicted ids return `not_found`, not permission to retry. Successful
+activation drops its consumed pre-stop receipt-version snapshot. The existing notice sweep reclaims an active
+leaf's intent/reservation/head/hop only after its successor is positively retired and there are no original
+receipts/retired fences, downstream heads, fixed-message references or overlapping uncertain reservations.
+Live source associations and reserved/stopping/witnessed/unknown/failed holds remain; no timeout or epoch change
+releases them. Leaf-first cleanup uses at most the existing64 mutation slots per sweep and never rewrites an
+original receipt or creates replacement authority.
+
 A genuinely observed new typed settlement may be recorded while its exact parent is held, even after that old
 physical endpoint ends. Frozen pins validate the event only: they never authorize dispatch to a dead endpoint.
 Only fixed-content protected `start` notices, still pending with **no native attempt**, can follow the activated

@@ -336,7 +336,7 @@ class RestartContinuityTests(unittest.TestCase):
     def test_cancelled_history_is_compact_bounded_and_does_not_consume_lifetime_capacity(self):
         self.launch()
         latest=None
-        for _ in range(70):
+        for _ in range(600):
             latest=self.reserve('r2')
             self.command('notice.restart.cancel',self.fresh(reservation=latest),'extension:pi')
         rows=self.service.engine.store.view()
@@ -347,6 +347,27 @@ class RestartContinuityTests(unittest.TestCase):
         current=self.command('notice.restart.get',{'reservation':latest},'extension:pi')
         self.assertEqual(current['state'],'cancelled')
         self.assertFalse(any(key.startswith('restart-sources/') for key in rows))
+
+    def test_reload_reclaims_old_full_cancelled_rows_and_consumed_intents_in_bounded_batches(self):
+        from coordination_engine import Working
+        self.launch()
+        with patch.object(self.service.engine.restart_continuity, 'reclaim'):
+            for _ in range(70):
+                reservation=self.reserve('r2')
+                full=self.command('notice.restart.get',{'reservation':reservation},'extension:pi')
+                intent=self.service.engine.store.get('restart-intents/'+full['intent'])['value']
+                self.command('notice.restart.cancel',self.fresh(reservation=reservation),'extension:pi')
+                work=Working(self.service.engine)
+                work.put('restart-intents/'+full['intent'],intent)
+                work.put('restart-reservations/'+reservation,dict(full,state='cancelled'))
+                work.commit(control=True)
+        self.service=fixture.CoordinationService(self.ext)
+        for _ in range(8): self.service.engine.lifecycle_sweep()
+        finals=[row['value'] for key,row in self.service.engine.store.view().items()
+                if key.startswith(('restart-intents/','restart-reservations/'))]
+        self.assertLessEqual(len(finals),64)
+        self.assertTrue(all(row['state']=='cancelled' and 'slots' not in row and 'pin' not in row for row in finals))
+        self.assertEqual(self.command('notice.restart.get',{'reservation':reservation},'extension:pi')['state'],'cancelled')
 
     def test_active_attestation_drops_unused_pre_stop_receipt_snapshot(self):
         self.launch(); reservation=self.reserve('r2')
@@ -377,6 +398,41 @@ class RestartContinuityTests(unittest.TestCase):
         self.ext.resources['r3']['state']='finished'; self.ext.resources['r3']['data']['agent']['lifecycle']='ended'
         for _ in range(4): self.service.engine.lifecycle_sweep()
         self.assertEqual(self.command('notice.restart.get',{'reservation':held},'extension:pi')['state'],'stopping')
+
+    def test_reclamation_keeps_predecessor_until_live_tail_ends_then_reclaims_chain(self):
+        receipt=self.launch()['receipt']
+        first=self.reserve('r2')
+        self.replace('r2','r4','r14'); self.witness(first,'r14'); self.attest(first,'r4')
+        second=self.reserve('r4')
+        self.replace('r4','r5','r15'); self.witness(second,'r15'); self.attest(second,'r5')
+        self.ext.resources['r1']['state']='finished'; self.ext.resources['r1']['data']['agent']['lifecycle']='ended'
+        for _ in range(4): self.service.engine.lifecycle_sweep()
+        self.assertNotIn('launch-receipts/'+receipt,self.service.engine.store.view())
+        self.assertEqual(self.service.engine.restart_continuity.association('r2','p:child',self.ext.resources),'r5')
+        self.ext.resources['r5']['state']='finished'; self.ext.resources['r5']['data']['agent']['lifecycle']='ended'
+        self.ext.resources['r15']['state']='finished'
+        for _ in range(4): self.service.engine.lifecycle_sweep()
+        self.assertFalse(any(key.startswith('launch-lineage/') for key in self.service.engine.store.view()))
+
+    def test_fixed_message_reference_retains_positively_retired_lineage(self):
+        receipt=self.launch()['receipt']; reservation=self.reserve('r2')
+        self.replace('r2','r4','r14'); self.witness(reservation,'r14')
+        lineage=self.attest(reservation,'r4')['lineage']
+        for field in ('continuity', 'continuity_reservations', 'funded_by'):
+            with self.subTest(field=field):
+                from coordination_engine import Working
+                work=Working(self.service.engine)
+                notice={'continuity':{'lineage':lineage}, 'continuity_reservations':[reservation],
+                        'funded_by':reservation}
+                work.put('message/reference-fixture',{'launch_notice':{field:notice[field]}})
+                work.commit(control=True)
+                self.ext.resources['r4']['state']='finished'; self.ext.resources['r4']['data']['agent']['lifecycle']='ended'
+                self.ext.resources['r14']['state']='finished'
+                self.service.engine.launch_notices.sweep()
+                self.assertIn('launch-lineage/'+lineage,self.service.engine.store.view())
+        work=Working(self.service.engine); work.delete('message/reference-fixture'); work.commit(control=True)
+        self.service.engine.launch_notices.sweep()
+        self.assertNotIn('launch-lineage/'+lineage,self.service.engine.store.view())
 
     def test_owner_cannot_fabricate_immediate_launcher_spawn_witness(self):
         self.launch()
