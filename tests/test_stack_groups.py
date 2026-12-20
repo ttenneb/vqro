@@ -190,7 +190,7 @@ class StackGroups(unittest.TestCase):
         self.set_root({"split": "h", "sizes": [1, 2], "children": [source, destination]})
         before = self.root()
         self.invoke("tabs.move_stack_child", self.context(stack_path=[0], stack_id="s", stack_entry_id="same"),
-                    destination="main", destination_version=self.core.version("layout/main"), destination_path=[1])
+                    destination="main", destination_version=self.core.version("layout/main"), destination_path=[1], destination_stack_id="d")
         after = self.root()
         self.assertNotEqual(after["children"][1]["tabs"][-1]["id"], "same")
         self.assertEqual(after["children"][1]["tabs"][-1]["unknown"], 4)
@@ -247,6 +247,9 @@ class StackGroups(unittest.TestCase):
         rows = self.core.live[reply["client"]["popup"]["view"]]["items"]
         row = next(r for r in rows if r.get("args", {}).get("destination_path") == [1])
         self.assertIn("Stack: d", row["text"])
+        self.assertEqual(row["args"]["destination_stack_id"], "d")
+        with self.assertRaises(VqroError):
+            self.core.invoke(row["command"], dict(row["args"], destination_stack_id="wrong"))
         self.core.invoke(row["command"], row["args"])
         moved = self.root()["tabs"][0]["node"]["tabs"][-1]
         self.assertTrue(moved["id"])
@@ -275,7 +278,8 @@ class StackGroups(unittest.TestCase):
         nested = stack("destination", tab("one"))
         self.set_root(stack("source", tab("one"), tab("destination", nested)))
         result = self.invoke("tabs.move_stack_child", self.context(stack_path=[], stack_id="source", stack_entry_id="entry-0", view="one"),
-                             destination="main", destination_path=[1], destination_version=self.core.version("layout/main"))
+                             destination="main", destination_path=[1], destination_stack_id="destination",
+                             destination_version=self.core.version("layout/main"))
         moved = self.root()["tabs"][0]["node"]["tabs"][-1]
         self.assertEqual(result["client"]["focus"], {"view": "one", "occurrence": {"view": "one", "entries": [
             {"stack_id": "source", "stack_entry_id": "entry-1"},

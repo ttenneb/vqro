@@ -115,7 +115,9 @@ vqro run tabs.move_stack_child '{"context":{"layout":"main","layout_version":2,"
 The picker explicitly labels **Stack: title** versus **Tab group** destinations. The tab move picker
 can also choose an explicitly labelled Stack. Default new-tab placement still skips Stacks.
 An explicit move accepts `destination`, `destination_version`, `destination_path` just like
-`tabs.move_to_group`. Both source and destination are fenced; stale selections, self/descendant moves
+`tabs.move_to_group`. A Stack destination also needs its observed `destination_stack_id`; the labelled
+picker supplies it, while an unqualified legacy tab-group destination refuses. Both source and
+destination are fenced; stale selections, self/descendant moves
 and CAS conflicts refuse without retry. A moved entry keeps all metadata; only a missing/colliding
 entry ID at a Stack destination is assigned a new container-local ID. Empty sources use the existing
 recovery view, never a new shell. One Undo restores both exact trees/IDs. Same-layout moves return

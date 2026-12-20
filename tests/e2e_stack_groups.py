@@ -143,7 +143,7 @@ def main():
 
             client.run("tabs.move_stack_child", context=context("source", stack_path=[], stack_id=converted["id"],
                        stack_entry_id=converted["tabs"][0]["id"]), destination="dest", destination_path=[],
-                       destination_version=entry("dest")["version"])
+                       destination_stack_id="destination", destination_version=entry("dest")["version"])
             assert value("dest")["tabs"][-1] == converted["tabs"][0]
             undo_exact({"source": converted, "dest": dest}, ["layout/source", "layout/dest"])
             moved = client.run("tabs.move_stack_child", context=context("source", stack_path=[], stack_id=converted["id"],

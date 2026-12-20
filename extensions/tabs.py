@@ -525,6 +525,10 @@ def move_between(args, *, strict=False, stack_source=False):
     if "destination_path" in args and (not isinstance(args["destination_path"], list) or
                                        any(type(i) is not int or i < 0 for i in args["destination_path"])):
         raise VqroError("invalid destination_path: expected a list of non-negative indices", "invalid")
+    if "destination_stack_id" in args:
+        stack_id = required_string(args, "destination_stack_id")
+        if len(stack_id.encode("utf-8")) > 128:
+            raise VqroError("invalid destination_stack_id", "invalid")
     destination = required_string(args, "destination") if "destination" in args else None
     same_layout = destination == ctx["layout"]
     if same_layout and not strict:
@@ -556,9 +560,13 @@ def move_between(args, *, strict=False, stack_source=False):
             if "destination_version" in args and args["destination_version"] != ext.version(destination_key):
                 raise VqroError("destination layout changed since selection; choose it again; nothing moved", "conflict")
             destination_group = copy.deepcopy(node_at(ext.value(destination_key), args["destination_path"])) if "destination_path" in args else None
-            if "destination_path" in args and (not destination_group or "tabs" not in destination_group or
-                                               (is_stack(destination_group) and not strict)):
+            if "destination_path" in args and (not destination_group or "tabs" not in destination_group):
                 raise VqroError("destination tab group is gone or moved; select it again; nothing moved", "conflict")
+            if is_stack(destination_group):
+                if not strict or args.get("destination_stack_id") != destination_group["id"]:
+                    raise VqroError("destination is a Stack, not a tab group; choose its labelled Stack destination; nothing moved", "conflict")
+            elif "destination_stack_id" in args:
+                raise VqroError("destination Stack is gone or moved; choose it again; nothing moved", "conflict")
     if destination is None:
         items = []
         for name, version, tree in sorted(destinations):
@@ -574,8 +582,11 @@ def move_between(args, *, strict=False, stack_source=False):
                                   "disabled": True, "style": "dim"})
                 else:
                     command = "tabs.move_stack_child" if stack_source else "tabs.move_to_group" if strict else "tabs.move_to_workspace"
+                    target_args = {k: v for k, v in args.items() if k != "destination_stack_id"}
+                    if path is not None and is_stack(node_at(tree, path)):
+                        target_args["destination_stack_id"] = node_at(tree, path)["id"]
                     items.append({"text": label, "command": command,
-                                  "args": dict(args, context=context, _move_source=pinned_source,
+                                  "args": dict(target_args, context=context, _move_source=pinned_source,
                                                destination=name, destination_version=version, close=True,
                                                **({"destination_path": path} if path is not None else {}))})
         # Content is shared across windows: fence its source against the popup's actual invocation
