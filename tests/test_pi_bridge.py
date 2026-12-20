@@ -351,12 +351,53 @@ class PiBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diagnostics["stderr_total"], 100000)
         self.assertTrue(client.events()["gap"])
 
-    async def test_oversized_record_fails_closed_without_unbounded_read(self):
-        client = await self.start(limits=Limits(response_bytes=65536))  # the fixture writes 1 MiB, no newline
+    async def test_oversized_agent_end_and_native_frames_survive(self):
+        from pi_bridge.display import Transcript
+        fixture = FIXTURE.with_name('oversized_native.py')
+        client = await PiRpcClient.start([sys.executable, str(fixture)], cwd=self.root.name,
+                                       env={'HOME': self.root.name}, limits=Limits(response_bytes=1048576))
+        self.clients.append(client)
+        self.assertEqual((await client.request('get_commands'))['outcome'], 'accepted')
+        self.assertTrue(client.snapshot()['run']['settled'])
+        for frame in ('message_end', 'tool_execution_end', 'tool_message', 'future_event'):
+            self.assertEqual((await client.request('oversized_' + frame))['outcome'], 'accepted')
+        # Existing request timeout, never a size-caused disconnect or a fabricated native ACK.
+        self.assertEqual((await client.request('oversized_response', timeout=.25))['outcome'], 'indeterminate')
+        self.assertEqual((await client.request('get_state'))['outcome'], 'accepted')
+        self.assertTrue(client.snapshot()['available'])
+        notices = [row for row in client.events()['events'] if row['type'] == 'native_record_omitted']
+        self.assertEqual(len(notices), 6)
+        # Exact encoded LF-inclusive boundary, followed by a normal reply in the same stream.
+        for size in (1048576, 1048577):
+            self.assertEqual((await client.request('boundary', {'bytes': size}))['outcome'], 'accepted')
+        tail_notices = [row for row in client.events()['events'] if row['type'] == 'native_record_omitted']
+        # The accepted 1 MiB boundary event exceeds this client's 512 KiB journal; it evicts older events.
+        self.assertEqual(len(tail_notices), 1)
+        self.assertEqual(tail_notices[0]['bytes'], 1048577)
+        notices.extend(tail_notices)
+        transcript = Transcript()
+        for notice in notices:
+            transcript.feed(notice)
+        self.assertIn('omitted', '\n'.join(transcript.window()[0]))
+        self.assertIsNone(client.diagnostics()['failure'])
+
+    async def test_default_four_mib_limit_also_recovers_oversized_tool_results(self):
+        client = await PiRpcClient.start([sys.executable, str(FIXTURE.with_name('oversized_native.py'))],
+                                       cwd=self.root.name, env={'HOME': self.root.name})
+        self.clients.append(client)
+        self.assertEqual((await client.request('oversized_tool_execution_end'))['outcome'], 'accepted')
+        notice = next(row for row in client.events()['events'] if row['type'] == 'native_record_omitted')
+        self.assertEqual(notice['limit'], 4194304)
+        self.assertGreater(notice['bytes'], notice['limit'])
+        self.assertIsNone(client.snapshot()['run']['settled'])
+        self.assertTrue(client.snapshot()['available'])
+
+    async def test_oversized_unterminated_record_reports_truncation_on_eof(self):
+        client = await self.start(limits=Limits(response_bytes=65536))  # 1 MiB without LF, then EOF
         result = await client.request("test_oversize")
         self.assertEqual(result["outcome"], "indeterminate")
         await asyncio.wait_for(client.wait_closed(), 2)
-        self.assertIn("protocol error", client.diagnostics()["failure"])
+        self.assertIn("truncated stdout record", client.diagnostics()["failure"])
         transport = client.process._transport
         self.assertTrue(transport.is_closing(), "a finished reader can still own an open pipe")
         for fd in (0, 1, 2):

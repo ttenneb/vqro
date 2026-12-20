@@ -49,7 +49,13 @@ class Transcript:
 
     def feed(self, event):
         kind = event.get("type")
-        if kind == "message_start" and event.get("message", {}).get("role") == "assistant":
+        if kind == 'native_record_omitted':
+            self.partial = ''
+            self.lost = True
+            self.append(f"One native Pi record ({event.get('bytes', 0)} bytes) was omitted because it exceeds the "
+                        f"{event.get('limit', 0)}-byte display transport limit. Its message, tool result or turn metadata "
+                        "is not shown here; see Pi. The bridge is still running.", 'warn')
+        elif kind == "message_start" and event.get("message", {}).get("role") == "assistant":
             self.partial = ""
         elif kind == "message_update":
             update = event.get("assistantMessageEvent", {})
@@ -115,17 +121,20 @@ class Transcript:
 def agent_data(snapshot, budget=60000):
     """Keep native facts when they fit; mark omitted fields unknown, never empty."""
     data = {key: snapshot[key] for key in ("run", "queues", "requests")}
+    if snapshot.get('incomplete'):
+        data['incomplete'] = list(snapshot['incomplete'])
     data.update(runtime_available=snapshot.get("available"), stale=snapshot.get("stale"),
                 start_pending=snapshot.get("start_pending", False),
                 failure=snapshot.get("failure"), retry=snapshot.get("retry"))
     # Preserve IDs, titles, options and confirmation bodies when representable.
     # If a field cannot fit, null plus an explicit marker means unknown, not empty.
-    incomplete = []
+    incomplete = list(data.get('incomplete', []))
     for key in ("queues", "requests", "run"):
         if len(json.dumps(data, ensure_ascii=False).encode()) <= budget:
             break
         data[key] = None
-        incomplete.append(key)
+        if key not in incomplete:
+            incomplete.append(key)
         data["incomplete"] = incomplete[:]
     return data
 

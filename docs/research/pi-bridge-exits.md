@@ -5,8 +5,8 @@ and the observed native numeric exit (or explicitly `unavailable`). A native `0`
 nonzero exit in 1–255 is returned unchanged. Other native numeric statuses map to bridge `70`. Signal termination
 (observed wait with no numeric exit) maps to `71`; a wait/status observation unavailable maps to `74`.
 
-Native transport failure takes precedence over a cleanup-induced child status: malformed/oversized JSON,
-invalid envelopes or write failures are `native_protocol` / bridge `72`; stdout EOF while the process remains alive
+Native transport failure takes precedence over a cleanup-induced child status: malformed JSON within the
+record bound, invalid envelopes or write failures are `native_protocol` / bridge `72`; stdout EOF while the process remains alive
 is `native_stdout_eof` / bridge `73`. An ordinary EOF accompanying observed clean process exit is not a protocol
 failure. Startup/account binding unconfirmed while the child was still alive is `startup_unconfirmed` / bridge `75`,
 not a signal diagnosis based on our cleanup kill. A native failure observed during startup retains its classification
@@ -16,13 +16,53 @@ Fixed bridge-owned `phase` identifies `spawn`, `startup_get_state`, `account_bin
 `native_runtime`, `registration_setup`, `runtime_registration` or `bridge_configuration`. The optional version query
 reports `phase=native_version_check classification=version_unavailable` if it cannot observe a version; that is not a
 launch failure and never gates readiness. No argv, private error chain or free native text is included in these
-classifications. Numeric statuses are not a reserved classification namespace: native code 71 is still a native
-nonzero exit, not proof of a signal. Core reconnect alone is not classified as native exit.
+classifications. Numeric statuses are not a reserved classification namespace: native codes 71 **and 72** are
+still native nonzero exits when Pi returns them, not proof of a signal/protocol failure. Fixed plain terminal
+wording distinguishes Pi itself exiting unsuccessfully from the bridge's native connection failing protocol
+checks; the existing `classification=native_nonzero native_exit=72` versus `classification=native_protocol`
+remains the structured distinction. Core reconnect alone is not classified as native exit.
 
 `tests/pi_bridge_exit.rs` uses a credential-free fake native without core/model/auth. It emits a completed assistant
 turn before deliberate exit 23, clean exit, signal, malformed stdout or live EOF; it also exits 23 before startup.
 On the old bridge all five original controls fail, including exit 23 becoming host success. These are synthetic
 lifecycle controls, not a diagnosis of the original production incident.
+
+## Oversized native frames (relay-97)
+
+An offline fake reproduces the size-failure candidate: three 400,000-byte assistant messages each fit the Rust
+bridge's 1 MiB native-record cap, but Pi's aggregate `agent_end.messages` repeats them in one >1 MiB record.
+Before this fix that produced `native_protocol` / 72. **This does not diagnose r249's exact production cause**;
+a bare exit 72 cannot distinguish a protocol failure from Pi's own exit 72.
+
+The Pi codec now opts into bounded discard-to-LF recovery in the shared process reader. The Rust reader retains
+at most 1 MiB per native record, then discards the entire oversized record without parsing its payload. Python's
+bridge does the same at its existing 4 MiB default (configurable `response_bytes`). Neither raises the cap, retries,
+replays input, reconstructs a truncated native reply, nor terminates Pi solely for record size. Discard/count state
+survives the Rust reader's existing child-exit select cancellation. EOF inside a discarded record is still a
+truncated frame; a child that never finishes the line can leave observations unavailable, not cause unbounded retention.
+
+The adapter emits a bounded transcript warning with the omitted record's byte count and limit. Because the
+payload was not parsed, it honestly says message/tool/turn metadata may be missing, not a guessed record type.
+It marks the transcript incomplete, drops partial-message reconstruction, and invalidates cached activity;
+Rust also invalidates queue/usage and requests native metadata refresh. No settlement or native ACK is fabricated.
+An oversized response remains unobserved and its caller reaches the **existing** unknown-outcome deadline.
+The discard fallback also covers `message_start`, `message_update`, `message_end`, tool execution updates/results,
+metadata responses, and unknown future frame types. JSON validation of the discarded payload is deliberately
+unavailable; LF is the only resynchronization boundary.
+
+This is distinct from relay-74's display bound: accepted `message_end`/tool records still run through
+`src/bin/vqro-bridge-pi/content.rs`'s per-part fitter, preserving small siblings and giving counted previews.
+The new transcript notice uses that same module's encoded-envelope-aware `fit_text`. An individually oversized
+wire record loses its whole payload, not just one part; no full native text or diagnostic store is introduced.
+Other native codecs retain their strict oversized-record default.
+
+Regression evidence: `tests/fixtures/oversized_native.py` adapts the offline reproduction without sleeps;
+`tests/pi_native.rs::oversized_agent_end_and_other_frames_do_not_kill_pi` fences omission/settlement with native
+replies and checks subsequent command usability, message/tool/future frames, and unknown oversized responses.
+`tests/test_pi_bridge.py` covers Python's matching recovery and transcript warning.
+`tests/pi_content_parts.rs` checks bounded visible omission without false settlement; existing relay-74 tests
+cover accepted-frame sibling preservation. `tests/pi_bridge_exit.rs` checks Pi's own exits 71/72 pass through
+as `native_nonzero`, distinct from bridge-generated protocol 72.
 
 ## Strict privacy / read-only launch observation (review correction)
 

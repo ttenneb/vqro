@@ -3,14 +3,26 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
-async fn bridge(mode: &str) -> std::process::Output {
+async fn bridge(mode: &str) -> std::process::Output { bridge_fixture("pi_exit.py",&[mode]).await }
+
+async fn bridge_fixture(fixture: &str, args: &[&str]) -> std::process::Output {
     let root = tempfile::tempdir().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_vqro-bridge-pi"));
     command.env_clear().env("HOME", root.path()).env("PATH", std::env::var_os("PATH").unwrap())
         .env("VQRO_SOCKET", root.path().join("absent.sock")).env("VQRO_BRIDGE_TOKEN", "fixture-not-a-credential")
-        .current_dir(root.path()).args(["--", "python3", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi_exit.py"), mode])
+        .current_dir(root.path()).args(["--", "python3"])
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(fixture)).args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     tokio::time::timeout(Duration::from_secs(12), command.output()).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn oversized_agent_end_is_not_bridge_exit_72() {
+    let output=bridge_fixture("oversized_native.py",&["--exit-after-inventory"]).await;
+    let text=String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(),"{text}");
+    assert!(text.contains("classification=native_clean native_exit=0"),"{text}");
+    assert!(!text.contains("classification=native_protocol"));
 }
 
 #[tokio::test]
@@ -18,6 +30,17 @@ async fn native_exit_23_after_completed_turn_is_not_bridge_success() {
     let output = bridge("exit23").await;
     assert_eq!(output.status.code(), Some(23), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stderr).contains("classification=native_nonzero native_exit=23"));
+}
+#[tokio::test]
+async fn native_71_and_72_are_passthrough_not_bridge_protocol_or_signal_failures() {
+    for code in [71,72] {
+        let output=bridge(&format!("exit{code}")).await;
+        assert_eq!(output.status.code(),Some(code));
+        let text=String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains(&format!("classification=native_nonzero native_exit={code}")),"{text}");
+        assert!(text.contains("Pi itself exited unsuccessfully"),"{text}");
+        assert!(!text.contains("classification=native_protocol"));
+    }
 }
 #[tokio::test]
 async fn native_clean_exit_remains_success() {
@@ -37,7 +60,9 @@ async fn protocol_and_live_stdout_eof_are_distinct() {
     for (mode, code, class) in [("protocol", 72, "native_protocol"), ("eof", 73, "native_stdout_eof")] {
         let output = bridge(mode).await;
         assert_eq!(output.status.code(), Some(code), "{}", String::from_utf8_lossy(&output.stderr));
-        assert!(String::from_utf8_lossy(&output.stderr).contains(&format!("classification={class}")));
+        let text=String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains(&format!("classification={class}")));
+        if mode=="protocol" { assert!(text.contains("Pi bridge stopped: its native connection failed protocol checks"),"{text}"); }
     }
 }
 #[tokio::test]

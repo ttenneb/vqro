@@ -3,7 +3,6 @@ import json
 import os
 import signal
 import sys
-import time
 
 if '--version' in sys.argv:
     print('fixture-pi-exit')
@@ -32,11 +31,11 @@ for line in sys.stdin:
             print(json.dumps(event), flush=True)
         if mode == 'protocol':
             print('not JSON', flush=True)
-            time.sleep(30)
+            sys.stdin.read()  # wait on the bridge-owned pipe, until teardown
         elif mode == 'eof':
             os.close(1)
-            time.sleep(30)
+            sys.stdin.read()
         elif mode == 'signal':
             os.kill(os.getpid(), signal.SIGTERM)
         else:
-            sys.exit(23 if mode in ('exit23', 'diagnostics') else 0)
+            sys.exit(int(mode[4:]) if mode in ('exit23', 'exit71', 'exit72') else 23 if mode == 'diagnostics' else 0)

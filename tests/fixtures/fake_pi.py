@@ -335,6 +335,7 @@ for line in sys.stdin.buffer:
         reply(command)
     elif kind == "test_oversize":
         os.write(1, b"x" * 1048576)
+        sys.exit(0)  # EOF is the deterministic fence for an unterminated frame.
     elif kind == "test_truncated":
         os.write(1, b'{"type":"response"')
         sys.exit(0)

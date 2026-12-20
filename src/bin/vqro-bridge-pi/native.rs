@@ -11,6 +11,11 @@ pub use vqro::native_process::{Error, Event, Exit, MAX_RECORD, Observe, Reply, T
 struct PiCodec;
 impl Codec for PiCodec {
     fn name(&self) -> &'static str { "Pi" }
+    fn oversized_record(&self, bytes:u64) -> Option<Value> {
+        // agent_end repeats a whole turn; its aggregate is unbounded even when every
+        // message_end fits. All frame types use this bounded, explicitly lossy fallback.
+        Some(json!({"type":"native_record_omitted","bytes":bytes,"limit":MAX_RECORD}))
+    }
     fn request(&self, command: &str, id: &str, args: Value) -> Result<Value, String> {
         let Some(mut params) = args.as_object().cloned() else { return Err("native arguments must be an object".into()); };
         params.insert("type".into(), json!(command));

@@ -81,6 +81,40 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn oversized_agent_end_and_other_frames_do_not_kill_pi() {
+    let root=tempfile::tempdir().unwrap();
+    let events=Arc::new(Mutex::new(Vec::new()));let observed=events.clone();
+    let native=Native::spawn(&[test_python::python().into(),"-u".into(),concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixtures/oversized_native.py").into()],
+        root.path(),&HashMap::from([("HOME".into(),root.path().to_string_lossy().into_owned())]),
+        Arc::new(move|event|observed.lock().unwrap().push(event))).await.unwrap();
+    // The ACK follows all three bounded message_end frames, the oversized aggregate and settlement.
+    assert!(native.call("get_commands",json!({}),Duration::from_secs(2)).await.unwrap().success);
+    {
+        let rows=events.lock().unwrap();
+        assert_eq!(rows.iter().filter(|e|matches!(e,Event::Record(r) if r["type"]=="message_end")).count(),3);
+        assert!(rows.iter().any(|e|matches!(e,Event::Record(r) if r["type"]=="native_record_omitted")));
+        assert!(rows.iter().any(|e|matches!(e,Event::Record(r) if r["type"]=="agent_settled")));
+    }
+    for frame in ["message_end","tool_execution_end","tool_message","future_event"] {
+        assert!(native.call(&format!("oversized_{frame}"),json!({}),Duration::from_secs(2)).await.unwrap().success);
+        assert!(native.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap().success);
+    }
+    // An omitted reply is not a fabricated rejection or success; existing deadline reports unknown.
+    let error=native.call("oversized_response",json!({}),Duration::from_millis(250)).await.unwrap_err();
+    assert!(error.may_have_acted);
+    assert!(native.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap().success);
+    for bytes in [MAX_RECORD,MAX_RECORD+1] {
+        assert!(native.call("boundary",json!({"bytes":bytes}),Duration::from_secs(2)).await.unwrap().success);
+    }
+    let rows=events.lock().unwrap();
+    assert_eq!(rows.iter().filter(|e|matches!(e,Event::Record(r) if r["type"]=="boundary_event")).count(),1);
+    assert_eq!(rows.iter().filter(|e|matches!(e,Event::Record(r) if r["type"]=="native_record_omitted")).count(),7);
+    assert!(rows.iter().any(|e|matches!(e,Event::Record(r) if r["type"]=="native_record_omitted" && r["bytes"]==MAX_RECORD+1)));
+    assert!(!rows.iter().any(|e|matches!(e,Event::ProtocolError(_))));drop(rows);
+    native.stop();native.exited().await;
+}
+
+#[tokio::test]
 async fn native_metadata_shapes_missing_fields_and_private_environment() {
     let f = Fixture::new().await;
     let reply = f.native.call("get_state",json!({}),Duration::from_secs(2)).await.unwrap();
@@ -161,8 +195,8 @@ async fn queued_ticket_cancel_is_definite_but_started_write_is_not() {
 }
 
 #[tokio::test]
-async fn malformed_oversized_or_mismatched_native_records_end_owned_runtime() {
-    for command in ["bad","big","mismatch","closed"] {
+async fn malformed_or_mismatched_native_records_end_owned_runtime() {
+    for command in ["bad","mismatch","closed"] {
         let f = Fixture::new().await;
         assert!(f.native.call(command,json!({}),Duration::from_secs(2)).await.is_err());
         let _ = tokio::time::timeout(Duration::from_secs(2),f.native.exited()).await.unwrap();

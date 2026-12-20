@@ -81,6 +81,11 @@ pub trait Codec: Send + Sync {
     fn request(&self, command: &str, id: &str, args: Value) -> Result<Value, String>;
     fn reply_id(&self, record: &Value) -> Result<Option<String>, String>;
     fn reply(&self, record: &Value, command: &str) -> Result<Reply, String>;
+    /// Opt-in lossy observation for an oversized frame. The reader retains at most MAX_RECORD,
+    /// drains to LF without parsing the discarded JSON, then emits this adapter-owned notice.
+    /// No reply is fabricated: any affected pending call keeps its existing unknown-outcome deadline.
+    /// Other runtimes retain the strict default. Never include discarded native data in the notice.
+    fn oversized_record(&self, _bytes: u64) -> Option<Value> { None }
 }
 
 /// Exclusive monotonic intervals for an opt-in native ticket. No request/output data retained.
@@ -425,16 +430,22 @@ async fn read_native(stdout: impl AsyncRead + Unpin, state: Arc<Inner>) {
     let mut outcome=Drain::Eof;
     // Keep partial framing across cancellation by the child-exit arm below.
     let mut line = Vec::new();
+    let mut record_bytes=0u64;
+    let mut oversized=false;
     loop {
         if drain_deadline.is_none() && exit.borrow().is_some() { drain_deadline = Some(Instant::now()+Duration::from_secs(1)); }
         let read = async {
             loop {
                 let bytes = stdout.fill_buf().await.map_err(|e|e.to_string())?;
-                if bytes.is_empty() { return if line.is_empty() { Ok::<bool,String>(false) } else { Err("native stdout ended mid-record".into()) }; }
+                if bytes.is_empty() { return if record_bytes==0 { Ok::<bool,String>(false) } else { Err("native stdout ended mid-record".into()) }; }
                 let end = bytes.iter().position(|b|*b == b'\n');
                 let take = end.map(|at|at+1).unwrap_or(bytes.len());
-                if line.len()+take > MAX_RECORD { return Err("native stdout record exceeds byte limit".into()); }
-                line.extend_from_slice(&bytes[..take]); stdout.consume(take);
+                record_bytes=record_bytes.saturating_add(take as u64);
+                if record_bytes>MAX_RECORD as u64 {
+                    if !oversized && state.codec.oversized_record(record_bytes).is_none() { return Err("native stdout record exceeds byte limit".into()); }
+                    oversized=true;line.clear();
+                } else { line.extend_from_slice(&bytes[..take]); }
+                stdout.consume(take);
                 if end.is_some() { return Ok(true); }
             }
         };
@@ -448,6 +459,12 @@ async fn read_native(stdout: impl AsyncRead + Unpin, state: Arc<Inner>) {
             Err(error) => { state.protocol_error(error); break; }
             Ok(true) => {}
         }
+        if oversized {
+            // Partial framing/count/discard state lives outside the cancellable read future above.
+            if let Some(record)=state.codec.oversized_record(record_bytes) { (state.observe)(Event::Record(record)); }
+            oversized=false;record_bytes=0;continue;
+        }
+        record_bytes=0;
         if line.iter().all(u8::is_ascii_whitespace) { line.clear(); continue; }
         let record: Value = match serde_json::from_slice(&line) { Ok(record) => record, Err(error) => { state.protocol_error(format!("invalid native JSON: {error}")); break; } };
         line.clear();

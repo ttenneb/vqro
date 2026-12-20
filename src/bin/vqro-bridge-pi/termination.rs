@@ -63,6 +63,15 @@ pub async fn finish(native: &Native, failures: &Failures, startup_unconfirmed: b
     let native_code = exit.as_ref().filter(|exit|exit.observed).and_then(|exit|exit.code)
         .map(|code|code.to_string()).unwrap_or_else(||"unavailable".into());
     super::diagnostics::native_tail(native);
+    // The integer is ambiguous (Pi itself may exit 71/72). Say which side failed,
+    // in fixed plain words, alongside the existing machine-readable classification.
+    match class {
+        "native_protocol"=>eprintln!("Pi bridge stopped: its native connection failed protocol checks; this is a bridge-generated exit code."),
+        "native_stdout_eof"=>eprintln!("Pi bridge stopped: Pi closed its output while still running; this is a bridge-generated exit code."),
+        "native_nonzero"=>eprintln!("Pi itself exited unsuccessfully; its numeric exit is reported below, not a bridge protocol failure."),
+        "native_signal"=>eprintln!("Pi itself was terminated by a signal; the bridge reports code 71."),
+        _=>{}
+    }
     eprintln!("Pi bridge exit: classification={class} native_exit={native_code} phase={phase}");
     std::process::ExitCode::from(code)
 }

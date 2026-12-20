@@ -27,6 +27,22 @@ fn bounded(agent:&Agent){
     assert!(agent.journal.len()<=state::ENTITY_COUNT);
     for kind in ["message","notice","tool"]{for row in rows(agent,kind){assert!(vqro::limits::encoded_bytes(&row)<=state::ENTITY_BYTES);}}
 }
+#[test]
+fn omitted_native_frame_is_visible_and_does_not_claim_completion(){
+    let mut agent=make();
+    observe(&mut agent,json!({"type":"agent_start"}));
+    agent.signals.observe(&native::Event::Record(json!({"type":"response","command":"get_state","success":true,"data":{"isStreaming":false,"isCompacting":false}})));
+    assert!(agent.signals.current().idle());
+    let omitted=native::Event::Record(json!({"type":"native_record_omitted","bytes":1200000,"limit":1048576}));
+    agent.signals.observe(&omitted);agent.observe(&omitted);
+    assert!(!agent.signals.current().idle());assert_eq!(agent.signals.current().streaming,None);
+    let notices=rows(&agent,"notice");assert_eq!(notices.len(),1);
+    let text=notices[0]["text"].as_str().unwrap();
+    assert!(text.contains("1200000"));assert!(text.contains("omitted"));assert!(text.contains("Pi"));
+    assert!(agent.incomplete.contains("items"));
+    assert!(rows(&agent,"settled").is_empty());bounded(&agent);
+}
+
 fn r212()->Value{let prefix="Thinking prefix. ";message(json!([{"type":"thinking","thinking":prefix.to_owned()+&"x".repeat(95*1024-prefix.len())},call(1,json!({"path":"fixture.txt"}))]))}
 fn assert_r212(value:&Value){
     let blocks=value["content"].as_array().unwrap();assert_eq!(blocks.len(),2);

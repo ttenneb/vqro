@@ -91,8 +91,12 @@ asyncio/kernel pipe buffers are additional bounded overhead, not included in the
 Owned exit is observed through the native asyncio subprocess protocol callback, independently of pipe EOF; no
 PID polling is needed. After exit, pending stdout/stderr readers drain only for the configured `Limits.drain`,
 then inherited pipes are abandoned without signalling unowned descendants. Stdout and stderr drain independently. JSON records split **only on LF**, accept CRLF, and permit literal
-U+2028/U+2029 and UTF-8 split across reads. Malformed/oversized records fail the connection rather than
-retain unbounded data. Stdin records serialize under a lock and honor `drain()` backpressure. A drain
+U+2028/U+2029 and UTF-8 split across reads. Malformed records within the bound fail the connection.
+Oversized records are discarded through LF without retaining/parsing the remaining payload; a
+`native_record_omitted` event gives the byte count and limit and produces a transcript warning. Activity becomes
+unknown and facts/transcript are marked incomplete, never synthetically settled. An omitted response reaches
+its caller's existing unknown-outcome deadline; size alone never terminates Pi. EOF before LF is still truncation.
+Stdin records serialize under a lock and honor `drain()` backpressure. A drain
 timeout fails the write side closed: repeated deadlines cannot accumulate an unbounded transport buffer.
 Journal overflow evicts old events with an explicit cursor gap, but current facts continue to update.
 

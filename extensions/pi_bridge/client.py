@@ -15,7 +15,8 @@ class Limits:
     record_bytes: int = 262144      # one command record sent to Pi
     # One record read from Pi. Real Pi metadata is large: with a real configuration Pi 1.5.2's
     # get_available_models response is ~300 KB (450+ models) and grows with configured providers; a
-    # 256 KiB cap made the client terminate Pi at startup. 4 MiB still bounds a runaway record.
+    # 256 KiB cap made the client terminate Pi at startup. Above 4 MiB records are now
+    # drained to LF without retaining/parsing their payload, with an explicit omission event.
     response_bytes: int = 4194304
     pending: int = 32
     event_bytes: int = 524288
@@ -413,19 +414,38 @@ class PiRpcClient:
             self._status()
 
     async def _read_stdout(self):
+        wire = bytearray()
+        size = 0
         try:
             while True:
-                # Only LF is a boundary; U+2028/U+2029 are ordinary UTF-8 bytes.
-                wire = await self.process.stdout.readuntil(b"\n")
-                if len(wire) > self.limits.response_bytes:
-                    raise ValueError("Pi record exceeds byte limit")
-                record = json.loads(wire, parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
-                if not isinstance(record, dict) or not isinstance(record.get("type"), str):
-                    raise ValueError("Pi record is not a typed object")
-                self._record(record)
-        except asyncio.IncompleteReadError as error:
-            self._disconnect("truncated stdout record" if error.partial else "stdout EOF")
-        except (ValueError, UnicodeError, RecursionError, asyncio.LimitOverrunError) as error:
+                chunk = await self.process.stdout.read(8192)
+                if not chunk:
+                    self._disconnect("truncated stdout record" if size else "stdout EOF")
+                    return
+                offset = 0
+                while offset < len(chunk):
+                    # Only LF is a boundary; U+2028/U+2029 are ordinary UTF-8 bytes.
+                    end = chunk.find(b'\n', offset)
+                    stop = end + 1 if end >= 0 else len(chunk)
+                    size += stop - offset
+                    if size <= self.limits.response_bytes:
+                        wire.extend(chunk[offset:stop])
+                    else:
+                        wire.clear()  # discard until LF, never allocate the rest of this frame
+                    offset = stop
+                    if end < 0:
+                        continue
+                    if size > self.limits.response_bytes:
+                        self._record({'type': 'native_record_omitted', 'bytes': size,
+                                      'limit': self.limits.response_bytes})
+                    else:
+                        record = json.loads(wire, parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+                        if not isinstance(record, dict) or not isinstance(record.get('type'), str):
+                            raise ValueError('Pi record is not a typed object')
+                        self._record(record)
+                    wire.clear()
+                    size = 0
+        except (ValueError, UnicodeError, RecursionError) as error:
             self._disconnect(f"protocol error: {error}")
             self._signal_child()
 
@@ -458,6 +478,10 @@ class PiRpcClient:
             if record["success"]:
                 self._state_response(command, record.get("data"))
             future.set_result(result)
+        elif kind == 'native_record_omitted':
+            # No synthetic settlement, success, failure, dialog answer or native reply.
+            self._facts['run'] = {'active': None, 'settled': None, 'aborted': None}
+            self._facts['incomplete'] = ['native', 'items', 'queues', 'requests']
         elif kind == "agent_start":
             self._starts += 1
             # Pi has proved the start: preflight is over even if the prompt ACK arrived first and

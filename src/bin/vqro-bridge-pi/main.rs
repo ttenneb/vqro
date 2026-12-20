@@ -148,7 +148,7 @@ async fn run()->Result<std::process::ExitCode> {
             if let native::Event::ProtocolError(_)=&event {eprintln!("Pi native transport failed; see exit classification");}
             let mut agent=shared.agent.lock().unwrap();agent.signals.observe(&event);agent.observe(&event);
             drop(agent);shared.wake();drive_ui_cancels(&shared);
-            if matches!(&event,native::Event::Record(record) if matches!(record["type"].as_str(),Some("agent_end"|"agent_settled"|"auto_compaction_end")) || (record["type"]=="response" && record["command"]=="get_state" && record["success"]==true)){shared.metadata_refresh.notify_one();}
+            if matches!(&event,native::Event::Record(record) if matches!(record["type"].as_str(),Some("agent_end"|"agent_settled"|"auto_compaction_end"|"native_record_omitted")) || (record["type"]=="response" && record["command"]=="get_state" && record["success"]==true)){shared.metadata_refresh.notify_one();}
         }
     })).await {
         Ok(native)=>native,
@@ -165,7 +165,7 @@ async fn run()->Result<std::process::ExitCode> {
         return Ok(termination::finish(&native,&native_failures,startup_unconfirmed,phase).await);
     }
     if resuming {
-        // Pi get_messages has no paging and can kill the native transport at MAX_RECORD.
+        // Pi get_messages has no paging; oversized replies would be omitted at MAX_RECORD.
         // Read only its published session file, with bounded IO, on the execution host.
         let metadata=startup.as_ref().unwrap().data.clone();
         let tail=tokio::time::timeout(Duration::from_secs(2),tokio::task::spawn_blocking(move||history::load(&metadata)))
