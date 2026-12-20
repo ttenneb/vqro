@@ -27,6 +27,7 @@ class Bulk(unittest.TestCase):
             self.calls.append((name, copy.deepcopy(args)))
             if name == 'pi.restart.prepare':
                 return {'ticket': args['resource'], 'state': self.states[args['resource']]}
+            if name == 'pi.restart.authorize': return {'state':'authorized','ticket':args['ticket']}
             if name == 'pi.restart.inspect': return {'state': self.states[args['ticket']]}
             if name == 'pi.restart.cancel': return {'state': 'cancelled'}
             raise AssertionError(name)
@@ -193,6 +194,44 @@ class Bulk(unittest.TestCase):
         self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:agents')
         with self.assertRaises(VqroError):self.flow.confirm_idle({'job':'anything','resource':'r1'})
         self.assertFalse(any(name=='pi.restart.confirm_idle' for name,_ in self.calls))
+    def test_global_worker_cannot_dispatch_a_job_while_owner_authorization_is_in_flight(self):
+        plan = self.flow.prepare({})
+        invoke = self.ext.invoke
+        def authorizing(name,args):
+            if name == 'pi.restart.authorize':
+                self.flow.pump()
+                self.assertEqual(self.executed, [], 'a global worker must not race the live owner admission')
+            return invoke(name,args)
+        self.ext.invoke = authorizing
+        self.flow.confirm({'job':plan['job']})
+        self.assertEqual(self.executed,['r1'])
+
+    def test_cancel_during_authorization_cannot_reconfirm_or_reacquire_its_gate(self):
+        plan = self.flow.prepare({})
+        invoke = self.ext.invoke
+        def cancelling(name,args):
+            if name == 'pi.restart.authorize':
+                self.flow.cancel({'job':plan['job']})
+                raise VqroError('owner callback ended after cancellation','timeout')
+            return invoke(name,args)
+        self.ext.invoke = cancelling
+        self.flow.confirm({'job':plan['job']})
+        self.assertEqual(self.executed,[])
+        self.assertFalse(self.flow.blocked)
+        self.assertFalse(self.flow.reservations)
+        self.assertEqual(self.flow.jobs[plan['job']]['state'],'cancelled')
+
+    def test_confirmation_authorizes_waiting_sources_before_any_worker_effect(self):
+        plan = self.flow.prepare({})
+        self.assertFalse(any(name == 'pi.restart.authorize' for name, _ in self.calls))
+        execute = self.flow.executor
+        def checked(row):
+            self.assertIn(('pi.restart.authorize', {'ticket':row['ticket']}), self.calls)
+            return execute(row)
+        self.flow.executor = checked
+        self.flow.confirm({'job':plan['job']})
+        authorized = [args['ticket'] for name,args in self.calls if name == 'pi.restart.authorize']
+        self.assertEqual(authorized, ['r1','r2'])
 
     def test_one_bulk_confirmation_lists_supported_waiting_and_unsupported(self):
         plan = self.flow.prepare({})

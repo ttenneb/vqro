@@ -32,8 +32,11 @@ class PiRestarts:
         self.pi, self.ext = pi, pi.ext
         self.lock = threading.RLock()
         self.tickets, self.pending, self.ended, self.sources = {}, {}, {}, {}
+        from pi_restart_continuity import PiRestartContinuity
+        self.continuity = PiRestartContinuity(self)
         self.ext.on_event(self.event)
         for name, fn, title in [('prepare', self.prepare, 'Prepare an owner-confirmed exact-session restart'),
+                                ('authorize', self.continuity.authorize, 'Confirm protected notice continuity under the live owner'),
                                 ('inspect', self.inspect, 'Inspect a waiting exact-session restart'),
                                 ('arm', self.arm, 'Arm the next qualifying bridge publication; never reuse a snapshot'),
                                 ('confirm_idle', self.confirm_idle, 'Confirm personally that this one older agent is idle'),
@@ -144,7 +147,7 @@ class PiRestarts:
                 raise VqroError('Restart confirmation capacity reached; cancel older confirmations.', 'overloaded')
             ticket = uuid.uuid4().hex
             self.sources[source['id']] = ticket
-            self.tickets[ticket] = {'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
+            self.tickets[ticket] = {'ticket': ticket, 'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
                                     'view': view, 'open_pane':open_pane, 'record': copy.deepcopy(record), 'params': params, 'state': 'prepared',
                                     'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
@@ -233,14 +236,21 @@ class PiRestarts:
 
     def cancel(self, args):
         self.owner(waiting=True)
+        ticket = args.get('ticket')
         with self.lock:
-            plan = self.tickets.get(args.get('ticket'))
-            if plan is not None and plan['state'] == 'prepared':
-                del self.tickets[args['ticket']]
-                if self.sources.get(plan['source']['id']) == args['ticket']:
-                    self.sources.pop(plan['source']['id'])
-                return {'state': 'cancelled', 'stopped': False}
-        return {'state': 'already attempted', 'reason': 'Cancellation cannot recall a dispatched native stop.'}
+            saved = self.tickets.get(ticket)
+            if saved is None or saved['state'] != 'prepared':
+                return {'state': 'already attempted', 'reason': 'Cancellation cannot recall a dispatched native stop.'}
+            saved['state'] = 'cancelling'
+            plan = copy.deepcopy(saved)
+        # No policy lock spans an RPC; an event reader may need that same lock.
+        if plan.get('continuity_intent'):
+            self.continuity.cancel(plan)
+        with self.lock:
+            self.tickets.pop(ticket, None)
+            if self.sources.get(plan['source']['id']) == ticket:
+                self.sources.pop(plan['source']['id'])
+        return {'state': 'cancelled', 'stopped': False}
 
     def fence(self, plan):
         # One protected domain owned by Pi. Persist BEFORE any native stop; a lost
@@ -260,7 +270,12 @@ class PiRestarts:
         expected = entry['version'] if entry is not None else 0
         value = {'state': 'attempted', 'source': source, 'view': plan['view'], 'reservation': plan['reservation'],
                  **({'stop_actor':'extension:agents'} if plan['path']==LEGACY_PATH else {}),
-                 **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {})}
+                 **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {}),
+                 'ticket': plan['ticket'], 'path': plan['path'], 'continuity_intent': plan.get('continuity_intent'),
+                 'open_pane': plan.get('open_pane', False),
+                 'account_label': (plan['record'].get('account') or {}).get('account', 'shared native login'),
+                 'binding_version': plan['entries']['view/' + plan['view']]['version'],
+                 'restore_version': plan['entries'][PREFIX + plan['view']]['version']}
         receipt = self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
             {'op': 'set', 'key': key, 'expect': expected, 'value': value}],
             'note': 'pi: exact-session restart attempt; no automatic replay'})
@@ -268,6 +283,18 @@ class PiRestarts:
         if type(version) is not int:
             raise VqroError('Restart attempt fence receipt is unconfirmed; nothing stopped.', 'indeterminate')
         return {'key': key, 'version': version, 'value': value}
+
+    def reserve_continuity(self, plan, fence):
+        answer = self.continuity.reserve(plan)
+        value = dict(fence['value'], continuity_reservation=plan['continuity_reservation'])
+        receipt = self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
+            {'op': 'set', 'key': fence['key'], 'expect': fence['version'], 'value': value}],
+            'note': 'pi: bind exact protected notice reservation before native stop'})
+        version = next((row.get('version') for row in receipt.get('changes', []) if row.get('key') == fence['key']), None)
+        if type(version) is not int:
+            raise VqroError('Protected notice/journal binding is unconfirmed; nothing stopped.', 'indeterminate')
+        fence.update(value=value, version=version)
+        return answer
 
     def no_effect(self, result, fence, reason, *, reply='rejected'):
         result.update(state='skipped', stop_requested=False, stop_reply=reply, no_effect=True,
@@ -298,7 +325,7 @@ class PiRestarts:
         same_model = all(actual_model.get(key) == model.get(key) for key in ('id', 'effort')) and all(
             (actual_model.get('native') or {}).get(key) == (model.get('native') or {}).get(key) for key in ('provider', 'api'))
         if (actual_session.get('id') != session['id'] or not same_model
-                or not (actual_session.get('native') or {}).get('file')
+                or (actual_session.get('native') or {}).get('file') != (session.get('native') or {}).get('file')
                 or actual.get('epoch') in (None, '', native['epoch'])
                 or actual.get('tool_principal') != native['tool_principal']
                 or account_observation(resumed) != account_observation(source)
@@ -313,6 +340,13 @@ class PiRestarts:
             result.update(setup_confirmed=False, setup_notice=answer.get('notice'))
         if 'testing_enabled' not in plan['record']:
             result['notice'] = NOTICE + ' testing hooks not restored: original setting unknown.'
+        notice_error = None
+        try:
+            result['notices'] = self.continuity.attest(plan, resumed)
+        except Exception as error:
+            notice_error = error
+            result['notices'] = {'state': 'unconfirmed', 'reservation': plan.get('continuity_reservation'),
+                                 'reason': str(error)}
         view = plan['view']
         saved = plan['entries'][PREFIX + view]
         binding = plan['entries']['view/' + view]
@@ -320,13 +354,14 @@ class PiRestarts:
                       model=actual_model, notice_parent=None)
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
-        result['binding_attempted'] = True  # a lost write reply must never invite binding replay
-        self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'expect': saved['version'], 'value': record},
-                        {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': presentation}],
-                       'pi: exact-session restart in original pane')
+        if not result.get('bound'):
+            result['binding_attempted'] = True  # a lost write reply must never invite binding replay
+            self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'expect': saved['version'], 'value': record},
+                            {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': presentation}],
+                           'pi: exact-session restart in original pane')
         result.update(state='restarted', bound=True)
         result.pop('finish_host', None)
-        if plan.get('open_pane'):
+        if plan.get('open_pane') and not result.get('pane_placement'):
             self.ext.fresh()
             placed = {item for key,row in self.ext.entries.items() if key.startswith('layout/')
                       for item in views_in(row.get('value') or {})}
@@ -338,6 +373,9 @@ class PiRestarts:
                 if shown.get('placement') not in ('opened','already placed'):
                     raise VqroError('Placement was not confirmed; inspect the existing bound agent, never replay.','indeterminate')
                 result['pane_placement'] = shown['placement']
+        if notice_error:
+            result['state'] = 'failed'
+            raise VqroError('Pi resumed in its pane, but protected notice continuity is unconfirmed: ' + str(notice_error), 'indeterminate')
 
     @staticmethod
     def startup_observation(answer):
@@ -366,6 +404,8 @@ class PiRestarts:
         return result
 
     def finish(self, args):
+        if 'reservation' in args:
+            return self.continuity.recover(args)
         owner = self.owner()
         host = args.get('host')
         with self.lock:
@@ -412,6 +452,12 @@ class PiRestarts:
             raise VqroError('Pi is busy, queued or native idle is unknown; waiting without stopping.', 'busy')
         # Revalidate account/runtime/backend before the irreversible one-shot fence.
         resume_parameters(self.ext, plan['record'])
+        if not plan.get('continuity_intent'):
+            self.continuity.authorize({'ticket': ticket})  # direct live owner only
+            authorization = copy.deepcopy(plan.get('authorization'))
+            plan, source = self.current(ticket)
+            if authorization:
+                plan['authorization'] = authorization
         with self.lock:
             if self.tickets.get(ticket, {}).get('state') != 'prepared':
                 raise VqroError('Restart already attempted; never replay.', 'conflict')
@@ -430,6 +476,7 @@ class PiRestarts:
                     raise VqroError('Exact settlement watch changed while input drained; nothing stopped.','conflict')
                 if admission.get('closed') is not True or admission.get('reservation') != plan['reservation']:
                     raise VqroError('This attempt did not confirm ownership of closed local admission; nothing stopped.', 'unavailable')
+            result['notices'] = self.reserve_continuity(plan, fence)
             # The fence write can wait. Recheck the pinned state and idle after it.
             source = self.resource(source['id'])
             if identity(source) != plan['source'] or plan['path'] != EXTERNAL_PATH and not idle(source):
@@ -456,6 +503,7 @@ class PiRestarts:
                 result['idle_evidence'] = 'Native get_state round trip after local admission drained'
             request = {'session': session['id'], 'file': session['native']['file'],
                        'provider': model['native']['provider'], 'model': model['id'], 'thinking': model['effort']}
+            self.continuity.stop_admitted(plan)
             result['stop_requested'] = True
             wire = {'v': 0, 'caps_rev': native['caps']['rev'], 'epoch': native['epoch'], 'guard': {'session': session['id']}}
             if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH):
@@ -506,7 +554,8 @@ class PiRestarts:
             # authority. Existing route/names/inbox handover belongs to the
             # current owner's separate, CAS-checked continuation in agents.
             answer = launch(self.ext, plan['params'], brand='Pi restart', initialize_route=lambda _rid: None,
-                            show_agent=lambda _: {}, show_terminal=lambda _: {}, expected_agents=1)
+                            show_agent=lambda _: {}, show_terminal=lambda _: {}, expected_agents=1,
+                            restart_witness=lambda observed: self.continuity.witness(plan, observed))
             result.update({key: answer[key] for key in ('host', 'agent') if key in answer})
             if answer.get('outcome') == 'observed' and answer.get('host') and (not answer.get('agent') or answer.get('ready') is False):
                 result['startup'] = self.startup_observation(answer)
@@ -523,6 +572,16 @@ class PiRestarts:
                 return self.no_effect(result, fence, str(error), reply='not dispatched')
             result.update(reason=str(error), error=getattr(error, 'kind', 'unknown'))
         finally:
+            if not result.get('stop_requested'):
+                try:
+                    result['notices'] = self.continuity.cancel(plan)
+                except Exception as error:
+                    result['notices'] = {'state': 'unconfirmed', 'reason': str(error),
+                                         'reservation': plan.get('continuity_reservation'), 'intent': plan.get('continuity_intent')}
+            if result.get('resumed') and result.get('notices', {}).get('state') != 'active' and result.get('host'):
+                result['finish_host'] = result['host']
+                with self.lock:
+                    self.pending[result['host']] = (copy.deepcopy(plan), copy.deepcopy(source), copy.deepcopy(result))
             with self.lock:
                 self.tickets.pop(ticket, None)
                 self.ended.pop(plan['source']['id'], None)

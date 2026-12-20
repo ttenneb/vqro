@@ -160,6 +160,8 @@ class RestartContinuity:
         if action not in COMMANDS:
             fail('invalid', 'unknown restart continuity command')
         if action == 'get':
+            if set(args) == {'intent'}:
+                return self.get(args['intent'], INTENTS)
             self._exact(args, ('reservation',))
             return self.get(args['reservation'])
         # Check live authority before operation-cache lookup as well as in the
@@ -171,7 +173,7 @@ class RestartContinuity:
         return getattr(self, action)(args, context)
 
     def prepare(self, args, context):
-        self._exact(args, ('op', 'source', 'attempt', 'launcher'))
+        self._exact(args, ('op', 'source', 'attempt', 'launcher'), ('guard',))
         if args['launcher'] != 'pi':
             fail('unsupported', 'notice restart continuity supports Pi first')
         text(args['attempt'], 'restart attempt')
@@ -182,14 +184,19 @@ class RestartContinuity:
             self.runtime(source, providers)
             if not source.get('principal'):
                 fail('unavailable', 'source principal is not evidenced')
+            observed_pin = pin(resources, source, self.engine.core_epoch)
+            guard = {key: source[key] for key in ('provider', 'instance', 'incarnation', 'principal')}
+            guard.update(host=(source.get('host') or {}).get('id'), epoch=observed_pin['epoch'], session=observed_pin['session'])
+            if 'guard' in args and args['guard'] != guard:
+                fail('conflict', 'source changed from the owner-confirmed restart selection')
             intent = nonce('restart:')
             owner = (self.engine.config().get('doc/principals/owner') or {}).get('version', 0)
             value = {'v': 1, 'state': 'prepared', 'intent': intent, 'source': source,
-                     'pin': pin(resources, source, self.engine.core_epoch), 'launcher': 'pi',
+                     'pin': observed_pin, 'launcher': 'pi',
                      'attempt': args['attempt'], 'owner': policy.owner, 'owner_revision': owner,
                      'authorizer': context['author'], 'core_epoch': self.engine.core_epoch}
             work.put(INTENTS + intent, value)
-            return {'state': 'prepared', 'intent': intent}
+            return {'state': 'prepared', 'intent': intent, 'source': source['id'], 'guard': guard, 'attempt': args['attempt']}
         return self.engine._mutate('coord.notice.restart.prepare', args, context, write)
 
     def reserve(self, args, context):
@@ -324,13 +331,24 @@ class RestartContinuity:
             work.put(LINEAGE + lineage, link)
             work.put(HEADS + key, {'lineage': lineage})
             work.delete(SOURCES + key)
-            row.update(state='active', lineage=lineage)
+            row.update(state='active', lineage=lineage, successor=after, successor_pin=after_pin)
             work.put(RESERVATIONS + row['reservation'], row)
             return {'state': 'active', 'reservation': row['reservation'], 'lineage': lineage,
                     'relations': len(row['slots'])}
         return self.engine._mutate('coord.notice.restart.attest', args, context, write)
 
     def cancel(self, args, context):
+        if 'intent' in args:
+            self._exact(args, ('op', 'intent'))
+            def cancel_intent(work, policy):
+                row = self.get(args['intent'], INTENTS, work)
+                self.launcher(context, row['launcher'])
+                if row['state'] != 'prepared':
+                    fail('conflict', 'intent is consumed; inspect its reservation instead')
+                row['state'] = 'cancelled'
+                work.put(INTENTS + row['intent'], row)
+                return {'state': 'cancelled', 'intent': row['intent']}
+            return self.engine._mutate('coord.notice.restart.cancel', args, context, cancel_intent, control=True)
         self._exact(args, ('op', 'reservation'), ('no_effect',))
         def write(work, policy):
             row = self.get(args['reservation'], work=work)

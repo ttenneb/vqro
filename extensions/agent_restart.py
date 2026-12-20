@@ -222,16 +222,31 @@ class AgentRestarts:
                 raise VqroError('Restart confirmation is stale or already used; nothing repeated.', 'conflict')
             if any(row.get('path') == EXTERNAL_PATH for row in job['agents']) and args.get('older_confirmed') is not True:
                 raise VqroError('Confirm the disclosed missing-safe-restart-check risk for this run.', 'forbidden')
-            job.update(state='confirming', older_confirmed=args.get('older_confirmed') is True)
+            job.update(state='authorizing', older_confirmed=args.get('older_confirmed') is True)
+        # Record exact protected intent in the live owner callback before either
+        # legacy watch arming or a worker can approach the native stop boundary.
         for row in job['agents']:
-            if row['state']=='waiting' and row.get('path')==LEGACY_PATH:
-                try:
-                    self.ext.invoke('pi.restart.arm',{'ticket':row['ticket']})
-                except Exception as error:
-                    row.update(state='disarmed',reason=str(error))
+            if row['state'] != 'waiting':
+                continue
+            try:
+                authorized = self.ext.invoke('pi.restart.authorize', {'ticket': row['ticket']})
+                if authorized.get('state') != 'authorized':
+                    raise VqroError('Protected restart authorization is unconfirmed; nothing stopped.', 'indeterminate')
+                with self.lock:
+                    if row['state'] != 'waiting' or job['state'] != 'authorizing':
+                        continue
+                if row.get('path') == LEGACY_PATH:
+                    self.ext.invoke('pi.restart.arm', {'ticket': row['ticket']})
+            except Exception as error:
+                with self.lock:
+                    cancel = row['state'] == 'waiting'
+                    if cancel:
+                        row.update(state='disarmed' if row.get('path') == LEGACY_PATH else 'skipped', reason=str(error))
+                if cancel:
                     self.cancel_unstarted(row)
         with self.lock:
-            job['state']='confirmed'
+            if job['state'] == 'authorizing':
+                job['state'] = 'confirmed'
         # Idle work starts in the still-live callback while its owner authority is
         # valid. Remaining work is event-driven and never borrows that authority.
         if self.asynchronous:
@@ -671,7 +686,8 @@ class AgentRestarts:
         with self.lock:
             job = self.jobs.get(args.get('job'))
             if job is None: raise VqroError('Restart job is no longer available.', 'not_found')
-            if job['state'] == 'confirm': job['state'] = 'cancelled'
+            if job['state'] == 'confirm' or job['state'] == 'authorizing' and not args.get('resource'):
+                job['state'] = 'cancelled'
             tickets = []
             for row in job['agents']:
                 if row['state'] == 'waiting' and (not args.get('resource') or row['resource'] == args['resource']):

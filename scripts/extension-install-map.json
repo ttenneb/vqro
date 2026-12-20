@@ -508,6 +508,10 @@
       "destination": "pi_restart.py"
     },
     {
+      "source": "extensions/pi_restart_continuity.py",
+      "destination": "pi_restart_continuity.py"
+    },
+    {
       "source": "extensions/pi_testing.py",
       "destination": "pi_testing.py"
     },

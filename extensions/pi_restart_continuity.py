@@ -1,0 +1,168 @@
+"""Trusted Pi-side composition of the protected notice restart protocol.
+
+No owner proof is retained, no spawn occurs here, and no ordinary launch receipt
+is fabricated. Only the shared launch's immediate callback supplies the witness.
+"""
+import copy
+import hashlib
+import json
+import uuid
+from vqro_ext import VqroError
+
+
+class PiRestartContinuity:
+    def __init__(self, flow):
+        self.flow, self.ext = flow, flow.ext
+
+    def operation(self, action, args):
+        window = self.ext.invoke('coordination.inbox.window', {})
+        op = window['epoch'] + ':pi-restart:' + uuid.uuid4().hex
+        return self.ext.invoke('coordination.notice.restart.' + action, dict(args, op=op))
+
+    def get(self, **args):
+        return self.ext.invoke('coordination.notice.restart.get', args)
+
+    @staticmethod
+    def guard(plan):
+        source = plan['source']
+        return {'provider': source['provider'], 'instance': source['instance'],
+                'incarnation': source.get('incarnation') or '',
+                'principal': source.get('principal') or source['tool_principal'], 'host': source['host'],
+                'epoch': source['epoch'], 'session': source['session']['id']}
+
+    def authorize(self, args):
+        if set(args) != {'ticket'}:
+            raise VqroError('Restart authorization accepts only its prepared ticket.', 'invalid')
+        self.flow.owner()  # never a waiting worker / copied callback identity
+        ticket = args['ticket']
+        plan, _ = self.flow.current(ticket)
+        if plan.get('continuity_intent'):
+            return {'state': 'authorized', 'ticket': ticket}
+        guard = self.guard(plan)
+        answer = self.operation('prepare', {'source': plan['source']['id'], 'attempt': ticket,
+                                          'launcher': 'pi', 'guard': guard})
+        if (answer.get('state') != 'prepared' or not isinstance(answer.get('intent'), str)
+                or answer.get('source') != plan['source']['id'] or answer.get('attempt') != ticket
+                or answer.get('guard') != guard):
+            raise VqroError('Protected restart authorization did not match the confirmed source; nothing stopped.', 'indeterminate')
+        with self.flow.lock:
+            saved = self.flow.tickets.get(ticket)
+            if saved is None or saved['state'] != 'prepared':
+                raise VqroError('Restart cancelled while authorization was recorded; nothing stopped.', 'conflict')
+            saved['continuity_intent'] = answer['intent']
+        return {'state': 'authorized', 'ticket': ticket}
+
+    def reserve(self, plan):
+        intent = plan['continuity_intent']
+        answer = self.operation('reserve', {'intent': intent})
+        reservation = answer.get('reservation')
+        if answer.get('state') != 'reserved' or not isinstance(reservation, str):
+            raise VqroError('Exact notice relation reservation is unconfirmed; nothing stopped.', 'indeterminate')
+        plan['continuity_reservation'] = reservation
+        record = self.get(reservation=reservation)
+        if (record.get('intent') != intent or record.get('attempt') != plan['ticket']
+                or record.get('source', {}).get('id') != plan['source']['id']
+                or record.get('pin', {}).get('epoch') != plan['source']['epoch']
+                or record.get('pin', {}).get('session') != plan['source']['session']['id']):
+            raise VqroError('Protected reservation did not bind this restart attempt.', 'conflict')
+        return {'state': 'reserved', 'reservation': reservation, 'relations': answer.get('relations')}
+
+    def stop_admitted(self, plan):
+        answer = self.operation('stop_admitted', {'reservation': plan['continuity_reservation']})
+        if answer.get('state') != 'stopping':
+            raise VqroError('Protected stop admission is unconfirmed; nothing stopped.', 'indeterminate')
+
+    def witness(self, plan, spawn):
+        if spawn.get('outcome') != 'observed' or not isinstance(spawn.get('effect'), str):
+            raise VqroError('Only the immediate observed spawn reply can witness restart.', 'indeterminate')
+        return self.operation('spawn_observed', {'reservation': plan['continuity_reservation'],
+            'spawn': spawn['resource']['id'], 'effect': spawn['effect']})
+
+    def attest(self, plan, resumed):
+        reservation = plan['continuity_reservation']
+        record = self.get(reservation=reservation)
+        if record.get('state') == 'active':
+            if record.get('successor', {}).get('id') != resumed['id']:
+                raise VqroError('An already active successor is not this observed agent.', 'conflict')
+            return {'state': 'active', 'reservation': reservation, 'lineage': record['lineage']}
+        answer = self.operation('attest', {'reservation': reservation, 'child': resumed['id']})
+        if answer.get('state') != 'active':
+            raise VqroError('Notice successor activation is unconfirmed; no attestation retry.', 'indeterminate')
+        return answer
+
+    def recover(self, args):
+        if set(args) != {'reservation'}:
+            raise VqroError('Recovery accepts only the protected observed restart reservation.', 'invalid')
+        owner = self.flow.owner()
+        reservation = args['reservation']
+        record = self.get(reservation=reservation)
+        descriptor = record['source']
+        key = 'operational/pi-restart/attempts/' + hashlib.sha256(json.dumps(
+            [descriptor[name] for name in ('id','provider','instance','incarnation')], sort_keys=True).encode()).hexdigest()
+        saved = self.ext.vqro.call('operational.get', {'domain':'pi-restart','key':key})
+        if saved.get('epoch') != self.ext.epoch:
+            raise VqroError('Protected Pi readback expectations belong to another core epoch.', 'conflict')
+        journal = ((saved.get('entry') or {}).get('value') or {})
+        expected = journal.get('source') or {}
+        if (journal.get('state') not in ('attempted', 'rejected') or journal.get('continuity_reservation') != reservation
+                or journal.get('continuity_intent') != record['intent'] or journal.get('ticket') != record['attempt']
+                or any(expected.get(name) != descriptor[name] for name in ('id','provider','instance','incarnation'))
+                or expected.get('host') != record['source']['host']['id']
+                or expected.get('tool_principal') != descriptor['principal']
+                or (expected.get('session') or {}).get('id') != record['pin']['session']):
+            raise VqroError('No matching protected Pi restart journal; mutable restore metadata is not authority.', 'conflict')
+        if journal['state'] == 'rejected':
+            if record['state'] in ('reserved', 'stopping'):
+                cleaned = self.operation('cancel', {'reservation':reservation,'no_effect':{'outcome':'rejected'}})
+            elif record['state'] == 'cancelled':
+                cleaned = {'state':'cancelled','reservation':reservation}
+            else:
+                raise VqroError('No-effect journal conflicts with a witnessed successor; inspect without replay.', 'conflict')
+            return {'state':'skipped','resource':descriptor['id'],'stop_requested':False,'notices':cleaned,
+                    'reason':'Not restarted; exact hold cleanup confirmed from the protected positive no-effect journal.'}
+        if record.get('state') not in ('witnessed', 'active') or not record.get('witness'):
+            raise VqroError('No immediate local spawn witness exists; never reconstruct it or respawn.', 'indeterminate')
+        host = record['witness']['host']
+        rows = self.ext.vqro.call('resource.list', {'host':host}).get('resources', [])
+        live = [row for row in rows if row.get('kind') == 'agent' and row.get('available') is True
+                and row.get('state') == 'live' and (row.get('data') or {}).get('agent', {}).get('lifecycle') == 'live']
+        if len(live) != 1:
+            raise VqroError('The witnessed host has no unique live successor yet; no spawn is replayed.', 'unavailable')
+        source = {name:copy.deepcopy(expected.get(name)) for name in ('id','host','provider','instance','incarnation','principal')}
+        source['data'] = {'agent':{name:copy.deepcopy(expected.get(name)) for name in ('epoch','session','tool_principal','account')}}
+        view = journal['view']
+        prefix = 'doc/agent-restore/views/'
+        binding = self.ext.vqro.call('workspace.get', {'key':'view/'+view})
+        restored = self.ext.vqro.call('workspace.get', {'key':prefix+view})
+        # Presentation is not notice authority. If a human changed it, retain the
+        # original CAS expectations so complete() cannot overwrite that change.
+        plan = {'source':expected,'view':view,'owner':owner,'ticket':journal['ticket'],
+                'continuity_intent':record['intent'],'continuity_reservation':reservation,
+                'record':copy.deepcopy((restored or {}).get('value') or {}),
+                'entries':{'view/'+view:{'version':journal['binding_version'],'value':copy.deepcopy((binding or {}).get('value') or {})},
+                           prefix+view:{'version':journal['restore_version'],'value':copy.deepcopy((restored or {}).get('value') or {})}}}
+        already_bound = ((binding or {}).get('value',{}).get('resource') == live[0]['id']
+                         and (restored or {}).get('value',{}).get('resource') == live[0]['id'])
+        result = {'state':'failed','resource':expected['id'],'view':view,'host':host,'agent':live[0]['id'],
+                  'stopped':True,'resumed':False,'bound':already_bound,'path':journal.get('path','observed prior restart'),
+                  'old_exit_evidence':'protected local spawn witness after the original exit gate'}
+        try:
+            self.flow.complete(plan, source, {'outcome':'observed','host':host,'agent':live[0]['id'],'ready':True}, result)
+            result['account'] = journal.get('account_label', 'see verified public account binding')
+        except Exception as error:
+            result.update(state='failed',reason=str(error),error=getattr(error,'kind','unknown'))
+        return result
+
+    def cancel(self, plan):
+        if not plan.get('continuity_intent'):
+            return {'state': 'not reserved'}
+        reservation = plan.get('continuity_reservation')
+        if not reservation:
+            intent = self.get(intent=plan['continuity_intent'])
+            reservation = intent.get('reservation')
+        if reservation:
+            record = self.get(reservation=reservation)
+            if record.get('intent') != plan['continuity_intent'] or record.get('attempt') != plan['ticket']:
+                raise VqroError('Cancellation does not own this exact continuity attempt.', 'conflict')
+            return self.operation('cancel', {'reservation': reservation, 'no_effect': {'outcome': 'rejected'}})
+        return self.operation('cancel', {'intent': plan['continuity_intent']})

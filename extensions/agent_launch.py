@@ -231,7 +231,7 @@ def membership_failed(ext, resource, error, *, terminal_view=False):
 
 
 def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected_agents=None, restore=None,
-           show_agent=None, placement_args=None, setup_fields=None):
+           show_agent=None, placement_args=None, setup_fields=None, restart_witness=None):
     import agent_launch_wait as waiting
     deadline = waiting.command_deadline(ext)
     if deadline - waiting.time.monotonic() <= waiting.REPLY_MARGIN:
@@ -240,11 +240,14 @@ def launch(ext, params, *, brand, initialize_route, show_terminal=None, expected
     with waiting.rpc_budget(ext, deadline):
         return _launch(ext, params, brand=brand, initialize_route=initialize_route, show_terminal=show_terminal,
                        expected_agents=expected_agents, restore=restore, show_agent=show_agent,
-                       placement_args=placement_args, setup_fields=setup_fields, deadline=deadline)
+                       placement_args=placement_args, setup_fields=setup_fields, deadline=deadline,
+                       restart_witness=restart_witness)
 
 
 def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=None, expected_agents=None, restore=None,
-            show_agent=None, placement_args=None, setup_fields=None):
+            show_agent=None, placement_args=None, setup_fields=None, restart_witness=None):
+    if restart_witness is not None and not callable(restart_witness):
+        raise VqroError('Restart witness must be a trusted internal callable; nothing spawned.', 'invalid')
     from collections_state import prepare_launch
     choices = prepare_launch(ext, placement_args or {}) if show_agent is None else placement_args or {}
     prepared = prepare_placement(ext, choices)
@@ -262,6 +265,19 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
         launches.cancel_reservation(ticket)
         raise
     host = result['resource']['id']
+    restart_notice = None
+    if restart_witness is not None:
+        # Trusted internal callback, ONLY here with this invocation's local reply.
+        # Failure cannot erase the observed host or cause a second spawn.
+        try:
+            if result.get('outcome') != 'observed' or not result.get('effect'):
+                raise VqroError('local spawn observation/effect is unconfirmed', 'indeterminate')
+            witnessed = restart_witness(copy.deepcopy(result))
+            if not isinstance(witnessed, dict) or witnessed.get('state') != 'witnessed':
+                raise VqroError('protected restart witness is unconfirmed', 'indeterminate')
+            restart_notice = {'state': 'witnessed', 'reason': 'reserved restart; no new launch receipt'}
+        except Exception as error:
+            restart_notice = {'state': 'unconfirmed', 'reason': str(error)}
     # A custom restore presenter keeps its original view. Only new launches carry a choice.
     show_terminal = show_terminal or (lambda rid: terminal(ext, rid, presentation))
     if presentation:
@@ -327,7 +343,9 @@ def _launch(ext, params, *, brand, initialize_route, deadline, show_terminal=Non
             record_confirmed = False
             ext.notify(brand + ' agent exists; restart record unconfirmed (' + error.kind + '). Do not replay launch.', 'warn')
         checkpoint()
-        if deferred:
+        if restart_notice is not None:
+            notice_setup = {'notices': copy.deepcopy(restart_notice)}
+        elif deferred:
             # A finish caller did not spawn this host. Never reattest the saved
             # spawn as that caller's launch, or replay a protected launch receipt.
             notice_setup = {'notices': {'state': 'not set up', 'reason': 'original launch callback ended; no launch-receipt replay'}}

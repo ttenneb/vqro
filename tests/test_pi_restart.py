@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'extensions'))
 from agent_fixture import FakeCore
 from vqro_ext import VqroError
 from pi_restart import PiRestarts
+import test_coordination_service as coordination_fixture
 
 SESSION = '01234567-89ab-4cde-8fab-0123456789ab'
 
@@ -24,10 +25,11 @@ class Restart(unittest.TestCase):
                        'session': {'id': SESSION, 'native': {'file': '/fake/history.jsonl'}, 'cwd': '/fake/work',
                                    'model': {'id': 'custom', 'effort': 'high', 'native': {'provider': 'fake-provider', 'api': 'fake-api'}}}}
         self.source = {'id': 'old', 'kind': 'agent', 'state': 'live', 'available': True, 'host': 'host',
-                       'incarnation': '', 'provider': 'pi-native', 'instance': 'old-instance', 'principal': 'p:original',
+                       'incarnation': '', 'provider': 'pi-native', 'instance': 'old-instance', 'principal': 'p:original', 'provider_generation': 1,
                        'data': {'agent': self.native}}
         self.ext.resources = {'old': self.source, 'host': {'id': 'host', 'kind': 'terminal', 'state': 'live',
-                                                        'available': True, 'provider': 'fake-backend'}}
+                                                        'available': True, 'provider': 'fake-backend', 'instance': 'backend-boot',
+                                                        'incarnation': '', 'bridge': True, 'principal': 'p:original'}}
         self.ext.providers = {'pi-native': {'role': 'runtime', 'host': 'host', 'connected': True, 'capabilities': {'agent.command': {}}},
                               'fake-backend': {'connected': True, 'capabilities': {'terminal.spawn': {'env': True}}}}
         self.record = {'runtime': 'pi', 'resource': 'old', 'host': 'host', 'provider': 'fake-backend', 'configuration': 'pi',
@@ -78,6 +80,34 @@ class Restart(unittest.TestCase):
         self.ext.invoke = admission
         self.pi = type('Pi', (), {'ext': self.ext, 'initialize_request_route': lambda _self, _rid: {}})()
         self.flow = PiRestarts(self.pi)
+        self.ext.providers['pi-native'].update(software={'name':'vqro-bridge-pi'}, synced=True)
+        # Native unit cases retain their intentionally non-core old/new ids.
+        # test_pi_restart_continuity connects the real coordinator with rN ids.
+        self.continuity_records = {}
+        saved_invoke = self.ext.invoke
+        def invoke(name, args):
+            if name == 'coordination.inbox.window': return {'epoch':'fixture-window'}
+            if name.startswith('coordination.notice.restart.'):
+                action = name.rsplit('.',1)[1]
+                records = self.continuity_records
+                if action == 'prepare':
+                    intent = 'intent:' + args['attempt']
+                    records[intent] = {'state':'prepared','intent':intent,'attempt':args['attempt'],
+                        'source':{'id':args['source']},'pin':{'epoch':args['guard']['epoch'],'session':args['guard']['session']}}
+                    return {'state':'prepared','intent':intent,'source':args['source'],'attempt':args['attempt'],'guard':args['guard']}
+                if action == 'get': return copy.deepcopy(records[args.get('reservation') or args.get('intent')])
+                if action == 'reserve':
+                    reservation = 'res:' + args['intent']
+                    records[reservation] = dict(copy.deepcopy(records[args['intent']]),state='reserved',reservation=reservation)
+                    records[args['intent']].update(state='consumed',reservation=reservation)
+                    return {'state':'reserved','reservation':reservation,'relations':0}
+                key = args.get('reservation') or args.get('intent')
+                state = {'stop_admitted':'stopping','spawn_observed':'witnessed','attest':'active','cancel':'cancelled'}[action]
+                records[key]['state'] = state
+                if action == 'attest': records[key].update(successor={'id':args['child']},lineage='lineage:fixture')
+                return {'state':state,'reservation':key}
+            return saved_invoke(name,args)
+        self.ext.invoke = invoke
         testing = patch('pi_testing.rpc_testing_launch', side_effect=lambda _ext, _root, _launcher, _default, env: ([], env))
         testing.start()
         self.addCleanup(testing.stop)
@@ -88,12 +118,17 @@ class Restart(unittest.TestCase):
     def launch(self, ext, params, **kwargs):
         self.ext.calls.append(('fake.launch', copy.deepcopy(params)))
         if self.spawn_error: raise self.spawn_error
+        host = dict(copy.deepcopy(self.ext.resources['host']), id='new-host', state='live', available=True)
+        self.ext.resources['new-host'] = host
+        if kwargs.get('restart_witness'):
+            kwargs['restart_witness']({'outcome':'observed','effect':'effect:actual-fake-launch','resource':host})
         native = copy.deepcopy(self.native)
         native.update(lifecycle='live', state='idle', epoch='new-epoch')
         if self.wrong_readback: native['session']['model']['effort'] = 'low'
         self.ext.resources['new'] = dict(copy.deepcopy(self.source), id='new', host='new-host', instance='new-instance',
                                          provider='new-provider', data={'agent': native})
-        self.ext.providers['new-provider'] = {'role': 'runtime', 'host': 'new-host'}
+        self.ext.providers['new-provider'] = {'role': 'runtime', 'host': 'new-host', 'software': {'name':'vqro-bridge-pi'},
+                                                'connected':True,'synced':True}
         if self.rebind: self.ext.entries['view/pane']['version'] += 1
         kwargs['show_agent']('new')  # must not open a new tab
         return {'outcome': 'observed', 'agent': 'new', 'host': 'new-host', 'ready': True}
@@ -155,6 +190,18 @@ class Restart(unittest.TestCase):
             result=self.flow.restart({'ticket':plan['ticket']})
         self.assertEqual(result['pane_placement'],'already placed')
         self.assertFalse(any(method=='tabs.show_unplaced' for method,_ in self.ext.calls))
+    def test_waiting_worker_needs_live_owner_authorization_before_any_native_stop(self):
+        ticket = self.prepare()['ticket']
+        self.ext.caller_record = {'actor':'extension:agents','principal':'extension:agents','initiator':'extension:agents'}
+        with self.assertRaises(VqroError):
+            self.execute(ticket)
+        self.assertFalse(any(method == 'resource.invoke' for method, _ in self.ext.calls))
+        self.ext.caller_record = {'actor':'owner','principal':'owner','initiator':'owner'}
+        self.ext.handlers['pi.restart.authorize']({'ticket':ticket})
+        self.ext.caller_record = {'actor':'extension:agents','principal':'extension:agents','initiator':'extension:agents'}
+        result = self.execute(ticket)
+        self.assertEqual(result['state'], 'restarted')
+        self.assertEqual(result['notices']['state'], 'active')
 
     def test_prepare_has_no_native_effects_and_preserves_exact_configuration(self):
         plan = self.prepare()

@@ -1,0 +1,155 @@
+"""Pi + actual protected coordination handlers; all facts/processes are fake."""
+import copy
+import unittest
+from unittest.mock import patch
+import test_pi_restart as native_fixture
+from test_coordination_launch_notices import endpoint
+import test_coordination_service as coord_fixture
+from pi_restart import PiRestarts
+from vqro_ext import VqroError
+
+
+class PiContinuityPipelineTests(unittest.TestCase):
+    def setUp(self):
+        native_fixture.Restart.setUp(self)
+        self.ext.resources['r1'] = self.ext.resources.pop('old')
+        self.source['id'] = 'r1'
+        self.record['resource'] = 'r1'
+        self.ext.entries['view/pane']['value']['resource'] = 'r1'
+        self.coord_ext = coord_fixture.FakeExtension()
+        self.coord_ext.epoch = self.ext.epoch
+        self.coord_ext.snapshot_header['epoch'] = self.ext.epoch
+        self.coord_ext.entries, self.coord_ext.resources, self.coord_ext.providers = self.ext.entries, self.ext.resources, self.ext.providers
+        original_call = self.coord_ext.vqro.call
+        self.coord_ext.vqro.call = lambda method, args=None: {'clients': [
+            {'actual_author':'client:fixture-pi','actor':'extension:pi','author':'ext:pi'}]} if method == 'client.list' else original_call(method,args)
+        self.coordination = coord_fixture.CoordinationService(self.coord_ext)
+        original = self.ext.invoke
+        def invoke(name, args):
+            if name.startswith('coordination.'):
+                caller = self.ext.caller()
+                return self.command(name.removeprefix('coordination.'), args, caller['principal'], caller['initiator'])
+            return original(name,args)
+        self.ext.invoke = invoke
+        self.skip_witness, self.delayed = False, False
+        self.ext.resources['parent-host'] = dict(self.ext.resources['host'],id='parent-host',principal='p:lead')
+        self.ext.resources['r3'] = endpoint('r3','p:lead','parent-host')
+        self.ext.providers['pi-r3'] = {'role':'runtime','software':{'name':'vqro-bridge-pi'},'connected':True,'synced':True}
+        window = self.command('inbox.window', {})['epoch']
+        self.receipt = self.command('notice.launch', {'op':window+':original','child':'r1','spawn':'host','effect':'effect:original'},
+                                    'p:lead','p:lead')['receipt']
+        self.original_receipt = copy.deepcopy(self.coordination.engine.launch_notices.get(self.receipt))
+
+    def command(self, name, args, principal='owner', initiator='owner'):
+        return self.coordination.handle('command.invoke', {'name':'coordination.'+name,'args':args,
+            'author':'client:fixture-pi','caller':'client:fixture-pi','actor':'extension:pi',
+            'principal':principal,'initiator':initiator})
+
+    def prepare(self):
+        return self.flow.prepare({'resource':'r1','view':'pane'})
+
+    def launch(self, ext, params, **kwargs):
+        if self.skip_witness: kwargs.pop('restart_witness',None)
+        answer = native_fixture.Restart.launch(self, ext, params, **kwargs)
+        self.ext.resources['r2'] = self.ext.resources.pop('new')
+        self.ext.resources['r2']['id'] = 'r2'
+        answer['agent'] = 'r2'
+        if self.delayed: answer.pop('agent'); answer['ready'] = False
+        return answer
+
+    execute = native_fixture.Restart.execute
+
+    def test_normal_restart_activates_original_incoming_relation_without_new_receipt(self):
+        result = self.execute(self.prepare()['ticket'])
+        self.assertEqual(result['state'],'restarted')
+        self.assertEqual(result['notices']['state'],'active')
+        self.assertEqual(self.coordination.engine.launch_notices.get(self.receipt),self.original_receipt)
+        current = self.coordination.engine.launch_notices.effective(self.receipt)
+        self.assertEqual(current['child']['id'],'r2')
+        self.assertEqual(current['launcher']['agent']['id'],'r3')
+        self.assertEqual(sum(k.startswith('launch-receipts/') for k in self.coordination.engine.store.view()),1)
+
+    def test_missing_immediate_witness_reports_partial_native_success_and_never_recreates_it(self):
+        self.skip_witness = True
+        result = self.execute(self.prepare()['ticket'])
+        self.assertEqual(result['state'],'failed')
+        self.assertTrue(result['resumed'])
+        self.assertTrue(result['bound'])
+        self.assertEqual(result['notices']['state'],'unconfirmed')
+        self.assertEqual(self.coordination.engine.launch_notices.get(self.receipt),self.original_receipt)
+        finished = self.flow.finish({'host':'new-host'})
+        self.assertEqual(finished['state'],'failed')
+        self.assertEqual(sum(name == 'fake.launch' for name,_ in self.ext.calls),1)
+        self.assertFalse(any(k.startswith('launch-lineage/') for k in self.coordination.engine.store.view()))
+
+    def test_rejected_stop_cancels_exact_hold_without_changing_original_relation(self):
+        original = self.ext.call
+        def refused(method,args):
+            if method == 'resource.invoke': raise VqroError('native busy','busy',data={'outcome':'rejected'})
+            return original(method,args)
+        self.ext.call = refused
+        result = self.execute(self.prepare()['ticket'])
+        self.assertFalse(result['stop_requested'])
+        self.assertEqual(result['notices']['state'],'cancelled')
+        self.assertEqual(self.coordination.engine.launch_notices.get(self.receipt),self.original_receipt)
+        self.assertEqual(self.native['lifecycle'],'live')
+
+    def test_fresh_owner_can_finish_known_no_effect_cleanup_after_callback_loss(self):
+        invoke, call = self.ext.invoke, self.ext.call
+        lost = True
+        def unavailable(name,args):
+            if lost and name == 'coordination.notice.restart.cancel':
+                raise VqroError('cleanup callback expired','timeout')
+            return invoke(name,args)
+        def refused(method,args):
+            if method == 'resource.invoke': raise VqroError('native busy','busy',data={'outcome':'rejected'})
+            return call(method,args)
+        self.ext.invoke, self.ext.call = unavailable, refused
+        result = self.execute(self.prepare()['ticket'])
+        self.assertFalse(result['stop_requested'])
+        self.assertEqual(result['notices']['state'],'unconfirmed')
+        lost = False
+        self.flow = PiRestarts(self.pi)
+        finished = self.flow.finish({'reservation':result['notices']['reservation']})
+        self.assertEqual(finished['notices']['state'],'cancelled')
+        self.assertFalse(finished['stop_requested'])
+        self.assertEqual(self.native['lifecycle'],'live')
+        self.assertEqual(self.coordination.engine.launch_notices.get(self.receipt),self.original_receipt)
+        self.assertFalse(any(name == 'fake.launch' for name,_ in self.ext.calls))
+
+    def test_recovery_rechecks_protected_model_and_does_not_attest_a_mismatched_runtime(self):
+        self.delayed, self.wrong_readback = True, True
+        result = self.execute(self.prepare()['ticket'])
+        self.flow = PiRestarts(self.pi)
+        finished = self.flow.finish({'reservation':result['notices']['reservation']})
+        self.assertEqual(finished['state'],'failed')
+        self.assertFalse(finished['resumed'])
+        self.assertFalse(any(k.startswith('launch-lineage/') for k in self.coordination.engine.store.view()))
+        self.assertEqual(sum(name == 'fake.launch' for name,_ in self.ext.calls),1)
+
+    def test_recovery_does_not_clobber_a_newer_human_pane_binding(self):
+        self.delayed = True
+        result = self.execute(self.prepare()['ticket'])
+        self.ext.entries['view/pane'] = {'version':6,'value':{'kind':'panel','owner':'agents','resource':'r3'}}
+        self.flow = PiRestarts(self.pi)
+        finished = self.flow.finish({'reservation':result['notices']['reservation']})
+        self.assertEqual(finished['state'],'failed')
+        self.assertFalse(finished['bound'])
+        self.assertEqual(finished['notices']['state'],'active')
+        self.assertEqual(self.ext.entries['view/pane']['value']['resource'],'r3')
+        self.assertEqual(sum(name == 'fake.launch' for name,_ in self.ext.calls),1)
+
+    def test_post_witness_launcher_restart_finishes_readback_and_lineage_without_spawn_replay(self):
+        self.delayed = True
+        result = self.execute(self.prepare()['ticket'])
+        reservation = result['notices']['reservation']
+        self.flow = PiRestarts(self.pi)  # launcher RAM and pending callback are gone
+        finished = self.flow.finish({'reservation':reservation})
+        self.assertEqual(finished['state'],'restarted')
+        self.assertTrue(finished['bound'])
+        self.assertEqual(finished['notices']['state'],'active')
+        self.assertEqual(self.coordination.engine.launch_notices.get(self.receipt),self.original_receipt)
+        self.assertEqual(sum(name == 'fake.launch' for name,_ in self.ext.calls),1)
+
+
+if __name__ == '__main__': unittest.main()
