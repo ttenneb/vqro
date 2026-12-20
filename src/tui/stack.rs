@@ -1623,6 +1623,12 @@ impl App {
             .or_insert(self.panel_revision)
     }
 
+    /// Occurrence identity also covers ordinary tabs/splits; only a nonempty
+    /// Stack chain implies ancestor-clipped input admission.
+    pub(super) fn has_stack_ancestor(&self, key: &str) -> bool {
+        self.occurrences.get(key).is_some_and(|occurrence| !occurrence.stacks.is_empty())
+    }
+
     pub(super) fn panel_context_visible(&self, key: &str) -> bool {
         let Some(hits) = self.hit.panels.get(key) else {
             return false;
@@ -1706,6 +1712,7 @@ impl App {
             st: &panel::State,
             hits: &panel::Hits,
             clip: Rect,
+            stack_context: bool,
         ) -> bool {
             if !hits.input_current || hits.page != st.page {
                 return false;
@@ -1756,7 +1763,22 @@ impl App {
                     }
                 }
             }
-            if !required(source, st, composer).is_subset(&visible) {
+            let mut needed = required(source, st, composer);
+            if !stack_context {
+                // Ordinary panes still validate the exact submitted composer,
+                // not unrelated history metadata or another hidden input.
+                needed.retain(|id| composer == Some(id.as_str()));
+            }
+            // A pane's own history scroll is not ancestor clipping. Old non-pinned
+            // rows above its first rendered body row are not context at this input.
+            // Logical surfaces still exist before ancestor clipping, so a warning
+            // hidden by a Stack ancestor (or only partly rendered) remains required.
+            if let Some(first) = hits.row_ids.keys().copied().filter(|i| rows.get(*i).is_some_and(|r| !r.pinned && !r.bottom)).min() {
+                for row in rows.iter().take(first).filter(|r| !r.pinned && !r.bottom && panel::kind(&r.item) != "composer") {
+                    needed.remove(&row.id);
+                }
+            }
+            if !needed.is_subset(&visible) {
                 return false;
             }
             if st.detail_focus {
@@ -1770,7 +1792,7 @@ impl App {
                     let Some(state) = st.detail.as_deref() else {
                         return false;
                     };
-                    if !check(&Arc::new(detail.clone()), &detail, state, hits, clip) {
+                    if !check(&Arc::new(detail.clone()), &detail, state, hits, clip, stack_context) {
                         return false;
                     }
                 }
@@ -1805,6 +1827,7 @@ impl App {
             &state,
             hits,
             clip,
+            self.has_stack_ancestor(key),
         )
     }
 

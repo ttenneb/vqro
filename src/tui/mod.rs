@@ -28,6 +28,7 @@ mod stack;
 mod stack_input;
 mod clip_buffer;
 #[cfg(test)] mod stack_tests;
+#[cfg(test)] mod relay102_tests;
 #[cfg(test)] mod stack_regressions;
 mod probe;
 mod emulator;
@@ -1503,7 +1504,7 @@ impl App {
                 let typing=self.pstate.get(&view).is_some_and(|s|s.editing.is_some());
                 if typing&&!matches!(k.code,KeyCode::Esc|KeyCode::Tab|KeyCode::PageUp|KeyCode::PageDown){
                     if !self.stack_input_allowed(&view){return;}
-                    if (self.occurrences.contains_key(&view)||self.panel_source(&view)["adaptive"].is_object())&&!self.panel_context_visible(&view){self.message="Input paused — Zoom this occurrence / resize body; draft retained".into();return;}
+                    if self.has_stack_ancestor(&view)&&!self.panel_context_visible(&view){self.message="Input paused — Zoom this occurrence / resize body; draft retained".into();return;}
                 }
                 let ctx = self.ctx_leaf(self.focus);
                 // Pane- and composer-scoped bindings (D29): keys without the prefix, before the panel's own keys.
@@ -1848,7 +1849,7 @@ impl App {
         }
         if let Some(r) = rows.get(st.sel).filter(|r| panel::kind(&r.item) == "composer") {
             let (item, id) = (r.item.clone(), r.id.clone());
-            if item["_tui_tiny"]==true||((self.occurrences.contains_key(key)||self.panel_source(view)["adaptive"].is_object())&&!self.panel_context_visible(key)){self.message="Too small — Zoom this occurrence / enlarge; draft retained".into();return true;}
+            if item["_tui_tiny"]==true||(self.has_stack_ancestor(key)&&!self.panel_context_visible(key)){self.message="Too small — Zoom this occurrence / enlarge; draft retained".into();return true;}
             let compact=item["_tui_compact"]==true;
             if compact{st.chip=0;}
             let buttons = if compact{Vec::new()}else{crate::ui_model::composer::buttons(&item)};
@@ -1957,6 +1958,7 @@ impl App {
     /// Send a composer's draft: its command with args, control values and text; the draft is cleared only after
     /// a successful reply (on an error it stays, and the error is shown).
     fn send_composer(&mut self, key: &str, id: &str, item: &Value, args: Value, ctx: Value, detail_for: Option<String>) {
+        if item["_tui_tiny"]==true {self.message="Too small — enlarge the input; draft retained".into();return;}
         let guarded=self.occurrences.contains_key(key)||self.panel_source(key)["adaptive"].is_object();
         if guarded {if !self.composer_input_allowed(key,id,detail_for.as_deref()){return;}}else if !self.stack_input_allowed(key){return;}
         let Some(command) = item["command"].as_str().map(String::from) else { self.message = "composer has no command".into(); return };
@@ -2097,7 +2099,14 @@ impl App {
         if self.overlay.is_some() { return false; }
         let Some(view) = self.leaves.get(self.focus).cloned() else { return false };
         if self.stack_title.is_some(){self.message="Paste refused: child title has focus; nothing retained or replayed".into();return true;}
-        if self.view_kind(&view)=="panel" && (self.occurrences.contains_key(&view)||self.panel_source(&view)["adaptive"].is_object()) && (!self.stack_mouse_input_allowed(&view)||!self.panel_context_visible(&view)){self.message="Paste refused: complete target/input context is not visible; nothing retained or replayed".into();return true;}
+        if self.view_kind(&view)=="panel" && self.has_stack_ancestor(&view) && (!self.stack_mouse_input_allowed(&view)||!self.panel_context_visible(&view)){self.message="Paste refused: complete target/input context is not visible; nothing retained or replayed".into();return true;}
+        if let Some(st) = self.pstate.get(&view) {
+            if let Some(id) = st.editing.as_deref() {
+                if panel::rows(&self.panel_value(&view),st).iter().any(|row|row.id==id&&row.item["_tui_tiny"]==true) {
+                    self.message="Paste refused: input is too small; nothing retained or replayed".into();return true;
+                }
+            }
+        }
         let Some(st) = self.pstate.get_mut(&view) else { return false };
         let Some(id) = st.editing.clone() else { return false };
         match st.composers.get_mut(&id) {
@@ -4219,7 +4228,7 @@ impl App {
                 if let Some((x,y))=c.filter(|&(x,y)|viewport.crop.contains(Position::new(x,y))){cursor=Some(((i64::from(x)+dx) as u16,(i64::from(y)+dy) as u16));}
             } else {
                 if let Some(c) = self.draw_view(f, view, *rect, focused, &pal, &icons) { cursor = Some(c); }
-                if self.view_kind(view)=="panel"&&(self.occurrences.contains_key(view)||self.panel_source(view)["adaptive"].is_object())&&!self.panel_context_visible(view){self.pause_panel_input(view,f.buffer_mut(),&pal);}
+                if self.view_kind(view)=="panel"&&self.has_stack_ancestor(view)&&!self.panel_context_visible(view){self.pause_panel_input(view,f.buffer_mut(),&pal);}
             }
         }
         self.draw_status(f, status, &pal, &icons);
