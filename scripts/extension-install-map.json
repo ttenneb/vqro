@@ -544,6 +544,10 @@
       "destination": "tabs.py"
     },
     {
+      "source": "extensions/tab_stacks.py",
+      "destination": "tab_stacks.py"
+    },
+    {
       "source": "extensions/tasking.py",
       "destination": "tasking.py"
     },

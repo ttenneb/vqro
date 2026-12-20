@@ -24,14 +24,6 @@ def stack_entry(entry, siblings):
     return entry
 
 
-def reject_legacy_stack(root, path):
-    """Old destructive pane/tab contexts do not identify a Stack occurrence safely."""
-    for depth in range(len(path) + 1):
-        node = node_at(root, path[:depth])
-        if node and node.get("presentation") == "stack":
-            raise VqroError("Stack child: use the explicitly named Stack removal/stop action; nothing stopped or closed", "conflict")
-
-
 def stack_target(ext, args, *, child=False):
     fields = ("layout", "layout_version", "stack_path", "stack_id") + (("stack_entry_id",) if child else ())
     ctx = context_fields(args, *fields)

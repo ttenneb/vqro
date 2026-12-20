@@ -12,7 +12,7 @@ from vqro_ext import Extension, VqroError, first_tabs, is_stack, select_occurren
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
-from tab_stacks import convert, migration_picker, reject_legacy_stack, stack_entry, stack_target, walk as layout_nodes
+from tab_stacks import convert, migration_picker, stack_entry, stack_target, walk as layout_nodes
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
 
@@ -199,7 +199,6 @@ def tab_target(args):
     root = copy.deepcopy(ext.value(key))
     if root is None:
         raise VqroError(f"layout {ctx['layout']!r} does not exist", "conflict")
-    reject_legacy_stack(root, ctx["tab_path"])
     tabs = node_at(root, ctx["tab_path"])
     if is_stack(tabs):
         raise VqroError("this is a Stack child, not a tab; use the explicitly labelled Stack action", "invalid")

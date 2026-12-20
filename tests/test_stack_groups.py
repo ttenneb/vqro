@@ -195,6 +195,17 @@ class StackGroups(unittest.TestCase):
         self.assertEqual(moved["node"], leaf("one"))
         self.no_effects()
 
+    def test_normal_groups_nested_inside_stack_remain_real_move_sources(self):
+        original = stack("s", tab("nested", group(tab("one"))), tab("destination", group(tab("dest"))))
+        self.set_root(original)
+        self.invoke("tabs.move_to_group", self.context(tab_path=[0], tab_index=0, stack_path=[], stack_id="s", stack_entry_id="entry-0"),
+                    destination="main", destination_path=[1], destination_version=self.core.version("layout/main"))
+        self.assertEqual(self.root()["tabs"][1]["node"]["tabs"][-1], tab("one"))
+        self.assertEqual(self.root()["tabs"][0]["id"], "entry-0")
+        self.undo()
+        self.assertEqual(self.root(), original)
+        self.no_effects()
+
     def test_repeated_view_move_does_not_focus_another_occurrence_by_view_id(self):
         self.set_root(stack("s", tab("one"), tab("destination", group(tab("one"))), tab("three")))
         result = self.invoke("tabs.move_stack_child", self.context(stack_path=[], stack_id="s", stack_entry_id="entry-0", view="one"),
@@ -231,6 +242,31 @@ class StackGroups(unittest.TestCase):
             self.core.invoke(row["command"], row["args"])
         self.assertEqual(error.exception.kind, "conflict")
         self.assertFalse(self.core.transactions)
+        self.no_effects()
+
+    def test_stack_move_malformed_context_refuses_before_any_write(self):
+        self.set_root(stack("s", tab("one")))
+        ctx = self.context(stack_path=[], stack_id="s", stack_entry_id="entry-0")
+        for field, value in (("stack_path", "0"), ("stack_path", [True]), ("stack_id", ""),
+                             ("stack_entry_id", 1), ("layout_version", True)):
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(VqroError) as error:
+                    self.invoke("tabs.move_stack_child", dict(ctx, **{field: value}))
+                self.assertEqual(error.exception.kind, "invalid")
+        missing = dict(ctx)
+        del missing["layout_version"]
+        with self.assertRaises(VqroError) as error:
+            self.invoke("tabs.move_stack_child", missing)
+        self.assertIn("missing context.layout_version", str(error.exception))
+        self.assertFalse(self.core.transactions)
+        self.no_effects()
+
+    def test_unlabelled_legacy_workspace_move_cannot_append_an_idless_stack_child(self):
+        self.core.apply([{"op": "set", "key": "layout/other", "value": stack("d", tab("dest"))}], "fixture")
+        with self.assertRaises(VqroError) as error:
+            self.invoke("tabs.move_to_workspace", self.context(tab_path=[], tab_index=0),
+                        destination="other", destination_path=[], destination_version=1)
+        self.assertEqual(error.exception.kind, "conflict")
         self.no_effects()
 
     def test_close_ended_preserves_a_stack_even_inside_an_ended_enclosing_tab(self):

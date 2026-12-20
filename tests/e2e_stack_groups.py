@@ -103,7 +103,8 @@ def main():
                 assert {name: value(name) for name in before} == before
 
             source = {"tabs": [{"title": "A", "unknown": {"keep": 1}, "node": {"view": "a"}},
-                               {"title": "B", "node": {"view": "b"}}], "active": 1, "unknown": [1, 2]}
+                               {"title": "B", "node": {"tabs": [{"title": "B", "node": {"view": "b"}}]}}],
+                      "active": 1, "unknown": [1, 2]}
             dest = {"presentation": "stack", "id": "destination", "title": "Destination", "tabs": [
                 {"id": "dest-entry", "title": "Destination", "node": {"view": "a"}, "expanded": False}]}
             client.call("workspace.apply", {"ops": [
@@ -135,13 +136,24 @@ def main():
                        destination_version=entry("dest")["version"])
             assert value("dest")["tabs"][-1] == converted["tabs"][0]
             undo_exact({"source": converted, "dest": dest}, ["layout/source", "layout/dest"])
+            client.run("tabs.move_stack_child", context=context("source", stack_path=[], stack_id=converted["id"],
+                       stack_entry_id=converted["tabs"][0]["id"]), destination="source", destination_path=[1],
+                       destination_version=entry("source")["version"])
+            shifted = value("source")
+            assert shifted["tabs"][0]["node"]["tabs"][-1] == converted["tabs"][0]
+            undo_exact({"source": converted}, ["layout/source"])
             assert client.call("resource.list")["resources"] == resources
-            print("PASS: real-core conversion both directions + cross-layout Stack move; exact single Undo, owner history, stale refusal, no resource effects")
+            print("PASS: real-core conversion both directions + cross/same-layout Stack moves; exact single Undo, owner history, stale refusal, no resource effects")
         finally:
             if client:
                 client.close()
             core.terminate()
-            core.wait(timeout=30)
+            try:
+                core.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                core.kill()
+                core.wait(timeout=10)
+                raise
             reader.join(5)
             core.stdout.close()
             if sys.exc_info()[0]:
