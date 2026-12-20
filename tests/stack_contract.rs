@@ -260,10 +260,7 @@ async fn invalid_adaptive_live_content_is_not_admitted_or_broadcast() {
         client,
         server::{self, Backend},
     };
-    let root = tempfile::Builder::new()
-        .prefix("stack")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let root = tempfile::Builder::new().prefix("stack").tempdir().unwrap();
     let socket = root.path().join("s");
     let core = server::start(
         socket.clone(),
