@@ -524,7 +524,7 @@ class TextClient:
         if layout:
             ok, changed = self.window.show(self.ws, layout)
             if ok and changed:
-                self.focus = 0
+                self.focus_body(0)
                 out.append(f"showing layout {layout}")
         if isinstance(hints, dict):
             if isinstance(hints.get('composer'), dict):
@@ -647,16 +647,29 @@ class TextClient:
             ok, result = self.window.client_layout(self.ws, args)
             if not ok:
                 return [result]
-            self.focus = 0
-            self.stack_focus = None
+            self.focus_body(0)
             return self.show()
         if name == "client.none":
             return []
         return [f"{name}: not supported by this client"]
 
+    def action_context(self):
+        """Resolve the listed occurrence's CURRENT path, rather than borrowing another focused pane."""
+        occurrence = getattr(self, 'shown_context', {}).get('occurrence')
+        if occurrence:
+            leaves = [r for r in self.layout_outline() if r['kind'] == 'view']
+            for i, record in enumerate(leaves):
+                if record['occurrence'] == occurrence:
+                    return self.ctx(i)
+        return self.ctx()
+
     def activate(self, spec, rest):
         if not self.listed:
             return ["nothing listed: `view` a panel first"]
+        occurrence = getattr(self, 'shown_context', {}).get('occurrence')
+        if occurrence and not any(r['kind'] == 'view' and r['occurrence'] == occurrence for r in self.layout_outline()):
+            self.listed = []
+            return ['Stack occurrence is hidden; reveal and view that same child before acting (nothing sent)']
         row, _, chip = spec.partition(".")
         try:
             r = self.listed[int(row) - 1]
@@ -698,7 +711,7 @@ class TextClient:
             if rest not in self.ws.resources:
                 return ["pick a resource id: " + ", ".join(sorted(self.ws.resources))]
             args["picked"] = rest
-        ctx = self.ctx()
+        ctx = self.action_context()
         if self.shown and self.shown == self.popup:
             ctx = dict(ctx, panel=self.shown, panel_view=self.shown)
         return self.invoke(item["command"], args, ctx)
@@ -808,7 +821,7 @@ class TextClient:
             return ["too long: over the composer's size limit; nothing sent"]
         if not isinstance(item.get("command"), str):
             return ["this composer has no command"]
-        ctx, args = self.ctx(), c.submit_args(item)
+        ctx, args = self.action_context(), c.submit_args(item)
         submission = None
         if item.get('clear_on_submit') is True:
             copies = state['recoveries']

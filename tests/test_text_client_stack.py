@@ -159,6 +159,18 @@ class TextStack(unittest.TestCase):
         self.assertEqual(c.reconcile_composers(), [])
         self.assertIn(state, c.composers.values())
 
+    def test_shared_collapse_and_layout_switch_refuse_stale_rows(self):
+        c = stack_client()
+        c.handle('view 2')
+        c.ws.entries['layout/main']['tabs'][1]['expanded'] = False
+        c.settle_window()
+        self.assertIn('hidden', c.handle('do 1 accidental')[0])
+        c.ws.entries['layout/main']['tabs'][1]['expanded'] = True
+        c.handle('view 2')
+        c.ws.entries['layout/other'] = {'view': 'settings'}
+        c.client_command('client.layout', {'layout': 'other'}, {})
+        self.assertIn('nothing listed', c.handle('do 1 accidental')[0])
+
     def test_title_focus_refuses_stale_composer_activation(self):
         c = stack_client()
         c.handle('view 2')
