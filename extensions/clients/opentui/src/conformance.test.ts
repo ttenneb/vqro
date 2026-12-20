@@ -581,6 +581,22 @@ test("O1 popup submission also requires its own painted active surface",async()=
   a.composerCommand({panel:"@popup",action:"send"},{});expect(calls).toBe(1);
 });
 
+test("O2 hidden nested tab controls cannot own the pinned heading or horizontal neighbors",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("view/a",{kind:"panel",items:[]});a.ws.entries.set("view/b",{kind:"panel",items:[]});
+  a.ws.menuEntries=((where:string)=>where==="tabbar"?[{label:"Invisible action",command:"must.not.run"}]:[]) as any;
+  const root={presentation:"stack",id:"s",title:"Pinned heading",tabs:[{id:"nested",title:"Nested tabs",size:{cells:6},node:{tabs:[{title:"A",node:{view:"a"}},{title:"B",node:{view:"b"}}]}},{id:"last",title:"Last",size:{cells:8},node:{view:"b"}}]};
+  a.ws.entries.set("layout/main",root);const buf={drawText(){},fillRect(){},pushScissorRect(){},popScissorRect(){}},draw=()=>{a.hits=[];const out:any[]=[];(screen as any).walk(buf,root,{x:0,y:0,w:40,h:14},[],out);a.leaves=out;};draw();
+  a.stacks.get("s")!.state.scroll=3;draw();
+  expect(a.hits.filter(hit=>hit.rect.h>0&&hit.rect.y<2).length).toBe(1);
+  const hidden=(a.hits.find(hit=>(hit as any).tabbar) as any);expect(hidden.rect.h).toBe(0);
+  let calls=0;a.peer={call:async()=>{calls++;return {};}} as any;
+  a.onMouse({type:"down",button:0,x:hidden.rect.x+1,y:0,modifiers:{}} as any);
+  expect(calls).toBe(0);expect(a.overlay?.kind).toBe("menu");if(a.overlay?.kind==="menu")expect(a.overlay.title).toBe("Pinned heading");
+  a.hits=[];(screen as any).walk(buf,{tabs:[{title:"long-name".repeat(30),node:{view:"a"}}]},{x:5,y:4,w:12,h:8},[],[]);
+  expect(a.hits.filter(hit=>hit.rect.w>0).every(hit=>hit.rect.x>=5&&hit.rect.x+hit.rect.w<=17)).toBe(true);
+});
+
 test("split renderer applies fixed-cell geometry on both axes", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");

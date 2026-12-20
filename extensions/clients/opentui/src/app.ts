@@ -1485,9 +1485,13 @@ export class Screen extends Renderable {
   }
 
   private walk(buf: OptimizedBuffer, node: Json, r: Rect, path: number[], out: Leaf[], inherited?:WalkContext) {
-    const clip=inherited?intersect(r,inherited.clip):null;
-    if(clip)buf.pushScissorRect?.(clip.x,clip.y,clip.w,clip.h);
-    try{this.walkNode(buf,node,r,path,out,inherited);}finally{if(clip)buf.popScissorRect?.();}
+    const clip=inherited?intersect(r,inherited.clip):r,first=this.app.hits.length;
+    buf.pushScissorRect?.(clip.x,clip.y,clip.w,clip.h);
+    try{this.walkNode(buf,node,r,path,out,inherited);}finally{
+      buf.popScissorRect?.();
+      // Layout chrome (including nested tab bars) shares the same ancestor intersection as paint.
+      for(let i=first;i<this.app.hits.length;i++)this.app.hits[i].rect=intersect(this.app.hits[i].rect,clip);
+    }
   }
 
   private walkNode(buf: OptimizedBuffer, node: Json, r: Rect, path: number[], out: Leaf[], inherited?:WalkContext) {
