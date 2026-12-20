@@ -1324,6 +1324,8 @@ export class Composer {
   values: Record<string, Json> = {};
   editor: Editor;
   label: string;
+  /** Declaration-order composer slot detects replacement only; never a draft key or send target. */
+  closedSlot:string|null=null;
   closedNotice(): string | null {
     const outcome = this.sending || this.recoveries.length ? "send outcome unknown" : this.editor.text.length ? "unsent draft discarded" : null;
     return outcome ? `${this.label}: ${outcome} (its input box closed)` : null;
@@ -1376,11 +1378,11 @@ export class Composer {
 }
 
 /** Declaration lifetime, independent of filtering, expansion, active page and selected detail owner. */
-export function declaredComposers(value: Json, features: string[]): { rows: Set<string>; owners: Map<string, Set<string>> } {
-  const rows = new Set<string>(), owners = new Map<string, Set<string>>();
+export function declaredComposers(value: Json, features: string[]): { rows: Set<string>; owners: Map<string, Set<string>>; slots:Map<string,number>; ownerSlots:Map<string,Map<string,number>> } {
+  const rows = new Set<string>(), owners = new Map<string, Set<string>>(),slots=new Map<string,number>(),ownerSlots=new Map<string,Map<string,number>>();
   const item = (row: Json, id: string) => {
-    if (kind(row) === "composer") rows.add(id);
-    if (isObj(row.detail_panel)) owners.set(id, declaredComposers(row.detail_panel, features).rows);
+    if (kind(row) === "composer") {slots.set(id,slots.size);rows.add(id);}
+    if (isObj(row.detail_panel)) {const detail=declaredComposers(row.detail_panel,features);owners.set(id,detail.rows);ownerSlots.set(id,detail.slots);}
     walk(row.children, `${id}/`);
   };
   const walk = (items: Json, prefix: string) => {
@@ -1389,7 +1391,7 @@ export function declaredComposers(value: Json, features: string[]): { rows: Set<
   shownRows(Array.isArray(value?.toolbar) ? value.toolbar : [], "toolbar/", features).forEach(([row], i) => item(row, `toolbar/${i}`));
   if (Array.isArray(value?.pages)) for (const page of value.pages) walk(page.items, "");
   else walk(value?.items, "");
-  return { rows, owners };
+  return { rows, owners,slots,ownerSlots };
 }
 
 /** Display only text actually supplied by a command, never infer delivery from an OK reply. */

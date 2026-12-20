@@ -76,6 +76,11 @@ export class App {
   overlay: Overlay | null = null;
   under: Overlay | null = null;      // a popup under a menu or prompt opened from it
   pstate = new Map<string, PState>();
+  /** User drafts, not disposable paint state. No command, target arguments or live submit token is retained. */
+  closedDrafts:{id:number;occurrence:string;row:string;label:string;text:string;uncertain:boolean}[]=[];
+  private closedDraftSerial=0;
+  private retiredComposerSlots=new Map<string,string>();
+  private composerSlot(key:string,view:string,owner:string|null,index:number) {return JSON.stringify([key,view,owner,index]);}
   safeSelected = new Set<string>();
   message = "";
   /** Immutable connection attribution from hello, never a guessed UI/client name. */
@@ -416,6 +421,7 @@ export class App {
   titleFocusContext() {return this.titleFocus?this.stackContext(this.titleFocus.stackId,this.titleFocus.entryId):{};}
   prefixRows():m.PrefixRow[] {
     const ctx=this.titleFocus?this.titleFocusContext():this.ctxLeaf(this.focus),rows=m.prefixRows(this.ws,ctx);
+    if(this.closedDrafts.length)rows.push({key:null,label:"Closed drafts (Copy only)…",binding:{command:"client.composer",args:{action:"closed"}}});
     if(ctx.stack_id) {
       for(const [action,label] of [["next","Next child"],["prev","Previous child"],["reveal","Reveal focused child"],["choose","Choose child"],["zoom","Zoom this occurrence"]])rows.push({key:null,label,binding:{command:"client.stack",args:{action,stack_id:ctx.stack_id,entry_id:ctx.stack_entry_id}}});
       const frame=this.stacks.get(ctx.stack_id),i=frame?.entries.findIndex(e=>e.id===ctx.stack_entry_id)??-1,entry=frame?.entries[i];
@@ -1044,12 +1050,20 @@ export class App {
     return st?.detailFor === owner ? this.pstate.get(`${key}#detail`)?.composers.get(row) : st?.detailComposers.get(owner)?.get(row);
   }
 
-  /** Only an observed declaration removal retires a draft/token. Nothing is archived or replayed. */
+  /** Hiding is not removal. A retired draft is Copy-only, never rebound to a new composer or replayed. */
   reconcileComposers(): string | null {
     let notice: string | null = null;
-    const retire = (composers: Map<string, m.Composer>, ids: Set<string>) => {
-      for (const [id, c] of composers) if (!ids.has(id)) {
-        notice = c.closedNotice() ?? notice; c.sending = null; composers.delete(id);
+    const retire = (composers: Map<string, m.Composer>, ids: Set<string>,key:string,view:string|null,slots:Map<string,number>,owner:string|null) => {
+      for (const [id, c] of composers) {
+        if(ids.has(id)) {const index=slots.get(id);if(index!==undefined&&view)c.closedSlot=this.composerSlot(key,view,owner,index);continue;}
+        if(c.closedSlot)this.retiredComposerSlots.set(c.closedSlot,id);
+        const text=c.editor.string();
+        if(text) {
+          const leaf=this.leaves.find(leaf=>this.keyOf(leaf)===key);
+          this.closedDrafts.push({id:++this.closedDraftSerial,occurrence:key,row:id,label:`${leaf?.entryId??key}: ${c.label}`,text,uncertain:!!c.sending||c.recoveries.length>0});
+          notice=c.sending||c.recoveries.length?`${c.label}: send outcome unknown (its input box closed); draft retained for Copy recovery only`:`${c.label}: draft retained for Copy recovery only (its input box closed)`;
+        }else notice=c.closedNotice()??notice;
+        c.sending=null;composers.delete(id);
       }
     };
     for (const [key, st] of this.pstate) {
@@ -1059,14 +1073,14 @@ export class App {
       const popup = [this.overlay, this.under].find(o => o?.kind === "popup");
       const view = key === "@popup" ? popup?.kind === "popup" ? popup.view : null : key.startsWith("[") ? this.declaredOccurrenceView(key) : key;
       const declared = m.declaredComposers(view?this.panelValue(view):{}, FEATURES), empty = new Set<string>();
-      retire(st.composers, declared.rows);
+      retire(st.composers, declared.rows,key,view,declared.slots,null);
       if (st.editing && !st.composers.has(st.editing)) st.editing = null;
       if (active) {
-        retire(active.composers, declared.owners.get(st.detailFor) ?? empty);
+        retire(active.composers, declared.owners.get(st.detailFor) ?? empty,key,view,declared.ownerSlots.get(st.detailFor)??new Map(),st.detailFor);
         if (active.editing && !active.composers.has(active.editing)) active.editing = null;
       }
       for (const [owner, composers] of st.detailComposers) {
-        retire(composers, declared.owners.get(owner) ?? empty);
+        retire(composers, declared.owners.get(owner) ?? empty,key,view,declared.ownerSlots.get(owner)??new Map(),owner);
         if (!composers.size) st.detailComposers.delete(owner);
       }
       if(!view&&key.startsWith("[")){this.pstate.delete(key);this.pstate.delete(`${key}#detail`);}
@@ -1076,7 +1090,24 @@ export class App {
 
   composerOf(st: PState, row: m.Row): m.Composer {
     let c = st.composers.get(row.id);
-    if (!c) { c = new m.Composer(row.item); st.composers.set(row.id, c); }
+    if (!c) {
+      c = new m.Composer(row.item);
+      const state=[...this.pstate].find(([,value])=>value===st);
+      if(state) {
+        const detail=state[0].endsWith("#detail"),key=detail?state[0].slice(0,-7):state[0],owner=detail?this.state(key).detailFor:null;
+        const popup=[this.overlay,this.under].find(o=>o?.kind==="popup"),view=key==="@popup"?(popup?.kind==="popup"?popup.view:null):this.viewForKey(key);
+        if(view) {
+          const declared=m.declaredComposers(this.panelValue(view),FEATURES),index=(owner===null?declared.slots:declared.ownerSlots.get(owner))?.get(row.id);
+          if(index!==undefined) {
+            c.closedSlot=this.composerSlot(key,view,owner,index);
+            const previous=this.retiredComposerSlots.get(c.closedSlot);
+            if(previous!==undefined&&previous!==row.id)c.editor=new m.Editor("",c.editor.maxBytes,c.editor.submitCtrl?"C-Enter":"Enter");
+            this.retiredComposerSlots.delete(c.closedSlot);
+          }
+        }
+      }
+      st.composers.set(row.id,c);
+    }
     return c;
   }
 
@@ -1099,6 +1130,16 @@ export class App {
 
   /** `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local). */
   composerCommand(args: Json, ctx: Json) {
+    if(args.action==="closed") {
+      if(!this.closedDrafts.length){this.message="No closed drafts retained";return;}
+      this.openOver({kind:"menu",title:"Closed drafts — Copy only, no resend",ctx:{},sel:0,items:this.closedDrafts.flatMap(draft=>[
+        {label:`Copy old draft · ${draft.label}${draft.uncertain?" (old input had pending/unknown sends)":""}`,command:"client.copy",args:{text:draft.text}},
+        {label:`Remove local copy · ${draft.label}`,command:"client.composer",args:{action:"forget_closed",id:draft.id}}
+      ])});return;
+    }
+    if(args.action==="forget_closed") {
+      this.closedDrafts=this.closedDrafts.filter(draft=>draft.id!==args.id);this.message="Local closed-draft copy removed; no input was sent";return;
+    }
     const requested = args.panel ?? args.occurrence?.view ?? ctx.panel ?? (this.leaves[this.focus]?this.keyOf(this.leaves[this.focus]):null);
     if (!requested) return;
     const popup = this.overlay?.kind === "popup" ? this.overlay : this.under?.kind === "popup" ? this.under : null;

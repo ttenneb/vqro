@@ -798,7 +798,7 @@ test("pending composer rows updates use the same frozen geometry for height and 
   }
 });
 
-test("composer declarations ignore visibility and discarded drafts are reported once", async () => {
+test("composer declarations ignore visibility and closed draft recovery is reported once", async () => {
   mockRenderer();
   const { App, FEATURES } = await import("./app");
   const row = { type: "composer", id: "c", text: "Target", command: "x", args: { rev: 1 } };
@@ -808,8 +808,45 @@ test("composer declarations ignore visibility and discarded drafts are reported 
   a.composerCommand({ panel: "p" }, {});
   a.state("p").composers.get("c")!.editor.insert("unsent");
   a.ws.entries.set("view/p", { kind: "panel", items: [] });
-  expect(a.reconcileComposers()).toBe("Target: unsent draft discarded (its input box closed)");
+  expect(a.reconcileComposers()).toBe("Target: draft retained for Copy recovery only (its input box closed)");
   expect(a.reconcileComposers()).toBeNull();
+});
+
+test("replacement composer IDs retain occurrence-local old drafts as Copy-only recovery",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),copied:string[]=[],calls:any[]=[];
+  const a=new App({requestRender(){},copyToClipboardOSC52(text:string){copied.push(text);return true;}} as any,screen,"unused");screen.app=a;
+  const old={id:"session-one",type:"composer",text:"Old target",command:"send",args:{session:"one"},controls:[{type:"select",arg:"mode",value:"boundary",options:[{value:"boundary"}]}]};
+  const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"a",title:"A",size:{cells:8},node:{view:"p"}},{id:"b",title:"B",size:{cells:8},node:{view:"p"}}]};
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/p",{kind:"panel",items:[old]});
+  const out:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:80,h:24},[],out);a.leaves=out;
+  const keys=out.map(leaf=>a.keyOf(leaf));a.peer={closed:false,call:async(...args:any[])=>{calls.push(args);return {};}} as any;
+  for(let i=0;i<keys.length;i++){a.composerCommand({panel:keys[i],row:old.id},{});a.state(keys[i]).composers.get(old.id)!.editor.insert(`old draft ${i}`);}
+  const next={...old,id:"session-two",prefill:"must not become a new-target draft",args:{session:"two"},controls:[{type:"select",arg:"mode",value:"auto",options:[{value:"auto"}]}]};
+  a.ws.entries.set("view/p",{kind:"panel",items:[{type:"text",text:"a new notice changes ordinary row position"},next]});
+  expect(a.reconcileComposers()).toContain("Copy");
+  for(const key of keys){a.composerCommand({panel:key,row:next.id},{});const c=a.state(key).composers.get(next.id)!;expect(c.editor.string()).toBe("");expect(c.values.mode).toBe("auto");expect(a.state(key).composers.has(old.id)).toBe(false);}
+  expect(a.closedDrafts.map(d=>d.text)).toEqual(["old draft 0","old draft 1"]);
+  a.composerCommand({action:"closed"},{});expect(a.overlay?.kind).toBe("menu");
+  if(a.overlay?.kind!=="menu")throw Error("missing Copy recovery");
+  expect(a.overlay.items.every(item=>item.command==="client.copy"||item.command==="client.composer"&&item.args.action==="forget_closed")).toBe(true);
+  const copy=a.overlay.items.find(item=>item.command==="client.copy"&&item.args.text==="old draft 0");a.closeOverlay();a.activate(copy,{});
+  expect(copied).toEqual(["old draft 0"]);expect(calls).toEqual([]);
+  a.composerCommand({panel:keys[0],row:old.id,action:"send"},{});expect(calls).toEqual([]);
+});
+
+test("a removed draft stays Copy-only across a declaration gap; same ID uses latest args",async()=>{
+  mockRenderer();const {App}=await import("./app");const a=new App({requestRender(){}} as any,{} as any,"unused");
+  const row={id:"old",type:"composer",text:"Target",command:"send",args:{session:"same",revision:1}};
+  a.ws.entries.set("view/p",{kind:"panel",items:[row]});a.composerCommand({panel:"p"},{});a.state("p").composers.get("old")!.editor.insert("retained");
+  a.ws.entries.set("view/p",{kind:"panel",items:[]});a.reconcileComposers();
+  a.ws.entries.set("view/p",{kind:"panel",items:[{...row,id:"new",prefill:"seed"}]});a.composerCommand({panel:"p",row:"new"},{});
+  expect(a.state("p").composers.get("new")!.editor.string()).toBe("");expect(a.closedDrafts[0].text).toBe("retained");
+  a.state("p").composers.get("new")!.editor.insert("deliberate new text");const calls:any[]=[];
+  a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);return {};}} as any;
+  a.ws.entries.set("view/p",{kind:"panel",items:[{...row,id:"new",args:{session:"same",revision:2}}]});a.reconcileComposers();
+  a.composerCommand({panel:"p",row:"new",action:"send"},{});
+  expect(calls.length).toBe(1);expect(calls[0][1].args.revision).toBe(2);expect(calls[0][1].args.text).toBe("deliberate new text");
+  expect(a.closedDrafts[0].text).toBe("retained");
 });
 
 test("composer reply status uses supplied text without inferring delivery", () => {

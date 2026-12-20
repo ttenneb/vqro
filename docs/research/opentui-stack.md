@@ -14,6 +14,14 @@ are independent of positions; ambiguous view-only and exact-but-still-ambiguous 
 Structural menus carry a null occurrence. Reply Reveal is applied before Focus, against subsequent frame geometry,
 without a timer. Temporary zoom keeps the same occurrence. Hiding preserves declarations and pending drafts/outcomes.
 
+A retired composer keeps its non-empty text as local **Copy-only** recovery, available from the recovery prefix even
+when the original view is gone. No command, target arguments or live submit token is saved with that text. Replacement
+in the same declaration-order composer slot starts the new row ID empty, including across a publication gap; ordinary
+non-composer notices do not change that slot. The slot detects replacement only: live drafts remain keyed by occurrence
+and composer row ID, and a stable row ID submits the latest declared arguments. Copying never restores or submits to a
+new input. Copies remain local until explicitly removed or the window closes; they are not a durable archive or a paint
+cache that may silently evict drafts.
+
 Adaptive panels inherit the nearest profile binding. Summaries change display only; warning/input/interactive rows
 and their ancestors cannot be omitted. Compact tail budgets count wrapped rendered lines and retain ordinary local
 scrolling. Numeric folding keeps retained content, with local disclosure state. The compact composer uses the same
