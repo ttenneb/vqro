@@ -477,7 +477,10 @@ class E2E:
         self.ui('send-keys', '-t', 'ui:0.0', 'Down', 'Enter')
         changed = self.wait(lambda: [row for row in self.trace() if row.get('type') == 'set_model'] or None, 'set_model reached fake Pi')
         assert [{k: row[k] for k in ('provider', 'modelId')} for row in changed] == [{'provider': 'fixture', 'modelId': 'fake-large'}], changed
-        self.wait(lambda: options()['model']['value'] == 'fixture/fake-large', 'model observed in facts')
+        # Model values are opaque (a JSON provider/id pair in both bridges); compare with the declared choice.
+        large = [c['value'] for c in options()['model'].get('choices') or [] if c.get('label') == 'Fake Large']
+        assert large == [json.dumps(['fixture', 'fake-large'], separators=(',', ':'))], large
+        self.wait(lambda: options()['model']['value'] == large[0], 'model observed in facts')
         self.ui_frame('model-changed', 'Model', 'Fake Large')
         self.ui('send-keys', '-t', 'ui:0.0', 'Escape')
         self.log.append({'agent_settings_model': 'PASS', 'set_model': changed})
