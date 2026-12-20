@@ -659,17 +659,20 @@ test("O2 panel/popup page controls also stay inside their painted viewport",asyn
 
 test("T1 queued paste and key stop on hide/resize before repaint, and never resume after restoration",async()=>{
   mockRenderer();const {App,Screen}=await import("./app");
-  for(const change of ["collapse","scroll","resize","hide-and-restore","overloaded-retry"])  {
+  for(const change of ["collapse","scroll","resize","hide-and-restore","overloaded-retry","zoom-and-restore","layout-and-restore","overlay-and-restore"])  {
     const renderer:any=new EventEmitter();renderer.requestRender=()=>{};const screen=new Screen({} as any,{}),a=new App(renderer,screen,"unused");screen.app=a;
     const root={presentation:"stack",id:"s",title:"Stack",tabs:[{id:"a",title:"Terminal",size:{cells:6},node:{view:"t"}},{id:"b",title:"Panel",size:{cells:8},node:{view:"p"}}]};
     a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);a.ws.entries.set("view/t",{kind:"terminal",resource:"r"});a.ws.entries.set("view/p",{kind:"panel"});a.ws.resources.set("r",{state:"live",available:true});
-    const paint=()=>{const leaves:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:40,h:16},[],leaves);a.leaves=leaves;};paint();
+    const paint=()=>{const leaves:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,a.layoutRoot()??root,{x:0,y:0,w:40,h:16},[],leaves);a.leaves=leaves;};paint();
     const leaf=a.leaves[0],key=a.keyOf(leaf),calls:any[]=[];let release!:()=>void,entered!:()=>void;const held=new Promise<void>(resolve=>release=resolve),started=new Promise<void>(resolve=>entered=resolve);
     const sleep=Bun.sleep;if(change==="overloaded-retry")(Bun as any).sleep=()=>{entered();return held;};
     a.peer={closed:false,call:async(method:string,args:any)=>{calls.push([method,args]);if(calls.length===1){if(change==="overloaded-retry")throw Object.assign(new Error("refused overloaded"),{kind:"overloaded"});entered();await held;}return {};}} as any;
     const term={view:key,resource:"r",stream:71,generation:0,resizing:false,inputBlocked:null,attaching:false,size:[leaf.inner.w,leaf.inner.h],queue:Promise.resolve(),r:{getScroll:()=>({offset:0}),encodePaste:(bytes:Uint8Array)=>bytes,encodeKey:()=>new Uint8Array([120])}};
     (a.terminals as any).terms.set(key,term);try{a.terminals.paste(key,new Uint8Array(65537));await started;a.onKey({name:"x",sequence:"x"} as any);
     if(change==="resize"){renderer.width=20;renderer.height=5;renderer.emit("resize",20,5);}
+    else if(change==="zoom-and-restore"){a.clientCommand("client.stack",{action:"zoom",stack_id:"s",entry_id:"b"},{});paint();a.clientCommand("client.zoom",{enabled:false},{});paint();}
+    else if(change==="layout-and-restore"){a.ws.entries.set("layout/other",{view:"p"});a.ws.entries.set("workspace/active",{layout:"other"});paint();a.ws.entries.set("workspace/active",{layout:"main"});paint();}
+    else if(change==="overlay-and-restore"){a.overlay={kind:"prefix",sel:0};paint();a.overlay=null;paint();}
     else {a.clientCommand("client.stack",{action:change==="scroll"?"scroll":"collapse",by:3,stack_id:"s",entry_id:"a"},{});if(change==="hide-and-restore"){paint();a.clientCommand("client.stack",{action:"expand",stack_id:"s",entry_id:"a"},{});paint();}}
     release();await term.queue;expect(calls.length,change).toBe(1);expect(calls[0][0]).toBe("stream.input");
     }finally{(Bun as any).sleep=sleep;}

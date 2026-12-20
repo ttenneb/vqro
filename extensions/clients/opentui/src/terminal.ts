@@ -190,13 +190,13 @@ export class Terminals {
     if (t.stream === null || !data.length) return;
     const leaf=this.app.leaves.find(l=>this.app.keyOf(l)===t.view);
     if(!leaf||!this.app.guardInput(leaf,false,allowReveal))return;
-    const stream = t.stream,generation=t.generation,peer=this.app.peer,token=this.app.inputToken(leaf);
+    const stream = t.stream,generation=t.generation,peer=this.app.peer,token=this.app.admissionToken(leaf);
     t.queue = t.queue.then(async () => {
       for (let at = 0; at < data.length; at += CHUNK) {
         const chunk = data.subarray(at, at + CHUNK);
         for (let tries = 0; ; tries++) {
           const current=this.app.leaves.find(l=>this.app.keyOf(l)===t.view);
-          if(t.generation!==generation||t.stream!==stream||this.app.peer!==peer||this.terms.get(t.view)!==t||!current||this.app.inputToken(current)!==token||!this.app.guardInput(current,false,false)) {
+          if(t.generation!==generation||t.stream!==stream||this.app.peer!==peer||this.terms.get(t.view)!==t||!current||this.app.admissionToken(current)!==token||!this.app.guardInput(current,false,false)) {
             this.app.message=`input stopped after ${at} of ${data.length} bytes: context or connection changed; nothing replayed`;this.app.redraw();return;
           }
           try { await peer.call("stream.input", { stream, data: b64(chunk) }, 30_000); break; }

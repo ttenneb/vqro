@@ -72,8 +72,12 @@ export class App {
   peer!: Peer;
   pal = new Palette(null, false);
   focus = 0;
-  zoomed: string | null = null;
-  overlay: Overlay | null = null;
+  private _zoomed:string|null=null;
+  get zoomed():string|null{return this._zoomed;}
+  set zoomed(value:string|null){if(value!==this._zoomed){this._zoomed=value;this.invalidateInput();}}
+  private _overlay:Overlay|null=null;
+  get overlay():Overlay|null{return this._overlay;}
+  set overlay(value:Overlay|null){if(value!==this._overlay){this._overlay=value;this.inputQueueEpoch++;}}
   under: Overlay | null = null;      // a popup under a menu or prompt opened from it
   pstate = new Map<string, PState>();
   /** User drafts, not disposable paint state. No command, target arguments or live submit token is retained. */
@@ -154,12 +158,16 @@ export class App {
   paintedPanels=new Map<string,{area:Rect;owner:string|null;value:Json;token:string}>();
   paintedLeaves=new Map<string,Leaf>();
   private inputEpoch=0;
+  private inputQueueEpoch=0;
+  private inputLayout:string|null|undefined;
+  private observeInputLayout(layout:string|null){if(this.inputLayout!==undefined&&this.inputLayout!==layout)this.invalidateInput();this.inputLayout=layout;}
+  admissionToken(leaf:Pick<Leaf,"view"|"chain"|"key">){return JSON.stringify([this.inputToken(leaf),this.inputQueueEpoch]);}
   private inputVersions=new Map<string,number>();
   invalidateInput(key?:string) {if(key)this.inputVersions.set(key,(this.inputVersions.get(key)??0)+1);else this.inputEpoch++;}
   invalidateStackInput(id:string) {this.invalidateInput(JSON.stringify([this.win.shown(this.ws),id]));}
   forgetInput(key:string) {this.inputVersions.delete(`view:${key}`);}
   inputToken(leaf:Pick<Leaf,"view"|"chain"|"key">):string {
-    const layout=this.win.shown(this.ws),view=this.shownView(leaf.view)??leaf.view;
+    const layout=this.win.shown(this.ws),view=this.shownView(leaf.view)??leaf.view;this.observeInputLayout(layout);
     return JSON.stringify([this.inputEpoch,layout,this.ws.versions.get(`layout/${layout}`)??0,this.zoomed,view,this.ws.entries.get(`view/${view}`)?.resource??null,
       this.inputVersions.get(`view:${leaf.key??leaf.view}`)??0,(leaf.chain??[]).filter((_,i)=>i%2===0).map(id=>this.inputVersions.get(JSON.stringify([layout,id]))??0)]);
   }
@@ -368,7 +376,7 @@ export class App {
 
   // ---- views and context ------------------------------------------------------------------------------------------
 
-  layoutRoot(): Json | null { const l = this.win.shown(this.ws); return l ? this.ws.entries.get(`layout/${l}`) ?? null : null; }
+  layoutRoot(): Json | null { const l = this.win.shown(this.ws); this.observeInputLayout(l); return l ? this.ws.entries.get(`layout/${l}`) ?? null : null; }
 
   shownView(view: string, dependencies?: Set<string>): string | null {
     if (view === m.SAFE_MODE_VIEW) return view;
