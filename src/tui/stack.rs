@@ -91,7 +91,11 @@ fn occurrence_key(
     ids.push(view.into());
     format!("@occ:{}", serde_json::to_string(&ids).unwrap())
 }
-fn container_key(layout: &str, chain: &[(String, String, Vec<usize>)], id: &str) -> String {
+pub(super) fn container_key(
+    layout: &str,
+    chain: &[(String, String, Vec<usize>)],
+    id: &str,
+) -> String {
     let mut ids = vec![layout.to_owned()];
     for (s, e, _) in chain {
         ids.push(s.clone());
@@ -115,7 +119,14 @@ impl App {
             .hit
             .viewports
             .get(key)
-            .map(|v| (v.logical.width, v.logical.height))
+            .map(|v| {
+                let inner = if v.unframed {
+                    v.logical
+                } else {
+                    Block::bordered().inner(v.logical)
+                };
+                (inner.width, inner.height)
+            })
             .or_else(|| {
                 self.hit
                     .leaves
@@ -205,27 +216,16 @@ impl App {
         display["_tui_compact_panel"] = json!(presentation.compact);
         let value = Arc::new(display);
         let bytes = crate::limits::encoded_bytes(&value);
-        if bytes <= 8 * 1024 * 1024 {
-            if cache.len() >= 128
-                || cache
-                    .values()
-                    .map(|entry| crate::limits::encoded_bytes(&entry.value))
-                    .sum::<usize>()
-                    + bytes
-                    > 8 * 1024 * 1024
-            {
-                cache.clear();
-            }
-            cache.insert(
-                key.into(),
-                Effective {
-                    source,
-                    presentation,
-                    dimensions,
-                    value: value.clone(),
-                },
-            );
-        }
+        cache.insert(
+            key.into(),
+            Effective {
+                source,
+                presentation,
+                dimensions,
+                value: value.clone(),
+            },
+            bytes,
+        );
         value
     }
 
@@ -452,7 +452,15 @@ impl App {
                 state.retire_composers(&Value::Null);
                 state.release_presentation();
             } else {
-                self.pstate.remove(&key);
+                let plain = self.occurrences[&key].view == key
+                    && self.ws.entries.contains_key(&format!("view/{key}"));
+                if plain {
+                    if let Some(state) = self.pstate.get_mut(&key) {
+                        state.release_presentation();
+                    }
+                } else {
+                    self.pstate.remove(&key);
+                }
             }
             self.panel_values.lock().unwrap().remove(&key);
             self.panel_effective.lock().unwrap().remove(&key);
@@ -718,14 +726,55 @@ impl App {
                         " "
                     };
                     let caret = if body_rows > 0 { "▾" } else { "▸" };
+                    let state = status
+                        .status
+                        .strip_prefix('●')
+                        .map(str::trim_start)
+                        .unwrap_or(&status.status);
+                    let narrow = !state.is_empty()
+                        && usize::from(title.width) < usize::from(icons::width(state)) + 11;
+                    let prefix = if title.width < 5 {
+                        String::new()
+                    } else if narrow {
+                        format!("{marker}{caret}")
+                    } else {
+                        format!("{marker}{caret} ")
+                    };
+                    let separator = if narrow { " " } else { " · " };
+                    let separation = usize::from(icons::width(separator));
+                    let fixed = usize::from(icons::width(&prefix)) + 1;
+                    let width = usize::from(title.width);
+                    let name_reserve =
+                        if !status.title.is_empty() && width >= fixed + separation + 7 {
+                            4
+                        } else {
+                            0
+                        };
+                    let state = icons::truncate(
+                        state,
+                        width.saturating_sub(fixed + separation + name_reserve),
+                    );
+                    let status_width = if state.is_empty() {
+                        0
+                    } else {
+                        separation + usize::from(icons::width(&state))
+                    };
+                    let name = icons::truncate(
+                        &status.title,
+                        width.saturating_sub(fixed + status_width + 1),
+                    );
                     let mut text = vec![
-                        Span::raw(format!("{marker}{caret} ")),
+                        Span::raw(prefix),
                         Span::styled("●", pal.style(Some(&status.style))),
-                        Span::raw(format!(" {}", status.title)),
                     ];
-                    let state = status.status.trim_start_matches('●').trim_start();
+                    if !name.is_empty() {
+                        text.push(Span::raw(format!(" {name}")));
+                    }
                     if !state.is_empty() {
-                        text.push(Span::styled(format!(" · {state}"), pal.style(Some("dim"))));
+                        text.push(Span::styled(
+                            format!("{separator}{state}"),
+                            pal.style(Some("dim")),
+                        ));
                     }
                     ratatui::widgets::Widget::render(
                         Paragraph::new(Line::from(text)).style(pal.style(None)),
@@ -1081,9 +1130,7 @@ impl App {
             .map(|(key, o)| (key.clone(), o.view.clone(), o.path.clone()))
             .collect();
         targets.sort();
-        if targets.len() == 1 {
-            self.zoom_occurrence(&targets[0].0);
-        } else if targets.is_empty() {
+        if targets.is_empty() {
             self.message = "No view occurrence in that Stack target".into();
         } else {
             let items=targets.iter().map(|(key,view,path)|Item::from_entry(&json!({"label":format!("{view} · {path:?}"),"command":"client.zoom","args":{"view":key,"enabled":true}}))).collect();
@@ -1248,6 +1295,7 @@ impl App {
             }
         }
         self.stack_title = None;
+        self.invalidate_all_inputs("temporary zoom changed presentation", true);
         self.zoomed = Some(key.into());
     }
 
@@ -1266,7 +1314,10 @@ impl App {
                 Some(o.layout.as_str()) == layout.as_deref() && o.path.starts_with(&path)
             })
             .collect();
-        if descendants.len() == 1 {
+        let direct_leaf = self.active_layout().is_some_and(|(_, mut root)| {
+            node_at_mut(&mut root, &path).is_some_and(|node| node["view"].is_string())
+        });
+        if direct_leaf && descendants.len() == 1 {
             let (key, occurrence) = descendants[0];
             path = occurrence.path.clone();
             ctx["path"] = json!(path);
@@ -1408,6 +1459,7 @@ impl App {
                 {
                     self.stack_title = Some((stack.key.clone(), entry.entry.clone()));
                 }
+                self.invalidate_stack_inputs(&stack.key, "Stack expansion changed");
                 for viewport in self
                     .hit
                     .viewports
@@ -1468,7 +1520,12 @@ impl App {
             .unwrap_or_else(|| id.into())
     }
     pub(super) fn child_capture(&self) -> bool {
-        self.mouse_owner.is_some() || self.panel_press.is_some() || self.selecting.is_some()
+        self.mouse_owner.is_some()
+            || self
+                .panel_press
+                .as_ref()
+                .is_some_and(|(key, ..)| self.panel_selections.contains_key(key))
+            || self.selecting.is_some()
     }
     pub(super) fn cancel_child_capture(&mut self, reason: &str) {
         if !self.child_capture() {
@@ -1476,9 +1533,9 @@ impl App {
         }
         self.mouse_owner = None;
         self.selecting = None;
-        if let Some((key, ..)) = self.panel_press.take() {
-            self.panel_selections.remove(&key);
-        }
+        if let Some((key, ..)) = self.panel_press.as_ref() {
+            self.panel_selections.remove(key);
+        } // Keep a release-swallowing tombstone, not capture.
         self.message = format!("Input paused — mouse capture ended: {reason}; nothing replayed");
     }
     pub(super) fn stack_mouse_input_allowed(&mut self, key: &str) -> bool {
@@ -1520,8 +1577,13 @@ impl App {
             .map(|s| s.max_scroll)
             .unwrap_or(0);
         let state = self.stacks.entry(key.into()).or_default();
-        state.scroll = state.scroll.saturating_add_signed(by).min(max);
+        let next = state.scroll.saturating_add_signed(by).min(max);
+        if next == state.scroll {
+            return;
+        }
+        state.scroll = next;
         state.anchor = None;
+        self.invalidate_stack_inputs(key, "Stack scrolled");
         for viewport in self.hit.viewports.values_mut().filter(|v| v.stack == key) {
             viewport.safe = false;
         }
@@ -1539,6 +1601,7 @@ impl App {
         }
         state.scroll = child.logical_title;
         state.anchor = Some((entry.into(), 0));
+        self.invalidate_stack_inputs(key, "Stack reveal changed presentation");
     }
     pub(super) fn pause_panel_input(&mut self, key: &str, buf: &mut Buffer, pal: &Palette) {
         if let Some(mut hits) = self.hit.panels.remove(key) {
@@ -1570,7 +1633,8 @@ impl App {
         id: &str,
         owner: Option<&str>,
     ) -> bool {
-        if self.retired_inputs.contains(key)
+        if !self.input_paint_current(key)
+            || self.retired_inputs.contains(key)
             || self.drag.is_some()
             || self.stack_drag.is_some()
             || (self.hit.source.0.is_some() && self.hit.source != self.active_layout_key())
@@ -1644,7 +1708,13 @@ impl App {
             if !hits.input_current || hits.page != st.page {
                 return false;
             }
-            let rows = panel::rows(display, st);
+            let fallback;
+            let rows = if let Some(prepared) = st.prepared.as_ref() {
+                &prepared.rows
+            } else {
+                fallback = panel::rows(display, st);
+                &fallback
+            };
             let composer = if st.detail_focus {
                 None
             } else {
@@ -1755,7 +1825,13 @@ impl App {
             composers: &mut Vec<Rect>,
             warnings: &mut Vec<ContextRect>,
         ) -> bool {
-            let rows = panel::rows(value, state);
+            let fallback;
+            let rows = if let Some(prepared) = state.prepared.as_ref() {
+                &prepared.rows
+            } else {
+                fallback = panel::rows(value, state);
+                &fallback
+            };
             let mut complete = true;
             let active = if state.detail_focus {
                 None
@@ -1862,6 +1938,12 @@ impl App {
     }
     /// An ordinary refused key can reveal once, but can never be replayed or retargeted.
     pub(super) fn stack_input_allowed(&mut self, key: &str) -> bool {
+        if !self.input_paint_current(key) {
+            self.message =
+                "Input paused — current presentation is awaiting paint; nothing sent or replayed"
+                    .into();
+            return false;
+        }
         if self.stack_drag.is_some() || self.drag.is_some() {
             self.message = "Input paused — viewport resize in progress; nothing sent".into();
             return false;
@@ -1964,7 +2046,28 @@ impl App {
                 _ => return Some(false),
             }
         }
-        if self.overlay.is_some() || self.child_capture() {
+        if self.overlay.is_some() {
+            return None;
+        }
+        if self.child_capture() {
+            let controls = self.hit.stacks.iter().any(|s| {
+                s.heading.contains(pos)
+                    || s.rail.contains(pos)
+                    || s.entries
+                        .iter()
+                        .any(|e| e.title.contains(pos) || e.handle.contains(pos))
+            });
+            if controls
+                || m.modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+                    && matches!(
+                        m.kind,
+                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    )
+            {
+                self.message = "Finish the current mouse gesture before changing the Stack".into();
+                return Some(true);
+            }
             return None;
         }
         let entry = self
@@ -1979,6 +2082,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(entry) = entry {
                     if entry.handle.contains(pos) {
+                        self.invalidate_all_inputs("viewport resize preview began", true);
                         self.stack_drag = Some(Resize {
                             rows: entry.body_rows,
                             hit: entry,
@@ -1986,6 +2090,7 @@ impl App {
                             press: pos.y,
                         });
                     } else if pos.x == entry.title.x.saturating_add(1) {
+                        self.invalidate_stack_inputs(&entry.stack, "Stack expansion changed");
                         let expanded = entry.body_rows == 0;
                         self.stacks
                             .entry(entry.stack.clone())
@@ -2034,7 +2139,7 @@ impl App {
                         self.menu_items(if child { "stack_child" } else { "stack" }, &ctx);
                     if child {
                         items.push(Item::from_entry(
-                            &json!({"label":"Zoom this occurrence","command":"client.zoom"}),
+                            &json!({"label":if ctx["occurrence"].is_null(){"Zoom a view occurrence…"}else{"Zoom this occurrence"},"command":"client.zoom"}),
                         ));
                     }
                     for (action, label) in [
@@ -2112,6 +2217,7 @@ impl App {
         None
     }
     fn end_stack_drag(&mut self) {
+        self.invalidate_all_inputs("viewport resize preview ended", true);
         let Some(d) = self.stack_drag.take() else {
             return;
         };
@@ -2148,10 +2254,13 @@ impl App {
             return crate::ui_model::stack::title_status(entry, &Value::Null, &Value::Null);
         };
         let value = self.panel_source(view);
-        let resource = value["resource"]
-            .as_str()
-            .and_then(|id| self.ws.resources.get(id))
-            .unwrap_or(&Value::Null);
+        let resource = (if value["kind"] == "terminal" {
+            self.terminal_resource(view)
+        } else {
+            value["resource"].as_str()
+        })
+        .and_then(|id| self.ws.resources.get(id))
+        .unwrap_or(&Value::Null);
         crate::ui_model::stack::title_status(entry, &value, resource)
     }
 }

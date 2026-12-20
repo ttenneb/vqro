@@ -17,6 +17,16 @@ The Rust client uses the shared `ui_model::stack` allocator, status facts and cl
 
 The publisher changes the composer row ID when its native target session/incarnation changes. Routine argument/fence revisions of the same target do not retire a draft. The generic client retains removed nonempty/uncertain inputs copy-only under their old owner/row/send identity; the recovery menu can copy their text. A new row starts from its own declaration. A retired reply may settle only its old input and cannot apply navigation/popup hints to a replacement.
 
+## Review corrections
+
+Queued terminal input captures a per-occurrence monotonic presentation generation. Every chunk and overload retry checks that generation and the original stream identity. Controlled scroll/collapse/resize, source-context replacement and stream retirement invalidate it before repaint, drop queued keys/remainder and join worker cancellation. An already-dispatched chunk may have an unknown outcome; it is never resent or transferred to a reattached stream.
+
+Terminal assignment qualification is deliberately not a new wire acknowledgement: dispatch of the current requested size plus local paint at that size qualifies the client context. Pending paint/dispatch or a reported `stream.error` refusal pauses input, including paste and program mouse. A later paint alone does not repair a refusal or retry it. An attach reply carries its requested size: if the local assignment changed while awaiting it, the client dispatches the current resize and waits for its paint instead of qualifying the old request.
+
+Toolbar render, lifetime and safety identities use the same authored/declaration-derived IDs, including after omission or reorder. Only a directly referenced leaf gives a child title a leaf occurrence; one-descendant subtrees remain structural and Zoom uses an explicit picker. Tail fitting spends a named group's wrapped-line budget independently of unrelated rows without changing publication data or raw scroll access. Titles reserve readable status before fitting the name, and remove at most one legacy publisher dot. Terminal status facts come from the persisted binding, not a live notice's ignored resource override.
+
+Paint-context revisions track protected declarations, target labels and warnings, not unrelated streamed transcript text or opaque argument/fence churn. Same-ID input retains its draft and uses current publisher arguments. Disposable model caches count bytes once on insert; input ownership is outside those budgets.
+
 ## Evidence and limits
 
 `src/tui/stack_tests.rs` exercises real Ratatui rendering, clipping, handle hover/cancel/CAS/delegation, repeated-view draft isolation, occurrence-local profiles, small input fallback and oversized-terminal refusal. The original active-tab-only renderer failed the initial Stack regressions. A second RED regression demonstrated that ordinary composer declaration removal discarded an owned draft/pending outcome.

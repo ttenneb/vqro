@@ -25,8 +25,10 @@ mod panel;
 mod panel_selection;
 mod compose;
 mod stack;
+mod stack_input;
 mod clip_buffer;
 #[cfg(test)] mod stack_tests;
+#[cfg(test)] mod stack_regressions;
 mod probe;
 mod emulator;
 mod ghostty;
@@ -213,7 +215,7 @@ struct ComposerSend { key: String, row: String, text: String, send_id: u64, deta
 const COMPOSER_UNKNOWN: &str = "Outcome unknown — not resent";
 
 enum Msg {
-    Attached { connection: u64, attachment: u64, view: String, resource: String, result: Result<u64, String> },
+    Attached { connection: u64, attachment: u64, view: String, resource: String, size:(u16,u16), result: Result<u64, String> },
     Info(String),
     /// A command finished: say so unless something newer took the status line.
     Done(String),
@@ -230,7 +232,7 @@ enum Msg {
     ShowLayout(String),
     /// A stream's ordered input sender found its queue empty after `n` items: if nothing was queued
     /// since, its input can go direct again.
-    InputIdle { connection: u64, view: String, stream: u64, done: u64 },
+    InputIdle { connection: u64, view: String, stream: u64, done: u64, epoch: u64 },
 }
 
 /// Where things were drawn last frame, for mouse hit-testing.
@@ -251,6 +253,7 @@ struct Hit {
     /// Panel hit areas by panel key (view id, or "@popup").
     panels: HashMap<String, panel::Hits>,
     terminals_ready: HashSet<String>,
+    input_epochs: HashMap<String,u64>,
     /// A panel's `title_actions` drawn in its frame: (where, the panel's view, the action).
     title_actions: Vec<(Rect, String, Value)>,
     overlay: Option<(Rect, Rect, usize)>,
@@ -339,8 +342,9 @@ struct App {
     cursor_sent: CursorShape,
     frame_cursor: Option<(u16, u16)>,
     /// Merged immutable panel values; invalidate only on this view's entry/live update or snapshot.
-    panel_values: Mutex<HashMap<String, Arc<Value>>>,
-    panel_effective: Mutex<HashMap<String, stack::Effective>>,
+    panel_values: Mutex<stack_input::Cache<Arc<Value>>>,
+    panel_effective: Mutex<stack_input::Cache<stack::Effective>>,
+    panel_input_models: Mutex<stack_input::Cache<Value>>,
     panel_revision: u64,
     panel_revisions: Mutex<HashMap<String,u64>>,
     panel_dependencies: Mutex<HashMap<String, HashSet<String>>>,
@@ -363,6 +367,8 @@ struct App {
     /// Streams with a paste in progress: all their input goes through this ordered sender until idle.
     input_queues: HashMap<String, (mpsc::UnboundedSender<Vec<u8>>, u64)>,
     input_tasks: HashMap<String, tokio::task::JoinHandle<()>>,
+    input_fences: HashMap<String,Arc<std::sync::atomic::AtomicU64>>,
+    terminal_sizes: HashMap<String,stack_input::SizeQualification>,
     next_attachment: u64,
     next_composer_send: u64,
     composer_closed: Option<String>,
@@ -378,6 +384,7 @@ struct App {
     window: Window,
     /// Focus this view on the next draw (after leaving zoom the leaves are recomputed).
     pending_focus: Option<String>,
+    pending_view_focus: Option<(Value,Value)>,
     normal_visible: HashSet<String>,
     /// A tab chip pressed with the left button, while a `mouse.drag` tab gesture is bound.
     tab_press: Option<TabPress>,
@@ -761,9 +768,9 @@ impl App {
             leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
-            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(HashMap::new()), panel_effective: Mutex::new(HashMap::new()), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
+            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(stack_input::Cache::new(128)), panel_effective: Mutex::new(stack_input::Cache::new(64)), panel_input_models: Mutex::new(stack_input::Cache::new(512)), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
             drag: None, stacks: HashMap::new(), occurrences: HashMap::new(), occurrence_generations: HashMap::new(), plain_occurrence_claims: HashMap::new(), retired_inputs: HashSet::new(), stack_title: None, stack_drag: None, pointer: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
-            under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, zoom_return: None, autofocused: None, window: Window::default(), pending_focus: None, normal_visible: HashSet::new(), tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
+            under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), input_fences: HashMap::new(), terminal_sizes: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, zoom_return: None, autofocused: None, window: Window::default(), pending_focus: None, pending_view_focus: None, normal_visible: HashSet::new(), tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None, spinner: Default::default(),
             quit: false, connected: true, connection: 0,
             generation: 0, resyncing: false, buffered: Vec::new(), buffered_bytes: 0, recovery_only: false, retry_snapshot: None, snapshot_retries: 0,
@@ -827,6 +834,8 @@ impl App {
             }
             "terminal" => self.message = "popup refused: terminals never pop up".into(),
             _ => {
+                self.invalidate_all_inputs("popup opened",false);
+                self.cancel_child_capture("popup opened");
                 self.pending_popup = None;
                 // Asked again for the popup already shown (a second `settings.open`, a late reply): keep where the
                 // user is in it (filter, page, selection) instead of starting over.
@@ -880,12 +889,13 @@ impl App {
     }
 
     fn load(&mut self, snap: &Value) {
+        self.invalidate_all_inputs("workspace snapshot replaced",true);
         if let Some(unset)=snap["client_owner_unset"].as_bool(){self.owner_unset=unset;}
         if let Some(author)=snap["client_actual_author"].as_str(){self.actual_author=Some(author.into());}
         self.recovery_only = snap["recovery_only"].as_bool().unwrap_or(false);
         self.snapshot_retries = u32::from(snap["retry_snapshot"] == true);
         self.retry_snapshot = (self.snapshot_retries > 0).then(|| std::time::Instant::now() + snapshot_retry_delay(self.snapshot_retries));
-        self.panel_revision=self.panel_revision.saturating_add(1);self.panel_revisions.lock().unwrap().clear();
+        self.panel_revision=self.panel_revision.saturating_add(1);self.panel_revisions.lock().unwrap().clear();self.panel_input_models.lock().unwrap().clear();
         self.panel_values.lock().unwrap().clear();
         self.panel_effective.lock().unwrap().clear();
         self.panel_dependencies.lock().unwrap().clear();
@@ -948,13 +958,14 @@ impl App {
                 self.early.remove(&sid);
                 if method == "stream.gap" { self.peer.notify("stream.close", json!({"stream": sid})); }
                 if let Some(view) = self.stream_view.remove(&sid) {
+                    self.invalidate_inputs(vec![view.clone()],"terminal stream ended",true);
                     if let Some(t) = self.terms.get_mut(&view) { t.close(reason); }
                 } else if self.terms.values().any(|t| t.attaching) {
                     // Output/closure can race the attach reply's delivery to the UI task.
                     self.remember_early_close(sid, reason);
                 }
             }
-            "stream.error" => self.message = format!("stream input rejected (not replayed): {}", params["error"]["message"].as_str().unwrap_or("error")),
+            "stream.error" => {let reason=params["error"]["message"].as_str().unwrap_or("stream operation refused").to_string();if let Some(view)=params["stream"].as_u64().and_then(|sid|self.stream_view.get(&sid)).cloned(){self.invalidate_inputs(vec![view.clone()],"provider refused terminal operation",true);self.terminal_sizes.insert(view,stack_input::SizeQualification::Refused(reason.clone()));}self.message=format!("Input paused — provider rejected terminal operation ({reason}); Zoom / enlarge; nothing replayed");},
             "missed" => self.resync(),
             "event" => {
                 // The next snapshot subsumes these events. Do not mutate a stale cache or
@@ -1008,22 +1019,23 @@ impl App {
     fn on_event_record(&mut self, ev: &Value) {
         let changes = self.ws.apply(ev);
         let layout_changed = changes.contains(&Change::Layout);
-        let captured=self.child_capture();
+        let captured=self.child_capture();let program_capture=self.mouse_owner.is_some();
         // Resolve after the whole transaction, once: fallback ancestors can change any leaf's target.
         if changes.iter().any(|change| matches!(change, Change::View(_))) { self.retire_stale_terminals(); }
         for change in changes {
             match change {
                 Change::Resync => return self.resync(),
                 Change::View(view) => {
-                    let affected = self.invalidate_panel(&view);
-                    for (key,viewport) in &mut self.hit.viewports{if affected.contains(key){viewport.safe=false;}}
-                    self.hit.terminals_ready.retain(|key|!affected.contains(key));
-                    if self.mouse_owner.as_ref().is_some_and(|key|affected.contains(key)){self.cancel_child_capture("view context changed");}
+                    let (affected,input_changed) = self.invalidate_panel(&view);
+                    if !input_changed.is_empty(){self.invalidate_inputs(input_changed.iter().cloned().collect(),"view input context changed",true);}
+                    for (key,viewport) in &mut self.hit.viewports{if input_changed.contains(key){viewport.safe=false;}}
+                    self.hit.terminals_ready.retain(|key|!input_changed.contains(key));
+                    if self.mouse_owner.as_ref().is_some_and(|key|input_changed.contains(key)){self.cancel_child_capture("view context changed");}
                     if self.pending_popup.as_ref().is_some_and(|p| p.0 == view) { self.settle_pending_popup(); }
                     if self.pending_popup_reveal.as_ref().is_some_and(|p| affected.contains(&p.0)) { self.settle_popup_reveal(); }
                 }
                 // The committed layout replaces any local drag preview.
-                Change::Layout => {self.overrides.clear();self.cancel_child_capture("layout changed");for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}self.collect_occurrences();},
+                Change::Layout => {self.invalidate_all_inputs("layout changed",true);self.overrides.clear();self.cancel_child_capture("layout changed");for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}self.collect_occurrences();},
                 Change::ChangedBy { author, .. } => {
                     if self.actual_author.as_deref() != Some(author.as_str()) {
                         // Every connection (CLI and extensions too) has a client:* actual author. Only
@@ -1062,7 +1074,7 @@ impl App {
             }
         }
         if let Some(notice) = self.composer_closed.take() { self.message = notice; }
-        if captured&&!self.child_capture()&&!self.message.contains("capture ended"){self.message.push_str(" · mouse capture ended; nothing replayed");}
+        if captured&&program_capture&&!self.child_capture()&&!self.message.contains("capture ended"){self.message.push_str(" · mouse capture ended; nothing replayed");}
     }
 
     fn on_queued_message(&mut self, m: Msg, incoming: &mut crate::rpc::IncomingReceiver, probe: &mut probe::Probe) {
@@ -1207,15 +1219,15 @@ impl App {
                     Err(e) => self.message = format!("{name}: {e}"),
                 }
             }
-            Msg::Popup { view, width, ctx, reveal } => {self.cancel_child_capture("popup opened");self.open_popup(view, width, ctx, reveal)},
+            Msg::Popup { view, width, ctx, reveal } => self.open_popup(view, width, ctx, reveal),
             Msg::ShowLayout(name) => self.show_layout(&name),
             Msg::FocusView(view) => {
                 let args=if view.is_string(){json!({"view":view})}else{view};
                 self.run_command("client.focus",args,json!({}),None);
             }
-            Msg::InputIdle { connection, view, stream, done } => {
+            Msg::InputIdle { connection, view, stream, done, epoch } => {
                 // Ignore completion from a retired queue, including across reconnect.
-                if connection == self.connection && self.stream_view.get(&stream) == Some(&view)
+                if connection == self.connection && epoch==self.input_epoch(&view) && self.stream_view.get(&stream) == Some(&view)
                     && self.input_queues.get(&view).is_some_and(|(_, queued)| *queued == done) {
                     self.input_queues.remove(&view);
                     self.input_tasks.remove(&view);
@@ -1228,7 +1240,7 @@ impl App {
                     self.overlay = None;
                 }
             }
-            Msg::Attached { connection, attachment, view, resource, result } => {
+            Msg::Attached { connection, attachment, view, resource, size, result } => {
                 // Stream ids are scoped to a connection. Never close or adopt a stale id on the new peer.
                 if connection != self.connection || !self.connected {
                     return;
@@ -1242,6 +1254,7 @@ impl App {
                     }
                     return;
                 }
+                self.invalidate_inputs(vec![view.clone()],"terminal attachment changed",true);
                 let t = self.terms.get_mut(&view).unwrap();
                 t.attaching = false;
                 match result {
@@ -1251,9 +1264,11 @@ impl App {
                             t.close(reason);
                         } else {
                             t.stream = Some(sid);
+                            if size!=t.size{self.peer.notify("stream.resize",json!({"stream":sid,"cols":t.size.0,"rows":t.size.1}));}
                             t.retry_at = None;
                             t.closed = None;
                             self.view_streams.lock().unwrap().insert(view.clone(), sid);
+                            self.terminal_sizes.insert(view.clone(),stack_input::SizeQualification::Pending{size:t.size,dispatched:true});
                             self.stream_view.insert(sid, view);
                             for bytes in self.early.remove(&sid).unwrap_or_default() {
                                 t.feed(&bytes);
@@ -1290,7 +1305,7 @@ impl App {
                 if !self.paste_text(&text) { self.paste(&text); }
                 true
             }
-            Event::Resize(..) => {self.cancel_child_capture("window resized");self.stack_drag=None;self.drag=None;self.overrides.clear();for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}for hits in self.hit.panels.values_mut(){hits.invalidate_input();}self.hit.terminals_ready.clear();true},
+            Event::Resize(..) => {self.invalidate_all_inputs("window resized",true);self.cancel_child_capture("window resized");self.stack_drag=None;self.drag=None;self.overrides.clear();for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}for hits in self.hit.panels.values_mut(){hits.invalidate_input();}self.hit.terminals_ready.clear();true},
             _ => false,
         }
     }
@@ -1347,6 +1362,7 @@ impl App {
     /// each confirmed by the core (a full input queue is waited out, never dropped). Over `MAX_PASTE`
     /// nothing is sent. A failure part-way says how much was sent; nothing is resent after an error.
     fn paste(&mut self, text: &str) {
+        if self.overlay.is_some(){self.message="paste not sent: a client overlay is open".into();return;}
         let Some(view) = self.leaves.get(self.focus).cloned() else { return };
         if !self.stack_mouse_input_allowed(&view){return;}
         if !self.current_terminal_input(&view) { return; }
@@ -1369,17 +1385,17 @@ impl App {
         let total = bytes.len();
         let _ = tx.send(bytes);
         self.input_queues.insert(view.clone(), (tx, 1));
-        let (peer, msgs, streams) = (self.peer.clone(), self.tx.clone(), self.view_streams.clone());
+        let (peer, msgs) = (self.peer.clone(), self.tx.clone());let streams=self.view_streams.clone();
+        let fence=self.input_fences.entry(view.clone()).or_insert_with(||Arc::new(std::sync::atomic::AtomicU64::new(0))).clone();let epoch=fence.load(std::sync::atomic::Ordering::SeqCst);
         let connection = self.connection;
         let task_view = view.clone();
         let task = tokio::spawn(async move {
             let mut done: u64 = 0;
-            let mut sid = sid;
             loop {
                 let item = match rx.try_recv() {
                     Ok(item) => item,
                     Err(mpsc::error::TryRecvError::Empty) => {
-                        let _ = msgs.send(Msg::InputIdle { connection, view: view.clone(), stream: sid, done });
+                        let _ = msgs.send(Msg::InputIdle { connection, view: view.clone(), stream: sid, done, epoch });
                         match rx.recv().await {
                             Some(item) => item,
                             None => break,
@@ -1394,20 +1410,12 @@ impl App {
                 for chunk in item.chunks(PASTE_CHUNK) {
                     let started = std::time::Instant::now();
                     loop {
+                        if fence.load(std::sync::atomic::Ordering::SeqCst)!=epoch||streams.lock().unwrap().get(&view)!=Some(&sid){let _=msgs.send(Msg::Info(format!("paste stopped after {sent} of {} bytes: context changed; remainder and queued keys not sent or replayed",item.len())));return;}
                         match peer.call("stream.input", json!({"stream": sid, "data": B64.encode(chunk)})).await {
                             Ok(_) => break,
                             // A full input queue rejects without effect: wait and offer the same chunk again.
                             Err(e) if e.kind() == "overloaded" && started.elapsed() < PASTE_STALL => {
                                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                            }
-                            // The stream ended (a gap or slow-viewer close) before this chunk was taken:
-                            // refused, so it had no effect. Continue with it on the view's reattached
-                            // stream; chunks already taken are never sent again.
-                            Err(e) if matches!(e.kind(), "not_found" | "unavailable") && started.elapsed() < PASTE_STALL => {
-                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                                if let Some(next) = streams.lock().unwrap().get(&view).copied().filter(|n| *n != sid) {
-                                    sid = next;
-                                }
                             }
                             Err(e) => {
                                 failed = true;
@@ -1438,7 +1446,7 @@ impl App {
     }
 
     fn on_key_inner(&mut self, k: KeyEvent) {
-        if k.code==KeyCode::Esc && self.stack_drag.take().is_some(){return;}
+        if k.code==KeyCode::Esc && self.stack_drag.take().is_some(){self.invalidate_all_inputs("viewport resize cancelled",true);return;}
         if let Some((key, ..)) = self.panel_press.take() { self.panel_selections.remove(&key); }
         let is_prefix = keys::name(&k) == Some(self.prefix());
         if is_prefix{self.cancel_child_capture("recovery opened");}
@@ -1471,6 +1479,7 @@ impl App {
             }
         }
         if is_prefix {
+            self.invalidate_all_inputs("recovery opened",false);
             self.overlay = Some(Overlay::Prefix { sel: 0 });
             return;
         }
@@ -1528,14 +1537,18 @@ impl App {
     }
 
     fn current_terminal_input(&mut self, view: &str) -> bool {
+        if let Some(size)=self.terminal_sizes.get(view){self.message=match size{stack_input::SizeQualification::Pending{..}=>"not sent: Input paused — terminal resize awaiting dispatch / paint".into(),stack_input::SizeQualification::Refused(why)=>format!("not sent: Input paused — provider rejected terminal operation ({why}); Zoom / enlarge")};return false;}
+        if self.overlay.is_some()||!self.input_paint_current(view){self.message="not sent: Input paused — current terminal presentation is awaiting paint".into();return false;}
         if !self.stack_input_allowed(view) {return false;}
-        if self.hit.source.0.is_some()&&!self.hit.viewports.contains_key(view)&&!self.hit.terminals_ready.contains(view){self.message="Input paused — complete terminal context is not painted; Zoom / enlarge window".into();return false;}
+        if self.hit.source.0.is_some()&&!self.hit.viewports.contains_key(view)&&!self.hit.terminals_ready.contains(view){self.message="not sent: Input paused — complete terminal context is not painted; Zoom / enlarge window".into();return false;}
         if self.terms.get(view).is_some_and(|t| self.is_current_terminal(view, &t.resource)) { return true; }
         self.message = "not sent: this view is no longer that terminal".into();
         false
     }
 
     fn retire_terminal(&mut self, view: &str) {
+        self.invalidate_inputs(vec![view.into()],"terminal retired",true);
+        self.terminal_sizes.remove(view);
         // Cancel the worker, not just its sender: it may already be sending a large queued paste.
         if let Some(task) = self.input_tasks.remove(view) { task.abort(); }
         self.input_queues.remove(view);
@@ -1607,7 +1620,10 @@ impl App {
     /// A panel's value: the view entry with its live content merged over it.
     fn panel_value(&self, view: &str) -> Arc<Value> { self.effective_panel(view,self.panel_source(view)) }
 
+    fn input_source_id(&self,key:&str)->String{if key=="@popup"{if let Some(Overlay::Popup{view,..})=self.overlay.as_ref().filter(|o|matches!(o,Overlay::Popup{..})).or(self.under.as_ref()){return self.real_view(view).into();}}self.real_view(key).into()}
+
     fn panel_source(&self, view: &str) -> Arc<Value> {
+        if view=="@popup"{let source=self.input_source_id(view);if source!=view{return self.panel_source(&source);}}
         if view==SAFE_MODE_VIEW { return Arc::new(self.safe_chooser_value()); }
         if let Some(value) = self.panel_values.lock().unwrap().get(view).cloned() { return value; }
         // A pane keeps its view id; its content may come from the view's fallback (D29).
@@ -1617,16 +1633,12 @@ impl App {
         self.panel_dependencies.lock().unwrap().insert(view.into(), deps);
         window::mark_current(&mut v, self.window.shown(&self.ws).as_deref());
         let v = Arc::new(v);
-        let mut values=self.panel_values.lock().unwrap();
-        let bytes=crate::limits::encoded_bytes(&v);
-        if bytes<=8*1024*1024 {
-            if values.len()>=128||values.values().map(|v|crate::limits::encoded_bytes(v)).sum::<usize>()+bytes>8*1024*1024{values.clear();}
-            values.insert(view.to_string(),v.clone());
-        }
+        let source=self.input_source_id(view);if !self.panel_input_models.lock().unwrap().contains_key(&source){let signature=stack_input::signature(&v);let cost=crate::limits::encoded_bytes(&signature);self.panel_input_models.lock().unwrap().insert(source,signature,cost);}
+        let bytes=crate::limits::encoded_bytes(&v);self.panel_values.lock().unwrap().insert(view.to_string(),v.clone(),bytes);
         v
     }
 
-    fn invalidate_panel(&mut self, source: &str) -> HashSet<String> {
+    fn invalidate_panel(&mut self, source: &str) -> (HashSet<String>,HashSet<String>) {
         let affected = {
             let mut deps = self.panel_dependencies.lock().unwrap();
             let mut values = self.panel_values.lock().unwrap();
@@ -1638,8 +1650,11 @@ impl App {
             deps.retain(|view,_|self.occurrences.contains_key(view)||self.ws.entries.contains_key(&format!("view/{view}")));
             affected
         };
+        let sources:HashSet<_>=affected.iter().map(|key|self.input_source_id(key)).collect();let mut changed_sources=HashSet::new();
+        for view in sources{let old=self.panel_input_models.lock().unwrap().get(&view).cloned();let next=stack_input::signature(&self.panel_source(&view));if old.as_ref()!=Some(&next){changed_sources.insert(view.clone());}let cost=crate::limits::encoded_bytes(&next);self.panel_input_models.lock().unwrap().insert(view.clone(),next,cost);if !self.ws.entries.contains_key(&format!("view/{view}")){self.panel_values.lock().unwrap().remove(&view);self.panel_input_models.lock().unwrap().remove(&view);}}
+        let input_changed:HashSet<_>=affected.iter().filter(|key|changed_sources.contains(&self.input_source_id(key))).cloned().collect();
         self.panel_revision=self.panel_revision.saturating_add(1);
-        {let mut revisions=self.panel_revisions.lock().unwrap();for key in &affected{revisions.insert(key.clone(),self.panel_revision);}}
+        {let mut revisions=self.panel_revisions.lock().unwrap();for key in &input_changed{revisions.insert(key.clone(),self.panel_revision);}}
         self.resync_lazy_panels(Some(&affected));
         // Events can be followed by mouse release before the next frame. Validate against fresh rendered
         // cells now, not stale hits, without discarding a gesture for an unrelated row's publication.
@@ -1656,7 +1671,7 @@ impl App {
             if let Some(stored) = self.pstate.get_mut(&key) { stored.prepared = state.prepared; }
             self.refresh_panel_selection(&key, &hits);
         }
-        affected
+        (affected,input_changed)
     }
 
     fn resync_lazy_panels(&mut self, affected: Option<&HashSet<String>>) {
@@ -3017,6 +3032,7 @@ impl App {
         }
         match name {
             "client.menu" => {
+                if self.child_capture(){self.message="Finish the current mouse gesture before opening a menu".into();return;}
                 let place = args["where"].as_str().unwrap_or("pane").to_string();
                 let items = self.menu_items(&place, &ctx);
                 if items.is_empty() {
@@ -3027,7 +3043,7 @@ impl App {
                 let at = at.or_else(|| self.hit.leaves.get(self.focus).map(|(_, o, _)| Position { x: o.x + 1, y: o.y + 1 })).unwrap_or_default();
                 self.open_over(Overlay::Menu { items, ctx, sel: 0, at, query: String::new(), mouse });
             }
-            "client.prefix" => self.overlay = Some(Overlay::Prefix { sel: 0 }),
+            "client.prefix" => {self.invalidate_all_inputs("recovery opened",false);self.overlay = Some(Overlay::Prefix { sel: 0 });},
             "client.zoom" => {
                 if self.child_capture(){self.message="Finish the current mouse gesture before zooming".into();return;}
                 let explicit=args["occurrence"].is_object()||args["view"].is_string();
@@ -3169,6 +3185,7 @@ impl App {
             }
             "client.palette" => self.overlay = Some(Overlay::Palette { query: String::new(), sel: 0 }),
             "client.focus" => {
+                if self.hit.source.0.is_none()&&self.hit.leaves.is_empty(){self.pending_view_focus=Some((args,ctx));return;}
                 if args["view"].is_string()||args["occurrence"].is_object(){
                     let Some(args)=self.occurrence_target(name,&args,&ctx,"view")else{return};
                     if let Some(key)=args["view"].as_str().filter(|key|if self.zoomed.is_some(){self.normal_visible.contains(*key)}else{self.hit.leaves.iter().any(|(v,r,_)|v==key&&r.width>0&&r.height>0)}){let key=key.to_string();self.unzoom();self.return_occurrence_focus(&key);}
@@ -3214,6 +3231,7 @@ impl App {
 
     /// Leave zoom, keeping focus on the pane that was zoomed.
     fn unzoom(&mut self) {
+        if self.zoomed.is_some(){self.invalidate_all_inputs("temporary zoom ended",true);}
         self.restore_zoom();
         if let Some(z) = self.zoomed.take() {self.return_occurrence_focus(&z);}
     }
@@ -3269,6 +3287,7 @@ impl App {
 
     /// Open a menu, prompt or picker. From inside a popup, the popup waits underneath and returns.
     fn open_over(&mut self, ov: Overlay) {
+        self.invalidate_all_inputs("client overlay opened",false);
         if matches!(self.overlay, Some(Overlay::Popup { .. })) {
             self.under = self.overlay.take();
         }
@@ -3467,12 +3486,16 @@ impl App {
         match m.kind {
             MouseEventKind::Down(button) => {
                 if self.hit.badge.contains(pos) {
+                    self.invalidate_all_inputs("recovery opened",false);
+                    self.cancel_child_capture("recovery opened");
                     self.overlay = Some(Overlay::Prefix { sel: 0 });
                     return true;
                 }
                 if button == MouseButton::Left {
                     if let Some(div) = self.hit.dividers.iter().find(|d| on_divider(d, pos)).cloned() {
+                        if self.child_capture(){self.message="Finish the current mouse gesture before resizing".into();return true;}
                         let sizes = div.children.iter().map(|r| if div.side_by_side { r.width } else { r.height }).collect();
+                        self.invalidate_all_inputs("viewport resize preview began",true);
                         self.drag = Some(Drag { div, sizes, moved: false, source: self.hit.source.clone() });
                         return true;
                     }
@@ -3950,6 +3973,7 @@ impl App {
     }
 
     fn end_drag(&mut self) {
+        self.invalidate_all_inputs("viewport resize preview ended",true);
         let Some(d) = self.drag.take() else { return };
         if !d.moved {
             self.overrides.remove(&d.div.path);
@@ -4029,6 +4053,8 @@ impl App {
 
     /// Redraw for another layout in this window: leave zoom, drop previews and `current_when` marks.
     fn window_changed(&mut self) {
+        self.invalidate_all_inputs("workspace changed",true);
+        self.cancel_child_capture("workspace changed");
         self.unzoom();
         self.pending_focus=None;
         self.overrides.clear();
@@ -4059,6 +4085,7 @@ impl App {
     }
 
     fn select_tab(&mut self, path: &[usize], i: usize) {
+        if self.child_capture(){self.message="Finish the current mouse gesture before selecting a tab".into();return;}
         let Some((name, mut root)) = self.active_layout() else { return };
         let Some(tabs) = node_at_mut(&mut root, path) else { return };
         let n = tabs["tabs"].as_array().map(|t| t.len()).unwrap_or(0);
@@ -4146,14 +4173,16 @@ impl App {
             }
         }
         if self.zoomed.is_none(){self.normal_visible=hit.leaves.iter().filter(|(_,r,_)|r.width>0&&r.height>0).map(|(v,_,_)|v.clone()).collect();}
+        self.hit=hit;
         let previous=self.leaves.get(self.focus).cloned();
-        self.leaves = hit.leaves.iter().map(|(v, _, _)| v.clone()).collect();
+        self.leaves = self.hit.leaves.iter().map(|(v, _, _)| v.clone()).collect();
+        if let Some((args,ctx))=self.pending_view_focus.take(){self.run_command("client.focus",args,ctx,None);}
         if let Some(previous)=previous {
             if let Some(index)=self.leaves.iter().position(|v|v==&previous){self.focus=index;}
-            else if let Some(o)=self.occurrences.get(&previous){if let Some((id,entry,_))=o.stacks.last(){if let Some(s)=hit.stacks.iter().find(|s|&s.id==id){self.stack_title=Some((s.key.clone(),entry.clone()));}}}
+            else if let Some(o)=self.occurrences.get(&previous){if let Some((id,entry,_))=o.stacks.last(){if let Some(s)=self.hit.stacks.iter().find(|s|&s.id==id){self.stack_title=Some((s.key.clone(),entry.clone()));}}}
         }
         if let Some(v)=self.pending_focus.clone(){
-            if let Some(i)=hit.leaves.iter().position(|(key,_,_)|key==&v){self.focus=i;self.stack_title=None;self.pending_focus=None;}
+            if let Some(i)=self.hit.leaves.iter().position(|(key,_,_)|key==&v){self.focus=i;self.stack_title=None;self.pending_focus=None;}
             else if !self.occurrences.contains_key(&v){self.pending_focus=None;self.message="Focus target is no longer declared".into();}
         }
         if self.focus >= self.leaves.len() {
@@ -4168,8 +4197,7 @@ impl App {
         let gone: Vec<String> = self.terms.keys().filter(|v| !self.leaves.contains(v) && !self.occurrences.contains_key(*v)).cloned().collect();
         for v in gone { self.retire_terminal(&v); }
         let mut cursor = None;
-        let leaves = hit.leaves.clone();
-        self.hit = hit;
+        let leaves = self.hit.leaves.clone();
         for (i, (view, rect, _)) in leaves.iter().enumerate() {
             if rect.width==0 || rect.height==0 {continue;}
             let focused=i==self.focus && self.stack_title.is_none();
@@ -4202,6 +4230,7 @@ impl App {
         self.draw_overlay(f, main, &pal, &icons);
         self.prune_hidden_panel_selections();
         // Disposable paint caches stay bounded independently of drafts/uncertain effects.
+        let painted:Vec<_>=self.hit.leaves.iter().map(|(key,..)|key.clone()).chain(self.hit.panels.keys().cloned()).collect();for key in painted{let epoch=self.input_epoch(&key);self.hit.input_epochs.insert(key,epoch);}
         let source_keys:HashMap<_,_>=self.panel_values.lock().unwrap().iter().map(|(key,value)|(key.clone(),value["adaptive"].is_object()||value["presentation"].is_object())).collect();
         let effective_keys:HashSet<_>=self.panel_effective.lock().unwrap().keys().cloned().collect();
         for (key, state) in &mut self.pstate {
@@ -4297,6 +4326,7 @@ impl App {
                 let lines = self.scrollback_lines();
                 let engine = self.terminal_engine();
                 let cols=inner.width.min(9999);let rows=inner.height.min(9999);
+                if !dragging&&self.terms.get(view).is_some_and(|t|t.size!=(cols,rows)){self.invalidate_inputs(vec![view.into()],"terminal assignment changed",true);}
                 let t = self.terms.entry(view.to_string()).or_insert_with(|| Term {
                     resource: rid.clone(),
                     stream: None,
@@ -4330,6 +4360,7 @@ impl App {
                 }
                 // While a border is being dragged, programs keep their size; they resize once on release.
                 if t.size != (cols, rows) && !dragging {
+                    self.terminal_sizes.insert(view.into(),stack_input::SizeQualification::Pending{size:(cols,rows),dispatched:self.connected&&t.stream.is_some()});
                     t.size = (cols, rows);
                     t.emu.resize(cols, rows);
                     // Row numbers hold only between resizes (an engine may reflow its history): a selection is
@@ -4358,10 +4389,11 @@ impl App {
                             .await
                             .map(|r| r["stream"].as_u64().unwrap_or(0))
                             .map_err(|e| e.to_string());
-                        let _ = tx.send(Msg::Attached { connection, attachment, view, resource: rid, result });
+                        let _ = tx.send(Msg::Attached { connection, attachment, view, resource: rid, size:(cols,rows), result });
                     });
                 }
                 t.emu.draw(f.buffer_mut(), inner);
+                if self.terminal_sizes.get(view).is_some_and(|q|matches!(q,stack_input::SizeQualification::Pending{size,dispatched:true} if *size==t.size)){self.terminal_sizes.remove(view);}
                 if !self.hit.viewports.contains_key(view)&&rect.width>2&&rect.height>2&&rect.intersection(f.buffer_mut().area)==rect{self.hit.terminals_ready.insert(view.into());}
                 // The selection and search matches, by row so they stay on their text while output scrolls.
                 let scrolled = t.emu.scrolled();
@@ -7540,6 +7572,7 @@ mod tests {
                 server.respond(id, Ok(json!({"stream":17})));
                 app.on_msg(tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap());
                 assert_eq!(app.terms["t"].stream, Some(17));
+                terminal.draw(|f|{app.draw_view(f,"t",Rect::new(0,0,60,6),true,&Palette::default(),&Icons::new(None,false));}).unwrap();
                 app.on_event(Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE)));
                 app.paste("paste");
                 for expected in [b"k".as_slice(), b"paste".as_slice()] {
@@ -7594,6 +7627,7 @@ mod tests {
                 assert_eq!(method, "resource.attach"); assert_eq!(params["resource"], "r1");
                 server.respond(id, Ok(json!({"stream":17})));
                 app.on_msg(tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap());
+                terminal.draw(|f|{app.draw_view(f,"t",Rect::new(0,0,60,6),true,&Palette::default(),&Icons::new(None,false));}).unwrap();
                 app.on_event(Event::Key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE)));
                 app.paste("paste");
                 for expected in [b"k".as_slice(), b"paste".as_slice()] {
@@ -8336,7 +8370,8 @@ mod tests {
             let Some(Incoming::Request { id, .. }) = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv()).await.unwrap() else { panic!("invoke") };
             if remove_view { app.on_event_record(&json!({"epoch":"e","seq":2,"type":"entries","data":{"changes":[{"key":"view/p","value":null}]}})); }
             else { app.on_event_record(&json!({"epoch":"e","seq":2,"type":"view.content","data":{"view":"p","content":{"items":[]}}})); }
-            assert!(app.message.contains("send outcome unknown (its input box closed)"), "{}", app.message);
+            assert!(app.message.contains("draft/outcome retained copy-only (its input box closed)"), "{}", app.message);
+            assert_eq!(app.pstate["p"].retired_composers.len(),1);
             draw_test_panel(&mut app);
             if remove_view { app.on_event_record(&json!({"epoch":"e","seq":3,"type":"entries","data":{"changes":[{"key":"view/p","value":new,"version":2}]}})); }
             else { app.on_event_record(&json!({"epoch":"e","seq":3,"type":"view.content","data":{"view":"p","content":new}})); }
@@ -8717,6 +8752,7 @@ mod tests {
             let Incoming::Request { id, method, params } = next_terminal_call(&mut incoming).await else { panic!("supported attach") };
             assert_eq!(method, "resource.attach"); assert_eq!(params["resource"], "r1");
             server.respond(id, Ok(json!({"stream":17}))); app.on_msg(messages.recv().await.unwrap());
+            terminal.draw(|f|app.draw(f)).unwrap();
             app.on_event(Event::Paste("supported".into()));
             let Incoming::Notification { method, params } = next_terminal_call(&mut incoming).await else { panic!("supported input") };
             assert_eq!(method, "stream.input"); assert_eq!(params["stream"], 17);
@@ -8733,6 +8769,7 @@ mod tests {
             let Incoming::Request { id, method, .. } = next_terminal_call(&mut incoming).await else { panic!("attach request") };
             assert_eq!(method, "resource.attach"); server.respond(id, Ok(json!({"stream":17})));
             app.on_msg(messages.recv().await.unwrap());
+            terminal.draw(|f|app.draw(f)).unwrap();
             app.on_event(Event::Paste("normal".into()));
             let Incoming::Notification { method, params } = next_terminal_call(&mut incoming).await else { panic!("input notification") };
             assert_eq!(method, "stream.input"); assert_eq!(params["stream"], 17); assert_eq!(params["data"], B64.encode("normal"));
@@ -8786,6 +8823,7 @@ mod tests {
         terminal.draw(|f| app.draw(f)).unwrap();
         let Incoming::Request { id, .. } = next_terminal_call(&mut incoming).await else { panic!("attach") };
         server.respond(id, Ok(json!({"stream":17}))); app.on_msg(messages.recv().await.unwrap());
+        terminal.draw(|f|app.draw(f)).unwrap();
         app.on_event(Event::Paste("x".repeat(PASTE_CHUNK * 3)));
         let Incoming::Request { id, method, .. } = next_terminal_call(&mut incoming).await else { panic!("first paste chunk") };
         assert_eq!(method, "stream.input");
@@ -8912,7 +8950,7 @@ mod tests {
         for _ in 0..256 { app.on_incoming(Incoming::Notification { method:"stream.data".into(), params:json!({"stream":1,"data":bytes}) }); }
         assert!(!app.early.contains_key(&1));
         assert_eq!(app.early_closed[&1], "slow_consumer");
-        app.on_msg(Msg::Attached { connection:app.connection, attachment:0, view:"view".into(), resource:"r1".into(), result:Ok(1) });
+        app.on_msg(Msg::Attached { connection:app.connection, attachment:0, view:"view".into(), resource:"r1".into(), size:(80,24), result:Ok(1) });
         assert_eq!(app.terms["view"].stream, None);
         assert!(app.terms["view"].retry_at.is_some());
     }
@@ -9063,14 +9101,14 @@ mod tests {
             resource: "r1".into(), stream: None, emu: new_parser(80, 24),
             size: (80, 24), attaching: true, attachment: 0, closed: None, retry_at: None, modes: Default::default(),
         });
-        app.on_msg(Msg::Attached { connection: old_connection, attachment: 0, view: "view".into(), resource: "r1".into(), result: Ok(1) });
+        app.on_msg(Msg::Attached { connection: old_connection, attachment: 0, view: "view".into(), resource: "r1".into(), size:(80,24), result: Ok(1) });
         assert!(app.terms["view"].attaching);
         assert_eq!(app.terms["view"].stream, None);
         // Even a removed view's stale successful reply must not close the same id on the new peer.
-        app.on_msg(Msg::Attached { connection: old_connection, attachment: 0, view: "removed".into(), resource: "r1".into(), result: Ok(1) });
+        app.on_msg(Msg::Attached { connection: old_connection, attachment: 0, view: "removed".into(), resource: "r1".into(), size:(80,24), result: Ok(1) });
         let mut lines = tokio::io::BufReader::new(remote).lines();
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), lines.next_line()).await.is_err());
-        app.on_msg(Msg::Attached { connection: app.connection, attachment: 0, view: "view".into(), resource: "r1".into(), result: Ok(1) });
+        app.on_msg(Msg::Attached { connection: app.connection, attachment: 0, view: "view".into(), resource: "r1".into(), size:(80,24), result: Ok(1) });
         assert_eq!(app.terms["view"].stream, Some(1));
     }
 
@@ -9141,7 +9179,7 @@ mod tests {
             size: (80, 24), attaching: true, attachment: 0, closed: None, retry_at: None, modes: Default::default(),
         });
         app.on_incoming(Incoming::Notification { method: "stream.closed".into(), params: json!({"stream": 7, "reason": {"reason": "slow_consumer"}}) });
-        app.on_msg(Msg::Attached { connection: app.connection, attachment: 0, view: "view".into(), resource: "r1".into(), result: Ok(7) });
+        app.on_msg(Msg::Attached { connection: app.connection, attachment: 0, view: "view".into(), resource: "r1".into(), size:(80,24), result: Ok(7) });
         assert!(app.terms["view"].stream.is_none());
         assert_eq!(app.terms["view"].closed.as_deref(), Some("slow_consumer"));
         assert!(app.early_closed.is_empty());

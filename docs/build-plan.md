@@ -36,6 +36,16 @@ content-origin conformance contract. Adapter-class review and the merge FULL gat
 D16: build vqro itself, smallest complete and usable first. The north star: an agent can substantially modify its own
 workspace through reliable public primitives, without changing the host or endangering underlying processes.
 
+## Rust Stack client (2026-12-20, candidate)
+
+The Rust client renders real clipped ordinary child views using shared Stack allocation, with local outer scroll,
+whole-row resize previews, qualified occurrence navigation and window-local adaptive presentation. Draft/unknown
+input ownership is separate from disposable painting; removed identities are copy-only. Per-occurrence monotonic
+presentation fences stop queued native input before controlled hiding, and terminal size qualification is dispatch
+plus paint with explicit refusal pausing, not a new wire acknowledgement. Independent source-review corrections
+and deterministic renderer/input regressions are recorded in `docs/research/stack-tui.md`. Clean-pin quick and
+re-review remain pending; joined two-window/stress/restore/visual qualification is separate. Not installed.
+
 ## Agent pane diagnostics on demand (2026-12-19, candidate)
 
 The agent pane no longer pins delivery-capability diagnostics or usage-sample provenance beside the composer.

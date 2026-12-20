@@ -1,0 +1,262 @@
+//! Paint-context identity, not publication identity. Native fences/arguments remain publisher-owned.
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
+
+pub(super) enum SizeQualification {
+    Pending { size: (u16, u16), dispatched: bool },
+    Refused(String),
+}
+
+/// Disposable models only; never draft/uncertain-send ownership. Cost is counted once on insert.
+pub(super) struct Cache<T> {
+    values: HashMap<String, T>,
+    costs: HashMap<String, usize>,
+    bytes: usize,
+    max: usize,
+}
+impl<T> Cache<T> {
+    pub fn new(max: usize) -> Self {
+        Self {
+            values: HashMap::new(),
+            costs: HashMap::new(),
+            bytes: 0,
+            max,
+        }
+    }
+    pub fn clear(&mut self) {
+        self.values.clear();
+        self.costs.clear();
+        self.bytes = 0;
+    }
+    pub fn remove(&mut self, key: &str) -> Option<T> {
+        self.bytes = self
+            .bytes
+            .saturating_sub(self.costs.remove(key).unwrap_or(0));
+        self.values.remove(key)
+    }
+    pub fn insert(&mut self, key: String, value: T, cost: usize) {
+        if cost > 8 * 1024 * 1024 {
+            return;
+        }
+        if let Some(old) = self.costs.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old);
+            self.values.remove(&key);
+        }
+        if self.values.len() >= self.max || self.bytes + cost > 8 * 1024 * 1024 {
+            self.clear();
+        }
+        self.bytes += cost;
+        self.costs.insert(key.clone(), cost);
+        self.values.insert(key, value);
+    }
+    pub fn retain(&mut self, mut keep: impl FnMut(&String, &mut T) -> bool) {
+        let costs = &mut self.costs;
+        let bytes = &mut self.bytes;
+        self.values.retain(|key, value| {
+            if keep(key, value) {
+                true
+            } else {
+                *bytes = bytes.saturating_sub(costs.remove(key).unwrap_or(0));
+                false
+            }
+        });
+    }
+}
+impl<T> std::ops::Deref for Cache<T> {
+    type Target = HashMap<String, T>;
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+
+impl super::App {
+    pub(super) fn input_epoch(&self, key: &str) -> u64 {
+        self.input_fences
+            .get(key)
+            .map(|f| f.load(Ordering::SeqCst))
+            .unwrap_or(0)
+    }
+    pub(super) fn input_paint_current(&self, key: &str) -> bool {
+        self.hit.source.0.is_none()
+            || self.hit.input_epochs.get(key) == Some(&self.input_epoch(key))
+    }
+    pub(super) fn invalidate_inputs(&mut self, keys: Vec<String>, reason: &str, geometry: bool) {
+        let mut stopped = false;
+        for key in keys {
+            if geometry && self.mouse_owner.as_deref() == Some(key.as_str()) {
+                self.cancel_child_capture(reason);
+            }
+            let fence = self
+                .input_fences
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(AtomicU64::new(0)));
+            let epoch = fence.fetch_add(1, Ordering::SeqCst) + 1;
+            if !geometry {
+                self.hit.input_epochs.insert(key.clone(), epoch);
+            }
+            stopped |= self.input_queues.remove(&key).is_some();
+            if let Some(task) = self.input_tasks.remove(&key) {
+                task.abort();
+                let (msgs, connection, stream) = (
+                    self.tx.clone(),
+                    self.connection,
+                    self.terms.get(&key).and_then(|t| t.stream).unwrap_or(0),
+                );
+                // Joining cancellation is a real barrier; it does not cancel an already-dispatched effect.
+                tokio::spawn(async move {
+                    let _ = task.await;
+                    let _ = msgs.send(super::Msg::InputIdle {
+                        connection,
+                        view: key,
+                        stream,
+                        done: 0,
+                        epoch: epoch - 1,
+                    });
+                });
+            }
+        }
+        if stopped {
+            self.message=format!("{reason}: paste/queued input stopped; in-flight outcome may be unknown; remainder not sent or replayed");
+        }
+    }
+    pub(super) fn invalidate_all_inputs(&mut self, reason: &str, geometry: bool) {
+        let mut keys: std::collections::HashSet<_> = self.input_fences.keys().cloned().collect();
+        keys.extend(self.leaves.iter().cloned());
+        keys.extend(self.hit.panels.keys().cloned());
+        self.invalidate_inputs(keys.into_iter().collect(), reason, geometry);
+    }
+    pub(super) fn invalidate_stack_inputs(&mut self, stack: &str, reason: &str) {
+        let keys = self
+            .occurrences
+            .iter()
+            .filter(|(_, o)| {
+                o.stacks.iter().enumerate().any(|(i, (id, ..))| {
+                    super::stack::container_key(&o.layout, &o.stacks[..i], id) == stack
+                })
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        self.invalidate_inputs(keys, reason, true);
+    }
+}
+
+/// Only things whose changed presentation can invalidate the input context. In particular, streamed
+/// transcript bodies, runtime counters, initial prefill and opaque command arguments are not identity.
+/// The publisher changes a composer ID on target/incarnation replacement; current args are used at send.
+pub(super) fn signature(value: &Value) -> Value {
+    fn meta(value: &Value, fields: &[&str]) -> Value {
+        Value::Object(
+            fields
+                .iter()
+                .filter_map(|key| value.get(*key).map(|v| ((*key).into(), v.clone())))
+                .collect(),
+        )
+    }
+    fn node(value: &Value, id: &str) -> Option<Value> {
+        let own = value["type"] == "composer"
+            || value["essential"] == true
+            || matches!(value["style"].as_str(), Some("warn" | "error"));
+        let mut nested = Map::new();
+        for (field, prefix) in [("items", ""), ("toolbar", "toolbar/"), ("children", "")] {
+            if let Some(items) = value[field].as_array() {
+                let kept: Vec<_> = items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, item)| {
+                        let child = item["id"]
+                            .as_str()
+                            .map(String::from)
+                            .unwrap_or_else(|| format!("{prefix}{i}"));
+                        node(item, &format!("{id}/{child}"))
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    nested.insert(field.into(), Value::Array(kept));
+                }
+            }
+        }
+        if let Some(pages) = value["pages"].as_array() {
+            let kept: Vec<_> = pages
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| node(p, &format!("{id}/page{i}")))
+                .collect();
+            if !kept.is_empty() {
+                nested.insert("pages".into(), Value::Array(kept));
+            }
+        }
+        for field in ["detail_panel", "fallback"] {
+            if value[field].is_object() {
+                if let Some(v) = node(&value[field], &format!("{id}/{field}")) {
+                    nested.insert(field.into(), v);
+                }
+            }
+        }
+        if !own && nested.is_empty() {
+            return None;
+        }
+        let mut result = Map::new();
+        result.insert("id".into(), id.into());
+        result.insert(
+            "context".into(),
+            meta(
+                value,
+                &[
+                    "id",
+                    "type",
+                    "kind",
+                    "title",
+                    "text",
+                    "description",
+                    "placeholder",
+                    "style",
+                    "essential",
+                    "requires",
+                    "rows",
+                    "submit",
+                    "max_bytes",
+                    "controls",
+                    "pin",
+                    "wrap",
+                    "format",
+                    "fold",
+                    "expanded",
+                    "compact",
+                    "summary",
+                    "presentation",
+                    "adaptive",
+                    "list_detail",
+                ],
+            ),
+        );
+        result.extend(nested);
+        Some(Value::Object(result))
+    }
+    let mut out = Map::new();
+    out.insert(
+        "header".into(),
+        meta(
+            value,
+            &[
+                "kind",
+                "title",
+                "requires",
+                "notice",
+                "adaptive",
+                "presentation",
+                "list_detail",
+            ],
+        ),
+    );
+    if matches!(value["title_right_style"].as_str(), Some("warn" | "error")) {
+        out.insert("title_right".into(), value["title_right"].clone());
+    }
+    if let Some(rows) = node(value, "") {
+        out.insert("rows".into(), rows);
+    }
+    Value::Object(out)
+}

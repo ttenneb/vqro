@@ -678,8 +678,8 @@ pub fn rows_for(v: &Value, st: &State, features: &[&str]) -> Vec<Flat> {
     }
     let c = Ctx { v, st, features, chosen: &chosen, by: &by };
     let toolbar = v["toolbar"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
-    for (n, (item, _)) in shown(toolbar, "toolbar/", features).into_iter().enumerate() {
-        out.push(Flat { item, body: Arc::default(), body_bound: true, depth: 0, id: format!("toolbar/{n}"), parent: None, has_children: false, expanded: false, pinned: true, bottom: false });
+    for (item, id) in shown(toolbar, "toolbar/", features) {
+        out.push(Flat { item, body: Arc::default(), body_bound: true, depth: 0, id, parent: None, has_children: false, expanded: false, pinned: true, bottom: false });
     }
     let pin = features.contains(&"pin");
     let (bottom, list): (Vec<_>, Vec<_>) = shown(page_items(v, st), "", features).into_iter().partition(|(item, _)| pin && item["pin"] == "bottom");
@@ -859,8 +859,8 @@ fn declared_composers(value: &Value) -> (HashSet<String>, HashMap<String, HashSe
         for (row, id) in shown(items, prefix, SUPPORTED) { item(row, id, rows, details); }
     }
     let mut rows = HashSet::new(); let mut details = HashMap::new();
-    for (n, (row, _)) in shown(value["toolbar"].as_array().map(Vec::as_slice).unwrap_or(&[]), "toolbar/", SUPPORTED).into_iter().enumerate() {
-        item(row, format!("toolbar/{n}"), &mut rows, &mut details);
+    for (row, id) in shown(value["toolbar"].as_array().map(Vec::as_slice).unwrap_or(&[]), "toolbar/", SUPPORTED) {
+        item(row, id, &mut rows, &mut details);
     }
     if let Some(pages) = value["pages"].as_array() {
         for page in pages { walk(page["items"].as_array().map(Vec::as_slice).unwrap_or(&[]), "", &mut rows, &mut details); }

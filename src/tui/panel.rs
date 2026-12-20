@@ -598,29 +598,28 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
             by += h;
         }
     }
-    let mut area = Rect { y, height: bottom_y.saturating_sub(y), ..area };
-    if v["_tui_compact_panel"]==true {
-        if let (Some(group),Some(tail))=(v["adaptive"]["tail_group"].as_str(),v["adaptive"]["tail_rows"].as_u64()) {
-            if rows[pinned..first_bottom].iter().any(|r|r.item["group"]==group) {
-                let other=rows[pinned..first_bottom].iter().filter(|r|r.item["group"]!=group).fold(0u16,|n,r|n.saturating_add(row_lines(r,st,area.width,icons)));
-                let height=area.height.min(other.saturating_add(tail.min(u16::MAX as u64) as u16));
-                area.y=area.bottom().saturating_sub(height);area.height=height;
-            }
-        }
-    }
+    let area = Rect { y, height: bottom_y.saturating_sub(y), ..area };
     if area.height == 0 {
         return;
     }
     let list = &rows[pinned..first_bottom];
+    let tail=if v["_tui_compact_panel"]==true{v["adaptive"]["tail_group"].as_str().zip(v["adaptive"]["tail_rows"].as_u64()).map(|(g,n)|(g,n.clamp(1,u32::MAX as u64) as u32))}else{None};
+    let budgeted:Vec<bool>=list.iter().map(|row|{
+        let Some((wanted,_))=tail else{return false;};let mut at=Some(row);let mut group=None;
+        while let Some(r)=at{if kind(&r.item)=="composer"||r.item["essential"]==true||matches!(r.item["style"].as_str(),Some("warn"|"error")){return false;}if group.is_none(){group=r.item["group"].as_str();}at=r.parent.and_then(|p|rows.get(p));}group==Some(wanted)
+    }).collect();
+    let tail=tail.filter(|_|budgeted.iter().any(|g|*g));
+    let capacity=|heights:&[u32]|{let after=budgeted.iter().rposition(|g|*g).map(|last|heights[last+1..].iter().sum::<u32>());after.zip(tail).map(|(after,(_,n))|u32::from(area.height).min(n.saturating_add(after))).unwrap_or(u32::from(area.height))};
 
     // Scroll so the selection is visible, in lines.
     // Measure at the width we will actually paint. Only a real overflow reserves a scrollbar cell.
     let measure = |width| list.iter().map(|r| row_lines(r, st, width, icons) as u32).collect::<Vec<_>>();
     let mut heights = measure(area.width);
-    if heights.iter().sum::<u32>() > u32::from(area.height) {
+    if heights.iter().sum::<u32>() > capacity(&heights) {
         heights = measure(area.width.saturating_sub(1));
     }
     let total: u32 = heights.iter().sum();
+    let scroll_height=capacity(&heights);
     let mut top = st.top.min(u32::MAX as usize) as u32;
     if v["follow"] == true && !st.manual_scroll && !(st.sel >= pinned && st.sel < first_bottom) {
         top = u32::MAX;  // following while the selection is on a pinned row: keep the list at its end
@@ -631,18 +630,18 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         if sel_start < top {
             top = sel_start;
         }
-        if sel_end > top + area.height as u32 {
-            top = if heights[s]>area.height as u32 {sel_start}else{sel_end.saturating_sub(area.height as u32)};
+        if sel_end > top + scroll_height {
+            top = if heights[s]>scroll_height {sel_start}else{sel_end.saturating_sub(scroll_height)};
         }
     }
-    top = top.min(total.saturating_sub(area.height as u32));
+    top = top.min(total.saturating_sub(scroll_height));
     // Scrolled (wheel, PgUp/PgDn while typing) back down to the end of a following list: follow it again.
-    if st.manual_scroll && v["follow"] == true && top >= total.saturating_sub(area.height as u32) && st.top as u32 >= top {
+    if st.manual_scroll && v["follow"] == true && top >= total.saturating_sub(scroll_height) && st.top as u32 >= top {
         st.manual_scroll = false;
         st.follow_end = None;
     }
     let mut area=area;
-    if indicator && top>0 && area.height>2 {
+    if indicator && top>0 && area.height>2 && tail.is_none() {
         let header_at=|top:u32| {let mut offset=0;let mut header=None;for (r,h) in list.iter().zip(&heights){if offset>top{break;}if kind(&r.item)=="header"{header=r.item["text"].as_str();}offset+=*h;}header};
         if header_at(top).is_some() {
             let header_y=area.y;area.y+=1;area.height-=1;
@@ -651,25 +650,15 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         }
     }
     st.top = top as usize;
-    let scrollbar = total > area.height as u32;
+    let scrollbar = total > scroll_height;
     let body = Rect { width: area.width - scrollbar as u16, ..area };
 
-    let mut line: u32 = 0;
-    for (j, r) in list.iter().enumerate() {
-        let i = j + pinned;
-        let h = heights[j];
-        if line + h <= top {
-            line += h;
-            continue;
-        }
-        let skip=top.saturating_sub(line);
-        let y = body.y + line.saturating_sub(top).min(body.height as u32) as u16;
-        line += h;
-        if y >= body.bottom() {
-            break;
-        }
-        draw_row(buf, Rect { x: body.x, y, width: body.width, height: (h-skip).min((body.bottom() - y) as u32) as u16 }, r, focused && i == st.sel, st.chip, i, skip.min(u16::MAX as u32) as u16, hits, pal, icons, composer_of(st, r, focused), unfolded(r, st));
-    }
+    // Source offsets stay raw for ordinary wheel/manual access. Only the named region spends this
+    // frame's rendered-line budget; skipped group lines never lend their allowance to that group.
+    let(mut line,mut used,mut remaining)=(0u32,0u32,tail.map(|(_,n)|n).unwrap_or(u32::MAX));let mut plan=Vec::new();
+    for(j,_)in list.iter().enumerate(){let h=heights[j];if line+h<=top{line+=h;continue;}let skip=top.saturating_sub(line);line+=h;if used>=u32::from(body.height){break;}let mut take=(h-skip).min(u32::from(body.height)-used);if budgeted[j]{take=take.min(remaining);remaining-=take;}if take>0{plan.push((j,skip,take));used+=take;}}
+    let mut y=if tail.is_some()&&v["follow"]==true&&!st.manual_scroll&&top==total.saturating_sub(scroll_height){body.bottom().saturating_sub(used as u16)}else{body.y};
+    for(j,skip,take)in plan{let i=j+pinned;let r=&list[j];draw_row(buf,Rect{x:body.x,y,width:body.width,height:take as u16},r,focused&&i==st.sel,st.chip,i,skip.min(u16::MAX as u32) as u16,hits,pal,icons,composer_of(st,r,focused),unfolded(r,st));y+=take as u16;}
 
     // A following list (a conversation) scrolled away from its newest rows says how to get back.
     if v["follow"] == true && top + u32::from(body.height) < total && body.height > 1 {
@@ -684,7 +673,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
     }
     if scrollbar {
         let x = area.right() - 1;
-        let thumb = ((area.height as u64 * area.height as u64) / total as u64).max(1) as u16;
+        let thumb = (u64::from(area.height) * u64::from(scroll_height.min(u32::from(area.height))) / u64::from(total)).max(1) as u16;
         let pos = ((top as u64 * area.height as u64) / total as u64) as u16;
         for dy in 0..area.height {
             let (sym, style) = if dy >= pos && dy < pos + thumb { ("┃", Style::new().fg(pal.accent)) } else { ("│", pal.border(false)) };
