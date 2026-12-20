@@ -98,8 +98,16 @@ as its generic adaptive tail hint; local fitting and safety context take precede
 
 ## Restore, retention and fallback
 
-Confirmed native restore advances exact annotation/parent bindings in the existing
-restore/view-binding CAS transaction. The original launch annotation remains historical.
+Annotations fence the exact view/resource/native identity and an opaque extension-owned
+binding version, mirrored in the ordinary view's `collections_binding` metadata. Display-only
+title/fallback edits preserve that binding version; actions additionally CAS the freshly read
+workspace view-entry version so a binding change between selection and commit refuses. A
+resource or binding-version mismatch drops/refuses stale annotations instead of labelling a new
+worker through an old view ID. This metadata is not authority or a substitute for protected
+launch proof.
+
+Confirmed native restore advances the binding version and exact annotation/parent bindings in
+the existing restore/view-binding CAS transaction. The original launch annotation remains historical.
 First-session observation only enriches unknown native fields on the same exact endpoint;
 a known session/epoch change never follows a name. Hooks do not create a second restore
 registry, replay launch-notice receipts or arm notices. Existing coordination routing and
@@ -110,14 +118,21 @@ restore-paused bindings, retaining their ordinary resource/host recovery referen
 annotation documents are **not** a second retention graph. Through retention's existing timer,
 unreferenced annotation/Stack/profile documents get the same **60-second Undo grace** as closed
 resource policy (the existing test grace override applies). A returning layout reference cancels
-expiry; at most 64 orphan documents are reclaimed per transaction, fencing observed layout and
-document versions. Collapsed, Archived, restore-paused and repeated ordinary layout occurrences
+expiry; at most 64 orphan documents are reclaimed per transaction. Exact-key CAS fences every
+observed layout/view reference document, referenced settings documents, candidate document
+versions and known-absent binding targets. If the reference guards exceed the core's 1024 limit,
+optional cleanup defers rather than applying a partial guard set. Collapsed, Archived, restore-paused and repeated ordinary layout occurrences
 remain references. Cleanup never removes views, native restore records or resources. An extension
 restart restarts this grace rather than guessing an elapsed deadline.
 
 After the grace, an older still-undoable layout transaction may restore ordinary structure without
 reclaimed organization annotations; this is not an unlimited historical roster/parent-restore
-promise. Use ordinary Add existing/placement recovery rather than guessing missing parentage.
+promise. Existing exact-key preconditions also cannot detect an unknown **new reference key**
+created in the commit gap: after the Undo grace that race can lose organization metadata
+(archive/done state, Helpers owner/occurrence/restore association) or shared presentation
+preferences. It never removes or changes layout, views, resources, execution or authority.
+A generic prefix/key-set transaction precondition is a recorded follow-up, not implemented here.
+Use ordinary Add existing/placement recovery rather than guessing missing parentage.
 Disabling retention disables this optional cleanup policy too. Current safe mode and older-client
 tab fallback work without a collection publisher.
 

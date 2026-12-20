@@ -1017,10 +1017,12 @@ class Restore:
     def commit_binding(self, view, record, record_version, claim, result, *, canonical=None):
         updated = dict(record if canonical is None else canonical,
                        resource=result['resource'], host=result.get('host'), pause_reason='restart')
-        presentation = dict(claim['value'], resource=result['resource'], agent_binding=True, publication_paused=True)
+        from collections_state import new_view_binding
+        presentation = dict(claim['value'], resource=result['resource'], agent_binding=True, publication_paused=True,
+                            collections_binding=new_view_binding(result['resource']))
         ops = [{'op': 'set', 'key': PREFIX + view, 'value': updated, 'expect': record_version},
                {'op': 'set', 'key': 'view/' + view, 'value': presentation, 'expect': claim['version']}]
-        ops.extend(self.collection_binding_ops(view, record, updated))
+        ops.extend(self.collection_binding_ops(view, record, updated, view_binding=presentation['collections_binding']))
         try:
             receipt = self.ext.apply(ops, 'agent-restore: commit observed runtime and view binding')
         except VqroError as error:
@@ -1034,7 +1036,7 @@ class Restore:
                 self.ext.entries[op['key']] = {'value': op['value'], 'version': version}
         return updated, self.binding_snapshot(view, updated, versions.get('view/' + view) or self.ext.version('view/' + view))
 
-    def collection_binding_ops(self, view, original, restored):
+    def collection_binding_ops(self, view, original, restored, *, view_binding=None):
         """Exact annotations join native restore's existing CAS; never rediscover by name."""
         from collections_state import restore_membership_ops
         # No extra read when no collection annotation can be affected.
@@ -1045,7 +1047,7 @@ class Restore:
         if target is None:
             current = self.ext.vqro.call('resource.list', {'id': restored['resource']})
             target = next((row for row in current.get('resources', []) if row.get('id') == restored['resource']), None)
-        return restore_membership_ops(self.ext, view, original, restored, resource=target)
+        return restore_membership_ops(self.ext, view, original, restored, resource=target, view_binding=view_binding)
 
     def remember_restore(self, view, original, restored, pause=None):
         """Protected identity receipts only: membership remains ordinary coordination data."""
@@ -1695,11 +1697,12 @@ class Restore:
             template = mapping(self.attempts.get(view)).get('terminal_view')
             if not isinstance(template, dict) or template.get('kind') != 'terminal':
                 raise VqroError('Original terminal presentation is unavailable; native outcome retained', 'stale')
-        value = dict(template, resource=result['resource'])
+        from collections_state import new_view_binding
+        value = dict(template, resource=result['resource'], collections_binding=new_view_binding(result['resource']))
         ops = [{'op': 'set', 'key': PREFIX + view, 'expect': version, 'value': updated},
                {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': value}]
         if result.get('outcome') == 'resumed':
-            ops.extend(self.collection_binding_ops(view, rec, updated))
+            ops.extend(self.collection_binding_ops(view, rec, updated, view_binding=value['collections_binding']))
         receipt = self.ext.apply(ops, 'agent-restore: terminal session in original pane')
         versions = {change['key']: change['version'] for change in receipt.get('changes', [])}
         for op in ops:

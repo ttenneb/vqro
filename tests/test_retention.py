@@ -173,6 +173,53 @@ class RetentionTests(unittest.TestCase):
             self.module['prune_collection_annotations']()
         self.assertEqual(sum(key.startswith('doc/collections/annotations/') for key in self.core.entries), 70)
 
+    def test_collection_cleanup_guards_view_documents_and_known_absent_targets(self):
+        for target in ('view/ref', 'view/worker', 'doc/settings/shared-profile'):
+            with self.subTest(target=target):
+                self.setUp()
+                self.core.entries.update({
+                    'view/ref':{'version':1,'value':{'kind':'panel','presentation':{'settings':'doc/settings/shared-profile'}}},
+                    'layout/main':{'version':1,'value':{'view':'ref'}},
+                    'doc/collections/annotations/e':{'version':1,'value':{'entry':'e',
+                        'identity':{'resource':'worker'},'receipt':{'view':'worker'}}},
+                })
+                self.plan(0)
+                def call(method, params=None):
+                    self.assertEqual(method, 'workspace.apply')
+                    self.core.apply([{'op':'set','key':target,'value':{'kind':'panel','resource':'worker'}}], 'reference event barrier')
+                    for guard in params['preconditions']:
+                        if self.core.version(guard['key']) != guard['expect']:
+                            raise vqro_ext.VqroError('reference changed', 'conflict')
+                    self.fail('the observed or known-absent reference key must be fenced')
+                with mock.patch.object(self.core, 'call', side_effect=call), \
+                     mock.patch.object(self.module['time'], 'monotonic', return_value=self.module['GRACE']):
+                    self.module['prune_collection_annotations']()
+                self.assertIn('doc/collections/annotations/e', self.core.entries)
+
+    def test_new_unknown_reference_key_is_the_documented_post_grace_metadata_window(self):
+        self.core.entries.update({
+            'view/other':{'version':1,'value':{'kind':'panel'}},
+            'view/worker':{'version':1,'value':{'kind':'terminal','resource':'worker'}},
+            'layout/main':{'version':1,'value':{'view':'other'}},
+            'doc/collections/annotations/e':{'version':1,'value':{'entry':'e',
+                'identity':{'resource':'worker'},'receipt':{'view':'worker'}}},
+        })
+        self.plan(0)
+        def call(method, params=None):
+            self.assertEqual(method, 'workspace.apply')
+            self.core.apply([{'op':'set','key':'layout/new-key','value':{'view':'worker'}}], 'new layout at commit gap')
+            for guard in params['preconditions']:
+                if self.core.version(guard['key']) != guard['expect']:
+                    raise vqro_ext.VqroError('changed', 'conflict')
+            return self.core.apply(params['ops'], params['note'])
+        with mock.patch.object(self.core, 'call', side_effect=call), \
+             mock.patch.object(self.module['time'], 'monotonic', return_value=self.module['GRACE']):
+            self.module['prune_collection_annotations']()
+        self.assertNotIn('doc/collections/annotations/e', self.core.entries)
+        self.assertEqual(self.core.value('layout/new-key'), {'view':'worker'})
+        self.assertEqual(self.core.value('view/worker')['resource'], 'worker')
+        self.assertFalse(any(method.startswith('resource.') for method, _ in self.core.calls))
+
     def test_bridge_cleanup_preserves_live_referenced_and_user_views(self):
         for i in range(1, 5):
             self.core.entries[f"view/agent-r{i}"] = {"version": 1, "value": {"kind": "panel", "bridge": {"instance": "i", "ref": "agent"}}}

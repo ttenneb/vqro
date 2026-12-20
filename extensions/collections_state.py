@@ -274,20 +274,31 @@ def receipt_member(ext, rid, view):
             'label': text(resource.get('name') or 'Agent'), 'work': None}
 
 
+def new_view_binding(resource):
+    # A presentation declaration's version changes for title/fallback edits too.
+    # This opaque extension-owned binding version survives those display edits;
+    # resource + native identity + action-time entry CAS still fence every use.
+    return {'resource': resource, 'version': uuid.uuid4().hex}
+
+
 def annotation_matches(ext, child, annotation):
     if annotation.get('entry') != child.get('id'):
         return False
     holder = mapping(annotation.get('binding')) or annotation
-    declared_views = views_in(child['node'])
-    receipt_view = mapping(holder.get('receipt')).get('view')
+    binding = mapping(holder.get('view_binding'))
+    view = binding.get('view')
     resource_id = mapping(holder.get('identity')).get('resource')
-    if receipt_view:
-        return receipt_view in declared_views
-    return resource_id is not None and any(mapping(ext.value('view/' + view)).get('resource') == resource_id
-                                           for view in declared_views)
+    value = mapping(ext.value('view/' + str(view)))
+    if (view not in views_in(child['node']) or not resource_id or value.get('resource') != resource_id
+            or binding.get('resource') != resource_id or not isinstance(binding.get('version'), str)
+            or value.get('collections_binding') != {'resource': resource_id, 'version': binding['version']}):
+        return False
+    resource = ext.resources.get(resource_id)
+    return not resource or resource.get('available') is not True or same_identity(
+        mapping(holder.get('identity')), resource, ext.entries, getattr(ext, 'epoch', None))
 
 
-def binding_ops(ext, view, original, updated, *, resource=None, restored=False):
+def binding_ops(ext, view, original, updated, *, resource=None, restored=False, view_binding=None):
     resource = resource or ext.resources.get(updated.get('resource'))
     if not resource or resource.get('available') is not True or resource.get('stale'):
         return []
@@ -318,7 +329,11 @@ def binding_ops(ext, view, original, updated, *, resource=None, restored=False):
                         identity[field] = current.get(field)
                 if identity == holder.get('identity') or not same_identity(identity, resource, ext.entries, getattr(ext, 'epoch', None)):
                     continue
+            selected_binding = view_binding if restored else mapping(ext.value('view/' + view)).get('collections_binding')
+            if not isinstance(selected_binding, dict) or selected_binding.get('resource') != resource['id']:
+                continue
             value['binding'] = {'kind': 'restore' if restored else 'observation', 'identity': current,
+                                'view_binding': dict(selected_binding, view=view),
                                 'receipt': {'view': view, 'record': copy.deepcopy(updated)}}
             ops.append({'op': 'set', 'key': key, 'value': value, 'expect': row['version']})
         elif key.startswith(COLLECTIONS):
@@ -341,6 +356,37 @@ def binding_ops(ext, view, original, updated, *, resource=None, restored=False):
             value['owner'] = dict(owner, principal=principal, identity=current)
             ops.append({'op': 'set', 'key': key, 'value': value, 'expect': row['version']})
     return ops
+
+
+def annotation_reference_guards(entries):
+    """Fence observed reference-bearing keys and known absent binding targets.
+
+    Existing exact-key CAS cannot cover an unknown NEW reference key; callers
+    document that post-grace metadata-only window rather than invent a core lock.
+    """
+    keys = {key for key in entries if key.startswith(('layout/', 'view/'))}
+    for key, row in entries.items():
+        value = mapping(row.get('value'))
+        if key.startswith(MEMBERS):
+            holder = mapping(value.get('binding')) or value
+            view = mapping(holder.get('view_binding')).get('view') or mapping(holder.get('receipt')).get('view')
+            if isinstance(view, str):
+                keys.add('view/' + view)
+        elif key.startswith(COLLECTIONS):
+            view = mapping(value.get('owner')).get('view')
+            if isinstance(view, str):
+                keys.add('view/' + view)
+        elif key.startswith('view/'):
+            settings = mapping(value.get('presentation')).get('settings')
+            if isinstance(settings, str) and settings.startswith('doc/'):
+                keys.add(settings)
+        if key.startswith('layout/'):
+            for node, _ in walk(value):
+                keys.update(target for target in mapping(node.get('profiles')).values()
+                            if isinstance(target, str) and target.startswith('doc/'))
+    if len(keys) > 1024:
+        return None  # no partial guard set; defer optional GC until a later entries change
+    return [{'key': key, 'expect': entries.get(key, {}).get('version', 0)} for key in sorted(keys)]
 
 
 def annotation_cleanup(entries, now, unreferenced_at, grace):
@@ -398,5 +444,6 @@ def observe_membership_ops(ext, view, original, observed):
     return binding_ops(ext, view, original, observed)
 
 
-def restore_membership_ops(ext, view, original, restored, *, resource=None):
-    return binding_ops(ext, view, original, restored, resource=resource, restored=True)
+def restore_membership_ops(ext, view, original, restored, *, resource=None, view_binding=None):
+    binding = view_binding or new_view_binding(restored.get('resource'))
+    return binding_ops(ext, view, original, restored, resource=resource, restored=True, view_binding=binding)

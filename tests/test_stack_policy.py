@@ -128,6 +128,7 @@ class StackPolicyTests(unittest.TestCase):
         self.assertEqual(views_in(stack), ['agents-child'])
         self.assertEqual(stack['tabs'][0]['size'], {'cells': 14})
         self.assertEqual(stack['profiles'][PROFILE], 'doc/collections/profiles/' + stack['id'])
+        self.assertEqual(self.core.value(stack['profiles'][PROFILE]), {'values': PROFILE_DEFAULTS})
         self.assertNotIn('focus', result.get('client', {}))
         annotation = self.core.value(COLLECTIONS + stack['id'])
         self.assertNotIn('members', annotation)
@@ -277,6 +278,40 @@ class StackPolicyTests(unittest.TestCase):
         self.assertEqual(self.core.entries, before)
         self.assertEqual(views_in(self.stack()), ['agents-child'])
 
+    def test_rebound_view_cannot_inherit_the_old_worker_annotation(self):
+        self.observe()
+        value = dict(self.core.value('view/agents-child'), resource='parent')
+        self.core.apply([{'op':'set','key':'view/agents-child','value':value}], 'rebind exact view key')
+        self.assertIsNone(self.service.get(self.target())['children'][0]['work'])
+        with self.assertRaises(VqroError):
+            self.service.done(self.target())
+
+    def test_binding_version_survives_display_edits_but_not_a_new_binding(self):
+        self.observe()
+        value = self.core.value('view/agents-child')
+        token = value['collections_binding']['version']
+        self.core.apply([{'op':'set','key':'view/agents-child','value':dict(value, title='New display title')}], 'display only')
+        self.service.done(self.target())
+        self.assertEqual(self.core.value('view/agents-child')['collections_binding']['version'], token)
+        value = self.core.value('view/agents-child')
+        value['collections_binding']['version'] = 'new-explicit-binding'
+        self.core.apply([{'op':'set','key':'view/agents-child','value':value}], 'new binding version')
+        with self.assertRaises(VqroError):
+            self.service.done(self.target(done=False))
+
+    def test_view_binding_change_at_commit_conflicts_without_labelling_new_worker(self):
+        self.observe()
+        args = self.target()
+        original = self.core.call
+        def call(method, params=None):
+            if method == 'workspace.apply':
+                self.core.apply([{'op':'set','key':'view/agents-child','value':dict(
+                    self.core.value('view/agents-child'), resource='parent')}], 'binding event barrier')
+            return original(method, params)
+        with mock.patch.object(self.core, 'call', side_effect=call), self.assertRaises(VqroError):
+            self.service.done(args)
+        self.assertNotIn('done by', self.stack()['tabs'][0]['title'])
+
     def test_annotation_id_collision_cannot_mark_an_unrelated_view_done(self):
         self.observe()
         root = self.core.value('layout/main')
@@ -312,8 +347,8 @@ class StackPolicyTests(unittest.TestCase):
         args = self.target()
         result = self.service.agent_view(args)
         self.assertIn('popup', result['client'])
-        self.service.agent_view(dict(args, axis='thinking', value='show', expect=0))
         key = self.stack()['profiles'][PROFILE]
+        self.service.agent_view(dict(args, axis='thinking', value='show', expect=self.core.version(key)))
         self.assertEqual(self.core.value(key)['values'], dict(PROFILE_DEFAULTS, thinking='show'))
         self.assertEqual(self.stack()['tabs'][0]['size'], {'cells': 14})
         with self.assertRaises(VqroError):
@@ -403,7 +438,8 @@ class StackPolicyTests(unittest.TestCase):
         self.observe()
         self.service.archive(self.target(confirm=True))
         archive = self.stack()['tabs'][0]['node']
-        args = {'context':{'layout':'main','stack_id':archive['id']}, 'axis':'tools','value':'show','expect':0}
+        args = {'context':{'layout':'main','stack_id':archive['id']}, 'axis':'tools','value':'show',
+                'expect':self.core.version(self.stack()['profiles'][PROFILE])}
         self.service.agent_view(args)
         key = self.stack()['profiles'][PROFILE]
         self.assertEqual(self.core.value(key)['values']['tools'], 'show')
@@ -434,6 +470,8 @@ class StackPolicyTests(unittest.TestCase):
         self.assertTrue(any(op['key'].startswith(MEMBERS) for op in ops))
         self.assertTrue(any(op['key'] == 'view/agents-child' for op in ops))
         self.assertEqual(self.core.value('view/agents-child')['resource'], 'child-restored')
+        self.service.done(self.target())
+        self.assertEqual(self.service.get(self.target())['children'][0]['work']['by'], 'human')
         # Restoring the transaction's prior values recovers organization only;
         # the already-observed restored runtime is not touched or replayed.
         self.core.entries = before

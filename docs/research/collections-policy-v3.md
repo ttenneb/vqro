@@ -42,9 +42,25 @@ selection when the resource has repeated occurrences.
 
 Organization annotations are not eternal retention roots: retention's existing grace/timer
 reclaims orphan worker/Stack/profile documents in batches of at most 64 after 60 seconds,
-with document and observed-layout CAS guards. References returning within the grace cancel
-expiry. Older layout Undo can outlive this organizational annotation grace; no unlimited
-historical roster or execution recovery is promised.
+with candidate-document, every observed reference-bearing layout/view/settings document,
+and known-absent binding-target CAS guards. References returning within the grace cancel expiry.
+Older layout Undo can outlive this organizational annotation grace; no unlimited historical roster
+or execution recovery is promised.
+
+The release does **not** add a generic prefix/key-set transaction precondition. Therefore an
+unknown new reference key created in the commit gap can still lose post-grace organization
+metadata (archive/done, Helpers owner/occurrence/restore association) and shared presentation
+preferences. Cleanup never changes layout/views/resources/execution/authority. This residual
+window is accepted for this release; a generic whole-reference-set precondition is a core
+follow-up. Guarded existing-key and known-absent-target races abort; tests also explicitly
+characterize the remaining new-key window rather than claiming it is atomic.
+
+Worker annotations now record an opaque binding version mirrored on the ordinary view,
+resource and native identity, plus action-time workspace entry CAS. A same-view-ID rebind to
+another resource/version cannot inherit old work annotations. Display-only declaration edits
+are not confused with a native worker rebind; confirmed restore updates both bindings in its
+existing transaction. Helpers also writes its explicit shared default profile record in the
+same creation transaction, independent of standalone agent preferences.
 
 Regression evidence: `tests/test_stack_policy.py` covers protected parent/child mismatch,
 layout edits without membership grants, concurrent parent ownership changes, manual terminal

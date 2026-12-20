@@ -17,7 +17,7 @@ from vqro_views import ended
 from collections_state import (COLLECTIONS, MEMBERS, SETTINGS, PROFILE, PROFILE_DEFAULTS, PROFILE_AXES,
                                MAX_MEMBERS, mapping, text, walk, same_owner, parent_identity,
                                prepare_launch, receipt_member, same_identity, annotation_matches, authenticated_principal,
-                               same_parent_occurrence, occurrence, body_rows, tail_lines, entry)
+                               same_parent_occurrence, occurrence, new_view_binding, body_rows, tail_lines, entry)
 
 
 class Collections:
@@ -34,6 +34,7 @@ class Collections:
         with self.ext.cache_lock:
             self.auth_entries = dict(self.ext.entries)
         self.auth_keys = {'doc/principals/owner'}
+        self.binding_guards = {}
 
     def principal(self):
         return authenticated_principal(self.ext)
@@ -58,6 +59,7 @@ class Collections:
         # never retried; the UI can inspect the existing resource/transaction.
         self.principal()
         guards = {key: self.auth_entries.get(key, {}).get('version', 0) for key in self.auth_keys}
+        guards.update(self.binding_guards)
         guards.update(extra)
         if len(guards) > 1024:
             raise VqroError('authorization snapshot exceeds 1024 guards; use workspace owner recovery', 'too_large')
@@ -73,6 +75,17 @@ class Collections:
                     else:
                         self.ext.entries[op['key']] = {'value': copy.deepcopy(op['value']), 'version': version}
         return result
+
+    def bound_view(self, view, resource, value, ops):
+        key = 'view/' + view
+        self.binding_guards[key] = self.ext.version(key)
+        version = mapping(value.get('collections_binding'))
+        if version.get('resource') != resource or not isinstance(version.get('version'), str) or not version['version']:
+            version = new_view_binding(resource)
+        bound = dict(value, collections_binding=version)
+        if self.ext.value(key) != bound:
+            ops.append({'op':'set','key':key,'value':bound,'expect':self.binding_guards[key]})
+        return dict(version, view=view)
 
     def locate(self, args, *, changing=False):
         context = mapping(args.get('context'))
@@ -182,11 +195,12 @@ class Collections:
                 annotation['owner'] = owner
                 ops.append({'op': 'set', 'key': COLLECTIONS + sid, 'expect': 0,
                             'value': dict(annotation, stack=sid)})
+                ops.append({'op': 'set', 'key': profile_key, 'expect': 0,
+                            'value': {'values': dict(PROFILE_DEFAULTS)}})
             if sum(key.startswith(MEMBERS) for key in self.ext.entries) >= MAX_MEMBERS:
                 raise VqroError('collection annotation limit reached', 'too_large')
             self.auth_keys.add(COLLECTIONS + sid)
             member.update(stack=sid, entry=child['id'])
-            ops.append({'op': 'set', 'key': MEMBERS + child['id'], 'value': member, 'expect': 0})
             view_key = 'view/' + args['view']
             existing_view = self.ext.value(view_key)
             if existing_view is not None and existing_view.get('resource') != args['resource']:
@@ -195,8 +209,11 @@ class Collections:
                 value = {'kind': 'terminal', 'resource': args['resource']}
                 if member['identity']['kind'] == 'agent':
                     value = {'kind': 'panel', 'owner': 'agents', 'resource': args['resource'], 'agent_binding': True,
-                             'title': member['label'], 'items': [{'type': 'text', 'text': 'Agent view unavailable; use the resource picker.'}]}
-                ops.append({'op': 'set', 'key': view_key, 'value': value, 'expect': 0})
+                             'title': member['label'], 'items': [{'type': 'text', 'text': 'Loading this agent…'}]}
+            else:
+                value = existing_view
+            member['view_binding'] = self.bound_view(args['view'], args['resource'], value, ops)
+            ops.append({'op': 'set', 'key': MEMBERS + child['id'], 'value': member, 'expect': 0})
             ops.append({'op': 'set', 'key': key, 'value': root, 'expect': prepared['expect']})
             result = self.commit(ops, 'collections: observed worker in Helpers (execution unchanged)', extra=[
                 ('doc/agent-restore/views/' + args['view'], self.ext.version('doc/agent-restore/views/' + args['view']))])
@@ -243,16 +260,16 @@ class Collections:
                 if resource['kind'] == 'agent':
                     value = {'kind': 'panel', 'owner': 'agents', 'resource': rid, 'agent_binding': True,
                              'title': resource.get('name') or 'Agent',
-                             'items': [{'type': 'text', 'text': 'Agent view unavailable; use the resource picker.'}]}
-                ops.append({'op': 'set', 'key': 'view/' + view, 'value': value, 'expect': 0})
+                             'items': [{'type': 'text', 'text': 'Loading this agent…'}]}
             elif rid and value.get('resource') != rid:
                 raise VqroError('selected view now binds another resource', 'conflict')
             label = text(args.get('title') or value.get('title') or (resource or {}).get('name') or view)
             child = entry(self.ext, view, label)
             stack['tabs'].append(child)
             if resource:
+                binding = self.bound_view(view, rid, value, ops)
                 from vqro_views import resource_identity
-                member = {'manual': True, 'stack': stack['id'], 'entry': child['id'], 'label': label, 'work': None,
+                member = {'manual': True, 'view_binding': binding, 'stack': stack['id'], 'entry': child['id'], 'label': label, 'work': None,
                           'identity': resource_identity(resource, self.ext.entries, getattr(self.ext, 'epoch', None))}
                 # Ordinary restore metadata can follow a confirmed native restore,
                 # but is never launch authority for this manual organization.
@@ -277,7 +294,10 @@ class Collections:
         if not annotation:
             raise VqroError('child has no worker annotation', 'invalid')
         if not annotation_matches(self.ext, child, annotation):
-            raise VqroError('child annotation no longer matches this occurrence; no name-based adoption', 'conflict')
+            raise VqroError('child annotation no longer matches this exact view binding; no name-based adoption', 'conflict')
+        holder = mapping(annotation.get('binding')) or annotation
+        bound_view = holder['view_binding']['view']
+        self.binding_guards['view/' + bound_view] = self.ext.version('view/' + bound_view)
         if annotation.get('manual') is True:
             self.principal()  # manual organization has the normal workspace-write admission
         else:

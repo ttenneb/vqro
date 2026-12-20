@@ -29,7 +29,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, views_in  # noqa: E402
 from vqro_views import view_resource  # noqa: E402
-from collections_state import annotation_cleanup  # noqa: E402
+from collections_state import annotation_cleanup, annotation_reference_guards  # noqa: E402
 
 KEEP = 64        # never-shown finished resources kept for the sidebar's ended items
 SETTLE = 0.3     # seconds: batch bursts of events into one pass
@@ -81,7 +81,9 @@ def _plan(keep, grace, include_unavailable, cached_due):
                      if rid in ext.resources and isinstance(ext.resources[rid].get('host'), str))
         resources = dict(ext.resources)
         providers = dict(ext.providers)
-        _, annotation_wait = annotation_cleanup(ext.entries, now, annotation_unreferenced_at, GRACE)
+        annotation_ops, annotation_wait = annotation_cleanup(ext.entries, now, annotation_unreferenced_at, GRACE)
+        if annotation_ops and annotation_reference_guards(ext.entries) is None:
+            annotation_wait = None
     was_shown.intersection_update(resources)
     was_shown.update(shown & set(resources))
     for rid in list(unshown_at):
@@ -171,11 +173,12 @@ def prune_collection_annotations():
     with policy_lock:
         with ext.cache_lock:
             ops, _ = annotation_cleanup(ext.entries, time.monotonic(), annotation_unreferenced_at, GRACE)
-            guards = [{'key': key, 'expect': row['version']} for key, row in ext.entries.items() if key.startswith('layout/')]
-        if not ops:
+            guards = annotation_reference_guards(ext.entries)
+        if not ops or guards is None:
             return
-        # An Undo/restore of an observed layout after this scan must win or
-        # conflict, never lose its annotations to a stale garbage-collection pass.
+        # Fence every observed reference-bearing key, including view/settings
+        # docs and known absent bindings. Unknown NEW reference keys remain an
+        # explicit post-grace organization-metadata window (not execution loss).
         try:
             ext.vqro.call('workspace.apply', {'ops': ops, 'preconditions': guards,
                                             'note': 'retention: expired unreferenced collection annotations (no execution)'})
