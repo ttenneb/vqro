@@ -731,9 +731,10 @@ class AgentRestarts:
                           'args': {'job': job_id, 'resource': row['resource']}}
                 items.append(action)
             card = self.pending_panel(row['resource'])
-            entry = self.ext.entries.get('view/' + row['view'], {}).get('value', {})
-            if card is not None and entry.get('owner') == 'agents' and entry.get('resource') == row['resource'] and not entry.get('publication_paused'):
-                self.ext.publish(row['view'], card)
+            if card is not None and isinstance(row.get('view'), str):
+                entry = self.ext.entries.get('view/' + row['view'], {}).get('value', {})
+                if entry.get('owner') == 'agents' and entry.get('resource') == row['resource'] and not entry.get('publication_paused'):
+                    self.ext.publish(row['view'], card)
             if row.get('running_agent'):
                 items.append({'text': 'Open running agent', 'command': 'agents.show',
                               'args': {'resource': row['running_agent']}})
