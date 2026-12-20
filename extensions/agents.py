@@ -2061,6 +2061,7 @@ class Agents:
                                   "no runtime acknowledgement" if outcome == "dispatched" else "")
         evidence = mode_evidence(mode, self.modes(r)[mode], stage)
         with timing.held(self.lock):
+            queued['native_outcome'] = outcome if outcome in ('accepted', 'observed', 'dispatched', 'rejected') else 'indeterminate'
             self.send_queue.update(queued, stage or ('admitted' if outcome in ('accepted', 'observed') else
                                    'rejected' if outcome == 'rejected' else
                                    'dispatched' if outcome == 'dispatched' else 'unknown'))
@@ -2154,6 +2155,9 @@ class Agents:
                 receipt = (result.get('data') or {}).get('receipt') or {}
                 operation = (result.get('data') or {}).get('operation')
                 with self.lock:
+                    outcome = result.get('outcome')
+                    if outcome in ('accepted', 'observed', 'dispatched', 'rejected'):
+                        record['native_outcome'] = outcome
                     if result.get('client', {}).get('popup'):
                         self.send_queue.update(record, 'choosing')
                         # Existing chooser is rewritten to settle this same entry, not create an untracked send.
@@ -2251,12 +2255,12 @@ class Agents:
     def send_retry(self, args):
         with self.lock:
             record = self.send_queue.get(args.get('resource'), args.get('delivery'))
-            if record['stage'] not in ('rejected', 'unknown'):
+            if not self.send_queue.retryable(record):
                 return self.send_queue.status(record)
         self.ext.fresh()
         r, record = self.queued_submission(args)
         with self.lock:
-            if record['stage'] not in ('rejected', 'unknown'):
+            if not self.send_queue.retryable(record):
                 return self.send_queue.status(record)
             if record['stage'] == 'unknown' and args.get('confirm') is not True:
                 self.ext.publish('agents-retry-' + r['id'], selected_panel({'title': 'Send again?', 'items': [

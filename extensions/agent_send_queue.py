@@ -24,7 +24,7 @@ CAPTIONS = {'recorded': 'Queued / sending', 'dispatched': 'Sending — not yet c
             'inserted': 'Delivered', 'read': 'Delivered', 'completed': 'Delivered', 'handled': 'Handled by command',
             'supplied': 'Provided as context', 'unknown': 'Outcome unknown — not resent',
             'rejected': 'Failed', 'choosing': 'Choose how to send', 'cancelled': 'Cancelled — not sent'}
-MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification'))
+MUTABLE = frozenset(('stage', 'mode', 'error', 'operation', 'echoed', 'choice_caps_rev', 'notification', 'native_outcome'))
 
 
 def size(value):
@@ -93,8 +93,15 @@ class SendQueue:
                    'rejected' if stage in ('rejected', 'cancelled') else
                    'recorded' if stage in ('recorded', 'choosing') else
                    'dispatched' if stage == 'dispatched' else 'indeterminate')
+        if stage == 'unknown' and record.get('native_outcome') in ('accepted', 'observed', 'dispatched'):
+            outcome = record['native_outcome']  # losing placement evidence cannot erase a known ACK
         return {'delivery': record['delivery'], 'resource': record['resource'], 'stage': stage,
                 'outcome': outcome, **({'notification': dict(record['notification'])} if 'notification' in record else {})}
+
+    @staticmethod
+    def retryable(record):
+        return record['stage'] == 'rejected' or (record['stage'] == 'unknown'
+                and record.get('native_outcome') not in ('accepted', 'observed'))
 
     @staticmethod
     def matches(record, resource):
@@ -191,7 +198,7 @@ class SendQueue:
                 actions += [{'text': name.capitalize(), 'command': 'agents.send_choose',
                              'args': dict(args, mode=name, caps_rev=record.get('choice_caps_rev'))} for name in modes]
                 actions.append({'text': 'Cancel', 'command': 'agents.send_cancel', 'args': args})
-            if stage in ('rejected', 'unknown'):
+            if self.retryable(record):
                 actions.append({'text': 'Retry', 'command': 'agents.send_retry', 'args': args})
             if stage in ('choosing', 'rejected', 'unknown', 'cancelled'):
                 actions.append({'text': 'Edit', 'command': 'agents.send_edit', 'args': args})

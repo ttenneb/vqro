@@ -101,7 +101,8 @@ class QueueReview(queue_tests.SendQueueTests):
                             self.resource['data']['agent']['epoch'] = 'e2'
                         before = copy.deepcopy(record)
                         self.core.calls.clear()
-                        if action == 'send_retry' and stage in ('admitted', 'queued'):
+                        if action == 'send_retry' and (stage in ('admitted', 'queued') or
+                                record.get('native_outcome') in ('accepted', 'observed')):
                             status = self.core.handlers['agents.' + action](args)
                             self.assertEqual((status['delivery'], status['stage']), (record['delivery'], stage))
                         else:

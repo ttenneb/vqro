@@ -1868,6 +1868,9 @@ New row types, components and view kinds are progressive enhancements: every cli
   No durable deduplication is promised across extension restart or ledger pruning. A deliberate new delivery
   uses a new id; `agents.send_retry` creates one only for rejected/unknown entries (unknown requires explicit
   duplicate-risk confirmation), and returns status without resending an already admitted entry.
+  Losing current placement evidence does not erase the retained native ACK: status can report
+  `outcome:"accepted",stage:"unknown"`, and that entry remains ineligible for Retry unless a later receipt
+  positively rejects it.
   A failed post-send `ui.notify` cannot change the native send outcome: the reply retains its delivery and
   native evidence, adding `notification:{outcome:"failed",kind}`. Likewise a failed final composer publication
   adds `publication:{outcome:"failed",kind}` without erasing the ledger's admission. A local SDK error's

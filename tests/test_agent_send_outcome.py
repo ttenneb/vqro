@@ -106,6 +106,17 @@ class SendOutcomeTests(unittest.TestCase):
         self.assertEqual(self.agents.send_queue.records[reply['delivery']]['stage'], 'admitted')
         self.assertEqual(reply['publication']['outcome'], 'failed')
 
+    def test_losing_placement_evidence_does_not_erase_native_admission_or_allow_retry(self):
+        first = self.agents.send({'resource': 'r2', 'mode': 'start', 'text': 'fixture'})
+        self.resource['available'] = False
+        self.agents.send_queue.reconcile(self.resource, {}, False)
+        self.core.calls.clear()
+        status = self.agents.delivery_status({'resource': 'r2', 'delivery': first['delivery']})
+        again = self.agents.send_retry({'resource': 'r2', 'delivery': first['delivery'], 'confirm': True})
+        self.assertEqual((status['outcome'], status['stage']), ('accepted', 'unknown'))
+        self.assertEqual(again, status)
+        self.assertFalse(any(m == 'resource.invoke' for m, _ in self.core.calls))
+
     def test_pre_dispatch_proof_and_uncertain_send_have_delivery_ids(self):
         for data, stage in (({'outcome': 'rejected', 'sent': False}, 'rejected'),
                             ({'outcome': 'indeterminate', 'sent': True}, 'unknown'), (None, 'unknown')):
