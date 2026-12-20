@@ -36,4 +36,18 @@ optional UI mirrors and the existing open-message/tool/pending-receipt protectio
 440+48 KiB case verifies that reclaimable UI capacity is counted, so an otherwise admissible full group is not
 needlessly reduced to a preview. This is source/history qualification, not a larger history window or a new read.
 
+## Relay-104 integration
+
+The retention-code rebase onto relay-104 keeps Claude's public `put` gap-evidence wrapper unchanged and places
+thinking admission in `put_inner`. The wrapper and its typed notice call the non-recursive inner writer; owner
+and backing cleanup in `evict_except` retains the existing epoch-local conversation-loss latch. Thinking preview
+fallback succeeds without an eviction and therefore must not create a conversation gap. Reset still clears it.
+
+The combined regression in `tests/claude_history.rs` restores five records, admits an intrinsically oversized
+thought as a preview with every record unchanged and no typed gap, preserves an owned 95 KiB reference during
+an incomplete update, then forces genuine retention loss and requires exactly one persistent typed gap. A reset
+and complete restore clear the gap. The same test fails against preserved pre-rebase `19b9279f` at the genuine-gap
+assertion, then passes on the integrated code. Pi's typed historical-gap change and Codex's native history-gap
+runtime remain intact; neither introduced a separate thinking-admission path.
+
 Exact commands, RED/GREEN logs and subsequent gate receipts are recorded in the task's private evidence directory; a source candidate or targeted PASS is not a complete quick/full gate or an install.

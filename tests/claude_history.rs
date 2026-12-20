@@ -93,6 +93,47 @@ fn projected_history_survives_publication_root_filter_and_pane_rows_before_live_
 }
 
 #[test]
+fn combined_thinking_fallback_preserves_history_without_false_gap_but_real_drop_has_one() {
+    let (_dir,req)=fixture();
+    let rows=(0..5).map(|n|json!({"type":"user","version":"2.1.329","sessionId":req.session,"cwd":req.cwd,
+        "isSidechain":false,"uuid":format!("m{n}"),"parentUuid":if n==0 {serde_json::Value::Null}else{json!(format!("m{}",n-1))},
+        "message":{"role":"user","content":[{"type":"text","text":format!("restored conversation {n}")}]}}).to_string()+"\n").collect::<String>();
+    std::fs::write(&req.path,rows).unwrap();
+    let tail=read(&req,"2.1.329").unwrap();assert!(!tail.omitted);assert_eq!(tail.items.len(),5);
+    let mut state=State::new("combined".into());
+    assert!(state.apply_transcript_history(&req.session,0,tail));
+    let gaps=|state:&State|std::str::from_utf8(&state.journal.snapshot()).unwrap().lines()
+        .map(|line|serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|r|r["op"]=="put" && r["kind"]=="notice" && r["value"]["display_hint"]=="conversation_gap").count();
+    assert_eq!(gaps(&state),0);
+    let baseline=(0..5).map(|n|state.journal.entity("message",&format!("transcript-history:m{n}")).unwrap().1.clone()).collect::<Vec<_>>();
+    assert!(state.put("message","too-large",json!({"role":"thought","position":1,"final":true,
+        "content":[{"type":"text","text":"x".repeat(250*1024)}]})));
+    let fallback=state.journal.entity("message","too-large").unwrap().1;
+    assert_eq!(fallback["content"][0]["_preview_bytes"],250*1024);
+    assert_eq!(fallback["content"][0]["_preview_shown"],256);
+    for (n,before) in baseline.iter().enumerate() {assert_eq!(state.journal.entity("message",&format!("transcript-history:m{n}")).unwrap().1,before);}
+    assert_eq!(gaps(&state),0,"a successful preview fallback is not a dropped conversation");
+    assert!(state.put("message","owned",json!({"role":"thought","position":2,"final":true,
+        "content":[{"type":"text","text":"t".repeat(95*1024)}]})));
+    let mut retained=state.journal.entity("message","owned").unwrap().1.clone();
+    let reference=retained["content"][0]["text_ref"].clone();retained["incomplete"]=json!(true);
+    assert!(state.put("message","owned",retained));
+    assert_eq!(state.journal.entity("message","owned").unwrap().1["content"][0]["text_ref"],reference);
+    assert_eq!(gaps(&state),0,"owned reference updates do not invent retention loss");
+    for n in 0..40 {assert!(state.put("message",&format!("pressure-{n}"),json!({"role":"assistant","position":n+3,"final":true,
+        "content":[{"type":"text","text":"p".repeat(8192)}]})));}
+    assert!(state.journal.entity("message","transcript-history:m0").is_none());
+    assert_eq!(gaps(&state),1,"a genuine retention drop must retain exactly one typed gap");
+    assert!(state.apply_transcript_history(&req.session,0,read(&req,"2.1.329").unwrap()));
+    assert_eq!(gaps(&state),1,"a complete file cannot erase an earlier epoch-local retention drop");
+    state.replace_owned(json!({}),2);
+    assert_eq!(gaps(&state),0);
+    assert!(state.apply_transcript_history(&req.session,0,read(&req,"2.1.329").unwrap()));
+    assert_eq!(gaps(&state),0,"reset clears the retention evidence latch");
+}
+
+#[test]
 fn relay104_complete_reader_cut_exceeding_state_budget_has_a_typed_gap() {
     let (_dir, req) = fixture();
     let rows: Vec<_> = (0..64).map(|i| {
