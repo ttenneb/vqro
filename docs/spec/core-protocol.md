@@ -321,6 +321,164 @@ Shutdown drains admitted transactions and flushes the latest adopted deferred st
 deadline; a failure/deadline is reported as unconfirmed, not as a successful flush. An active late writer retains
 the state-lock fence until it finishes. Revert stays durable, including undo of a deferred transaction.
 
+### Stack layout and occurrence contracts
+
+Build contract revision 1: [short freeze sheet](stack-contract.md), executable language-neutral cases
+`tests/fixtures/client/stack.json`. This optional enhancement must be challenged by two implementations before
+being called stable. No client is implicitly credited with implementing it by this specification.
+
+**Compatible ordered container (`layout_stack@1`).** A Stack is a semantic layout variant encoded as
+`{presentation:"stack", id, title, tabs:[{id,title,node,expanded?,size?,min_rows?}], active?, profiles?, resize?}`.
+There is exactly one authoritative ordered child list, `tabs`; no parallel roster/fallback tree. Every child
+`node` is an ordinary view/split/tabs/Stack subtree. Clients without `layout_stack@1`, or encountering an unknown
+`presentation`, render this SAME list as ordinary tabs, with `active` selecting the fallback child. A modern
+Stack's `active` neither limits expansion nor determines local focus. Conversion changes metadata, not view or
+resource identity. An unsupported child uses its own ordinary fallback; it cannot blank siblings.
+
+The store validates recognized Stack metadata BEFORE accepting any node discriminant: `id` is a nonempty
+UTF-8 string of at most 128 bytes, workspace-unique among Stacks; child IDs have the same bound and are unique
+within their container. Titles are strings of at most 4096 bytes. `expanded` is boolean (default true);
+`size` is an integer weight 1–10000 (default 1) or EXACT `{cells:N}`, N integer 1–65535; `min_rows` is integer
+1–65535 (default 1). `active`, when present, is an integer index into the nonempty list (default 0).
+`presentation:"stack"` cannot coexist with `view` or `split` discriminants. Ordinary tab metadata and unknown
+presentation values retain existing compatibility. Unknown metadata is preserved by supported editors.
+`profiles`, if present, is an object of at most 32 nonempty profile identifiers (1–128 bytes) to nonempty
+`doc/…` workspace keys (at most 512 bytes). `resize` has the same exact command declaration as splits.
+Children use normal depth ≤32 and workspace/entry byte limits. Reference and resource-retention traversal
+includes ALL children, including collapsed, archived and inactive descendants; hiding never undeclares.
+
+**Round-5 allocation.** Sizes/minima count BODY rows only, excluding chrome. One plain child title row;
+expanded children add their body, ONE bottom corner-handle row immediately after its last content row, then
+one gap row if another child follows. Collapsed children occupy only the title, with no rule/footer/gap.
+There are no inner vertical frames or title rules and no extra blank row above the handle. The pinned
+container heading occupies two rows, subtracted BEFORE allocation. Let H be remaining list rows. Reserve
+one title per child, one handle per expanded child and the above gaps. Fixed expanded bodies receive
+`max(cells,min_rows)`. Weighted expanded bodies start at `min_rows` and share positive remaining rows by
+weight, cumulative-floor rounding in child order: share i is `floor(R*cumulative_weight_i/W)` minus the previous
+floor. Collapsed entries receive no body and take no weight. Without weighted children, spare rows stay blank.
+If chrome + fixed requests + flexible minima exceed H, retain that virtual extent and OUTER-scroll; never
+squash terminals/composers, change saved heights or auto-collapse. Geometry never depends on transcript height.
+
+All offsets/sums use checked integers bounded by 2^53−1 for cross-language exactness, not 16-bit terminal
+rectangles. Reject impossible arithmetic; never allocate a virtual framebuffer of that height. The list
+viewport is a half-open intersection with this logical extent. Clamp scroll to `0..max(0,extent-H)`. Reserve
+one shared outer rail column only when extent > H (saturating usable width at zero). Anchor outer scroll by
+stable child ID + logical offset; appends/live updates preserve anchor and focus. Removing/collapsing the
+anchor resolves to its surviving title/nearest sibling, not the newest streaming child. Nested containers
+allocate within their assigned logical rectangles. Cache extents; traverse/paint only the visible range.
+A child update invalidates only its actual occurrences' presentation, never sibling reflow or Stack allocation.
+Bound caches by bytes AND count; evict disposable paint state independently of drafts and uncertain effects.
+Hidden children/spinners schedule no paint wakes; consume required ordered terminal streams without dropping bytes.
+The live per-value/aggregate limits still apply: a Stack of references does not save publication bytes.
+
+The renderer gives an ordinary child its shared title slot and assigned logical body rectangle, with no duplicate
+leaf frame/header. Status, when explicitly supplied by the view, uses the SAME dot glyph in every state: only
+semantic colour changes (running accent, idle/available/settled ok, needs answer warn, unavailable/error error,
+ended/non-agent dim). Text retains meaning independently of colour; no inferred aggregate subtree status.
+The whole visible corner row is the height-resize hit region; idle corners dim, hover corners accent with dim
+“drag to resize”; no permanent hint/rule. A drag previews locally, Escape cancels, release commits ONE CAS
+transaction for the selected body; neighbors retain their requests. Delegate with `resize.command` if declared,
+using `args.{size,entry_id}` and `context.{layout,layout_version,path}` for the Stack; refusal/unknown outcome
+never falls back to a second write. Explicit committed body/window size changes may cause the normal deduplicated
+provider-owned terminal resize; outer scrolling, Reveal and drag preview cause ZERO PTY resize. Collapse never
+sends zero size, spawns, stops or discards arbitrary terminal bytes. Existing provider resize-owner/gap rules apply.
+
+Body wheel/selection/mouse belong to the ordinary view, never silently bubble into Stack scrolling. Title,
+handle/rail or explicit modifier/commands navigate the outer list. All hit regions clip to visible intersections;
+translate into logical child coordinates. Captured child drags finish under that view's existing capture rules.
+Clients expose `client.stack {action: next|prev|reveal|choose|expand|collapse|enter|scroll, stack_id?, entry_id?, by?}`;
+`by` is signed list rows for scroll. Explicit IDs resolve only in the invoking layout; without IDs use the nearest
+Stack occurrence in context. Unknown actions are ignored; missing/ambiguous targets are reported, never guessed.
+Reveal expands/scrolls the SAME occurrence, does not open another view, send input or steal another window's focus.
+Title focus is separate from body focus; toggling expansion does not focus a composer. Collapsing body focus
+returns to its title. Recovery badge/prefix/Undo/reset/safe mode remain independent of Stack chrome/extensions.
+
+**State and transactional edits.** IDs, order, titles, nodes, requested sizes/minima, saved expansion defaults,
+fallback active and profile bindings are shared workspace structure, changed only by versioned transactions.
+Undo restores exact structure/metadata/references in one transaction; durable reopen restores the same tree.
+Neither Undo nor restore stops, respawns, resumes, resends, or reconstructs execution from display names.
+Current expansion overrides, title/body focus, zoom, scroll/filter/selection and drafts are window-local.
+Remember-arrangement explicitly writes saved defaults; it does not overwrite surviving local overrides in
+other windows. Deleted IDs retire overrides; restored IDs start from restored defaults. Collapse/offscreen is
+hide, not deletion: declared composers/drafts/pending outcomes survive. Removal/rebinding has the existing
+local draft-loss confirmation and identity fences, never draft transfer to a new session or automatic replay.
+
+Occurrence identity is layout identity + stable container/entry chain + leaf identity + view + composer IDs,
+NOT resource ID or visible/positional index. For leaves under a Stack, the nearest stable entry plus the
+subtree leaf path distinguishes repeated leaves; restructure of that leaf path needs explicit confirmed
+identity transfer or draft-loss warning. Temporary “Zoom this occurrence”/input-choice surfaces keep the
+same occurrence, draft, selected native choice and fences; closing returns to its child/anchor. A separately
+requested new occurrence starts independent state. Local state is not promised across restart/arbitrary moves.
+Contexts carry `stack_path`, `stack_id`, `stack_entry_id`, `occurrence` (stable identifier array), plus normal
+layout/version/path/view. `tab_path`/`tab_index` name the nearest actual tab group, skipping Stack ancestors.
+Generic walks still descend through its one list; default tab-launch/picker discovery must not select a Stack
+as a tab group. Ambiguous legacy `tabs.close` or pane stop/close contexts crossing a Stack refuse BEFORE
+spawn/stop; current extensions offer explicitly named Stack removal/stop instead. Old clients are supported
+renderers, NOT arbitrary lossless old layout writers. Unsupported core/extension downgrades require backup.
+Resolve source and destination in the ORIGINAL tree before move/removal shifts positional paths; refuse
+self/descendant moves and stale versions, never stamp stale paths with new versions. Multi-layout moves use
+one multi-key CAS and one Undo. Execution/launch/kill/input are never hidden in a layout transaction.
+
+**Generic size-adaptive panels (`adaptive_panel@1`).** Every leaf renderer receives its own local inner
+(columns,rows), in any layout/popup. Optional panel `adaptive` has integer `below_rows`, `below_cols`,
+`tail_rows` (each 1–65535) and `tail_group` (1–128 byte identifier). Omitted thresholds do not trigger compact;
+compact is rows < below_rows OR columns < below_cols. `tail_rows`/`tail_group` occur together and bound the
+compact rendered-line budget of rows with that `group`, at the current width, not their entity count. Preserve
+tail-follow/manual-scroll; the ordinary view's own scrolling accesses the remaining bounded declared content.
+Warnings/questions, controls and truthful older/unavailable-output disclosures outrank desired tail density.
+If safe input cannot fit, show an actionable enlarge/zoom fallback with retained draft, not an editable unsafe box.
+Clients do not infer safety/omission from text or agent kind. No dimension publication, workspace viewport
+transactions, per-occurrence transcript copies or last-window-wins shared republishing.
+
+Rows may supply `compact:"omit"` or `compact:{text,description?,fold?}`. Summary keys are display-only,
+`text`/`description` strings ≤8192 bytes, `fold` boolean; no command/args/ID/target/control override. Summary
+keeps the original row ID, descendants and action identity; fold is only an initial presentation hint, not a
+forced local expansion reset. Omission removes that row's visible subtree, not its declaration. Omit is invalid
+on `essential:true`, warning/error rows, interactive controls/actions/composers or ancestors containing them;
+summary remains display-only and may not replace necessary warning/target/input context. Extensions MUST mark
+necessary safety/disclosure context `essential:true`. Re-run filtering, selection and reveal against effective
+rows while reconciling composers against the FULL declared model, so hiding is never composer deletion.
+Unsupported clients ignore these hints and retain the single conservative readable ordinary row projection.
+Do not require optional adaptation on the outer view just to get it; ordinary fallback remains usable.
+
+**Occurrence-local profiles (`presentation_profile@1`).** A panel may declare
+`presentation:{profile,axes:{axis:[value,...]},defaults:{axis:value},settings?:"doc/…"}`: profile/axis/value
+identifiers 1–128 bytes, at most 32 axes, 1–32 unique values each; defaults name a declared value for EVERY axis.
+A Stack's `profiles` binds a profile identifier to one extension-owned settings document `{values:{axis:value}}`.
+Resolve nearest explicit Stack binding, then ancestor, then the panel's standalone `settings`, then declared
+defaults. A selected missing/malformed record uses defaults; never fall through to a different occurrence or
+silently make a per-child copy. Unknown axes/values are ignored, known valid values overlay defaults. Current
+and future descendants inherit; nested Stack without a binding inherits. Settings change only affected
+occurrences' presentation, never layout requests, execution, authority, native input choice or draft identity.
+Extensions own profile documents/menus and Undo; core has no agent/Helpers preference or worker registry.
+Repeated-view commands without occurrence context require an occurrence picker, never the first view match.
+
+Rows may declare `presentation:{when:{axis:[value,...]},otherwise?:"omit"|summary}`; conditions are AND across
+axes, OR among each axis's values. On match use the original display; on mismatch use otherwise (default keep).
+Unknown axes/values/hints degrade to keep. Apply profile selection FIRST, then compact override to remaining
+rows; summary fields overlay display only. Same omission/safety restrictions as compact. All views, profiles,
+widths and windows use ONE bounded publication with stable source rows/composer IDs. Authorized bounded tool/
+thinking material needed by Show and Hide MUST coexist once in that source; Show cannot restore globally
+discarded material, bypass authorization or promise unlimited retained export. Out-of-window material is
+explicitly unavailable/paged with gap disclosure. Aggregate live cap stays hard: narrow/page the common source
+window with truthful disclosure, never duplicate unbounded profile projections. Old clients use one conservative
+fallback, not distinct per-occurrence profiles; current palette/context settings still resolve the correct Stack.
+
+**Visible-input guard (all clients with clipped real viewports).** Before forwarding submit, terminal keys,
+paste or program-forwarded mouse, require a visible identifiable target label, ALL unresolved relevant warning
+context, and the COMPLETE active composer viewport/rules (not the entire retained draft/transcript). Terminals
+conservatively require the ENTIRE assigned logical screen plus label/warnings and cursor when declared; never
+guess an input rectangle from terminal prose. This is independent of logical compact fitting and applies to
+cut-through titles/warnings too. Outer scrolling may leave logical focus on a hidden/cut child but suspends
+forwarding and displays “Input paused — reveal focused child”. Recovery stays reachable. First ordinary key/
+submit may Reveal that SAME occurrence only; consume it, NEVER send/replay it. User deliberately presses again
+after repaint/context visibility is verified. If context cannot fit, check feasibility once and keep refusing
+with “Cannot fit terminal context” (or corresponding panel reason), offering Zoom this occurrence / Resize body /
+Enlarge window. Further keys do not loop Reveal or switch target. Zoom may request the ordinary provider-owned
+resize for its NEW assigned viewport; outer scroll/Reveal alone never resize. Missing resize/repaint capability
+or still-insufficient context stays refused. Visibility is an additional guard, NEVER a replacement for native
+capability/identity/session/epoch/admission fences. No changes to terminal key semantics or uncertain-send policy.
+
 **Split sizes and resize delegation.** A layout split is
 `{"split":"h"|"v", "children":[...], "sizes":[weight|{"cells":N},...], "resize":{"command":"name"}?}`.
 `h` divides columns; `v` divides rows. `sizes`, when present, has exactly one entry per child. Integer
