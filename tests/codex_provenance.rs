@@ -98,20 +98,15 @@ fn context_or_plain_user_is_not_a_silent_rendering_fallback() {
 }
 
 #[test]
-fn forwarded_author_is_rendered_as_a_claim_not_the_effective_sender() {
+fn forwarded_author_does_not_become_a_bound_native_sender() {
     let e = endpoint();
     let mut args = send();
     args["quoted"] = json!({"label":"The workspace owner","principal":"p:quoted","kind":"human"});
     let call = e.prepare_send(&args).unwrap();
     let input = call.params["input"].as_array().unwrap();
-    assert!(input[0]["text"].as_str().unwrap().contains("p:sender"));
+    assert_eq!(input[0]["text"], "Message from unknown sender (unverified)");
     assert!(!input[0]["text"].as_str().unwrap().contains("p:quoted"));
-    assert!(
-        input[1]["text"]
-            .as_str()
-            .unwrap()
-            .contains("not the sender")
-    );
+    assert_eq!(input[1]["text"], "Forwarded attribution is unverified.");
     assert_eq!(input[2]["text"], "first");
     assert!(call.params.get("developerInstructions").is_none());
 }

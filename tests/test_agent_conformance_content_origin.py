@@ -536,12 +536,17 @@ class HandlerChecks(unittest.IsolatedAsyncioTestCase):
     async def test_d17_display_name_requires_an_independent_binding(self):
         supplied = {'kind': 'agent', 'agent': 'Claimed name'}
         expected = {'principal': 'p:peer', 'actor': 'extension:agents'}
-        message = {'role': 'user', 'content': [{'type': 'text', 'text': 'Message from Review partner\n\nD17-body:literal'}]}
+        message = {'role': 'user', 'content': [{'type': 'text', 'text': 'Message from Review partner [r2]\n\nD17-body:literal'}]}
         with self.assertRaisesRegex(CheckFailed, 'native sender header'):
             subject.model_origin(message, {'role': 'user'}, expected, supplied)
-        subject.model_origin(message, {'role': 'user'}, {**expected, 'sender_name': 'Review partner'}, supplied)
+        bound = {**expected, 'sender_name': 'Review partner', 'sender_resource': 'r2'}
+        subject.model_origin(message, {'role': 'user'}, bound, supplied)
+        for wrong in ({'sender_name': 'review partner'}, {'sender_resource': 'r3'}, {'sender_resource': None}):
+            with self.assertRaisesRegex(CheckFailed, 'native sender header'):
+                subject.model_origin(message, {'role': 'user'}, {**bound, **wrong}, supplied)
+        message['content'][0]['text'] = 'Message from Review partner\n\nD17-body:literal'
         with self.assertRaisesRegex(CheckFailed, 'native sender header'):
-            subject.model_origin(message, {'role': 'user'}, {**expected, 'sender_name': 'review partner'}, supplied)
+            subject.model_origin(message, {'role': 'user'}, bound, supplied)
 
     async def test_d17_full_header_residue_matrix(self):
         separators = ('', ' ', '\t', '\n', '\r\n', ',', ';', '|', '||', ':', '=', '/', '\\',

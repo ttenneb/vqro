@@ -48,18 +48,15 @@ fn declares_native_admit_not_method_name_timing() {
     assert_eq!(c["agent.send"]["keys"], Value::Null);
 }
 #[test]
-fn preserves_literal_bytes_and_keeps_origin_in_user_content() {
-    let e = endpoint();
+fn preserves_literal_bytes_and_keeps_origin_in_receipt_metadata() {
+    let mut e = endpoint();
     let a = send();
     let call = e.prepare_send(&a).unwrap();
     assert_eq!(call.method, "turn/start");
     assert_eq!(call.params["input"][1]["text"], a["content"][0]["text"]);
-    assert!(
-        call.params["input"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("p:worker")
-    );
+    assert_eq!(call.params["input"][0]["text"], "Message from unknown sender (unverified)");
+    let receipt = e.record_receipt("d1", "admitted", None, &a);
+    assert_eq!(receipt.value["origin"], a["origin"]);
     assert!(call.params.get("developerInstructions").is_none());
 }
 #[test]

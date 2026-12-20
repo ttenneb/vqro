@@ -379,7 +379,8 @@ def model_origin(message, rendering, expected, supplied, *, sender=None):
     # Native headers use only independently resolved launcher names, never origin.kind/agent/sender claims.
     # D17's route principals are deliberately unbound; a named fixture must supply its independently read name.
     name = expected.get('sender_name') if sender is None else None
-    expected_header = 'Message from ' + name if name else 'Message from unknown sender (unverified)'
+    resource = expected.get('sender_resource') if sender is None else None
+    expected_header = f'Message from {name} [{resource}]' if name and resource else 'Message from unknown sender (unverified)'
     actual = header.strip()
     if supplied.get('quoted'):
         actual = actual.replace('Forwarded attribution is unverified.', '').strip()

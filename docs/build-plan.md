@@ -3,8 +3,10 @@
 ## Bound sender display names (2026-12-19, candidate)
 
 Pi, Codex and shared Claude input framing use a short sender name from the unique launcher-bound agent's public
-resource facts (top-level principal, then agent-facts principal), never a hello label or caller classification.
-Unbound/ambiguous senders and inbox-record assertions are plainly unverified. The receiving model keeps its native
+resource facts (top-level principal, then agent-facts principal, then evidenced tool principal), never a hello
+label or caller classification. Stable resource ids keep duplicate names and look-alikes distinguishable.
+Unbound/ambiguous/unavailable senders and inbox-record assertions are plainly unverified; display-only escapes
+use the pinned Unicode profile in both languages without changing the canonical name or metadata. The receiving model keeps its native
 user role; owner input remains byte-exact. Raw identity and claims remain in receipt/message metadata, reachable
 under collapsed Sender details in the agent pane. The pane uses the same binding join and no longer displays raw
 principal or claimed-agent fallbacks as names. Old native history is not rewritten or parsed. RED-first tests cover

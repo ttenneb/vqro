@@ -466,14 +466,16 @@ fn real_pi_facts_expose_the_evidenced_tool_sender_binding(){
         let output=std::process::Command::new(std::env::current_exe().unwrap()).env_clear()
             .env(CHILD,"1").env("VQRO_PRINCIPAL","p:pi-facts")
             .args(["--exact","tests::real_pi_facts_expose_the_evidenced_tool_sender_binding","--nocapture"]).output().unwrap();
-        assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stdout));return;
+        assert!(output.status.success(),"{} {}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("PUBLISHED_PI_SENDER_FACTS"),"child test must execute");return;
     }
     let mut agent=Agent::new("facts".into(),admission::Signals::new());
-    agent.tool_principal_env=agent_tool_principal("p:pi-facts",&json!({"value":"owner"}));
+    agent.tool_principal_env=agent_tool_principal("p:pi-facts",&json!({"value":"owner"}));agent.refresh();
     let mut facts=agent.facts("pi-fixture",".");facts["id"]=json!("r205");
     assert!(facts.get("principal").is_none());assert!(facts["data"]["agent"].get("principal").is_none());
     assert_eq!(facts["data"]["agent"]["tool_principal"],"p:pi-facts");
     assert_eq!(vqro::provider_client::agent::bound_sender_name(&json!({"resources":[facts]}),"p:pi-facts").as_deref(),Some("Pi [r205]"));
+    println!("PUBLISHED_PI_SENDER_FACTS");
 }
 #[tokio::test]
 async fn native_sender_header_uses_launcher_binding_not_claimed_kind(){

@@ -623,8 +623,8 @@ concatenated.
   (`resource.principal`, then `data.agent.principal`, then `data.agent.tool_principal` only when
   `data.agent.caps.agent.tool_principal` is `"env"`). The last is Pi's evidenced logical tool-work binding,
   not an authentication token or an owner grant. Terminal aliases do
-  not create agent ambiguity; multiple matching agents do. Names must be nonblank single-line text of at most
-  256 UTF-8 bytes before display escaping. Sender names and Sender details visibly escape the pinned Unicode16
+  not create agent ambiguity; multiple matching agents do. Source names must be nonblank text of at most
+  256 UTF-8 bytes; escaping makes the displayed label single-line. Sender names and Sender details visibly escape the pinned Unicode16
   Cc/Cf profile plus Zl/Zp, identically in Python and Rust (`\\uXXXX`, or `\\UXXXXXXXX` for supplementary characters);
   canonical names and metadata remain unchanged. Missing/ambiguous/unavailable bindings or invalid names
   produce **Message from unknown sender (unverified)**, never a hello label or a claimed `kind`, `agent` or `sender`.

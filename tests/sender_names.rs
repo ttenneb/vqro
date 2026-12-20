@@ -66,17 +66,17 @@ fn pi_tool_identity_needs_environment_capability_evidence() {
 fn named_native_frames_only_use_adapter_evidence_and_keep_claims_in_metadata() {
     let caller: Attribution = serde_json::from_value(json!({"principal":"p:peer","actor":"extension:agents"})).unwrap();
     let mut args = json!({"origin":{"kind":"unknown"}});
-    let frame = agent::frame_with_sender(&args, &caller, &Value::Null, Some("Review partner")).unwrap();
-    assert_eq!(frame.header.as_deref(), Some("Message from Review partner\n\n"));
+    let frame = agent::frame_with_sender(&args, &caller, &Value::Null, Some("Review partner [r2]")).unwrap();
+    assert_eq!(frame.header.as_deref(), Some("Message from Review partner [r2]\n\n"));
     assert_eq!(frame.origin["kind"], "unknown");
     args["origin"]["sender"] = json!({"principal":"claimed"});
-    let frame = agent::frame_with_sender(&args, &caller, &Value::Null, Some("Review partner")).unwrap();
+    let frame = agent::frame_with_sender(&args, &caller, &Value::Null, Some("Review partner [r2]")).unwrap();
     assert_eq!(frame.header.as_deref(), Some("Message from unknown sender (unverified)\n\n"));
     let mut endpoint = Endpoint::new("slot".into(), "inc".into(), "server".into(), "e".into());
     endpoint.set_session(&json!({"id":"s","status":{"type":"idle"}}), "e2".into()).unwrap();
     let args = json!({"v":0,"mode":"admit","delivery":"d","origin":{"kind":"unknown","principal":"p:peer","actor":"extension:agents"},"content":[{"type":"text","text":"body"}]});
-    let call = endpoint.prepare_send_with_context(&args, vqro::codex::SendContext {owner_proven:false,sender_name:Some("Review partner".into())}).unwrap();
-    assert_eq!(call.params["input"][0]["text"], "Message from Review partner");
+    let call = endpoint.prepare_send_with_context(&args, vqro::codex::SendContext {owner_proven:false,sender_name:Some("Review partner [r2]".into())}).unwrap();
+    assert_eq!(call.params["input"][0]["text"], "Message from Review partner [r2]");
     assert_eq!(call.params["input"][1]["text"], "body");
 }
 
