@@ -15,9 +15,22 @@ fn launcher_bindings_are_unique_bounded_and_not_hello_labels() {
     rows["resources"].as_array_mut().unwrap().push(resources["resources"][1].clone());
     rows["resources"][1]["principal"] = json!("p:peer");
     assert_eq!(agent::bound_sender_name(&rows, "p:peer"), None);
-    for name in ["", " ", "line\nbreak", "format\u{200b}char", &"x".repeat(257)] {
+    for name in ["", " ", &"x".repeat(257)] {
         let rows = json!({"resources":[{"id":"r2","kind":"agent","principal":"p:peer","name":name}]});
         assert_eq!(agent::bound_sender_name(&rows, "p:peer"), None);
+    }
+}
+
+#[test]
+fn sender_text_matches_shared_python_vectors_and_bound_labels() {
+    let vectors: Value = serde_json::from_str(include_str!("fixtures/sender_text.json")).unwrap();
+    for vector in vectors.as_array().unwrap() {
+        let input = vector["input"].as_str().unwrap();
+        let escaped = vector["escaped"].as_str().unwrap();
+        assert_eq!(agent::escape_sender_text(input), escaped);
+        let resources = json!({"resources":[{"id":"r2","kind":"agent","principal":"p:peer","name":input}]});
+        assert_eq!(agent::bound_sender_name(&resources,"p:peer").as_deref(),Some(format!("{escaped} [r2]").as_str()));
+        assert_eq!(agent::sender_header(Some(input)),format!("Message from {escaped}"));
     }
 }
 

@@ -55,9 +55,9 @@ pub fn bound_sender_name(resources: &Value, principal: &str) -> Option<String> {
     });
     let resource = matches.next()?;
     if matches.next().is_some() { return None; }
-    let name = text(&resource["name"], 256).ok()?;
+    let name = resource["name"].as_str().filter(|name| !name.trim().is_empty() && name.len() <= 256)?;
     let id = text(&resource["id"], 128).ok()?;
-    (!name.trim().is_empty()).then(|| format!("{name} [{id}]"))
+    Some(format!("{} [{id}]", escape_sender_text(name)))
 }
 
 /// Read-only, deadline-bound public lookup. Unavailable/ambiguous bindings remain unknown.
@@ -69,10 +69,20 @@ pub async fn sender_name(provider: &super::Provider, args: &Value, attribution: 
     bound_sender_name(&resources, principal)
 }
 
+/// Visible escapes share the SDK's pinned Unicode16 Cc/Cf profile, plus Zl/Zp.
+pub fn escape_sender_text(value: &str) -> String {
+    value.chars().map(|char| {
+        let point = char as u32;
+        if crate::limits::text_controls(&char.to_string()) || matches!(char, '\u{2028}' | '\u{2029}') {
+            if point <= 0xffff { format!("\\u{point:04x}") } else { format!("\\U{point:08x}") }
+        } else { char.to_string() }
+    }).collect()
+}
+
 /// Adapter-supplied name only; claims stay in metadata, never promoted to native authority.
 pub fn sender_header(name: Option<&str>) -> String {
-    match name.filter(|name| text(&json!(name), 512).is_ok() && !name.trim().is_empty()) {
-        Some(name) => format!("Message from {name}"),
+    match name.filter(|name| name.len() <= 2048 && !name.trim().is_empty()) {
+        Some(name) => format!("Message from {}", escape_sender_text(name)),
         None => "Message from unknown sender (unverified)".into(),
     }
 }

@@ -43,5 +43,18 @@ def plain(text):
                    for c in str(text))
 
 
+def sender_text(value):
+    """Visible escapes for the SDK's pinned Unicode16 Cc/Cf profile, plus line/paragraph separators.
+    Shared spelling with native sender framing is checked by fixtures/sender_text.json.
+    """
+    from vqro_provider import _text_controls
+    def escaped(char):
+        point = ord(char)
+        if _text_controls(char) or char in '\u2028\u2029':
+            return f'\\u{point:04x}' if point <= 0xffff else f'\\U{point:08x}'
+        return char
+    return ''.join(escaped(char) for char in str(value))
+
+
 def label(value, size=512):
     return tail(plain(str(value)), size)

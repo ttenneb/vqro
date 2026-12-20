@@ -1,0 +1,18 @@
+[
+  {"input":"Review partner","escaped":"Review partner"},
+  {"input":"A\u0000B","escaped":"A\\u0000B"},
+  {"input":"A\tB","escaped":"A\\u0009B"},
+  {"input":"A\nB","escaped":"A\\u000aB"},
+  {"input":"A\u007fB","escaped":"A\\u007fB"},
+  {"input":"A\u0085B","escaped":"A\\u0085B"},
+  {"input":"A\u00adB","escaped":"A\\u00adB"},
+  {"input":"A\u061cB","escaped":"A\\u061cB"},
+  {"input":"A\u200bB","escaped":"A\\u200bB"},
+  {"input":"A\u202eB","escaped":"A\\u202eB"},
+  {"input":"A\u2066B","escaped":"A\\u2066B"},
+  {"input":"A\ufeffB","escaped":"A\\ufeffB"},
+  {"input":"A\udb40\udc01B","escaped":"A\\U000e0001B"},
+  {"input":"A\u2028B","escaped":"A\\u2028B"},
+  {"input":"A\u2029B","escaped":"A\\u2029B"},
+  {"input":"日本語","escaped":"日本語"}
+]

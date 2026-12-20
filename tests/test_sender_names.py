@@ -1,5 +1,7 @@
 """Bound sender names and collapsed provenance; no native/core processes."""
 import unittest
+import json
+from pathlib import Path
 
 import test_agent_pane
 import agent_transcript
@@ -46,6 +48,23 @@ class SenderNames(unittest.TestCase):
         origin['sender'] = {'principal': 'p:other', 'name': 'Claimed name'}
         self.assertEqual(agent_transcript.Names(resources, 'r1').sender({'role': 'user', 'origin': origin})[0],
                          'Message from unknown sender')
+
+    def test_pinned_sender_text_vectors_match_native_spelling_and_safe_details(self):
+        vectors = json.loads((Path(__file__).parent / 'fixtures/sender_text.json').read_text())
+        for vector in vectors:
+            with self.subTest(vector=vector):
+                resource = {'id': 'r2', 'kind': 'agent', 'name': vector['input'], 'principal': 'p:peer'}
+                names = agent_transcript.Names({'r2': resource}, 'r1')
+                value = {'position': 1, 'role': 'user', 'origin': {'principal': 'p:peer', 'extra': vector['input']},
+                         'content': test_agent_pane.text('literal'), 'final': True}
+                self.assertEqual(names.sender(value)[0], 'Message from ' + vector['escaped'] + ' [r2]')
+                rendered = agent_transcript.rows({('message', 'm'): (1, value)}, names)
+                details = next(row for row in rendered if row.get('id') == 'sender:m')
+                text = ''.join(row['text'] for row in details['children'])
+                for char in vector['input']:
+                    if ord(char) < 32 or 127 <= ord(char) < 160 or char in '\u00ad\u061c\u200b\u202e\u2066\ufeff\U000e0001\u2028\u2029':
+                        self.assertNotIn(char, text)
+                self.assertEqual(value['origin']['extra'], vector['input'], 'metadata stays byte-exact')
 
     def test_details_are_collapsed_but_preserve_origin_without_rewriting_history(self):
         origin = {'principal': 'p:peer', 'actor': 'extension:agents', 'kind': 'unknown'}

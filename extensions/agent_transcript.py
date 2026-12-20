@@ -11,7 +11,7 @@ import os
 import re
 import time
 
-from vqro_display import plain
+from vqro_display import plain, sender_text
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")  # CSI, OSC, 2-byte escapes
 ROLE_LABEL = {"thought": "Thinking", "coordination": "Coordination", "system": "System"}
@@ -320,6 +320,14 @@ def bound_principal(resource):
     return tag if isinstance(tag, str) else None
 
 
+def sender_label(resource, rid):
+    name = resource.get('name')
+    if (not isinstance(name, str) or not name.strip() or len(name.encode()) > 256
+            or not isinstance(rid, str) or not rid or len(rid.encode()) > 128 or sender_text(rid) != rid):
+        return None
+    return f'{sender_text(name)} [{rid}]'
+
+
 class Names:
     """Who a message is from, by the recorded origin (agent-v0 section 3.2) and the workspace's resources."""
 
@@ -358,10 +366,9 @@ class Names:
             return "You", "you", "you"  # the workspace owner's principal, as the core recorded it
         holder = self.by_principal(principal) if known and origin.get("sender") is None else None
         if holder is not None:
-            name = holder[1].get("name")
-            if (isinstance(name, str) and name.strip() and len(name.encode()) <= 256
-                    and plain(name) == name and not any(c in name for c in "\n\r\u2028\u2029")):
-                return f"Message from {name} [{plain(holder[0])}]", "other_agent", "principal:" + principal
+            label = sender_label(holder[1], holder[0])
+            if label:
+                return "Message from " + label, "other_agent", "principal:" + principal
         if origin:
             return "Message from unknown sender", "plain", "human:" + principal if known else "human:undeclared"
         return "User", "bold", "user"  # no recorded origin: nothing assumed
@@ -374,7 +381,7 @@ class Names:
             return self.agent_name(key[6:])
         if key.startswith("principal:"):
             holder = self.by_principal(key[10:])
-            return f"{self.agent_name(holder[0])} [{plain(holder[0])}]" if holder else "Unknown sender"
+            return (sender_label(holder[1], holder[0]) if holder else None) or "Unknown sender"
         return {"you": "You", "user": "User (no origin)"}.get(key, "Unknown sender")
 
 
@@ -1727,8 +1734,13 @@ def rows(entities, names, coverage=None, view=None, cwd=None, pager=None, turn_a
             rendered = framed(eid, value, body, own=not other, fold=OTHER_FOLD if other else FOLD_LINES)
             if isinstance(value.get("origin"), dict):
                 metadata = {field: value[field] for field in ("origin", "quoted", "delivery") if field in value}
+                children = []
+                for line in json.dumps(metadata, ensure_ascii=False, sort_keys=True, indent=2).split('\n'):
+                    safe = sender_text(line)
+                    children.extend({'type': 'text', 'style': 'dim', 'wrap': True, 'text': safe[start:start + 512]}
+                                    for start in range(0, max(1, len(safe)), 512))
                 rendered.append({"id": "sender:" + eid, "text": "Sender details", "style": "dim", "expanded": False,
-                                 "children": lines(json.dumps(metadata, ensure_ascii=False, sort_keys=True, indent=2), "dim")})
+                                 "children": children})
             return rendered
         return framed(eid, value, body) if other else body
 
