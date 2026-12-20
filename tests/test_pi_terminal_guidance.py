@@ -32,7 +32,7 @@ class PiTerminalGuidance(unittest.TestCase):
             self.feed(pane.line({'op': 'put', 'seq': seq, 'kind': 'startup', 'id': 'current', 'rev': seq + 1, 'value': startup}))
 
     def submit(self, text, **extra):
-        row = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'compose')
+        row = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')
         self.core.calls.clear()
         return self.agents.compose(dict(row['args'], mode='auto', text=text, **extra))
 
@@ -115,7 +115,7 @@ class PiTerminalGuidance(unittest.TestCase):
         self.assertNotIn('r2', self.agents.compose_refusals)
 
     def test_stale_composer_still_fails_before_guidance_or_effects(self):
-        row = next(row for row in self.agents.bottom_rows(self.resource) if row.get('id') == 'compose')
+        row = next(row for row in self.agents.bottom_rows(self.resource) if row.get('type') == 'composer')
         self.core.calls.clear()
         with self.assertRaises(pane.VqroError) as rejected:
             self.agents.compose(dict(row['args'], caps_rev=-1, mode='auto', text='/login'))
