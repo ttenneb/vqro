@@ -397,8 +397,8 @@ def rows(value, page=0, filter="", open=None, features=BASE_FEATURES, facets=Non
             for child, cid in _sorted(_shown(children, rid + "/", features), by):
                 one(child, cid, depth + (kind(item) != "header"), me, f, bottom)
 
-    for n, (item, _) in enumerate(_shown(value.get("toolbar") or [], "toolbar/", features)):
-        out.append({"item": item, "depth": 0, "id": f"toolbar/{n}", "parent": None, "has_children": False, "expanded": False,
+    for item, rid in _shown(value.get("toolbar") or [], "toolbar/", features):
+        out.append({"item": item, "depth": 0, "id": rid, "parent": None, "has_children": False, "expanded": False,
                     "pinned": True, "bottom": False})
     top = _shown(page_items(value, page), "", features)
     pin = "pin" in features  # pin: "bottom" rows (feature pin) come last, never filtered out

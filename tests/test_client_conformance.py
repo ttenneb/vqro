@@ -30,6 +30,18 @@ class Conformance(unittest.TestCase):
         self.assertEqual(model.command_label({"argv": []}), "default shell")
         self.assertEqual(model.command_label({"argv": ["/bin/sh", "-l"]}), "/bin/sh")
 
+    def test_toolbar_identity_is_authored_or_declared_not_visible(self):
+        features = model.BASE_FEATURES + ["title_actions", "composer"]
+        hidden = {"text": "old stand-in", "requires_absent": ["title_actions"]}
+        unnamed = {"text": "second"}
+        authored = {"id": "session-a", "type": "composer", "command": "send"}
+        value = {"toolbar": [hidden, unnamed, authored], "items": []}
+        self.assertEqual([r["id"] for r in model.rows(value, features=features)], ["toolbar/1", "session-a"])
+        value["toolbar"] = [authored, hidden, unnamed]
+        self.assertEqual([r["id"] for r in model.rows(value, features=features)], ["session-a", "toolbar/2"])
+        authored["id"] = "session-b"
+        self.assertEqual(model.rows(value, features=features)[0]["id"], "session-b")
+
     def test_panels(self):
         doc = fixture("panels.json")
         self.assertEqual(doc["base_features"], model.BASE_FEATURES)
