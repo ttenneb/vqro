@@ -57,7 +57,7 @@ impl Configuration {
             if self.omitted_models>0{description.push_str(&format!("{} more models not shown (settings limits: {MAX_MODELS} models, {MODEL_CHOICES_BYTES} bytes). ",self.omitted_models));}
             if current.as_ref().is_some_and(|current|!models.iter().any(|row|row.key==current.key)){description.push_str("Current model is display-only, not offered for switching. ");}
             description.push_str(MODEL_DESCRIPTION);
-            options.push(json!({"id":"model","label":"Model","category":"model","type":"select","value":current.map(|model|model.key),"description":description,"choice_status":"switchable_now","choices":models.iter().map(choice).collect::<Vec<_>>()}));
+            options.push(json!({"id":"model","label":"Model","category":"model","type":"select","value":current.as_ref().map(|model|&model.key),"description":description,"choice_status":"switchable_now","value_label":current.as_ref().map(|model|format!("{} · {}",model.provider,model.label)),"choices":models.iter().map(choice).collect::<Vec<_>>()}));
         }
         if let (Some(levels),Some(current))=(&self.levels,metadata["thinkingLevel"].as_str()){
             options.push(json!({"id":"thinking_level","label":"Thinking level","category":"thought_level","type":"select","value":current,"choices":levels.iter().map(|level|json!({"value":level,"label":level})).collect::<Vec<_>>()}));

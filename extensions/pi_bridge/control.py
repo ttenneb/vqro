@@ -82,7 +82,9 @@ async def read(pi, *, observe_commands=None):
                 description += 'Current model is display-only, not offered for switching. '
             description += MODEL_DESCRIPTION
             options.append({"id": "model", "label": "Model", "category": "model", "type": "select", "value": current,
-                            "description": description, 'choice_status': 'switchable_now', "choices": choices})
+                            "description": description, 'choice_status': 'switchable_now',
+                            'value_label': (str(data['model']['provider']) + ' · ' + str(data['model'].get('name') or data['model']['id'])) if current else None,
+                            "choices": choices})
         levels = await _data(pi, "get_available_thinking_levels", "levels")
         if levels is not None and isinstance(data.get("thinkingLevel"), str):
             options.append({"id": "thinking_level", "label": "Thinking level", "category": "thought_level", "type": "select",

@@ -2597,6 +2597,9 @@ class Agents:
         if config:
             items.append({"type": "header", "text": "Settings", "style": "heading"})
         for entry in config:
+            if entry.get('value') is not None and not any(c.get('value') == entry['value'] for c in entry.get('choices') or [] if isinstance(c, dict)) and entry.get('value_label'):
+                items.append({'type': 'text', 'text': label(entry.get('label') or entry['id'], 80) + ': ' + label(entry['value_label'], 220) +
+                              ' (current, not offered as a switch in this list)', 'style': 'dim', 'wrap': True})
             if entry.get("type") == "boolean":
                 options = [{"label": "On", "value": True}, {"label": "Off", "value": False}]
             else:

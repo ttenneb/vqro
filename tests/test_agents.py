@@ -652,6 +652,19 @@ class AgentsTests(unittest.TestCase):
         self.command('configure', **models[-1]['args'], value='q/luna')
         self.assertEqual(self.native()[-1][1]['args']['value'], 'q/luna')
 
+    def test_current_unoffered_model_is_named_but_never_selectable(self):
+        self.declare_settings()
+        entry = self.core.resources['r2']['data']['agent']['config'][0]
+        entry.update(value='old/only-current', value_label='Old provider · Original model', choice_status='switchable_now',
+                     choices=[{'value': 'p/new', 'label': 'New', 'group': 'Provider'}])
+        popup = self.command('config', resource='r2')
+        rows = self.core.live[popup['client']['popup']['view']]['items']
+        current = next(row for row in rows if row.get('type') == 'text' and 'Original model' in row.get('text', ''))
+        self.assertIn('current', current['text'])
+        self.assertIn('not offered', current['text'])
+        self.assertNotIn('command', current)
+        self.assertFalse(any(o['value'] == 'old/only-current' for row in rows for o in row.get('options', [])))
+
     def test_prefix_shift_p_opens_agent_settings_on_agent_panes(self):
         binding = self.core.value("binding/agents.config")
         self.assertEqual((binding["key"], binding["command"], binding["when"]), ("P", "agents.config", {"resource_kind": "agent"}))
