@@ -29,7 +29,10 @@ class LaunchReviewTests(unittest.TestCase):
             now[0] = 20.0
         self.core.before_spawn_reply = spawned
         try:
-            with patch.object(launch_wait, 'time', types.SimpleNamespace(monotonic=lambda: now[0])):
+            clock = types.SimpleNamespace(monotonic=lambda: now[0])
+            # The pre-spawn discovery read and launch waiter share this callback's
+            # absolute clock; the spawn reply then exhausts that same budget.
+            with patch.object(launch_wait, 'time', clock), patch('vqro_ext.time', clock):
                 answer = self.core.handlers['codex.new']({})
             self.assertTrue(self.core.index_published.wait(5), 'locator publication barrier')
             return answer
@@ -104,7 +107,7 @@ class LaunchReviewTests(unittest.TestCase):
         self.core.before_spawn_reply = self.core.register_agent
         self.core.command_deadline = lambda **_: 100.0
         clock = types.SimpleNamespace(monotonic=lambda: 98.0)
-        with patch.object(launch_wait, 'time', clock):
+        with patch.object(launch_wait, 'time', clock), patch('vqro_ext.time', clock):
             answer = self.core.handlers['codex.new']({})
         self.assertEqual(answer['state'], 'starting')
         self.assertFalse(answer['ready'])
@@ -155,7 +158,8 @@ class LaunchReviewTests(unittest.TestCase):
             if now[0] >= 10 and threading.current_thread() is threading.main_thread():
                 forbidden.append('workspace.apply')
             return original_apply(ops, note, **kwargs)
-        with patch.object(launch_wait, 'time', types.SimpleNamespace(monotonic=lambda: now[0])), \
+        clock = types.SimpleNamespace(monotonic=lambda: now[0])
+        with patch.object(launch_wait, 'time', clock), patch('vqro_ext.time', clock), \
              patch.object(self.core, 'call', side_effect=call), patch.object(self.core, 'notify', side_effect=notify), \
              patch.object(self.core, 'apply', side_effect=apply):
             answer = self.core.handlers['codex.new']({})

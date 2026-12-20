@@ -22,6 +22,9 @@ class Core:
         sink.ended('closed', None)
     def call(self, method, params=None, on_result=None):
         self.calls.append((method, params))
+        if method == 'command.list':
+            assert params == {'paged': True, 'name': 'collections.observe', 'limit': 1, 'summary': True}
+            return {'commands': []}  # Collections is not part of this failed-launch fixture.
         if method == 'resource.spawn':
             return {'outcome': 'accepted', 'resource': {'id': 'bridge-fixture', 'exit': self.spawn_exit}}
         if method == 'resource.list':
