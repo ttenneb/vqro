@@ -1954,10 +1954,15 @@ New row types, components and view kinds are progressive enhancements: every cli
   toggles the same per-row fold state; a body click does nothing in the Rust TUI unless the row has its own
   `command` (see Copy and search).
   Rust TUI supports this optional presentation; unknown `fold_style` values
-  and older fold-capable clients keep the ordinary fold-line presentation. OpenTUI still has no `fold` support.
+  and older fold-capable clients keep the ordinary fold-line presentation. OpenTUI supports numeric folding of
+  wrapped/markdown text and message bodies using the ordinary “more lines” / “less” disclosure row. Its state is
+  local per row ID, initially the row's `expanded`; Enter/Space toggle rows without their own command, Right/Left
+  unfold/fold, and a disclosure-line click toggles. Message titles, frames and card padding stay outside the body
+  line budget. OpenTUI does not implement the optional inline presentation: `fold_style:"inline"` and unknown
+  values fall back to its ordinary disclosure row.
 - Search and filter also match a message's `title` and `body`. `tests/fixtures/client/panels.json` checks
   selectability and matching. The Rust TUI implements both features; the text client too (`expand <row>`); the
-  OpenTUI client draws messages whole (no `fold`).
+  OpenTUI client supports numeric message folding with the ordinary disclosure row described above.
 
 ### Toolbar parts, frame status, inline buttons, the way back to the latest (D29)
 
