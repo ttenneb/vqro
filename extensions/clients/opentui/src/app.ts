@@ -5,6 +5,7 @@ import * as m from "./model";
 import * as compact from "./compact";
 import * as stack from "./stack";
 import * as adaptive from "./adaptive";
+import { textLayouts } from "./wrap-cache";
 import { Peer, RpcError, type Json } from "./rpc";
 import { Palette } from "./theme";
 import { Terminals } from "./terminal";
@@ -2335,7 +2336,7 @@ function columnText(cells: Json[], widths: number[], aligns: boolean[]): string 
 /** Keep styled body spans through layout and drawing; this client shows messages whole (no `fold`). */
 const messageBody = (it: Json, w: number): m.Span[][] => {
   const body = clean2(it.body ?? it.text);
-  return it.format === "markdown" ? m.markdownLines(body, Math.max(1, w)) : wrapText(body, Math.max(1, w)).map((s) => [[s, ""]]);
+  return it.format === "markdown" ? textLayouts.markdown(body, Math.max(1, w)) : wrapText(body, Math.max(1, w)).map((s) => [[s, ""]]);
 };
 
 type MessageLine = { spans: m.Span[]; part: "pad" | "top" | "title" | "body" | "bottom" | "fold" };
@@ -2389,7 +2390,7 @@ const rowHeight = (row: m.Row, w: number, c?: m.Composer) => {
   const r = spinnerRequested(row.item) ? { ...row, item: spinnerLabels(row.item, 0) } : row;
   return m.kind(r.item) === "composer" ? composerHeight(r.item, w, c)
     : m.kind(r.item) === "message" ? messageLines(r.item, w - r.depth * 2).length
-    : m.kind(r.item) === "text" && r.item.format === "markdown" ? Math.max(1, foldHeight(r.item,m.markdownLines(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length))
+    : m.kind(r.item) === "text" && r.item.format === "markdown" ? Math.max(1, foldHeight(r.item,textLayouts.markdown(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length))
     : m.kind(r.item) === "text" && r.item.wrap === true ? foldHeight(r.item,wrapText(clean2(r.item.text), Math.max(1, textLayout(r, w).width)).length)
     : m.kind(r.item) === "separator" ? 1 : 1 + (typeof r.item.description === "string" && r.item.description ? 1 : 0);
 };
@@ -2398,7 +2399,7 @@ const clean2 = (s: any) => String(s ?? "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, 
 
 /** Word-wrap a paragraph (feature `wrap`); newlines start new lines, long words break. */
 export function wrapText(text: string, w: number): string[] {
-  return m.wrapPlainText(text, Math.max(1, w));
+  return textLayouts.plain(text, Math.max(1, w));
 }
 
 function compactComposerLayout(it:Json,width:number,c:m.Composer) {
@@ -2569,7 +2570,7 @@ export function drawRow(a: App, buf: OptimizedBuffer, r: Rect, row: m.Row, selec
     // Formatted text (feature markdown): the shared layout, styled through the palette.
     const layout = textLayout(row, r.w);
     x = r.x + layout.indent + layout.marker;
-    const lines = m.markdownLines(clean2(it.text), Math.max(1, layout.width));
+    const lines = textLayouts.markdown(clean2(it.text), Math.max(1, layout.width));
     const f=folded(it,lines.length),base = p.style(it.style ?? null);
     const inverse = selected && !p.maybe("selection");
     lines.slice(skipLines, Math.min(f.count,skipLines+r.h)).forEach((l, j) => {
