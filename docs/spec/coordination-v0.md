@@ -398,14 +398,21 @@ Results use one **coordination envelope** `{state, reason?, attempt?: {id, steps
   `session_changed`, `stale_guard`, `unsupported_mode`, `unsupported_content`, `too_large_for_consumer`,
   `origin_unsupported`, `integration_unavailable`, `no_grant`,
   `quota`, `awaiting_route`, `handover_pending`, `claim_unconfirmed`, `ordering_unknown`,
-  `waiting_for_agents_extension` (plain status: “waiting for the agents extension”).
+  `waiting_for_agents_extension` (plain status: “waiting for the agents extension”),
+  `waiting_for_coordination_dispatch` (producer-local dispatch context, not gate availability).
 - **Unavailable shared send admission:** only the managed producer's typed local `NativeNotInvoked` proof before
   any recipe step clears its positively unstarted claim and keeps the original durable delivery pending. No native
   receipt is invented and no native busy-failure budget is spent. The existing dispatcher reoffers it on the gate's
-  `command` availability event or the agents extension's running/reconnect event, not a timer or polling loop.
+  `command` availability event, agents running/reconnect event, or `data/agents.restart.admission` availability
+  revision, not a timer or polling loop. The generic revision changes when a cut/cancellation releases, lease
+  capacity releases/expires, or the gate processes a target-cache update. Publication uses the existing agents
+  worker outside cache/admission locks; a revision is only a recheck hint, never drain, idle or grant evidence.
   A registration event racing the failed call is retained by the claim's captured dependency generation. A service
   restart retains the same delivery; normal scope recovery and all current rights/session/expiry/order checks
-  still apply. A started recipe tail, native rejection or uncertain effect does not enter this path or replay.
+  still apply. The existing lane head fences newer same-target/sender/mode mail behind the deferred original,
+  including higher priority, with the same plain status. Producer-local pre-write budget failures instead wait for
+  a new dispatch-context event; their own lease-leave hint cannot cause a retry loop. A started recipe tail, native
+  rejection or uncertain effect does not enter this path or replay.
 - **`agent_blocked`:** held while the target's `availability.state` is `blocked` (`agent-v0.md` §7, the runtime's
   own report). It resumes by itself when the fact changes; it adds no attempt, retry or replay (D10). An absent fact
   or an unknown `state` is not blocked.

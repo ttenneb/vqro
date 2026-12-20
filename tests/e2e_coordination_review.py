@@ -1157,8 +1157,67 @@ def case_admission_recovery():
     return results
 
 
+def case_admission_open():
+    """Actual restart-cut/capacity release wakes the oldest lane without native changes."""
+    outcomes = {}
+    for condition in ('restart_cut', 'capacity'):
+        calls = []
+        def receive(method, params):
+            calls.append(params['args']['delivery'])
+            return {'outcome': 'accepted', 'data': {'receipt': {'stage': 'admitted'}}}
+        facts = native()
+        facts['caps']['agent.send'] = {'modes': {'admit': {}},
+            'origin': [{'as': 'attributed_user', 'role': 'user', 'frame': 'sender_header'}]}
+        rid = agent('admission-open-' + condition, facts, handler=receive)
+        holders, leases = [], []
+        try:
+            if condition == 'restart_cut':
+                cut = owner.call('command.invoke', {'name': 'agents.restart.admission',
+                    'args': {'resource': rid, 'reservation': 'fixture-cut'}})
+                assert cut['closed'], cut
+            else:
+                for _ in range(8):
+                    holder = Client({'kind': 'owner'})
+                    holders.append(holder)
+                    for _ in range(32):
+                        lease = holder.call('command.invoke', {'name': 'agents.restart.admission',
+                            'args': {'action': 'enter', 'resource': rid}})
+                        leases.append((holder, lease['lease']))
+            scope('resume')
+            operation = op('admission-head-' + condition)
+            original = cmd('inbox.send', {'op': operation, 'submission': operation, 'to': rid,
+                'mode': 'admit', 'content': [{'type': 'text', 'text': 'older'}]})['delivery']
+            wait(lambda: cmd('inbox.get', {'delivery': original}).get('reason') == 'waiting_for_agents_extension',
+                 label=condition + ': original deferred')
+            operation = op('admission-tail-' + condition)
+            newer = cmd('inbox.send', {'op': operation, 'submission': operation, 'to': rid,
+                'mode': 'admit', 'priority': 'high', 'send_new': True,
+                'content': [{'type': 'text', 'text': 'newer'}]})['delivery']
+            wait(lambda: cmd('inbox.get', {'delivery': newer}).get('reason') == 'waiting_for_agents_extension',
+                 label=condition + ': same-lane successor held')
+            assert calls == [], calls
+            if condition == 'restart_cut':
+                owner.call('command.invoke', {'name': 'agents.restart.admission',
+                    'args': {'action': 'release', 'resource': rid, 'reservation': 'fixture-cut'}})
+            else:
+                holder, lease = leases.pop()
+                holder.call('command.invoke', {'name': 'agents.restart.admission',
+                    'args': {'action': 'leave', 'resource': rid, 'lease': lease}})
+            wait(lambda: len(calls) == 2, label=condition + ': availability revision wakes lane')
+            assert calls == [original, newer], calls
+            outcomes[condition] = {'generic_revision_only': True, 'native_fact_change': False,
+                                   'oldest_delivered_first': True, 'native_writes': 2}
+        finally:
+            for holder, lease in leases:
+                holder.call('command.invoke', {'name': 'agents.restart.admission',
+                    'args': {'action': 'leave', 'resource': rid, 'lease': lease}})
+            for holder in holders:
+                holder.close()
+    return outcomes
+
+
 # Witness the bounded attention view before bulk uncertain-history fixtures fill it.
-CASES = {'admission_recovery': case_admission_recovery, 'request_fence_reset': case_request_fence_reset, 'membership_repair': case_membership_repair, 'request_routing': case_request_routing, 'ordering_visibility': case_ordering_visibility, 'brick': case_brick, 'idle': case_idle, 'membership': case_membership, 'identity': case_identity, 'reconcile': case_reconcile, 'names': case_names,
+CASES = {'admission_open': case_admission_open, 'admission_recovery': case_admission_recovery, 'request_fence_reset': case_request_fence_reset, 'membership_repair': case_membership_repair, 'request_routing': case_request_routing, 'ordering_visibility': case_ordering_visibility, 'brick': case_brick, 'idle': case_idle, 'membership': case_membership, 'identity': case_identity, 'reconcile': case_reconcile, 'names': case_names,
          'rawcycle': case_rawcycle, 'invalid_declaration': case_invalid_declaration,
          'window': case_window, 'handover': case_handover, 'archive': case_archive, 'queue_epoch': case_queue_epoch, 'handover_withdrawn': case_handover_withdrawn, 'archive_abort': case_archive_abort, 'handover_archive': case_handover_archive, 'pause_reporting': case_pause_reporting, 'recipe_history': case_recipe_history, 'compaction_identities': case_compaction_identities, 'declarations': case_declarations}
 core = None

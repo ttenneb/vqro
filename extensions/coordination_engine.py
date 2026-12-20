@@ -34,9 +34,10 @@ IDENTITY_SUMMARY_BYTES = 3 * 1024
 
 class NativeNotInvoked(RuntimeError):
     """Managed producer rejected BEFORE resource.invoke; never a fabricated native receipt."""
-    def __init__(self,error):
+    def __init__(self,error,*,dependency='admission'):
         super().__init__(str(error))
         self.kind=getattr(error,'kind',None) or 'unavailable'
+        self.dependency = dependency
         self.data={'outcome':'rejected','sent':False,'source':'managed_producer_pre_dispatch'}
 
 
@@ -814,10 +815,13 @@ class Coordinator:
     def _ordering_heads(records):
         heads = {}
         for record in records:
-            if (record["state"] == "unknown" and record.get("mode") is not None
+            deferred = record['state'] in PENDING and isinstance(record.get('dispatch_wait'), dict)
+            if ((record["state"] == "unknown" or deferred) and record.get("mode") is not None
                     and (record.get("from") or {}).get("principal") is not None):
                 lane = (record["to"]["agent"], record["from"]["principal"], record["mode"])
-                candidate = (record["order"], record["delivery"])
+                candidate = (record["order"], record["delivery"],
+                             ('waiting_for_coordination_dispatch' if record['dispatch_wait'].get('kind') == 'native'
+                              else 'waiting_for_agents_extension') if deferred else 'ordering_unknown')
                 if lane not in heads or candidate < heads[lane]:
                     heads[lane] = candidate
         return heads
@@ -840,6 +844,9 @@ class Coordinator:
             predecessor = Coordinator._ordering_predecessor(record, heads)
             if predecessor:
                 result["ordering_predecessor"] = predecessor
+        if result.get('reason') in ('waiting_for_agents_extension', 'waiting_for_coordination_dispatch'):
+            result['status'] = ('waiting for the agents extension' if result['reason'] == 'waiting_for_agents_extension'
+                                else 'waiting for a new coordination dispatch event')
         return result
 
     def get(self, delivery):
@@ -1075,7 +1082,8 @@ class Coordinator:
             return "stale_guard"
         heads = self._ordering_heads(self.records()) if ordering_heads is None else ordering_heads
         if self._ordering_predecessor(record, heads):
-            return "ordering_unknown"
+            head = heads[(record['to']['agent'], record['from']['principal'], record['mode'])]
+            return head[2]
         right = "send:" + (record.get("strategy") or record["mode"])
         if record.get('launch_notice') is not None:
             if not self.launch_notices.dispatch_allowed(record):
@@ -1093,7 +1101,7 @@ class Coordinator:
         if at is None and isinstance(waiting, dict):
             generation = self.dispatch_generation if waiting.get('kind') == 'gate' else self.native_dispatch_generation
             if waiting.get('generation') == generation:
-                return "waiting_for_agents_extension"
+                return "waiting_for_agents_extension" if waiting.get('kind') == 'gate' else "waiting_for_coordination_dispatch"
         if record.get("retry_wait"):
             # Busy retry needs a later actual idle transition, never a polling loop.
             marker = [native.get("epoch"), native.get("completion"), native.get("state")]
@@ -1317,7 +1325,8 @@ class Coordinator:
         with self.lock:
             if gate:
                 self.dispatch_generation = nonce("dispatch:")
-            self.native_dispatch_generation = nonce("dispatch:")
+            else:
+                self.native_dispatch_generation = nonce("dispatch:")
 
     def _defer_uninvoked(self, original, error):
         """Restore only a positively unstarted claim, using normal durable dispatch.
@@ -1333,14 +1342,16 @@ class Coordinator:
             if (record.get("state") != "claimed" or
                     (record.get("attempt") or {}).get("id") != original["attempt"]["id"]):
                 return {"state": record["state"], "reason": "attempt_changed"}
-            result = {"state": "held", "reason": "waiting_for_agents_extension", "native": None,
-                      "status": "waiting for the agents extension",
+            producer = error.dependency == 'producer'
+            reason = 'waiting_for_coordination_dispatch' if producer else 'waiting_for_agents_extension'
+            result = {"state": "held", "reason": reason, "native": None,
+                      "status": "waiting for a new coordination dispatch event" if producer else "waiting for the agents extension",
                       "coordination": {"source": "managed_producer_pre_dispatch", "sent": False,
-                                       "kind": getattr(error, "kind", None) or "unavailable",
+                                       "kind": getattr(error, "kind", None) or "unavailable", "dependency": error.dependency,
                                        "message": str(error)[:512]}}
-            kind = 'native' if getattr(error, 'kind', None) == 'busy' else 'gate'
+            kind = 'native' if producer else 'gate'
             generation = original['attempt']["native_dispatch_generation" if kind == 'native' else "dispatch_generation"]
-            record.update(state="held", reason="waiting_for_agents_extension", attempt=None, result=result,
+            record.update(state="held", reason=reason, attempt=None, result=result,
                           dispatch_wait={'kind': kind, 'generation': generation})
             work.put("message/" + record["delivery"], record)
             work.commit(control=True)

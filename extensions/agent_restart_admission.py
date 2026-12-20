@@ -59,6 +59,7 @@ class AdmissionLeases:
                 self.parent.legacy.disarm(watch,reason or 'Owned sender lifetime ended with unknown effect')
         if not self.parent.in_flight.get(rid):self.parent.legacy.drained(rid)
         self.parent.admissions.notify_all(); self.parent.wake.set()
+        self.parent.admission_changed()  # count/cut reopened; uncertainty is NOT forgiven
         return True
 
     def leave(self,token,holder):
@@ -70,6 +71,8 @@ class AdmissionLeases:
             released=self._remove(token,expired,
                 'A send to this agent did not report back before its lease expired; restart disarmed.')
             reported=self.unknown.pop(token,None) is not None
+            if reported and not released:
+                self.parent.admission_changed()  # retained capacity was actually released
             # An actual late report resolves FUTURE uncertainty, not the old captured drain.
             return {'released':released or reported,'expired':expired,'reported':True}
 

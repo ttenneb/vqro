@@ -33,6 +33,9 @@ class AgentRestarts:
         self.wake, self.finished = threading.Event(), threading.Event()
         self.slots = threading.BoundedSemaphore(8)
         self.worker_started = False
+        self.admission_instance = uuid.uuid4().hex
+        self.admission_revision = 0
+        self.admission_dirty = False
         ext.command('agents.restart', 'Restart agent…')(self.single)
         ext.command('agents.restart_all', 'Restart all agents…')(self.prepare)
         ext.command('agents.restart.confirm', 'Confirm the listed agent restarts')(self.confirm)
@@ -53,6 +56,36 @@ class AgentRestarts:
         ext.on_event(self.event)
         if hasattr(ext,'on_snapshot'):
             ext.on_snapshot(lambda data:self.event('snapshot',data))
+
+    def admission_changed(self):
+        """Local-only hint scheduling; safe under the admission/cache callbacks."""
+        with self.lock:
+            if self.admission_revision >= 2 ** 53 - 1:
+                self.admission_instance, self.admission_revision = uuid.uuid4().hex, 0
+            self.admission_revision += 1
+            self.admission_dirty = True
+            if self.asynchronous and not self.worker_started:
+                self.worker_started = True
+                threading.Thread(target=self.worker, daemon=True, name='agents-restarts').start()
+            self.wake.set()
+
+    def publish_admission(self):
+        # Match cache -> admission lock ordering, including pre-replacement
+        # snapshot hooks. Release BOTH before I/O; this hint conveys no grant.
+        cache = getattr(self.ext, 'cache_lock', contextlib.nullcontext())
+        with cache:
+            with self.lock:
+                if not self.admission_dirty:
+                    return False
+                content = {'instance': self.admission_instance, 'revision': self.admission_revision}
+                self.admission_dirty = False
+        try:
+            self.ext.publish('agents.restart.admission', content)
+        except Exception:
+            with self.lock:
+                self.admission_dirty = True
+            raise  # next real event may republish; no polling/retry worker
+        return True
 
     def owner(self):
         entry = self.ext.vqro.call('workspace.get', {'key': 'doc/principals/owner'})
@@ -231,6 +264,8 @@ class AgentRestarts:
         with self.lock:
             self.leases.observe(kind,_data)
             self.legacy.observe(kind,_data)
+        if kind in ('resource', 'resource.removed', 'provider', 'missed', 'snapshot'):
+            self.admission_changed()  # gate cache/capacity may now admit an old sender
         if kind in ('resource', 'resource.removed', 'entries', 'provider', 'missed','snapshot'):
             self.wake.set()
 
@@ -238,6 +273,10 @@ class AgentRestarts:
         while True:
             self.wake.wait()
             self.wake.clear()
+            try:
+                self.publish_admission()
+            except Exception as error:
+                self.ext.log('Admission availability publication unconfirmed:', str(error))
             self.pump()
 
     def pump(self, *, in_callback=False):
@@ -351,6 +390,8 @@ class AgentRestarts:
                 watch.pop('closing',None)
                 if watch['state'] not in ('consumed','disarmed'):
                     watch.update(state='cancelled',reason='Restart reservation was released; no later event may re-arm it.')
+            if owned:
+                self.admission_changed()
             return owned
 
     def admission(self, args):

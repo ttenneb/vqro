@@ -2348,7 +2348,12 @@ Bulk cannot supply that confirmation. No quiet timer, synthetic model input or c
 `agents.restart.admission {action:"enter",resource,lease_ms?}` returns an opaque actual-caller-bound lease;
 `{action:"leave",resource,lease}` releases only that caller's lease. Lifetime is bounded by the holder deadline
 and 30 seconds. Active leases plus retained unreported records share at most 256 total/32 per actual holder;
-at capacity, new admission refuses plainly rather than dropping uncertainty. Coordination, agents CLI and composer join this one counter,
+at capacity, new admission refuses plainly rather than dropping uncertainty. The agents extension publishes generic
+`data/agents.restart.admission` live revisions (`instance`, monotonic `revision`) on release/cancel, lease capacity
+release/expiry and target-cache update. Consumers subscribe through existing `view.content` names filtering;
+these revisions only wake a fresh admission check, never prove drain, idle or grant. Coordination keeps positively
+unstarted durable input pending and fences its same target/sender/mode lane until reoffer; no timer/polling retry.
+Coordination, agents CLI and composer join this one counter,
 then invoke native effects under their own original connection/actor. Expiry/disconnect releases the counter
 but DISARMS the restart, retaining per-sender unreported uncertainty that blocks later arming until its holder
 reports or a new matching consecutive live idle/empty bridge settlement resolves it. Snapshot observations may

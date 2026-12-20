@@ -124,6 +124,24 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([row[2]['delivery'] for row in self.ledger], [sent['delivery']])
         self.assertIsNone(self.engine.dispatch_one())
 
+    def test_producer_local_timeout_does_not_retry_from_its_own_admission_leave_hint(self):
+        from coordination_engine import NativeNotInvoked
+        from vqro_ext import VqroError
+        sent = self.send()
+        self.resume()
+        def deadline(*_args):
+            raise NativeNotInvoked(VqroError('producer budget exhausted', 'timeout'), dependency='producer')
+        self.engine.invoke = deadline
+        self.engine.dispatch_one()
+        self.assertEqual(self.engine.get(sent['delivery'])['reason'], 'waiting_for_coordination_dispatch')
+        self.engine.dispatch_dependency_changed()  # the producer's own lease leave hint
+        self.assertIsNone(self.engine.dispatch_one(), 'lease release cannot cause a timeout hot loop')
+        self.engine.invoke = self.invoke
+        self.engine.dispatch_dependency_changed(gate=False)  # a genuinely new dispatch context
+        self.assertEqual(self.engine.dispatch_one()['state'], 'accepted')
+        self.assertEqual([row[2]['delivery'] for row in self.ledger], [sent['delivery']])
+        self.assertIsNone(self.engine.dispatch_one())
+
     def test_unstarted_recipe_tail_after_prior_native_effect_stays_partial_and_never_replays(self):
         from coordination_engine import NativeNotInvoked
         from vqro_ext import VqroError

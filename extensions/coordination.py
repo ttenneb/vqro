@@ -113,6 +113,7 @@ class CoordinationService:
         self.event = threading.Event()
         self.inventory_dirty = True
         self.dispatch_dirty = True
+        self.admission_signal = None
         self.request_cursor = 0
         self.request_views = set()
         self.next_request_scan = 0.0
@@ -314,7 +315,7 @@ class CoordinationService:
             raise NativeNotInvoked(error) from error
         try:
             remaining=int((deadline-time.monotonic())*1000)
-            if remaining<=0:raise NativeNotInvoked(VqroError('Sender deadline expired before native dispatch.','timeout'))
+            if remaining<=0:raise NativeNotInvoked(VqroError('Sender deadline expired before native dispatch.','timeout'), dependency='producer')
             params['deadline_ms']=remaining
             try:
                 # Absolute producer budget survives suspension before the physical SDK write.
@@ -322,7 +323,7 @@ class CoordinationService:
                 with self.ext.vqro.budget(deadline):return self.rpc('resource.invoke',params)
             except VqroError as error:
                 if error.wire_error is None and isinstance(error.data,dict) and error.data.get('sent') is False and error.data.get('outcome')=='rejected':
-                    raise NativeNotInvoked(error) from error
+                    raise NativeNotInvoked(error, dependency='producer') from error
                 raise
         finally:
             try:
@@ -350,7 +351,18 @@ class CoordinationService:
                          and data.get('name') == 'agents.restart.admission' and data.get('available') is True)
         agents_reconnected = (event_type == 'extension' and isinstance(data, dict)
                               and data.get('name') == 'agents' and (data.get('state') or {}).get('status') == 'running')
-        if gate_returned or agents_reconnected or event_type == 'missed':
+        admission_opened = False
+        if (event_type == 'view.content' and isinstance(data, dict)
+                and data.get('view') == 'agents.restart.admission'):
+            content = data.get('content')
+            if (isinstance(content, dict) and isinstance(content.get('instance'), str)
+                    and type(content.get('revision')) is int and content['revision'] >= 0):
+                signal = (content['instance'], content['revision'])
+                previous = self.admission_signal
+                if previous is None or signal[0] != previous[0] or signal[1] > previous[1]:
+                    self.admission_signal = signal
+                    admission_opened = True
+        if gate_returned or agents_reconnected or admission_opened or event_type == 'missed':
             if self.engine is not None:
                 self.engine.dispatch_dependency_changed()
             self.dispatch_dirty = True
@@ -770,7 +782,8 @@ class CoordinationService:
 
 
 def main():
-    ext = Extension("coord", event_types=["entries", "resource", "resource.removed", "provider", "missed", "operational", "command", "extension"])
+    ext = Extension("coord", event_types=["entries", "resource", "resource.removed", "provider", "missed", "operational", "command", "extension", "view.content"],
+                    view_content={'names': ['agents.restart.admission']})
     CoordinationService(ext, defer_bootstrap=True).run()
 
 
