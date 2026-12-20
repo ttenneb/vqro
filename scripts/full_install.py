@@ -252,10 +252,18 @@ def start_core(r, binary, physical, endpoint, effects):
     raise r.Refused('new core did not become ready; inspect install-core.log; no qualification written')
 
 
+def build_release(root):
+    # Another checkout can be older than this shared target's last build. Cargo's
+    # timestamp fingerprints can then reuse that checkout's executables while Git
+    # attribution names this source. Rebuild our workspace, retaining dependencies.
+    subprocess.run(['cargo', 'clean', '--release', '--workspace'], cwd=root, check=True)
+    subprocess.run(['cargo', 'build', '--release'], cwd=root, check=True)
+
+
 def run(r, root, installed, bin_dir, endpoint):
     commit, qualified = source_identity(r, root)
     prior_agent_assets = restart_offer.snapshot(installed_tree(r, installed), bin_dir)
-    subprocess.run(['cargo', 'build', '--release'], cwd=root, check=True)
+    build_release(root)
     target = Path(os.environ.get('CARGO_TARGET_DIR', root / 'target')) / 'release'
     target = target.absolute()
     expected_binaries = r.binary_hashes(target)

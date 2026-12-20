@@ -36,7 +36,7 @@ def wait_for(function, timeout=20):
 def copy_inputs(source, target):
     paths = {release.packages.MAP, 'extensions/tests.json', 'scripts/check_manifest_deps.py',
              'scripts/install_extensions.py', 'scripts/install_extension_tests.py', 'scripts/full_install.py',
-             'scripts/install_observer_assets.py', 'scripts/extension_release.py', 'scripts/dev-install.sh',
+             'scripts/install_observer_assets.py', 'scripts/extension_release.py', 'scripts/restart_offer.py', 'scripts/dev-install.sh',
              'scripts/check.sh', 'docs/spec/vqro-plugin-v0.md', 'tests/test_plugin_staging.py',
              'extensions/observer-qualifications.json', 'extensions/vqro_plugin_plan.py',
              'extensions/claude_plugin.py', 'extensions/codex_plugin.py', *release.observers.PI_ASSETS}
