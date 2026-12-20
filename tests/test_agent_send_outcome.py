@@ -27,7 +27,7 @@ class SendOutcomeTests(unittest.TestCase):
         with patch.object(self.core, 'call', side_effect=call), patch.object(
                 self.core, 'notify', side_effect=lambda text, style=None: sdk.call('ui.notify', {'text': text})), patch(
                 'vqro_ext.time.monotonic', side_effect=lambda: clock[0]):
-            reply = self.agents.send({'resource': 'r2', 'mode': 'start', 'text': 'fixture'})
+            reply = self.core.handlers['agents.send']({'resource': 'r2', 'mode': 'start', 'text': 'fixture'})
         self.assertEqual(reply['outcome'], 'accepted')
         self.assertEqual(reply['notification'], {'outcome': 'failed', 'kind': 'timeout'})
         self.assertEqual(reply['delivery'], native[0]['args']['delivery'])
@@ -35,6 +35,24 @@ class SendOutcomeTests(unittest.TestCase):
         self.assertEqual(wire, [])
         status = self.core.handlers['agents.delivery_status']({'resource': 'r2', 'delivery': reply['delivery']})
         self.assertEqual((status['outcome'], status['stage']), ('accepted', 'admitted'))
+
+    def test_registered_send_keeps_original_indeterminate_error_when_error_notice_expires(self):
+        sdk, wire = sdk_tests.InvocationAttribution().vqro(None)
+        sdk._command_context.deadline = 1.0
+        original_error = VqroError('native send outcome indeterminate', 'timeout',
+                                   data={'outcome': 'indeterminate', 'sent': True})
+        with patch.object(self.agents, 'invoke_agent', side_effect=original_error) as native, patch.object(
+                self.core, 'notify', side_effect=lambda text, style=None: sdk.call('ui.notify', {'text': text})), patch(
+                'vqro_ext.time.monotonic', return_value=2.0):
+            with self.assertRaises(VqroError) as caught:
+                self.core.handlers['agents.send']({'resource': 'r2', 'mode': 'start', 'text': 'fixture'})
+        self.assertIs(caught.exception, original_error)
+        self.assertEqual(caught.exception.data['outcome'], 'indeterminate')
+        self.assertIs(caught.exception.data['sent'], True)
+        self.assertIn('delivery', caught.exception.data)
+        self.assertNotIn('not sent', str(caught.exception))
+        self.assertEqual(native.call_count, 1)
+        self.assertEqual(wire, [])
 
     def test_same_delivery_resend_returns_status_even_when_agent_unavailable(self):
         first = self.agents.send({'resource': 'r2', 'mode': 'start', 'text': 'fixture'})

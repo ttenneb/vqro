@@ -58,6 +58,63 @@ class RestoreAliases(unittest.TestCase):
         self.assertEqual(len(self.launches), 1)
         self.assertEqual(self.ext.value('view/zz-alias')['resource'], 'human-selection')
 
+    def test_explicit_publication_hold_is_preserved_and_named(self):
+        self.aliases()
+        original = self.ext.invoke
+        def invoke(name, args):
+            result = original(name, args)
+            if name == 'pi.restore':
+                original('agents.bind', {'view': 'zz-alias', 'resource': None})
+            return result
+        self.ext.invoke = invoke
+        self.policy.reconcile()
+        binding = self.ext.value('view/zz-alias')
+        self.assertEqual(binding['resource'], 'r2')
+        self.assertIs(binding['publication_paused'], True)
+        self.assertEqual(len(self.launches), 1)
+        self.assertIn('publication hold', self.attempts.get('zz-alias')['reason'])
+        self.assertTrue(any('zz-alias' in str(notice) and 'publication hold' in str(notice)
+                            for notice in self.ext.notices))
+
+    def test_epoch_change_during_alias_bind_cannot_record_completion_in_new_epoch(self):
+        self.aliases()
+        original = self.ext.invoke
+        def invoke(name, args):
+            result = original(name, args)
+            if name == 'agents.bind' and args['view'] == 'zz-alias' and args.get('resource') == 'r3':
+                self.ext.epoch = 'core-b'
+            return result
+        self.ext.invoke = invoke
+        self.policy.reconcile()
+        attempt = self.attempts.get('zz-alias')
+        self.assertEqual((attempt['epoch'], attempt['state']), ('core-a', 'alias_binding'))
+        self.assertEqual(len(self.launches), 1)
+
+    def test_old_alias_handoff_does_not_block_a_later_boots_new_restore(self):
+        self.aliases()
+        original = self.ext.invoke
+        def invoke(name, args):
+            if name == 'agents.bind' and args['view'] == 'zz-alias' and args.get('resource') == 'r3':
+                raise VqroError('fixture lost alias reply', 'timeout')
+            return original(name, args)
+        self.ext.invoke = invoke
+        self.policy.reconcile()
+        self.assertEqual(self.attempts.get('zz-alias')['state'], 'alias_binding')
+        self.ext.epoch = 'core-b'
+        self.ext.resources.pop('r3')
+        self.done()
+        def second_boot(name, args):
+            if name == 'pi.restore':
+                self.launches.append(args)
+                self.ext.resources['r5'] = dict(copy.deepcopy(self.agent), id='r5', host='r6', available=True)
+                return {'outcome': 'resumed', 'resource': 'r5', 'host': 'r6'}
+            return original(name, args)
+        self.ext.invoke = second_boot
+        fixture.Restore(self.ext, self.attempts, asynchronous=False).reconcile()
+        self.assertEqual(len(self.launches), 2)
+        self.assertEqual(self.ext.value('view/agents-r2')['resource'], 'r5')
+        self.assertEqual(self.ext.value('view/zz-alias')['resource'], 'r5')
+
     def test_unknown_alias_bind_is_not_replayed_after_extension_restart(self):
         self.aliases()
         original = self.ext.invoke

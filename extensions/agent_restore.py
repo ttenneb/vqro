@@ -1834,7 +1834,7 @@ class Restore:
         else:
             self.ext.notify('Terminal resume unconfirmed; observed terminal preserved, no automatic replay.', 'warn')
 
-    def finish_agent_binding(self, view, rec, claim, source, pause=None):
+    def finish_agent_binding(self, view, rec, claim, source, epoch, pause=None):
         """Adopt one presentation only; no runtime launch or gate admission."""
         self.binding_snapshot(view, rec, claim['version'])
         self.ext.publish(view, None)  # release BEFORE agents.bind synchronously publishes
@@ -1845,9 +1845,11 @@ class Restore:
             if error.kind == 'conflict':
                 raise ViewSuperseded() from error
             raise
+        if self.ext.epoch != epoch:
+            raise VqroError('Restore epoch changed after presentation handoff; outcome unconfirmed', 'stale')
         self.cards.discard(view)
         self.menu(view, True)
-        self.attempts.put(view, {'epoch': self.ext.epoch, 'resource': rec['resource'],
+        self.attempts.put(view, {'epoch': epoch, 'resource': rec['resource'],
             'source': source, 'pause_receipt': (pause or {}).get('receipt'),
             'session': (rec.get('session') or {}).get('id'), 'reason': 'restart', 'state': 'resumed'})
 
@@ -1874,16 +1876,27 @@ class Restore:
                 or target.get('kind') != 'agent' or target.get('available') is not True
                 or target.get('state') != 'live' or session(target).get('id') != identity['session']):
             return False
+        prior = mapping(self.attempts.get(view))
+        own_hold = self.owns_restart_card(view, binding) and prior.get('binding_version') == binding['version']
+        if binding['value'].get('publication_paused') is True and not own_hold:
+            reason = 'Restore alias ' + label(view, 128) + ' left unchanged: explicit publication hold; restored agent is ' + rid + '.'
+            if prior.get('epoch') != plan['epoch'] or prior.get('reason') != reason:
+                self.attempts.put(view, {'epoch': plan['epoch'], 'state': 'alias_held', 'reason': reason})
+                self.ext.notify(reason, 'warn')
+            return True
         # The alias shares the existing pause/identity receipt. It neither re-pauses nor
         # rekeys membership and cannot reserve or launch another native instance.
         claim = self.notice(view, rec, 'Binding recorded alias to restored agent ' + rid + '; no new native resume.', binding['version'])
-        self.attempts.put(view, {'epoch': plan['epoch'], 'source': rec['resource'], 'resource': rid,
+        attempt = {'epoch': plan['epoch'], 'source': rec['resource'], 'resource': rid,
             'session': identity['session'], 'state': 'alias_binding',
-            'reason': 'Alias binding unconfirmed; no automatic replay.', 'binding_version': claim['version']})
+            'reason': 'Alias binding unconfirmed; no automatic replay.', 'binding_version': claim['version']}
+        self.attempts.put(view, attempt)
         original = rec
         try:
             rec, claim = self.commit_binding(view, rec, record_version, claim, {'resource': rid, 'host': target.get('host')})
-            self.finish_agent_binding(view, rec, claim, original['resource'], {'receipt': identity.get('pause_receipt')})
+            self.attempts.put(view, dict(attempt, binding_version=claim['version']))
+            self.finish_agent_binding(view, rec, claim, original['resource'], plan['epoch'],
+                                      {'receipt': identity.get('pause_receipt')})
         except ViewSuperseded:
             raise
         except VqroError as error:
@@ -1897,7 +1910,7 @@ class Restore:
                 return  # fresh-live original overrides a stale/missing event cache, across epochs
             prior = self.attempts.get(view)
             key = restore_key(rec)
-            if mapping(prior).get('state') == 'alias_binding':
+            if mapping(prior).get('state') == 'alias_binding' and prior.get('epoch') == plan['epoch']:
                 return  # uncertain presentation handoff is not replayed, including after extension restart
             if self.restore_alias(view, rec, record_version, binding, plan):
                 reserved.add(key)
@@ -1995,7 +2008,7 @@ class Restore:
                         'reason': 'paused for restart; pause could not be recorded'})
                     self.remember_restore(view, original, rec)
                     return
-                self.finish_agent_binding(view, rec, claim, original['resource'], pause)
+                self.finish_agent_binding(view, rec, claim, original['resource'], plan['epoch'], pause)
                 self.remember_restore(view, original, rec, pause)
                 self.cleanup(original)
             except ViewSuperseded:
