@@ -227,8 +227,6 @@ enum Msg {
     /// A command's reply asked this client to show a view as a popup, optionally revealing a row.
     Popup { view: String, width: u16, ctx: Value, reveal: Option<String> },
     ClosePopup,
-    /// A command's reply asks to focus a visible view, independently of its kind.
-    FocusView(Value),
     /// A command's reply (or this window's reset) asked this window to show a layout.
     ShowLayout(String),
     /// A stream's ordered input sender found its queue empty after `n` items: if nothing was queued
@@ -1222,10 +1220,6 @@ impl App {
             }
             Msg::Popup { view, width, ctx, reveal } => self.open_popup(view, width, ctx, reveal),
             Msg::ShowLayout(name) => self.show_layout(&name),
-            Msg::FocusView(view) => {
-                let args=if view.is_string(){json!({"view":view})}else{view};
-                self.run_command("client.focus",args,json!({}),None);
-            }
             Msg::InputIdle { connection, view, stream, done, epoch } => {
                 // Ignore completion from a retired queue, including across reconnect.
                 if connection == self.connection && epoch==self.input_epoch(&view) && self.stream_view.get(&stream) == Some(&view)
@@ -7891,10 +7885,10 @@ mod tests {
             app.ws.entries.insert(format!("view/{view}"), json!({"kind": "panel", "items": []}));
         }
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-        app.on_msg(Msg::FocusView("detail".into()));
+        app.run_command("client.focus",json!({"view":"detail"}),json!({}),None);
         terminal.draw(|frame| app.draw(frame)).unwrap();
         assert_eq!(app.leaves[app.focus], "detail");
-        app.on_msg(Msg::FocusView("missing".into()));
+        app.run_command("client.focus",json!({"view":"missing"}),json!({}),None);
         terminal.draw(|frame| app.draw(frame)).unwrap();
         assert_eq!(app.leaves[app.focus], "detail", "a hidden/missing view is ignored, never opened");
     }
