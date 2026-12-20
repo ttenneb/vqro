@@ -25,6 +25,7 @@ pub(crate) mod panel_body;
 pub mod recovery;
 pub mod spinner;
 pub mod split;
+pub mod stack;
 pub mod tabbar;
 pub mod view;
 pub mod window;
