@@ -54,14 +54,14 @@ class SendQueue:
         return sum(size({k: v for k, v in value.items() if k not in MUTABLE})
                    + len(value['delivery'].encode()) + 4 + MUTABLE_RESERVE for value in records) + size(self.pruned) + 128
 
-    def admit(self, resource, text, mode, panel=None, composer='compose'):
+    def admit(self, resource, text, mode, panel=None, composer='compose', principal=None):
         if not isinstance(text, str) or not text.strip() or len(text.encode()) > 65536:
             raise VqroError('message must be nonempty and at most 64 KiB; nothing queued', 'invalid')
         if mode is not None and (not isinstance(mode, str) or mode not in ('auto', 'start', 'boundary', 'settle', 'admit')):
             raise VqroError('unknown delivery mode; nothing queued or sent', 'invalid')
         facts = (resource.get('data') or {}).get('agent') or {}
         revision = (facts.get('caps') or {}).get('rev')
-        record = {'resource': resource['id'], 'delivery': 'd:' + uuid.uuid4().hex, 'text': text,
+        record = {'resource': resource['id'], 'delivery': 'd:' + uuid.uuid4().hex, 'text': text, 'principal': principal,
                   'mode': mode or 'auto', 'epoch': facts.get('epoch'),
                   'session': (facts.get('session') or {}).get('id'), 'incarnation': resource.get('incarnation'),
                   'caps_rev': revision if type(revision) is int and 0 <= revision < 2 ** 64 else None,
@@ -93,15 +93,24 @@ class SendQueue:
                    'rejected' if stage in ('rejected', 'cancelled') else
                    'recorded' if stage in ('recorded', 'choosing') else
                    'dispatched' if stage == 'dispatched' else 'indeterminate')
-        if stage == 'unknown' and record.get('native_outcome') in ('accepted', 'observed', 'dispatched'):
+        if record.get('native_outcome') in ('accepted', 'observed') or (
+                stage == 'unknown' and record.get('native_outcome') == 'dispatched'):
             outcome = record['native_outcome']  # losing placement evidence cannot erase a known ACK
         return {'delivery': record['delivery'], 'resource': record['resource'], 'stage': stage,
                 'outcome': outcome, **({'notification': dict(record['notification'])} if 'notification' in record else {})}
 
     @staticmethod
     def retryable(record):
-        return record['stage'] == 'rejected' or (record['stage'] == 'unknown'
-                and record.get('native_outcome') not in ('accepted', 'observed'))
+        return record['stage'] in ('rejected', 'unknown') and record.get('native_outcome') not in ('accepted', 'observed')
+
+    @staticmethod
+    def note_outcome(record, outcome):
+        # Both synchronous replies and asynchronous receipts contribute evidence. Neither a
+        # timeout nor a weaker, late invocation reply may erase a positive native admission.
+        if record.get('native_outcome') == 'observed' or (
+                record.get('native_outcome') == 'accepted' and outcome != 'observed'):
+            return
+        record['native_outcome'] = outcome if outcome in ('accepted', 'observed', 'dispatched', 'rejected') else 'indeterminate'
 
     @staticmethod
     def matches(record, resource):
@@ -118,6 +127,10 @@ class SendQueue:
         return True
 
     def update(self, record, stage, error=None):
+        if stage in ('inserted', 'read', 'completed', 'handled', 'supplied'):
+            self.note_outcome(record, 'observed')
+        elif stage in ('admitted', 'accepted', 'queued'):
+            self.note_outcome(record, 'accepted')
         if record['stage'] in ('inserted', 'read', 'completed', 'handled', 'supplied'):
             return
         if stage in ('recorded', 'dispatched') and record['stage'] in ('unknown', 'admitted', 'accepted', 'queued', 'rejected'):

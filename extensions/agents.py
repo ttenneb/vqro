@@ -798,7 +798,7 @@ class Agents:
                                 ("configure", self.configure, 'Change a declared agent setting (args: resource, id, value; inspect agents.config first). Example: {"resource":"r2","id":"model","value":"p/b"}'),
                                 ("command", self.command, "Run an agent command (args: name, text?)"),
                                 ("send", self.send, 'Send literal data in a declared delivery mode (args: resource, mode?, text?, delivery?; delivery looks up an existing send, never resends; omitted mode opens chooser; inspect caps first). Example: {"resource":"r2","mode":"start","text":"Hello"}'),
-                                ("delivery_status", self.delivery_status, "Read retained delivery status without sending (args: resource, delivery); unknown never proves not delivered"),
+                                ("delivery_status", self.delivery_status, "Read your own retained delivery status, or any as workspace owner, without sending (args: resource, delivery); unknown never proves not delivered"),
                                 ("compose", self.compose, "Queue a message-box submission; delivery evidence arrives separately"),
                                 ("send_queue", self.show_send_queue, "Show retained message submissions and their current outcomes"),
                                 ("send_retry", self.send_retry, "Explicitly send retained text again (a new delivery)"),
@@ -2006,15 +2006,29 @@ class Agents:
             return {'outcome': 'failed', 'kind': str(getattr(error, 'kind', 'internal'))[:64]}
         return None
 
-    def delivery_status(self, args):
-        # This is an exact historical resource/delivery lookup, not a rebinding to the current pane.
-        # The bounded live ledger is also reconciled by the ordinary receipt observer. No new store or replay.
+    def submitting_principal(self):
+        principal = (self.ext.caller() or {}).get('principal')
+        return principal if isinstance(principal, str) and principal not in ('', 'undeclared', 'owner-unset') else None
+
+    def retained_delivery(self, args):
+        """Caller holds self.lock. UUID knowledge is not authority to inspect another submitter's send."""
         rid = args.get('resource') or context_fields(args).get('resource')
         delivery = args.get('delivery')
         if not isinstance(rid, str) or not isinstance(delivery, str):
             raise VqroError('delivery status requires resource and delivery ids', 'invalid')
+        record = self.send_queue.get(rid, delivery)
+        principal = self.submitting_principal()
+        if principal is None or (principal != record.get('principal') and principal != self.ext.owner()):
+            # Same response as an absent/pruned id: disclose neither the other caller nor its outcome.
+            raise VqroError('delivery status is unknown or no longer retained; do not resend blindly', 'not_found',
+                            data={'outcome': 'indeterminate'})
+        return record
+
+    def delivery_status(self, args):
+        # Exact historical resource/delivery lookup, not rebinding to the current pane. The
+        # ordinary receipt observer reconciles this bounded live ledger; no new store or replay.
         with self.lock:
-            return self.send_queue.status(self.send_queue.get(rid, delivery))
+            return self.send_queue.status(self.retained_delivery(args))
 
     def send_failure(self, record, error):
         data = error.data or {}
@@ -2030,7 +2044,7 @@ class Agents:
             queued = self.send_queue.records.get(timing.delivery)
             notify = queued is None
             if queued is None:
-                queued = self.send_queue.admit(r, text, 'auto')
+                queued = self.send_queue.admit(r, text, 'auto', principal=self.submitting_principal())
                 timing.delivery = queued['delivery']
             if not self.send_queue.matches(queued, r):
                 raise VqroError('not sent: the agent changed', 'stale')
@@ -2061,7 +2075,7 @@ class Agents:
                                   "no runtime acknowledgement" if outcome == "dispatched" else "")
         evidence = mode_evidence(mode, self.modes(r)[mode], stage)
         with timing.held(self.lock):
-            queued['native_outcome'] = outcome if outcome in ('accepted', 'observed', 'dispatched', 'rejected') else 'indeterminate'
+            self.send_queue.note_outcome(queued, outcome)
             self.send_queue.update(queued, stage or ('admitted' if outcome in ('accepted', 'observed') else
                                    'rejected' if outcome == 'rejected' else
                                    'dispatched' if outcome == 'dispatched' else 'unknown'))
@@ -2133,7 +2147,8 @@ class Agents:
                 r = self.agent(args, inspect=True)
             with timing.held(self.lock):
                 target = args.get('_input_panel') or context_fields(args).get('view') or view(r['id'])
-                record = self.send_queue.admit(r, args.get('text'), args.get('mode'), panel=target)
+                record = self.send_queue.admit(r, args.get('text'), args.get('mode'), panel=target,
+                                              principal=self.submitting_principal())
                 for rid in self.send_queue.pruned_resources:
                     if rid != r['id'] and rid in self.ext.resources:
                         self.publish_panel(self.ext.resources[rid])
@@ -2157,7 +2172,7 @@ class Agents:
                 with self.lock:
                     outcome = result.get('outcome')
                     if outcome in ('accepted', 'observed', 'dispatched', 'rejected'):
-                        record['native_outcome'] = outcome
+                        self.send_queue.note_outcome(record, outcome)
                     if result.get('client', {}).get('popup'):
                         self.send_queue.update(record, 'choosing')
                         # Existing chooser is rewritten to settle this same entry, not create an untracked send.
@@ -2218,7 +2233,7 @@ class Agents:
 
     def queued_submission(self, args):
         with self.lock:
-            record = self.send_queue.get(args.get('resource'), args.get('delivery'))
+            record = self.retained_delivery(args)
         try:
             r = self.agent(args, inspect=True)
         except VqroError as error:
@@ -2254,7 +2269,7 @@ class Agents:
 
     def send_retry(self, args):
         with self.lock:
-            record = self.send_queue.get(args.get('resource'), args.get('delivery'))
+            record = self.retained_delivery(args)
             if not self.send_queue.retryable(record):
                 return self.send_queue.status(record)
         self.ext.fresh()

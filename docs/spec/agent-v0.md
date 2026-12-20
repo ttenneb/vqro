@@ -694,6 +694,9 @@ the requests the runtime stops waiting on. Interrupting an idle endpoint is a no
   receipts per endpoint through journal pruning; absence is `unknown`, never "not delivered".
   At the bundled extension command layer, `agents.delivery_status {resource,delivery}` reads the existing
   bounded live submission ledger, including literal `agents.send` calls, without another native send.
+  The command and retained-entry actions are scoped to the core-authenticated submitting principal or the
+  current workspace owner; a different/unknown principal receives the same unknown error as a missing id.
+  Retained positive admission includes asynchronously observed native receipts, not just invocation replies.
   Repeating `agents.send`/`agents.compose` with that `delivery` is a status lookup, not a resend; unknown or
   expired ids never admit input. This is not an adapter-wide exactly-once guarantee or new persistence.
   Post-send UI notification/publication failures are separate reporting failures, never grounds to report
