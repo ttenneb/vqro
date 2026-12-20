@@ -248,6 +248,80 @@ class PiContinuityPipelineTests(unittest.TestCase):
         self.assertEqual(sum(name == 'fake.launch' for name,_ in self.ext.calls),1)
         self.assertFalse(any(k.startswith('launch-lineage/') for k in self.coordination.engine.store.view()))
 
+    def test_uncertain_binding_is_not_dispatched_again_by_either_finish_or_fresh_launcher(self):
+        for route in ('host', 'reservation', 'fresh-reservation'):
+            with self.subTest(route=route):
+                self.setUp()
+                apply, invoke = self.ext.apply, self.ext.invoke
+                attempts = []
+                def lost_attest(name, args):
+                    answer = invoke(name, args)
+                    if name == 'coordination.notice.restart.attest':
+                        raise VqroError('active lineage reply lost', 'indeterminate')
+                    return answer
+                def lost_binding(ops, note, **kwargs):
+                    if note == 'pi: exact-session restart in original pane':
+                        attempts.append(copy.deepcopy(ops))
+                        if len(attempts) == 1:
+                            raise VqroError('binding outcome unknown', 'timeout')
+                    return apply(ops, note, **kwargs)
+                self.ext.invoke, self.ext.apply = lost_attest, lost_binding
+                first = self.execute(self.prepare()['ticket'])
+                self.assertTrue(first['binding_attempted'])
+                self.assertFalse(first['bound'])
+                if route == 'fresh-reservation':
+                    self.flow = PiRestarts(self.pi)
+                selected = ({'host':first['finish_host']} if route == 'host'
+                            else {'reservation':first['finish_reservation']})
+                self.flow.finish(selected)
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(self.ext.value('view/pane')['resource'], 'r1')
+                self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
+
+    def test_lost_presentation_claim_reply_never_dispatches_the_binding(self):
+        call, apply = self.ext.call, self.ext.apply
+        attempts = []
+        def lose_claim(method, args):
+            answer = call(method, args)
+            if method == 'operational.apply' and args.get('note') == 'pi: claim exact restart presentation dispatch':
+                raise VqroError('presentation claim reply lost', 'timeout')
+            return answer
+        def binding(ops, note, **kwargs):
+            if note == 'pi: exact-session restart in original pane':
+                attempts.append(copy.deepcopy(ops))
+            return apply(ops, note, **kwargs)
+        self.ext.call, self.ext.apply = lose_claim, binding
+        first = self.execute(self.prepare()['ticket'])
+        self.assertEqual(len(attempts), 0)
+        self.flow = PiRestarts(self.pi)
+        self.flow.finish({'reservation':first['notices']['reservation']})
+        self.assertEqual(len(attempts), 0)
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'r1')
+        self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
+
+    def test_busy_reservation_finish_keeps_ui_recovery_until_idle(self):
+        from agent_restart import AgentRestarts
+        self.delayed = True
+        first = self.execute(self.prepare()['ticket'])
+        agents = AgentRestarts(self.ext, asynchronous=False)
+        row = dict(first, view='pane', label='r1', inbox={'source':'r1'})
+        agents.jobs['busy-job'] = {'job':'busy-job','state':'confirmed',
+            'owner':copy.deepcopy(self.ext.entries['doc/principals/owner']),'agents':[row]}
+        call = self.ext.call
+        def finish(method, args):
+            if method == 'command.invoke' and args['name'] == 'pi.restart.finish':
+                return self.flow.finish(args['args'])
+            return call(method, args)
+        self.ext.call = finish
+        self.ext.resources['r2']['data']['agent']['state'] = 'running'
+        agents.finish({'job':'busy-job','resource':'r1'})
+        self.assertEqual(row['state'], 'pending')
+        self.assertTrue(row.get('finish_host') or row.get('finish_reservation'))
+        self.ext.resources['r2']['data']['agent']['state'] = 'idle'
+        agents.finish({'job':'busy-job','resource':'r1'})
+        self.assertTrue(row['bound'])
+        self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
+
     def test_rejected_stop_cancels_exact_hold_without_changing_original_relation(self):
         original = self.ext.call
         def refused(method,args):
