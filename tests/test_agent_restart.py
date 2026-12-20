@@ -502,6 +502,26 @@ class Bulk(unittest.TestCase):
         self.assertNotIn('finish_host', row)
         self.assertEqual(continuation.call_count, 1)
 
+    def test_final_result_replaces_the_old_panes_live_finish_action(self):
+        for terminal in (True, False):
+            with self.subTest(terminal=terminal):
+                self.setUp()
+                plan = self.flow.prepare({'resource': 'r1'})
+                row = self.flow.jobs[plan['job']]['agents'][0]
+                row.update(state='pending', finish_host='observed-host')
+                self.flow.report({'job': plan['job']})
+                self.assertIn('Finish restart', str(self.ext.live[row['view']]))
+                row.pop('finish_host')
+                row.update(state='failed', resumed=True, bound=False, binding_attempted=not terminal)
+                if terminal:
+                    row.update(startup_terminal=True, final_message='The replacement stopped.',
+                               next_step='Use Restore to reopen the saved conversation.')
+                self.flow.report({'job': plan['job']})
+                panel = self.ext.live[row['view']]
+                self.assertFalse(any(item.get('command') == 'agents.restart.finish' for item in panel['items']))
+                self.assertIn('saved conversation' if terminal else 'unconfirmed', str(panel))
+                self.assertNotIn('agents.restart.finish', str(self.flow.pending_panel('r1')))
+
     def test_pending_report_is_short_and_details_keep_diagnostics(self):
         plan = self.flow.prepare({'resource': 'r1'})
         row = self.flow.jobs[plan['job']]['agents'][0]
