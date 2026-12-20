@@ -112,7 +112,9 @@ class AdmissionLeases:
                 if not self.rows:self.monitor_started=False; return
             try:
                 clients=self.ext.vqro.call('client.list',{}).get('clients')
-                if isinstance(clients,list):self.reap(alive_authors={row.get('author') for row in clients})
+                # `author` is a display label; only core's actual_author identifies a connection.
+                if isinstance(clients,list) and all(isinstance(row,dict) and isinstance(row.get('actual_author'),str) for row in clients):
+                    self.reap(alive_authors={row['actual_author'] for row in clients})
             except Exception:
                 pass  # independent bounded deadline timers still release every holder
             time.sleep(1)

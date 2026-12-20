@@ -182,6 +182,18 @@ class Admission(unittest.TestCase):
         self.assertEqual(outcome['outcome'],'rejected'); self.assertIsNone(native)
         self.assertEqual(sum(method=='resource.invoke' for method,_ in ext.vqro.calls),before)
 
+    def test_cleanup_uses_core_actual_connection_id_not_the_display_author(self):
+        from unittest.mock import patch
+        lease=self.enter(); call=self.ext.call
+        def clients(method,args):
+            if method=='client.list':return {'clients':[{'author':'arbitrary display name','actual_author':'client:coord'}]}
+            return call(method,args)
+        with patch.object(self.ext,'call',side_effect=clients),patch('agent_restart_admission.time.sleep',side_effect=RuntimeError('one cycle complete')):
+            with self.assertRaisesRegex(RuntimeError,'one cycle complete'):self.flow.leases.monitor()
+        self.assertEqual(self.flow.in_flight,{'old':1})
+        self.assertFalse(self.flow.leases.unknown)
+        self.assertTrue(self.flow.leases.leave(lease['lease'],'client:coord')['released'])
+
     def test_lease_cannot_be_released_by_another_holder(self):
         lease=self.enter(); self.caller('client:other')
         with self.assertRaises(VqroError):self.flow.admission({'action':'leave','resource':'old','lease':lease['lease']})
