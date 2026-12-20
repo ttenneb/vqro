@@ -120,6 +120,28 @@ class PlacementTests(unittest.TestCase):
         saved['placement']['path'].append(9)
         self.assertEqual(args['placement']['path'], [1])
 
+    def test_if_unplaced_refuses_a_concurrent_other_layout_write_without_retry(self):
+        self.core.apply([{'op':'set','key':'view/new','value':{'kind':'panel'}},
+                         {'op':'set','key':'layout/other','value':{'tabs':[]}}], 'fixture')
+        module=load(self.core,'tabs')['tabs']; apply=self.core.apply
+        before=copy.deepcopy(self.core.entries['layout/main']); raced=[]
+        def race(ops,note,**kwargs):
+            if not raced:
+                raced.append(True)
+                apply([{'op':'set','key':'layout/other','value':{'tabs':[{'title':'human','node':{'view':'new'}}]}}], 'human placement')
+            return apply(ops,note,**kwargs)
+        with mock.patch.object(self.core,'apply',side_effect=race),self.assertRaises(VqroError):
+            module['show_unplaced']({'view':'new'})
+        self.assertEqual(self.core.entries['layout/main'],before)
+        self.assertEqual(self.core.value('layout/other')['tabs'][0]['node'],{'view':'new'})
+        self.assertEqual(raced,[True])
+
+    def test_if_unplaced_reports_an_existing_view_in_any_layout_without_writing(self):
+        module=load(self.core,'tabs')['tabs']; before=copy.deepcopy(self.core.entries)
+        result=module['show_unplaced']({'view':'old'})
+        self.assertEqual(result['placement'],'already placed')
+        self.assertEqual(self.core.entries,before)
+
     def test_tabs_open_and_panes_split_use_one_placement_writer(self):
         modules = load(self.core, 'tabs', 'panes')
         result = modules['tabs']['open_tab'](self.args)

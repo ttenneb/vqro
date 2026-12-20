@@ -20,6 +20,15 @@ def event(seq, value):
 
 
 class ApplyDurability(unittest.TestCase):
+    def test_apply_passes_read_only_version_preconditions_to_the_same_transaction(self):
+        from types import SimpleNamespace
+        ext=Extension.__new__(Extension); calls=[]
+        ext.vqro=SimpleNamespace(call=lambda method,params:calls.append((method,params)) or {'txn':1})
+        fences=[{'key':'layout/other','expect':4}]
+        ext.apply([{'op':'set','key':'layout/main','value':{'tabs':[]}}],'guarded',preconditions=fences)
+        self.assertEqual(calls[0][1]['preconditions'],fences)
+        self.assertEqual(len(calls),1)
+
     def test_apply_passes_optional_durability_without_changing_the_default(self):
         from types import SimpleNamespace
         ext = Extension.__new__(Extension)

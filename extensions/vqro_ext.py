@@ -833,11 +833,13 @@ class Extension:
 
     # -- workspace helpers --------------------------------------------------------------------
 
-    def apply(self, ops, note, *, durability=None):
-        """Apply a transaction; optional durability is passed through, never guessed by the SDK."""
+    def apply(self, ops, note, *, durability=None, preconditions=None):
+        """Apply one transaction with optional durability and read-only version fences."""
         params = {"ops": ops, "note": note}
         if durability is not None:
             params["durability"] = durability
+        if preconditions is not None:
+            params['preconditions']=preconditions
         return self.vqro.call("workspace.apply", params)
 
     def fresh(self):

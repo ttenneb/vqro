@@ -36,7 +36,9 @@ class Core:
     invocation_layout = vqro_ext.Extension.invocation_layout
     context_layout = vqro_ext.Extension.context_layout
 
-    def apply(self, ops, note, *, durability=None):
+    def apply(self, ops, note, *, durability=None, preconditions=None):
+        for fence in preconditions or []:
+            if self.version(fence['key'])!=fence['expect']:raise VqroError('precondition changed','conflict')
         candidate = copy.deepcopy(self.entries)
         for op in ops:
             if op.get("expect") is not None and op["expect"] != candidate.get(op["key"], {}).get("version", 0):

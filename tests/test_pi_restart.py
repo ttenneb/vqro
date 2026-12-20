@@ -106,25 +106,43 @@ class Restart(unittest.TestCase):
         self.ext.entries['layout/main']['value']={'tabs':[]}
         invoke=self.ext.invoke
         def show(name,args):
-            if name=='tabs.show':
+            if name=='tabs.show_unplaced':
                 self.assertEqual(self.ext.value('view/pane')['resource'],'new')
                 self.ext.calls.append((name,copy.deepcopy(args)))
-                return {'view':'pane','client':{'layout':'main'}}
+                return {'view':'pane','placement':'opened','client':{'layout':'main'}}
             return invoke(name,args)
         self.ext.invoke=show
         plan=self.prepare()
         self.assertTrue(plan['open_pane'])
-        self.assertFalse(any(method=='tabs.show' for method,_ in self.ext.calls))
+        self.assertFalse(any(method=='tabs.show_unplaced' for method,_ in self.ext.calls))
         result=self.execute(plan['ticket'])
         self.assertEqual(result['pane_placement'],'opened')
-        self.assertEqual(sum(method=='tabs.show' for method,_ in self.ext.calls),1)
+        self.assertEqual(sum(method=='tabs.show_unplaced' for method,_ in self.ext.calls),1)
+
+    def test_old_tabs_or_unconfirmed_placement_never_falls_back_to_unfenced_show(self):
+        for reply in ('missing',{}):
+            with self.subTest(reply=reply):
+                self.setUp(); self.ext.entries['layout/main']['value']={'tabs':[]}
+                invoke=self.ext.invoke
+                def show(name,args):
+                    if name=='tabs.show_unplaced':
+                        self.ext.calls.append((name,copy.deepcopy(args)))
+                        if reply=='missing':raise VqroError('Command absent','not_found')
+                        return reply
+                    return invoke(name,args)
+                self.ext.invoke=show
+                plan=self.prepare(); result=self.execute(plan['ticket'])
+                self.assertTrue(result['resumed']); self.assertTrue(result['bound'])
+                self.assertEqual(result['pane_placement'],'unconfirmed')
+                self.assertFalse(any(method=='tabs.show' for method,_ in self.ext.calls))
+                self.assertEqual(sum(method=='tabs.show_unplaced' for method,_ in self.ext.calls),1)
 
     def test_unplaced_failed_readback_never_opens_a_pane(self):
         self.ext.entries['layout/main']['value']={'tabs':[]}
         self.wrong_readback=True
         plan=self.prepare(); result=self.execute(plan['ticket'])
         self.assertFalse(result['resumed'])
-        self.assertFalse(any(method=='tabs.show' for method,_ in self.ext.calls))
+        self.assertFalse(any(method=='tabs.show_unplaced' for method,_ in self.ext.calls))
 
     def test_unplaced_new_human_placement_is_not_duplicated(self):
         self.ext.entries['layout/main']['value']={'tabs':[]}
@@ -136,7 +154,7 @@ class Restart(unittest.TestCase):
         with patch('pi_restart.launch',side_effect=launch):
             result=self.flow.restart({'ticket':plan['ticket']})
         self.assertEqual(result['pane_placement'],'already placed')
-        self.assertFalse(any(method=='tabs.show' for method,_ in self.ext.calls))
+        self.assertFalse(any(method=='tabs.show_unplaced' for method,_ in self.ext.calls))
 
     def test_prepare_has_no_native_effects_and_preserves_exact_configuration(self):
         plan = self.prepare()
@@ -150,7 +168,7 @@ class Restart(unittest.TestCase):
         self.assertEqual(params['argv'][-6:], ['--session', '/fake/history.jsonl', '--model', 'fake-provider/custom', '--thinking', 'high'])
         self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
         self.assertEqual(self.ext.value('doc/agent-restore/views/pane')['resource'], 'new')
-        self.assertFalse(any(method == 'tabs.show' for method, _ in self.ext.calls))
+        self.assertFalse(any(method == 'tabs.show_unplaced' for method, _ in self.ext.calls))
         stop = next(args for method, args in self.ext.calls if method == 'resource.invoke')
         self.assertEqual(stop['args']['name'], 'vqro-restart-quiesce')
         self.assertNotIn('error_timestamp', json.loads(stop['args']['args']))

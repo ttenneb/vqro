@@ -28,9 +28,20 @@ def focus_view(node, view):
 
 def show(view, title, view_value=None, args=None):
     """Activate an existing view by default; explicit placement uses the common extension choice."""
+    only_unplaced=(args or {}).get('if_unplaced') is True
+    if only_unplaced:
+        if 'placement' in args:raise VqroError('if_unplaced cannot combine with explicit placement.','invalid')
+        ext.fresh()
     if args and 'placement' in args:
         return place(ext, view, title, view_value, args)
     def attempt():
+        preconditions=[]
+        if only_unplaced:
+            layouts={key:row for key,row in ext.entries.items() if key.startswith('layout/')}
+            if any(view in views_in(row['value']) for row in layouts.values()):
+                return {'placement':'already placed'}
+            preconditions=[{'key':key,'expect':row['version']} for key,row in layouts.items()]
+            preconditions.append({'key':'workspace/active','expect':ext.version('workspace/active')})
         ops = []
         selection_only = False
         if view_value is not None and ext.value(f"view/{view}") != view_value:
@@ -55,11 +66,20 @@ def show(view, title, view_value=None, args=None):
             ops.append({"op": "set", "key": key, "value": root, "expect": ver})
         if selection_only:
             return ext.apply(ops, f"tabs: show {view}", durability="deferred")
+        if only_unplaced:
+            return dict(ext.apply(ops,f'tabs: show unplaced {view}',preconditions=preconditions) or {},placement='opened')
         return ext.apply(ops, f"tabs: show {view}")
     # Navigation only: bounded CAS retries recompute from fresh state, never repeat spawn/input.
     # Three attempts proved too little during concurrent layout churn (soak-4).
-    result = ext.retrying(attempt, attempts=8)
+    if only_unplaced:
+        with ext.cache_lock:result=attempt()
+    else:result=ext.retrying(attempt, attempts=8)
     return dict(result or {}, view=view, client={"focus": {"view": view}})
+
+
+@ext.command('tabs.show_unplaced','Show a view only if unplaced, with all observed layout versions fenced and no retry')
+def show_unplaced(args):
+    return show_cmd(dict(args,if_unplaced=True))
 
 
 def title_of(r):

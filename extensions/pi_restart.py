@@ -321,8 +321,10 @@ class PiRestarts:
                 result['pane_placement'] = 'already placed'
             else:
                 result['pane_placement'] = 'unconfirmed'  # never replay an uncertain placement
-                self.ext.invoke('tabs.show',{'view':view,'title':record.get('title') or 'Pi '+resumed['id']})
-                result['pane_placement'] = 'opened'
+                shown=self.ext.invoke('tabs.show_unplaced',{'view':view,'title':record.get('title') or 'Pi '+resumed['id']})
+                if shown.get('placement') not in ('opened','already placed'):
+                    raise VqroError('Placement was not confirmed; inspect the existing bound agent, never replay.','indeterminate')
+                result['pane_placement'] = shown['placement']
 
     def finish(self, args):
         owner = self.owner()

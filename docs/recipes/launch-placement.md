@@ -40,6 +40,14 @@ A still-running program produces both a result notice and a visible warning:
 Unknown execution says it **may** still be running, never that it stopped. A
 failed placement does not claim the old pane was replaced.
 Placement is one durable, undoable transaction. Undo does not undo execution.
+
+`tabs.show_unplaced {view,title?}` is the no-retry option for an already bound view.
+It refreshes once, returns `placement: "already placed"` without a write when the view
+is in any observed layout, otherwise places it with read-only preconditions on **every
+observed layout version** and the shared active-layout entry in the same transaction.
+A concurrent change refuses placement, rather than rebasing or opening another tab.
+It returns `placement: "opened"` only on confirmed apply. Unknown replies or an older
+Tabs extension without this command are not permission to fall back to `tabs.show`.
 Restore repoints the original view in its current positions; it never repeats a
 saved split/tab choice or creates a second agent because placement failed.
 Workspace creation and last-pane recovery create their own initial layout and
