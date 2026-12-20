@@ -18,7 +18,7 @@ async fn status_uses_the_bound_terminal_resource_not_a_live_rebind_notice() {
         json!({"kind":"terminal","available":true,"state":"live"}),
     );
     let screen = paint(&mut app, 40, 12);
-    let row: String = (0..40).map(|x| screen[(x, 2)].symbol()).collect();
+    let row: String = (0..40).map(|x| screen[(x, 1)].symbol()).collect();
     assert!(
         row.contains("unavailable") && !row.contains("running"),
         "{row}"
@@ -206,7 +206,7 @@ async fn every_nonleaf_child_title_is_structural_even_with_one_descendant() {
             json!({"presentation":"stack","id":"outer","title":"Outer","tabs":[{"id":"o","title":"Subtree","node":node}]}),
         );
         paint(&mut app, 80, 30);
-        tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), 5, 2);
+        tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), 5, 1);
         let Some(Overlay::Menu { ctx, .. }) = &app.overlay else {
             panic!("menu")
         };
@@ -233,7 +233,7 @@ async fn status_strips_one_leading_dot_only_and_reserves_narrow_status_space() {
             json!({"kind":"panel","title_right":input,"title_right_style":"warn","items":[]}),
         );
         let screen = paint(&mut app, 50, 12);
-        let row: String = (0..50).map(|x| screen[(x, 2)].symbol()).collect();
+        let row: String = (0..50).map(|x| screen[(x, 1)].symbol()).collect();
         assert!(
             row.split("NAME")
                 .nth(1)
@@ -257,7 +257,7 @@ async fn a_narrow_long_name_preserves_the_fixed_dot_and_textual_status() {
         json!({"kind":"panel","title_right":"1 question","title_right_style":"warn","items":[]}),
     );
     let screen = paint(&mut app, 18, 12);
-    let row: String = (0..18).map(|x| screen[(x, 2)].symbol()).collect();
+    let row: String = (0..18).map(|x| screen[(x, 1)].symbol()).collect();
     assert!(row.contains("●") && row.contains("1 question"), "{row}");
 }
 

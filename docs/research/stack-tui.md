@@ -5,7 +5,7 @@ The Rust client uses the shared `ui_model::stack` allocator, status facts and cl
 ## Mechanism
 
 - Children remain ordinary terminal/panel/subtree renderers. A visible-only buffer paints a logical viewport through `tui::clip_buffer`; no buffer is allocated for the outer virtual extent. Terminal engines visit only intersecting cells.
-- Pinned two-row headings, one plain child title, fixed semantic-colour dot, adjacent whole-row corner handles, expanded-child gaps and overflow-only rail follow `tests/fixtures/client/stack.json`.
+- One pinned heading row (C `heading_rows:1`), with the first child title directly after it, fixed semantic-colour dots, adjacent whole-row corner handles, expanded-child gaps and overflow-only rails follow `tests/fixtures/client/stack.json`.
 - Every control, including nested ordinary tabs and contributions, intersects the ancestor list clip. Body wheel remains child-owned; title/handle/rail and explicit modified wheel navigate the outer list.
 - Resize preview is local. Escape cancels; release performs one version-fenced transaction or one declared resize command, never a write fallback. Outer scrolling does not change logical terminal dimensions.
 - Input state uses layout/container/entry/leaf/view identity, not the visible ordinal or resource. Collapse hides declarations. Declaration removal retires owned input copy-only; restoring a declaration creates a fresh local input incarnation, not an automatic transfer.

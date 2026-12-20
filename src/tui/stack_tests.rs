@@ -30,26 +30,52 @@ fn line(buf: &Buffer, y: u16) -> String {
 }
 
 #[tokio::test]
+async fn stack_full_viewport_heading_vectors_match_c_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!("../../tests/fixtures/client/stack.json")).unwrap();
+    assert_eq!(fixture["heading_rows"], 1);
+    for case in fixture["allocation"].as_array().unwrap().iter().filter(|c| c["viewport_rows"].is_number()) {
+        let mut app = setup();
+        let mut entries = case["entries"].as_array().unwrap().clone();
+        for (index, entry) in entries.iter_mut().enumerate() {
+            entry["id"] = json!(format!("entry-{index}"));
+            entry["title"] = json!(format!("Child {index}"));
+            entry["node"] = json!({"view":"p"});
+        }
+        app.ws.entries.insert("layout/main".into(), json!({"presentation":"stack","id":"helpers","title":"Helpers","tabs":entries}));
+        let buf = paint(&mut app, case["columns"].as_u64().unwrap() as u16, case["viewport_rows"].as_u64().unwrap() as u16 + 1);
+        let stack = &app.hit.stacks[0];
+        assert_eq!(stack.heading.height, 1);
+        assert_eq!(stack.list.y, 1, "{}: no blank row after Helpers", case["name"]);
+        assert_eq!(stack.list.height, case["rows"].as_u64().unwrap() as u16);
+        assert_eq!(stack.entries[0].title.y, 1);
+        assert!(line(&buf, 1).contains("Child 0"));
+        assert_eq!(stack.entries[0].body_rows as u64, case["expected"]["body_rows"][0].as_u64().unwrap());
+        assert_eq!(stack.max_scroll, case["expected"]["max_scroll"].as_u64().unwrap());
+        assert_eq!(stack.rail.width > 0, case["expected"]["overflow"].as_bool().unwrap());
+    }
+}
+
+#[tokio::test]
 async fn stack_real_children_plain_titles_and_adjacent_handle() {
     let mut app = setup();
     let buf = paint(&mut app, 40, 24);
-    assert!(line(&buf, 3).contains("body-p"));
+    assert!(line(&buf, 2).contains("body-p"));
     assert!(
-        line(&buf, 10).contains("body-q"),
+        line(&buf, 9).contains("body-q"),
         "both expanded bodies must render"
     );
-    assert!(line(&buf, 16).contains("Collapsed"));
+    assert!(line(&buf, 15).contains("Collapsed"));
     assert_eq!(
-        buf[(0, 7)].symbol(),
+        buf[(0, 6)].symbol(),
         ratatui::symbols::border::PLAIN.bottom_left
     );
     assert_eq!(
-        buf[(39, 7)].symbol(),
+        buf[(39, 6)].symbol(),
         ratatui::symbols::border::PLAIN.bottom_right
     );
-    assert!(!buf[(6, 2)].modifier.contains(Modifier::BOLD));
+    assert!(!buf[(6, 1)].modifier.contains(Modifier::BOLD));
     assert_eq!(
-        buf[(0, 6)].symbol(),
+        buf[(0, 5)].symbol(),
         " ",
         "last body row is directly above corner row"
     );
@@ -125,13 +151,13 @@ async fn stack_whole_handle_row_hover_and_cancel_have_no_effects() {
         let mut app = setup();
         let before = app.ws.entries["layout/main"].clone();
         paint(&mut app, 40, 24);
-        tests::panel_mouse(&mut app, MouseEventKind::Moved, x, 7);
+        tests::panel_mouse(&mut app, MouseEventKind::Moved, x, 6);
         let buf = paint(&mut app, 40, 24);
-        assert_eq!(buf[(0, 7)].fg, Palette::default().accent);
-        assert_eq!(line(&buf, 7).chars().position(|c| c == 'd'), Some((40 - "drag to resize".len()) / 2), "hover hint is centred between the corners");
-        tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, 7);
+        assert_eq!(buf[(0, 6)].fg, Palette::default().accent);
+        assert_eq!(line(&buf, 6).chars().position(|c| c == 'd'), Some((40 - "drag to resize".len()) / 2), "hover hint is centred between the corners");
+        tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, 6);
         assert!(app.stack_drag.is_some(), "all handle cells capture, x={x}");
-        tests::panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, 10);
+        tests::panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, 9);
         paint(&mut app, 40, 24);
         assert_eq!(app.hit.stacks[0].entries[0].body_rows, 7);
         assert_eq!(
@@ -186,7 +212,7 @@ async fn stack_mouse_body_wheel_never_bubbles_to_outer_scroll() {
     tests::panel_mouse(&mut app, MouseEventKind::ScrollDown, 10, 4);
     paint(&mut app, 40, 12);
     assert_eq!(app.stacks[&key].scroll, 0);
-    tests::panel_mouse(&mut app, MouseEventKind::ScrollDown, 10, 2);
+    tests::panel_mouse(&mut app, MouseEventKind::ScrollDown, 10, 1);
     paint(&mut app, 40, 12);
     assert_eq!(app.stacks[&key].scroll, 3);
 }
@@ -327,14 +353,14 @@ async fn stack_drag_commits_one_cas_or_one_delegated_effect() {
                 json!({"command":"example.resize"});
         }
         paint(&mut app, 40, 24);
-        tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 20, 7);
-        tests::panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 20, 10);
+        tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 20, 6);
+        tests::panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 20, 9);
         paint(&mut app, 40, 24);
         assert!(
             incoming.try_recv().is_err(),
             "preview is local, with no native or workspace effects"
         );
-        tests::panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 20, 10);
+        tests::panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 20, 9);
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), incoming.recv())
             .await
             .unwrap()
@@ -380,13 +406,13 @@ async fn stack_status_uses_one_dot_and_plain_text() {
         app.ws.entries.get_mut("view/p").unwrap()["title_right"] = json!("● state");
         app.ws.entries.get_mut("view/p").unwrap()["title_right_style"] = json!(role);
         let buf = paint(&mut app, 40, 24);
-        let title = line(&buf, 2);
+        let title = line(&buf, 1);
         assert_eq!(title.matches('●').count(), 1);
         assert_eq!(
-            buf[(3, 2)].fg,
+            buf[(3, 1)].fg,
             Palette::default().style(Some(role)).fg.unwrap()
         );
-        assert_eq!(buf[(5, 2)].fg, Palette::default().text);
-        assert_eq!(buf[(13, 2)].fg, Palette::default().dim);
+        assert_eq!(buf[(5, 1)].fg, Palette::default().text);
+        assert_eq!(buf[(13, 1)].fg, Palette::default().dim);
     }
 }

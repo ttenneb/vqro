@@ -581,7 +581,8 @@ impl App {
                 chain,
                 id,
             );
-            let rows = height.saturating_sub(2);
+            let rows = height.saturating_sub(1);
+            let list_y = y + 1;
             let mut entries = tabs.clone();
             let state = self.stacks.entry(key.clone()).or_default();
             state
@@ -652,10 +653,10 @@ impl App {
                         scroll - allocation.children[i].title,
                     )
                 });
-            let list = visible(x, y + 2, width, rows, clip);
+            let list = visible(x, list_y, width, rows, clip);
             let usable = allocation.width as u16;
             let rail = if allocation.overflow {
-                visible(x + i64::from(width.saturating_sub(1)), y + 2, 1, rows, clip)
+                visible(x + i64::from(width.saturating_sub(1)), list_y, 1, rows, clip)
             } else {
                 Rect::default()
             };
@@ -677,7 +678,7 @@ impl App {
                     .min(u64::from(rows.saturating_sub(1))) as u16;
                 let mark = visible(
                     x + i64::from(width.saturating_sub(1)),
-                    y + 2 + i64::from(thumb),
+                    list_y + i64::from(thumb),
                     1,
                     1,
                     clip,
@@ -698,12 +699,12 @@ impl App {
             };
             for (i, t) in tabs.iter().enumerate() {
                 let entry = t["id"].as_str().unwrap_or("").to_string();
-                let title_y = y + 2 + allocation.children[i].title as i64 - scroll as i64;
+                let title_y = list_y + allocation.children[i].title as i64 - scroll as i64;
                 let title = visible(x, title_y, usable, 1, list);
                 let body_rows = allocation.children[i].body_rows as u16;
                 let handle_y = allocation.children[i]
                     .handle
-                    .map(|row| y + 2 + row as i64 - scroll as i64);
+                    .map(|row| list_y + row as i64 - scroll as i64);
                 let handle = handle_y
                     .map(|hy| visible(x, hy, usable, 1, list))
                     .unwrap_or_default();

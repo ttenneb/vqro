@@ -129,7 +129,7 @@ async fn structural_child_zoom_is_a_picker_and_never_the_first_descendant() {
     let f = fixture();
     let mut app = setup(f["duplicate_inside_entry"]["tree"].clone());
     paint(&mut app, 100, 30);
-    tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 10, 2);
+    tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 10, 1);
     let context = app.ctx_leaf(0);
     assert_eq!(context["occurrence"], Value::Null);
     app.run_command("client.zoom", json!({}), context, None);
@@ -146,7 +146,7 @@ async fn stack_heading_and_child_menu_contexts_are_structural_or_exact_not_guess
     let f = fixture();
     let mut app = setup(f["tree"].clone());
     paint(&mut app, 100, 30);
-    for (y, index) in [(0, 0), (2, 1)] {
+    for (y, index) in [(0, 0), (1, 1)] {
         app.overlay = None;
         tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Right), 10, y);
         let Some(Overlay::Menu { ctx, .. }) = &app.overlay else {
@@ -244,13 +244,14 @@ async fn clipped_detail_send_is_checked_even_when_list_focus_is_active() {
     root["tabs"][0]["size"] = json!({"cells":14});
     let mut app = setup(root);
     app.ws.entries.insert("view/p".into(),json!({"kind":"panel","list_detail":true,"items":[{"id":"owner","text":"Owner","detail_panel":{"items":[{"id":"warning","text":"warning context","style":"warn"},{"type":"composer","id":"draft","text":"Detail target","command":"send","prefill":"keep"}]}}]}));
-    paint(&mut app, 60, 12);
+    // Keep the detail clipped after reclaiming the former blank heading row.
+    paint(&mut app, 60, 11);
     let key = app.leaves[0].clone();
     {
         let state = app.pstate.get_mut(&key).unwrap();
         state.detail_focus = true;
     }
-    paint(&mut app, 60, 12);
+    paint(&mut app, 60, 11);
     let value = app.panel_value(&key);
     let state = app.pstate.get(&key).unwrap();
     let (owner, detail) = panel::selected_detail(&value, state).unwrap();
@@ -607,7 +608,7 @@ async fn virtual_extent_and_local_expansion_do_not_allocate_or_paint_hidden_chil
     let mut b = setup(root);
     paint(&mut a, 80, 44);
     paint(&mut b, 80, 44);
-    assert_eq!(a.hit.stacks[0].max_scroll, 8_388_863 - 41);
+    assert_eq!(a.hit.stacks[0].max_scroll, 8_388_863 - 42);
     assert_eq!(a.hit.panels.len(), 1);
     assert_eq!(a.pstate.len(), 1);
     a.stack_command(
