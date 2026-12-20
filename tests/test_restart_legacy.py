@@ -25,7 +25,7 @@ class LegacyWatch(unittest.TestCase):
         return self.flow.admission({'action':'inspect','resource':'old','reservation':'R'})
 
     def arm(self):
-        return self.flow.admission({'action':'arm','resource':'old','reservation':'R','identity':identity(self.source)})
+        return self.flow.admission({'action':'arm','resource':'old','reservation':'R','identity':identity(self.source),'after_seq':0})
 
     def publication(self,seq,queue=None):
         row=copy.deepcopy(self.source)
@@ -45,6 +45,39 @@ class LegacyWatch(unittest.TestCase):
         self.arm(); self.publication(1,[{'native':'pending'}]); self.publication(1)
         self.assertEqual(self.inspect()['state'],'armed'); self.assertNotIn('old',self.flow.blocked)
         self.publication(2); self.assertEqual(self.inspect()['state'],'observed')
+
+    def test_pi_current_core_baseline_prevents_reusing_a_lagging_agent_publication(self):
+        self.flow.admission({'action':'arm','resource':'old','reservation':'R','identity':identity(self.source),'after_seq':1})
+        self.publication(1); self.assertEqual(self.inspect()['state'],'armed')
+        self.assertNotIn('old',self.flow.blocked)
+        self.publication(2); self.assertEqual(self.inspect()['state'],'observed')
+
+    def test_owned_inflight_input_waits_for_another_boundary_without_a_timer(self):
+        self.arm(); self.flow.in_flight['old']=1; self.publication(1)
+        self.assertIn('old',self.flow.blocked)
+        self.assertEqual(self.inspect()['state'],'armed')
+        self.flow.in_flight.pop('old')
+        self.publication(1); self.assertEqual(self.inspect()['state'],'armed')
+        self.publication(2); self.assertEqual(self.inspect()['state'],'observed')
+
+    def test_undeclared_settlement_data_does_not_supply_a_capability(self):
+        self.source['data']['agent']['caps']={}; self.ext.resources['old']=copy.deepcopy(self.source)
+        self.arm(); self.publication(1)
+        self.assertEqual(self.inspect()['state'],'armed')
+        self.assertNotIn('old',self.flow.blocked)
+
+    def test_gap_after_observation_cannot_reclose_admission_or_reuse_the_proof(self):
+        self.arm(); self.publication(1); self.flow.event('missed',{})
+        from vqro_ext import VqroError
+        with self.assertRaises(VqroError):
+            self.flow.admission({'resource':'old','reservation':'R','event':True})
+        self.assertNotIn('old',self.flow.blocked)
+
+    def test_released_reservation_cannot_be_resurrected_by_a_later_event(self):
+        self.arm(); self.flow.release('old','R'); self.publication(1)
+        self.assertNotIn('old',self.flow.blocked)
+        self.assertNotIn('old',self.flow.reservations)
+        self.assertEqual(self.inspect()['state'],'cancelled')
 
     def test_gap_reconnect_and_identity_change_disarm_instead_of_reusing_evidence(self):
         for change in ('missed','provider','identity','sequence gap'):

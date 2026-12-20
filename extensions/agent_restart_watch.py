@@ -33,13 +33,18 @@ class LegacyWatches:
             raise VqroError('Observation continuity is degraded; native settlement wait cannot be armed.','unavailable')
         if identity(row)!=args.get('identity'):
             raise VqroError('Agent identity changed before arming; nothing stopped.','conflict')
+        after=args.get('after_seq')
+        if type(after) is not int or not 0<=after<2**64:
+            raise VqroError('Exact current-core settlement baseline required.','invalid')
         self.parent.reserve(rid,reservation)
         existing=self.rows.get(rid)
         if existing and existing['reservation']==reservation:
             return self.inspect(args)  # an ACK retry never takes a new snapshot baseline
         seq=(facts(row).get('settled') or {}).get('seq',0)
+        seq=max(seq if type(seq) is int else 0,after)
         self.rows[rid]={'resource':rid,'reservation':reservation,'identity':identity(row),
             'generation':self.generation(row),'core_epoch':self.ext.epoch,'last_seq':seq if type(seq) is int else 0,
+            'settled_supported':(facts(row).get('caps',{}).get('agent.settled') or {}).get('v')==0,
             'state':'armed'}
         # Keep only current reservations; completed watches are not a second history store.
         for old,watch in list(self.rows.items()):
@@ -74,7 +79,11 @@ class LegacyWatches:
             if kind!='resource' or not isinstance(data,dict) or data.get('id')!=rid: continue
             if identity(data)!=watch['identity'] or self.generation(data)!=watch['generation']:
                 self.disarm(watch,'Agent identity or provider generation changed'); continue
-            n=facts(data); event=n.get('settled') or {}; seq=event.get('seq')
+            if not watch['settled_supported']: continue
+            n=facts(data)
+            if (n.get('caps',{}).get('agent.settled') or {}).get('v')!=0:
+                self.disarm(watch,'Native settlement capability changed'); continue
+            event=n.get('settled') or {}; seq=event.get('seq')
             if watch['state']=='observed':
                 if seq!=watch['settlement']['seq'] or not idle(data):
                     self.disarm(watch,'Activity changed after the settlement')

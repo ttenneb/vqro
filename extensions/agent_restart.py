@@ -337,6 +337,9 @@ class AgentRestarts:
             if self.block_owners.get(rid) == reservation:
                 self.block_owners.pop(rid)
                 self.blocked.discard(rid)
+            watch=self.legacy.rows.get(rid)
+            if owned and watch and watch['reservation']==reservation and watch['state'] not in ('consumed','disarmed'):
+                watch.update(state='cancelled',reason='Restart reservation was released; no later event may re-arm it.')
             return owned
 
     def admission(self, args):

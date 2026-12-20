@@ -171,18 +171,27 @@ class PiRestarts:
         return plan, source
 
     def arm(self,args):
+        if set(args)!={'ticket'}: raise VqroError('Arming accepts only its prepared ticket.','invalid')
         self.owner()
         plan,source=self.current(args.get('ticket'))
         if plan['path']!=LEGACY_PATH: return {'state':'not needed'}
+        seq=(facts(source).get('settled') or {}).get('seq',0)
         answer=self.ext.invoke('agents.restart.admission',{'action':'arm','resource':source['id'],
-            'reservation':plan['reservation'],'identity':plan['source']})
+            'reservation':plan['reservation'],'identity':plan['source'],'after_seq':seq if type(seq) is int else 0})
         with self.lock:
-            if self.tickets.get(args['ticket'],{}).get('state')!='prepared':
-                raise VqroError('Restart was cancelled while arming; nothing stopped.','conflict')
-            self.tickets[args['ticket']]['legacy_armed']=True
+            cancelled=self.tickets.get(args['ticket'],{}).get('state')!='prepared'
+            safe_release=self.sources.get(source['id'])!=args['ticket']
+            if not cancelled:self.tickets[args['ticket']]['legacy_armed']=True
+        if cancelled:
+            # Cancellation (or positive completed exit) already released Pi's exact
+            # source. Never release while an attempted/uncertain source still owns it.
+            if safe_release:
+                self.ext.invoke('agents.restart.admission',{'action':'release','resource':source['id'],'reservation':plan['reservation']})
+            raise VqroError('Restart was cancelled while arming; no new stop dispatched.','conflict')
         return answer
 
     def confirm_idle(self,args):
+        if set(args)!={'ticket'}: raise VqroError('Human confirmation accepts only this prepared agent ticket.','invalid')
         owner=self.owner()  # never the waiting worker's standing identity
         plan,source=self.current(args.get('ticket'))
         if plan['path']!=LEGACY_PATH or not idle(source):
@@ -201,7 +210,7 @@ class PiRestarts:
         if plan.get('authorization',{}).get('kind')=='human_confirmation': return plan['authorization']
         if not plan.get('legacy_armed'): return None
         watch=self.ext.invoke('agents.restart.admission',{'action':'inspect','resource':plan['source']['id'],'reservation':plan['reservation']})
-        if watch['state']=='disarmed': raise VqroError(watch['reason'],'conflict')
+        if watch['state'] in ('disarmed','cancelled'): raise VqroError(watch['reason'],'conflict')
         if watch['state']!='observed': return None
         return {'kind':'native_settlement','settlement':watch['settlement'],'resource':plan['source']['id'],
                 'core_epoch':self.ext.epoch,'identity':plan['source']}

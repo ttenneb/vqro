@@ -43,6 +43,22 @@ class LegacyPi(unittest.TestCase):
         self.assertEqual(journal['authorization']['settlement']['seq'],1)
         with self.assertRaises(VqroError):self.execute(plan['ticket'])
 
+    def test_cancellation_during_arm_releases_only_its_known_no_effect_watch(self):
+        plan=self.legacy(); invoke=self.ext.invoke
+        def cancel_after_arm(name,args):
+            answer=invoke(name,args)
+            if name=='agents.restart.admission' and args.get('action')=='arm':
+                self.flow.cancel({'ticket':plan['ticket']})
+            return answer
+        self.ext.invoke=cancel_after_arm
+        with self.assertRaises(VqroError):self.flow.arm({'ticket':plan['ticket']})
+        self.assertNotIn('old',self.agents.reservations)
+        self.assertNotIn('old',self.agents.blocked)
+        self.native['settled']={'seq':1,'run':'run1','session':base.SESSION,'state':'idle','native':'agent_settled'}
+        self.agents.event('resource',copy.deepcopy(self.source))
+        self.assertNotIn('old',self.agents.blocked)
+        self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
+
     def test_only_live_human_confirmation_is_recorded_not_bulk_or_worker_identity(self):
         plan=self.legacy(); self.flow.arm({'ticket':plan['ticket']})
         with self.assertRaises(VqroError):self.flow.restart({'ticket':plan['ticket'],'human_confirmed':True})
