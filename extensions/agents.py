@@ -368,6 +368,9 @@ VIEW_PANE = "doc/agents/view/"  # + rid: standalone presentation preferences (St
 VIEW_PROFILE = "agent-view"
 VIEW_AXES = {"tools": ["summary", "show"], "thinking": ["show", "hide"], "history": ["show", "hide"]}
 VIEW_AXIS_DEFAULTS = {"tools": "summary", "thinking": "hide", "history": "show"}
+PROFILE_ADOPTION_PASSES = 4
+PROFILE_ADOPTION_DOCS = 128
+PROFILE_ADOPTION_BYTES = 128 * 1024
 
 
 def view_axes(view):
@@ -791,7 +794,8 @@ class Agents:
         self.table_pages = {}  # resource -> (stream epoch, shared derived in-pane table cursors)
         self.published = {}  # Only current agents; suppress unchanged derived panel RPCs.
         self.published_aliases = {}
-        self.profile_offers = None  # protected per-record adoption claims, outside workspace Undo
+        self.profile_offers = None  # bounded protected pass claims, outside workspace Undo
+        self.profile_adoption_disabled = self.profile_adoption_noted = False
         self.display = agent_display.Publisher(ext, self.publication_targets, self.publication_changed)
         # Conversations from item streams; a worker attaches, reattaches and republishes (coalesced).
         self.conversations, self.conv_lock, self.conv_event = {}, threading.Lock(), threading.Event()
@@ -1053,12 +1057,35 @@ class Agents:
             except Exception as error:  # report, keep the worker alive
                 print(f"agents: conversation update failed: {error}", file=sys.stderr, flush=True)
 
-    def migrate_view_profiles(self):
-        """Adopt legacy standalone preferences once, in one undoable transaction.
+    def profile_adoption_note(self, reason):
+        if self.profile_adoption_noted:
+            return
+        self.profile_adoption_noted = True
+        text = ('optional view preference adoption limited (' + label(str(reason), 80)
+                + '); remaining legacy preferences use global view defaults until explicitly edited.')
+        try:
+            print('agents: ' + text, file=sys.stderr, flush=True)
+        except Exception:
+            pass
+        try:
+            self.ext.notify(text, 'warn')
+        except Exception:
+            pass  # optional diagnostics must not prevent ordinary agent controls
 
-        Keep every old field. Existing values (including malformed/future records)
-        are never rewritten. No render-time writes and no per-Stack preference copy.
-        """
+    def migrate_view_profiles(self):
+        """Optional, bounded adoption. A failed offer/write never blocks controls."""
+        if self.profile_adoption_disabled:
+            return
+        try:
+            self._adopt_view_profile_passes()
+        except Exception as error:
+            self.profile_adoption_disabled = True
+            self.profile_adoption_note(getattr(error, 'kind', type(error).__name__))
+
+    def _adopt_view_profile_passes(self):
+        # Every pass claims an ordered key range BEFORE its undoable workspace
+        # transaction. A digest records the offered key/version cut; the cursor
+        # prevents Undo/restart/unknown outcomes from replaying that range.
         with self.ext.cache_lock:
             entries = dict(self.ext.entries)
         global_ = entries.get(VIEW_DEFAULTS, {}).get('value')
@@ -1077,7 +1104,8 @@ class Agents:
             fields = own.get('view') if key == VIEW_DEFAULTS else own
             mapped = view_axes(fields if isinstance(fields, dict) else {})
             if mapped:
-                candidates.append((key, entry, mapped))
+                token = ('0:' if key == VIEW_DEFAULTS else '1:') + key
+                candidates.append((token, key, entry, mapped))
         if not candidates:
             return
         if self.profile_offers is None:
@@ -1085,22 +1113,48 @@ class Agents:
             store.register()
             self.profile_offers = store
         offered = self.profile_offers.view()
-        ops, claims = [], []
-        for key, entry, mapped in candidates:
-            claim = 'view-profile-offered/' + key
-            if claim in offered:
+        prefix, frontier, used = 'view-profile-pass/', '', set()
+        for claim, row in offered.items():
+            if claim.startswith(prefix):
+                value = row.get('value')
+                if not isinstance(value, dict) or type(value.get('pass_id')) is not int \
+                        or value['pass_id'] not in range(PROFILE_ADOPTION_PASSES) \
+                        or claim != prefix + str(value['pass_id']) or value.get('state') not in ('offered', 'done') \
+                        or not isinstance(value.get('through'), str):
+                    raise ValueError('invalid profile adoption pass')
+                used.add(value['pass_id'])
+                frontier = max(frontier, value['through'])
+        pending = sorted(item for item in candidates if item[0] > frontier
+                         and 'view-profile-offered/' + item[1] not in offered)
+        for pass_id in range(PROFILE_ADOPTION_PASSES):
+            if pass_id in used or not pending:
                 continue
-            own = entry['value']
-            ops.append({'op': 'set', 'key': key, 'value': {**own, 'values': {**inherited, **mapped}},
-                        'expect': entry['version']})
-            claims.append({'op': 'set', 'key': claim, 'value': {'offered': True}, 'expect': 0})
-        # Claim BEFORE attempting the undoable transaction. A crash/conflict/lost
-        # reply leaves legacy records alone, never an automatic re-adoption. Undo
-        # cannot remove these operational claims, including after extension restart.
-        for start in range(0, len(claims), 64):
-            self.profile_offers.apply(claims[start:start + 64], note='agents: offer standalone profile adoption once')
-        if ops:
-            self.ext.apply(ops, 'agents: adopt standalone presentation profile values')
+            batch, pending = pending[:PROFILE_ADOPTION_DOCS], pending[PROFILE_ADOPTION_DOCS:]
+            ops, size = [], 2
+            for _, key, entry, mapped in batch:
+                op = {'op': 'set', 'key': key, 'value': {**entry['value'], 'values': {**inherited, **mapped}},
+                      'expect': entry['version']}
+                cost = encoded_size(op) + 1
+                if size + cost <= PROFILE_ADOPTION_BYTES:
+                    ops.append(op)
+                    size += cost
+            cut = [(key, entry['version']) for _, key, entry, _ in batch]
+            digest = hashlib.sha256(json.dumps(cut, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+            key = prefix + str(pass_id)
+            value = {'pass_id': pass_id, 'state': 'offered', 'through': batch[-1][0],
+                     'digest': digest, 'covered': len(batch), 'selected': len(ops)}
+            self.profile_offers.apply([{'op': 'set', 'key': key, 'value': value, 'expect': 0}],
+                                      note='agents: offer bounded profile adoption pass')
+            if ops:
+                self.ext.apply(ops, 'agents: adopt standalone presentation profile values')
+            version = self.profile_offers.get(key)['version']
+            self.profile_offers.apply([{'op': 'set', 'key': key, 'value': {**value, 'state': 'done', 'adopted': len(ops)}, 'expect': version}],
+                                      note='agents: bounded profile adoption pass finished')
+            if len(ops) != len(batch):
+                self.profile_adoption_note('bounded pass size')
+        if pending:
+            self.profile_adoption_disabled = True
+            self.profile_adoption_note('bounded pass limit')
 
     def view_of(self, rid):
         defaults = self.ext.value(VIEW_DEFAULTS)
@@ -1119,10 +1173,10 @@ class Agents:
     def presentation_of(self, rid):
         """Fixed declaration defaults; nearest explicit Stack bindings resolve locally."""
         own = self.ext.value(VIEW_PANE + rid)
-        # A legacy record with only System/sender/density preferences does not
-        # declare an own axis profile. Keep inheriting global axes, without
-        # copying them into an otherwise unrelated per-resource record.
-        has_profile = isinstance(own, dict) and ('values' in own or bool(view_axes(own)))
+        # Only a generic values record declares an active own profile. Legacy
+        # records not adopted (or restored by Undo) keep using global defaults;
+        # their old fields stay available for an explicit settings edit.
+        has_profile = isinstance(own, dict) and 'values' in own
         key = VIEW_PANE + rid if has_profile else VIEW_DEFAULTS
         return {"profile": VIEW_PROFILE, "axes": VIEW_AXES, "defaults": dict(VIEW_AXIS_DEFAULTS), "settings": key}
 

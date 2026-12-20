@@ -141,7 +141,11 @@ class FakeCore:
         if method == 'operational.register':
             from coordination_store import MemoryStore
             domain = params['name']
-            self.operational_stores.setdefault(domain, MemoryStore(domain=domain, byte_limit=params.get('bytes', 2 * 1024 * 1024)))
+            budget = params.get('bytes', 2 * 1024 * 1024)
+            # src/operational.rs scales 1024 records per 2 MiB, not a fixed
+            # 1024-record allowance for every requested domain size.
+            records = budget * 1024 // (2 * 1024 * 1024)
+            self.operational_stores.setdefault(domain, MemoryStore(domain=domain, byte_limit=budget, record_limit=records))
             return {}
         if method in ('operational.snapshot', 'operational.apply'):
             domain = params['domain']

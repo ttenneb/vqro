@@ -83,7 +83,9 @@ class ProfileAdoption(unittest.TestCase):
         self.assertEqual(selected['values'], agents.VIEW_AXIS_DEFAULTS, 'no frozen copy masks later global defaults')
 
     def test_unknown_offered_claim_never_replays_workspace_adoption(self):
-        from coordination_store import MemoryStore, StoreError
+        from coordination_store import MemoryStore
+        import contextlib
+        import io
         core = FakeCore()
         key = agents.VIEW_DEFAULTS
         old = {'view': {'tools': 'show'}}
@@ -91,10 +93,14 @@ class ProfileAdoption(unittest.TestCase):
         store = MemoryStore(domain='agents', byte_limit=512 * 1024)
         core.operational_stores['agents'] = store
         store.fault = 'after'
-        with self.assertRaises(StoreError):
-            agents.Agents(core)
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            app = agents.Agents(core)
+            app.migrate_view_profiles()
+        self.assertIn('agents.restart_all', core.handlers, 'optional adoption must not abort startup')
+        self.assertEqual(log.getvalue().count('optional view preference adoption'), 1)
         self.assertEqual(core.value(key), old)
-        self.assertIn('view-profile-offered/' + key, store.snapshot())
+        self.assertEqual(len(store.snapshot()), 1)
+        self.assertEqual(next(iter(store.snapshot().values()))['value']['state'], 'offered')
         agents.Agents(core)
         self.assertEqual(core.value(key), old, 'a lost claim ACK must not replay adoption after restart')
 
@@ -104,11 +110,132 @@ class ProfileAdoption(unittest.TestCase):
             core.entries[agents.VIEW_PANE + 'r' + str(index)] = {'version': 1, 'value': {'thinking': 'hide', 'system': 'hide'}}
         agents.Agents(core)
         claims = [params for method, params in core.calls if method == 'operational.apply']
-        self.assertEqual([len(params['ops']) for params in claims], [64, 64])
+        self.assertEqual([len(params['ops']) for params in claims], [1, 1], 'one pass record, offered then done')
+        self.assertEqual(len(core.operational_stores['agents'].snapshot()), 1)
         migrations = [ops for ops in core.transactions if any(op['key'].startswith(agents.VIEW_PANE) for op in ops)]
         self.assertEqual(len(migrations), 1)
         self.assertEqual(len(migrations[0]), 128)
         self.assertTrue(all(core.value(op['key'])['system'] == 'hide' for op in migrations[0]))
+
+    def test_231_legacy_records_do_not_exhaust_the_real_domain_or_disable_startup(self):
+        core = FakeCore()
+        for index in range(231):
+            core.entries[agents.VIEW_PANE + 'r' + str(index)] = {'version': 1, 'value': {'thinking': 'hide'}}
+        app = agents.Agents(core)
+        store = core.operational_stores['agents']
+        self.assertEqual(store.record_limit, 256, 'real core scales 512 KiB to 256 records')
+        self.assertLessEqual(len(store.snapshot()), 4, 'claims are bounded by passes, not document count')
+        self.assertIn('agents.restart_all', core.handlers)
+        agents.Agents(core)
+        self.assertTrue(all('values' in core.value(agents.VIEW_PANE + 'r' + str(index)) for index in range(231)))
+        self.assertEqual(app.presentation_of('r230')['defaults'], agents.VIEW_AXIS_DEFAULTS)
+
+    def test_excess_records_remain_legacy_on_global_defaults_and_claim_count_stays_bounded(self):
+        import contextlib
+        import io
+        core = FakeCore()
+        core.entries[agents.VIEW_DEFAULTS] = {'version': 1, 'value': {'values': {
+            'tools': 'show', 'thinking': 'show', 'history': 'hide'}}}
+        for index in range(1024):
+            core.entries[agents.VIEW_PANE + 'r' + str(index).zfill(4)] = {'version': 1, 'value': {'thinking': 'hide'}}
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            app = agents.Agents(core)
+            app.migrate_view_profiles()
+        offered = core.operational_stores['agents'].snapshot()
+        self.assertLessEqual(len(offered), 4)
+        self.assertLessEqual(sum('values' in core.value(agents.VIEW_PANE + 'r' + str(index).zfill(4))
+                                 for index in range(1024)), 512)
+        self.assertNotIn('values', core.value(agents.VIEW_PANE + 'r1023'))
+        self.assertEqual(app.presentation_of('r1023')['settings'], agents.VIEW_DEFAULTS)
+        self.assertEqual(log.getvalue().count('optional view preference adoption'), 1)
+        with contextlib.redirect_stderr(io.StringIO()):
+            agents.Agents(core)
+        self.assertEqual(core.operational_stores['agents'].snapshot(), offered)
+        self.assertIn('agents.restart_all', core.handlers)
+
+    def test_any_claim_or_adoption_failure_is_optional_and_reported_once(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from vqro_ext import VqroError
+        for stage in ('operational.register', 'operational.snapshot', 'operational.apply', 'workspace'):
+            for kind in ('quota', 'conflict', 'indeterminate', 'unsupported'):
+                with self.subTest(stage=stage, kind=kind):
+                    core = FakeCore()
+                    key, old = agents.VIEW_DEFAULTS, {'view': {'tools': 'show'}}
+                    core.entries[key] = {'version': 1, 'value': copy.deepcopy(old)}
+                    call, apply = core.call, core.apply
+                    attempts = []
+
+                    def failed_call(method, params):
+                        if method == stage:
+                            attempts.append(method)
+                            raise VqroError('injected optional adoption failure', kind)
+                        return call(method, params)
+
+                    def failed_apply(ops, note, **kwargs):
+                        if stage == 'workspace' and note == 'agents: adopt standalone presentation profile values':
+                            attempts.append(stage)
+                            raise VqroError('injected optional adoption failure', kind)
+                        return apply(ops, note, **kwargs)
+
+                    with mock.patch.object(core, 'call', side_effect=failed_call), \
+                            mock.patch.object(core, 'apply', side_effect=failed_apply), \
+                            contextlib.redirect_stderr(io.StringIO()) as log:
+                        app = agents.Agents(core)
+                        app.migrate_view_profiles()
+                    self.assertEqual(attempts, [stage])
+                    self.assertEqual(log.getvalue().count('optional view preference adoption'), 1)
+                    self.assertEqual(core.value(key), old)
+                    self.assertIn('agents.restart_all', core.handlers)
+                    self.assertIn('settings.page.agents', core.live)
+
+    def test_done_claim_failure_keeps_controls_and_never_replays_after_undo(self):
+        import contextlib
+        import io
+        from unittest import mock
+        from vqro_ext import VqroError
+        core = FakeCore()
+        key, old = agents.VIEW_DEFAULTS, {'view': {'tools': 'show'}}
+        core.entries[key] = {'version': 1, 'value': copy.deepcopy(old)}
+        call = core.call
+
+        def fail_done(method, params):
+            if method == 'operational.apply' and params['ops'][0]['value'].get('state') == 'done':
+                raise VqroError('done claim reply lost', 'indeterminate')
+            return call(method, params)
+
+        with mock.patch.object(core, 'call', side_effect=fail_done), contextlib.redirect_stderr(io.StringIO()):
+            agents.Agents(core)
+        self.assertIn('agents.restart_all', core.handlers)
+        self.assertIn('values', core.value(key), 'workspace adoption was confirmed before done failed')
+        core.apply([{'op': 'set', 'key': key, 'value': old, 'expect': core.version(key)}], 'fixture undo')
+        agents.Agents(core)
+        self.assertEqual(core.value(key), old, 'the offered boundary is enough to suppress replay')
+
+    def test_operational_capability_is_optional_in_the_manifest(self):
+        import json
+        manifest = json.loads((Path(__file__).resolve().parents[1] / 'extensions/manifests/agents.json').read_text())
+        capability = 'ability/vqro.operational-domains@1'
+        self.assertNotIn(capability, [item['cap'] for item in manifest['needs']])
+        self.assertIn(capability, [item['cap'] for item in manifest['works_with']])
+
+    def test_oversized_optional_record_is_left_legacy_without_blocking_controls(self):
+        import contextlib
+        import io
+        core = FakeCore()
+        key = agents.VIEW_PANE + 'r2'
+        old = {'thinking': 'show', 'future': 'x' * (200 * 1024)}
+        core.entries[key] = {'version': 1, 'value': copy.deepcopy(old)}
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            app = agents.Agents(core)
+        self.assertEqual(core.value(key), old)
+        self.assertEqual(app.presentation_of('r2')['settings'], agents.VIEW_DEFAULTS)
+        passes = core.operational_stores['agents'].snapshot()
+        self.assertEqual(len(passes), 1)
+        self.assertEqual(next(iter(passes.values()))['value']['adopted'], 0)
+        self.assertEqual(log.getvalue().count('optional view preference adoption'), 1)
+        self.assertIn('agents.restart_all', core.handlers)
 
     def test_make_defaults_updates_standalone_source_without_writing_explicit_stack_profile(self):
         import test_agent_pane as source

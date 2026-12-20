@@ -8,17 +8,21 @@ locally using the Stack occurrence contract in `../spec/stack-contract.md`.
 - Profile `agent-view`: `tools=summary|show`, `thinking=show|hide`,
   `history=show|hide`; declaration defaults are fixed Summary, Hide, Show.
   Standalone preferences use `doc/agents/view/<resource>.values`, or
-  `doc/settings/agents.values` when no own axis profile exists. One idempotent, undoable
-  adoption transaction adds `values` to legacy preference records before publication,
-  preserving their old fields and effective inherited axes. A legacy own record
-  with no axis preferences keeps selecting the global profile instead: no copy
-  freezes those inherited values or rewrites its unrelated fields. Before an
-  adoption attempt, the existing generic OperationalStore records a
-  per-document offered claim in the protected `agents` domain, outside workspace
-  Undo. Undo restores the old record exactly, and it stays legacy until the user
-  explicitly changes a setting; it is never silently re-adopted, even after restart.
-  A crash, conflict or uncertain claim/adoption also never automatically replays
-  that offered attempt. Reading/rendering never writes settings. Existing
+  `doc/settings/agents.values` when no own axis profile exists. Optional adoption
+  adds `values` while preserving old fields and inherited axes. It has at most
+  **four passes**, each covering at most 128 records and 128 KiB of workspace
+  operations. Global defaults are considered first. Each pass uses ONE protected
+  operational record (`offered`/`done`, pass ID, ordered boundary and key/version
+  digest), independent of the number of documents. The offered boundary is durable
+  BEFORE that pass's undoable workspace transaction. Undo restores records exactly;
+  restart/uncertain results never replay an offered range. Newly introduced legacy
+  keys behind that boundary are conservatively left legacy too.
+  Oversized/excess records and ANY claim/adoption failure leave ordinary controls
+  running; one plain log/notice explains the skipped adoption. Remaining legacy
+  records use global view defaults until the user explicitly edits a setting.
+  No render-time settings writes or per-Stack preference copies occur. Legacy own
+  records with no axis preferences also select global defaults without being
+  copied or rewritten. Existing
   “Make these defaults” updates that ordinary standalone preference source.
   Explicit Stack bindings and settings menus belong to the collections extension. Agent
   settings actions with Stack context (including legacy tab-fallback paths) route
