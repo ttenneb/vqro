@@ -77,6 +77,28 @@ class Admission(unittest.TestCase):
         self.publication(2); self.assertEqual(self.inspect()['state'],'armed')
         self.publication(3); self.assertEqual(self.inspect()['state'],'observed')
 
+    def test_failed_human_close_clears_marker_and_reopens_after_known_reply(self):
+        from unittest.mock import patch
+        for failure in ('timeout','wait failure'):
+            with self.subTest(failure=failure):
+                self.setUp(); self.arm(); self.ext.caller_record['author']='client:coord'
+                self.ext.command_deadline=lambda **_:40
+                with patch('time.monotonic',return_value=10):
+                    lease=self.flow.admission({'action':'enter','resource':'old','lease_ms':30000})
+                self.publication(1); self.ext.command_deadline=lambda **_:11
+                wait={} if failure=='timeout' else {'side_effect':VqroError('wait failed','unavailable')}
+                with patch('time.monotonic',side_effect=[10,12]),patch.object(self.flow.admissions,'wait',**wait):
+                    with self.assertRaises(VqroError):
+                        self.flow.admission({'resource':'old','reservation':'R','human_confirmed':True})
+                with patch('time.monotonic',return_value=12):
+                    left=self.flow.admission({'action':'leave','resource':'old','lease':lease['lease']})
+                self.assertFalse(left['expired']); self.assertFalse(self.flow.in_flight)
+                self.assertFalse(self.flow.leases.rows); self.assertFalse(self.flow.leases.unknown)
+                self.assertFalse(self.inspect().get('closing',False))
+                self.assertNotIn('old',self.flow.blocked)
+                self.assertEqual(self.inspect()['state'],'disarmed')
+                self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.calls))
+
     def test_overlap_reply_during_human_close_never_reopens_its_owned_cut(self):
         from unittest.mock import patch
         self.arm(); lease=self.enter(); self.publication(1)

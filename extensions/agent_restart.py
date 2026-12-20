@@ -392,7 +392,7 @@ class AgentRestarts:
         deadline = self.ext.command_deadline(default_ms=30000) if hasattr(self.ext, 'command_deadline') else None
         deadline = deadline or time.monotonic() + 30
         reservation = args.get('reservation') or uuid.uuid4().hex
-        with self.admissions:
+        with self.admissions,self.human_close_scope(args,rid,reservation):
             self.leases.assert_restart_known(rid)
             if args.get('event') is True or args.get('human_confirmed') is True:
                 watch=self.legacy.inspect(args)
@@ -400,12 +400,13 @@ class AgentRestarts:
                 if not valid:
                     raise VqroError(watch.get('reason','No qualifying restart authorization; nothing stopped.'),'conflict')
             self.block(rid, reservation)
-            if args.get('human_confirmed') is True:self.legacy.rows[rid]['closing']=True
             draining=[row for row in self.leases.rows.values() if row['resource']==rid]
             while self.in_flight.get(rid, 0):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise VqroError('Local input is still settling; restarting admission stays closed, nothing stopped.', 'timeout')
+                    message=('Local input is still settling; human close ended before native stop.' if args.get('human_confirmed') is True
+                             else 'Local input is still settling; restarting admission stays closed, nothing stopped.')
+                    raise VqroError(message,'timeout',data={'outcome':'rejected','sent':False})
                 self.admissions.wait(remaining)
             if any(row.get('completion')=='unreported' for row in draining):
                 self.release(rid,reservation)
@@ -425,8 +426,22 @@ class AgentRestarts:
                     watch.update(kind='human_confirmation',confirmed_seq=(facts(self.ext.resources.get(rid,{})).get('settled') or {}).get('seq'))
                 watch['state']='consumed'
                 self.legacy.validate(watch)
-                watch.pop('closing',None)
         return {'closed': True, 'resource': rid, 'reservation': reservation, **({'settlement':publication} if publication else {})}
+
+    @contextlib.contextmanager
+    def human_close_scope(self,args,rid,reservation):
+        watch=self.legacy.rows.get(rid) if args.get('human_confirmed') is True else None
+        if watch and watch['reservation']!=reservation:watch=None
+        if watch:watch['closing']=True
+        try:yield
+        except BaseException:
+            if watch and watch['state'] not in ('stop_issued','disarmed','cancelled'):
+                self.legacy.disarm(watch,'Human close failed before any stop dispatch; sends reopened')
+            raise
+        finally:
+            if watch:
+                watch.pop('closing',None)
+                if watch['state']=='disarmed':self.wake.set()
 
     def stop_legacy(self,args):
         """Pi's one fixed stop, beside its revocable cut. No caller-selected native payload."""
