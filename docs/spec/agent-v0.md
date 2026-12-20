@@ -812,7 +812,9 @@ A per-viewer credited stream of JSON records (core addition §9.1). P3 confirmed
   The shared Rust producer uses `Coverage::{AllRetained, Tail, StateOnly}` and `set_coverage`; adapters must choose
   honestly rather than rely on its `AllRetained` default after a new epoch.
 - **Private Pi UI retention.** Native status/widget updates replace their natural key; title/editor updates
-  replace their singleton state. Noninteractive `_ui` mirrors have an independent 64-entity / 64-KiB ceiling
+  replace their singleton state. The complete entity ID fits the journal's 128-byte limit; long native keys
+  use fixed-size SHA-256 identifiers in a separate namespace from literal short keys, retaining the canonical
+  key unchanged in the value. Noninteractive `_ui` mirrors have an independent 64-entity / 64-KiB ceiling
   inside the unchanged shared journal bounds. They may evict only each other, never conversation/tool history;
   incoming conversation or native controls reclaim private UI space first. Their publication IDs are not keys
   for new history entries. The legacy Python bridge does not retain these methods as dialog requests.

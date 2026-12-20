@@ -1,6 +1,7 @@
 //! Native dialog routing only. The full request entity lives solely in ItemJournal.
 use std::collections::BTreeMap;
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 use super::admission::Refusal;
 pub const MAX_PENDING:usize=8;
 pub const MAX_REQUEST_BYTES:usize=16*1024;
@@ -25,10 +26,15 @@ impl Requests {
         let method=row["method"].as_str().unwrap_or("");
         if matches!(method,"notify"|"setStatus"|"setWidget"|"setTitle"|"set_editor_text") {
             // Pi's RPC id identifies this publication, not the status/widget it replaces.
-            // Bound natural keys; malformed/unknown keys remain separately bounded observations.
-            let key=match method {"setStatus"=>text(&row["statusKey"],128),"setWidget"=>text(&row["widgetKey"],128),
+            // Bound the COMPLETE journal id, including its prefix. Longer native keys
+            // use a fixed-size digest in a disjoint namespace, never a truncated key.
+            let key=match method {"setStatus"=>row["statusKey"].as_str(),"setWidget"=>row["widgetKey"].as_str(),
                 "setTitle"|"set_editor_text"=>Some(""),_=>None};
-            let id=key.map(|key|format!("ui:{method}:{key}")).unwrap_or(id);
+            let id=key.map(|key|{
+                let prefix=format!("ui:{method}:");
+                if prefix.len()+key.len()<=128 {format!("{prefix}{key}")}
+                else {format!("ui-hash:{method}:{:x}",Sha256::digest(key.as_bytes()))}
+            }).unwrap_or(id);
             return Incoming::Notice {id,value:row.clone()};
         }
         let build=||->Option<(String,Value)> {

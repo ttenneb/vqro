@@ -5,8 +5,10 @@
 Fire-and-forget status/widget/title/editor publications previously minted fresh private `_ui` entities and
 shared the conversation FIFO, eventually pruning every message/tool while idle. Native UI now replaces
 natural keys within a separate 64-entity / 64-KiB budget and cannot evict conversation; conversation/native
-controls reclaim optional UI space first. Shared bounds do not grow. The Python legacy path does not retain
-these methods as requests and has no equivalent item-journal eviction path.
+controls reclaim optional UI space first. Shared bounds do not grow. Review found that a natural key's prefix
+could exceed the journal's complete 128-byte ID limit; longer keys now use fixed-size identifiers in a disjoint
+namespace, with byte-boundary, multibyte and non-aliasing regressions. Canonical native keys stay unchanged.
+The Python legacy path does not retain these methods as requests and has no equivalent item-journal eviction path.
 
 The pane distinguishes a clean current snapshot from complete control inventory. Lost inventory still fences
 native controls but cannot hide exact current delivery placement. Plain omission/update/empty-history notices

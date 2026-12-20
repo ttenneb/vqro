@@ -1150,6 +1150,43 @@ fn relay100_private_ui_replaces_each_native_key_without_crossing_methods(){
 }
 
 #[test]
+fn relay100_private_ui_ids_fit_the_journal_at_byte_boundaries(){
+    for (method,field) in [("setStatus","statusKey"),("setWidget","widgetKey")] {
+        for key in ["a".repeat(115),"a".repeat(116),"a".repeat(128),"a".repeat(129),"a".repeat(1024),
+                    format!("{}a","é".repeat(57)),"é".repeat(58),"é".repeat(64),format!("{}a","é".repeat(64))] {
+            let mut a=make();
+            for revision in 0..2 {
+                let mut row=json!({"type":"extension_ui_request","id":format!("publication-{revision}"),"method":method});
+                row[field]=json!(key);
+                if method=="setStatus" {row["statusText"]=json!(format!("revision {revision}"));}
+                else {row["widgetLines"]=json!([format!("revision {revision}")]);}
+                event(&mut a,row);
+            }
+            let rows=entities(&a,"_ui");
+            assert_eq!(rows.len(),1,"{method}, {} key bytes must replace one retained entity",key.len());
+            assert!(rows[0]["id"].as_str().unwrap().len()<=128);
+            assert_eq!(rows[0]["value"][field],key,"the canonical native key remains unchanged");
+            if method=="setStatus" {assert_eq!(rows[0]["value"]["statusText"],"revision 1");}
+            else {assert_eq!(rows[0]["value"]["widgetLines"],json!(["revision 1"]));}
+        }
+    }
+}
+
+#[test]
+fn relay100_long_ui_keys_do_not_alias_each_other_or_short_digest_lookalikes(){
+    use sha2::{Digest,Sha256};
+    let mut a=make();
+    let first=format!("{}x","a".repeat(127));
+    let second=format!("{}y","a".repeat(127));
+    let lookalike=format!("{:x}",Sha256::digest(first.as_bytes()));
+    for key in [&first,&second,&lookalike] {
+        event(&mut a,json!({"type":"extension_ui_request","id":"publication","method":"setStatus","statusKey":key,"statusText":"private"}));
+    }
+    let rows=entities(&a,"_ui");assert_eq!(rows.len(),3);
+    for key in [first,second,lookalike] {assert!(rows.iter().any(|row|row["value"]["statusKey"]==key));}
+}
+
+#[test]
 fn relay100_private_ui_byte_pressure_cannot_prune_an_already_full_conversation(){
     let mut a=make();
     for _ in 0..20 {message(&mut a,&"x".repeat(24*1024),"stop");}
