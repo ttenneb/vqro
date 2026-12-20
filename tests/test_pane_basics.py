@@ -119,7 +119,7 @@ class PaneBasics(unittest.TestCase):
         self.assertEqual((menus["menu/panes.zoom"]["when"], menus["menu/panes.unzoom"]["when"]), ({"zoomed": False}, {"zoomed": True}))
         order = [v["label"] for v in sorted((v for v in menus.values() if v["where"] == "tab"), key=lambda v: v["order"])]
         self.assertEqual(order, ["Close tab", "Move tab left", "Move tab right", "Move tab to workspace…",
-                                 "Move tab to group…", "New tab in this group", "Close ended tabs"])
+                                 "Move tab to group…", "New tab in this group", "Convert this group to Stack", "Close ended tabs"])
 
     def test_moving_a_whole_tab_pane_removes_that_tab(self):
         self.run_("panes.move", {"to": 1}, path=[1, 1], view="d", tab=1)
