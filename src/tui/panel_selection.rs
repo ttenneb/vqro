@@ -20,7 +20,8 @@ pub struct Line {
 
 impl Text {
     pub fn capture(&mut self, buf: &Buffer, rect: Rect, join: &'static str) {
-        if rect.width == 0 { return; }
+        let rect=rect.intersection(buf.area);
+        if rect.width == 0 || rect.height == 0 { return; }
         let mut cells = Vec::new();
         let mut x = rect.x;
         while x < rect.right() {
@@ -114,7 +115,7 @@ impl Text {
                 if (0..width).any(|dx| sel.contains(Pos { row, col: col + dx })) {
                     for dx in 0..width.min(line.rect.right().saturating_sub(*col)) {
                         // Toggle rather than insert: a keyboard-selected row may already be reversed.
-                        buf[(*col + dx, line.rect.y)].modifier.toggle(Modifier::REVERSED);
+                        if let Some(cell)=buf.cell_mut((*col + dx,line.rect.y)){cell.modifier.toggle(Modifier::REVERSED);}
                     }
                 }
             }

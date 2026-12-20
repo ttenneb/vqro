@@ -2116,13 +2116,19 @@ New row types, components and view kinds are progressive enhancements: every cli
   to delivery claims; a popup-only reply has no fabricated send status. Draft identity includes the detail owner
   and row, independently of which detail is selected: navigating away and back preserves the draft, cursor and
   pending guard, and an offscreen reply settles that same draft. Filtering, folding, page changes and routine
-  content publication do not close a declared input box. Removing its row or view retires its pending identity
-  and retains nonempty draft text as local **Copy-only** recovery, until explicitly removed or the window closes;
-  it is not a durable archive or a resend queue. Report the closure plainly and any pending send outcome as
-  unknown. No old command arguments, selected mode or submit token transfer to another input. A replacement
-  row ID at the closed slot starts empty; reappearance after closure gets a fresh input identity. Ordinary
-  argument/fence revisions of a still-declared same-ID row retain its draft. Nothing is automatically resent;
-  replies from the retired identity cannot clear a replacement draft or apply popup/focus/close hints.
+  content publication do not close a declared input box. The publisher MUST change the composer row ID when
+  its target session/incarnation changes. Routine command/argument fence revisions for the SAME target keep
+  the row ID and the local draft; submission uses the current declaration's arguments, with the publisher's
+  normal identity/admission checks unchanged. A client must not guess target identity from arbitrary arguments.
+  Removing a composer row or its occurrence retires its input identity: preserve a nonempty draft or pending/
+  unconfirmed send copy-only under its old occurrence/detail-owner/row/send identity, and report once that
+  the draft/outcome was retained. Recovery offers explicit local Copy, never automatic send or draft transfer.
+  A newly declared row (including a later same-ID replacement) starts fresh from its own declaration, not the
+  retired draft. Replies may settle the exact retired input, but cannot clear a newer draft or apply popup,
+  focus or close hints. This retention is volatile client-local input state, not a durable archive or native
+  delivery claim; nothing is replayed. Retired recovery is **Copy-only** until explicitly removed or the window
+  closes; no old command arguments, selected mode or submit token transfer to another input. Report pending
+  send outcomes as unknown rather than claiming rejection.
   The Rust TUI puts
   full-width rules above and below the draft: `accent` while editing, `border` otherwise. Draft text uses `text`,
   the placeholder uses `dim`, and a single dim controls line sits below the bottom rule (including Send when

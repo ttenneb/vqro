@@ -366,8 +366,9 @@ impl Engine for Vt100 {
 
     fn draw(&self, buf: &mut Buffer, area: Rect) {
         let screen = self.parser.screen();
-        for row in 0..self.rows().min(area.height) {
-            for col in 0..self.cols().min(area.width) {
+        let visible=area.intersection(buf.area);
+        for row in visible.y.saturating_sub(area.y)..visible.bottom().saturating_sub(area.y).min(self.rows()) {
+            for col in visible.x.saturating_sub(area.x)..visible.right().saturating_sub(area.x).min(self.cols()) {
                 let Some(cell) = screen.cell(row, col) else { continue };
                 if cell.is_wide_continuation() {
                     continue;

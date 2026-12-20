@@ -1,0 +1,386 @@
+//! Real-renderer Stack regressions; no provider or real session is needed.
+use super::*;
+
+fn setup() -> App {
+    let (mut app, _) = tests::app();
+    app.ws.entries.insert(
+        "layout/main".into(),
+        json!({"presentation":"stack","id":"helpers","title":"Helpers","tabs":[
+            {"id":"a","title":"First","size":{"cells":4},"node":{"view":"p"}},
+            {"id":"b","title":"Second","size":{"cells":4},"node":{"view":"q"}},
+            {"id":"c","title":"Collapsed","expanded":false,"node":{"view":"r"}}
+        ]}),
+    );
+    for id in ["p", "q", "r"] {
+        app.ws.entries.insert(
+            format!("view/{id}"),
+            json!({"kind":"panel","items":[{"type":"text","text":format!("body-{id}")}]}),
+        );
+    }
+    app
+}
+fn paint(app: &mut App, width: u16, height: u16) -> Buffer {
+    let mut term =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    term.draw(|frame| app.draw(frame)).unwrap();
+    term.backend().buffer().clone()
+}
+fn line(buf: &Buffer, y: u16) -> String {
+    (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+}
+
+#[tokio::test]
+async fn stack_real_children_plain_titles_and_adjacent_handle() {
+    let mut app = setup();
+    let buf = paint(&mut app, 40, 24);
+    assert!(line(&buf, 3).contains("body-p"));
+    assert!(
+        line(&buf, 10).contains("body-q"),
+        "both expanded bodies must render"
+    );
+    assert!(line(&buf, 16).contains("Collapsed"));
+    assert_eq!(
+        buf[(0, 7)].symbol(),
+        ratatui::symbols::border::PLAIN.bottom_left
+    );
+    assert_eq!(
+        buf[(39, 7)].symbol(),
+        ratatui::symbols::border::PLAIN.bottom_right
+    );
+    assert!(!buf[(6, 2)].modifier.contains(Modifier::BOLD));
+    assert_eq!(
+        buf[(0, 6)].symbol(),
+        " ",
+        "last body row is directly above corner row"
+    );
+}
+
+#[tokio::test]
+async fn stack_collapse_is_not_composer_deletion() {
+    let mut app = setup();
+    app.ws.entries.get_mut("view/p").unwrap()["items"] = json!([{"id":"draft","type":"composer","text":"Message exact target","command":"send.exact","pin":"bottom"}]);
+    app.ws.entries.get_mut("layout/main").unwrap()["tabs"][1]["node"] = json!({"view":"p"});
+    paint(&mut app, 50, 24);
+    assert_eq!(
+        app.leaves.len(),
+        2,
+        "a Stack renders every expanded child, not its active tab"
+    );
+    let first = app.leaves[0].clone();
+    let second = app.leaves[1].clone();
+    assert_ne!(first, second);
+    app.pstate
+        .get_mut(&first)
+        .unwrap()
+        .composers
+        .get_mut("draft")
+        .unwrap()
+        .editor = Editor::new("first draft", None, None);
+    app.pstate
+        .get_mut(&second)
+        .unwrap()
+        .composers
+        .get_mut("draft")
+        .unwrap()
+        .editor = Editor::new("second draft", None, None);
+    app.stack_command(
+        &json!({"action":"collapse","stack_id":"helpers","entry_id":"a"}),
+        &json!({}),
+    );
+    paint(&mut app, 50, 24);
+    assert_eq!(
+        app.pstate[&first].composers["draft"].editor.string(),
+        "first draft"
+    );
+    app.ws.entries.get_mut("layout/main").unwrap()["tabs"]
+        .as_array_mut()
+        .unwrap()
+        .swap(0, 1);
+    paint(&mut app, 50, 24);
+    assert_eq!(app.leaves[0], second, "identity is not the visible ordinal");
+    app.stack_command(
+        &json!({"action":"expand","stack_id":"helpers","entry_id":"a"}),
+        &json!({}),
+    );
+    paint(&mut app, 50, 24);
+    assert_eq!(
+        app.pstate[&first].composers["draft"].editor.string(),
+        "first draft"
+    );
+    assert_eq!(
+        app.pstate[&second].composers["draft"].editor.string(),
+        "second draft"
+    );
+    assert_eq!(app.ctx_leaf(1)["view"], "p");
+    assert_eq!(app.ctx_leaf(1)["stack_entry_id"], "a");
+    assert!(
+        app.ctx_leaf(1).get("tab_path").is_none(),
+        "a Stack is not a real tab group"
+    );
+}
+
+#[tokio::test]
+async fn stack_whole_handle_row_hover_and_cancel_have_no_effects() {
+    for x in [0, 8, 20, 38, 39] {
+        let mut app = setup();
+        let before = app.ws.entries["layout/main"].clone();
+        paint(&mut app, 40, 24);
+        tests::panel_mouse(&mut app, MouseEventKind::Moved, x, 7);
+        let buf = paint(&mut app, 40, 24);
+        assert_eq!(buf[(0, 7)].fg, Palette::default().accent);
+        assert!(line(&buf, 7).contains("drag to resize"));
+        tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, 7);
+        assert!(app.stack_drag.is_some(), "all handle cells capture, x={x}");
+        tests::panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, 10);
+        paint(&mut app, 40, 24);
+        assert_eq!(app.hit.stacks[0].entries[0].body_rows, 7);
+        assert_eq!(
+            app.hit.stacks[0].entries[1].body_rows, 4,
+            "sibling request does not change"
+        );
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        paint(&mut app, 40, 24);
+        assert!(app.stack_drag.is_none());
+        assert_eq!(app.ws.entries["layout/main"], before);
+        assert!(app.command_submissions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn stack_outer_scroll_clips_titles_bodies_and_hits_without_changing_logical_height() {
+    let mut app = setup();
+    paint(&mut app, 40, 12);
+    let key = app.hit.stacks[0].key.clone();
+    let first = app.leaves[0].clone();
+    assert_eq!(app.hit.viewports[&first].logical.height, 4);
+    app.scroll_stack(&key, 3);
+    let buf = paint(&mut app, 40, 12);
+    assert_eq!(app.hit.viewports[&first].logical.height, 4);
+    assert!(!app.hit.viewports[&first].title_visible);
+    assert!(!app.hit.viewports[&first].safe);
+    assert!(app.hit.panels[&first]
+        .rows
+        .iter()
+        .all(|(r, _)| r.y >= 2 && r.bottom() <= 11));
+    assert!(
+        line(&buf, 0).contains("Helpers"),
+        "container heading stays pinned"
+    );
+    assert!(line(&buf, 11).contains("Input paused"));
+    let draft_before = app.command_submissions.len();
+    assert!(!app.stack_input_allowed(&first));
+    assert_eq!(
+        app.command_submissions.len(),
+        draft_before,
+        "revealing never submits"
+    );
+    paint(&mut app, 40, 12);
+    assert!(app.hit.viewports[&first].title_visible);
+}
+
+#[tokio::test]
+async fn stack_mouse_body_wheel_never_bubbles_to_outer_scroll() {
+    let mut app = setup();
+    paint(&mut app, 40, 12);
+    let key = app.hit.stacks[0].key.clone();
+    tests::panel_mouse(&mut app, MouseEventKind::ScrollDown, 10, 4);
+    paint(&mut app, 40, 12);
+    assert_eq!(app.stacks[&key].scroll, 0);
+    tests::panel_mouse(&mut app, MouseEventKind::ScrollDown, 10, 2);
+    paint(&mut app, 40, 12);
+    assert_eq!(app.stacks[&key].scroll, 3);
+}
+
+#[tokio::test]
+async fn stack_oversized_terminal_context_refuses_instead_of_reveal_loop() {
+    let mut app = setup();
+    app.ws.entries.insert(
+        "view/p".into(),
+        json!({"kind":"terminal","resource":"term"}),
+    );
+    app.ws.entries.get_mut("layout/main").unwrap()["tabs"][0]["size"] = json!({"cells":35});
+    paint(&mut app, 40, 30);
+    let key = app.leaves[0].clone();
+    let stack = app.hit.stacks[0].key.clone();
+    assert!(!app.hit.viewports[&key].fits);
+    for _ in 0..2 {
+        assert!(!app.stack_input_allowed(&key));
+        assert_eq!(app.stacks[&stack].scroll, 0);
+        assert!(app.message.starts_with("Cannot fit terminal context"));
+    }
+    app.run_command("client.zoom", json!({}), app.ctx_leaf(0), None);
+    paint(&mut app, 40, 40);
+    assert_eq!(app.leaves[0], key, "zoom keeps the SAME occurrence");
+    assert!(!app.hit.viewports.contains_key(&key));
+}
+
+#[tokio::test]
+async fn stack_profiles_use_one_source_and_occurrence_local_selection() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/client/stack.json")).unwrap();
+    let mut app = setup();
+    let source = fixture["presentation"]["panel"].clone();
+    app.ws.entries.insert("view/p".into(), source.clone());
+    app.ws.entries.get_mut("view/p").unwrap()["kind"] = json!("panel");
+    for (key, value) in fixture["presentation"]["records"].as_object().unwrap() {
+        app.ws.entries.insert(key.clone(), value.clone());
+    }
+    app.ws.entries.insert("layout/main".into(),json!({"split":"h","children":[
+        {"presentation":"stack","id":"A","title":"A","profiles":{"example":"doc/profile/a"},"tabs":[{"id":"same","title":"Same","size":{"cells":20},"node":{"view":"p"}}]},
+        {"presentation":"stack","id":"B","title":"B","profiles":{"example":"doc/profile/b"},"tabs":[{"id":"same","title":"Same","size":{"cells":20},"node":{"view":"p"}}]},
+        {"view":"p"}
+    ]}));
+    paint(&mut app, 240, 30);
+    let a = app.leaves[0].clone();
+    let b = app.leaves[1].clone();
+    assert_ne!(a, b);
+    assert_eq!(app.real_view(&a), "p");
+    assert_eq!(app.real_view(&b), "p");
+    assert_eq!(app.panel_value(&a)["items"][0]["text"], "Full tool output");
+    assert_eq!(app.panel_value(&b)["items"][0]["text"], "Tool summary");
+    assert_eq!(app.panel_value("p")["items"][0]["text"], "Full tool output");
+    assert!(app.panel_value(&a)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["id"] == "thinking"));
+    assert!(!app.panel_value(&b)["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["id"] == "thinking"));
+    assert_eq!(
+        app.panel_value(&a)["items"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["args"],
+        source["items"].as_array().unwrap().last().unwrap()["args"]
+    );
+    assert_eq!(
+        app.panel_source(&a)["items"],
+        source["items"],
+        "source declaration is never narrowed"
+    );
+}
+
+#[tokio::test]
+async fn stack_compact_composer_has_plain_shaded_input_and_tiny_fallback_retains_draft() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/client/stack.json")).unwrap();
+    let mut app = setup();
+    let mut source = fixture["presentation"]["panel"].clone();
+    source["kind"] = json!("panel");
+    source["items"][3]["prefill"] = json!("retained draft");
+    app.ws.entries.insert("view/p".into(), source);
+    app.ws.entries.get_mut("layout/main").unwrap()["tabs"][0]["size"] = json!({"cells":8});
+    let buf = paint(&mut app, 48, 30);
+    let first = app.leaves[0].clone();
+    assert!(
+        app.hit.viewports[&first].safe,
+        "complete compact warning/input context is safe"
+    );
+    assert!((3..11).any(|y| line(&buf, y).contains("retained draft")));
+    assert!(
+        (3..11).all(|y| !line(&buf, y).contains("────")),
+        "compact input does not add nested rules"
+    );
+    assert_eq!(
+        app.pstate[&first].composers["draft"].editor.string(),
+        "retained draft"
+    );
+    app.ws.entries.get_mut("layout/main").unwrap()["tabs"][0]["size"] = json!({"cells":4});
+    let buf = paint(&mut app, 48, 30);
+    assert!((3..7).any(|y| line(&buf, y).contains("Too small")));
+    assert!(!app.hit.viewports[&first].safe);
+    assert_eq!(
+        app.pstate[&first].composers["draft"].editor.string(),
+        "retained draft"
+    );
+    app.composer_command(
+        &json!({"panel":first,"row":"draft","action":"send"}),
+        &json!({}),
+    );
+    assert!(app.command_submissions.is_empty());
+}
+
+#[tokio::test]
+async fn stack_drag_commits_one_cas_or_one_delegated_effect() {
+    for delegated in [false, true] {
+        let (a, b) = tokio::io::duplex(8192);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let (peer, _) = Peer::spawn(ar, aw);
+        let (server, mut incoming) = Peer::spawn(br, bw);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut app = App::new(peer, tx);
+        app.ws = setup().ws;
+        app.ws.versions.insert("layout/main".into(), 7);
+        if delegated {
+            app.ws.entries.get_mut("layout/main").unwrap()["resize"] =
+                json!({"command":"example.resize"});
+        }
+        paint(&mut app, 40, 24);
+        tests::panel_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 20, 7);
+        tests::panel_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 20, 10);
+        paint(&mut app, 40, 24);
+        assert!(
+            incoming.try_recv().is_err(),
+            "preview is local, with no native or workspace effects"
+        );
+        tests::panel_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 20, 10);
+        let event = tokio::time::timeout(std::time::Duration::from_secs(2), incoming.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let Incoming::Request { id, method, params } = event else {
+            panic!("expected resize effect")
+        };
+        if delegated {
+            assert_eq!(method, "command.invoke");
+            assert_eq!(params["name"], "example.resize");
+            assert_eq!(params["args"]["entry_id"], "a");
+            assert_eq!(params["args"]["size"], json!({"cells":7}));
+            assert_eq!(params["args"]["context"]["layout_version"], 7);
+        } else {
+            assert_eq!(method, "workspace.apply");
+            assert_eq!(params["ops"][0]["expect"], 7);
+            assert_eq!(
+                params["ops"][0]["value"]["tabs"][0]["size"],
+                json!({"cells":7})
+            );
+            assert_eq!(
+                params["ops"][0]["value"]["tabs"][1]["size"],
+                json!({"cells":4})
+            );
+        }
+        server.respond(id, Err(crate::rpc::RpcError::new("conflict", "changed")));
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        app.on_msg(reply);
+        assert!(
+            incoming.try_recv().is_err(),
+            "refusal never falls back or retries"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stack_status_uses_one_dot_and_plain_text() {
+    for role in ["accent", "ok", "warn", "error", "dim"] {
+        let mut app = setup();
+        app.ws.entries.get_mut("view/p").unwrap()["title_right"] = json!("● state");
+        app.ws.entries.get_mut("view/p").unwrap()["title_right_style"] = json!(role);
+        let buf = paint(&mut app, 40, 24);
+        let title = line(&buf, 2);
+        assert_eq!(title.matches('●').count(), 1);
+        assert_eq!(
+            buf[(3, 2)].fg,
+            Palette::default().style(Some(role)).fg.unwrap()
+        );
+        assert_eq!(buf[(5, 2)].fg, Palette::default().text);
+        assert_eq!(buf[(13, 2)].fg, Palette::default().dim);
+    }
+}

@@ -27,8 +27,10 @@
 //! data, e.g. a theme preview swatch, and needs the `badge_color` feature.
 
 use std::sync::Arc;
+use std::collections::HashMap;
 
-use ratatui::buffer::Buffer;
+use super::clip_buffer::Buffer;
+use ratatui::buffer::Buffer as NativeBuffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use serde_json::Value;
@@ -39,10 +41,24 @@ use super::theme::{self, Palette};
 // Flattening, selection and `requires` are the renderer-independent model; this module draws it.
 pub use crate::ui_model::panel::*;
 
+const fn supported_features() -> [&'static str; crate::ui_model::panel::SUPPORTED.len()+3] {
+    let base=crate::ui_model::panel::SUPPORTED;
+    let mut features=["";crate::ui_model::panel::SUPPORTED.len()+3];
+    let mut i=0;while i<base.len(){features[i]=base[i];i+=1;}
+    features[i]="layout_stack@1";features[i+1]="adaptive_panel@1";features[i+2]="presentation_profile@1";features
+}
+pub const SUPPORTED:&[&str]=&supported_features();
+
 #[derive(Default)]
 pub struct Hits {
     /// Last rendered viewport, also used to validate a selection before a deferred redraw.
     pub area: Rect,
+    /// Lightweight paint evidence; no historical publication is retained by hit testing.
+    pub revision: u64,
+    pub page: usize,
+    pub input_current: bool,
+    pub row_ids: HashMap<usize,String>,
+    pub detail_owner: Option<String>,
     pub rows: Vec<(Rect, usize)>,
     /// Only actually painted spinner cells; checked after overlays for visibility.
     pub spinners: Vec<(u16, u16)>,
@@ -72,12 +88,49 @@ pub struct Hits {
     pub column_actions: Vec<(Rect, usize, usize)>,
     /// Composer draft rectangles, row indices and first visible visual rows (not rules/controls).
     pub composers: Vec<(Rect, usize, usize)>,
+    /// Full necessary context surfaces, including rules/hints; bool is logical completeness.
+    pub surfaces: Vec<(Rect,usize,bool)>,
     /// Copyable text from the same rendered cells, excluding panel chrome.
     pub text: super::panel_selection::Text,
 }
 
 impl Hits {
-    fn record_spinner(&mut self, buf: &Buffer, clip: Rect, x: u16, y: u16) {
+    pub(super) fn invalidate_input(&mut self){self.input_current=false;if let Some(detail)=self.detail.as_deref_mut(){detail.invalidate_input();}}
+    /// Clip every interactive surface before translating a logical viewport onto the screen.
+    pub(super) fn clip_translate(&mut self, clip:Rect, dx:i64, dy:i64) {
+        fn rect(r:&mut Rect,clip:Rect,dx:i64,dy:i64)->bool {
+            *r=r.intersection(clip);
+            if r.width==0||r.height==0{return false;}
+            r.x=(i64::from(r.x)+dx) as u16;r.y=(i64::from(r.y)+dy) as u16;true
+        }
+        rect(&mut self.area,clip,dx,dy);
+        self.rows.retain_mut(|(r,_)|rect(r,clip,dx,dy));
+        self.expanders.retain_mut(|(r,_)|rect(r,clip,dx,dy));
+        self.pages.retain_mut(|(r,_)|rect(r,clip,dx,dy));
+        self.compact_controls.retain_mut(|(r,_)|rect(r,clip,dx,dy));
+        self.chips.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
+        self.toggles.retain_mut(|(r,_)|rect(r,clip,dx,dy));
+        self.facets.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
+        self.column_sorts.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
+        self.actions.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
+        self.column_actions.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
+        self.composers.retain_mut(|(r,_,_)|rect(r,clip,dx,dy));
+        self.surfaces.retain_mut(|(r,_,complete)|{*complete &= r.intersection(clip)==*r;rect(r,clip,dx,dy)});
+        for r in [&mut self.compact_search,&mut self.sort,&mut self.latest,&mut self.detail_area] {
+            if r.as_mut().is_some_and(|r|!rect(r,clip,dx,dy)){*r=None;}
+        }
+        self.spinners.retain_mut(|(x,y)|{
+            if !clip.contains(ratatui::layout::Position::new(*x,*y)){return false;}
+            *x=(i64::from(*x)+dx) as u16;*y=(i64::from(*y)+dy) as u16;true
+        });
+        self.text.lines.retain_mut(|line|{
+            if !rect(&mut line.rect,clip,dx,dy){return false;}
+            line.cells.retain_mut(|(x,_)|{if *x<clip.x||*x>=clip.right(){return false;}*x=(i64::from(*x)+dx) as u16;true});true
+        });
+        if let Some(detail)=self.detail.as_deref_mut(){detail.clip_translate(clip,dx,dy);}
+        self.row_ids.retain(|i,_|self.rows.iter().any(|(_,row)|row==i)||self.surfaces.iter().any(|(_,row,_)|row==i));
+    }
+    fn record_spinner(&mut self, buf: &NativeBuffer, clip: Rect, x: u16, y: u16) {
         let pos = ratatui::layout::Position::new(x, y);
         if clip.contains(pos) && buf.area.contains(pos) && buf[(x,y)].symbol() == crate::ui_model::spinner::FRAMES[self.spinner_frame] {
             self.spinners.push((x,y));
@@ -89,7 +142,7 @@ impl Hits {
     }
 
     /// Animation-only frame: patch just cells that were actually painted and not covered by an overlay.
-    pub(super) fn paint_spinners(&mut self, buf: &mut Buffer, previous: &str, frame: usize) -> usize {
+    pub(super) fn paint_spinners(&mut self, buf: &mut NativeBuffer, previous: &str, frame: usize) -> usize {
         let mut painted = 0;
         self.spinner_frame = frame;
         for &pos in &self.spinners {
@@ -102,7 +155,7 @@ impl Hits {
         painted
     }
 
-    pub fn spinner_visible(&self, buf: &Buffer, glyph: &str) -> bool {
+    pub fn spinner_visible(&self, buf: &NativeBuffer, glyph: &str) -> bool {
         self.spinners.iter().any(|&pos| buf[pos].symbol() == glyph)
             || self.detail.as_ref().is_some_and(|hits| hits.spinner_visible(buf, glyph))
     }
@@ -192,11 +245,7 @@ fn row_lines(r: &Flat, st: &State, width: u16, icons: &Icons) -> u16 {
         painted = Flat { item: crate::ui_model::spinner::labels(&r.item, 0).into_owned(), ..r.clone() };
         &painted
     } else { r };
-    if kind(&r.item) == "composer" {
-        let draft = st.composers.get(&r.id).map(|c| c.editor.layout(width.saturating_sub(2) as usize).rows.len())
-            .unwrap_or_else(|| crate::ui_model::composer::layout(r.item["prefill"].as_str().unwrap_or(""), 0, width.saturating_sub(2) as usize).rows.len());
-        return crate::ui_model::panel::composer_height_for(&r.item, draft) + 2; // TUI box rules
-    }
+    if kind(&r.item) == "composer" {return composer_surface_height(&r.item,st.composers.get(&r.id),width);}
     if kind(&r.item) == "message" || fold(&r.item).is_some() {
         let total = body_len(r, block_width(r, width));
         let open = unfolded(r, st);
@@ -317,7 +366,12 @@ fn badge_style(b: &Value, pal: &Palette) -> Style {
 }
 
 /// Draw the panel into `area`. Keeps the selection visible and returns hit areas.
-pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>) -> Hits {
+pub fn render(buf: &mut NativeBuffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>) -> Hits {
+    let mut hits=render_clipped(&mut Buffer::borrowed(buf),area,v,st,focused,pal,icons,key_labels);hits.page=st.page;hits.input_current=true;hits
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_clipped(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focused: bool, pal: &Palette, icons: &Icons, key_labels: Option<&str>) -> Hits {
     let mut hits = Hits { area, spinner_frame: st.spinner_frame, ..Default::default() };
     if area.width < 6 || area.height == 0 {
         return hits;
@@ -411,6 +465,7 @@ pub fn render(buf: &mut Buffer, area: Rect, v: &Arc<Value>, st: &mut State, focu
                 let body=Rect{y:detail.y+1,height:detail.height-1,..detail};
                 let mut child=st.detail.take().unwrap_or_default();
                 child.spinner_frame = st.spinner_frame;
+                hits.detail_owner=Some(id.clone());
                 hits.detail=Some(Box::new(render(buf,body,&Arc::new(value),&mut child,focused&&st.detail_focus,pal,icons,key_labels)));
                 st.detail=Some(child);hits.detail_area=Some(detail);
             }else{buf.set_string(detail.x,detail.y,"Select an item for details",pal.style(Some("dim")));}
@@ -522,7 +577,8 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         let wanted: u16 = rows[first_bottom..].iter().fold(1u16, |h, r| h.saturating_add(row_lines(r, st, area.width, icons)));
         let room = area.bottom() - y;
         let composer = rows.iter().enumerate().skip(first_bottom).find(|(_, row)| kind(&row.item) == "composer").map(|(i, _)| i);
-        let minimum = if composer.is_some() { 5 } else { 2 };
+        let compact=composer.is_some_and(|i|rows[i].item["_tui_compact"]==true);
+        let minimum = if compact {3}else if composer.is_some() { 5 } else { 2 };
         bottom_y = area.bottom() - wanted.min((room / 2).max(minimum).min(room));
         // A composer's own top rule separates it from the list; keep the shared
         // separator's cell as breathing room rather than drawing a second rule.
@@ -532,7 +588,7 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
         let mut by = bottom_y + 1;
         for (i, r) in rows.iter().enumerate().skip(first_bottom) {
             // Earlier bottom-pinned statuses may be clipped, never the input's minimum box/controls.
-            let limit = if composer.is_some_and(|c| i < c) { area.bottom().saturating_sub(4) } else { area.bottom() };
+            let limit = if composer.is_some_and(|c| i < c) { area.bottom().saturating_sub(if compact{2}else{4}) } else { area.bottom() };
             let h = row_lines(r, st, area.width, icons).min(limit.saturating_sub(by));
             if h == 0 {
                 if composer.is_some_and(|c| i < c) { continue; }
@@ -542,7 +598,16 @@ fn render_list(buf:&mut Buffer,mut area:Rect,v:&Arc<Value>,st:&mut State,focused
             by += h;
         }
     }
-    let area = Rect { y, height: bottom_y.saturating_sub(y), ..area };
+    let mut area = Rect { y, height: bottom_y.saturating_sub(y), ..area };
+    if v["_tui_compact_panel"]==true {
+        if let (Some(group),Some(tail))=(v["adaptive"]["tail_group"].as_str(),v["adaptive"]["tail_rows"].as_u64()) {
+            if rows[pinned..first_bottom].iter().any(|r|r.item["group"]==group) {
+                let other=rows[pinned..first_bottom].iter().filter(|r|r.item["group"]!=group).fold(0u16,|n,r|n.saturating_add(row_lines(r,st,area.width,icons)));
+                let height=area.height.min(other.saturating_add(tail.min(u16::MAX as u64) as u16));
+                area.y=area.bottom().saturating_sub(height);area.height=height;
+            }
+        }
+    }
     if area.height == 0 {
         return;
     }
@@ -899,6 +964,65 @@ fn composer_of<'a>(st: &'a State, r: &Flat, focused: bool) -> Option<(&'a crate:
     st.composers.get(&r.id).map(|c| (c, focused && st.editing.as_deref() == Some(r.id.as_str())))
 }
 
+pub(super) fn composer_surface_height(item:&Value,composer:Option<&crate::ui_model::composer::Composer>,width:u16)->u16 {
+    if item["_tui_tiny"]==true{return 2;}
+    if item["_tui_compact"]==true{return compact_composer_height(item,composer,width);}
+    let draft=composer.map(|c|c.editor.layout(width.saturating_sub(2) as usize).rows.len()).unwrap_or_else(||crate::ui_model::composer::layout(item["prefill"].as_str().unwrap_or(""),0,width.saturating_sub(2) as usize).rows.len());
+    crate::ui_model::panel::composer_height_for(item,draft)+2
+}
+/// A logically unsafe composer has no editable/submit hit surface; its draft remains client state.
+pub(super) fn pause_input(buf:&mut NativeBuffer,hits:&mut Hits,value:&Arc<Value>,state:&State,pal:&Palette) {
+    let rows=rows(value,state);let mut paused=Vec::new();
+    let surfaces=hits.surfaces.clone();let mut canvas=Buffer::borrowed(buf);
+    for (rect,index,_) in surfaces {if let Some(row)=rows.get(index).filter(|r|kind(&r.item)=="composer") {
+        paused.push(index);let visible=rect.intersection(canvas.area);canvas.set_style(visible,Style::new().bg(pal.surface));
+        for y in visible.y..visible.bottom(){canvas.set_stringn(visible.x,y," ".repeat(visible.width as usize),visible.width as usize,Style::new().bg(pal.surface));}
+        let mut item=row.item.clone();item["_tui_tiny"]=Value::Bool(true);
+        draw_compact_composer(&mut canvas,rect,&item,index,&mut Hits::default(),pal,state.composers.get(&row.id).map(|c|(c,false)));
+        hits.text.lines.retain(|line|line.rect.intersection(rect).height==0);
+    }}
+    hits.rows.retain(|(_,i)|!paused.contains(i));hits.composers.retain(|(_,i,_)|!paused.contains(i));hits.chips.retain(|(_,i,_)|!paused.contains(i));hits.actions.retain(|(_,i,_)|!paused.contains(i));
+    for (_,i,complete) in &mut hits.surfaces{if paused.contains(i){*complete=false;}}
+    if let (Some((_,detail)),Some(child),Some(child_hits))=(selected_detail(value,state),state.detail.as_deref(),hits.detail.as_deref_mut()) {pause_input(&mut canvas,child_hits,&Arc::new(detail),child,pal);}
+}
+
+fn compact_editor_width(width:u16)->u16 {width.saturating_sub(17).max(1)}
+fn compact_composer_height(item:&Value,composer:Option<&crate::ui_model::composer::Composer>,width:u16)->u16 {
+    if item["_tui_tiny"]==true{return 2;}
+    let rows=composer.map(|c|c.editor.layout(compact_editor_width(width) as usize).rows.len()).unwrap_or(1);
+    (rows.clamp(2,3) as u16)+u16::from(composer.is_some_and(|c|c.status().is_some()))
+}
+fn draw_compact_composer(buf:&mut Buffer,row:Rect,item:&Value,index:usize,hits:&mut Hits,pal:&Palette,comp:Option<(&crate::ui_model::composer::Composer,bool)>) {
+    let fresh;let (c,editing)=match comp{Some(c)=>c,None=>{fresh=crate::ui_model::composer::Composer::new(item);(&fresh,false)}};
+    if row.height==0{return;}
+    if item["_tui_tiny"]==true {
+        let hint="Too small — Zoom this occurrence / enlarge";
+        buf.set_stringn(row.x,row.y,c.status().unwrap_or(hint),row.width as usize,pal.style(Some("warn")));
+        let preview=if c.status().is_some(){if row.height>1{buf.set_stringn(row.x,row.y+1,hint,row.width as usize,pal.style(Some("warn")));}2}else{1};
+        if row.height>preview&&!c.editor.text.is_empty(){buf.set_stringn(row.x,row.y+preview,format!("Read-only draft: {}",c.editor.string().replace('\n'," ")),row.width as usize,pal.style(Some("dim")));}
+        return;
+    }
+    let mut editor=row;
+    if let Some(status)=c.status(){buf.set_stringn(row.x,row.y,status,row.width as usize,pal.style(Some("warn")));editor.y+=1;editor.height=editor.height.saturating_sub(1);}
+    if editor.height==0{return;}
+    buf.set_style(editor,Style::new().bg(pal.surface));
+    let width=compact_editor_width(row.width);
+    let layout=c.editor.layout(width as usize);let first=layout.first_visible(editor.height as usize);
+    let empty=c.editor.text.is_empty();
+    for dy in 0..editor.height {
+        let y=editor.y+dy;
+        let text=if empty&&dy==0{item["placeholder"].as_str().unwrap_or("Message")}else{layout.rows.get(first+dy as usize).map(|l|l.text.as_str()).unwrap_or("")};
+        buf.set_stringn(editor.x,y,text,width as usize,Style::new().fg(if empty{pal.dim}else{pal.text}).bg(pal.surface));
+        if let Some(line)=layout.rows.get(first+dy as usize){hits.text.capture(buf,Rect::new(editor.x,y,width,1),if dy==0||line.hard_break{"\n"}else{""});}
+    }
+    let newline=if item["submit"]=="C-Enter"{"Enter new line"}else if super::keys::shift_enter_reported(){"Shift-Enter line"}else{"Alt-Enter line"};
+    let send=if !editing{"Enter to edit"}else if item["submit"]=="C-Enter"{"Ctrl-Enter send"}else{"Enter send"};
+    let hx=editor.x+width+1;
+    if hx<editor.right(){buf.set_stringn(hx,editor.y,send,editor.right().saturating_sub(hx) as usize,pal.style(Some("dim")));if editing&&editor.height>1{buf.set_stringn(hx,editor.y+1,newline,editor.right().saturating_sub(hx) as usize,pal.style(Some("dim")));}}
+    hits.rows.push((editor,index));hits.composers.push((Rect{width,..editor},index,first));
+    if editing&&!c.blocked(){let (cy,cx)=layout.cursor;if cy>=first&&cy<first+editor.height as usize{let x=editor.x+(cx as u16).min(width.saturating_sub(1));let y=editor.y+(cy-first) as u16;if let Some(cell)=buf.cell_mut((x,y)){cell.modifier.insert(Modifier::REVERSED);}}}
+}
+
 /// A composer: full-width rules around its growing draft, then a dim controls line.
 /// Rules use accent only while editing; key hints also appear only while editing.
 #[allow(clippy::too_many_arguments)]
@@ -1116,6 +1240,7 @@ fn draw_block(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, i: usize, s
 
 #[allow(clippy::too_many_arguments)]
 fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
+    hits.row_ids.insert(i,r.id.clone());
     let animated = crate::ui_model::spinner::requested(&r.item);
     let painted;
     let r = if animated {
@@ -1123,6 +1248,11 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
         &painted
     } else { r };
     let text = text_layout(r, row.width);
+    let necessary=r.item["essential"]==true||matches!(r.item["style"].as_str(),Some("warn"|"error"))||kind(&r.item)=="composer";
+    if necessary {
+        let expected=if kind(&r.item)=="composer" {composer_surface_height(&r.item,comp.map(|(c,_)|c),row.width)}else{lines(&r.item,row.width,icons)};
+        hits.surfaces.push((row,i,skip==0&&row.height>=expected&&r.item["_tui_tiny"]!=true));
+    }
     // Multi-line text selection is a full-width card, including blank lines, indent and marker columns.
     // Paint first, then patch each text span so markdown styles cannot punch holes in the fill.
     // Eligibility uses the whole laid-out body, before folding or viewport clipping.
@@ -1173,7 +1303,10 @@ fn draw_row(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, 
 
 #[allow(clippy::too_many_arguments)]
 fn draw_row_inner(buf: &mut Buffer, row: Rect, r: &Flat, selected: bool, chip: usize, i: usize, skip:u16, hits: &mut Hits, pal: &Palette, icons: &Icons, comp: Option<(&crate::ui_model::composer::Composer, bool)>, open: bool) {
-    if kind(&r.item) == "composer" { return draw_composer(buf, row, &r.item, selected, chip, i, hits, pal, icons, comp); }
+    if kind(&r.item) == "composer" {
+        if r.item["_tui_compact"]==true{return draw_compact_composer(buf,row,&r.item,i,hits,pal,comp);}
+        return draw_composer(buf, row, &r.item, selected, chip, i, hits, pal, icons, comp);
+    }
     if kind(&r.item) == "message" || fold(&r.item).is_some() { return draw_block(buf, row, r, selected, i, skip, hits, pal, open); }
     let item = &r.item;
     // Client-internal annotation produced by child_tables; not a published panel field.

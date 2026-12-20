@@ -731,9 +731,9 @@ impl Engine for Ghostty {
     }
     fn hyperlink_at(&self, row: u16, col: u16) -> Option<String> { self.link(row, col) }
     fn draw(&self, buf: &mut Buffer, area: Rect) {
-        let (rows, cols) = (self.rows().min(area.height), self.cols().min(area.width));
-        for row in 0..rows {
-            for col in 0..cols {
+        let visible=area.intersection(buf.area);
+        for row in visible.y.saturating_sub(area.y)..visible.bottom().saturating_sub(area.y).min(self.rows()) {
+            for col in visible.x.saturating_sub(area.x)..visible.right().saturating_sub(area.x).min(self.cols()) {
                 let Some((text, wide, st)) = self.cell(point(ffi::GHOSTTY_POINT_TAG_VIEWPORT, col, row as u32), true) else { continue };
                 if wide == ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL { continue; }
                 if let Some(out) = buf.cell_mut((area.x + col, area.y + row)) {

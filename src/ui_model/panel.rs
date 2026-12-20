@@ -4,9 +4,17 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc,Mutex};
 
 use serde_json::Value;
+
+/// A removed input remains copy-only; sharing avoids cloning retained drafts on each render.
+#[derive(Clone)]
+pub struct RetiredComposer {
+    pub owner: Option<String>,
+    pub row: String,
+    pub input: Arc<Mutex<super::composer::Composer>>,
+}
 
 /// Per-view interaction state, owned by the client.
 #[derive(Default, Clone)]
@@ -35,6 +43,7 @@ pub struct State {
     pub follow_end: Option<usize>,
     /// Composer rows' client-local drafts and control values, by row id (feature `composer`).
     pub composers: HashMap<String, super::composer::Composer>,
+    pub retired_composers: Vec<RetiredComposer>,
     /// The composer row being typed into (keys go to its editor), by row id.
     pub editing: Option<String>,
     /// Search (feature search): the query (empty: none), whether it is being typed, and the match shown.
@@ -95,22 +104,25 @@ impl State {
             && self.detail.as_ref().is_none_or(|st| st.composers.is_empty()) { return Vec::new(); }
         let (rows, owners) = declared_composers(value);
         let mut notices = Vec::new();
-        fn retain(composers: &mut HashMap<String, super::composer::Composer>, rows: &HashSet<String>, notices: &mut Vec<String>) {
+        fn retain(composers: &mut HashMap<String, super::composer::Composer>, rows: &HashSet<String>, owner:Option<&str>,retired:&mut Vec<RetiredComposer>,notices: &mut Vec<String>) {
             composers.retain(|id, c| {
                 if rows.contains(id) { return true; }
-                if let Some(notice) = c.closed_notice() { notices.push(notice); }
+                if c.closed_notice().is_some(){
+                    notices.push(format!("{}: draft/outcome retained copy-only (its input box closed)",c.label));
+                    retired.push(RetiredComposer{owner:owner.map(String::from),row:id.clone(),input:Arc::new(Mutex::new(std::mem::take(c)))});
+                }
                 false
             });
         }
-        retain(&mut self.composers, &rows, &mut notices);
+        retain(&mut self.composers, &rows,None,&mut self.retired_composers,&mut notices);
         if self.editing.as_ref().is_some_and(|id| !self.composers.contains_key(id)) { self.editing = None; }
         let empty = HashSet::new();
         if let Some(detail) = self.detail.as_deref_mut() {
-            retain(&mut detail.composers, owners.get(&self.detail_for).unwrap_or(&empty), &mut notices);
+            retain(&mut detail.composers, owners.get(&self.detail_for).unwrap_or(&empty),Some(&self.detail_for),&mut self.retired_composers,&mut notices);
             if detail.editing.as_ref().is_some_and(|id| !detail.composers.contains_key(id)) { detail.editing = None; }
         }
         self.detail_composers.retain(|owner, composers| {
-            retain(composers, owners.get(owner).unwrap_or(&empty), &mut notices);
+            retain(composers, owners.get(owner).unwrap_or(&empty),Some(owner),&mut self.retired_composers,&mut notices);
             !composers.is_empty()
         });
         notices
@@ -230,7 +242,7 @@ pub fn selectable(item: &Value) -> bool {
 /// "▸ M more lines" until unfolded (Enter, Space, →, or a click on that line); "▾ less" folds it again.
 pub fn fold(item: &Value) -> Option<usize> {
     if !matches!(kind(item), "text" | "message") { return None; }
-    item["fold"].as_u64().map(|n| n.clamp(1, 10_000) as usize)
+    item["fold"].as_u64().map(|n| n.clamp(1, 65_535) as usize)
 }
 
 /// Whether a foldable row is shown whole: the user's choice, else the row's `expanded`.
@@ -967,6 +979,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replaced_composer_target_keeps_old_draft_and_pending_outcome_copy_only() {
+        let old=serde_json::json!({"type":"composer","id":"session-old","text":"Old target","command":"send","args":{"epoch":"old"}});
+        let next=serde_json::json!({"type":"composer","id":"session-new","text":"New target","command":"send","args":{"epoch":"new"}});
+        let mut state=State::default();let mut draft=super::super::composer::Composer::new(&old);draft.editor.insert("old session draft");draft.sending=Some(old.clone());state.composers.insert("session-old".into(),draft);state.editing=Some("session-old".into());
+        let notices=state.retire_composers(&serde_json::json!({"items":[next]}));
+        assert!(!notices.is_empty());
+        assert_eq!(state.retired_composers.len(),1,"removal is not permission to discard an old draft or uncertain send");
+        let retained=state.retired_composers[0].input.lock().unwrap();
+        assert_eq!(retained.editor.string(),"old session draft");
+        assert!(retained.sending.is_some());assert!(state.editing.is_none());
+        assert!(!state.composers.contains_key("session-new"),"no automatic draft transfer to the new target");
+    }
+
+    #[test]
     fn composer_lifetimes_follow_declarations_not_visibility_or_publication_revisions() {
         let row = serde_json::json!({"type":"composer","id":"c","text":"Target","command":"x","args":{"rev":1}});
         let mut st = State { filter: "not visible".into(), ..State::default() };
@@ -978,12 +1004,13 @@ mod tests {
         assert!(st.retire_composers(&value).is_empty());
         assert!(st.composers["c"].sending.is_some());
         let notices = st.retire_composers(&serde_json::json!({"items":[]}));
-        assert_eq!(notices, ["Target: send outcome unknown (its input box closed)"]);
+        assert_eq!(notices, ["Target: draft/outcome retained copy-only (its input box closed)"]);
         assert!(st.composers.is_empty());
         assert!(st.retire_composers(&serde_json::json!({"items":[]})).is_empty(), "report removal once");
         let mut unsent = super::super::composer::Composer::new(&row); unsent.editor.insert("unsent");
         st.composers.insert("c".into(), unsent);
-        assert_eq!(st.retire_composers(&serde_json::json!({"items":[]})), ["Target: unsent draft discarded (its input box closed)"]);
+        assert_eq!(st.retire_composers(&serde_json::json!({"items":[]})), ["Target: draft/outcome retained copy-only (its input box closed)"]);
+        assert_eq!(st.retired_composers.len(),2);
     }
 
     #[test]

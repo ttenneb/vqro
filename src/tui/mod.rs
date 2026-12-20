@@ -24,6 +24,9 @@ mod mouse;
 mod panel;
 mod panel_selection;
 mod compose;
+mod stack;
+mod clip_buffer;
+#[cfg(test)] mod stack_tests;
 mod probe;
 mod emulator;
 mod ghostty;
@@ -47,7 +50,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -222,7 +225,7 @@ enum Msg {
     Popup { view: String, width: u16, ctx: Value, reveal: Option<String> },
     ClosePopup,
     /// A command's reply asks to focus a visible view, independently of its kind.
-    FocusView(String),
+    FocusView(Value),
     /// A command's reply (or this window's reset) asked this window to show a layout.
     ShowLayout(String),
     /// A stream's ordered input sender found its queue empty after `n` items: if nothing was queued
@@ -234,6 +237,8 @@ enum Msg {
 #[derive(Default)]
 struct Hit {
     source: (Option<String>, Option<u64>),
+    viewports: HashMap<String, stack::Viewport>,
+    stacks: Vec<stack::ContainerHit>,
     leaves: Vec<(String, Rect, Rect)>,
     /// Layout path of each leaf, aligned with `leaves`.
     leaf_paths: Vec<Vec<usize>>,
@@ -245,6 +250,7 @@ struct Hit {
     status: Rect,
     /// Panel hit areas by panel key (view id, or "@popup").
     panels: HashMap<String, panel::Hits>,
+    terminals_ready: HashSet<String>,
     /// A panel's `title_actions` drawn in its frame: (where, the panel's view, the action).
     title_actions: Vec<(Rect, String, Value)>,
     overlay: Option<(Rect, Rect, usize)>,
@@ -259,6 +265,13 @@ struct Divider {
     side_by_side: bool,
     parent: Rect,
     children: Vec<Rect>,
+}
+
+/// Small buffer-backed painter also usable for a clipped logical child viewport.
+struct Paint<'a>(&'a mut Buffer);
+impl Paint<'_> {
+    fn buffer_mut(&mut self) -> &mut Buffer { self.0 }
+    fn render_widget(&mut self, widget: impl ratatui::widgets::Widget, area: Rect) { widget.render(area,self.0); }
 }
 
 struct Drag {
@@ -327,10 +340,21 @@ struct App {
     frame_cursor: Option<(u16, u16)>,
     /// Merged immutable panel values; invalidate only on this view's entry/live update or snapshot.
     panel_values: Mutex<HashMap<String, Arc<Value>>>,
+    panel_effective: Mutex<HashMap<String, stack::Effective>>,
+    panel_revision: u64,
+    panel_revisions: Mutex<HashMap<String,u64>>,
     panel_dependencies: Mutex<HashMap<String, HashSet<String>>>,
     hit: Hit,
     spinner: crate::ui_model::spinner::Clock,
     drag: Option<Drag>,
+    stacks: HashMap<String, stack::State>,
+    occurrences: HashMap<String, stack::Occurrence>,
+    occurrence_generations: HashMap<String,u64>,
+    plain_occurrence_claims: HashMap<String,String>,
+    retired_inputs: HashSet<String>,
+    stack_title: Option<(String,String)>,
+    stack_drag: Option<stack::Resize>,
+    pointer: Option<Position>,
     overrides: HashMap<Vec<usize>, Vec<u16>>,
     mouse_owner: Option<String>,
     mouse_on: bool,
@@ -347,12 +371,14 @@ struct App {
     view_streams: Arc<Mutex<HashMap<String, u64>>>,
     /// The pane shown alone (`client.zoom`): this window's presentation only, never workspace state.
     zoomed: Option<String>,
+    zoom_return: Option<HashMap<String,stack::ReturnState>>,
     /// The focused view composer `autofocus` last looked at (it acts once per focus change).
     autofocused: Option<String>,
     /// The layout (workspace) this window shows: window state, never workspace state (`ui_model::window`).
     window: Window,
     /// Focus this view on the next draw (after leaving zoom the leaves are recomputed).
     pending_focus: Option<String>,
+    normal_visible: HashSet<String>,
     /// A tab chip pressed with the left button, while a `mouse.drag` tab gesture is bound.
     tab_press: Option<TabPress>,
     /// After a `repeat` binding ran from the prefix: until this instant, a key with a `repeat` binding runs again
@@ -735,9 +761,9 @@ impl App {
             leaves: Vec::new(), focus: 0, overlay: None, pstate: HashMap::new(),
             #[cfg(test)] copied: Vec::new(),
             #[cfg(test)] command_submissions: Vec::new(),
-            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
-            drag: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
-            under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, autofocused: None, window: Window::default(), pending_focus: None, tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
+            filtering: None, filter_detail: false, toast: None, bells: HashMap::new(), selections: HashMap::new(), selecting: None, panel_selections: HashMap::new(), panel_press: None, last_panel_press: None, last_press: None, input_clock: cfg!(test).then(std::time::Instant::now), scroll_mode: None, toggle_depth: 0, engine_notes: HashSet::new(), pending_popup: None, pending_popup_reveal: None, cursor_style: CursorShape::Default, cursor_sent: CursorShape::Default, frame_cursor: None, panel_values: Mutex::new(HashMap::new()), panel_effective: Mutex::new(HashMap::new()), panel_revision: 0, panel_revisions: Mutex::new(HashMap::new()), panel_dependencies: Mutex::new(HashMap::new()), hit: Hit::default(),
+            drag: None, stacks: HashMap::new(), occurrences: HashMap::new(), occurrence_generations: HashMap::new(), plain_occurrence_claims: HashMap::new(), retired_inputs: HashSet::new(), stack_title: None, stack_drag: None, pointer: None, overrides: HashMap::new(), mouse_owner: None, mouse_on: true,
+            under: None, input_queues: HashMap::new(), input_tasks: HashMap::new(), next_attachment: 0, next_composer_send: 0, composer_closed: None, view_streams: Arc::default(), zoomed: None, zoom_return: None, autofocused: None, window: Window::default(), pending_focus: None, normal_visible: HashSet::new(), tab_press: None, link_click: None, repeat_until: None, focus_now: None, focus_last: None, seen: HashMap::new(), kbd_enhance: false,
             held: KeyModifiers::NONE, message: String::new(), key_hint: None, spinner: Default::default(),
             quit: false, connected: true, connection: 0,
             generation: 0, resyncing: false, buffered: Vec::new(), buffered_bytes: 0, recovery_only: false, retry_snapshot: None, snapshot_retries: 0,
@@ -745,8 +771,10 @@ impl App {
     }
 
     fn disconnected(&mut self) {
+        let captured=self.child_capture();self.cancel_child_capture("core disconnected");
         fn end_sends(st: &mut panel::State) -> bool {
             let mut pending = false;
+            for retired in &st.retired_composers{let mut c=retired.input.lock().unwrap();for recovery in &mut c.recoveries{recovery.pending=false;}let queued=c.sending.as_ref().is_some_and(|row|row["clear_on_submit"]==true);if c.sending.take().is_some(){c.notice=if queued{None}else{Some(COMPOSER_UNKNOWN.into())};pending |= !queued;}}
             for c in st.composers.values_mut().chain(st.detail_composers.values_mut().flat_map(|rows| rows.values_mut())) {
                 for recovery in &mut c.recoveries { recovery.pending = false; }
                 let queued = c.sending.as_ref().is_some_and(|row| row["clear_on_submit"] == true);
@@ -757,6 +785,7 @@ impl App {
         }
         let pending = self.pstate.values_mut().fold(false, |pending, st| end_sends(st) || pending);
         self.message = if pending { format!("core disconnected, reconnecting…; {COMPOSER_UNKNOWN}") } else { "core disconnected, reconnecting…".into() };
+        if captured{self.message.push_str("; mouse capture ended, nothing replayed");}
         self.connected = false;
         for (_, task) in self.input_tasks.drain() { task.abort(); }
         self.input_queues.clear();
@@ -856,11 +885,14 @@ impl App {
         self.recovery_only = snap["recovery_only"].as_bool().unwrap_or(false);
         self.snapshot_retries = u32::from(snap["retry_snapshot"] == true);
         self.retry_snapshot = (self.snapshot_retries > 0).then(|| std::time::Instant::now() + snapshot_retry_delay(self.snapshot_retries));
+        self.panel_revision=self.panel_revision.saturating_add(1);self.panel_revisions.lock().unwrap().clear();
         self.panel_values.lock().unwrap().clear();
+        self.panel_effective.lock().unwrap().clear();
         self.panel_dependencies.lock().unwrap().clear();
         self.panel_selections.clear();
         for state in self.pstate.values_mut() { state.prepared = None; }
         let was_safe = self.ws.load(snap);
+        self.collect_occurrences();
         self.retire_stale_terminals();
         self.resync_lazy_panels(None);
         self.safe_mode_changed(self.ws.safe_mode, was_safe);
@@ -976,6 +1008,7 @@ impl App {
     fn on_event_record(&mut self, ev: &Value) {
         let changes = self.ws.apply(ev);
         let layout_changed = changes.contains(&Change::Layout);
+        let captured=self.child_capture();
         // Resolve after the whole transaction, once: fallback ancestors can change any leaf's target.
         if changes.iter().any(|change| matches!(change, Change::View(_))) { self.retire_stale_terminals(); }
         for change in changes {
@@ -983,11 +1016,14 @@ impl App {
                 Change::Resync => return self.resync(),
                 Change::View(view) => {
                     let affected = self.invalidate_panel(&view);
+                    for (key,viewport) in &mut self.hit.viewports{if affected.contains(key){viewport.safe=false;}}
+                    self.hit.terminals_ready.retain(|key|!affected.contains(key));
+                    if self.mouse_owner.as_ref().is_some_and(|key|affected.contains(key)){self.cancel_child_capture("view context changed");}
                     if self.pending_popup.as_ref().is_some_and(|p| p.0 == view) { self.settle_pending_popup(); }
                     if self.pending_popup_reveal.as_ref().is_some_and(|p| affected.contains(&p.0)) { self.settle_popup_reveal(); }
                 }
                 // The committed layout replaces any local drag preview.
-                Change::Layout => self.overrides.clear(),
+                Change::Layout => {self.overrides.clear();self.cancel_child_capture("layout changed");for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}self.collect_occurrences();},
                 Change::ChangedBy { author, .. } => {
                     if self.actual_author.as_deref() != Some(author.as_str()) {
                         // Every connection (CLI and extensions too) has a client:* actual author. Only
@@ -1026,6 +1062,7 @@ impl App {
             }
         }
         if let Some(notice) = self.composer_closed.take() { self.message = notice; }
+        if captured&&!self.child_capture()&&!self.message.contains("capture ended"){self.message.push_str(" · mouse capture ended; nothing replayed");}
     }
 
     fn on_queued_message(&mut self, m: Msg, incoming: &mut crate::rpc::IncomingReceiver, probe: &mut probe::Probe) {
@@ -1089,11 +1126,26 @@ impl App {
                     }
                 }
             }
-            Msg::ClearOverrides => self.overrides.clear(),
+            Msg::ClearOverrides => {self.overrides.clear();self.pending_focus=None;},
             Msg::CommandReply { connection, name, ctx, composer, result } => {
                 if connection != self.connection || !self.connected { return; }
                 if let Some(sent) = composer {
                     let Some(root) = self.pstate.get_mut(&sent.key) else { return };
+                    let retired=root.retired_composers.iter().find(|old|old.owner.as_deref()==sent.detail_for.as_deref()&&old.row==sent.row&&{let c=old.input.lock().unwrap();c.send_id==sent.send_id||c.recoveries.iter().any(|r|r.id==sent.send_id)}).map(|old|old.input.clone());
+                    if let Some(retired)=retired {
+                        let mut c=retired.lock().unwrap();
+                        if sent.queued{
+                            if !c.recoveries.iter().any(|r|r.id==sent.send_id){return;}
+                            let admitted=result.is_ok()||result.as_ref().err().and_then(|e|e.data.as_ref()).is_some_and(|data|data["queue_entry"].is_string());c.settle_send(sent.send_id,admitted);
+                            if c.send_id==sent.send_id{c.sending=None;c.notice=None;}
+                            self.message="Retired input reply received; inspect the original message queue, nothing replayed".into();
+                        }else{
+                            if c.sending.is_none(){return;}c.sending=None;
+                            match &result{Ok(reply)=>{if c.editor.string()==sent.text{c.editor.text.clear();c.editor.cursor=0;}c.notice=crate::ui_model::composer::reply_text(reply);},Err(error)=>{c.notice=Some(if matches!(error.kind(),"disconnected"|"timeout"|"io"){format!("{COMPOSER_UNKNOWN}: {error}")}else{error.to_string()});}}
+                            self.message=format!("{}: {} (retired input; nothing replayed)",c.label,c.notice.as_deref().unwrap_or("reply received"));
+                        }
+                        return; // A retired identity never applies popup/focus/close hints to a new input.
+                    }
                     let Some(c) = root.composer_mut(sent.detail_for.as_deref(), &sent.row) else { return };
                     if sent.queued {
                         if !c.recoveries.iter().any(|r| r.id == sent.send_id) { return; }
@@ -1138,18 +1190,28 @@ impl App {
                         }
                         if r["client"]["composer"].is_object() { self.composer_command(&r["client"]["composer"], &ctx); }
                         if r["client"]["close"] == true { self.on_msg(Msg::ClosePopup); }
-                        if let Some(layout) = window::reply_layout(&name, &r) { self.on_msg(Msg::ShowLayout(layout)); }
-                        if let Some(view) = r["client"]["focus"]["view"].as_str() { self.on_msg(Msg::FocusView(view.into())); }
+                        let mut navigation=ctx.clone();
+                        if let Some(layout) = window::reply_layout(&name, &r) { self.on_msg(Msg::ShowLayout(layout));navigation["layout"]=json!(self.window.shown(&self.ws)); }
+                        if r["client"]["reveal"].is_object()&&r["client"]["focus"].is_object(){self.unzoom();self.pending_focus=None;}
+                        let revealed=if r["client"]["reveal"].is_object(){self.reveal_occurrence(&r["client"]["reveal"],&navigation)}else{None};
+                        if r["client"]["focus"]["view"].is_string() || r["client"]["focus"]["occurrence"].is_object() {
+                            if let Some(revealed)=revealed {
+                                if let Some(focus)=self.occurrence_target("client.stack",&r["client"]["focus"],&navigation,"view") {
+                                    if focus["view"]==revealed{self.unzoom();self.stack_title=None;self.pending_focus=Some(revealed);}else{self.run_command("client.focus",r["client"]["focus"].clone(),navigation.clone(),None);}
+                                }
+                            }else if !r["client"]["reveal"].is_object(){self.run_command("client.focus",r["client"]["focus"].clone(),navigation.clone(),None);}
+                        }
+                        if r["client"]["zoom"].is_object(){self.run_command("client.zoom",r["client"]["zoom"].clone(),navigation,None);}
                         self.on_msg(Msg::Done(name));
                     }
                     Err(e) => self.message = format!("{name}: {e}"),
                 }
             }
-            Msg::Popup { view, width, ctx, reveal } => self.open_popup(view, width, ctx, reveal),
+            Msg::Popup { view, width, ctx, reveal } => {self.cancel_child_capture("popup opened");self.open_popup(view, width, ctx, reveal)},
             Msg::ShowLayout(name) => self.show_layout(&name),
             Msg::FocusView(view) => {
-                self.zoomed = None;
-                self.pending_focus = Some(view);
+                let args=if view.is_string(){json!({"view":view})}else{view};
+                self.run_command("client.focus",args,json!({}),None);
             }
             Msg::InputIdle { connection, view, stream, done } => {
                 // Ignore completion from a retired queue, including across reconnect.
@@ -1211,6 +1273,7 @@ impl App {
 
     /// Returns whether a redraw is needed.
     fn on_event(&mut self, ev: Event) -> bool {
+        if matches!(&ev,Event::Key(k) if k.kind!=KeyEventKind::Release)||matches!(&ev,Event::Paste(_)|Event::Mouse(MouseEvent{kind:MouseEventKind::Down(_)|MouseEventKind::ScrollUp|MouseEventKind::ScrollDown,..})){self.pending_focus=None;}
         self.settle_pending_popup();
         match ev {
             // Bare modifiers (keyboard enhancement, prefix menu open): live feedback only.
@@ -1227,7 +1290,7 @@ impl App {
                 if !self.paste_text(&text) { self.paste(&text); }
                 true
             }
-            Event::Resize(..) => true,
+            Event::Resize(..) => {self.cancel_child_capture("window resized");self.stack_drag=None;self.drag=None;self.overrides.clear();for viewport in self.hit.viewports.values_mut(){viewport.safe=false;}for hits in self.hit.panels.values_mut(){hits.invalidate_input();}self.hit.terminals_ready.clear();true},
             _ => false,
         }
     }
@@ -1263,7 +1326,7 @@ impl App {
             self.message = "not sent: this terminal stream is no longer current".into();
             return;
         };
-        if !self.current_terminal_input(&view) { return; }
+        if !self.stack_mouse_input_allowed(&view)||!self.current_terminal_input(&view) { return; }
         if self.terms.get(&view).and_then(|t| t.stream) != Some(sid) {
             self.message = "not sent: this terminal stream is no longer current".into();
             return;
@@ -1285,6 +1348,7 @@ impl App {
     /// nothing is sent. A failure part-way says how much was sent; nothing is resent after an error.
     fn paste(&mut self, text: &str) {
         let Some(view) = self.leaves.get(self.focus).cloned() else { return };
+        if !self.stack_mouse_input_allowed(&view){return;}
         if !self.current_terminal_input(&view) { return; }
         let Some(t) = self.terms.get_mut(&view) else { return };
         let Some(sid) = t.stream else {
@@ -1374,8 +1438,10 @@ impl App {
     }
 
     fn on_key_inner(&mut self, k: KeyEvent) {
+        if k.code==KeyCode::Esc && self.stack_drag.take().is_some(){return;}
         if let Some((key, ..)) = self.panel_press.take() { self.panel_selections.remove(&key); }
         let is_prefix = keys::name(&k) == Some(self.prefix());
+        if is_prefix{self.cancel_child_capture("recovery opened");}
         // The prefix reaches recovery from popups, filters and anything opened over them (a drop-down,
         // prompt or picker is cancelled; a popup waiting underneath returns when the prefix menu closes).
         if is_prefix && (self.filtering.is_some() || matches!(self.overlay,Some(Overlay::Popup{..}|Overlay::Menu{..}|Overlay::Input{..}|Overlay::Pick{..}))) {self.filtering=None;self.overlay=Some(Overlay::Prefix{sel:0});return;}
@@ -1408,9 +1474,18 @@ impl App {
             self.overlay = Some(Overlay::Prefix { sel: 0 });
             return;
         }
+        if let Some((stack,entry))=self.stack_title.clone() {
+            if k.code==KeyCode::Menu||k.code==KeyCode::F(10)&&k.modifiers.contains(KeyModifiers::SHIFT){self.stack_title_menu();return;}
+            let action=match k.code{KeyCode::Up=>"prev",KeyCode::Down=>"next",KeyCode::Left=>"collapse",KeyCode::Right=>"expand",KeyCode::Enter=>"enter",_=>return};
+            if let Some(id)=self.hit.stacks.iter().find(|s|s.key==stack).map(|s|s.id.clone()){
+                self.stack_command(&json!({"action":action,"stack_id":id,"entry_id":entry}),&json!({}));
+            }
+            return;
+        }
         let Some(view) = self.leaves.get(self.focus).cloned() else { return };
         match self.view_kind(&view).as_str() {
             "terminal" => {
+                if !self.stack_input_allowed(&view){return;}
                 let Some(t) = self.terms.get(&view) else { return };
                 if let Some(bytes) = keys::encode(&k, t.emu.application_cursor(), t.modes.extended()) {
                     self.selections.remove(&view);
@@ -1418,6 +1493,11 @@ impl App {
                 }
             }
             "panel" => {
+                let typing=self.pstate.get(&view).is_some_and(|s|s.editing.is_some());
+                if typing&&!matches!(k.code,KeyCode::Esc|KeyCode::Tab|KeyCode::PageUp|KeyCode::PageDown){
+                    if !self.stack_input_allowed(&view){return;}
+                    if (self.occurrences.contains_key(&view)||self.panel_source(&view)["adaptive"].is_object())&&!self.panel_context_visible(&view){self.message="Input paused — Zoom this occurrence / resize body; draft retained".into();return;}
+                }
                 let ctx = self.ctx_leaf(self.focus);
                 // Pane- and composer-scoped bindings (D29): keys without the prefix, before the panel's own keys.
                 if let Some(name) = keys::name(&k) {
@@ -1448,6 +1528,8 @@ impl App {
     }
 
     fn current_terminal_input(&mut self, view: &str) -> bool {
+        if !self.stack_input_allowed(view) {return false;}
+        if self.hit.source.0.is_some()&&!self.hit.viewports.contains_key(view)&&!self.hit.terminals_ready.contains(view){self.message="Input paused — complete terminal context is not painted; Zoom / enlarge window".into();return false;}
         if self.terms.get(view).is_some_and(|t| self.is_current_terminal(view, &t.resource)) { return true; }
         self.message = "not sent: this view is no longer that terminal".into();
         false
@@ -1481,13 +1563,14 @@ impl App {
         if view == SAFE_MODE_VIEW { return "panel".into(); }
         let Some(shown) = self.shown_view(view).0 else {
             // Keep existing unsupported views distinct from missing views (popup replies may await the latter).
-            return if self.ws.entries.contains_key(&format!("view/{view}")) { "placeholder".into() } else { String::new() };
+            return if self.ws.entries.contains_key(&format!("view/{}",self.real_view(view))) { "placeholder".into() } else { String::new() };
         };
         self.ws.entries.get(&format!("view/{shown}")).and_then(|v| v["kind"].as_str()).unwrap_or("").to_string()
     }
 
     /// View-kind fallback (D29): the view drawn for `view`, and the views its chain visited.
     fn shown_view(&self, view: &str) -> (Option<String>, Vec<String>) {
+        let view = self.real_view(view);
         let (entries, live) = (&self.ws.entries, &self.ws.live);
         let stored = |id: &str| entries.get(&format!("view/{id}")).cloned();
         let renders = |v: &Value| crate::ui_model::view::renders(v, &["terminal", "panel"], panel::SUPPORTED);
@@ -1522,7 +1605,9 @@ impl App {
     }
 
     /// A panel's value: the view entry with its live content merged over it.
-    fn panel_value(&self, view: &str) -> Arc<Value> {
+    fn panel_value(&self, view: &str) -> Arc<Value> { self.effective_panel(view,self.panel_source(view)) }
+
+    fn panel_source(&self, view: &str) -> Arc<Value> {
         if view==SAFE_MODE_VIEW { return Arc::new(self.safe_chooser_value()); }
         if let Some(value) = self.panel_values.lock().unwrap().get(view).cloned() { return value; }
         // A pane keeps its view id; its content may come from the view's fallback (D29).
@@ -1532,7 +1617,12 @@ impl App {
         self.panel_dependencies.lock().unwrap().insert(view.into(), deps);
         window::mark_current(&mut v, self.window.shown(&self.ws).as_deref());
         let v = Arc::new(v);
-        self.panel_values.lock().unwrap().insert(view.to_string(), v.clone());
+        let mut values=self.panel_values.lock().unwrap();
+        let bytes=crate::limits::encoded_bytes(&v);
+        if bytes<=8*1024*1024 {
+            if values.len()>=128||values.values().map(|v|crate::limits::encoded_bytes(v)).sum::<usize>()+bytes>8*1024*1024{values.clear();}
+            values.insert(view.to_string(),v.clone());
+        }
         v
     }
 
@@ -1541,14 +1631,15 @@ impl App {
             let mut deps = self.panel_dependencies.lock().unwrap();
             let mut values = self.panel_values.lock().unwrap();
             let mut affected = HashSet::from([source.to_string()]);
-            values.retain(|view, _| {
-                let changed = view == source || deps.get(view).is_some_and(|d| d.contains(source));
-                if changed { affected.insert(view.clone()); }
-                !changed
-            });
-            deps.retain(|view, _| values.contains_key(view));
+            affected.extend(deps.iter().filter(|(_,d)|d.contains(source)).map(|(view,_)|view.clone()));
+            affected.extend(self.occurrences.iter().filter(|(_,o)|o.view==source).map(|(key,_)|key.clone()));
+            if [&self.overlay,&self.under].iter().any(|o|matches!(o,Some(Overlay::Popup{view,..}) if affected.contains(view))){affected.insert("@popup".into());}
+            values.retain(|view,_|!affected.contains(view));
+            deps.retain(|view,_|self.occurrences.contains_key(view)||self.ws.entries.contains_key(&format!("view/{view}")));
             affected
         };
+        self.panel_revision=self.panel_revision.saturating_add(1);
+        {let mut revisions=self.panel_revisions.lock().unwrap();for key in &affected{revisions.insert(key.clone(),self.panel_revision);}}
         self.resync_lazy_panels(Some(&affected));
         // Events can be followed by mouse release before the next frame. Validate against fresh rendered
         // cells now, not stale hits, without discarding a gesture for an unrelated row's publication.
@@ -1570,6 +1661,7 @@ impl App {
 
     fn resync_lazy_panels(&mut self, affected: Option<&HashSet<String>>) {
         let panels: Vec<_> = self.pstate.keys().filter_map(|key| {
+            if self.retired_inputs.contains(key){return None;}
             let view = if key == "@popup" {
                 [&self.overlay, &self.under].into_iter().find_map(|o| match o {
                     Some(Overlay::Popup { view, .. }) => Some(view.clone()), _ => None,
@@ -1579,7 +1671,7 @@ impl App {
         }).collect();
         for (key, view) in panels {
             let drawable = self.view_kind(&view) == "panel";
-            let value = if drawable { self.panel_value(&view) } else { Arc::new(Value::Null) };
+            let value = if drawable { self.panel_source(&view) } else { Arc::new(Value::Null) };
             if let Some(state) = self.pstate.get_mut(&key) {
                 if !drawable { state.release_presentation(); }
                 state.resync_lazy(&value);
@@ -1714,6 +1806,7 @@ impl App {
                 return true;
             }
             if let Some(item) = rows.iter().find(|r| r.id == id && panel::kind(&r.item) == "composer").map(|r| r.item.clone()) {
+                if item["_tui_tiny"]==true{self.message="Too small — Zoom this occurrence / enlarge; draft retained".into();return true;}
                 let name = keys::name(&k).unwrap_or_default();
                 let width = self.hit.panels.get(key)
                     .and_then(|h| if in_detail { h.detail.as_deref() } else { Some(h) })
@@ -1722,7 +1815,7 @@ impl App {
                 let comp = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
                 let mut send = None;
                 if !comp.blocked() { comp.notice = None; }
-                if name == "Tab" { st.editing = None; st.chip = 1; }
+                if name == "Tab" { st.editing = None; st.chip = if item["_tui_compact"]==true{0}else{1}; }
                 else if comp.blocked() {
                     if name == "Esc" { st.editing = None; }
                     else { self.message = "still sending…".into(); }
@@ -1742,7 +1835,10 @@ impl App {
         }
         if let Some(r) = rows.get(st.sel).filter(|r| panel::kind(&r.item) == "composer") {
             let (item, id) = (r.item.clone(), r.id.clone());
-            let buttons = crate::ui_model::composer::buttons(&item);
+            if item["_tui_tiny"]==true||((self.occurrences.contains_key(key)||self.panel_source(view)["adaptive"].is_object())&&!self.panel_context_visible(key)){self.message="Too small — Zoom this occurrence / enlarge; draft retained".into();return true;}
+            let compact=item["_tui_compact"]==true;
+            if compact{st.chip=0;}
+            let buttons = if compact{Vec::new()}else{crate::ui_model::composer::buttons(&item)};
             let c = st.composers.entry(id.clone()).or_insert_with(|| Composer::new(&item));
             if !c.blocked() { c.notice = None; }
             let mut handled = true;
@@ -1848,6 +1944,8 @@ impl App {
     /// Send a composer's draft: its command with args, control values and text; the draft is cleared only after
     /// a successful reply (on an error it stays, and the error is shown).
     fn send_composer(&mut self, key: &str, id: &str, item: &Value, args: Value, ctx: Value, detail_for: Option<String>) {
+        let guarded=self.occurrences.contains_key(key)||self.panel_source(key)["adaptive"].is_object();
+        if guarded {if !self.composer_input_allowed(key,id,detail_for.as_deref()){return;}}else if !self.stack_input_allowed(key){return;}
         let Some(command) = item["command"].as_str().map(String::from) else { self.message = "composer has no command".into(); return };
         if !self.connected { self.message = "core disconnected; nothing sent".into(); return; }
         let Some(root) = self.pstate.get_mut(key) else { return };
@@ -1871,6 +1969,8 @@ impl App {
 
     /// `client.composer {action: set {panel, row, arg, value} | focus | send {set?}}` (client-local).
     fn composer_command(&mut self, args: &Value, ctx: &Value) {
+        let Some(resolved)=self.occurrence_target("client.composer",args,ctx,"panel")else{return};
+        let args=&resolved;
         let requested = args["panel"].as_str().or_else(|| ctx["panel"].as_str()).or_else(|| self.leaves.get(self.focus).map(String::as_str)).unwrap_or("").to_string();
         let popup = self.overlay.clone_popup().or_else(|| self.under.clone_popup());
         let popup_view = match &popup { Some(Overlay::Popup {view,..}) => Some(view.as_str()), _ => None };
@@ -1948,7 +2048,7 @@ impl App {
             self.pending_popup = None; self.drop_popup_reveal(false); self.under = None;
             if key == "@popup" { self.overlay = popup; self.pending_focus = None; }
             else {
-                self.overlay = None; self.zoomed = None;
+                self.overlay = None; self.unzoom();
                 if let Some(at) = self.leaves.iter().position(|view| view == &key) { self.focus = at; }
                 self.pending_focus = Some(key.clone());
             }
@@ -1983,6 +2083,8 @@ impl App {
         }
         if self.overlay.is_some() { return false; }
         let Some(view) = self.leaves.get(self.focus).cloned() else { return false };
+        if self.stack_title.is_some(){self.message="Paste refused: child title has focus; nothing retained or replayed".into();return true;}
+        if self.view_kind(&view)=="panel" && (self.occurrences.contains_key(&view)||self.panel_source(&view)["adaptive"].is_object()) && (!self.stack_mouse_input_allowed(&view)||!self.panel_context_visible(&view)){self.message="Paste refused: complete target/input context is not visible; nothing retained or replayed".into();return true;}
         let Some(st) = self.pstate.get_mut(&view) else { return false };
         let Some(id) = st.editing.clone() else { return false };
         match st.composers.get_mut(&id) {
@@ -2212,8 +2314,9 @@ impl App {
         let (_, _, inner) = self.hit.leaves.iter().find(|(v, _, _)| v == view)?;
         if !clamp && !inner.contains(pos) { return None; }
         let t = self.terms.get(view)?;
-        let y = pos.y.clamp(inner.y, inner.bottom().saturating_sub(1)) - inner.y;
-        let x = pos.x.clamp(inner.x, inner.right().saturating_sub(1)) - inner.x;
+        let mut y = pos.y.clamp(inner.y, inner.bottom().saturating_sub(1)) - inner.y;
+        let mut x = pos.x.clamp(inner.x, inner.right().saturating_sub(1)) - inner.x;
+        if let Some(v)=self.hit.viewports.get(view){y=y.saturating_add(v.crop.y.saturating_sub(v.input.y));x=x.saturating_add(v.crop.x.saturating_sub(v.input.x));}
         let scrolled = t.emu.scrolled();
         Some(scrollback::Pos { row: scrollback::top(&t.emu, scrolled) + y as usize, col: x })
     }
@@ -2429,7 +2532,10 @@ impl App {
 
     /// The prefix menu, including recovery whatever the keymap: the shared model's content.
     fn prefix_items(&self) -> Vec<PrefixRow> {
-        recovery::prefix_rows(&self.ws, &self.ctx_leaf(self.focus), &|key| self.key_labels(key))
+        let mut rows=recovery::prefix_rows(&self.ws, &self.ctx_leaf(self.focus), &|key| self.key_labels(key));
+        if !self.hit.stacks.is_empty(){for (action,label) in [("next","Next child"),("prev","Previous child"),("reveal","Reveal focused child"),("choose","Choose child")]{rows.push(PrefixRow{key:None,label:label.into(),binding:json!({"command":"client.stack","args":{"action":action}})});}}
+        rows.extend(self.retired_input_rows());
+        rows
     }
 
     fn binding_label(&self, b: &Value) -> String { self.ws.binding_label(b) }
@@ -2703,22 +2809,23 @@ impl App {
 
     /// Context for a pane: what commands invoked on it are told.
     fn ctx_leaf(&self, idx: usize) -> Value {
+        if let Some(ctx)=self.stack_title_context(){return ctx;}
         let Some((view, _, _)) = self.hit.leaves.get(idx) else { return json!({}) };
         let (layout, version) = self.active_layout_key();
-        let v = self.ws.entries.get(&format!("view/{view}")).cloned().unwrap_or(Value::Null);
+        let v = self.ws.entries.get(&format!("view/{}",self.real_view(view))).cloned().unwrap_or(Value::Null);
         let resource = v["resource"].as_str();
         let live = resource.and_then(|r| self.ws.resources.get(r)).map(|r| r["state"] == "live").unwrap_or(false);
         // Lets `when` select by what the pane shows, e.g. {"resource_kind": "agent"}.
         let resource_kind = resource.and_then(|r| self.ws.resources.get(r)).map(|r| r["kind"].clone()).unwrap_or(Value::Null);
-        let path = self.hit.leaf_paths.get(idx).cloned().unwrap_or_default();
+        let path = self.occurrences.get(view).map(|o|o.path.clone()).unwrap_or_else(||self.hit.leaf_paths.get(idx).cloned().unwrap_or_default());
         let mut ctx = json!({
             "layout": layout, "layout_version": version, "path": path,
-            "view": view, "kind": v["kind"], "resource": resource, "resource_kind": resource_kind, "live": live, "title": self.view_title(view),
+            "view": self.real_view(view), "kind": v["kind"], "resource": resource, "resource_kind": resource_kind, "live": live, "title": self.view_title(view),
             // Lets a menu offer "Zoom" or "Unzoom" (`when: {"zoomed": true}`).
             "zoomed": self.zoomed.is_some(),
         });
         // Drawn through its fallback (D29): commands still address the pane's own view.
-        if let Some(shown) = self.shown_view(view).0.filter(|s| s != view) { ctx["shown_view"] = json!(shown); }
+        if let Some(shown) = self.shown_view(view).0.filter(|s| s != self.real_view(view)) { ctx["shown_view"] = json!(shown); }
         // A panel's `menu_context` (live, changes without transactions) joins the context as `menu.<key>`, so a
         // menu item can show only while it applies (`when: {"menu.agent_working": true}`).
         if self.view_kind(view) == "panel" {
@@ -2729,12 +2836,16 @@ impl App {
         // The innermost tab holding this pane, so tab commands work from the keyboard too.
         if let Some((_, mut root)) = self.active_layout() {
             for depth in (0..path.len()).rev() {
-                if node_at_mut(&mut root, &path[..depth]).map(|n| n.get("tabs").is_some()).unwrap_or(false) {
+                if node_at_mut(&mut root, &path[..depth]).map(|n| n.get("tabs").is_some() && n["presentation"] != "stack").unwrap_or(false) {
                     ctx["tab_path"] = json!(path[..depth]);
                     ctx["tab_index"] = json!(path[depth]);
                     break;
                 }
             }
+        }
+        if let Some(occurrence)=self.occurrences.get(view) {
+            ctx["occurrence"]=Self::occurrence_selector(occurrence);
+            if let Some((id,entry,path))=occurrence.stacks.last(){ctx["stack_id"]=json!(id);ctx["stack_entry_id"]=json!(entry);ctx["stack_path"]=json!(path);}
         }
         ctx["tab_title"] = json!(self.tab_title(&ctx));
         ctx
@@ -2800,6 +2911,8 @@ impl App {
     }
 
     fn view_title(&self, view: &str) -> String {
+        if let Some(o)=self.occurrences.get(view){if let Some((_,entry,path))=o.stacks.last(){if let Some(mut root)=self.ws.entries.get(&format!("layout/{}",o.layout)).cloned(){if let Some(title)=node_at_mut(&mut root,path).and_then(|node|node["tabs"].as_array()).and_then(|tabs|tabs.iter().find(|t|t["id"]==entry.as_str())).and_then(|t|t["title"].as_str()){return title.into();}}}}
+        let view=self.real_view(view);
         let v = self.ws.entries.get(&format!("view/{view}")).cloned().unwrap_or(Value::Null);
         if let Some(t) = v["title"].as_str() {
             return t.to_string();
@@ -2825,6 +2938,7 @@ impl App {
     /// Replace each tab's title with the name it shows (`ui_model::tabbar::tab_title`: program titles).
     fn shown_tab_titles(&self, node: &mut Value) {
         let setting = self.ws.entries.get(crate::ui_model::tabbar::ENTRY);
+        let stack=node["presentation"]=="stack";
         if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
             children.iter_mut().for_each(|c| self.shown_tab_titles(c));
         }
@@ -2834,9 +2948,9 @@ impl App {
                 .and_then(|v| self.ws.entries.get(&format!("view/{v}")))
                 .and_then(|v| v["resource"].as_str())
                 .and_then(|r| self.ws.resources.get(r));
-            if let Some(title) = tab["title"].as_str() {
+            if !stack {if let Some(title) = tab["title"].as_str() {
                 tab["title"] = json!(crate::ui_model::tabbar::tab_title(setting, title, resource));
-            }
+            }}
             self.shown_tab_titles(&mut tab["node"]);
         }
     }
@@ -2844,6 +2958,7 @@ impl App {
     /// Mark inactive tabs (`tab["mark"]`, `ui_model::tabbar::tab_mark`) and remember what the shown tabs' resources
     /// report now. Client-local: nothing is written.
     fn tab_marks(&mut self, node: &mut Value) {
+        if node["presentation"]=="stack"{if let Some(tabs)=node["tabs"].as_array_mut(){for tab in tabs{self.tab_marks(&mut tab["node"]);}}return;}
         if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
             children.iter_mut().for_each(|c| self.tab_marks(c));
         }
@@ -2885,6 +3000,7 @@ impl App {
 
     /// `client.*` commands are mechanism handled here; everything else goes to the core with context.
     fn run_command(&mut self, name: &str, args: Value, ctx: Value, at: Option<Position>) {
+        let args=if name=="client.panel"{let Some(args)=self.occurrence_target(name,&args,&ctx,"panel")else{return};args}else{args};
         // Detail row ids are local to their owner. Never retarget a stale menu to another owner's same id.
         if matches!(name, "client.copy" | "client.panel") {
             if let Some(owner) = ctx["panel_detail_owner"].as_str() {
@@ -2913,11 +3029,17 @@ impl App {
             }
             "client.prefix" => self.overlay = Some(Overlay::Prefix { sel: 0 }),
             "client.zoom" => {
-                // Toggle: the focused pane alone, or back to the layout.
-                if self.zoomed.is_some() {
-                    self.unzoom();
-                } else if let Some(v) = self.leaves.get(self.focus).cloned() {
-                    self.zoomed = Some(v);
+                if self.child_capture(){self.message="Finish the current mouse gesture before zooming".into();return;}
+                let explicit=args["occurrence"].is_object()||args["view"].is_string();
+                if !explicit&&args["enabled"]==false{self.unzoom();return;}
+                if !explicit&&args["enabled"].is_null()&&self.zoomed.is_some(){self.unzoom();return;}
+                if !explicit&&self.zoom_structural(&ctx){return;}
+                let target=if !explicit&&self.stack_title.is_none(){self.leaves.get(self.focus).cloned()}else{
+                    let Some(resolved)=self.occurrence_target("client.zoom",&args,&ctx,"view")else{return};resolved["view"].as_str().map(String::from)
+                };
+                if let Some(target)=target{
+                    if args["enabled"]==false{if self.zoomed.as_deref()==Some(target.as_str()){self.unzoom();}else{self.message="That occurrence is not the current zoom target".into();}}
+                    else{self.begin_zoom();self.reveal_occurrence(&json!({"view":target}),&json!({}));self.zoom_occurrence(&target);}
                 }
             }
             "client.panel" => {
@@ -3046,8 +3168,14 @@ impl App {
                 self.scroll_status();
             }
             "client.palette" => self.overlay = Some(Overlay::Palette { query: String::new(), sel: 0 }),
-            "client.focus" => self.focus_to(args["dir"].as_str().unwrap_or("next")),
+            "client.focus" => {
+                if args["view"].is_string()||args["occurrence"].is_object(){
+                    let Some(args)=self.occurrence_target(name,&args,&ctx,"view")else{return};
+                    if let Some(key)=args["view"].as_str().filter(|key|if self.zoomed.is_some(){self.normal_visible.contains(*key)}else{self.hit.leaves.iter().any(|(v,r,_)|v==key&&r.width>0&&r.height>0)}){let key=key.to_string();self.unzoom();self.return_occurrence_focus(&key);}
+                }else{self.stack_title=None;self.focus_to(args["dir"].as_str().unwrap_or("next"));}
+            }
             "client.tab" => self.tab_to(&args["to"], &ctx),
+            "client.stack" => self.stack_command(&args,&ctx),
             "client.safe_mode" => {
                 if self.ws.safe_mode { self.open_safe_chooser(); } else { self.invoke("vqro.safe_mode",json!({"on":true})); }
             }
@@ -3086,9 +3214,8 @@ impl App {
 
     /// Leave zoom, keeping focus on the pane that was zoomed.
     fn unzoom(&mut self) {
-        if let Some(z) = self.zoomed.take() {
-            self.pending_focus = Some(z);
-        }
+        self.restore_zoom();
+        if let Some(z) = self.zoomed.take() {self.return_occurrence_focus(&z);}
     }
 
     /// `client.focus {dir}`: next/prev cycle panes; left/right/up/down go to the adjacent pane; last goes back to
@@ -3183,13 +3310,17 @@ impl App {
             && matches!(self.overlay, Some(Overlay::Popup { .. }));
         if pending { self.drop_popup_reveal(true); }
         let report = pending.then(|| self.message.clone());
+        let before=self.message.clone();
+        let before_focus=(self.focus,self.stack_title.clone());
         let changed = self.on_mouse_inner(m);
         if let Some(report) = report { self.message = report; }
-        changed
+        changed||self.message!=before||before_focus!=(self.focus,self.stack_title.clone())
     }
 
     fn on_mouse_inner(&mut self, m: MouseEvent) -> bool {
         let pos = Position { x: m.column, y: m.row };
+
+        if let Some(changed)=self.stack_mouse(m){return changed;}
 
         // Resizing a split: preview locally, commit once on release.
         if self.drag.is_some() {
@@ -3393,9 +3524,8 @@ impl App {
                 if let Some(g) = gesture {
                     // Programs that asked for the mouse get it first; Ctrl/Alt makes it vqro's.
                     let force = m.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-                    if !force && inner.contains(pos) && self.view_kind(&view) == "terminal" && self.forward_mouse(&view, &m) {
-                        self.mouse_owner = Some(view);
-                        return false;
+                    if !force && inner.contains(pos) && self.view_kind(&view) == "terminal" {
+                        if let Some(sent)=self.forward_mouse(&view,&m){if sent{self.mouse_owner=Some(view);}return !sent;}
                     }
                     if let Some(b) = self.gesture(g, "pane") {
                         let ctx = self.ctx_link(idx, pos);
@@ -3408,9 +3538,10 @@ impl App {
                         // A program that asked for the mouse gets it; otherwise (or with Alt or Ctrl) the press selects
                         // text.
                         let force = m.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL);
-                        if !force && self.forward_mouse(&view, &m) {
-                            self.mouse_owner = Some(view);
-                        } else if button == MouseButton::Left {
+                        if !force {
+                            if let Some(sent)=self.forward_mouse(&view,&m){if sent{self.mouse_owner=Some(view);}return !sent;}
+                        }
+                        if button == MouseButton::Left {
                             self.link_click = m.modifiers.contains(KeyModifiers::CONTROL).then(|| view.clone());
                             self.selection_press(&view, pos);
                         }
@@ -3431,9 +3562,7 @@ impl App {
                 match self.view_kind(&view).as_str() {
                     "terminal" => {
                         if !inner.contains(pos) { return false; } // notice and border are not stream input
-                        if self.forward_mouse(&view, &m) {
-                            return false;
-                        }
+                        if let Some(sent)=self.forward_mouse(&view,&m){return !sent;}
                         let Some(t) = self.terms.get_mut(&view) else { return false };
                         let arrows = self.ws.entries.get("doc/settings/tui").and_then(|s| s["wheel_arrows"].as_bool()).unwrap_or(true);
                         if t.emu.alternate_screen() && arrows {
@@ -3537,8 +3666,9 @@ impl App {
         let scrolling = state.manual_scroll;
         let detail_scrolling = state.detail.as_ref().map(|detail| (state.detail_for.clone(), detail.manual_scroll));
         self.hold_panel_selection(key, state);
-        let hits = panel::render(buf, area, value, state, focused, pal, icons,
+        let mut hits = panel::render(buf, area, value, state, focused, pal, icons,
             self.ws.entries.get("doc/settings/tui").and_then(|s| s["key_labels"].as_str()));
+        hits.revision=self.panel_revision_for(key);
         if holding {
             state.manual_scroll = scrolling;
             if let Some((_, scrolling)) = detail_scrolling.filter(|(owner, _)| owner == &state.detail_for) {
@@ -3789,18 +3919,20 @@ impl App {
         }
     }
 
-    /// Send a mouse event to a terminal program if it asked for the mouse. Returns whether it did.
-    fn forward_mouse(&mut self, view: &str, m: &MouseEvent) -> bool {
-        let Some((_, _, inner)) = self.hit.leaves.iter().find(|(v, _, _)| v == view).cloned() else { return false };
-        let Some(t) = self.terms.get(view) else { return false };
-        let col = m.column.saturating_sub(inner.x).min(inner.width.saturating_sub(1));
-        let row = m.row.saturating_sub(inner.y).min(inner.height.saturating_sub(1));
+    /// None: the program did not request this event; Some(false): consumed/refused, never a selection fallback.
+    fn forward_mouse(&mut self, view: &str, m: &MouseEvent) -> Option<bool> {
+        let (_, _, inner) = self.hit.leaves.iter().find(|(v, _, _)| v == view).cloned()?;
+        let t = self.terms.get(view)?;
+        let mut col = m.column.saturating_sub(inner.x).min(inner.width.saturating_sub(1));
+        let mut row = m.row.saturating_sub(inner.y).min(inner.height.saturating_sub(1));
+        if let Some(v)=self.hit.viewports.get(view){row=row.saturating_add(v.crop.y.saturating_sub(v.input.y));col=col.saturating_add(v.crop.x.saturating_sub(v.input.x));}
         let (mode, encoding) = t.emu.mouse();
-        let Some(bytes) = mouse::encode(m, col, row, mode, encoding) else { return false };
+        let bytes = mouse::encode(m, col, row, mode, encoding)?;
         let sid = t.stream;
-        if !self.current_terminal_input(view) { return false; }
-        if let Some(sid) = sid { self.send_input(sid, bytes); }
-        true
+        if !self.stack_mouse_input_allowed(view)||!self.current_terminal_input(view) { return Some(false); }
+        let Some(sid)=sid else{self.cancel_child_capture("terminal stream is not attached");self.message="not sent: this terminal is not attached; mouse capture ended".into();return Some(false);};
+        self.send_input(sid, bytes);
+        Some(true)
     }
 
     fn drag_to(&mut self, pos: Position) {
@@ -3898,7 +4030,10 @@ impl App {
     /// Redraw for another layout in this window: leave zoom, drop previews and `current_when` marks.
     fn window_changed(&mut self) {
         self.unzoom();
+        self.pending_focus=None;
         self.overrides.clear();
+        self.stack_title=None;
+        self.stack_drag=None;
         self.panel_values.lock().unwrap().clear();
     }
 
@@ -3966,33 +4101,40 @@ impl App {
         let icons = Icons::new(if self.ws.safe_mode { None } else { self.ws.entries.get(icons::ENTRY) }, self.nerd_icons());
         let [main, status] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
         let mut hit = Hit { source: self.active_layout_key(), ..Hit::default() };
+        self.normal_visible.clear();
         // Only a focused terminal's cursor carries its program's shape; anything else gets the user's default.
         self.cursor_style = CursorShape::Default;
         match self.active_layout() {
             Some((_, mut root)) => {
+                self.collect_occurrences();
                 self.tab_marks(&mut root);
                 self.shown_tab_titles(&mut root);
                 let tabbar = self.menu_items("tabbar", &json!({}));
                 let tabstyle = crate::ui_model::tabbar::Style::from_setting(self.ws.entries.get(crate::ui_model::tabbar::ENTRY));
                 match self.zoomed.clone() {
-                    None => walk(&root, main, &mut Vec::new(), &self.overrides, &tabbar, &tabstyle, &mut hit, f.buffer_mut(), &pal, &icons),
+                    None => self.walk_stacks(&root,main.width,main.height,i64::from(main.x),i64::from(main.y),main,&mut vec![],&mut vec![],&mut vec![],None,&mut hit,f.buffer_mut(),&pal,&icons,&tabbar,&tabstyle),
                     Some(z) => {
                         // Lay out normally off-screen to find the pane, then give it the whole area.
                         let mut scratch = Buffer::empty(main);
-                        walk(&root, main, &mut Vec::new(), &self.overrides, &tabbar, &tabstyle, &mut hit, &mut scratch, &pal, &icons);
+                        self.walk_stacks(&root,main.width,main.height,i64::from(main.x),i64::from(main.y),main,&mut vec![],&mut vec![],&mut vec![],None,&mut hit,&mut scratch,&pal,&icons,&tabbar,&tabstyle);
+                        self.normal_visible=hit.leaves.iter().filter(|(_,r,_)|r.width>0&&r.height>0).map(|(v,_,_)|v.clone()).collect();
                         match hit.leaves.iter().position(|(v, _, _)| *v == z) {
                             Some(i) => {
                                 let path = hit.leaf_paths[i].clone();
-                                hit = Hit::default();
+                                hit = Hit{source:self.active_layout_key(),..Hit::default()};
                                 hit.leaves.push((z, main, Block::bordered().inner(main)));
                                 hit.leaf_paths.push(path);
                                 self.focus = 0;
                             }
+                            None if self.occurrences.get(&z).is_some_and(|o|Some(o.layout.as_str())==self.window.shown(&self.ws).as_deref())=>{
+                                let path=self.occurrences[&z].path.clone();
+                                hit=Hit{source:self.active_layout_key(),..Hit::default()};hit.leaves.push((z,main,Block::bordered().inner(main)));hit.leaf_paths.push(path);self.focus=0;
+                            }
                             None => {
-                                // The zoomed pane is gone (closed, other tab): stop zooming.
-                                self.zoomed = None;
-                                hit = Hit::default();
-                                walk(&root, main, &mut Vec::new(), &self.overrides, &tabbar, &tabstyle, &mut hit, f.buffer_mut(), &pal, &icons);
+                                // The zoomed pane is gone: stop zooming.
+                                self.unzoom();self.pending_focus=None;
+                                hit = Hit{source:self.active_layout_key(),..Hit::default()};
+                                self.walk_stacks(&root,main.width,main.height,i64::from(main.x),i64::from(main.y),main,&mut vec![],&mut vec![],&mut vec![],None,&mut hit,f.buffer_mut(),&pal,&icons,&tabbar,&tabstyle);
                             }
                         }
                     }
@@ -4003,11 +4145,16 @@ impl App {
                 f.render_widget(Paragraph::new(text).style(pal.style(None)).block(Block::bordered().title(" vqro ").border_style(pal.border(true))), main);
             }
         }
+        if self.zoomed.is_none(){self.normal_visible=hit.leaves.iter().filter(|(_,r,_)|r.width>0&&r.height>0).map(|(v,_,_)|v.clone()).collect();}
+        let previous=self.leaves.get(self.focus).cloned();
         self.leaves = hit.leaves.iter().map(|(v, _, _)| v.clone()).collect();
-        if let Some(v) = self.pending_focus.take() {
-            if let Some(i) = self.leaves.iter().position(|l| *l == v) {
-                self.focus = i;
-            }
+        if let Some(previous)=previous {
+            if let Some(index)=self.leaves.iter().position(|v|v==&previous){self.focus=index;}
+            else if let Some(o)=self.occurrences.get(&previous){if let Some((id,entry,_))=o.stacks.last(){if let Some(s)=hit.stacks.iter().find(|s|&s.id==id){self.stack_title=Some((s.key.clone(),entry.clone()));}}}
+        }
+        if let Some(v)=self.pending_focus.clone(){
+            if let Some(i)=hit.leaves.iter().position(|(key,_,_)|key==&v){self.focus=i;self.stack_title=None;self.pending_focus=None;}
+            else if !self.occurrences.contains_key(&v){self.pending_focus=None;self.message="Focus target is no longer declared".into();}
         }
         if self.focus >= self.leaves.len() {
             self.focus = 0;
@@ -4016,25 +4163,52 @@ impl App {
         if now.is_some() && now != self.focus_now {
             self.focus_last = std::mem::replace(&mut self.focus_now, now);
         }
-        self.autofocus();
+        if self.stack_title.is_none() { self.autofocus(); }
         // Drop terminals no longer shown.
-        let gone: Vec<String> = self.terms.keys().filter(|v| !self.leaves.contains(v)).cloned().collect();
+        let gone: Vec<String> = self.terms.keys().filter(|v| !self.leaves.contains(v) && !self.occurrences.contains_key(*v)).cloned().collect();
         for v in gone { self.retire_terminal(&v); }
         let mut cursor = None;
         let leaves = hit.leaves.clone();
         self.hit = hit;
         for (i, (view, rect, _)) in leaves.iter().enumerate() {
-            if let Some(c) = self.draw_view(f, view, *rect, i == self.focus, &pal, &icons) {
-                cursor = Some(c);
+            if rect.width==0 || rect.height==0 {continue;}
+            let focused=i==self.focus && self.stack_title.is_none();
+            if let Some(viewport)=self.hit.viewports.get(view).cloned() {
+                let mut buffer=Buffer::empty(viewport.crop);
+                let action_start=self.hit.title_actions.len();
+                let c=self.draw_view_buffer(&mut Paint(&mut buffer),view,viewport.logical,focused,&pal,&icons);
+                let dx=i64::from(viewport.screen.x)-i64::from(viewport.crop.x);
+                let dy=i64::from(viewport.screen.y)-i64::from(viewport.crop.y);
+                let actions=self.hit.title_actions.split_off(action_start);
+                for (rect,key,action) in actions {
+                    let rect=rect.intersection(viewport.crop);
+                    if rect.width>0&&rect.height>0{self.hit.title_actions.push((Rect::new((i64::from(rect.x)+dx) as u16,(i64::from(rect.y)+dy) as u16,rect.width,rect.height),key,action));}
+                }
+                self.record_stack_safety(view,&viewport);
+                if self.view_kind(view)=="panel"&&self.hit.viewports.get(view).is_some_and(|v|!v.fits){self.pause_panel_input(view,&mut buffer,&pal);}
+                stack::copy_buffer(&buffer,f.buffer_mut(),dx,dy,viewport.screen);
+                if let Some(hits)=self.hit.panels.get_mut(view){hits.clip_translate(viewport.crop,dx,dy);}
+                if let Some(hits)=self.hit.panels.remove(view){self.highlight_panel(view,&hits,f.buffer_mut());self.hit.panels.insert(view.clone(),hits);}
+                if let Some((_,_,inner))=self.hit.leaves.iter_mut().find(|(id,_,_)|id==view) {
+                    *inner=stack::visible(i64::from(inner.x)+dx,i64::from(inner.y)+dy,inner.width,inner.height,viewport.screen);
+                }
+                if let Some((x,y))=c.filter(|&(x,y)|viewport.crop.contains(Position::new(x,y))){cursor=Some(((i64::from(x)+dx) as u16,(i64::from(y)+dy) as u16));}
+            } else {
+                if let Some(c) = self.draw_view(f, view, *rect, focused, &pal, &icons) { cursor = Some(c); }
+                if self.view_kind(view)=="panel"&&(self.occurrences.contains_key(view)||self.panel_source(view)["adaptive"].is_object())&&!self.panel_context_visible(view){self.pause_panel_input(view,f.buffer_mut(),&pal);}
             }
         }
         self.draw_status(f, status, &pal, &icons);
         self.draw_overlay(f, main, &pal, &icons);
         self.prune_hidden_panel_selections();
-        // Hidden/removed panels keep interaction state, never historical Values or layouts.
+        // Disposable paint caches stay bounded independently of drafts/uncertain effects.
+        let source_keys:HashMap<_,_>=self.panel_values.lock().unwrap().iter().map(|(key,value)|(key.clone(),value["adaptive"].is_object()||value["presentation"].is_object())).collect();
+        let effective_keys:HashSet<_>=self.panel_effective.lock().unwrap().keys().cloned().collect();
         for (key, state) in &mut self.pstate {
-            if !self.hit.panels.contains_key(key) { state.release_presentation(); }
+            let retained=match source_keys.get(key){Some(true)=>effective_keys.contains(key),Some(false)=>true,None=>false};
+            if !self.hit.panels.contains_key(key)||!retained { state.release_presentation(); }
         }
+        self.panel_effective.lock().unwrap().retain(|key,_|self.hit.panels.contains_key(key));
         self.draw_toast(f, main, &pal);
         let glyph = crate::ui_model::spinner::FRAMES[self.spinner.frame];
         let visible = self.hit.panels.values().any(|hits| hits.spinner_visible(f.buffer_mut(), glyph));
@@ -4055,8 +4229,14 @@ impl App {
     }
 
     fn draw_view(&mut self, f: &mut Frame, view: &str, rect: Rect, focused: bool, pal: &Palette, icons: &Icons) -> Option<(u16, u16)> {
+        self.draw_view_buffer(&mut Paint(f.buffer_mut()),view,rect,focused,pal,icons)
+    }
+
+    fn draw_view_buffer(&mut self, f: &mut Paint, view: &str, rect: Rect, focused: bool, pal: &Palette, icons: &Icons) -> Option<(u16, u16)> {
         let border = pal.border(focused);
-        let Some(original) = self.ws.entries.get(&format!("view/{view}")).cloned() else {
+        let unframed=self.hit.viewports.get(view).is_some_and(|v|v.unframed);
+        let frame_title_visible=self.hit.viewports.get(view).is_none_or(|v|v.crop.y==0);
+        let Some(original) = self.ws.entries.get(&format!("view/{}",self.real_view(view))).cloned() else {
             f.render_widget(Paragraph::new(format!("view {view} is missing")).block(Block::bordered().border_style(border)), rect);
             return None;
         };
@@ -4092,9 +4272,10 @@ impl App {
                     None => format!(" {rid} (gone) "),
                 };
                 let title_style = if title.contains("unknown command") { Style::new().fg(pal.dim) } else { Style::new() };
-                let block = Block::bordered().title(Span::styled(title, title_style)).border_style(border);
+                let block = if unframed {Block::default()}else if frame_title_visible{Block::bordered().title(Span::styled(title, title_style)).border_style(border)}else{Block::bordered().border_style(border)};
                 let mut inner = block.inner(rect);
-                f.render_widget(block, rect);
+                let (block,frame_rect)=clip_frame(block,rect,f.buffer_mut().area,unframed);
+                f.render_widget(block, frame_rect);
                 // Generic live notice: rendered beside the stream, never fed into its emulator/input.
                 let notice = self.ws.live.get(&shown).and_then(|live| live.get("notice")).unwrap_or(&v["notice"]);
                 if let Some(text) = notice["text"].as_str().filter(|text| !text.is_empty()) {
@@ -4105,21 +4286,22 @@ impl App {
                     }
                 }
                 if let Some((_, _, hit_inner)) = self.hit.leaves.iter_mut().find(|(id, _, _)| id == view) {
-                    *hit_inner = inner; // mouse/selection coordinates use the same stream rectangle
+                    *hit_inner = inner; // transformed to screen coordinates after clipped rendering
                 }
                 if inner.width == 0 || inner.height == 0 {
                     return None;
                 }
                 let available = res.as_ref().is_some_and(|r| r["available"] != false);
                 let live = res.as_ref().map(|r| r["state"] == "live").unwrap_or(false) && available;
-                let dragging = self.drag.is_some();
+                let dragging = self.drag.is_some() || self.stack_drag.is_some();
                 let lines = self.scrollback_lines();
                 let engine = self.terminal_engine();
+                let cols=inner.width.min(9999);let rows=inner.height.min(9999);
                 let t = self.terms.entry(view.to_string()).or_insert_with(|| Term {
                     resource: rid.clone(),
                     stream: None,
-                    emu: Emulator::with_engine(engine, inner.width, inner.height, lines),
-                    size: (inner.width, inner.height),
+                    emu: Emulator::with_engine(engine, cols, rows, lines),
+                    size: (cols, rows),
                     attaching: false,
                     attachment: 0,
                     closed: None,
@@ -4132,7 +4314,7 @@ impl App {
                         self.stream_view.remove(&sid);
                         self.peer.notify("stream.close", json!({"stream": sid}));
                     }
-                    *t = Term { resource: rid.clone(), stream: None, emu: Emulator::with_engine(engine, inner.width, inner.height, lines), size: (inner.width, inner.height), attaching: false, attachment: 0, closed: None, retry_at: None, modes: Default::default() };
+                    *t = Term { resource: rid.clone(), stream: None, emu: Emulator::with_engine(engine, cols, rows, lines), size: (cols, rows), attaching: false, attachment: 0, closed: None, retry_at: None, modes: Default::default() };
                 }
                 if let Some(why) = t.emu.fallback() {
                     // Say once per reason that the chosen engine isn't running (the pane still works on vt100).
@@ -4147,9 +4329,9 @@ impl App {
                     t.close("resource unavailable".into());
                 }
                 // While a border is being dragged, programs keep their size; they resize once on release.
-                if t.size != (inner.width, inner.height) && !dragging {
-                    t.size = (inner.width, inner.height);
-                    t.emu.resize(inner.width, inner.height);
+                if t.size != (cols, rows) && !dragging {
+                    t.size = (cols, rows);
+                    t.emu.resize(cols, rows);
                     // Row numbers hold only between resizes (an engine may reflow its history): a selection is
                     // dropped, and a search finds its matches again.
                     self.selections.remove(view);
@@ -4159,16 +4341,15 @@ impl App {
                         m.at = m.at.min(m.hits.len().saturating_sub(1));
                     }
                     if let Some(sid) = t.stream {
-                        self.peer.notify("stream.resize", json!({"stream": sid, "cols": inner.width, "rows": inner.height}));
+                        self.peer.notify("stream.resize", json!({"stream": sid, "cols": cols, "rows": rows}));
                     }
                 }
-                if self.connected && t.can_attach(live, std::time::Instant::now()) {
+                if self.connected && !dragging && t.can_attach(live, std::time::Instant::now()) {
                     t.begin_attach();
                     self.next_attachment += 1;
                     t.attachment = self.next_attachment;
                     let attachment = t.attachment;
                     let (peer, tx, view, rid) = (self.peer.clone(), self.tx.clone(), view.to_string(), rid.clone());
-                    let (cols, rows) = (inner.width, inner.height);
                     let connection = self.connection;
                     let history = t.emu.scrollback_capacity();
                     tokio::spawn(async move {
@@ -4181,13 +4362,15 @@ impl App {
                     });
                 }
                 t.emu.draw(f.buffer_mut(), inner);
+                if !self.hit.viewports.contains_key(view)&&rect.width>2&&rect.height>2&&rect.intersection(f.buffer_mut().area)==rect{self.hit.terminals_ready.insert(view.into());}
                 // The selection and search matches, by row so they stay on their text while output scrolls.
                 let scrolled = t.emu.scrolled();
                 let top = scrollback::top(&t.emu, scrolled);
                 let buf = f.buffer_mut();
                 if let Some(sel) = self.selections.get(view) {
-                    for r in 0..inner.height {
-                        for c in 0..inner.width {
+                    let visible=inner.intersection(buf.area);
+                    for r in visible.y.saturating_sub(inner.y)..visible.bottom().saturating_sub(inner.y) {
+                        for c in visible.x.saturating_sub(inner.x)..visible.right().saturating_sub(inner.x) {
                             if sel.contains(scrollback::Pos { row: top + r as usize, col: c }) {
                                 if let Some(cell) = buf.cell_mut((inner.x + c, inner.y + r)) { cell.set_style(pal.selected()); }
                             }
@@ -4217,7 +4400,7 @@ impl App {
             "panel" => {
                 let v = self.panel_value(view);
                 let title = v["title"].as_str().unwrap_or(view).to_string();
-                let mut block = Block::bordered().title(format!(" {title} ")).border_style(border);
+                let mut block = if frame_title_visible{Block::bordered().title(format!(" {title} ")).border_style(border)}else{Block::bordered().border_style(border)};
                 // The frame's right end: `title_actions` as small buttons, then `title_right`, a short status (an
                 // agent's state) in `title_right_style`. One right-aligned title, so the buttons' cells are known.
                 let actions: Vec<Value> = v["title_actions"].as_array().into_iter().flatten()
@@ -4238,7 +4421,7 @@ impl App {
                     right.push(Span::styled(format!(" {status}"), style));
                     at += 1 + unicode_width::UnicodeWidthStr::width(status) as u16;
                 }
-                if !right.is_empty() {
+                if !right.is_empty() && !unframed && frame_title_visible {
                     right.push(Span::raw(" "));
                     at += 1;
                     // Drawn ending one cell before the frame's corner.
@@ -4248,12 +4431,15 @@ impl App {
                     }
                     block = block.title(Line::from(right).right_aligned());
                 }
+                if unframed {block=Block::default();}
                 let inner = block.inner(rect);
-                f.render_widget(block, rect);
+                if let Some((_,_,hit_inner))=self.hit.leaves.iter_mut().find(|(id,_,_)|id==view){*hit_inner=inner;}
+                let (block,frame_rect)=clip_frame(block,rect,f.buffer_mut().area,unframed);
+                f.render_widget(block, frame_rect);
                 let mut st = self.pstate.remove(view).unwrap_or_default();
                 st.spinner_frame = self.spinner.frame;
                 let hits = self.render_panel(view, f.buffer_mut(), inner, &v, &mut st, focused, pal, icons);
-                self.highlight_panel(view, &hits, f.buffer_mut());
+                if !self.hit.viewports.contains_key(view) {self.highlight_panel(view, &hits, f.buffer_mut());}
                 self.pstate.insert(view.to_string(), st);
                 self.hit.panels.insert(view.to_string(), hits);
                 None
@@ -4320,6 +4506,9 @@ impl App {
         }
         if self.owner_unset {
             spans.push(Span::styled(" OWNER UNSET: bootstrap + reconnect ",pal.style(Some("warn"))));
+        }
+        if self.stack_title.is_none() && self.leaves.get(self.focus).and_then(|v|self.hit.viewports.get(v)).is_some_and(|v|!v.safe) {
+            spans.push(Span::styled(" Input paused — reveal focused child ",pal.style(Some("warn"))));
         }
         // Contributed status-bar buttons.
         let mut x = area.x + spans.iter().map(|s| s.content.chars().count() as u16).sum::<u16>();
@@ -4567,6 +4756,18 @@ impl App {
         f.render_stateful_widget(list, list_area, &mut state);
         self.hit.overlay = Some((rect, list_area, state.offset()));
     }
+}
+
+/// A clipped ordinary subtree frame keeps its logical edges; clipping never invents a new top/bottom.
+fn clip_frame(block:Block<'_>,logical:Rect,clip:Rect,unframed:bool)->(Block<'_>,Rect) {
+    let visible=logical.intersection(clip);
+    if unframed{return (block,visible);}
+    let mut borders=Borders::NONE;
+    if visible.x==logical.x{borders|=Borders::LEFT;}
+    if visible.right()==logical.right(){borders|=Borders::RIGHT;}
+    if visible.y==logical.y{borders|=Borders::TOP;}
+    if visible.bottom()==logical.bottom(){borders|=Borders::BOTTOM;}
+    (block.borders(borders),visible)
 }
 
 /// The pane next to `from` in a direction: among panes on that side that overlap it across the
@@ -4853,7 +5054,7 @@ mod tests {
     use super::*;
     use crate::ui_model::workspace::{builtin_bindings, resolve, BUILTIN};
 
-    fn app() -> (App, mpsc::UnboundedReceiver<Msg>) {
+    pub(super) fn app() -> (App, mpsc::UnboundedReceiver<Msg>) {
         let (peer, _) = Peer::spawn(tokio::io::empty(), tokio::io::sink());
         let (tx, rx) = mpsc::unbounded_channel();
         (App::new(peer, tx), rx)
@@ -5085,7 +5286,7 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
-    fn panel_mouse(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
+    pub(super) fn panel_mouse(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
         app.on_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
     }
 
@@ -8630,7 +8831,7 @@ mod tests {
             app.on_event(Event::Paste("paste".into()));
             app.send_input(17, b"direct".to_vec());
             let mouse = MouseEvent { kind:MouseEventKind::Down(MouseButton::Left), column:2, row:2, modifiers:KeyModifiers::NONE };
-            assert!(!app.forward_mouse("t", &mouse));
+            assert_eq!(app.forward_mouse("t", &mouse),Some(false));
             assert!(app.message.contains("not sent"));
             assert!(tokio::time::timeout(std::time::Duration::from_millis(20), incoming.recv()).await.is_err());
         }
