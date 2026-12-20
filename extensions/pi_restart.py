@@ -20,23 +20,10 @@ PREFIX = 'doc/agent-restore/views/'
 COMMAND = 'vqro-restart-quiesce'
 LIMIT = 128
 EXIT_WAIT = 8
-from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, CAPABILITY_REFUSAL, FRESH_REFUSAL, CUSTOM_GUARD_NOTE
+from agent_restart_text import NOTICE, EXTERNAL_PATH, EXTERNAL_RISK, LEGACY_PATH, LEGACY_NOTICE, CAPABILITY_REFUSAL, FRESH_REFUSAL, CUSTOM_GUARD_NOTE
 
 
-def facts(row):
-    return (row.get('data') or {}).get('agent') or {}
-
-
-def idle(row):
-    native = facts(row)
-    return (row.get('available') is True and row.get('state') == 'live' and native.get('lifecycle') == 'live'
-            and native.get('state') == 'idle' and native.get('queue') == [] and native.get('requests') == [])
-
-
-def identity(row):
-    native = facts(row)
-    return {**{key: copy.deepcopy(row.get(key)) for key in ('id', 'host', 'provider', 'instance', 'incarnation', 'principal')},
-            **{key: copy.deepcopy(native.get(key)) for key in ('epoch', 'session', 'tool_principal', 'account')}}
+from agent_restart_watch import facts, idle, identity
 
 
 class PiRestarts:
@@ -47,6 +34,8 @@ class PiRestarts:
         self.ext.on_event(self.event)
         for name, fn, title in [('prepare', self.prepare, 'Prepare an owner-confirmed exact-session restart'),
                                 ('inspect', self.inspect, 'Inspect a waiting exact-session restart'),
+                                ('arm', self.arm, 'Arm the next native settlement; never reuse a snapshot'),
+                                ('confirm_idle', self.confirm_idle, 'Confirm personally that this one older agent is idle'),
                                 ('cancel', self.cancel, 'Cancel an unstarted exact-session restart'),
                                 ('finish', self.finish, 'Finish a delayed observed restart; never spawn or send input'),
                                 ('', self.restart, 'Consume a confirmed exact-session restart ticket')]:
@@ -111,13 +100,15 @@ class PiRestarts:
         custom = 'bridge_argv' in configured and configured['bridge_argv'] != default_bridge()
         guarded = any(row.get('name') == COMMAND for row in native.get('commands') or [] if isinstance(row, dict))
         fresh_status = any(row.get('name') == 'get_state' for row in native.get('commands') or [] if isinstance(row, dict))
-        if not guarded and args.get('allow_older') is True and not fresh_status:
+        legacy = (not guarded and not fresh_status and args.get('allow_legacy') is True
+                  and isinstance((native.get('caps') or {}).get('agent.stop'),dict))
+        if not guarded and args.get('allow_older') is True and not fresh_status and not legacy:
             raise VqroError(CAPABILITY_REFUSAL + (' ' + CUSTOM_GUARD_NOTE if custom else ''), 'unsupported')
         external = not guarded and args.get('allow_older') is True and fresh_status and isinstance((native.get('caps') or {}).get('agent.stop'), dict)
         valid = (source.get('kind') == 'agent' and source.get('available') is True
                  and native.get('lifecycle') == 'live' and provider.get('role') == 'runtime'
                  and provider.get('host') == source.get('host') and isinstance((provider.get('capabilities') or {}).get('agent.command'), dict)
-                 and (guarded or external)
+                 and (guarded or external or legacy)
                  and binding.get('owner') == 'agents' and binding.get('kind') == 'panel'
                  and binding.get('resource') == source['id'] and binding.get('publication_paused') is not True
                  and record.get('runtime') == 'pi' and record.get('resource') == source['id']
@@ -154,10 +145,11 @@ class PiRestarts:
             self.sources[source['id']] = ticket
             self.tickets[ticket] = {'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
                                     'view': view, 'open_pane':open_pane, 'record': copy.deepcopy(record), 'params': params, 'state': 'prepared',
-                                    'path': EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
+                                    'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
-        return {'ticket': ticket, 'resource': source['id'], 'view': view, 'open_pane':open_pane, 'state': 'ready' if idle(source) else 'waiting',
-                'path': EXTERNAL_PATH if external else 'native guarded', 'notice': NOTICE,
+        return {'ticket': ticket, 'resource': source['id'], 'view': view, 'open_pane':open_pane, 'state': 'ready' if idle(source) and not legacy else 'waiting',
+                'path': LEGACY_PATH if legacy else EXTERNAL_PATH if external else 'native guarded', 'notice': NOTICE,
+                **({'legacy_notice':LEGACY_NOTICE,'human_available':idle(source)} if legacy else {}),
                 **({'risk': EXTERNAL_RISK} if external else {}),
                 **({'launcher_notice': CUSTOM_GUARD_NOTE} if external and custom else {})}
 
@@ -178,8 +170,48 @@ class PiRestarts:
             raise VqroError('Native session/account/model or endpoint changed; nothing stopped.', 'conflict')
         return plan, source
 
+    def arm(self,args):
+        self.owner()
+        plan,source=self.current(args.get('ticket'))
+        if plan['path']!=LEGACY_PATH: return {'state':'not needed'}
+        answer=self.ext.invoke('agents.restart.admission',{'action':'arm','resource':source['id'],
+            'reservation':plan['reservation'],'identity':plan['source']})
+        with self.lock:
+            if self.tickets.get(args['ticket'],{}).get('state')!='prepared':
+                raise VqroError('Restart was cancelled while arming; nothing stopped.','conflict')
+            self.tickets[args['ticket']]['legacy_armed']=True
+        return answer
+
+    def confirm_idle(self,args):
+        owner=self.owner()  # never the waiting worker's standing identity
+        plan,source=self.current(args.get('ticket'))
+        if plan['path']!=LEGACY_PATH or not idle(source):
+            raise VqroError('This per-agent confirmation requires the selected older agent to be reported idle.','conflict')
+        authority={'kind':'human_confirmation','principal':owner['value'],'at_ms':int(time.time()*1000),
+                   'resource':source['id'],'core_epoch':self.ext.epoch,'identity':plan['source']}
+        closed=self.ext.invoke('agents.restart.admission',{'resource':source['id'],'reservation':plan['reservation'],'human_confirmed':True})
+        if closed.get('closed') is not True or closed.get('reservation')!=plan['reservation']:
+            raise VqroError('Owned send admission is unconfirmed; nothing stopped.','indeterminate')
+        self.current(args['ticket'])  # drain cannot silently change the confirmed target
+        with self.lock:
+            self.tickets[args['ticket']]['authorization']=authority
+        return {'state':'confirmed','authorization':authority}
+
+    def legacy_authorization(self,plan):
+        if plan.get('authorization',{}).get('kind')=='human_confirmation': return plan['authorization']
+        if not plan.get('legacy_armed'): return None
+        watch=self.ext.invoke('agents.restart.admission',{'action':'inspect','resource':plan['source']['id'],'reservation':plan['reservation']})
+        if watch['state']=='disarmed': raise VqroError(watch['reason'],'conflict')
+        if watch['state']!='observed': return None
+        return {'kind':'native_settlement','settlement':watch['settlement'],'resource':plan['source']['id'],
+                'core_epoch':self.ext.epoch,'identity':plan['source']}
+
     def inspect(self, args):
-        _, source = self.current(args.get('ticket'))
+        plan, source = self.current(args.get('ticket'))
+        if plan['path']==LEGACY_PATH:
+            authority=self.legacy_authorization(plan)
+            return {'resource':source['id'],'state':'ready' if authority and idle(source) else 'waiting',
+                    'human_available':idle(source),'legacy_notice':LEGACY_NOTICE}
         return {'resource': source['id'], 'state': 'ready' if idle(source) else 'waiting'}
 
     def cancel(self, args):
@@ -209,7 +241,8 @@ class PiRestarts:
         if entry is not None and (entry.get('value') or {}).get('state') != 'rejected':
             raise VqroError('This physical Pi restart was already attempted; inspect the outcome, never replay.', 'conflict')
         expected = entry['version'] if entry is not None else 0
-        value = {'state': 'attempted', 'source': source, 'view': plan['view'], 'reservation': plan['reservation']}
+        value = {'state': 'attempted', 'source': source, 'view': plan['view'], 'reservation': plan['reservation'],
+                 **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {})}
         receipt = self.ext.vqro.call('operational.apply', {'domain': 'pi-restart', 'ops': [
             {'op': 'set', 'key': key, 'expect': expected, 'value': value}],
             'note': 'pi: exact-session restart attempt; no automatic replay'})
@@ -304,6 +337,11 @@ class PiRestarts:
         plan, source = self.current(ticket)
         if plan['path'] == EXTERNAL_PATH and args.get('older_confirmed') is not True:
             raise VqroError('The missing-safe-restart-check risk requires a separate explicit confirmation for this run.', 'forbidden')
+        if plan['path']==LEGACY_PATH:
+            authority=self.legacy_authorization(plan)
+            if not authority:
+                raise VqroError('Waiting for a new native settlement or this agent\'s explicit human confirmation; nothing stopped.','busy')
+            plan['authorization']=copy.deepcopy(authority)
         if not idle(source):
             raise VqroError('Pi is busy, queued or native idle is unknown; waiting without stopping.', 'busy')
         # Revalidate account/runtime/backend before the irreversible one-shot fence.
@@ -313,12 +351,17 @@ class PiRestarts:
                 raise VqroError('Restart already attempted; never replay.', 'conflict')
             self.tickets[ticket]['state'] = 'attempted'
         result = {'state': 'failed', 'resource': source['id'], 'view': plan['view'], 'stopped': False,
-                  'resumed': False, 'bound': False, 'notice': NOTICE, 'path': plan['path']}
+                  'resumed': False, 'bound': False, 'notice': NOTICE, 'path': plan['path'],
+                  **({'authorization':copy.deepcopy(plan['authorization'])} if plan.get('authorization') else {})}
         fence = None
         try:
             fence = self.fence(plan)
-            if plan['path'] == EXTERNAL_PATH:
-                admission = self.ext.invoke('agents.restart.admission', {'resource': source['id'], 'reservation': plan['reservation']})
+            if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH):
+                legacy_args=({'event':True} if plan.get('authorization',{}).get('kind')=='native_settlement'
+                             else {'human_confirmed':True}) if plan['path']==LEGACY_PATH else {}
+                admission = self.ext.invoke('agents.restart.admission', {'resource': source['id'], 'reservation': plan['reservation'],**legacy_args})
+                if legacy_args.get('event') and admission.get('settlement')!=plan['authorization']['settlement']:
+                    raise VqroError('Exact settlement watch changed while input drained; nothing stopped.','conflict')
                 if admission.get('closed') is not True or admission.get('reservation') != plan['reservation']:
                     raise VqroError('This attempt did not confirm ownership of closed local admission; nothing stopped.', 'unavailable')
             # The fence write can wait. Recheck the pinned state and idle after it.
@@ -349,7 +392,7 @@ class PiRestarts:
                        'provider': model['native']['provider'], 'model': model['id'], 'thinking': model['effort']}
             result['stop_requested'] = True
             wire = {'v': 0, 'caps_rev': native['caps']['rev'], 'epoch': native['epoch'], 'guard': {'session': session['id']}}
-            if plan['path'] == EXTERNAL_PATH:
+            if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH):
                 wire['covers'] = ['foreground', 'queued']
                 operation = 'agent.stop'
             else:
@@ -376,7 +419,7 @@ class PiRestarts:
                 ended = self.exit_source(plan)
                 exit_info = ended.get('exit') or {}
                 if facts(ended).get('lifecycle') == 'ended':
-                    if plan['path'] != EXTERNAL_PATH and (exit_info.get('success') is not True or type(exit_info.get('code')) is not int or exit_info['code'] != 0):
+                    if plan['path'] not in (EXTERNAL_PATH,LEGACY_PATH) and (exit_info.get('success') is not True or type(exit_info.get('code')) is not int or exit_info['code'] != 0):
                         raise VqroError('Old Pi did not confirm successful shutdown; no replacement started.', 'indeterminate')
                     result.update(stopped=True, old_exit=copy.deepcopy(exit_info))
                     break
@@ -409,7 +452,7 @@ class PiRestarts:
                 safe_release = not result.get('stop_requested') or result.get('stopped')
                 if safe_release and self.sources.get(source['id']) == ticket:
                     self.sources.pop(source['id'])
-            if plan['path'] == EXTERNAL_PATH:
+            if plan['path'] in (EXTERNAL_PATH,LEGACY_PATH):
                 if safe_release:
                     try:
                         released = self.ext.invoke('agents.restart.admission',

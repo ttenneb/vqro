@@ -1,0 +1,99 @@
+"""Owned publication watches: native transitions, never snapshots or caller-supplied proof."""
+import copy
+from vqro_ext import VqroError
+
+
+def facts(row):
+    return (row.get('data') or {}).get('agent') or {}
+
+
+def idle(row):
+    native=facts(row)
+    return (row.get('available') is True and row.get('state')=='live' and native.get('lifecycle')=='live'
+            and native.get('state')=='idle' and native.get('queue')==[] and native.get('requests')==[])
+
+
+def identity(row):
+    native=facts(row)
+    return {**{key:copy.deepcopy(row.get(key)) for key in ('id','host','provider','instance','incarnation','principal')},
+            **{key:copy.deepcopy(native.get(key)) for key in ('epoch','session','tool_principal','account')}}
+
+
+class LegacyWatches:
+    def __init__(self,parent):
+        self.parent,self.ext,self.rows=parent,parent.ext,{}
+
+    def generation(self,row):
+        return row.get('provider_generation',(self.ext.providers.get(row.get('provider')) or {}).get('generation'))
+
+    def arm(self,args):
+        rid,reservation=args['resource'],args['reservation']
+        row=self.ext.resources.get(rid,{})
+        if getattr(self.ext,'degraded',None):
+            raise VqroError('Observation continuity is degraded; native settlement wait cannot be armed.','unavailable')
+        if identity(row)!=args.get('identity'):
+            raise VqroError('Agent identity changed before arming; nothing stopped.','conflict')
+        self.parent.reserve(rid,reservation)
+        existing=self.rows.get(rid)
+        if existing and existing['reservation']==reservation:
+            return self.inspect(args)  # an ACK retry never takes a new snapshot baseline
+        seq=(facts(row).get('settled') or {}).get('seq',0)
+        self.rows[rid]={'resource':rid,'reservation':reservation,'identity':identity(row),
+            'generation':self.generation(row),'core_epoch':self.ext.epoch,'last_seq':seq if type(seq) is int else 0,
+            'state':'armed'}
+        # Keep only current reservations; completed watches are not a second history store.
+        for old,watch in list(self.rows.items()):
+            if old!=rid and self.parent.reservations.get(old)!=watch['reservation']:
+                self.rows.pop(old)
+        return self.inspect(args)
+
+    def inspect(self,args):
+        row=self.rows.get(args['resource'])
+        if not row or row['reservation']!=args.get('reservation'):
+            raise VqroError('Native-settlement watch is absent or superseded; nothing stopped.','conflict')
+        return copy.deepcopy(row)
+
+    def disarm(self,row,reason):
+        row.update(state='disarmed',reason=reason+'; restart disarmed, nothing retried.')
+        self.parent.release(row['resource'],row['reservation'])
+
+    def observe(self,kind,data):
+        for watch in list(self.rows.values()):
+            if watch['state'] not in ('armed','observed'): continue
+            rid=watch['resource']
+            if kind=='missed' or watch['core_epoch']!=self.ext.epoch:
+                self.disarm(watch,'Event continuity was lost'); continue
+            if kind=='provider':
+                provider=self.ext.providers.get(watch['identity']['provider']) or {}
+                if (provider.get('connected') is not True or provider.get('synced') is False or
+                        provider.get('generation')!=watch['generation']):
+                    self.disarm(watch,'Runtime disconnected or reconnected')
+                continue
+            if kind=='resource.removed' and (data or {}).get('id',(data or {}).get('resource'))==rid:
+                self.disarm(watch,'Original agent was removed'); continue
+            if kind!='resource' or not isinstance(data,dict) or data.get('id')!=rid: continue
+            if identity(data)!=watch['identity'] or self.generation(data)!=watch['generation']:
+                self.disarm(watch,'Agent identity or provider generation changed'); continue
+            n=facts(data); event=n.get('settled') or {}; seq=event.get('seq')
+            if watch['state']=='observed':
+                if seq!=watch['settlement']['seq'] or not idle(data):
+                    self.disarm(watch,'Activity changed after the settlement')
+                continue
+            if type(seq) is not int or seq<=watch['last_seq']: continue
+            if seq!=watch['last_seq']+1:
+                self.disarm(watch,'Native settlement sequence has a gap'); continue
+            watch['last_seq']=seq  # later empty snapshots of this event are not new transitions
+            if (event.get('native')!='agent_settled' or event.get('state')!='idle'
+                    or event.get('session')!=(n.get('session') or {}).get('id') or not idle(data)):
+                continue
+            run=event.get('run')
+            if not isinstance(run,str) or not run or len(run)>128: continue
+            proof={key:copy.deepcopy(event.get(key)) for key in ('seq','run','session','state','reason','native')}
+            proof.update(queue=[],requests=[],provider_generation=watch['generation'])
+            # Same event callback, under the admission lock: no owned send can slip past this cut.
+            self.parent.block(rid,watch['reservation'])
+            if self.parent.in_flight.get(rid,0):
+                watch['reason']='Owned input overlaps this boundary; waiting for a new native settlement.'
+                continue
+            watch.update(state='observed',settlement=proof)
+            watch.pop('reason',None)

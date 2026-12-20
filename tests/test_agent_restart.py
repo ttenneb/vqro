@@ -164,6 +164,34 @@ class Bulk(unittest.TestCase):
         for name in ('agents-r201','agents-r165'): self.assertIn(name,row['reason'])
         self.assertFalse(any(name=='pi.restart.prepare' for name,_ in self.calls))
 
+    def test_bulk_only_arms_legacy_wait_and_never_supplies_per_agent_human_confirmation(self):
+        invoke=self.ext.invoke; ready=set()
+        def legacy(name,args):
+            if name=='pi.restart.prepare':
+                self.calls.append((name,copy.deepcopy(args)))
+                return {'ticket':args['resource'],'state':'waiting','path':'native settlement wait','human_available':True,
+                        'legacy_notice':'This older agent cannot confirm it is idle.'}
+            if name=='pi.restart.arm':self.calls.append((name,copy.deepcopy(args))); return {'state':'armed'}
+            if name=='pi.restart.confirm_idle':
+                self.calls.append((name,copy.deepcopy(args))); ready.add(args['ticket'])
+                return {'state':'confirmed','authorization':{'kind':'human_confirmation','principal':'owner','resource':args['ticket'],'at_ms':1}}
+            if name=='pi.restart.inspect':return {'state':'ready' if args['ticket'] in ready else 'waiting','human_available':True}
+            return invoke(name,args)
+        self.ext.invoke=legacy
+        plan=self.flow.prepare({}); self.flow.confirm({'job':plan['job']})
+        self.assertEqual(self.executed,[])
+        self.assertEqual(sum(name=='pi.restart.arm' for name,_ in self.calls),2)
+        self.assertFalse(any(name=='pi.restart.confirm_idle' for name,_ in self.calls))
+        self.assertIn('Restart now (I can see it is idle)',str(self.ext.live['agents-restart-report']))
+        self.flow.confirm_idle({'job':plan['job'],'resource':'r1'})
+        self.assertEqual(self.executed,['r1'])
+        self.assertEqual([args['ticket'] for name,args in self.calls if name=='pi.restart.confirm_idle'],['r1'])
+
+    def test_worker_cannot_press_a_human_confirmation_button(self):
+        self.ext.caller_record=dict.fromkeys(('principal','actor','initiator'),'extension:agents')
+        with self.assertRaises(VqroError):self.flow.confirm_idle({'job':'anything','resource':'r1'})
+        self.assertFalse(any(name=='pi.restart.confirm_idle' for name,_ in self.calls))
+
     def test_one_bulk_confirmation_lists_supported_waiting_and_unsupported(self):
         plan = self.flow.prepare({})
         self.assertEqual(self.executed, [])
