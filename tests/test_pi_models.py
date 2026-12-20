@@ -53,6 +53,13 @@ class PiModelsTests(unittest.IsolatedAsyncioTestCase):
         declarations.update(options, [])
         self.assertNotEqual(declarations.configure({'id': 'model', 'value': control.model_value(models[-1])})[0], 'set_model')
 
+    async def test_current_value_label_is_bounded_like_choice_labels(self):
+        current = {'provider': 'p', 'id': 'current', 'name': '界' * 100000}
+        options, _ = await control.read(RecordedPi([current], {'model': current}))
+        model = next(row for row in options if row['id'] == 'model')
+        self.assertLessEqual(len(model['value_label']), 220)
+        self.assertEqual(model['value_label'], 'p · ' + '界' * 80)
+
     async def test_native_pair_is_not_split_or_confused_with_another_provider(self):
         models = [{'provider': 'custom/provider', 'id': 'model/one'}, {'provider': 'custom', 'id': 'provider/model/one'}]
         options, _ = await control.read(RecordedPi(models, {'model': models[0]}))

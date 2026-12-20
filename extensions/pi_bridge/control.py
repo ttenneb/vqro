@@ -42,6 +42,11 @@ def model_value(model):
     return json.dumps([provider, ident], ensure_ascii=False, separators=(',', ':'))
 
 
+def model_label(model):
+    name = model.get('name')
+    return (name if isinstance(name, str) else model['id'])[:80]
+
+
 async def _data(pi, command, field):
     reply = await pi.request(command)
     value = (reply.get("data") or {}).get(field) if reply.get("outcome") == "accepted" and isinstance(reply.get("data"), dict) else None
@@ -68,8 +73,7 @@ async def read(pi, *, observe_commands=None):
                     continue
                 if value in seen:
                     continue
-                name = m.get('name') if isinstance(m.get('name'), str) else m['id']
-                choice = {'value': value, 'label': name[:80], 'group': m['provider']}
+                choice = {'value': value, 'label': model_label(m), 'group': m['provider']}
                 cost = len(json.dumps(choice, ensure_ascii=False, separators=(',', ':')).encode()) + bool(choices)
                 if len(choices) >= MAX_MODELS or size + cost > MODEL_CHOICES_BYTES:
                     omitted += 1
@@ -86,7 +90,7 @@ async def read(pi, *, observe_commands=None):
             options.append({"id": "model", "label": "Model", "category": "model", "type": "select", "value": current,
                             "description": description, 'choice_status': 'switchable_now',
                             'omitted_choices': omitted,
-                            'value_label': (str(data['model']['provider']) + ' · ' + str(data['model'].get('name') or data['model']['id'])) if current else None,
+                            'value_label': (data['model']['provider'] + ' · ' + model_label(data['model'])) if current else None,
                             "choices": choices})
         levels = await _data(pi, "get_available_thinking_levels", "levels")
         if levels is not None and isinstance(data.get("thinkingLevel"), str):
