@@ -53,7 +53,9 @@ class ResourceViews(unittest.TestCase):
         self.assertEqual(core.value("view/term-r1")["resource"], "r1")
         self.assertIsNone(core.value("view/term-r2"))
         self.assertEqual(first_tabs(core.value("layout/main"))["tabs"][0]["title"], "Other agent r2 bridge")
-        self.assertEqual(module["show_cmd"]({"resource": "r1"})["client"], {"focus": {"view": "term-r1"}})
+        self.assertEqual(module["show_cmd"]({"resource": "r1"})["client"], {
+            "focus": {"view": "term-r1", "occurrence": {"entries": [], "view": "term-r1"}},
+            "reveal": {"occurrence": {"entries": [], "view": "term-r1"}}})
 
     def test_tabs_show_retries_transient_cas_losses_without_duplicate_tabs_or_effects(self):
         module, core=load("tabs")
@@ -75,7 +77,9 @@ class ResourceViews(unittest.TestCase):
         tabs=core.value("layout/main")["tabs"]
         self.assertEqual([t["title"] for t in tabs[:5]],["original","other-1","other-2","other-3","other-4"])
         self.assertEqual(sum(t["node"].get("view")=="term-r1" for t in tabs),1)
-        self.assertEqual(result["client"],{"focus":{"view":"term-r1"}})
+        self.assertEqual(result["client"], {
+            "focus": {"view": "term-r1", "occurrence": {"entries": [], "view": "term-r1"}},
+            "reveal": {"occurrence": {"entries": [], "view": "term-r1"}}})
         self.assertFalse(any(c[0]=="resource.spawn" for c in core.calls))
         with mock.patch.object(core,"apply",side_effect=VqroError("unknown write outcome","timeout")) as failed:
             with self.assertRaises(VqroError):module["show_cmd"]({"view":"other-view"})
