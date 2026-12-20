@@ -683,15 +683,26 @@ class AgentRestarts:
 
     def pending_panel(self, rid):
         with self.lock:
-            match = next(((job_id, row) for job_id, job in reversed(list(self.jobs.items()))
-                          for row in job['agents'] if row['resource'] == rid and row.get('finish_host')), None)
+            match = next(((job_id, copy.deepcopy(row)) for job_id, job in reversed(list(self.jobs.items()))
+                          for row in job['agents'] if row['resource'] == rid and
+                          (row.get('finish_host') or row.get('startup_terminal')
+                           or row.get('binding_attempted') and not row.get('bound'))), None)
         if match is None:
             return None
-        job_id, _ = match
-        return {'title': 'Finish restart', 'items': [
-            {'type': 'text', 'text': 'Restart not finished. The old agent stopped.'},
-            {'text': 'Finish restart', 'command': 'agents.restart.finish', 'args': {'job': job_id, 'resource': rid}},
-            {'text': 'Details', 'command': 'agents.restart.report', 'args': {'job': job_id, 'details': True}}]}
+        job_id, row = match
+        if row.get('startup_terminal'):
+            items = [{'type': 'text', 'text': row['final_message'] + ' ' + row['next_step']}]
+            if row.get('running_agent'):
+                items.append({'text': 'Open running agent', 'command': 'agents.show',
+                              'args': {'resource': row['running_agent']}})
+        elif not row.get('finish_host'):
+            items = [{'type': 'text', 'text': 'Reconnection is unconfirmed. Check the current pane.'}]
+        else:
+            items = [{'type': 'text', 'text': 'Restart not finished. The old agent stopped.'},
+                     {'text': 'Finish restart', 'command': 'agents.restart.finish',
+                      'args': {'job': job_id, 'resource': rid}}]
+        items.append({'text': 'Details', 'command': 'agents.restart.report', 'args': {'job': job_id, 'details': True}})
+        return {'title': 'Restart', 'items': items}
 
     def publish(self, job_id):
         with self.lock:
@@ -719,9 +730,10 @@ class AgentRestarts:
                 action = {'text': 'Finish restart', 'command': 'agents.restart.finish',
                           'args': {'job': job_id, 'resource': row['resource']}}
                 items.append(action)
-                entry = self.ext.entries.get('view/' + row['view'], {}).get('value', {})
-                if entry.get('owner') == 'agents' and entry.get('resource') == row['resource'] and not entry.get('publication_paused'):
-                    self.ext.publish(row['view'], self.pending_panel(row['resource']))
+            card = self.pending_panel(row['resource'])
+            entry = self.ext.entries.get('view/' + row['view'], {}).get('value', {})
+            if card is not None and entry.get('owner') == 'agents' and entry.get('resource') == row['resource'] and not entry.get('publication_paused'):
+                self.ext.publish(row['view'], card)
             if row.get('running_agent'):
                 items.append({'text': 'Open running agent', 'command': 'agents.show',
                               'args': {'resource': row['running_agent']}})
