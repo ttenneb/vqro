@@ -459,13 +459,13 @@ async fn send(shared:&Arc<Shared>,provider:&Provider,core:&mut Core,id:u64,mode:
     }
     outcome
 }
-#[test]
-fn real_pi_facts_expose_the_evidenced_tool_sender_binding(){
+#[tokio::test]
+async fn real_pi_facts_expose_the_evidenced_tool_sender_binding(){
     const CHILD:&str="VQRO_SENDER_FACTS_CHILD";
     if std::env::var_os(CHILD).is_none(){
-        let output=std::process::Command::new(std::env::current_exe().unwrap()).env_clear()
+        let output=vqro::program::background_command(std::env::current_exe().unwrap()).env_clear()
             .env(CHILD,"1").env("VQRO_PRINCIPAL","p:pi-facts")
-            .args(["--exact","tests::real_pi_facts_expose_the_evidenced_tool_sender_binding","--nocapture"]).output().unwrap();
+            .args(["--exact","tests::real_pi_facts_expose_the_evidenced_tool_sender_binding","--nocapture"]).output().await.unwrap();
         assert!(output.status.success(),"{} {}",String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("PUBLISHED_PI_SENDER_FACTS"),"child test must execute");return;
     }
