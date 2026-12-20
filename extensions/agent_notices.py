@@ -83,7 +83,7 @@ class AgentNotices:
                 row['_notice_core_epoch'] = self.ext.epoch
                 resources[rid] = row
             entries = {key: copy.deepcopy(value) for key, value in self.ext.entries.items()
-                       if key == OWNER or key.startswith((CONFIG, RESTORE))}
+                       if key == OWNER or key.startswith((CONFIG, RESTORE, 'layout/'))}
             return resources, entries
 
     def arm(self, args):
@@ -110,7 +110,7 @@ class AgentNotices:
         target_pin = pin(resources.get(to['agent'], {}))
         if (to['incarnation'], to['session']) != (target_pin[1], target_pin[5]):
             raise VqroError('parent address changed', 'conflict')
-        self.auto.reconcile('explicit arm baseline', force=True, only=args['agent'])
+        self.auto.reconcile('explicit arm baseline', force=True, only=args['agent'], reset_history=True)
         detail = self.auto.detail(args['agent'])
         if detail['state'] != 'armed':
             raise VqroError(detail.get('reason', 'notice arm unavailable'), 'unsupported' if 'not supported' in detail.get('reason', '') else 'unavailable')
@@ -145,6 +145,21 @@ class AgentNotices:
                 self.skip_gap()
                 raise
 
+    def parent_pin(self, receipt, resources):
+        if receipt['launcher']['kind'] != 'agent':
+            return None
+        descriptor = receipt['launcher']['agent']
+        try:
+            return pin(resources.get(descriptor['id'], {}))
+        except VqroError:
+            frozen = receipt.get('restart_parent')
+            if (not isinstance(frozen, dict) or frozen.get('agent') != descriptor['id']
+                    or frozen.get('incarnation') != descriptor.get('incarnation', '')
+                    or frozen.get('core_epoch') != self.ext.epoch):
+                raise
+            return (frozen['agent'],frozen['incarnation'],descriptor['provider'],frozen['generation'],
+                    frozen['epoch'],frozen['session'],descriptor.get('principal'),frozen['core_epoch'])
+
     def activate(self, args, resources, entries):
         rid = args['agent']
         receipt = self.auto.receipts.get(rid)
@@ -153,7 +168,7 @@ class AgentNotices:
         launcher = receipt['launcher']
         parent = (launcher.get('agent') or {}).get('id')
         source_pin = pin(resources.get(rid, {}))
-        target_pin = pin(resources.get(parent, {})) if parent else None
+        target_pin = self.parent_pin(receipt, resources) if parent else None
         capability = facts(resources[rid]).get('caps', {}).get('agent.settled')
         if not isinstance(capability, dict) or capability.get('v') != 0:
             raise VqroError('runtime settled transition not supported (Pi first; Claude/Codex unsupported)', 'unsupported')
@@ -168,7 +183,8 @@ class AgentNotices:
                 cursor = self.arms[cursor]['to'].get('agent')
             window = self.auto.own_invoke('coordination.inbox.window', {})
             result = self.auto.own_invoke('coordination.notice.arm', {
-                'op': window['epoch'] + ':notice-arm:' + uuid.uuid4().hex, 'receipt': receipt['receipt']})
+                'op': window['epoch'] + ':notice-arm:' + uuid.uuid4().hex, 'receipt': receipt['receipt'],
+                **({'continue':args['continue']} if args.get('continue') else {})})
             if (result.get('state') != 'armed' or not isinstance(result.get('arm'), str)
                     or type(result.get('after_seq')) is not int):
                 raise VqroError('protected notice baseline unconfirmed; no retry', 'indeterminate')
@@ -202,8 +218,9 @@ class AgentNotices:
                 'preferences_persistent': True}
 
     def valid(self, rid, arm, resources):
-        return (pin(resources.get(rid, {})) == arm['source']
-                and (pin(resources.get(arm['to'].get('agent'), {})) if arm['target'] is not None else None) == arm['target'])
+        receipt = self.auto.receipts.get(rid)
+        target = self.parent_pin(receipt, resources) if receipt and arm['target'] is not None else None
+        return pin(resources.get(rid, {})) == arm['source'] and target == arm['target']
 
     def skip_gap(self):
         """Idempotent status notice, even before the SDK can deliver its missed callback."""
@@ -219,7 +236,9 @@ class AgentNotices:
     def on_event(self, kind, data):
         if kind == 'operational':
             self.auto.observe_outcomes(data)
-            if data.get('domain') == 'coord' and any(str(change.get('key', '')).startswith('operational/coord/launch-receipts/')
+            if data.get('domain') == 'coord' and any(str(change.get('key', '')).startswith((
+                    'operational/coord/launch-receipts/', 'operational/coord/launch-lineage/',
+                    'operational/coord/restart-reservations/'))
                                                     for change in data.get('changes', []) if isinstance(change, dict)):
                 self.auto.reconcile('protected launch receipt observed', refresh=True)
             return

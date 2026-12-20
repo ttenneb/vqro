@@ -91,6 +91,8 @@ def observation(resources, child):
 class LaunchNotices:
     def __init__(self, engine):
         self.engine = engine
+        from coordination_notice_continuity import NoticeContinuity
+        self.continuity = NoticeContinuity(self)
         self.notify = lambda args: fail('unavailable', 'workspace notice publication unavailable')
         self.current_inventory = lambda: True
         self.inventory = lambda: (self.engine.resources(), self.engine.providers())
@@ -307,8 +309,53 @@ class LaunchNotices:
         finally:
             self.sweep()  # prune temporary observations even after a refused/uncertain registration
 
+    def freeze_pending(self, work, reservation):
+        self.continuity.freeze(work, reservation)
+
+    def migrate_pending(self, work, reservation, lineage):
+        self.continuity.migrate(work, reservation, lineage)
+        resources = self.engine.resources()
+        for receipt in {rid for rid, _ in reservation['slots']}:
+            arm = work.get(ARMS + receipt)
+            if not arm:
+                continue  # current Off/disarm wins; never recreate consent
+            original = self.get(receipt)
+            current = self.engine.restart_continuity.effective(original, work)
+            try:
+                child = pin(resources, current['child'], self.engine.core_epoch)
+                parent = self.target_pin(current, resources) if current['launcher']['kind'] == 'agent' else None
+            except PolicyError:
+                continue
+            if arm['child'] != child:
+                arm['seq'] = observation(resources, current['child']['id'])[0]
+            arm.update(child=child,parent=parent,continuity=lineage)
+            work.put(ARMS + receipt,arm)
+
+    def preference_stamp(self, receipt):
+        from agent_notices_setup import CONFIG
+        key = CONFIG + receipt['preference']
+        entries = self.engine.config()
+        row = entries.get(key) or {}
+        declaration = entries.get('extension/agent-notices') or {}
+        settings = declaration.get('value') or {}
+        value = row.get('value') or {}
+        enabled = (isinstance(value, dict) and value.get('enabled', True) is not False
+                   and isinstance(settings, dict) and settings.get('enabled', True) is not False)
+        return {'key': key, 'version': row.get('version', 0), 'enabled': enabled,
+                'extension_revision': declaration.get('version', 0)}
+
+    def target_pin(self, receipt, resources):
+        descriptor = receipt['launcher']['agent']
+        try:
+            return pin(resources, descriptor, self.engine.core_epoch)
+        except PolicyError as error:
+            frozen = self.engine.restart_continuity.frozen_pin(descriptor, receipt['receipt'], 'launcher')
+            if error.kind != 'unavailable' or frozen is None:
+                raise
+            return frozen  # event validation only; never a live dispatch destination
+
     def arm(self, args, context):
-        if set(args) not in ({'op', 'receipt'}, {'op', 'receipt', 'off'}) or ('off' in args and args['off'] is not True):
+        if set(args) not in ({'op', 'receipt'}, {'op', 'receipt', 'off'}, {'op', 'receipt', 'continue'}) or ('off' in args and args['off'] is not True):
             fail('invalid', 'notice.arm accepts only a protected receipt and optional off:true')
         self.notifier(context)
         def write(work, policy):
@@ -317,6 +364,10 @@ class LaunchNotices:
                 if work.get(ARMS + receipt['receipt']) is not None:
                     work.delete(ARMS + receipt['receipt'])
                 return {'state': 'off', 'receipt': receipt['receipt']}
+            if self.engine.restart_continuity.holding(receipt['receipt']) and 'continue' not in args:
+                fail('busy', 'notice baseline held by exact restart reservation')
+            if not self.preference_stamp(receipt)['enabled']:
+                fail('no_grant', 'current notice preference is Off')
             if not self.current_inventory():
                 fail('unavailable', 'notice inventory is degraded')
             resources = self.engine.resources()
@@ -325,8 +376,18 @@ class LaunchNotices:
             if (n.get('caps') or {}).get('agent.settled', {}).get('v') != 0:
                 fail('unsupported', 'runtime settled transition not supported (Pi first)')
             launcher = receipt['launcher']
-            parent_pin = pin(resources, launcher['agent'], self.engine.core_epoch) if launcher['kind'] == 'agent' else None
+            parent_pin = self.target_pin(receipt, resources) if launcher['kind'] == 'agent' else None
             seq, _ = observation(resources, receipt['child']['id'])
+            prior = work.get(ARMS + receipt['receipt'])
+            if 'continue' in args:
+                if (not prior or prior.get('continuity') != args['continue']
+                        or prior['child'] != child_pin or prior['parent'] != parent_pin or seq < prior['seq']):
+                    fail('conflict', 'continuity baseline is not the protected current arm')
+                prior.pop('continuity', None)
+                prior['seq'] = seq  # fresh baseline, never historical transition replay
+                work.put(ARMS + receipt['receipt'],prior)
+                return {'state':'armed','receipt':receipt['receipt'],'arm':prior['arm'],'after_seq':seq,
+                        'child':child_pin,'parent':parent_pin,'launcher':launcher['kind']}
             if work.get(ARMS + receipt['receipt']) is None and sum(k.startswith(ARMS) for k in work.rows) >= MAX_NOTICE_ARMS:
                 fail('quota', 'protected active notice arm capacity reached')
             token = nonce('arm:')
@@ -345,8 +406,10 @@ class LaunchNotices:
             fail('conflict', 'notice arm is no longer current')
         resources = self.engine.resources()
         launcher = receipt['launcher']
+        if not self.preference_stamp(receipt)['enabled']:
+            fail('no_grant', 'current notice preference is Off')
         if (pin(resources, receipt['child'], self.engine.core_epoch) != arm['child']
-                or (pin(resources, launcher['agent'], self.engine.core_epoch) if launcher['kind'] == 'agent' else None) != arm['parent']):
+                or (self.target_pin(receipt, resources) if launcher['kind'] == 'agent' else None) != arm['parent']):
             fail('conflict', 'notice epoch/session/provider pins changed; a new baseline is required')
         seq, observed = observation(resources, receipt['child']['id'])
         if type(notice['seq']) is not int or seq != notice['seq'] or seq != arm['seq'] + 1:
@@ -354,7 +417,8 @@ class LaunchNotices:
         if advance:
             arm['seq'] = seq
             work.put(ARMS + receipt['receipt'], arm)
-        arm = dict(arm, _observation=copy.deepcopy(observed))
+        arm = dict(arm, _observation=copy.deepcopy(observed), _source_descriptor=copy.deepcopy(receipt['child']),
+                   _target_descriptor=copy.deepcopy(receipt['launcher'].get('agent')), _preference=self.preference_stamp(receipt))
         return receipt, arm, self.render(receipt, arm, observed)
 
     @staticmethod
@@ -374,13 +438,18 @@ class LaunchNotices:
     @staticmethod
     def delivery_record(notice, arm):
         return {'receipt': notice['receipt'], 'arm': notice['arm'], 'source': copy.deepcopy(arm['child']),
-                'target': copy.deepcopy(arm['parent']), 'observation': copy.deepcopy(arm['_observation'])}
+                'target': copy.deepcopy(arm['parent']), 'observation': copy.deepcopy(arm['_observation']),
+                'source_descriptor': copy.deepcopy(arm.get('_source_descriptor')),
+                'target_descriptor': copy.deepcopy(arm.get('_target_descriptor')),
+                'preference': copy.deepcopy(arm.get('_preference'))}
 
     def dispatch_allowed(self, record):
         try:
             if not self.current_inventory():
                 return False
             notice = record['launch_notice']
+            if notice.get('continuity'):
+                return self.continuity.dispatch_allowed(record)
             if self.engine.restart_continuity.holding(notice['receipt']):
                 return False
             receipt = self.effective(notice['receipt'])
@@ -420,7 +489,8 @@ class LaunchNotices:
         pending = any(r['to']['agent'] == arm['parent']['agent'] and r['from']['principal'] == 'extension:' + NOTIFIER
                       and r['state'] in OPEN for r in self.engine.records())
         queue = parent.get('queue')
-        if state != 'idle' or pending or isinstance(queue, list) and bool(queue):
+        parent_held = self.engine.restart_continuity.frozen_pin(receipt['launcher']['agent'], receipt['receipt'], 'launcher') is not None
+        if (not parent_held and (state != 'idle' or isinstance(queue, list) and bool(queue))) or pending:
             why = 'notice skipped: parent state unknown' if state not in ('idle', 'running', 'requires_action') else 'notice skipped: parent busy'
             def skip(work, policy):
                 self.validate(work, args, context, advance=True)
@@ -431,4 +501,7 @@ class LaunchNotices:
                        'to': {'agent': arm['parent']['agent'], 'incarnation': arm['parent']['incarnation'], 'session': arm['parent']['session']},
                        'content': [{'type': 'text', 'text': message}],
                        'guard': {'session': arm['parent']['session']}}
-        return self.engine.send(window_args, context, launch_notice=dict(args))
+        result = self.engine.send(window_args, context, launch_notice=dict(args))
+        if self.engine.restart_continuity.holding(receipt['receipt']):
+            result = dict(result, state='held', reason='protected restart continuity; no native attempt')
+        return result

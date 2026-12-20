@@ -210,6 +210,10 @@
       "destination": "coordination_launch_notices.py"
     },
     {
+      "source": "extensions/coordination_notice_continuity.py",
+      "destination": "coordination_notice_continuity.py"
+    },
+    {
       "source": "extensions/coordination_policy.py",
       "destination": "coordination_policy.py"
     },

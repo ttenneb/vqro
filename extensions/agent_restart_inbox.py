@@ -45,7 +45,10 @@ def pending(ext, rid):
                 # List rows do not carry each protected record's CAS revision.
                 # Pin the authoritative get result, not an invented list version.
                 current = ext.invoke('coord.inbox.get', {'delivery': row['delivery']})
-                if (current.get('to') or {}).get('agent') == rid and current.get('state') in ('recorded', 'held'):
+                if ((current.get('to') or {}).get('agent') == rid and current.get('state') in ('recorded', 'held')
+                        and current.get('launch_notice') is None):
+                    # Typed fixed notices use the protected continuity path;
+                    # ordinary owner handover must not race or widen that path.
                     result.append(copy.deepcopy(current))
         page = reply.get('next')
         if not page: return result

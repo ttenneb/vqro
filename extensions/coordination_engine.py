@@ -691,7 +691,15 @@ class Coordinator:
             address = args.get("to")
             if not isinstance(address, (str, dict)):
                 raise CoordinationError("invalid", "send needs an exact address or readable handle")
-            agent = policy.resolve_target(address if isinstance(address, str) else address.get("agent"))
+            frozen_target = None
+            if launch_notice is not None:
+                relation = self.launch_notices.effective(launch_notice['receipt'])
+                target = relation['launcher'].get('agent')
+                if target and self.restart_continuity.frozen_pin(target, relation['receipt'], 'launcher') is not None:
+                    if (address if isinstance(address, str) else address.get('agent')) != target['id']:
+                        raise CoordinationError('no_grant', 'frozen notice target differs from its protected relation')
+                    frozen_target = target['id']
+            agent = frozen_target or policy.resolve_target(address if isinstance(address, str) else address.get("agent"))
             launch_record = None
             if launch_notice is not None:
                 receipt, arm, message = self.launch_notices.validate(work, launch_notice, context, advance=True)
@@ -773,6 +781,8 @@ class Coordinator:
                 work.put("message/" + previous["delivery"], previous)
             if request_notice is not None:
                 self._remember_notice(work, request_notice, after_gap=notice_after_gap, generation=notice_generation)
+            if launch_record is not None:
+                self.launch_notices.continuity.created(work,record)
             work.put("message/" + delivery, record)
             epoch = work.get("meta")["window_epoch"]
             submissions = {key: value for key, value in submissions.items() if value["epoch"] == epoch}

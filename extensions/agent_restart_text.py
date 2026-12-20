@@ -1,5 +1,6 @@
 """Shared restart disclosures; presentation never supplies lifecycle authority."""
-NOTICE = 'Launch-notice relations to and from this agent do not carry over yet.'
+NOTICE = ('Protected launch-notice links follow only an attested same-session successor; Off and pause still win. '
+          'Notice and ordinary inbox outcomes are reported separately. Earlier input is never replayed.')
 EXTERNAL_PATH = 'external idle check'
 LEGACY_PATH = 'bridge publication wait'
 LEGACY_NOTICE = ("This older agent has no native idle guard. Wait until the agent's bridge reports its turn finished "

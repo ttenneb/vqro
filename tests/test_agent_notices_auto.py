@@ -29,6 +29,34 @@ class AutoTests(unittest.TestCase):
                         'session': n['session']['id'], 'native': 'agent_settled'}
         self.service.on_event('resource', copy.deepcopy(self.ext.resources['r1']))
     def sends(self): return [args for name, args in self.ext.calls if name == 'coordination.notice.settled']
+    def test_live_child_keeps_its_arm_while_exact_parent_replacement_is_held(self):
+        self.baseline()
+        row = self.ext.receipt_rows[0]
+        row['launcher']['agent'].update(provider='pi-r2',principal='p:parent',incarnation='i-r2')
+        row['restart_parent'] = {'agent':'r2','incarnation':'i-r2','epoch':'e-r2','session':'s-r2',
+                                 'generation':1,'core_epoch':'core-boot'}
+        self.service.auto.refresh_receipts(self.service.capture()[0])
+        self.ext.resources['r2']['state'] = 'finished'
+        self.ext.resources['r2']['data']['agent']['lifecycle'] = 'ended'
+        self.service.on_event('resource',copy.deepcopy(self.ext.resources['r2']))
+        self.settle(1)
+        self.service.pump()
+        self.assertEqual(len(self.sends()),1)
+        self.assertTrue(self.service.arms['r1']['active'])
+
+    def test_protected_preference_anchor_keeps_off_before_original_pane_rebind(self):
+        self.baseline()
+        self.service.auto.toggle({'resource':'r1','value':False})
+        self.ext.resources.pop('r1')
+        self.ext.resources['r3'] = resource('r3','p:restored')
+        self.ext.providers['pi-r3'] = {'generation':1,'connected':True}
+        row = receipt('r3')
+        row['preference'] = 'agents-r1'
+        self.ext.receipt_rows = [row]
+        self.baseline()
+        self.assertEqual(self.service.auto.detail('r3')['state'],'off')
+        self.assertNotIn('r3',self.service.arms)
+
     def test_restart_arms_protected_launcher_at_current_watermark_only(self):
         self.settle(5); self.baseline(); self.service.pump(); self.assertFalse(self.sends())
         self.assertEqual(self.service.auto.detail('r1')['state'], 'armed')

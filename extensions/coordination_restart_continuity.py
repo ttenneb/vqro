@@ -22,9 +22,11 @@ COMMANDS = ('prepare', 'reserve', 'stop_admitted', 'spawn_observed', 'attest', '
 def future_cost(value):
     # Fund bounded witness/lineage/outcome growth before stopping. Later phases
     # spend that funding, rather than needing fresh unreserved quota after exit.
-    costs = {'reserved': (96 * 1024, 12), 'stopping': (92 * 1024, 11),
-             'witnessed': (64 * 1024, 10), 'active': (0, 0), 'cancelled': (0, 0)}
-    return costs.get(value.get('state'), (96 * 1024, 12))
+    costs = {'reserved': (128 * 1024, 16), 'stopping': (124 * 1024, 15),
+             'witnessed': (96 * 1024, 14), 'active': (0, 0), 'cancelled': (0, 0)}
+    size, records = costs.get(value.get('state'), (128 * 1024, 16))
+    spent = min(2, len(value.get('funded_notices', [])))
+    return max(0, size - spent * 24 * 1024), max(0, records - spent * 4)
 
 
 def source_key(descriptor):
@@ -74,7 +76,13 @@ class RestartContinuity:
         return copy.deepcopy(row)
 
     def _rows(self, work=None):
-        return work.rows if work else self.engine.store.view()
+        if work is None:
+            return self.engine.store.view()
+        rows = dict(work.rows)
+        for key, row in work.changes.items():
+            if row is None: rows.pop(key, None)
+            else: rows[key] = row
+        return rows
 
     def resolve(self, descriptor, receipt, role, work=None):
         """One source hop covers exactly its captured receipt/role whitelist."""
@@ -98,6 +106,26 @@ class RestartContinuity:
             seen.add(key)
             current = copy.deepcopy(link['after'])
         fail('too_large', 'restart lineage exceeds its bounded traversal')
+
+    def resolve_pin(self, descriptor, point, receipt, role, work=None):
+        current, current_pin = copy.deepcopy(descriptor), copy.deepcopy(point)
+        rows, seen = self._rows(work), set()
+        for _ in range(128):
+            key = source_key(current)
+            head = (rows.get(HEADS + key) or {}).get('value')
+            if not head:
+                return current, current_pin
+            link = (rows.get(LINEAGE + head.get('lineage','')) or {}).get('value')
+            if (not link or link.get('state') != 'active' or link.get('core_epoch') != self.engine.core_epoch
+                    or link.get('before') != current):
+                fail('unavailable','notice pin lineage is not active')
+            if [receipt,role] not in link['slots']:
+                return current, current_pin
+            if key in seen or link['before_pin'] != current_pin:
+                fail('conflict','notice crossed an unrelated epoch/session/provider generation')
+            seen.add(key)
+            current, current_pin = copy.deepcopy(link['after']), copy.deepcopy(link['after_pin'])
+        fail('too_large','notice pin lineage exceeds bound')
 
     def association(self, rid, principal, resources, work=None):
         """Resolve an existing parent identity for a NEW authenticated launch.
@@ -128,16 +156,46 @@ class RestartContinuity:
             rid = descriptor['id']
         fail('too_large', 'parent association exceeds bounded lineage traversal')
 
+    def frozen_pin(self, descriptor, receipt, role):
+        for key, row in self.engine.store.view().items():
+            value = row['value']
+            if (key.startswith(RESERVATIONS) and value.get('state') in HOLDING
+                    and value.get('core_epoch') == self.engine.core_epoch and value['source'] == descriptor
+                    and [receipt, role] in value['slots']):
+                return copy.deepcopy(value['pin'])
+        return None
+
+    def preference(self, original, work=None):
+        from agent_notices_setup import preference_key
+        current = original['child']
+        result = preference_key(self.engine.config(), current['id'])
+        rows = self._rows(work)
+        for _ in range(128):
+            head = (rows.get(HEADS + source_key(current)) or {}).get('value')
+            link = (rows.get(LINEAGE + (head or {}).get('lineage', '')) or {}).get('value')
+            if not link or [original['receipt'], 'child'] not in link['slots']:
+                return result
+            result = link.get('preferences', {}).get(original['receipt'], result)
+            current = link['after']
+        fail('too_large', 'notice preference lineage exceeds bound')
+
     def effective(self, original, work=None):
         result = copy.deepcopy(original)
         receipt = original['receipt']
         result['child'] = self.resolve(original['child'], receipt, 'child', work)
+        result['preference'] = self.preference(original, work)
         if original['launcher'].get('kind') == 'agent':
             result['launcher']['agent'] = self.resolve(original['launcher']['agent'], receipt, 'launcher', work)
+            frozen = self.frozen_pin(result['launcher']['agent'], receipt, 'launcher')
+            if frozen:
+                result['restart_parent'] = frozen
+        arm = (self._rows(work).get('launch-notice-arms/' + receipt) or {}).get('value') or {}
+        if arm.get('continuity'):
+            result['continuity'] = arm['continuity']
         return result
 
-    def holding(self, receipt, role=None):
-        for key, row in self.engine.store.view().items():
+    def holding(self, receipt, role=None, work=None):
+        for key, row in self._rows(work).items():
             value = row['value']
             if key.startswith(RESERVATIONS) and value.get('state') in HOLDING:
                 if any(slot[0] == receipt and (role is None or slot[1] == role) for slot in value.get('slots', [])):
@@ -218,13 +276,14 @@ class RestartContinuity:
                 fail('conflict', 'source already has a protected restart reservation')
             if self.engine.native_inflight.get(source['id']):
                 fail('busy', 'notice input is still in flight; nothing stopped')
-            slots, receipt_versions = [], {}
+            slots, receipt_versions, preferences = [], {}, {}
             for key, row in work.rows.items():
                 if not key.startswith('launch-receipts/'):
                     continue
                 receipt = self.effective(row['value'], work)
                 if receipt['child'] == source:
                     slots.append([receipt['receipt'], 'child'])
+                    preferences[receipt['receipt']] = receipt['preference']
                     receipt_versions[receipt['receipt']] = row['version']
                 if receipt['launcher'].get('agent') == source:
                     slots.append([receipt['receipt'], 'launcher'])
@@ -233,9 +292,10 @@ class RestartContinuity:
                 fail('too_large', 'entire incident relation set exceeds bounded continuity capacity')
             reservation = nonce('reserved:')
             value = dict(intent, state='reserved', reservation=reservation, slots=sorted(slots),
-                         reserved_by=context['author'], receipt_versions=receipt_versions)
+                         reserved_by=context['author'], receipt_versions=receipt_versions, preferences=preferences)
             work.put(RESERVATIONS + reservation, value)
             work.put(SOURCES + source_key(source), {'reservation': reservation})
+            self.engine.launch_notices.freeze_pending(work, value)
             intent.update(state='consumed', reservation=reservation)
             work.put(INTENTS + intent['intent'], intent)
             return {'state': 'reserved', 'reservation': reservation, 'relations': len(slots)}
@@ -326,13 +386,14 @@ class RestartContinuity:
             lineage = nonce('lineage:')
             link = {'v': 1, 'state': 'active', 'lineage': lineage, 'before': row['source'], 'after': after,
                     'before_pin': row['pin'], 'after_pin': after_pin, 'slots': row['slots'],
-                    'reservation': row['reservation'], 'witness': row['witness'],
+                    'reservation': row['reservation'], 'witness': row['witness'], 'preferences': row.get('preferences', {}),
                     'writer': context['author'], 'core_epoch': self.engine.core_epoch}
             work.put(LINEAGE + lineage, link)
             work.put(HEADS + key, {'lineage': lineage})
             work.delete(SOURCES + key)
             row.update(state='active', lineage=lineage, successor=after, successor_pin=after_pin)
             work.put(RESERVATIONS + row['reservation'], row)
+            self.engine.launch_notices.migrate_pending(work, row, lineage)
             return {'state': 'active', 'reservation': row['reservation'], 'lineage': lineage,
                     'relations': len(row['slots'])}
         return self.engine._mutate('coord.notice.restart.attest', args, context, write)

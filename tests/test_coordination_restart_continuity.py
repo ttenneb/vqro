@@ -12,12 +12,14 @@ class RestartContinuityTests(unittest.TestCase):
     def setUp(self):
         existing.LaunchNoticeTests.setUp(self)
         self.ext.providers.update({row['provider']: {'id': row['provider'], 'role': 'runtime',
-            'software': {'name': 'vqro-bridge-pi'}, 'connected': True, 'synced': True}
+            'software': {'name': 'vqro-bridge-pi'}, 'connected': True, 'synced': True, 'generation': 1}
             for row in self.ext.resources.values() if row.get('kind') == 'agent'})
 
     fresh = existing.LaunchNoticeTests.fresh
     launch = existing.LaunchNoticeTests.launch
     arm = existing.LaunchNoticeTests.arm
+    native = existing.LaunchNoticeTests.native
+    settled = existing.LaunchNoticeTests.settled
 
     def command(self, name, args, principal='p:lead', author='client:boot:pi'):
         actor = 'extension:pi' if author == 'client:boot:pi' and (name == 'notice.launch' or name.startswith('notice.restart.')) else principal
@@ -40,7 +42,7 @@ class RestartContinuityTests(unittest.TestCase):
         child['data']['agent']['session'] = copy.deepcopy(original['data']['agent']['session'])
         self.ext.resources[new] = child
         self.ext.providers[child['provider']] = {'id': child['provider'], 'role': 'runtime',
-            'software': {'name': 'vqro-bridge-pi'}, 'connected': True, 'synced': True}
+            'software': {'name': 'vqro-bridge-pi'}, 'connected': True, 'synced': True, 'generation': 1}
         original['state'] = 'finished'
         original['data']['agent']['lifecycle'] = 'ended'
         return new
@@ -183,6 +185,106 @@ class RestartContinuityTests(unittest.TestCase):
         self.ext.providers['pi-r4']['software']['name'] = 'vqro-bridge-claude'
         with self.assertRaises(fixture.PolicyError):
             self.attest(reservation, 'r4')
+
+    def test_never_attempted_notice_follows_parent_but_not_an_ordinary_message(self):
+        receipt = self.launch()['receipt']
+        arm = self.arm(receipt)['arm']
+        self.native(1)
+        sent = self.settled(receipt, arm, 1)
+        args = self.fresh(submission='placeholder', to='r1', mode='start',content=[{'type':'text','text':'ordinary message'}])
+        args['submission'] = args['op']
+        ordinary = self.command('inbox.send', args, 'p:owner')['delivery']
+        reservation = self.reserve('r1')
+        self.replace('r1','r3','r13')
+        self.witness(reservation,'r13')
+        self.attest(reservation,'r3')
+        self.assertEqual(self.service.engine.get(sent['delivery'])['to']['agent'],'r3')
+        self.assertIsNone(self.service.engine.get(sent['delivery'])['attempt'])
+        self.assertEqual(self.service.engine.get(ordinary)['to']['agent'],'r1')
+        preview = self.service.engine.scope_preview('workspace')
+        self.command('scope',self.fresh(action='resume',scope='workspace',expect=preview['expect']),'p:owner')
+        self.service.engine.dispatch_one('r3')
+        calls = [args for method,args in self.ext.vqro.calls if method == 'resource.invoke']
+        self.assertEqual(len(calls),1)
+        self.assertEqual(calls[0]['resource'],'r3')
+
+    def test_typed_settlement_during_parent_hold_is_held_then_follows_successor(self):
+        receipt = self.launch()['receipt']
+        arm = self.arm(receipt)['arm']
+        reservation = self.reserve('r1')
+        self.replace('r1','r3','r13')
+        self.native(1)
+        sent = self.settled(receipt, arm, 1)
+        self.assertEqual(sent['state'],'held')
+        self.assertFalse(any(method == 'resource.invoke' for method,_ in self.ext.vqro.calls))
+        self.witness(reservation,'r13')
+        self.attest(reservation,'r3')
+        self.assertEqual(self.service.engine.get(sent['delivery'])['to']['agent'],'r3')
+
+    def test_attempted_notice_never_moves_or_replays(self):
+        receipt = self.launch()['receipt']
+        arm = self.arm(receipt)['arm']
+        self.native(1)
+        sent = self.settled(receipt, arm, 1)
+        preview = self.service.engine.scope_preview('workspace')
+        self.command('scope',self.fresh(action='resume',scope='workspace',expect=preview['expect']),'p:owner')
+        self.service.engine.dispatch_one('r1')
+        self.assertIsNotNone(self.service.engine.get(sent['delivery'])['attempt'])
+        reservation = self.reserve('r1')
+        self.replace('r1','r3','r13')
+        self.witness(reservation,'r13')
+        self.attest(reservation,'r3')
+        self.assertEqual(self.service.engine.get(sent['delivery'])['to']['agent'],'r1')
+        self.service.engine.dispatch_one('r3')
+        self.assertEqual(sum(method == 'resource.invoke' for method,_ in self.ext.vqro.calls),1)
+
+    def test_concurrent_child_ready_first_can_hold_a_new_typed_event_for_its_parent(self):
+        receipt = self.launch()['receipt']
+        original_arm = self.arm(receipt)['arm']
+        parent, child = self.reserve('r1'), self.reserve('r2')
+        self.replace('r1','r3','r13'); self.replace('r2','r4','r14')
+        self.witness(child,'r14'); self.witness(parent,'r13')
+        self.attest(child,'r4')
+        current = self.service.engine.launch_notices.effective(receipt)
+        resumed = self.command('notice.arm',self.fresh(receipt=receipt,**{'continue':current['continuity']}),
+                               'extension:agent-notices','client:boot:notices')
+        self.assertEqual(resumed['arm'],original_arm)
+        native = self.ext.resources['r4']['data']['agent']
+        native['settled'] = {'seq':1,'run':'new-run','session':native['session']['id'],
+                             'reason':'end_turn','state':'idle','native':'agent_settled'}
+        sent = self.settled(receipt,original_arm,1)
+        self.assertEqual(sent['state'],'held')
+        self.attest(parent,'r3')
+        self.assertEqual(self.service.engine.get(sent['delivery'])['to']['agent'],'r3')
+        self.assertIn('r4 settled',self.service.engine.get(sent['delivery'])['content'][0]['text'])
+
+    def test_current_off_and_explicit_rearm_do_not_revive_a_migrated_notice(self):
+        for control in ('off','rearm'):
+            with self.subTest(control=control):
+                self.setUp()
+                receipt=self.launch()['receipt']; arm=self.arm(receipt)['arm']; self.native(1)
+                sent=self.settled(receipt,arm,1)
+                reservation=self.reserve('r1'); self.replace('r1','r3','r13'); self.witness(reservation,'r13'); self.attest(reservation,'r3')
+                if control == 'off':
+                    self.ext.entries['doc/agent-notices/config/resource-r2']={'version':1,'value':{'enabled':False}}
+                else:
+                    self.arm(receipt)  # explicit new baseline must revoke old fixed intent
+                preview=self.service.engine.scope_preview('workspace')
+                self.command('scope',self.fresh(action='resume',scope='workspace',expect=preview['expect']),'p:owner')
+                self.service.engine.dispatch_one('r3')
+                self.assertIsNone(self.service.engine.get(sent['delivery'])['attempt'])
+                self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.vqro.calls))
+
+    def test_migrated_notice_does_not_cross_an_unrelated_source_session_reset(self):
+        receipt=self.launch()['receipt']; arm=self.arm(receipt)['arm']; self.native(1)
+        sent=self.settled(receipt,arm,1)
+        reservation=self.reserve('r1'); self.replace('r1','r3','r13'); self.witness(reservation,'r13'); self.attest(reservation,'r3')
+        self.ext.resources['r2']['data']['agent']['session']['id']='unrelated-session'
+        preview=self.service.engine.scope_preview('workspace')
+        self.command('scope',self.fresh(action='resume',scope='workspace',expect=preview['expect']),'p:owner')
+        self.service.engine.dispatch_one('r3')
+        self.assertIsNone(self.service.engine.get(sent['delivery'])['attempt'])
+        self.assertFalse(any(method=='resource.invoke' for method,_ in self.ext.vqro.calls))
 
     def test_owner_cannot_fabricate_immediate_launcher_spawn_witness(self):
         self.launch()

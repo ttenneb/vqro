@@ -6,12 +6,22 @@ in its protected domain. Ordinary restore records are only presentation metadata
 """
 import copy
 import uuid
-from vqro_ext import VqroError
+from vqro_ext import VqroError, views_in
 
 MIGRATION = 'doc/agent-notices/default-on-migration'
 CONFIG = 'doc/agent-notices/config/'
 RESTORE = 'doc/agent-restore/views/'
 OWNER = 'doc/principals/owner'
+
+
+def preference_key(entries, rid):
+    """Presentation preference only, never relationship or recipient authority."""
+    bound = [key[len(RESTORE):] for key, row in entries.items() if key.startswith(RESTORE)
+             and isinstance(row.get('value'), dict) and row['value'].get('resource') == rid]
+    placed = {view for key, row in entries.items() if key.startswith('layout/')
+              for view in views_in(row.get('value') or {})}
+    candidates = [view for view in bound if view in placed] or bound
+    return candidates[0] if len(candidates) == 1 else 'resource-' + rid
 
 
 def migration_notice(ext, text, style='warn'):

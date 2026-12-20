@@ -41,6 +41,13 @@ class Inbox(unittest.TestCase):
         plan.update(destination='r2', pending=pending(self.ext, 'r1'))
         return plan
 
+    def test_typed_notices_are_not_taken_by_the_ordinary_owner_handover(self):
+        self.messages[0]['launch_notice'] = {'receipt':'protected-notice'}
+        result = finish(self.ext,self.plan())
+        self.assertEqual(result['moved'],1)
+        args = next(args for name,args in self.calls if name == 'coord.handover' and not args.get('action'))
+        self.assertEqual(args['deliveries'],['d:1'])
+
     def test_only_recorded_and_held_are_handed_over(self):
         result = finish(self.ext, self.plan())
         self.assertEqual(result['moved'], 2)

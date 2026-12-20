@@ -612,24 +612,28 @@ class AgentRestarts:
         with self.lock:
             job = self.jobs.get(args.get('job'))
             row = next((row for row in (job or {}).get('agents', []) if row['resource'] == args.get('resource')), None)
-            if row is None or not row.get('finish_host'):
-                raise VqroError('No delayed restart can be finished here.', 'not_found')
-            host = row['finish_host']
+            if row is None or not (row.get('finish_host') or row.get('finish_reservation')):
+                raise VqroError('No observed protected restart can be finished here.', 'not_found')
+            recovery = (row.get('finish_host'), row.get('finish_reservation'))
+            selected = ({'reservation': recovery[1]} if recovery[1] else {'host': recovery[0]})
             revision = row.get('_finish_revision', 0)
             binding = copy.deepcopy(row.get('inbox'))
-        result = self.ext.vqro.call('command.invoke', {'name': 'pi.restart.finish', 'deadline_ms': 30000, 'args': {'host': host}})
+        result = self.ext.vqro.call('command.invoke', {'name': 'pi.restart.finish', 'deadline_ms': 30000, 'args': selected})
         with self.lock:
             current = (self.jobs.get(args['job']) is job and any(candidate is row for candidate in job['agents'])
-                       and row.get('_finish_revision', 0) == revision and row.get('finish_host') == host)
+                       and row.get('_finish_revision', 0) == revision
+                       and (row.get('finish_host'), row.get('finish_reservation')) == recovery)
             if current:
-                # A pending observation does not invalidate the binding reply
-                # still in flight. A final result advances this recovery's
-                # revision BEFORE any owner-authorized inbox continuation.
-                final = result.get('bound') is True or not result.get('finish_host')
+                # Pending observations cannot invalidate binding replies. Fence
+                # both host and protected-reservation recovery before any owner
+                # continuation; a known binding still ends host recovery.
+                final = result.get('bound') is True or not (result.get('finish_host') or result.get('finish_reservation'))
                 row.update(result)
                 row['_finish_revision'] = revision + int(final)
-                if final:
+                if final or not result.get('finish_host'):
                     row.pop('finish_host', None)
+                if not result.get('finish_reservation'):
+                    row.pop('finish_reservation', None)
                 if result.get('state') == 'restarted':
                     row.pop('reason', None)
                     row.pop('error', None)
@@ -642,8 +646,10 @@ class AgentRestarts:
             with self.lock:
                 if self.jobs.get(args['job']) is job and row.get('_finish_revision') == adopted_revision:
                     row.update(result)
-                    if final:
+                    if final or not result.get('finish_host'):
                         row.pop('finish_host', None)
+                    if not result.get('finish_reservation'):
+                        row.pop('finish_reservation', None)
         return self.report({'job': args['job']})
 
     def move_inbox(self, args):
@@ -814,7 +820,11 @@ class AgentRestarts:
                 model = row['model']
                 items.append({'type': 'text', 'text': 'Observed model: ' + str(model.get('provider')) + '/' + str(model.get('id'))
                     + '; thinking: ' + str(model.get('thinking')) + '; account context: ' + str(row.get('account'))})
-            if row.get('finish_host'):
+            if row.get('notices'):
+                notice = row['notices']
+                items.append({'type':'text','text':'Protected notice continuity: ' + str(notice.get('state','unknown'))
+                              + (' — ' + str(notice['reason']) if notice.get('reason') else '')})
+            if row.get('finish_host') or row.get('finish_reservation'):
                 items.append({'text': 'Finish this observed restart (no new spawn)', 'command': 'agents.restart.finish',
                               'args': {'job': job_id, 'resource': row['resource']}})
             if row.get('inbox_notice'):

@@ -7,7 +7,7 @@ relation, current endpoint fences and constructed settlement wording.
 import copy
 import json
 from vqro_ext import VqroError
-from agent_notices_setup import CONFIG, RESTORE, OWNER
+from agent_notices_setup import CONFIG, RESTORE, OWNER, preference_key
 
 
 class AutomaticNotices:
@@ -69,9 +69,9 @@ class AutomaticNotices:
                    if key.startswith(RESTORE) and isinstance(row.get('value'), dict)]
         for rid in sorted(resources)[:32]:
             bound = [(view, record) for view, record in records if record.get('resource') == rid]
-            key = bound[0][0] if len(bound) == 1 else 'resource-' + rid
-            preference = (entries.get(CONFIG + key) or {}).get('value') or {}
             receipt = self.receipts.get(rid)
+            key = (receipt or {}).get('preference') or preference_key(entries, rid)
+            preference = (entries.get(CONFIG + key) or {}).get('value') or {}
             launcher = receipt['launcher'] if receipt else {}
             parent = (launcher.get('agent') or {}).get('id') if launcher.get('kind') == 'agent' else None
             routes[rid] = {'key': key, 'parent': parent, 'owner': launcher.get('kind') == 'owner',
@@ -192,7 +192,7 @@ class AutomaticNotices:
         return self.own_invoke('coordination.notice.arm', {'op': window['epoch'] + ':notice-off:' + uuid.uuid4().hex,
                                                          'receipt': receipt, 'off': True})
 
-    def reconcile(self, reason, *, force=False, only=None, refresh=False):
+    def reconcile(self, reason, *, force=False, only=None, refresh=False, reset_history=False):
         from agent_notices import pin
         with self.service.lock:
             if getattr(self.ext, 'degraded', None):
@@ -220,6 +220,14 @@ class AutomaticNotices:
                 reset = force and (only is None or only == rid)
                 if not reset and not transition_gap and not needs_baseline and self.signatures.get(rid) == signature:
                     continue  # in particular, do not retry an unknown send on unchanged pins
+                if arm and arm.get('active') and route['enabled'] and not reset and (self.receipts.get(rid) or {}).get('restart_parent'):
+                    try:
+                        if self.service.valid(rid,arm,resources):
+                            self.signatures[rid] = signature
+                            self.states[rid] = dict(self.states.get(rid,{}), state='armed', reason='exact parent restart hold', enabled=True)
+                            continue  # preserve the live child cursor/queue, not a snapshot replay
+                    except VqroError:
+                        pass
                 self.signatures[rid] = signature
                 self.service.queue = type(self.service.queue)(job for job in self.service.queue if job[0] != rid)
                 self.service.arms.pop(rid, None)
@@ -237,7 +245,8 @@ class AutomaticNotices:
                     elif self.receipts_error:
                         state['reason'] = 'protected launch receipt read unconfirmed (' + self.receipts_error + ')'
                     else:
-                        self.service.activate({'agent': rid}, resources, entries)
+                        marker = (self.receipts.get(rid) or {}).get('continuity')
+                        self.service.activate({'agent': rid, **({'continue':marker} if marker and not reset_history and 'gap' not in reason else {})}, resources, entries)
                         state.update(state='armed', reason='baseline; no replay', after_seq=self.service.arms[rid]['seq'])
                         if 'gap' in reason or transition_gap: state['skipped'] = 'gap'
                         self.log('auto-arm baseline', rid, 'launcher', route['parent'] or 'owner/every open window', reason, 'after_seq', state['after_seq'])

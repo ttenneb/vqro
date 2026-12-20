@@ -361,6 +361,7 @@ class PiRestarts:
                            'pi: exact-session restart in original pane')
         result.update(state='restarted', bound=True)
         result.pop('finish_host', None)
+        result.pop('finish_reservation', None)
         if plan.get('open_pane') and not result.get('pane_placement'):
             self.ext.fresh()
             placed = {item for key,row in self.ext.entries.items() if key.startswith('layout/')
@@ -578,6 +579,8 @@ class PiRestarts:
                 except Exception as error:
                     result['notices'] = {'state': 'unconfirmed', 'reason': str(error),
                                          'reservation': plan.get('continuity_reservation'), 'intent': plan.get('continuity_intent')}
+            if result.get('notices', {}).get('reservation') and result.get('notices', {}).get('state') not in ('active','cancelled'):
+                result['finish_reservation'] = result['notices']['reservation']
             if result.get('resumed') and result.get('notices', {}).get('state') != 'active' and result.get('host'):
                 result['finish_host'] = result['host']
                 with self.lock:
