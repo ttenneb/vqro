@@ -22,10 +22,12 @@ import vqro_client_model as model  # noqa: E402
 from vqro_ext import Vqro, VqroError  # noqa: E402
 
 FEATURES = model.BASE_FEATURES + ["icon_names", "current_when", "markdown", "pin", "composer", "multiline", "facets", "sort", "columns",
-                                  "message", "fold", "card"]
+                                  "message", "fold", "card", "layout_stack"]
 WIDTH = 100  # formatted text is laid out at this width
 HELP = """commands (numbers refer to the last listing):
-  show                    this client's layout (workspace): tabs and numbered panes (* = focused)
+  show                    this client's layout: stacks, tabs and numbered panes (* = focused)
+  stack <expand|collapse|focus|enter|reveal|next|prev|choose> [<stack id> [<entry id>]]
+                          local Stack outline controls; focus selects a title, enter selects its body
   focus <pane>            focus a pane; `view` then shows it
   view [<pane>|<view id>] a pane's content: panel rows numbered; terminals are named only
   do <row>[.<chip>] [<value or text>]   activate a row (or chip) of the shown panel; on a composer, send the text
@@ -117,6 +119,7 @@ class TextClient:
 
     def settle_window(self):
         settled = self.window.settle(self.ws)
+        self.settle_stacks()
         if isinstance(settled, dict) and "Closed" in settled:
             closed = settled["Closed"]
             self.say(f"* workspace {closed['was']} closed; showing {closed['now']}")
@@ -139,23 +142,59 @@ class TextClient:
         name = self.window.shown(self.ws)
         return name, self.ws.entries.get(f"layout/{name}") if name else None
 
-    def leaves(self):
-        """(view id, path, depth, tab info) for each pane of the active layout, in order; active tabs only."""
-        out = []
+    def layout_outline(self, hidden=False, layout=None):
+        """One walk for the text outline, panes and occurrence contexts. Unknown presentation means tabs."""
+        name, root = self.active_layout() if layout is None else (layout, self.ws.entries.get(f'layout/{layout}'))
+        overrides = getattr(self, 'stack_open', {})
 
-        def walk(node, path, depth, tab):
+        def walk(node, path, depth, tab, stack, chain, relative, visible):
             if not isinstance(node, dict):
                 return
-            if isinstance(node.get("view"), str):
-                out.append((node["view"], list(path), depth, tab))
-            elif isinstance(node.get("children"), list):
-                for i, child in enumerate(node["children"]):
-                    walk(child, path + [i], depth + 1, tab)
-            elif isinstance(node.get("tabs"), list) and node["tabs"]:
-                active = min(node.get("active", 0) if isinstance(node.get("active"), int) else 0, len(node["tabs"]) - 1)
-                walk((node["tabs"][active] or {}).get("node"), path + [active], depth + 1, (list(path), active, node["tabs"]))
-        walk(self.active_layout()[1], [], 0, None)
-        return out
+            record = dict(node=node, path=path, depth=depth, tab=tab, stack=stack, visible=visible,
+                          occurrence=[name, *chain, 'leaf', *map(str, relative)])
+            if isinstance(node.get('view'), str):
+                yield dict(record, kind='view', occurrence=record['occurrence'] + [node['view']])
+            elif isinstance(node.get('children'), list):
+                yield dict(record, kind='split')
+                for i, child in enumerate(node['children']):
+                    yield from walk(child, path + [i], depth + 1, tab, stack, chain, relative + [i], visible)
+            elif isinstance(node.get('tabs'), list) and node['tabs']:
+                if node.get('presentation') == 'stack':
+                    yield dict(record, kind='stack')
+                    for i, entry in enumerate(node['tabs']):
+                        key = (name, node.get('id'), entry.get('id'))
+                        expanded = overrides.get(key, entry.get('expanded', True))
+                        child_stack = dict(id=node.get('id'), path=path, entry=entry.get('id'), key=key)
+                        child_chain = [*chain, 'stack', node.get('id'), entry.get('id')]
+                        yield dict(record, kind='entry', node=entry, path=path + [i], depth=depth + 1,
+                                   stack=child_stack, expanded=expanded, occurrence=[name, *child_chain])
+                        if expanded or hidden:
+                            yield from walk(entry.get('node'), path + [i], depth + 2, tab, child_stack,
+                                            child_chain, [], visible and expanded)
+                else:
+                    yield dict(record, kind='tabs')
+                    active = node.get('active', 0)
+                    active = max(0, min(active if type(active) is int else 0, len(node['tabs']) - 1))
+                    for i in (range(len(node['tabs'])) if hidden else [active]):
+                        yield from walk((node['tabs'][i] or {}).get('node'), path + [i], depth + 1,
+                                        (path, i, node['tabs']), stack, chain, relative + [i], visible and i == active)
+        return list(walk(root, [], 0, None, None, [], [], True))
+
+    def leaves(self):
+        """(view id, path, depth, nearest actual tab group) for visible ordinary panes."""
+        return [(r['node']['view'], r['path'], r['depth'], r['tab'])
+                for r in self.layout_outline() if r['kind'] == 'view']
+
+    def declared_layout_records(self):
+        return [r for key in self.ws.entries if key.startswith('layout/')
+                for r in self.layout_outline(True, key[len('layout/'):])]
+
+    def settle_stacks(self):
+        declared = {r['stack']['key'] for r in self.declared_layout_records() if r['kind'] == 'entry'}
+        self.stack_open = {key: value for key, value in getattr(self, 'stack_open', {}).items() if key in declared}
+        active = {r['stack']['key'] for r in self.layout_outline() if r['kind'] == 'entry'}
+        if getattr(self, 'stack_focus', None) not in active:
+            self.stack_focus = None
 
     def view_title(self, view):
         v = self.ws.entries.get(f"view/{view}") or {}
@@ -177,11 +216,16 @@ class TextClient:
 
     def ctx(self, index=None):
         """`args.context` for a pane, as every client sends it."""
-        leaves = self.leaves()
+        records = self.layout_outline()
+        title = next((r for r in records if r['kind'] == 'entry'
+                      and r['stack']['key'] == getattr(self, 'stack_focus', None)), None) if index is None else None
+        leaves = [r for r in records if r['kind'] == 'view']
         index = self.focus if index is None else index
-        if not leaves:
+        if title is None and not leaves:
             return {}
-        view, path, _, tab = leaves[min(index, len(leaves) - 1)]
+        record = title or leaves[max(0, min(index, len(leaves) - 1))]
+        node = record['node'].get('node', {}) if title else record['node']
+        view, path, tab = node.get('view'), record['path'], record['tab']
         name, _ = self.active_layout()
         v = self.ws.entries.get(f"view/{view}") or {}
         resource = v.get("resource") if isinstance(v.get("resource"), str) else None
@@ -189,6 +233,12 @@ class TextClient:
         ctx = {"layout": name, "layout_version": self.ws.versions.get(f"layout/{name}"), "path": path, "view": view,
                "kind": v.get("kind"), "resource": resource, "resource_kind": r.get("kind"), "live": r.get("state") == "live",
                "title": self.view_title(view), "tab_title": None}
+        if record['stack']:
+            stack = record['stack']
+            ctx.update(stack_id=stack['id'], stack_path=stack['path'], stack_entry_id=stack['entry'],
+                       occurrence=record['occurrence'])
+        if title:
+            ctx['title'] = title['node'].get('title', '')
         if tab:
             tab_path, tab_index, tabs = tab
             ctx.update(tab_path=tab_path, tab_index=tab_index, tab_title=(tabs[tab_index] or {}).get("title"))
@@ -230,24 +280,26 @@ class TextClient:
             return "  " * depth + "tabs: " + "  ".join(f"[{model.tab_label(style, i, name(t)).strip()}{'*' if i == active else ''}{ended(t)}{mark(i, t)}]"
                                                       for i, t in enumerate(tabs))
 
-        def walk(node, depth):
-            if not isinstance(node, dict):
-                return
-            if isinstance(node.get("view"), str):
-                n = len(numbered)
-                numbered.append(node["view"])
-                mark = "*" if n == self.focus else " "
-                lines.append("  " * depth + f"{mark}pane {n + 1}: {self.view_title(node['view'])} ({self.kind_of(node['view'])})")
-            elif isinstance(node.get("children"), list):
-                lines.append("  " * depth + ("split side by side" if node.get("split") != "v" else "split stacked"))
-                for child in node["children"]:
-                    walk(child, depth + 1)
-            elif isinstance(node.get("tabs"), list) and node["tabs"]:
-                lines.append(tabs_line(node, depth))
-                active = min(node.get("active", 0) if isinstance(node.get("active"), int) else 0, len(node["tabs"]) - 1)
-                walk((node["tabs"][active] or {}).get("node"), depth + 1)
         numbered = []
-        walk(root, 1)
+        # Stack-aware traversal keeps pane numbering identical to leaves(); collapsed entries still have titles.
+        for record in self.layout_outline():
+            node, depth, kind = record['node'], record['depth'] + 1, record['kind']
+            pad = '  ' * depth
+            if kind == 'stack':
+                lines.append(pad + f"stack {node.get('title', '')} ({node.get('id', '')})")
+            elif kind == 'entry':
+                focused = record['stack']['key'] == getattr(self, 'stack_focus', None)
+                lines.append(pad + ('*' if focused else ' ') + f" {node.get('title', '')} [{node.get('id', '')}] "
+                             + ('expanded' if record['expanded'] else 'collapsed'))
+            elif kind == 'tabs':
+                lines.append(tabs_line(node, depth))
+            elif kind == 'split':
+                lines.append(pad + ('split stacked' if node.get('split') == 'v' else 'split side by side'))
+            elif kind == 'view':
+                n = len(numbered)
+                numbered.append(node['view'])
+                mark = '*' if n == self.focus and not getattr(self, 'stack_focus', None) else ' '
+                lines.append(pad + f"{mark}pane {n + 1}: {self.view_title(node['view'])} ({self.kind_of(node['view'])})")
         if self.ws.safe_mode:
             lines.append("! safe mode is on: `safe` shows the recovery choices")
         return lines
@@ -291,8 +343,15 @@ class TextClient:
                 return g
         return text_of(icon.get("text"))
 
+    def presentation_key(self, view, ctx=None):
+        """Keep repeated Stack occurrences independent, without changing ordinary popup/view keys."""
+        ctx = getattr(self, 'shown_context', {}) if ctx is None else ctx
+        occurrence = ctx.get('occurrence') if ctx.get('view') == view else None
+        return (view, tuple(occurrence)) if occurrence else view
+
     def view_lines(self, view):
         kind = self.kind_of(view)
+        self.shown_context = self.ctx() if not self.popup else {}
         self.shown, self.listed = view, []
         title = self.view_title(view) if view != model.SAFE_MODE_VIEW else "Safe mode recovery"
         if kind == "terminal":
@@ -301,7 +360,7 @@ class TextClient:
         if kind != "panel":
             return [f"{title}: view kind `{kind}` is not supported by this client"]
         value = self.panel_value(view)
-        st = self.state.setdefault(view, {"page": 0, "filter": "", "open": {}})
+        st = self.state.setdefault(self.presentation_key(view), {"page": 0, "filter": "", "open": {}})
         st.setdefault("facets", {})
         st.setdefault("sort", None)
         model.keep_page(value, st)
@@ -469,7 +528,60 @@ class TextClient:
                         self.focus = i
         return out
 
+    def stack_command(self, args, ctx):
+        action = args.get('action')
+        if action not in ('next', 'prev', 'reveal', 'choose', 'expand', 'collapse', 'enter', 'scroll', 'focus'):
+            return []  # forward-compatible unknown actions
+        records = self.layout_outline(True)
+        stack_id = args.get('stack_id') or ctx.get('stack_id')
+        stacks = [r for r in records if r['kind'] == 'stack' and r['node'].get('id') == stack_id]
+        if len(stacks) != 1:
+            return ['Stack target not found or ambiguous; use stack <action> <stack id> <entry id>']
+        entries = [r for r in records if r['kind'] == 'entry' and r['stack']['id'] == stack_id]
+        if action == 'choose':
+            return [f"{r['node'].get('title', '')} [{r['stack']['entry']}] "
+                    + ('expanded' if r['expanded'] else 'collapsed') for r in entries]
+        if action == 'scroll':
+            return ['text outline has no outer scroll; use show or stack choose']
+        entry_id = args.get('entry_id') or (ctx.get('stack_entry_id') if ctx.get('stack_id') == stack_id else None)
+        targets = [r for r in entries if r['stack']['entry'] == entry_id]
+        if len(targets) != 1:
+            return ['Stack entry target not found or ambiguous; specify its entry id']
+        target = targets[0]
+        if action in ('next', 'prev'):
+            target = entries[(entries.index(target) + (1 if action == 'next' else -1)) % len(entries)]
+        # A hidden nested target is revealed through its own ancestor entries, never another occurrence.
+        ancestors = [r for r in records if r['kind'] == 'entry' and r['path'] != target['path']
+                     and target['path'][:len(r['path'])] == r['path']]
+        self.stack_open = getattr(self, 'stack_open', {})
+        for ancestor in ancestors:
+            self.stack_open[ancestor['stack']['key']] = True
+        old_leaves = [r for r in self.layout_outline() if r['kind'] == 'view']
+        old = old_leaves[self.focus]['occurrence'] if self.focus < len(old_leaves) else None
+        if action in ('expand', 'collapse', 'reveal', 'enter'):
+            self.stack_open[target['stack']['key']] = action != 'collapse'
+        if action == 'collapse':
+            # Retained declarations/drafts are untouched, but previously listed actions are no longer visible.
+            self.listed = []
+            self.shown = None
+        if action in ('focus', 'next', 'prev', 'reveal', 'collapse', 'enter'):
+            self.listed = []
+            self.stack_focus = target['stack']['key']
+            self.popup = None
+        leaves = [r for r in self.layout_outline() if r['kind'] == 'view']
+        if old is not None:
+            self.focus = next((i for i, r in enumerate(leaves) if r['occurrence'] == old), 0)
+        if action == 'enter':
+            candidates = [(i, r) for i, r in enumerate(leaves) if r['path'][:len(target['path'])] == target['path']]
+            if not candidates:
+                return ['No expanded body pane here; expand a child first']
+            self.focus = candidates[0][0]
+            self.stack_focus = None
+        return self.show()
+
     def client_command(self, name, args, ctx):
+        if name == 'client.stack':
+            return self.stack_command(args, ctx)
         if name == 'client.composer':
             return self.composer_command(args, ctx)
         if name == "client.quit":
@@ -479,6 +591,8 @@ class TextClient:
         if name in ("client.prefix", "client.menu"):
             return self.prefix() if name == "client.prefix" else self.menu_lines(args.get("where", "pane"))
         if name == "client.focus":
+            self.listed = []
+            self.stack_focus = None
             leaves = [leaf[0] for leaf in self.leaves()]
             here = leaves[self.focus] if self.focus < len(leaves) else None
             if args.get("dir") == "last":
@@ -512,6 +626,7 @@ class TextClient:
             if not ok:
                 return [result]
             self.focus = 0
+            self.stack_focus = None
             return self.show()
         if name == "client.none":
             return []
@@ -537,7 +652,7 @@ class TextClient:
             return self.compose(r, rest)
         if not isinstance(item.get("command"), str):
             if r["has_children"] and not chip:
-                self.state[self.shown]["open"][r["id"]] = not r["expanded"]
+                self.state[self.presentation_key(self.shown)]["open"][r["id"]] = not r["expanded"]
                 return self.view_lines(self.shown)
             return [f"row {spec} does nothing"]
         if item.get("disabled"):
@@ -566,8 +681,8 @@ class TextClient:
             ctx = dict(ctx, panel=self.shown, panel_view=self.shown)
         return self.invoke(item["command"], args, ctx)
 
-    def composer_state(self, target, row):
-        key = (target, row['id'])
+    def composer_state(self, target, row, ctx=None):
+        key = (self.presentation_key(target, ctx), row['id'])
         state = self.composers.get(key)
         if state is None:
             c = model.Composer(row['item'])
@@ -580,8 +695,18 @@ class TextClient:
     def reconcile_composers(self):
         notices = []
         declarations = {}
+        declared = {tuple(r['occurrence']) for r in self.declared_layout_records() if r['kind'] == 'view'}
         for key, state in list(self.composers.items()):
             target, rid = key
+            if isinstance(target, tuple):
+                view, occurrence = target
+                if occurrence not in declared:
+                    if state['editor'].string() or state.get('recoveries'):
+                        notices.append(f'{view}: local input discarded (its layout occurrence was removed)')
+                    del self.composers[key]
+                    self.listed = []
+                    continue
+                target = view
             if target not in declarations:
                 declarations[target] = (model.declared_composers(self.panel_value(target), FEATURES)
                                         if self.kind_of(target) == 'panel' else {})
@@ -617,7 +742,7 @@ class TextClient:
         rid = args.get('row') or next(iter(declarations), None)
         if rid not in declarations:
             return ['no composer here']
-        state = self.composer_state(target, {'id': rid, 'item': declarations[rid]})
+        state = self.composer_state(target, {'id': rid, 'item': declarations[rid]}, ctx or None)
         editor, recoveries = state['editor'], state['recoveries']
         action = args.get('action')
         if action == 'forget':
@@ -670,7 +795,7 @@ class TextClient:
                 return ['submitted recovery list is full; edit or remove a recovery first; nothing sent']
             self._next_submission = getattr(self, '_next_submission', 0) + 1
             copies.append({'id': self._next_submission, 'text': text, 'pending': True})
-            submission = ((self.shown, r['id']), state, self._next_submission)
+            submission = ((self.presentation_key(self.shown), r['id']), state, self._next_submission)
             state['editor'] = model.Editor('', c.editor.max_bytes, 'C-Enter' if c.editor.submit_ctrl else 'Enter')
         result = self.invoke(item["command"], args, ctx, submission)
         if item.get('clear_on_submit') is not True and result[:1] == [item['command'] + ': done']:
@@ -743,15 +868,24 @@ class TextClient:
                 raise SystemExit(0)
             if cmd in ("show", "s"):
                 return self.show()
+            if cmd == 'stack':
+                parts = rest.split()
+                if not 1 <= len(parts) <= 3:
+                    return ['stack <expand|collapse|focus|enter|reveal|next|prev|choose> [<stack id> [<entry id>]]']
+                args = dict(zip(('action', 'stack_id', 'entry_id'), parts))
+                return self.stack_command(args, self.ctx())
             if cmd == "focus":
                 n = len(self.leaves())
                 if not rest.isdigit() or not 1 <= int(rest) <= n:
                     return [f"focus 1-{n}"]
-                self.focus, self.popup = int(rest) - 1, None
+                self.listed = []
+                self.focus, self.popup, self.stack_focus = int(rest) - 1, None, None
                 return self.show()
             if cmd in ("view", "v"):
                 leaves = self.leaves()
                 if not rest:
+                    if getattr(self, 'stack_focus', None):
+                        return ['Stack title focused; use stack enter to focus its body']
                     if self.popup:
                         return self.view_lines(self.popup)
                     if not leaves:
@@ -760,7 +894,7 @@ class TextClient:
                 if rest.isdigit():
                     if not 1 <= int(rest) <= len(leaves):
                         return [f"no pane {rest} ({len(leaves)} shown by `show`)"]
-                    self.focus, self.popup = int(rest) - 1, None
+                    self.focus, self.popup, self.stack_focus = int(rest) - 1, None, None
                     return self.view_lines(leaves[self.focus][0])
                 self.popup = rest
                 return self.view_lines(rest)
@@ -782,7 +916,7 @@ class TextClient:
             if cmd in ("facet", "sort"):
                 if not self.shown:
                     return ["`view` a panel first"]
-                st = self.state.setdefault(self.shown, {"page": 0, "filter": "", "open": {}})
+                st = self.state.setdefault(self.presentation_key(self.shown), {"page": 0, "filter": "", "open": {}})
                 st.setdefault("facets", {})
                 value = self.panel_value(self.shown)
                 if cmd == "facet":
@@ -806,7 +940,7 @@ class TextClient:
             if cmd in ("page", "filter", "expand", "collapse"):
                 if not self.shown:
                     return ["`view` a panel first"]
-                st = self.state.setdefault(self.shown, {"page": 0, "filter": "", "open": {}})
+                st = self.state.setdefault(self.presentation_key(self.shown), {"page": 0, "filter": "", "open": {}})
                 if cmd == "page" and rest.isdigit():
                     st["page"] = max(0, int(rest) - 1)
                 elif cmd == "filter":
