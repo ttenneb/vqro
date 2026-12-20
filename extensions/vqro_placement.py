@@ -117,7 +117,7 @@ def place(ext, view, title, view_value, args, *, tab_metadata=None):
     if where == 'stack':
         from collections_state import entry
         group = node_at(root, path)
-        group['tabs'].append(entry(ext, view, title))
+        group['tabs'].append({**(tab_metadata or {}), **entry(ext, view, title)})
     elif where == 'tab':
         group = node_at(root, path) if path is not None else first_tabs(root)
         tab = {**(tab_metadata or {}), 'title': title, 'node': node}

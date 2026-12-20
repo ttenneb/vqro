@@ -29,11 +29,13 @@ class PlacementTests(unittest.TestCase):
         self.core.apply([{'op':'set','key':'layout/main','value':stack}], 'stack')
         args = prepare(self.core, {'placement':{'where':'stack','layout':'main','path':[],
                                                'stack_id':'helpers','expect':2}})
-        result = place(self.core, 'new', 'new', {'kind':'panel'}, args)
+        result = place(self.core, 'new', 'new', {'kind':'panel'}, args,
+                       tab_metadata={'tabs_auto_title':'new-resource'})
         current = self.core.value('layout/main')
         self.assertEqual(current['tabs'][0], stack['tabs'][0])
         self.assertEqual(current['tabs'][1]['node'], {'view':'new'})
         self.assertEqual(current['tabs'][1]['size'], {'cells':14})
+        self.assertEqual(current['tabs'][1]['tabs_auto_title'], 'new-resource')
         self.assertEqual(current['active'], 0)
         self.assertNotIn('focus', result.get('client', {}))
         with self.assertRaises(VqroError):
