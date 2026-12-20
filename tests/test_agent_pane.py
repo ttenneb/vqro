@@ -1300,13 +1300,16 @@ class AgentPane(unittest.TestCase):
         self.feed(snapshot({
             ("message", "old"): {"position": 1, "role": "user", "content": text("restored message"),
                                    "final": True, "historical": True},
-            ("notice", "history"): {"position": 0, "text": "Earlier messages not shown (history limit)",
-                                      "severity": "info"},
+            ("notice", "history"): {"position": 0, "text": "Earlier messages not shown",
+                                      "display_hint": "conversation_gap", "severity": "info",
+                                      "native": {"reason": "Earlier messages not shown (history limit)"}},
         }, coverage="tail"))
         shown = self.texts()
         notice = next(i for i, value in enumerate(shown) if value and "Earlier messages not shown" in value)
         message = next(i for i, value in enumerate(shown) if value and "restored message" in value)
         self.assertLess(notice, message)
+        self.assertEqual(shown.count('Earlier messages not shown'), 1)
+        self.assertFalse(any('history limit' in value for value in shown))
 
     def test_streamed_text_updates_the_pane_and_lost_records_reattach_from_the_cursor(self):
         self.feed(snapshot(CONVERSATION, seq=4))
