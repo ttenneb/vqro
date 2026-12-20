@@ -195,6 +195,19 @@ class TextClient:
         active = {r['stack']['key'] for r in self.layout_outline() if r['kind'] == 'entry'}
         if getattr(self, 'stack_focus', None) not in active:
             self.stack_focus = None
+        leaves = [r for r in self.layout_outline() if r['kind'] == 'view']
+        occurrence = getattr(self, 'focus_occurrence', None)
+        if occurrence:
+            self.focus = next((i for i, r in enumerate(leaves) if r['occurrence'] == occurrence), 0)
+            if self.focus < len(leaves):
+                self.focus_occurrence = leaves[self.focus]['occurrence']
+
+    def focus_body(self, index):
+        leaves = [r for r in self.layout_outline() if r['kind'] == 'view']
+        self.focus = max(0, min(index, len(leaves) - 1))
+        self.focus_occurrence = leaves[self.focus]['occurrence'] if leaves else None
+        self.stack_focus = None
+        self.listed = []
 
     def view_title(self, view):
         v = self.ws.entries.get(f"view/{view}") or {}
@@ -289,8 +302,12 @@ class TextClient:
                 lines.append(pad + f"stack {node.get('title', '')} ({node.get('id', '')})")
             elif kind == 'entry':
                 focused = record['stack']['key'] == getattr(self, 'stack_focus', None)
+                child = node.get('node') or {}
+                view = child.get('view')
+                value = model.merged(self.shown_of(view), self.ws.entries, self.ws.live) if isinstance(view, str) else None
+                status = text_of((value or {}).get('title_right'))
                 lines.append(pad + ('*' if focused else ' ') + f" {node.get('title', '')} [{node.get('id', '')}] "
-                             + ('expanded' if record['expanded'] else 'collapsed'))
+                             + ('expanded' if record['expanded'] else 'collapsed') + (f' · {status}' if status else ''))
             elif kind == 'tabs':
                 lines.append(tabs_line(node, depth))
             elif kind == 'split':
@@ -525,12 +542,12 @@ class TextClient:
             if isinstance(focus, str):
                 for i, leaf in enumerate(self.leaves()):
                     if leaf[0] == focus:
-                        self.focus = i
+                        self.focus_body(i)
         return out
 
-    def stack_command(self, args, ctx):
-        action = args.get('action')
-        if action not in ('next', 'prev', 'reveal', 'choose', 'expand', 'collapse', 'enter', 'scroll', 'focus'):
+    def stack_command(self, args, ctx, title_focus=False):
+        action = 'focus' if title_focus else args.get('action')
+        if not title_focus and action not in ('next', 'prev', 'reveal', 'choose', 'expand', 'collapse', 'enter', 'scroll'):
             return []  # forward-compatible unknown actions
         records = self.layout_outline(True)
         stack_id = args.get('stack_id') or ctx.get('stack_id')
@@ -564,19 +581,23 @@ class TextClient:
             # Retained declarations/drafts are untouched, but previously listed actions are no longer visible.
             self.listed = []
             self.shown = None
-        if action in ('focus', 'next', 'prev', 'reveal', 'collapse', 'enter'):
+        collapsing_focus = action == 'collapse' and (getattr(self, 'stack_focus', None) == target['stack']['key']
+                            or (old is not None and any(r['occurrence'] == old and r['path'][:len(target['path'])] == target['path']
+                                                       for r in old_leaves)))
+        if action in ('focus', 'next', 'prev', 'reveal', 'enter') or collapsing_focus:
             self.listed = []
             self.stack_focus = target['stack']['key']
             self.popup = None
         leaves = [r for r in self.layout_outline() if r['kind'] == 'view']
         if old is not None:
             self.focus = next((i for i, r in enumerate(leaves) if r['occurrence'] == old), 0)
+        if self.focus < len(leaves):
+            self.focus_occurrence = leaves[self.focus]['occurrence']
         if action == 'enter':
             candidates = [(i, r) for i, r in enumerate(leaves) if r['path'][:len(target['path'])] == target['path']]
             if not candidates:
                 return ['No expanded body pane here; expand a child first']
-            self.focus = candidates[0][0]
-            self.stack_focus = None
+            self.focus_body(candidates[0][0])
         return self.show()
 
     def client_command(self, name, args, ctx):
@@ -603,6 +624,7 @@ class TextClient:
                 n = len(leaves) or 1
                 self.focus = (self.focus + (1 if args.get("dir") != "prev" else -1)) % n
             self.focus_last = here
+            self.focus_body(self.focus)
             return self.show()
         if name == "client.safe_mode":
             if self.ws.safe_mode:
@@ -873,13 +895,13 @@ class TextClient:
                 if not 1 <= len(parts) <= 3:
                     return ['stack <expand|collapse|focus|enter|reveal|next|prev|choose> [<stack id> [<entry id>]]']
                 args = dict(zip(('action', 'stack_id', 'entry_id'), parts))
-                return self.stack_command(args, self.ctx())
+                return self.stack_command(args, self.ctx(), title_focus=parts[0] == 'focus')
             if cmd == "focus":
                 n = len(self.leaves())
                 if not rest.isdigit() or not 1 <= int(rest) <= n:
                     return [f"focus 1-{n}"]
-                self.listed = []
-                self.focus, self.popup, self.stack_focus = int(rest) - 1, None, None
+                self.focus_body(int(rest) - 1)
+                self.popup = None
                 return self.show()
             if cmd in ("view", "v"):
                 leaves = self.leaves()
@@ -894,7 +916,8 @@ class TextClient:
                 if rest.isdigit():
                     if not 1 <= int(rest) <= len(leaves):
                         return [f"no pane {rest} ({len(leaves)} shown by `show`)"]
-                    self.focus, self.popup, self.stack_focus = int(rest) - 1, None, None
+                    self.focus_body(int(rest) - 1)
+                    self.popup = None
                     return self.view_lines(leaves[self.focus][0])
                 self.popup = rest
                 return self.view_lines(rest)

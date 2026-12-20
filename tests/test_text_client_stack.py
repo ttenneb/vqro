@@ -76,6 +76,7 @@ class TextStack(unittest.TestCase):
         self.assertIn('not found', ' '.join(c.handle('stack expand helpers missing')))
         self.assertEqual(c.ctx(), before)
         self.assertEqual(c.client_command('client.stack', {'action': 'future'}, {}), [])
+        self.assertEqual(c.client_command('client.stack', {'action': 'focus'}, {}), [])  # text-only shorthand
         self.assertIn('Shell', '\n'.join(c.handle('stack choose helpers')))
 
     def test_stack_context_skips_stack_as_tab_group_and_uses_stable_occurrence(self):
@@ -94,6 +95,26 @@ class TextStack(unittest.TestCase):
         self.assertNotIn('tab_path', c.ctx(0))
         root['tabs'].insert(0, {'id': 'new', 'title': 'New', 'expanded': False, 'node': {'view': 'p'}})
         self.assertEqual(c.ctx(1)['occurrence'], ctx['occurrence'])
+
+    def test_explicit_status_remains_textual_and_is_not_inferred_for_subtrees(self):
+        c = stack_client()
+        c.ws.entries['view/p']['title_right'] = '● needs answer'
+        c.ws.entries['view/p']['title_right_style'] = 'warn'
+        self.assertIn('● needs answer', '\n'.join(c.show()))
+        c.ws.entries['layout/main']['tabs'][1]['node'] = {'split': 'h', 'children': [{'view': 'p'}]}
+        self.assertNotIn('● needs answer', '\n'.join(c.show()))
+
+    def test_body_focus_survives_reorder_and_live_publication(self):
+        c = stack_client()
+        c.handle('focus 2')
+        before = c.ctx()['occurrence']
+        root = c.ws.entries['layout/main']
+        root['tabs'].reverse()
+        c.settle_window()
+        self.assertEqual(c.ctx()['occurrence'], before)
+        c.ws.live['p'] = {'items': [{'text': 'streaming output'}]}
+        c.settle_window()
+        self.assertEqual(c.ctx()['occurrence'], before)
 
     def test_repeated_view_occurrences_have_distinct_contexts(self):
         c = stack_client()
@@ -118,6 +139,25 @@ class TextStack(unittest.TestCase):
         c.handle('view 1')
         self.assertIs(c.composer(c.listed[0]), first)
         self.assertEqual(first['editor'].string(), 'first draft')
+
+    def test_collapse_other_child_does_not_steal_body_focus(self):
+        c = stack_client()
+        c.handle('focus 2')
+        before = c.ctx()['occurrence']
+        c.handle('stack collapse helpers shell')
+        self.assertEqual(c.ctx()['occurrence'], before)
+        self.assertIsNone(getattr(c, 'stack_focus', None))
+
+    def test_switching_layouts_hides_rather_than_retires_occurrence_drafts(self):
+        c = stack_client()
+        c.handle('view 2')
+        state = c.composer(c.listed[0])
+        state['editor'].insert('retained')
+        c.ws.entries['layout/other'] = {'view': 'settings'}
+        c.client_command('client.layout', {'layout': 'other'}, {})
+        c.settle_window()
+        self.assertEqual(c.reconcile_composers(), [])
+        self.assertIn(state, c.composers.values())
 
     def test_title_focus_refuses_stale_composer_activation(self):
         c = stack_client()
