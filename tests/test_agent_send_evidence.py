@@ -156,7 +156,7 @@ class SendEvidenceTests(unittest.TestCase):
                     self.assertIn('idle=' + descriptor.get('idle', 'unknown'), row['text'])
                 self.assertEqual(self.native(), [], 'opening details never sends input')
 
-    def test_picker_composer_and_native_queue_show_canonical_names_and_declared_policies(self):
+    def test_picker_composer_and_delivery_details_show_declared_policies(self):
         modes = self.core.resources['r2']['data']['agent']['caps']['agent.send']['modes']
         modes['boundary'] = {'point': 'tool_boundary', 'idle': 'reject'}
         modes['settle'] = {'point': 'would_stop', 'idle': 'start'}
@@ -175,8 +175,12 @@ class SendEvidenceTests(unittest.TestCase):
             option = next(option for option in options if option['value'] == mode)
             self.assertIn(mode, option['label'])
             self.assertIn('idle=' + modes[mode]['idle'], option['label'])
-        queue = next(row for row in bottom if row.get('id') == 'queue')
+        self.assertFalse(any(row.get('id') == 'queue' for row in bottom))
+        self.assertFalse(any('trigger=' in row.get('text', '') for row in bottom))
+        details = self.agents.gear_panel(self.core.resources['r2'])
+        queue = next(row for row in details['items'] if row.get('id') == 'queue')
         self.assertIn('Queue (settle)', queue['children'][0]['text'])
+        self.assertIn('trigger=would_stop', queue['children'][0]['text'])
 
 
 if __name__ == '__main__':

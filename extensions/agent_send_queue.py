@@ -15,6 +15,9 @@ MAX_BYTES = 256 * 1024
 MUTABLE_RESERVE = 4096  # stage/mode, <=128-byte operation, <=300-character error, choice revision, echo flag
 MAX_PRUNED_BYTES = 4096
 PINNED_ENTRIES = 2
+RETENTION_NOTE = ('Delivered sends stay until matched to their native transcript message (no expiry timer); '
+                  f'settled entries may be pruned for new sends at the {MAX_ENTRIES}-entry / {MAX_BYTES // 1024} KiB ledger limit. '
+                  'Restart clears this live history; unresolved sends are never automatically resent.')
 SETTLED = frozenset(('inserted', 'read', 'completed', 'handled', 'supplied', 'rejected', 'cancelled'))
 CAPTIONS = {'recorded': 'Queued / sending', 'dispatched': 'Sending — not yet confirmed',
             'admitted': 'Accepted by agent — placement unconfirmed', 'accepted': 'Accepted by agent — placement unconfirmed',
@@ -136,9 +139,11 @@ class SendQueue:
             receipt = entities.get(('receipt', record['delivery']), (None, None))[1]
             if isinstance(receipt, dict) and receipt.get('delivery', record['delivery']) == record['delivery']:
                 self.update(record, receipt.get('stage'))
-            record['echoed'] = any(kind == 'message' and isinstance(value, dict) and value.get('role') == 'user'
-                                   and value.get('final') is True and value.get('delivery') == record['delivery']
-                                   for (kind, _), (_, value) in entities.items())
+            # Keep a witnessed match even when the bounded native history later drops that message.
+            record['echoed'] = record.get('echoed', False) or any(
+                kind == 'message' and isinstance(value, dict) and value.get('role') == 'user'
+                and value.get('final') is True and value.get('delivery') == record['delivery']
+                for (kind, _), (_, value) in entities.items())
             if record['echoed']:
                 self.update(record, 'inserted')  # Exact adapter-proved linkage, never text resemblance.
             if isinstance(control, dict):
@@ -148,7 +153,9 @@ class SendQueue:
         return [copy.deepcopy(value) for value in self.records.values() if value['resource'] == rid]
 
     def rows(self, rid, modes, section='all'):
-        records = [r for r in self.records.values() if r['resource'] == rid]
+        # Retain bounded bookkeeping, not a second Delivered row below the native conversation.
+        # Only exact, current-target native linkage sets echoed; receipt success alone does not.
+        records = [r for r in self.records.values() if r['resource'] == rid and not r.get('echoed')]
         rows = []
         if section == 'settled':
             records = [r for r in records if r['stage'] in SETTLED]

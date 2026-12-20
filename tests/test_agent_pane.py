@@ -1416,6 +1416,7 @@ class AgentPane(unittest.TestCase):
         self.assertEqual([r.get("text") for r in gear], ["View", "Thinking: show", "Tools: " + agent_transcript.DEFAULT_VIEW['tools'], "System: show", "History label: shown", "Senders: all",
                                                          "Summary: time, tokens, tools",
                                                          "Make these the default for agent panes", "Agent", agents_module.COMPOSER_COMMAND_HELP,
+                                                         "Delivery details", agents_module.RETENTION_NOTE, "Message queue…",
                                                          "Bridge terminal (pi-bridge-1)", "Restart agent…", "Stop agent…"])
         self.core.calls.clear()
         bridge, restart, stop = gear[-3:]
@@ -1563,7 +1564,7 @@ class AgentPane(unittest.TestCase):
         with self.assertRaises(Exception):
             self.core.handlers["agents.tools"]({"resource": "r2"})
 
-    def test_the_waiting_line_and_the_runtimes_queue_are_pinned(self):
+    def test_waiting_is_pinned_but_native_queue_diagnostics_live_in_delivery_details(self):
         items = self.make_v0(requests=[{"request": "q1", "revision": 1, "method": "confirm", "title": "Run git push?", "params": {}}],
                              queue=[{"mode": "settle", "preview": "bump the lockfile"}])
         waiting = next(r for r in items if r.get("id") == "waiting")
@@ -1571,9 +1572,14 @@ class AgentPane(unittest.TestCase):
         self.assertIn("Run git push?", waiting["text"])
         self.assertEqual([a["text"] for a in waiting["actions"]], ["Answer…"], "a visible [Answer…] (mockup Screen D)")
         self.assertEqual(self.core.live["agents-r2"]["title_right_style"], "warn", "waiting for you: the frame's state warns")
-        queue = next(r for r in items if r.get("id") == "queue")
+        self.assertFalse(any(r.get('id') == 'queue' for r in items))
+        self.core.handlers['agents.pane']({'resource': 'r2'})
+        details = self.core.live['agents-pane-r2']['items']
+        queue = next(r for r in details if r.get('id') == 'queue')
         self.assertEqual(queue["text"], "Messages · 1 held by Pi")
+        self.assertNotIn('pin', queue)
         self.assertEqual(queue["menu"][0]["command"], "agents.clear_queue")
+        self.assertIn('Queue (settle)', queue['children'][0]['text'])
 
     def test_provider_bounds_are_clamped_and_overflow_keeps_a_live_window(self):
         self.core.providers["items"]["capabilities"]["items.stream"] = {"entities": 10 ** 9, "entity_bytes": 10 ** 10}

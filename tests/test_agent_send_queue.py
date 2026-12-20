@@ -130,7 +130,74 @@ class SendQueueTests(unittest.TestCase):
         self.feed(pane.line({'op': 'put', 'seq': 2, 'kind': 'message', 'id': 'native', 'rev': 2,
             'value': {'position': 1, 'role': 'user', 'final': True, 'delivery': delivery,
                       'content': [{'type': 'text', 'text': 'private queue fixture'}]}}))
-        self.assertEqual(self.queue()[0]['text'], 'Delivered')
+        self.assertEqual(self.queue(), [], 'the exactly matched native message replaces its queue entry')
+
+    def test_matched_send_stays_out_of_queue_after_native_history_is_dropped(self):
+        self.core.apply([{'op': 'set', 'key': 'view/queue-alias',
+                          'value': {'owner': 'agents', 'kind': 'panel'}}], 'queue alias fixture')
+        self.agents.bind({'view': 'queue-alias', 'resource': 'r2'})
+        reply = self.agents.compose(self.args())
+        self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'message', 'id': 'native', 'rev': 1,
+            'value': {'position': 1, 'role': 'user', 'final': True, 'delivery': reply['delivery'],
+                      'content': [{'type': 'text', 'text': 'private queue fixture'}]}}))
+        self.assertEqual(self.queue(), [])
+        self.assertFalse(any(row.get('id') == 'send:' + reply['delivery']
+                             for row in self.agents.queue_panel(self.resource)['items']))
+        self.feed(pane.line({'op': 'remove', 'seq': 2, 'kind': 'message', 'id': 'native', 'rev': 2}))
+        self.assertEqual(self.queue(), [], 'dropping old transcript history must not resurrect Delivered')
+        self.assertFalse(any(row.get('id', '').startswith('send:')
+                             for row in self.core.live['queue-alias']['items']))
+
+    def test_only_final_user_message_with_exact_delivery_and_current_target_removes_entry(self):
+        reply = self.agents.compose(self.args())
+        record = self.agents.send_queue.records[reply['delivery']]
+        self.agents.send_queue.update(record, 'unknown')
+        for role, final, delivery in (('assistant', True, reply['delivery']),
+                                      ('user', False, reply['delivery']), ('user', True, 'd:other')):
+            with self.subTest(role=role, final=final, delivery=delivery):
+                value = {'position': 1, 'role': role, 'final': final, 'delivery': delivery,
+                         'content': [{'type': 'text', 'text': 'private queue fixture'}]}
+                self.agents.send_queue.reconcile(self.resource, {('message', 'native'): (1, value)}, True)
+                self.assertFalse(record.get('echoed'))
+                self.assertEqual(record['stage'], 'unknown')
+        value.update(role='user', final=True, delivery=reply['delivery'])
+        entities = {('message', 'native'): (1, value)}
+        self.agents.send_queue.reconcile(self.resource, entities, False)
+        self.assertFalse(record.get('echoed'))
+        other = copy.deepcopy(self.resource)
+        other['data']['agent']['epoch'] = 'e2'
+        self.agents.send_queue.reconcile(other, entities, True)
+        self.assertFalse(record.get('echoed'))
+        self.agents.send_queue.reconcile(self.resource, entities, True)
+        self.assertTrue(record.get('echoed'))
+        self.assertEqual(self.agents.send_queue.rows('r2', {}), [])
+
+    def test_delivery_without_transcript_match_is_retained_with_disclosed_bound(self):
+        reply = self.agents.compose(self.args())
+        self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'receipt', 'id': reply['delivery'], 'rev': 1,
+            'value': {'delivery': reply['delivery'], 'stage': 'inserted'}}))
+        self.assertIn('Delivered', self.queue()[0]['text'])
+        details = self.agents.gear_panel(self.resource)
+        self.assertIn('until matched', str(details))
+        self.assertIn('32', str(details))
+        self.assertIn('256 KiB', str(details))
+
+    def test_unknown_or_failed_entry_keeps_controls_until_exact_late_message_replaces_it(self):
+        for stage in ('unknown', 'rejected'):
+            with self.subTest(stage=stage):
+                self.setUp()
+                reply = self.agents.compose(self.args())
+                self.agents.send_queue.update(self.agents.send_queue.records[reply['delivery']], stage)
+                self.agents.publish_panel(self.resource)
+                self.assertEqual([a['text'] for a in self.queue()[0]['actions']], ['Retry', 'Edit'])
+                calls = len([1 for method, _ in self.core.calls if method == 'resource.invoke'])
+                self.feed(pane.line({'op': 'put', 'seq': 1, 'kind': 'message', 'id': 'native', 'rev': 1,
+                    'value': {'position': 1, 'role': 'user', 'final': True, 'delivery': reply['delivery'],
+                              'origin': {'principal': 'owner'},
+                              'content': [{'type': 'text', 'text': 'private queue fixture'}]}}))
+                self.assertEqual(self.queue(), [])
+                self.assertIn('You', str(self.core.live['agents-r2']['items']))
+                self.assertEqual(len([1 for method, _ in self.core.calls if method == 'resource.invoke']), calls)
 
     def test_completed_receipt_is_stronger_delivery_evidence(self):
         reply = self.agents.compose(self.args())

@@ -23,7 +23,7 @@ from agent_request_routes import REQUEST_ROUTES, request_key
 import agent_transcript
 import agent_work
 import agent_context
-from agent_send_queue import SendQueue
+from agent_send_queue import SendQueue, RETENTION_NOTE
 import vqro_send_timing
 
 EFFECTS = {"prompt": "Prompt (start)", "steer": "Steer (boundary)", "follow_up": "Queue (settle)", "abort": "Abort",
@@ -1110,10 +1110,19 @@ class Agents:
             items.append({"text": "Agent settings…", "command": "agents.config", "args": {"resource": rid}})
         items.append({"type": "text", "style": "dim", "text": COMPOSER_COMMAND_HELP})
         modes = self.modes(r)
-        if modes:
-            items.append({"type": "header", "text": "Delivery details", "style": "heading"})
-            items.extend({"id": "delivery-mode-" + mode, "type": "text", "style": "dim", "wrap": True,
-                          "text": mode_label(mode, descriptor)} for mode, descriptor in modes.items())
+        queue = agent_facts(r).get("queue")
+        items.append({"type": "header", "text": "Delivery details", "style": "heading"})
+        items.extend({"id": "delivery-mode-" + mode, "type": "text", "style": "dim", "wrap": True,
+                      "text": mode_label(mode, descriptor)} for mode, descriptor in modes.items())
+        items.append({'id': 'send-retention', 'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE})
+        items.append({'text': 'Message queue…', 'command': 'agents.send_queue', 'args': {'resource': rid}})
+        if isinstance(queue, list) and queue:  # Native diagnostics, not human-composer submissions.
+            held = [q for q in queue[:64] if isinstance(q, dict)]
+            items.append({"id": "queue", "text": f"Messages · {len(queue)} held by {plain(str(r.get('name') or rid))}", "style": "dim",
+                          "children": [{"type": "text", "style": "muted", "text": head(plain(f"{mode_label(q['mode'], modes.get(q['mode'], {})) if q.get('mode') else 'queued (mode unknown)'}: {q.get('preview') or ''}"), 300)}
+                                       for q in held], "expanded": False,
+                          "menu": [{"label": "Clear queue", "command": "agents.clear_queue", "args": {"resource": rid}}]
+                                  if self.supported(r, "clear_queue") else []})
         usage_note = agent_transcript.usage_note(agent_facts(r))
         if usage_note:
             items.append({"type": "header", "text": "Usage details", "style": "heading"})
@@ -1300,14 +1309,6 @@ class Agents:
         for you, the composer. The facts line follows."""
         rid, name = r["id"], plain(str(r.get("name") or r["id"]))
         rows = self.send_queue.rows(rid, self.modes(r), section='pinned')
-        queue = agent_facts(r).get("queue")
-        if isinstance(queue, list) and queue:  # null: the runtime doesn't show its queue; nothing claimed
-            held = [q for q in queue[:64] if isinstance(q, dict)]
-            rows.append({"id": "queue", "pin": "bottom", "text": f"Messages · {len(queue)} held by {name}", "style": "dim",
-                         "children": [{"type": "text", "style": "muted", "text": head(plain(f"{mode_label(q['mode'], self.modes(r).get(q['mode'], {})) if q.get('mode') else 'queued (mode unknown)'}: {q.get('preview') or ''}"), 300)}
-                                      for q in held], "expanded": False,
-                         "menu": [{"label": "Clear queue", "command": "agents.clear_queue", "args": {"resource": rid}}]
-                                 if self.supported(r, "clear_queue") else []})
         waiting = self.requests_v0(r) if self.v0(r, "respond") else None
         human, fallback = self.request_presentation(r, waiting) if waiting else (False, None)
         # Exactly one waiting row; non-transcript panels also select it by id.
@@ -2137,6 +2138,7 @@ class Agents:
     def queue_panel(self, r):
         return selected_panel({'title': 'Message queue · ' + label(r.get('name') or r['id']),
                                'items': [{'type': 'text', 'style': 'dim', 'text': 'earlier sends before the restart are not shown'},
+                                         {'type': 'text', 'style': 'dim', 'wrap': True, 'text': RETENTION_NOTE},
                                          *self.send_queue.rows(r['id'], self.modes(r))]})
 
     def show_send_queue(self, args):
