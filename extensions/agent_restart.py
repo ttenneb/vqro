@@ -47,6 +47,7 @@ class AgentRestarts:
         ext.command('agents.restart.admission', 'Manage bounded owned-send admission and the exact Pi restart cut')(self.admission)
         ext.contribute({
             'view/agents-restart-confirm': {'kind': 'panel', 'title': 'Restart agents', 'items': []},
+            'view/agents-restart-details': {'kind': 'panel', 'title': 'Restart details', 'items': []},
             'view/agents-restart-report': {'kind': 'panel', 'title': 'Agent restart report', 'items': [
                 {'type': 'text', 'style': 'warn', 'text': 'No restart report in this extension lifetime. Older effects were not replayed; inspect the agents.'}]},
         }, exclusive=False)
@@ -540,7 +541,7 @@ class AgentRestarts:
         result = self.ext.vqro.call('command.invoke', {'name': 'pi.restart', 'deadline_ms': 30000,
             'args': {'ticket': row['ticket'], 'older_confirmed': row.get('older_confirmed') is True}})
         result['inbox'] = binding
-        if not result.get('resumed') or not result.get('agent'): return result
+        if not result.get('resumed') or not result.get('agent') or not result.get('bound'): return result
         return self.after_resume(row, result, binding)
 
     def after_resume(self, row, result, binding):
@@ -600,7 +601,7 @@ class AgentRestarts:
                 raise VqroError('No delayed restart can be finished here.', 'not_found')
             host = row['finish_host']
         result = self.ext.vqro.call('command.invoke', {'name': 'pi.restart.finish', 'deadline_ms': 30000, 'args': {'host': host}})
-        if result.get('resumed') and result.get('agent'):
+        if result.get('resumed') and result.get('agent') and result.get('bound'):
             result = self.after_resume(dict(row, in_callback=True), result, row['inbox'])
         with self.lock:
             row.update(result)
@@ -660,7 +661,63 @@ class AgentRestarts:
             self.cancel_unstarted(row)
         return self.report({'job': job['job']})
 
+    def pending_panel(self, rid):
+        with self.lock:
+            match = next(((job_id, row) for job_id, job in reversed(list(self.jobs.items()))
+                          for row in job['agents'] if row['resource'] == rid and row.get('finish_host')), None)
+        if match is None:
+            return None
+        job_id, _ = match
+        return {'title': 'Finish restart', 'items': [
+            {'type': 'text', 'text': 'Restart not finished. The old agent stopped.'},
+            {'text': 'Finish restart', 'command': 'agents.restart.finish', 'args': {'job': job_id, 'resource': rid}},
+            {'text': 'Details', 'command': 'agents.restart.report', 'args': {'job': job_id, 'details': True}}]}
+
     def publish(self, job_id):
+        with self.lock:
+            job = copy.deepcopy(self.jobs[job_id])
+        items = []
+        for row in job['agents']:
+            state = row['state']
+            if row.get('finish_host'):
+                text = 'Restart not finished. Finish to reconnect this pane.'
+            elif state == 'restarted':
+                text = 'Reconnected. Check startup details.' if row.get('setup_confirmed') is False else 'Restarted.'
+            elif state == 'waiting':
+                text = 'Waiting for this turn to finish.'
+            elif row.get('resumed') and not row.get('bound'):
+                text = 'Replacement is running; the original pane changed.'
+            elif row.get('stopped'):
+                text = 'Old agent stopped; restart needs attention.'
+            else:
+                text = {'skipped': 'Not restarted.', 'cancelled': 'Cancelled.',
+                        'restarting': 'Restarting.'}.get(state, 'Restart needs attention.')
+            items.append({'type': 'text', 'text': row['label'] + ' — ' + text})
+            if row.get('finish_host'):
+                action = {'text': 'Finish restart', 'command': 'agents.restart.finish',
+                          'args': {'job': job_id, 'resource': row['resource']}}
+                items.append(action)
+                entry = self.ext.entries.get('view/' + row['view'], {}).get('value', {})
+                if entry.get('owner') == 'agents' and entry.get('resource') == row['resource'] and not entry.get('publication_paused'):
+                    self.ext.publish(row['view'], self.pending_panel(row['resource']))
+            if row.get('path') == LEGACY_PATH:
+                items.append({'type': 'text', 'style': 'warn', 'text': LEGACY_NOTICE})
+                if state == 'waiting' and row.get('human_available') and job['state'] == 'confirmed':
+                    items.append({'text': HUMAN_CONFIRM, 'command': 'agents.restart.confirm_idle',
+                                  'args': {'job': job_id, 'resource': row['resource']}})
+            if state == 'waiting':
+                items.append({'text': 'Cancel waiting restart', 'command': 'agents.restart.cancel',
+                              'args': {'job': job_id, 'resource': row['resource']}})
+            if row.get('inbox_notice'):
+                items.append({'type': 'text', 'style': 'warn', 'text': 'Inbox handover needs your confirmation. See Details.'})
+                if 'pending' in row.get('inbox', {}) and not row.get('inbox_move_attempted'):
+                    items.append({'text': 'Reconnect inbox', 'command': 'agents.restart.move_inbox',
+                                  'args': {'job': job_id, 'resource': row['resource']}})
+        items.append({'text': 'Details', 'command': 'agents.restart.report', 'args': {'job': job_id, 'details': True}})
+        self.ext.publish('agents-restart-report', {'title': 'Restart', 'items': items})
+        return job
+
+    def publish_details(self, job_id):
         with self.lock:
             job = copy.deepcopy(self.jobs[job_id])
         waiting = sum(row['state'] == 'waiting' for row in job['agents'])
@@ -692,6 +749,8 @@ class AgentRestarts:
                 items.append({'type':'text','text':text})
             if row.get('stop_actor'):
                 items.append({'type':'text','text':'Legacy stop dispatch service: '+row['stop_actor']+'; live principal/initiator forwarded.'})
+            if row.get('setup_notice'):
+                items.append({'type': 'text', 'style': 'warn', 'text': 'Startup setup: ' + row['setup_notice']})
             if row.get('pane_placement'):
                 items.append({'type':'text','text':'New pane placement: '+row['pane_placement']})
             if row.get('model'):
@@ -719,7 +778,7 @@ class AgentRestarts:
             others = [(key, other['state']) for key, other in self.jobs.items() if key != job_id]
         for key, state in others:
             items.append({'text': 'Another restart report (' + state + ')', 'command': 'agents.restart.report', 'args': {'job': key}})
-        self.ext.publish('agents-restart-report', {'title': 'Agent restart report', 'items': items})
+        self.ext.publish('agents-restart-details', {'title': 'Restart details', 'items': items})
         return job
 
     def report(self, args):
@@ -728,7 +787,9 @@ class AgentRestarts:
         if job_id is None:
             with self.lock: job_id = next(reversed(self.jobs), None)
         if job_id not in self.jobs: raise VqroError('No restart report in this extension lifetime.', 'not_found')
-        job = self.publish(job_id)
+        details = args.get('details') is True
+        job = self.publish_details(job_id) if details else self.publish(job_id)
         # Tickets are launcher-local references, not a public report field.
         agents = [{key: value for key, value in row.items() if key not in ('ticket', 'inbox', 'reservation')} for row in job['agents']]
-        return {'job': job_id, 'agents': agents, 'client': {'popup': {'view': 'agents-restart-report', 'width': 100}}}
+        return {'job': job_id, 'agents': agents, 'client': {'popup': {
+            'view': 'agents-restart-details' if details else 'agents-restart-report', 'width': 100 if details else 80}}}

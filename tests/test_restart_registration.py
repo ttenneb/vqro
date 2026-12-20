@@ -77,6 +77,34 @@ class RestartRegistration(unittest.TestCase):
         self.assertEqual(second['state'], 'restarted')
         self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
 
+    def test_restart_does_not_initialize_a_new_launch_route_under_worker_identity(self):
+        from unittest.mock import Mock
+        self.pi.initialize_request_route = Mock(side_effect=VqroError('worker has no configure grant', 'no_grant'))
+        def observed(ext, params, **kwargs):
+            self.assertIsNone(kwargs['initialize_route']('new'))
+            return self.launch(ext, params, **kwargs)
+        with patch('pi_restart.launch', side_effect=observed):
+            result = self.flow.restart({'ticket': self.prepare()['ticket']})
+        self.assertEqual(result['state'], 'restarted')
+        self.pi.initialize_request_route.assert_not_called()
+
+    def test_uncertain_binding_write_is_not_reoffered_as_readback_recovery(self):
+        self.pending_with_adopted_replacement()
+        apply = self.ext.apply
+        def lost_reply(ops, note, **kwargs):
+            result = apply(ops, note, **kwargs)
+            if note == 'pi: exact-session restart in original pane':
+                raise VqroError('binding reply lost', 'timeout')
+            return result
+        self.ext.apply = lost_reply
+        result = self.flow.finish({'host': 'new-host'})
+        self.assertEqual(result['state'], 'failed')
+        self.assertTrue(result['binding_attempted'])
+        self.assertNotIn('finish_host', result)
+        self.assertEqual(self.ext.value('view/pane')['resource'], 'new')
+        with self.assertRaises(VqroError):
+            self.flow.finish({'host': 'new-host'})
+
     def test_finish_never_overwrites_newer_human_binding_after_adoption(self):
         self.pending_with_adopted_replacement()
         self.ext.entries['view/pane'] = {'version': 99, 'value': {

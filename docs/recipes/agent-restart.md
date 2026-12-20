@@ -10,6 +10,22 @@ wait until fresh idle evidence is available; cancel waiting work in the report. 
 already-dispatched native stop or spawn. Codex/Claude, missing restore metadata and unsupported execution routes
 say why they are skipped. No previous input is resent.
 
+## If restart is not finished
+
+The original pane keeps **Finish restart** and **Details** instead of telling you to close it. Finish uses only the
+already-spawned replacement: no new spawn, stop, prompt or shared-launch setup replay. A separately adopted panel
+for that replacement is harmless. Same-session/account/model/thinking readback and the original pane's CAS still
+apply. A busy replacement leaves this recovery available for a later click; a changed/closed pane is never recreated
+over your decision, and failed pane binding never moves names or inbox messages. You can keep using an already-working
+replacement without finishing the old pane.
+
+Restart does not initialize a new-launch default request route under a waiting worker's identity. Existing route,
+names, membership and positively pending messages use the clicking owner's normal **Reconnect inbox** continuation;
+no past owner callback is borrowed. If shared startup setup already ended partially, Finish may reattach the observed,
+matching agent without replaying that setup; **Details** keeps its unconfirmed status. The short report puts internal
+paths, raw exit evidence, pane identifiers and diagnostics under Details; older-runtime safety disclosures stay beside
+any active human confirmation.
+
 ## Which check will run?
 
 - **Native guarded:** the running agent advertises `vqro-restart-quiesce`. Its native guard checks idle, empty

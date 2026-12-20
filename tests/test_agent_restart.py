@@ -92,7 +92,9 @@ class Bulk(unittest.TestCase):
         self.flow.report({'job':plan['job']})
         text=str(self.ext.live['agents-restart-report'])
         self.assertNotIn('Cancel all waiting restarts',text)
-        self.assertIn('0 waiting',text)
+        self.assertNotIn('0 waiting',text)
+        self.flow.report({'job': plan['job'], 'details': True})
+        self.assertIn('0 waiting', str(self.ext.live['agents-restart-details']))
 
     def test_other_owned_visible_panel_is_named_instead_of_claiming_no_pane(self):
         self.ext.entries['view/pane-r1']['value']['owner']='native-provider'
@@ -389,7 +391,7 @@ class Bulk(unittest.TestCase):
         native = self.ext.call
         def call(method, args):
             if method == 'command.invoke':
-                return {'state': 'restarted', 'resumed': True, 'agent': 'r9', 'host': 'r8'}
+                return {'state': 'restarted', 'resumed': True, 'bound': True, 'agent': 'r9', 'host': 'r8'}
             return native(method, args)
         self.ext.call = call
         with patch('agent_restart_inbox.capture', return_value={'source':'r1'}), \
@@ -402,6 +404,36 @@ class Bulk(unittest.TestCase):
             self.flow.move_inbox({'job': plan['job'], 'resource': 'r1'})
             self.assertEqual(finish.call_count, 1)
             with self.assertRaises(VqroError): self.flow.move_inbox({'job':plan['job'], 'resource':'r1'})
+
+    def test_unbound_successor_never_moves_names_or_inbox(self):
+        plan = self.flow.prepare({'resource': 'r1'})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        call = self.ext.call
+        self.ext.call = lambda method, args: ({'state': 'failed', 'resumed': True, 'bound': False,
+            'agent': 'r9', 'host': 'r8'} if method == 'command.invoke' else call(method, args))
+        with patch('agent_restart_inbox.capture', return_value={'source': 'r1'}), \
+             patch('agent_restart_inbox.finish') as move, patch('agent_restart_inbox.pending') as pending:
+            self.flow.restart_one(row)
+            move.assert_not_called()
+            pending.assert_not_called()
+
+    def test_pending_report_is_short_and_details_keep_diagnostics(self):
+        plan = self.flow.prepare({'resource': 'r1'})
+        row = self.flow.jobs[plan['job']]['agents'][0]
+        row.update(state='pending', finish_host='observed-host', stopped=True, stop_reply='accepted',
+                   path='native guarded', reason='raw internal detail', old_exit={'code': 0})
+        self.flow.report({'job': plan['job']})
+        plain = str(self.ext.live['agents-restart-report'])
+        self.assertIn('Restart not finished', plain)
+        self.assertIn('Finish restart', plain)
+        self.assertIn('Details', plain)
+        for detail in ('native guarded', 'raw internal detail', 'Stop reply:', 'Launch-notice'):
+            self.assertNotIn(detail, plain)
+        report = self.flow.report({'job': plan['job'], 'details': True})
+        self.assertEqual(report['client']['popup']['view'], 'agents-restart-details')
+        self.assertIn('raw internal detail', str(self.ext.live['agents-restart-details']))
+        self.assertIn('Stop reply:', str(self.ext.live['agents-restart-details']))
+        self.assertIn('Finish restart', str(self.flow.pending_panel('r1')))
 
     def test_missing_native_guard_bulk_confirmation_is_capability_based_and_explicit(self):
         original = self.ext.invoke

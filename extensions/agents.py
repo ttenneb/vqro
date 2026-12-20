@@ -3529,7 +3529,10 @@ class Agents:
                 value.get('resource') != rid and value.get('resource') in self.ext.resources):
             return
         if entry.get("value", {}).get("owner") == "agents":
-            self.publish(view(rid), {"items": [{"type": "text", "style": "warn", "text": "Agent gone (facts not currently available); no operation sent. Close this tab or use Close ended tabs."}]})
+            restarts = getattr(self, 'restarts', None)
+            pending = restarts.pending_panel(rid) if restarts is not None else None
+            self.publish(view(rid), pending or {"items": [{"type": "text", "style": "warn",
+                "text": "This agent is no longer connected. You can close this tab."}]})
 
     def publish_panels(self, resources=None):
         if resources is None:

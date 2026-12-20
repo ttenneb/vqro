@@ -20,6 +20,17 @@ class AgentsTests(unittest.TestCase):
         self.core = FakeCore()
         self.agents = Agents(self.core)
 
+    def test_pending_restart_keeps_the_original_pane_recoverable_instead_of_gone(self):
+        self.core.entries['view/agents-gone'] = {'version': 1, 'value': {
+            'kind': 'panel', 'owner': 'agents', 'resource': 'gone'}}
+        self.agents.restarts.jobs['job'] = {'agents': [{'resource': 'gone', 'finish_host': 'observed-host'}]}
+        self.agents.publish_gone('gone')
+        panel = str(self.core.live['agents-gone'])
+        self.assertIn('Restart not finished', panel)
+        self.assertIn('Finish restart', panel)
+        self.assertIn('Details', panel)
+        self.assertNotIn('close this tab', panel.lower())
+
     def test_missing_agent_target_differs_from_a_stale_target(self):
         for args, kind, text in (({}, 'invalid', 'missing resource or context.resource'),
                                  ({'resource': 'gone'}, 'conflict', 'no longer available')):
@@ -306,7 +317,7 @@ class AgentsTests(unittest.TestCase):
                          'value': {'tabs': [{'node': {'view': 'agents-r2'}}]}}], 'fixture')
         del self.core.resources['r2']
         self.agents.event('resource.removed', {'id': 'r2'})
-        self.assertIn('Agent gone', self.core.live['agents-r2']['items'][0]['text'])
+        self.assertIn('no longer connected', self.core.live['agents-r2']['items'][0]['text'])
         self.command('bind', view='agents-r2', resource=None)
         marker = {'items': [{'text': 'Other publisher card'}]}
         self.core.live['agents-r2'] = marker
@@ -564,7 +575,7 @@ class AgentsTests(unittest.TestCase):
         core.entries["layout/main"] = {"version": 1, "value": {"view": "agents-r2"}}
         controller = Agents(core)
         self.assertIsNotNone(core.value("view/agents-r2"))
-        self.assertIn("Agent gone", json.dumps(core.live["agents-r2"]))
+        self.assertIn("no longer connected", json.dumps(core.live["agents-r2"]))
         controller.event("resource.removed", {"id": "r2"})
         self.assertIsNotNone(core.value("view/agents-r2"))
 

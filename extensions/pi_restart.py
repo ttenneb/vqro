@@ -281,7 +281,8 @@ class PiRestarts:
         return result
 
     def complete(self, plan, source, answer, result):
-        if answer.get('outcome') != 'observed' or not answer.get('agent') or answer.get('ready') is False:
+        partial_setup = answer.get('state') == 'partial' and answer.get('setup_confirmed') is False
+        if answer.get('outcome') != 'observed' or not answer.get('agent') or (answer.get('ready') is False and not partial_setup):
             raise VqroError('Replacement startup is unconfirmed; inspect the host, never replay.', 'indeterminate')
         native = facts(source)
         session = native['session']
@@ -291,9 +292,11 @@ class PiRestarts:
         actual_session = actual.get('session') or {}
         actual_model = actual_session.get('model') or {}
         provider = self.ext.providers.get(resumed.get('provider')) or {}
+        if not idle(resumed):
+            raise VqroError('The replacement is not idle yet. Finish restart after its current turn.', 'busy')
         same_model = all(actual_model.get(key) == model.get(key) for key in ('id', 'effort')) and all(
             (actual_model.get('native') or {}).get(key) == (model.get('native') or {}).get(key) for key in ('provider', 'api'))
-        if (not idle(resumed) or actual_session.get('id') != session['id'] or not same_model
+        if (actual_session.get('id') != session['id'] or not same_model
                 or not (actual_session.get('native') or {}).get('file')
                 or actual.get('epoch') in (None, '', native['epoch'])
                 or actual.get('tool_principal') != native['tool_principal']
@@ -305,6 +308,8 @@ class PiRestarts:
                       model={'id': actual_model['id'], 'provider': (actual_model.get('native') or {}).get('provider'),
                              'thinking': actual_model['effort']},
                       account=(plan['record'].get('account') or {}).get('account', 'shared native login'))
+        if partial_setup:
+            result.update(setup_confirmed=False, setup_notice=answer.get('notice'))
         if 'testing_enabled' not in plan['record']:
             result['notice'] = NOTICE + ' testing hooks not restored: original setting unknown.'
         view = plan['view']
@@ -314,6 +319,7 @@ class PiRestarts:
                       model=actual_model, notice_parent=None)
         presentation = dict(binding['value'], resource=resumed['id'], agent_binding=True, publication_paused=False,
                             agent_notice=[{'type': 'text', 'style': 'warn', 'text': result['notice']}])
+        result['binding_attempted'] = True  # a lost write reply must never invite binding replay
         self.ext.apply([{'op': 'set', 'key': PREFIX + view, 'expect': saved['version'], 'value': record},
                         {'op': 'set', 'key': 'view/' + view, 'expect': binding['version'], 'value': presentation}],
                        'pi: exact-session restart in original pane')
@@ -341,14 +347,23 @@ class PiRestarts:
             plan, source, result = copy.deepcopy(saved)
         if owner != plan['owner']: raise VqroError('Workspace owner changed; inspect the restart explicitly.', 'conflict')
         answer = self.ext._agent_launches.finish({'host': host})
-        if answer.get('ready') is False:
-            return dict(result, reason=answer.get('notice', 'Replacement registration is still pending.'))
+        partial_setup = answer.get('state') == 'partial' and answer.get('setup_confirmed') is False and answer.get('agent')
+        if answer.get('ready') is False and not partial_setup:
+            return dict(result, state='pending', reason=answer.get('notice', 'Restart is not finished yet.'))
         with self.lock:
             if self.pending.pop(host, None) is None: raise VqroError('Restart finish was already claimed; inspect current binding.', 'conflict')
         try:
             self.complete(plan, source, answer, result)
         except Exception as error:
             result.update(state='failed', reason=str(error), error=getattr(error, 'kind', 'unknown'))
+            if not result.get('binding_attempted'):
+                # Pure observation failed: no presentation or native effect to
+                # replay. Keep this same observed-host recovery for a later click.
+                with self.lock:
+                    self.pending.setdefault(host, saved)
+                result['state'] = 'pending'
+            else:
+                result.pop('finish_host', None)
         return result
 
     def restart(self, args):
@@ -455,14 +470,19 @@ class PiRestarts:
                 raise VqroError('Another observed native writer uses this session; old Pi stopped but no replacement started.', 'conflict')
             # No custom presenter can create a new pane. Shared launch observation
             # still owns exactly one spawn and reports delayed registration honestly.
-            answer = launch(self.ext, plan['params'], brand='Pi restart', initialize_route=self.pi.initialize_request_route,
+            # Restart is not a new launch: a waiting worker has no configure
+            # authority. Existing route/names/inbox handover belongs to the
+            # current owner's separate, CAS-checked continuation in agents.
+            answer = launch(self.ext, plan['params'], brand='Pi restart', initialize_route=lambda _rid: None,
                             show_agent=lambda _: {}, show_terminal=lambda _: {}, expected_agents=1)
             result.update({key: answer[key] for key in ('host', 'agent') if key in answer})
             if answer.get('outcome') == 'observed' and answer.get('host') and (not answer.get('agent') or answer.get('ready') is False):
                 result['finish_host'] = answer['host']
                 with self.lock:
                     self.pending[answer['host']] = (copy.deepcopy(plan), copy.deepcopy(source), copy.deepcopy(result))
-                raise VqroError('Old Pi stopped; replacement registration is pending. Finish this restart explicitly; never spawn again.', 'indeterminate')
+                result.update(state='pending', startup={'state': answer.get('state'), 'notice': answer.get('notice')},
+                              reason='Restart is not finished yet. Finish restart to reconnect this pane.')
+                return result
             self.complete(plan, source, answer, result)
         except Exception as error:
             if fence is not None and not result.get('stop_requested'):
