@@ -597,6 +597,29 @@ test("O2 hidden nested tab controls cannot own the pinned heading or horizontal 
   expect(a.hits.filter(hit=>hit.rect.w>0).every(hit=>hit.rect.x>=5&&hit.rect.x+hit.rect.w<=17)).toBe(true);
 });
 
+test("O3 exact Reveal settles all collapsed/scrolled Stack ancestors before reply Focus",async()=>{
+  mockRenderer();const {App,Screen}=await import("./app");const screen=new Screen({} as any,{}),a=new App({requestRender(){}} as any,screen,"unused");screen.app=a;
+  const root={presentation:"stack",id:"outer",title:"Outer",tabs:[{id:"prefix",title:"Prefix",size:{cells:8},node:{view:"prefix"}},
+    {id:"nested",title:"Nested",size:{cells:14},node:{presentation:"stack",id:"inner",title:"Inner",tabs:[{id:"before",title:"Before",size:{cells:8},node:{view:"before"}},{id:"target",title:"Target",size:{cells:6},node:{view:"target"}}]}},
+    {id:"last",title:"Last",size:{cells:8},node:{view:"last"}}]};
+  a.ws.entries.set("workspace/active",{layout:"main"});a.ws.entries.set("layout/main",root);
+  for(const view of ["prefix","before","target","last"])a.ws.entries.set(`view/${view}`,{kind:"panel",items:[]});
+  const selector={entries:[{stack_id:"outer",stack_entry_id:"nested"},{stack_id:"inner",stack_entry_id:"target"}],view:"target"};
+  const paint=()=>{a.stacks.clear();a.hits=[];const out:any[]=[];(screen as any).walk({drawText(){},fillRect(){}} as any,root,{x:0,y:0,w:120,h:16},[],out);a.leaves=out;a.settleNavigation();};paint();
+  const originalKey=a.keyOf(a.leaves.find(leaf=>leaf.view==="target")!);
+  const settle=()=>{for(let frame=0;frame<8&&(a.pendingReveal||a.pendingFocus);frame++)paint();};
+  a.clientCommand("client.stack",{action:"collapse",stack_id:"outer",entry_id:"nested"},{});paint();
+  a.clientCommand("client.stack",{action:"reveal",occurrence:selector},{});settle();
+  expect(a.stacks.get("outer")!.state.expanded.get("nested")).toBe(true);
+  expect(a.stacks.get("outer")!.state.scroll).toBeGreaterThan(0);expect(a.stacks.get("inner")!.state.scroll).toBeGreaterThan(0);
+  let leaf=a.leaves.find(leaf=>leaf.view==="target")!;expect(leaf.clip!.h).toBeGreaterThan(0);expect(a.keyOf(leaf)).toBe(originalKey);
+  a.clientCommand("client.stack",{action:"collapse",stack_id:"outer",entry_id:"nested"},{});paint();
+  let calls=0;a.peer={call:async()=>{calls++;return {client:{reveal:{occurrence:selector},focus:{view:"target",occurrence:selector}}};}} as any;
+  await a.run("explicit.navigate",{},{});paint();expect(a.pendingFocus).not.toBe(null);settle();
+  leaf=a.leaves[a.focus];expect(leaf.view).toBe("target");expect(a.keyOf(leaf)).toBe(originalKey);expect(a.pendingReveal).toBe(null);expect(a.pendingFocus).toBe(null);
+  expect(calls).toBe(1);expect(root.tabs.length).toBe(3);expect(a.zoomed).toBe(null);
+});
+
 test("split renderer applies fixed-cell geometry on both axes", async () => {
   mockRenderer();
   const { App, Screen } = await import("./app");

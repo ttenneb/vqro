@@ -97,15 +97,41 @@ export class App {
   pendingStackFocus:{stackId:string;entryId:string}|null=null;
   pendingFocus:{view:string;occurrence?:stack.Selector}|null=null;
   pendingReveal:stack.Selector|null=null;
+  private revealCursor=0;
+  private revealMayWait=false;
+  requestReveal(occurrence:stack.Selector,mayWait=false):boolean {
+    if(this.mouseOwner){this.message="Finish captured terminal gesture before changing visibility";return false;}
+    const resolved=stack.resolve(this.layoutRoot(),occurrence?.view,occurrence);
+    if(resolved.kind!=="ok"&&!(mayWait&&resolved.kind==="conflict")){this.message=`Occurrence ${resolved.kind}`;return false;}
+    this.pendingReveal=occurrence;this.revealCursor=0;this.revealMayWait=mayWait;this.redraw();return true;
+  }
   pendingZoom:{occurrence:stack.Selector;enabled:boolean}|null=null;
   settleNavigation() {
     if(this.pendingReveal) {
-      const occurrence=this.pendingReveal,matches=this.matchingLeaves(occurrence.view,occurrence);
-      if(!matches.length)return;
-      this.pendingReveal=null;
-      if(matches.length>1){this.message="Ambiguous occurrence; Reveal refused";this.pendingFocus=null;return;}
-      if(occurrence.entries.length)this.stackCommand({action:"reveal",occurrence},{});
-      this.redraw();return; // Focus is rechecked against the next painted geometry, never a guessed delay.
+      const occurrence=this.pendingReveal,resolved=stack.resolve(this.layoutRoot(),occurrence.view,occurrence);
+      if(resolved.kind!=="ok") {
+        if(resolved.kind==="conflict"&&this.revealMayWait)return;
+        this.message=`Occurrence ${resolved.kind}; Reveal refused`;this.pendingReveal=null;this.pendingFocus=null;return;
+      }
+      if(this.revealCursor<occurrence.entries.length) {
+        const entry=occurrence.entries[this.revealCursor],frame=this.stacks.get(entry.stack_id),index=frame?.entries.findIndex(item=>item.id===entry.stack_entry_id)??-1;
+        if(!frame||index<0){this.message="Reveal target has no active Stack viewport; choose its tab first";this.pendingReveal=null;this.pendingFocus=null;return;}
+        frame.state.expanded.set(entry.stack_entry_id,true);frame.state.focused=entry.stack_entry_id;
+        frame.state.anchor={id:entry.stack_entry_id,offset:0};frame.state.scroll=frame.geometry.title_rows[index];
+        this.revealCursor++;this.redraw();return; // Repaint this ancestor before using descendant geometry.
+      }
+      const matches=this.matchingLeaves(occurrence.view,occurrence);
+      if(matches.length!==1){this.message="Reveal occurrence is not an active leaf";this.pendingReveal=null;this.pendingFocus=null;return;}
+      const leaf=matches[0],title=leaf.title??leaf.rect,top=Math.min(title.y,leaf.inner.y),bottom=Math.max(title.y+title.h,leaf.inner.y+leaf.inner.h);
+      for(const entry of occurrence.entries) {
+        const frame=this.stacks.get(entry.stack_id)!;let to=frame.state.scroll;
+        if(top<frame.list.y)to+=top-frame.list.y;
+        else if(bottom>frame.list.y+frame.list.h)to+=bottom-top<=frame.list.h?bottom-frame.list.y-frame.list.h:top-frame.list.y;
+        to=Math.max(0,Math.min(frame.geometry.max_scroll,to));
+        if(to!==frame.state.scroll){stack.scrollTo(frame.state,frame.entries,frame.geometry,to);this.redraw();return;}
+      }
+      this.pendingReveal=null;this.revealCursor=0;
+      // Every ancestor and the final target rectangle now come from a settled frame. Focus may follow.
     }
     if(this.pendingZoom) {const request=this.pendingZoom;this.pendingZoom=null;this.clientCommand("client.zoom",request,{});this.redraw();return;}
     this.settleFocus();
@@ -434,6 +460,7 @@ export class App {
 
   stackCommand(args:Json,ctx:Json) {
     if(this.mouseOwner&&["scroll","collapse","expand","zoom","next","prev","reveal","enter"].includes(args.action)){this.message="Finish captured terminal gesture before changing visibility";return;}
+    if(args.action==="reveal"&&args.occurrence){this.requestReveal(args.occurrence);return;}
     const requested=args.occurrence,nearest=requested?.entries?.at(-1);
     const id=args.stack_id??nearest?.stack_id??ctx.stack_id, frames=[...this.stacks.entries()].filter(([sid])=>id==null||sid===id);
     if(frames.length!==1){this.message="Stack target missing or ambiguous";return;}
@@ -618,12 +645,12 @@ export class App {
       const layout = m.replyLayout(name, reply);
       if (layout) this.win.show(this.ws, layout);
       if (isObj(hints)) {
-        if(isObj(hints.reveal?.occurrence))this.pendingReveal=hints.reveal.occurrence;
+        const revealAccepted=!isObj(hints.reveal?.occurrence)||this.requestReveal(hints.reveal.occurrence,true);
         if(isObj(hints.zoom?.occurrence)&&typeof hints.zoom.enabled==="boolean")this.pendingZoom=hints.zoom;
         if (isObj(hints.composer)) this.composerCommand(hints.composer, ctx);
         if (hints.close === true) { this.pendingPopup = null; this.dropPopupReveal(); if (this.overlay?.kind === "popup") this.overlay = null; }
         if (isObj(hints.popup) && typeof hints.popup.view === "string") this.openPopup(hints.popup.view, hints.popup.width ?? 60, ctx, typeof hints.popup.reveal === "string" ? hints.popup.reveal : undefined);
-        if (isObj(hints.focus) && typeof (hints.focus.occurrence?.view??hints.focus.view) === "string") {
+        if (revealAccepted&&isObj(hints.focus) && typeof (hints.focus.occurrence?.view??hints.focus.view) === "string") {
           this.zoomed = null;
           this.pendingFocus={view:hints.focus.occurrence?.view??hints.focus.view,occurrence:hints.focus.occurrence??(ctx.occurrence?.view===hints.focus.view?ctx.occurrence:undefined)};
         }
@@ -830,7 +857,7 @@ export class App {
   prefix(): string { const p = this.prefixKey(); return /^(C-|M-)/.test(p) || /^F\d+$/.test(p) ? p : "C-g"; }
 
   onKey(k: KeyEvent) {
-    this.pendingFocus=null;
+    this.pendingFocus=null;this.pendingReveal=null;this.revealCursor=0;
     this.settlePendingPopup();
     const pending = this.pendingPopupReveal !== null;
     this.dropPopupReveal(true);
@@ -878,6 +905,7 @@ export class App {
   }
 
   onPaste(e: PasteEvent) {
+    this.pendingFocus=null;this.pendingReveal=null;this.revealCursor=0;
     const leaf = this.leaves[this.focus];
     if(!this.overlay&&leaf&&(this.titleFocus||!this.guardInput(leaf,false,false)))return;
     if (!this.overlay && leaf && this.viewKind(leaf.view) === "terminal") this.terminals.paste(this.keyOf(leaf), e.bytes);
@@ -1359,7 +1387,7 @@ export class App {
   }
 
   onMouse(e: MouseEvent) {
-    if(e.type==="down"||e.type==="scroll")this.pendingFocus=null;
+    if(e.type==="down"||e.type==="scroll"){this.pendingFocus=null;this.pendingReveal=null;this.revealCursor=0;}
     const pending = this.pendingPopupReveal !== null && this.overlay?.kind === "popup" && (e.type === "down" || e.type === "scroll");
     if (pending) this.dropPopupReveal(true);
     const report = pending ? this.message : null;
