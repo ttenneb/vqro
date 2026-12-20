@@ -5,7 +5,7 @@ layout version; a late conflict never moves a different pane or repeats executio
 """
 import copy
 
-from vqro_ext import VqroError, first_tabs, is_stack, replace_at
+from vqro_ext import VqroError, first_tabs, is_stack, layout_occurrences, replace_at
 from vqro_command_args import node_at
 from vqro_views import ended, view_resource
 
@@ -136,7 +136,10 @@ def place(ext, view, title, view_value, args, *, tab_metadata=None):
         result['replaced'] = replaced
         if replaced.get('notice'):
             ext.notify(replaced['notice'], 'warn')
-    return dict(result, view=view, client={'layout': choice['layout'], 'focus': {'view': view}})
+    occurrence = next(context['occurrence'] for context in layout_occurrences(root, view)
+                      if node_at(root, context['path']) is node)
+    return dict(result, view=view, client={'layout': choice['layout'], 'reveal': {'occurrence': occurrence},
+                                          'focus': {'view': view, 'occurrence': occurrence}})
 
 
 def failed(ext, resource, error):

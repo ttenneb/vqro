@@ -119,6 +119,26 @@ class ElsewhereActions(unittest.TestCase):
         self.policy.elsewhere_action({'view': self.view, 'resource': 'other', 'action': 'switch'})
         self.assertEqual(self.calls[-1], ('tabs.show', {'resource': 'other'}))
 
+    def test_direct_stack_terminal_withholds_unsupported_close_recovery(self):
+        self.record['runtime'] = 'tier1-pi'
+        self.ext.entries[PREFIX + self.view]['value'] = copy.deepcopy(self.record)
+        self.ext.entries['view/here']['value'] = {'kind': 'terminal', 'resource': 'old'}
+        self.other['kind'] = 'terminal'
+        self.ext.entries['view/there']['value'] = {'kind': 'terminal', 'resource': 'other'}
+        self.ext.entries['doc/agents/terminals/other'] = {'version': 1, 'value': {'session': {'id': 'native'}}}
+        self.ext.entries['layout/main']['value'] = {'presentation': 'stack', 'id': 's', 'title': 'Stack',
+            'tabs': [{'id': 'e', 'title': 'Other', 'node': {'view': 'there'}}]}
+        refusal = elsewhere_refusal(self.record, [self.other], self.ext.entries)
+        self.assertTrue(self.policy.record_elsewhere(self.view, self.record, 1, self.claim, refusal))
+        card = str(self.policy.card(self.view, self.record, 'blocked'))
+        self.assertIn('Switch to it', card)
+        self.assertNotIn('Stop it (closes that pane)', card)
+        self.assertIn('Stack', card)
+        with self.assertRaises(VqroError):
+            self.policy.elsewhere_action({'view': self.view, 'resource': 'other', 'action': 'stop'})
+        self.assertFalse(self.calls)
+        self.assertFalse(self.ext.effects)
+
     def test_stop_end_or_new_epoch_never_automatically_dispatches_resume(self):
         self.block()
         self.other['state'] = 'finished'

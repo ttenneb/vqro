@@ -255,7 +255,12 @@ def arrange(args):
 
 def follow(ctx):
     """Keep focus on the pane that moved."""
-    return {"client": {"focus": {"view": ctx["view"]}}} if ctx.get("view") else None
+    if not ctx.get('view'):
+        return None
+    focus = {'view': ctx['view']}
+    if ctx.get('occurrence'):
+        focus['occurrence'] = copy.deepcopy(ctx['occurrence'])
+    return {'client': {'focus': focus}}
 
 
 def put(root, paths, nodes):
@@ -355,8 +360,10 @@ MOVE_PICK = "panes.move-to"
              "none: choose the tab from a list)")
 def move(args):
     ctx, key, ver, root, scope, found, i = arrange(args)
-    if not scope:
-        raise VqroError("this layout has no tabs to move a pane to", "invalid")
+    if not scope_of(ctx):
+        raise VqroError("this layout has no real tab group to move a pane to; use the labelled Stack move action", "invalid")
+    if found[i] == scope and stack_ancestor(root, ctx['path']):
+        raise VqroError("use the labelled Stack move action for a whole child entry", "invalid")
     tabs = node_at(root, ctx["tab_path"])["tabs"]
     if args.get("to") is None and args.get("text") is None:
         # From a right-click menu: the tabs as a list to click (no typing; human feedback batch 5). Each row runs
@@ -375,8 +382,6 @@ def move(args):
     if not 0 <= to < len(tabs) or to == here:
         raise VqroError(f"pick another tab, 1 to {len(tabs)}", "invalid")
     unit = found[i]
-    if unit == scope and stack_ancestor(root, ctx['path']):
-        raise VqroError("use the labelled Stack move action for a whole child entry", "invalid")
     destination = tabs[to]
     if unit == scope:  # the pane is the whole tab: the tab goes away
         node = tabs.pop(here)["node"]

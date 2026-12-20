@@ -1,0 +1,42 @@
+{
+  "revision": 1,
+  "tree": {"split":"h","children":[
+    {"presentation":"stack","id":"A","title":"Alpha","tabs":[{"id":"item","title":"A leaf","node":{"view":"a"}}]},
+    {"presentation":"stack","id":"B","title":"Beta","tabs":[{"id":"item","title":"B leaf","node":{"view":"a"}}]}
+  ]},
+  "cases": [
+    {"name":"ambiguous-view-only","view":"a","expected":"ambiguous"},
+    {"name":"A","view":"a","occurrence":{"entries":[{"stack_id":"A","stack_entry_id":"item"}],"view":"a"},"path":[0,0]},
+    {"name":"B","view":"a","occurrence":{"entries":[{"stack_id":"B","stack_entry_id":"item"}],"view":"a"},"path":[1,0]},
+    {"name":"A-after-reorder","view":"a","reorder":true,"occurrence":{"entries":[{"stack_id":"A","stack_entry_id":"item"}],"view":"a"},"path":[1,0]},
+    {"name":"B-after-zoom","view":"a","temporary_zoom":true,"occurrence":{"entries":[{"stack_id":"B","stack_entry_id":"item"}],"view":"a"},"path":[1,0]},
+    {"name":"missing-exact-occurrence","view":"a","occurrence":{"entries":[{"stack_id":"missing","stack_entry_id":"item"}],"view":"a"},"expected":"conflict"},
+    {"name":"view-selector-mismatch","view":"b","occurrence":{"entries":[{"stack_id":"A","stack_entry_id":"item"}],"view":"a"},"expected":"invalid"}
+  ],
+  "nested": {
+    "tree":{"presentation":"stack","id":"outer","title":"Outer","tabs":[{"id":"entry","title":"Nested","node":{"presentation":"stack","id":"inner","title":"Inner","tabs":[{"id":"entry","title":"Leaf","node":{"view":"a"}}]}}]},
+    "view":"a","occurrence":{"entries":[{"stack_id":"outer","stack_entry_id":"entry"},{"stack_id":"inner","stack_entry_id":"entry"}],"view":"a"},"path":[0,0]
+  },
+  "duplicate_inside_entry": {
+    "tree":{"presentation":"stack","id":"outer","title":"Outer","tabs":[{"id":"entry","title":"Repeated subtree","node":{"split":"h","children":[{"view":"a"},{"view":"a"}]}}]},
+    "view":"a","occurrence":{"entries":[{"stack_id":"outer","stack_entry_id":"entry"}],"view":"a"},"expected":"ambiguous"
+  },
+  "contexts": [
+    {"path":[0,0],"expected":{"layout":"main","layout_version":7,"path":[0,0],"view":"a","title":"A leaf","stack_path":[0],"stack_id":"A","stack_entry_id":"item","occurrence":{"entries":[{"stack_id":"A","stack_entry_id":"item"}],"view":"a"}}},
+    {"path":[1,0],"expected":{"layout":"main","layout_version":7,"path":[1,0],"view":"a","title":"B leaf","stack_path":[1],"stack_id":"B","stack_entry_id":"item","occurrence":{"entries":[{"stack_id":"B","stack_entry_id":"item"}],"view":"a"}}}
+  ],
+  "replies": [
+    {"name":"exact-focus","client":{"reveal":{"occurrence":{"entries":[{"stack_id":"B","stack_entry_id":"item"}],"view":"a"}},"focus":{"view":"a","occurrence":{"entries":[{"stack_id":"B","stack_entry_id":"item"}],"view":"a"}}}},
+    {"name":"zoom-same-occurrence","client":{"zoom":{"enabled":true,"occurrence":{"entries":[{"stack_id":"B","stack_entry_id":"item"}],"view":"a"}}}},
+    {"name":"return-from-zoom","client":{"zoom":{"enabled":false,"occurrence":{"entries":[{"stack_id":"B","stack_entry_id":"item"}],"view":"a"}}}}
+  ],
+  "menu_contexts": [
+    {"where":"stack","context":{"layout":"main","layout_version":7,"stack_path":[0],"stack_id":"A","occurrence":null}},
+    {"where":"stack_child","context":{"layout":"main","layout_version":7,"stack_path":[0],"stack_id":"A","stack_entry_id":"item","path":[0,0],"view":"a","occurrence":{"entries":[{"stack_id":"A","stack_entry_id":"item"}],"view":"a"}}},
+    {"where":"stack_child","context":{"layout":"nested","layout_version":9,"stack_path":[],"stack_id":"outer","stack_entry_id":"entry","path":[0],"occurrence":null}}
+  ],
+  "legacy_fallback": [
+    {"name":"stack-is-same-tabs-list","tree":{"presentation":"stack","id":"s","title":"Stack","future":"preserve","tabs":[{"id":"a","title":"A","expanded":true,"node":{"view":"a"}},{"id":"b","title":"B","expanded":true,"node":{"view":"b"}}],"active":1},"expected_view":"b","expected_path":[1],"expected_tab_count":2},
+    {"name":"unknown-presentation-is-tabs","tree":{"presentation":"future","future":{"preserve":true},"tabs":[{"title":"A","node":{"view":"a"}},{"title":"B","node":{"view":"b"}}],"active":0},"expected_view":"a","expected_path":[0],"expected_tab_count":2}
+  ]
+}

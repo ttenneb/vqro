@@ -8,7 +8,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from vqro_ext import Extension, VqroError, first_tabs, is_stack, replace_at, views_in, spawn_shell  # noqa: E402
+from vqro_ext import Extension, VqroError, first_tabs, is_stack, select_occurrence, replace_at, views_in, spawn_shell  # noqa: E402
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
@@ -16,14 +16,11 @@ from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
 
 
-def focus_view(node, view):
-    if node.get("view") == view:
-        return True
-    for i, tab in enumerate(node.get("tabs", [])):
-        if focus_view(tab["node"], view):
-            node["active"] = i
-            return True
-    return any(focus_view(child, view) for child in node.get("children", []))
+def focus_view(node, view, occurrence=None):
+    selected = select_occurrence(node, view, occurrence)
+    if selected:
+        activate_path(node, selected['path'])
+    return selected
 
 
 def automatic_title_fields(title, resource):
@@ -40,7 +37,16 @@ def show(view, title, view_value=None, args=None, *, auto_resource=None):
     automatic = automatic_title_fields(title, auto_resource)
     if args and 'placement' in args:
         return place(ext, view, title, view_value, args, tab_metadata=automatic)
+    context = (args or {}).get('context') or {}
+    if not isinstance(context, dict):
+        raise VqroError('context must be an object', 'invalid')
+    requested = (args or {}).get('occurrence')
+    context_occurrence = context.get('occurrence')
+    if requested is None and isinstance(context_occurrence, dict) and context_occurrence.get('view') == view:
+        requested = context_occurrence
+    selected = None
     def attempt():
+        nonlocal selected
         preconditions=[]
         if only_unplaced:
             layouts={key:row for key,row in ext.entries.items() if key.startswith('layout/')}
@@ -55,20 +61,27 @@ def show(view, title, view_value=None, args=None, *, auto_resource=None):
         tab = {"title": title, "node": {"view": view}, **automatic}
         mark_ended({"tabs": [tab]})
         lay = ext.context_layout(args)  # the invoking window's layout (or the shared one)
+        if requested is not None and context.get('layout') and (lay is None or lay[0] != 'layout/' + context['layout']):
+            raise VqroError('the occurrence layout is gone; nothing opened', 'conflict')
         if lay is None:
+            if requested is not None:
+                raise VqroError('that occurrence layout is gone; nothing opened', 'conflict')
+            root = {"tabs": [tab], "active": 0}
+            selected = select_occurrence(root, view)
             ops += [
-                {"op": "set", "key": "layout/main", "value": {"tabs": [tab], "active": 0}, "expect": ext.version("layout/main")},
+                {"op": "set", "key": "layout/main", "value": root, "expect": ext.version("layout/main")},
                 {"op": "set", "key": "workspace/active", "value": {"layout": "main"}, "expect": 0},
             ]
         else:
             key, ver, root = lay
             t = first_tabs(root)
-            if focus_view(root, view):
+            if focus_view(root, view, requested):
                 selection_only = not ops  # No view write, new tab, or other structural/content change.
             elif t is None:
                 root = {"tabs": [{"title": "main", "node": root}, tab], "active": 1}
             else:
                 append_tab(t, tab)
+            selected = select_occurrence(root, view, requested)
             ops.append({"op": "set", "key": key, "value": root, "expect": ver})
         if selection_only:
             return ext.apply(ops, f"tabs: show {view}", durability="deferred")
@@ -80,7 +93,10 @@ def show(view, title, view_value=None, args=None, *, auto_resource=None):
     if only_unplaced:
         with ext.cache_lock:result=attempt()
     else:result=ext.retrying(attempt, attempts=8)
-    return dict(result or {}, view=view, client={"focus": {"view": view}})
+    if selected is None:
+        return dict(result or {}, view=view)
+    return dict(result or {}, view=view, client={'reveal': {'occurrence': selected['occurrence']},
+        'focus': {'view': view, 'occurrence': selected['occurrence']}})
 
 
 @ext.command('tabs.show_unplaced','Show a view only if unplaced, with all observed layout versions fenced and no retry')

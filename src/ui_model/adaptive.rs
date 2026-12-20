@@ -166,8 +166,17 @@ mod tests {
     }
     #[test]
     fn future_axis_conditions_keep_readable_fallback() {
-        let panel = json!({"items":[{"id":"a","text":"fallback","presentation":{"when":{"future":["new"]},"otherwise":"omit"}}]});
-        let state = resolve(&panel, &[], &Value::Null, 80, 20);
-        assert_eq!(effective(&panel, &state)["items"][0]["text"], "fallback");
+        let f: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/client/stack.json")).unwrap();
+        for case in f["future_conditions"].as_array().unwrap() {
+            let panel = &case["panel"];
+            let state = resolve(panel, &[], &Value::Null, 80, 20);
+            assert_eq!(
+                effective(panel, &state)["items"][0]["text"],
+                case["expected_text"],
+                "{}",
+                case["name"]
+            );
+        }
     }
 }

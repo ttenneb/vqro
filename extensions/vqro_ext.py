@@ -1290,6 +1290,77 @@ def stack_ancestor(root, path):
     return found
 
 
+def layout_occurrences(root, view=None):
+    """All leaf contexts; canonical selectors use qualified Stack entries, outermost first."""
+    result = []
+    def walk(node, path, entries, context):
+        if 'view' in node:
+            if view is None or node['view'] == view:
+                result.append(dict(context, path=path, view=node['view'],
+                                   occurrence={'entries': copy.deepcopy(entries), 'view': node['view']}))
+            return
+        for index, child in enumerate(node.get('children', [])):
+            walk(child, path + [index], entries, context)
+        for index, entry in enumerate(node.get('tabs', [])):
+            if is_stack(node):
+                identity = {'stack_id': node['id'], 'stack_entry_id': entry['id']}
+                child_context = dict(context, stack_path=path, **identity)
+                child_entries = entries + [identity]
+            else:
+                child_context = dict(context, tab_path=path, tab_index=index)
+                child_entries = entries
+            child_context['title'] = entry.get('title') or context.get('title', '')
+            walk(entry['node'], path + [index], child_entries, child_context)
+    walk(root, [], [], {})
+    return result
+
+
+def stack_menu_context(root, layout, version, stack_path, entry_id=None):
+    """Structural title menus never invent a first descendant to manufacture a leaf selector."""
+    try:
+        container = node_at(root, stack_path)
+    except (IndexError, KeyError, TypeError):
+        raise VqroError('Stack menu target is gone', 'conflict') from None
+    if not is_stack(container):
+        raise VqroError('Stack menu target is gone', 'conflict')
+    context = {'layout': layout, 'layout_version': version, 'stack_path': list(stack_path),
+               'stack_id': container['id'], 'occurrence': None}
+    if entry_id is None:
+        return context
+    matches = [(i, e) for i, e in enumerate(container['tabs']) if e['id'] == entry_id]
+    if len(matches) != 1:
+        raise VqroError('Stack child menu target is gone or ambiguous', 'conflict')
+    index, entry = matches[0]
+    path = list(stack_path) + [index]
+    context.update(stack_entry_id=entry_id, path=path)
+    if 'view' in entry['node']:
+        leaf = next(c for c in layout_occurrences(root) if c['path'] == path)
+        context.update(view=leaf['view'], occurrence=leaf['occurrence'])
+        for key in ('tab_path', 'tab_index'):
+            if key in leaf:
+                context[key] = leaf[key]
+    return context
+
+
+def select_occurrence(root, view, occurrence=None):
+    """Never choose the first repeated view, even if duplicate selectors occur inside one subtree."""
+    if occurrence is not None:
+        entries = occurrence.get('entries') if isinstance(occurrence, dict) else None
+        if (not isinstance(occurrence, dict) or set(occurrence) != {'entries', 'view'} or occurrence.get('view') != view
+                or not isinstance(entries, list) or len(entries) > 32
+                or any(not isinstance(e, dict) or set(e) != {'stack_id', 'stack_entry_id'}
+                       or any(not isinstance(e[k], str) or not e[k] or len(e[k].encode()) > 128
+                              for k in ('stack_id', 'stack_entry_id')) for e in entries)):
+            raise VqroError('invalid occurrence selector', 'invalid')
+    matches = [context for context in layout_occurrences(root, view)
+               if occurrence is None or context['occurrence'] == occurrence]
+    if len(matches) > 1:
+        raise VqroError('view matches several occurrences; choose the labelled occurrence, never the first', 'invalid')
+    if not matches and occurrence is not None:
+        raise VqroError('that occurrence is gone or moved; select it again', 'conflict')
+    return matches[0] if matches else None
+
+
 def first_tabs(n):
     """First real tab group, descending through Stacks without selecting them."""
     if "tabs" in n and not is_stack(n):

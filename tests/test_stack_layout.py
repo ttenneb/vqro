@@ -184,6 +184,59 @@ class StackLayoutTests(unittest.TestCase):
         self.assertFalse(core.calls)
         self.assertEqual(core.resources['a']['state'], 'live')
 
+    def test_tabs_show_refuses_ambiguous_repeated_view_before_writing(self):
+        core = fixture_core()
+        a, b = stack(), stack()
+        a['id'], b['id'] = 'A', 'B'
+        root = {'split': 'h', 'children': [a, b]}
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'fixture')
+        tabs = load(core, 'tabs')['tabs']
+        before = copy.deepcopy(core.entries)
+        with self.assertRaises(VqroError):
+            tabs['show']('a', 'A', args={'context': {'layout': 'main'}})
+        self.assertEqual(core.entries, before)
+        self.assertFalse(core.calls)
+
+    def test_tabs_show_returns_the_exact_occurrence_selector(self):
+        core = fixture_core()
+        a, b = stack(), stack()
+        a['id'], b['id'] = 'A', 'B'
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': {'split': 'h', 'children': [a, b]}}], 'fixture')
+        tabs = load(core, 'tabs')['tabs']
+        selector = {'entries': [{'stack_id': 'B', 'stack_entry_id': 'a'}], 'view': 'a'}
+        result = tabs['show']('a', 'A', args={'context': {'layout': 'main', 'occurrence': selector}})
+        self.assertEqual(result['client']['focus'], {'view': 'a', 'occurrence': selector})
+        self.assertEqual(result['client']['reveal'], {'occurrence': selector})
+
+    def test_public_move_on_root_stack_refuses_normally_without_tab_context(self):
+        for split_child in (False, True):
+            core = fixture_core()
+            root = stack()
+            if split_child:
+                root['tabs'][0]['node'] = {'split': 'h', 'children': [{'view': 'a'}, {'view': 'b'}]}
+            core.apply([{'op': 'set', 'key': 'layout/main', 'value': root}], 'fixture')
+            panes = load(core, 'panes')['panes']
+            args = {'context': {'layout': 'main', 'layout_version': 1, 'path': [0, 0] if split_child else [0],
+                                'view': 'a', 'stack_id': 's', 'stack_entry_id': 'a'}}
+            with self.assertRaises(VqroError):
+                panes['move'](args)
+            self.assertEqual(core.value('layout/main'), root)
+            self.assertFalse(core.calls)
+
+    def test_public_tab_close_and_move_refuse_stack_without_effects(self):
+        core = fixture_core()
+        core.apply([{'op': 'set', 'key': 'layout/main', 'value': stack()},
+                    {'op': 'set', 'key': 'layout/other', 'value': {'tabs': [{'title': 'Other', 'node': {'view': 'b'}}]}}], 'fixture')
+        tabs = load(core, 'tabs')['tabs']
+        context = {'layout': 'main', 'layout_version': 1, 'tab_path': [], 'tab_index': 0}
+        before = copy.deepcopy(core.entries)
+        with self.assertRaises(VqroError):
+            tabs['close_tab']({'context': context})
+        with self.assertRaises(VqroError):
+            tabs['move_to_group']({'context': context, 'destination': 'other', 'destination_version': 1, 'destination_path': []})
+        self.assertEqual(core.entries, before)
+        self.assertFalse(core.calls)
+
     def test_restore_locations_retain_collapsed_occurrence_context(self):
         from agent_restore import elsewhere_locations
         core = fixture_core()

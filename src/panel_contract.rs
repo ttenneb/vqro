@@ -30,14 +30,34 @@ fn safety(row: &Value) -> bool {
 }
 fn interactive(row: &Value) -> bool {
     safety(row)
-        || ["command", "input", "options", "pick"]
-            .iter()
-            .any(|key| row.get(*key).is_some())
+        || [
+            "command",
+            "input",
+            "options",
+            "pick",
+            "actions",
+            "menu",
+            "column_actions",
+            "on_toggle",
+            "title_actions",
+        ]
+        .iter()
+        .any(|key| row.get(*key).is_some())
         || matches!(row["type"].as_str(), Some("toggle" | "select"))
-        || ["children", "chips"].iter().any(|key| {
-            row[*key]
-                .as_array()
-                .is_some_and(|a| a.iter().any(interactive))
+        || ["children", "chips", "items", "toolbar", "pages"]
+            .iter()
+            .any(|key| {
+                row[*key]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(interactive))
+            })
+        || row.get("detail_panel").is_some_and(interactive)
+        || row.get("fallback").is_some_and(|v| {
+            if let Some(rows) = v.as_array() {
+                rows.iter().any(interactive)
+            } else {
+                interactive(v)
+            }
         })
 }
 fn variant(v: &Value, row: &Value) -> bool {
@@ -166,6 +186,20 @@ mod tests {
         let f: Value =
             serde_json::from_str(include_str!("../tests/fixtures/client/stack.json")).unwrap();
         assert!(validate(&f["presentation"]["panel"]).is_ok());
+        for source in f["omission_rejections"].as_array().unwrap() {
+            for field in ["compact", "presentation"] {
+                let mut row = source.clone();
+                row[field] = if field == "compact" {
+                    json!("omit")
+                } else {
+                    json!({"when":{"tools":["show"]},"otherwise":"omit"})
+                };
+                assert!(
+                    validate(&json!({"items":[row]})).is_err(),
+                    "unsafe {field} omission: {source}"
+                );
+            }
+        }
         for bad in [
             json!({"adaptive":{"below_rows":0}}),
             json!({"adaptive":{"tail_rows":10}}),

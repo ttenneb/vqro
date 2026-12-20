@@ -94,7 +94,7 @@ class Core:
 
 def load(core, *names):
     """Run extensions against one shared fake core (they meet only through it)."""
-    fake = types.SimpleNamespace(**{k: getattr(vqro_ext, k) for k in ("VqroError", "node_at", "replace_at", "first_tabs", "is_stack", "stack_ancestor", "views_in", "spawn_shell")},
+    fake = types.SimpleNamespace(**{k: getattr(vqro_ext, k) for k in ("VqroError", "node_at", "replace_at", "first_tabs", "is_stack", "stack_ancestor", "layout_occurrences", "select_occurrence", "views_in", "spawn_shell")},
                                  Extension=lambda *a, **k: core)
     modules = {}
     with mock.patch.dict(sys.modules, {"vqro_ext": fake}), mock.patch.object(threading, "Thread"):

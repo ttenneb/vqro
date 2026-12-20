@@ -372,20 +372,33 @@ Hidden children/spinners schedule no paint wakes; consume required ordered termi
 The live per-value/aggregate limits still apply: a Stack of references does not save publication bytes.
 
 The renderer gives an ordinary child its shared title slot and assigned logical body rectangle, with no duplicate
-leaf frame/header. Status, when explicitly supplied by the view, uses the SAME dot glyph in every state: only
-semantic colour changes (running accent, idle/available/settled ok, needs answer warn, unavailable/error error,
-ended/non-agent dim). Text retains meaning independently of colour; no inferred aggregate subtree status.
+leaf frame/header. The Stack entry's `title` wins over the ordinary view title. A panel's EXISTING
+`title_right` string supplies concise status text and `title_right_style` its semantic style; lifecycle meaning
+remains in the publisher, never parsed from prose by the client. Draw one fixed dot glyph coloured with that
+style, followed by the status text in plain dim styling; name/title remains plain. Absent/malformed status or
+unknown style means a dim dot (or no dot), never a guessed lifecycle. Usual publisher roles: running accent,
+idle/available/settled ok, needs answer warn, unavailable/error error, ended dim. A terminal instead uses the
+already-declared generic resource observation: explicit `available:false` or `stale:true` → unavailable/error;
+`available:true,state:"live"` → running/accent; `state:"finished"` → exited/dim. Unknown/absent facts → dim dot
+and no invented state text. Ordinary panels without status use dim; subtree titles have no aggregate runtime
+state. Text retains meaning independently of colour. `title_status` fixture cases define source/precedence.
 The whole visible corner row is the height-resize hit region; idle corners dim, hover corners accent with dim
 “drag to resize”; no permanent hint/rule. A drag previews locally, Escape cancels, release commits ONE CAS
 transaction for the selected body; neighbors retain their requests. Delegate with `resize.command` if declared,
 using `args.{size,entry_id}` and `context.{layout,layout_version,path}` for the Stack; refusal/unknown outcome
 never falls back to a second write. Explicit committed body/window size changes may cause the normal deduplicated
-provider-owned terminal resize; outer scrolling, Reveal and drag preview cause ZERO PTY resize. Collapse never
+provider-owned terminal viewport resize (PTY/ConPTY); outer scrolling, Reveal and drag preview cause ZERO terminal
+viewport resize. Collapse never
 sends zero size, spawns, stops or discards arbitrary terminal bytes. Existing provider resize-owner/gap rules apply.
 
 Body wheel/selection/mouse belong to the ordinary view, never silently bubble into Stack scrolling. Title,
 handle/rail or explicit modifier/commands navigate the outer list. All hit regions clip to visible intersections;
-translate into logical child coordinates. Captured child drags finish under that view's existing capture rules.
+translate into logical child coordinates. Visibility is rechecked for EVERY program-forwarded event, including
+captured motion/release. During active program mouse capture, prevent client-controlled transitions that would
+hide its target (outer scroll, handle drag, collapse) until capture ends; recovery remains available. If an
+unavoidable transition such as window resize makes context unsafe, stop forwarding, end capture LOCALLY and
+show a plain notice. Do not synthesize a program release, retain an event for later, or replay after Reveal.
+Existing capture rules apply only while this visibility guard passes. See `input_sequences` fixtures.
 Clients expose `client.stack {action: next|prev|reveal|choose|expand|collapse|enter|scroll, stack_id?, entry_id?, by?}`;
 `by` is signed list rows for scroll. Explicit IDs resolve only in the invoking layout; without IDs use the nearest
 Stack occurrence in context. Unknown actions are ignored; missing/ambiguous targets are reported, never guessed.
@@ -403,13 +416,32 @@ other windows. Deleted IDs retire overrides; restored IDs start from restored de
 hide, not deletion: declared composers/drafts/pending outcomes survive. Removal/rebinding has the existing
 local draft-loss confirmation and identity fences, never draft transfer to a new session or automatic replay.
 
-Occurrence identity is layout identity + stable container/entry chain + leaf identity + view + composer IDs,
-NOT resource ID or visible/positional index. For leaves under a Stack, the nearest stable entry plus the
-subtree leaf path distinguishes repeated leaves; restructure of that leaf path needs explicit confirmed
-identity transfer or draft-loss warning. Temporary “Zoom this occurrence”/input-choice surfaces keep the
-same occurrence, draft, selected native choice and fences; closing returns to its child/anchor. A separately
+The ONE public leaf selector is `occurrence:{entries:[{stack_id,stack_entry_id},...],view:"view-id"}`,
+outermost Stack first, plus normal layout context. Entry IDs stay container-local; qualification distinguishes
+A/item from B/item. `entries:[]` selects a view outside Stacks. Arrays have at most 32 entries; IDs use the
+Stack identifier bounds. An explicit selector must match its accompanying `view`, if supplied. Match the
+COMPLETE entry chain + view, never a positional/visible ordinal or resource ID. Reorder and temporary zoom do
+not change this selector. If even the complete selector matches several leaves (e.g. two references to the
+same view inside one entry subtree), refuse plainly or use an explicit occurrence picker; NEVER pick first.
+View-only navigation is shorthand only when exactly one occurrence matches; ambiguity refuses/picks likewise.
+No match for an explicit selector is a conflict, not permission to open a new occurrence.
+
+Generic requests `client.focus {view?,occurrence?}`, `client.stack {action:"reveal",occurrence}` and
+`client.zoom {occurrence?,enabled?}` accept this selector. Ordinary focus remains visible-only; explicit Reveal
+can expose this SAME occurrence. Command replies carry `client.focus:{view,occurrence}`,
+`client.reveal:{occurrence}` or `client.zoom:{occurrence,enabled:boolean}`. Apply Reveal before Focus when combined;
+Reveal uses the same semantics as `client.stack {action:"reveal",occurrence}`. `tabs.show` and structural placement
+explicitly return Reveal + Focus for their exact selected occurrence; they never open a duplicate to work around
+collapse. Producers preserve a known selector, including `tabs.show` and placement replies. `tabs.show` accepts `args.occurrence` or a matching `args.context.occurrence`; it refuses an
+ambiguous view-only request before writing. Unknown reply fields degrade normally on legacy clients; exact
+occurrence navigation/draft isolation requires the enhancement, not just legacy tabs-shaped rendering.
+
+Local draft/scroll identity additionally includes the layout and composer ID; repeated leaves inside one entry
+need their ordinary leaf identity/path until explicitly disambiguated. Restructuring that leaf path needs
+confirmed identity transfer or draft-loss warning. Temporary “Zoom this occurrence”/input-choice surfaces keep
+the same selector, draft, selected native choice and fences; closing returns to its child/anchor. A separately
 requested new occurrence starts independent state. Local state is not promised across restart/arbitrary moves.
-Contexts carry `stack_path`, `stack_id`, `stack_entry_id`, `occurrence` (stable identifier array), plus normal
+Contexts carry `stack_path`, `stack_id`, `stack_entry_id`, `occurrence` (the above object), plus normal
 layout/version/path/view. `tab_path`/`tab_index` name the nearest actual tab group, skipping Stack ancestors.
 Generic walks still descend through its one list; default tab-launch/picker discovery must not select a Stack
 as a tab group. Ambiguous legacy `tabs.close` or pane stop/close contexts crossing a Stack refuse BEFORE
@@ -477,7 +509,7 @@ submit may Reveal that SAME occurrence only; consume it, NEVER send/replay it. U
 after repaint/context visibility is verified. If context cannot fit, check feasibility once and keep refusing
 with “Cannot fit terminal context” (or corresponding panel reason), offering Zoom this occurrence / Resize body /
 Enlarge window. Further keys do not loop Reveal or switch target. Zoom may request the ordinary provider-owned
-resize for its NEW assigned viewport; outer scroll/Reveal alone never resize. Missing resize/repaint capability
+viewport resize (PTY/ConPTY) for its NEW assigned viewport; outer scroll/Reveal alone never resize. Missing resize/repaint capability
 or still-insufficient context stays refused. Visibility is an additional guard, NEVER a replacement for native
 capability/identity/session/epoch/admission fences. No changes to terminal key semantics or uncertain-send policy.
 
@@ -1603,7 +1635,7 @@ version that drops an item leaves no ghost. On a conflict the helper reloads and
 other namespaces are never touched. Extensions that contribute over several calls opt out (`exclusive=False`) or
 reconcile later with their full set (`exclusive=True`). Other runtimes should follow the same rule.
 
-- `menu/<id>`: `{where: "pane"|"tab"|"tabbar"|"status", label, icon?, command, args?, input?, prefill?, pick?: "resource", when?,
+- `menu/<id>`: `{where: "pane"|"tab"|"tabbar"|"status"|"stack"|"stack_child", label, icon?, command, args?, input?, prefill?, pick?: "resource", when?,
   order?, icon_after?, group?}`. `icon` (see Icons) is drawn before the label; an empty label shows the icon alone;
   `icon_after: true` draws it right after the label with no space, for compact inline buttons (`+◆`; clients
   without it draw the icon before). `input` makes the client prompt for text (passed as `args.text`); `pick` makes it offer a choice (`args.picked`);
@@ -1617,6 +1649,12 @@ reconcile later with their full set (`exclusive=True`). Other runtimes should fo
   (published live, so it changes without transactions); clients add each to that pane's context as `menu.<key>`,
   so an item can show only while it applies (`when: {"menu.agent_working": true}`). Clients without it never
   match such a `when`, so those items stay hidden.
+  Generic `where:"stack"` is the Stack title menu; context includes `layout`, `layout_version`, `stack_path`,
+  `stack_id` and `occurrence`. `where:"stack_child"` is an entry title menu, adding `stack_entry_id`, child
+  path and the child's occurrence. Non-leaf title contexts have `occurrence:null`, never a guessed descendant;
+  the stable container/entry fields are the structural target. A leaf title has the canonical selector above.
+  Older clients that do not know these surfaces never show their entries; they do not remap them to pane/tab.
+  Context examples are in `tests/fixtures/client/stack-occurrence.json`.
 - `binding/<id>`: `{key, command, args?, where?, label?, priority?, input?, prefill?, pick?, hidden?, when?, repeat?}`. `key` is a prefix key
   (`"n"`, `"Left"`, see Keys) or a gesture (`"mouse.right"`, `"mouse.middle"`) with `where` = `"pane"` or `"tab"`.
   `"mouse.drag"` with `where: "tab"`: a left press on a tab chip released over another chip of the same bar runs

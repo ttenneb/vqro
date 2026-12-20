@@ -153,6 +153,132 @@ pub fn input_decision(
     }
 }
 
+/// Producer-to-title-slot facts; the renderer always uses its one fixed status-dot glyph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleStatus {
+    pub title: String,
+    pub status: String,
+    pub style: String,
+}
+pub fn title_status(entry: &Value, view: &Value, resource: &Value) -> TitleStatus {
+    let title = entry["title"]
+        .as_str()
+        .or_else(|| view["title"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    let (status, style) = if view["kind"] == "terminal" {
+        if resource["available"] == false || resource["stale"] == true {
+            ("unavailable", "error")
+        } else if resource["available"] == true && resource["state"] == "live" {
+            ("running", "accent")
+        } else if resource["state"] == "finished" {
+            ("exited", "dim")
+        } else {
+            ("", "dim")
+        }
+    } else if view["kind"] == "panel" {
+        let text = view["title_right"].as_str().unwrap_or("");
+        let style = match view["title_right_style"].as_str() {
+            Some(
+                style @ ("plain" | "bold" | "dim" | "muted" | "warn" | "error" | "ok" | "accent"
+                | "heading" | "control" | "link" | "info" | "you" | "agent"
+                | "other_agent" | "changed"),
+            ) if !text.is_empty() => style,
+            _ => "dim",
+        };
+        (text, style)
+    } else {
+        ("", "dim")
+    };
+    TitleStatus {
+        title,
+        status: status.to_owned(),
+        style: style.to_owned(),
+    }
+}
+
+/// Wide, signed screen coordinates keep scrolled logical rectangles separate from physical terminal cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i64,
+    pub y: i64,
+    pub width: u64,
+    pub height: u64,
+}
+impl Rect {
+    fn right(self) -> i128 {
+        i128::from(self.x) + i128::from(self.width)
+    }
+    fn bottom(self) -> i128 {
+        i128::from(self.y) + i128::from(self.height)
+    }
+    pub fn contains(self, other: Rect) -> bool {
+        self.width > 0
+            && self.height > 0
+            && other.width > 0
+            && other.height > 0
+            && other.x >= self.x
+            && other.y >= self.y
+            && other.right() <= self.right()
+            && other.bottom() <= self.bottom()
+    }
+    pub fn intersection(self, other: Rect) -> Rect {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        Rect {
+            x,
+            y,
+            width: (self.right().min(other.right()) - i128::from(x)).max(0) as u64,
+            height: (self.bottom().min(other.bottom()) - i128::from(y)).max(0) as u64,
+        }
+    }
+}
+/// Feasibility of translating the complete required context into the ancestor intersection; no resizing.
+pub fn context_fits(
+    clips: &[Rect],
+    label: Rect,
+    warnings: &[Rect],
+    surface: Rect,
+    cursor: Option<Rect>,
+) -> bool {
+    let Some(visible) = clips.iter().copied().reduce(Rect::intersection) else {
+        return false;
+    };
+    let required: Vec<_> = [label, surface]
+        .into_iter()
+        .chain(warnings.iter().copied())
+        .chain(cursor)
+        .collect();
+    if required.iter().any(|r| r.width == 0 || r.height == 0) {
+        return false;
+    }
+    let x = required.iter().map(|r| r.x).min().unwrap();
+    let y = required.iter().map(|r| r.y).min().unwrap();
+    let right = required.iter().map(|r| r.right()).max().unwrap();
+    let bottom = required.iter().map(|r| r.bottom()).max().unwrap();
+    right - i128::from(x) <= i128::from(visible.width)
+        && bottom - i128::from(y) <= i128::from(visible.height)
+}
+/// Every ancestor clips; a child rectangle alone is not evidence that its input context was painted.
+pub fn clipped_input_decision(
+    clips: &[Rect],
+    label: Rect,
+    warnings: &[Rect],
+    surface: Rect,
+    cursor: Option<Rect>,
+    fits: bool,
+) -> InputDecision {
+    let visible = clips.iter().copied().reduce(Rect::intersection);
+    let fits = fits && context_fits(clips, label, warnings, surface, cursor);
+    input_decision(
+        visible.is_some_and(|v| v.contains(label)),
+        visible.is_some_and(|v| warnings.iter().all(|r| v.contains(*r))),
+        visible.is_some_and(|v| v.contains(surface)),
+        cursor.map(|r| visible.is_some_and(|v| v.contains(r))),
+        fits,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +355,65 @@ mod tests {
         }
     }
     #[test]
+    fn shared_status_and_ancestor_clipping_cases() {
+        let f: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/client/stack.json")).unwrap();
+        for case in f["title_status"].as_array().unwrap() {
+            let status = title_status(&case["entry"], &case["view"], &case["resource"]);
+            assert_eq!(
+                json!({"title":status.title,"status":status.status,"style":status.style}),
+                case["expected"],
+                "{}",
+                case["name"]
+            );
+        }
+        fn rect(v: &Value) -> Rect {
+            Rect {
+                x: v[0].as_i64().unwrap(),
+                y: v[1].as_i64().unwrap(),
+                width: v[2].as_u64().unwrap(),
+                height: v[3].as_u64().unwrap(),
+            }
+        }
+        for case in f["clipping"].as_array().unwrap() {
+            let clips: Vec<_> = case["clips"].as_array().unwrap().iter().map(rect).collect();
+            let warnings: Vec<_> = case["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(rect)
+                .collect();
+            let cursor = case.get("cursor").filter(|v| !v.is_null()).map(rect);
+            assert_eq!(
+                context_fits(
+                    &clips,
+                    rect(&case["label"]),
+                    &warnings,
+                    rect(&case["surface"]),
+                    cursor
+                ),
+                case["fits"].as_bool().unwrap(),
+                "{}",
+                case["name"]
+            );
+            let decision = clipped_input_decision(
+                &clips,
+                rect(&case["label"]),
+                &warnings,
+                rect(&case["surface"]),
+                cursor,
+                case["fits"].as_bool().unwrap(),
+            );
+            let name = match decision {
+                InputDecision::Forward => "forward",
+                InputDecision::RevealConsume => "reveal-consume",
+                InputDecision::RefuseCannotFit => "refuse-cannot-fit",
+            };
+            assert_eq!(name, case["expected"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
     fn window_expansion_never_mutates_shared_defaults() {
         let f: Value =
             serde_json::from_str(include_str!("../../tests/fixtures/client/stack.json")).unwrap();
@@ -248,11 +433,13 @@ mod tests {
         }
         let restored = allocate(shared, 40, 80).unwrap();
         assert_eq!(
-            json!(restored
-                .children
-                .iter()
-                .map(|c| c.body_rows)
-                .collect::<Vec<_>>()),
+            json!(
+                restored
+                    .children
+                    .iter()
+                    .map(|c| c.body_rows)
+                    .collect::<Vec<_>>()
+            ),
             f["local_expansion"]["restored_after_deletion"]["body_rows"]
         );
     }

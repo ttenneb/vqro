@@ -1,6 +1,6 @@
 //! The same JSON fixtures are consumed by client implementations in other languages.
-use serde_json::{json, Value};
-use vqro::store::{collect_views, first_tabs_mut, Op, Store};
+use serde_json::{Value, json};
+use vqro::store::{Op, Store, collect_views, first_tabs_mut};
 
 fn fixtures() -> Value {
     serde_json::from_str(include_str!("fixtures/client/stack.json")).unwrap()
@@ -87,16 +87,18 @@ fn stack_references_include_inactive_collapsed_and_nested() {
         .apply("fixture", None, vec![set("layout/main", stack, None)])
         .unwrap();
     for view in ["a", "b"] {
-        assert!(store
-            .apply(
-                "test",
-                None,
-                vec![Op::Delete {
-                    key: format!("view/{view}"),
-                    expect: None
-                }]
-            )
-            .is_err());
+        assert!(
+            store
+                .apply(
+                    "test",
+                    None,
+                    vec![Op::Delete {
+                        key: format!("view/{view}"),
+                        expect: None
+                    }]
+                )
+                .is_err()
+        );
     }
 }
 
@@ -111,9 +113,11 @@ fn stack_ids_are_unique_but_views_may_repeat() {
             vec![set("layout/main", stack.clone(), None)],
         )
         .unwrap();
-    assert!(store
-        .apply("test", None, vec![set("layout/other", stack.clone(), None)])
-        .is_err());
+    assert!(
+        store
+            .apply("test", None, vec![set("layout/other", stack.clone(), None)])
+            .is_err()
+    );
     let mut other = stack;
     other["id"] = json!("other");
     store
@@ -139,10 +143,39 @@ fn persisted_adaptive_declarations_use_the_same_shape_gate() {
         .unwrap();
     panel["items"][0]["compact"] = json!({"text":"bad", "args":{"target":"different"}});
     let before = store.entries().clone();
-    assert!(store
-        .apply("test", None, vec![set("view/a", panel, None)])
-        .is_err());
+    assert!(
+        store
+            .apply("test", None, vec![set("view/a", panel, None)])
+            .is_err()
+    );
     assert_eq!(store.entries(), &before);
+}
+
+#[test]
+fn every_interactive_surface_blocks_persisted_omission() {
+    let mut store = views();
+    let before = store.entries().clone();
+    for source in fixtures()["omission_rejections"].as_array().unwrap() {
+        for field in ["compact", "presentation"] {
+            let mut row = source.clone();
+            row[field] = if field == "compact" {
+                json!("omit")
+            } else {
+                json!({"when":{"tools":["show"]},"otherwise":"omit"})
+            };
+            assert!(
+                store
+                    .apply(
+                        "test",
+                        None,
+                        vec![set("view/a", json!({"kind":"panel","items":[row]}), None)]
+                    )
+                    .is_err(),
+                "{field}: {source}"
+            );
+            assert_eq!(store.entries(), &before);
+        }
+    }
 }
 
 #[test]
@@ -171,9 +204,11 @@ fn stack_bounds_and_unknown_fallback_are_explicit() {
     ] {
         let mut bad = valid.clone();
         patch(&mut bad, &path, value);
-        assert!(store
-            .apply("test", None, vec![set("layout/main", bad, None)])
-            .is_err());
+        assert!(
+            store
+                .apply("test", None, vec![set("layout/main", bad, None)])
+                .is_err()
+        );
     }
     let mut legacy = valid;
     legacy["presentation"] = json!("future-unknown");
@@ -244,7 +279,36 @@ async fn invalid_adaptive_live_content_is_not_admitted_or_broadcast() {
         .call("view.publish", json!({"view":"test", "content":content}))
         .await
         .unwrap();
-    let bytes = core.lock().unwrap().live_bytes;
+    let (bytes, seq) = {
+        let state = core.lock().unwrap();
+        (state.live_bytes, state.seq)
+    };
+    for source in fixtures()["omission_rejections"].as_array().unwrap() {
+        for field in ["compact", "presentation"] {
+            let mut row = source.clone();
+            row[field] = if field == "compact" {
+                json!("omit")
+            } else {
+                json!({"when":{"tools":["show"]},"otherwise":"omit"})
+            };
+            assert_eq!(
+                connection
+                    .call(
+                        "view.publish",
+                        json!({"view":"test", "content":{"items":[row]}})
+                    )
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                "invalid",
+                "{field}: {source}"
+            );
+            let state = core.lock().unwrap();
+            assert_eq!(state.live_bytes, bytes);
+            assert_eq!(state.seq, seq);
+            assert_eq!(state.live["test"].0.as_ref(), &content);
+        }
+    }
     let invalid =
         json!({"items":[{"id":"send", "type":"composer", "text":"Target", "compact":"omit"}]});
     assert_eq!(
@@ -297,17 +361,19 @@ fn conversion_undo_and_durable_restore_are_exact() {
         Store::open(path.clone()).unwrap().entries()["layout/main"].value,
         f["transaction"]["after"]
     );
-    assert!(store
-        .apply(
-            "stale",
-            None,
-            vec![set(
-                "layout/main",
-                f["transaction"]["before"].clone(),
-                Some(version)
-            )]
-        )
-        .is_err());
+    assert!(
+        store
+            .apply(
+                "stale",
+                None,
+                vec![set(
+                    "layout/main",
+                    f["transaction"]["before"].clone(),
+                    Some(version)
+                )]
+            )
+            .is_err()
+    );
     store.revert("test", conversion.id).unwrap();
     assert_eq!(
         store.entries()["layout/main"].value,

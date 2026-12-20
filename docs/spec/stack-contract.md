@@ -29,12 +29,17 @@ TUI and OpenTUI must independently pass the fixtures before release (D29). Norma
   `{values:{axis:value}}`. Nearest explicit Stack binding wins, then ancestor, then the view's `settings`,
   then declared defaults. Missing/invalid records use defaults, never an unrelated occurrence's preference.
   `profile` and axes are generic identifiers, not agent-specific client logic. Settings are presentation only.
-- Occurrence identity is layout + stable container/entry chain + leaf identity + view + composer; NOT resource,
-  ordinal or visible index. Temporary zoom remains that occurrence. Repeated view IDs have independent state.
+- The canonical leaf selector is `occurrence:{entries:[{stack_id,stack_entry_id},...],view}`, outermost Stack
+  first, plus layout context. IDs remain container-local. Generic focus/reveal/zoom requests and focus/zoom
+  command replies accept it. View-only or explicit selectors matching several leaves refuse/pick, NEVER first.
+  Reorder and temporary zoom preserve the selector; local state additionally includes layout/composer/leaf
+  identity. Repeated view IDs have independent state.
 - Before forwarding submit/terminal keys, paste or program mouse, require the visible target label, unresolved
   relevant warnings, complete active composer viewport; for terminals require the ENTIRE assigned logical screen
-  and declared cursor. Clipping is NOT resizing. First blocked ordinary key may reveal SAME occurrence, is
-  consumed and NEVER replayed. Impossible fit stays refused with Zoom / Resize / Enlarge recovery choices.
+  and declared cursor. Clipping is NOT resizing. Every forwarded event, including captured motion/release,
+  rechecks visibility. Active capture prevents controlled hiding transitions; unavoidable clipping cancels it
+  locally with a notice and no synthetic release/replay. First blocked ordinary key may reveal SAME occurrence,
+  is consumed and NEVER replayed. Impossible fit stays refused with Zoom / Resize / Enlarge recovery choices.
 
 ## Shared fixtures
 
@@ -44,7 +49,14 @@ means no handle. Expected geometry uses wide checked integers, not terminal u16 
 this file; downstream TypeScript/Python conformance must consume the same expected values, not regenerate them
 from their own implementation. More cases may be appended without changing existing case semantics.
 
-Contexts add `stack_path`, `stack_id`, `stack_entry_id` and `occurrence` (stable identifier array) alongside normal
+Contexts add `stack_path`, `stack_id`, `stack_entry_id` and the canonical `occurrence` object alongside normal
 layout/version/path/view. `tab_path`/`tab_index` refer to the nearest REAL tab group, skipping Stack ancestors.
 Legacy tab/pane destructive writers refuse ambiguous Stack contexts before stopping or spawning anything.
 Extension policy, renderers and native capability/identity fences remain outside this slice.
+
+Review clarifications (revision 1, additive): `tests/fixtures/client/stack-occurrence.json` freezes selectors,
+menu contexts, reorder/nesting/zoom, ambiguous targeting and legacy fallback. Status reuses existing generic
+panel `title_right` + `title_right_style`; entry title wins. Terminals use declared generic running/exited/
+unavailable observations; unknown → dim/no guessed state. One fixed dot for all states; status text plain dim.
+Generic menu surfaces are `where:"stack"` / `where:"stack_child"`; a structural non-leaf title has
+`occurrence:null`, never a fabricated leaf target. Summary `fold` reuses the existing integer line-count hint.

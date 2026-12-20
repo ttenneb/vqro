@@ -8,7 +8,7 @@ import threading
 import sys
 import uuid
 
-from vqro_ext import Extension, VqroError, views_in, spawn_shell
+from vqro_ext import Extension, VqroError, layout_occurrences, views_in, spawn_shell
 from vqro_display import label
 from vqro_views import resource_identity, close_targets
 
@@ -141,27 +141,19 @@ def elsewhere_locations(entries, resource):
              and mapping(entry.get('value')).get('resource') == resource
              and mapping(entry.get('value')).get('publication_paused') is not True}
     result = []
-    def walk(node, path, tab, layout, version, depth=0, stack_context=None):
-        if depth > 64 or not isinstance(node, dict):
-            return
-        if node.get('view') in views:
-            result.append({'view': node['view'], 'tab': tab, 'pane': node['view'],
-                           'context': {'layout': layout, 'layout_version': version, 'path': path, 'view': node['view'],
-                                       **(stack_context or {})}})
-        if isinstance(node.get('tabs'), list):
-            for i, child in enumerate(node['tabs']):
-                if isinstance(child, dict):
-                    context = ({'stack_path': path, 'stack_id': node.get('id'), 'stack_entry_id': child.get('id')}
-                               if node.get('presentation') == 'stack' else stack_context)
-                    walk(child.get('node'), path + [i], child.get('title') or tab,
-                         layout, version, depth + 1, context)
-        if isinstance(node.get('children'), list):
-            for i, child in enumerate(node['children']):
-                walk(child, path + [i], tab, layout, version, depth + 1, stack_context)
     for key, entry in sorted(entries.items()):
-        if key.startswith('layout/'):
-            walk(entry.get('value'), [], '', key[7:], entry.get('version'))
+        if key.startswith('layout/') and isinstance(entry.get('value'), dict):
+            for context in layout_occurrences(entry['value']):
+                if context['view'] in views:
+                    result.append({'view': context['view'], 'tab': context.get('title', ''), 'pane': context['view'],
+                                   'context': dict(context, layout=key[7:], layout_version=entry.get('version'))})
     return result
+
+
+def pane_close_supported(location):
+    context = location.get('context') or {}
+    # Direct Stack membership needs the Stack's explicitly labelled removal/stop flow, not panes.close.
+    return not ('stack_path' in context and len(context.get('path', [])) == len(context['stack_path']) + 1)
 
 
 def put_record(ext, view, record, *, create=False, expected=None):
@@ -775,7 +767,10 @@ class Restore:
                 if locations or row.get('kind') in ('agent', 'terminal'):
                     items.append({'text': 'Switch to it', 'command': 'agent-restore.elsewhere',
                                   'args': {'view': view, 'resource': rid, 'action': 'switch'}})
-                if row.get('kind') == 'agent' or locations:
+                if row.get('kind') == 'terminal' and locations and not pane_close_supported(locations[0]):
+                    items.append({'type': 'text', 'style': 'dim',
+                                  'text': 'Stop-and-close is unavailable here: use the labelled Stack stop/remove action; removing alone does not stop it.'})
+                if row.get('kind') == 'agent' or (locations and pane_close_supported(locations[0])):
                     title = 'Stop it (closes that pane) and resume here' if row.get('kind') == 'terminal' else 'Stop it and resume here'
                     items.append({'text': title, 'style': 'warn', 'command': 'agent-restore.elsewhere',
                                   'args': {'view': view, 'resource': rid, 'action': 'stop'}})
@@ -829,6 +824,8 @@ class Restore:
                 'expect_identity': resource_identity(row, cut['entries'], cut['epoch'])})
         if not locations:
             raise VqroError('This terminal is not shown in any pane; no close action available', 'unavailable')
+        if not pane_close_supported(locations[0]):
+            raise VqroError('Direct Stack child: use its labelled stop/remove action; no ordinary pane close is available', 'unavailable')
         # Existing close confirmation, never panes.kill or a direct resource effect.
         context = dict(locations[0]['context'], resource=rid, kind='terminal')
         from types import SimpleNamespace

@@ -30,7 +30,7 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(root['children'][0], {'view':'side'})
         self.assertEqual(root['children'][1]['tabs'][-1]['node'], {'view':'new'})
         self.assertEqual(result['view'], 'new')
-        self.assertEqual(result['client']['focus'], {'view':'new'})
+        self.assertEqual(result['client']['focus'], {'view':'new', 'occurrence': {'entries': [], 'view': 'new'}})
 
     def test_split_and_replace_preserve_other_references(self):
         for where in ('right','below','replace'):

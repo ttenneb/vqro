@@ -40,13 +40,26 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(self.plan(now), ([], None))
 
     def test_collapsed_archived_stack_children_remain_retention_roots(self):
-        self.core.entries['view/archived'] = {'version': 1, 'value': {
-            'kind': 'panel', 'bridge': {'instance': 'i', 'ref': 'agent'}}}
+        self.core.entries['view/agent-r17'] = {'version': 1, 'value': {
+            'kind': 'panel', 'resource': 'r17', 'bridge': {'instance': 'i', 'ref': 'agent'}}}
         self.core.entries['layout/main'] = {'version': 1, 'value': {
             'presentation': 'stack', 'id': 'archive', 'title': 'Archived', 'tabs': [
-                {'id': 'old', 'title': 'Old', 'expanded': False, 'node': {'view': 'archived'}}]}}
+                {'id': 'old', 'title': 'Old', 'expanded': False, 'node': {'view': 'agent-r17'}}]}}
         self.module['prune_bridge_views']()
-        self.assertIn('view/archived', self.core.entries)
+        self.assertIn('view/agent-r17', self.core.entries)
+        del self.core.entries['layout/main']
+        self.module['prune_bridge_views']()
+        self.assertNotIn('view/agent-r17', self.core.entries)
+
+    def test_collapsed_stack_finished_terminal_resource_is_not_forgettable_until_unshown(self):
+        self.core.providers['p'] = {'capabilities': {'resource.forget': {}}}
+        self.core.resources['r17'] = {'id': 'r17', 'kind': 'terminal', 'state': 'finished', 'available': True, 'provider': 'p'}
+        self.core.entries['view/term-r17'] = {'version': 1, 'value': {'kind': 'terminal', 'resource': 'r17'}}
+        self.core.entries['layout/main'] = {'version': 1, 'value': {'presentation': 'stack', 'id': 'archive', 'title': 'Archived',
+            'tabs': [{'id': 'old', 'title': 'Old', 'expanded': False, 'node': {'view': 'term-r17'}}]}}
+        self.assertEqual(self.plan(0, keep=0, grace=0)[0], [])
+        del self.core.entries['layout/main']
+        self.assertEqual(self.plan(1, keep=0, grace=0)[0], ['r17'])
 
     def test_explicit_finished_only_command_never_forgets_agents(self):
         self.core.resources["r1"] = {"id": "r1", "kind": "agent", "state": "live", "available": False}
