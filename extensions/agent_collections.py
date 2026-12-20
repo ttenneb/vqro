@@ -16,7 +16,8 @@ from vqro_command_args import node_at
 from vqro_views import ended
 from collections_state import (COLLECTIONS, MEMBERS, SETTINGS, PROFILE, PROFILE_DEFAULTS, PROFILE_AXES,
                                MAX_MEMBERS, mapping, text, walk, same_owner, parent_identity,
-                               prepare_launch, receipt_member, same_identity, annotation_matches, body_rows, tail_lines, entry)
+                               prepare_launch, receipt_member, same_identity, annotation_matches, authenticated_principal,
+                               same_parent_occurrence, occurrence, body_rows, tail_lines, entry)
 
 
 class Collections:
@@ -35,12 +36,7 @@ class Collections:
         self.auth_keys = {'doc/principals/owner'}
 
     def principal(self):
-        caller = self.ext.caller() or {}
-        principal = caller.get('principal')
-        if (not principal or principal in ('undeclared', 'owner-unset') or caller.get('actor') != principal
-                or caller.get('initiator') != principal):
-            raise VqroError('collection edits require a direct authenticated caller', 'forbidden')
-        return principal
+        return authenticated_principal(self.ext)
 
     def authorize(self, annotation):
         stack_id = mapping(annotation).get('stack')
@@ -134,7 +130,7 @@ class Collections:
                 prepared = mapping(prepare_launch(self.ext, {}).get('_helpers'))
             if not prepared:
                 raise VqroError('automatic Helpers requires an observed parent', 'invalid')
-            owner = mapping(prepared.get('owner'))
+            owner = copy.deepcopy(mapping(prepared.get('owner')))
             if not isinstance(owner.get('principal'), str) or not isinstance(mapping(owner.get('identity')).get('resource'), str):
                 raise VqroError('captured parent identity is unavailable', 'invalid')
             if self.principal() != self.ext.owner() and not same_owner(owner, parent_identity(self.ext, required=True)):
@@ -162,7 +158,7 @@ class Collections:
                 if target.get('presentation') != 'stack' or target.get('id') != sid:
                     raise VqroError('Helpers destination changed', 'conflict')
                 saved = self.annotation(sid)
-                if saved.get('purpose') != 'helpers' or not same_owner(saved.get('owner'), owner):
+                if saved.get('purpose') != 'helpers' or not same_parent_occurrence(saved.get('owner'), owner):
                     raise VqroError('Helpers ownership changed', 'conflict')
                 for container, _ in walk(target):
                     for existing in container.get('tabs', []):
@@ -172,13 +168,18 @@ class Collections:
                             return {'state': 'recorded', 'stack_id': sid, 'entry_id': existing['id'], 'view': args['view']}
                 target['tabs'].append(child)  # active/focus/other expansion defaults stay untouched
             else:
-                if mapping(self.ext.value('view/' + str(target.get('view')))).get('resource') != mapping(owner.get('identity')).get('resource'):
+                if (mapping(self.ext.value('view/' + str(target.get('view')))).get('resource') != mapping(owner.get('identity')).get('resource')
+                        or owner.get('view') != target.get('view') or owner.get('layout') != prepared.get('layout')
+                        or owner.get('path') != path or owner.get('occurrence') != occurrence(root, path, target.get('view'))):
                     raise VqroError('parent occurrence changed', 'conflict')
                 sid = 'helpers-' + uuid.uuid4().hex
                 profile_key = 'doc/collections/profiles/' + sid
                 stack = {'presentation': 'stack', 'id': sid, 'title': 'Helpers', 'tabs': [child], 'active': 0,
                          'profiles': {PROFILE: profile_key}}
                 root = replace_at(root, path, {'split': 'h', 'children': [target, stack], 'sizes': [1, 1]})
+                owner['path'] = path + [0]
+                owner['occurrence'] = occurrence(root, owner['path'], owner['view'])
+                annotation['owner'] = owner
                 ops.append({'op': 'set', 'key': COLLECTIONS + sid, 'expect': 0,
                             'value': dict(annotation, stack=sid)})
             if sum(key.startswith(MEMBERS) for key in self.ext.entries) >= MAX_MEMBERS:

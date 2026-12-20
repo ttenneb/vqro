@@ -31,6 +31,21 @@ For this release terminal (tier1) workers retain normal placement and say:
 and explicit Stack placement work for ordinary terminals without launching anything. A protected
 terminal launch-receipt extension is a follow-up, not an ordinary-document fallback in v3.
 
+## Identity and annotation lifetime review corrections
+
+Nested managed launchers retain the actual extension actor and the original effective parent
+principal/initiator. Collections verifies that forwarding connection against the core's
+`client.list` supervision identity; treating actor as the parent would reject real launches.
+Parent annotations capture the exact original view/occurrence and restore only through that
+view's confirmed binding transaction. Existing Helpers still requires parent-occurrence
+selection when the resource has repeated occurrences.
+
+Organization annotations are not eternal retention roots: retention's existing grace/timer
+reclaims orphan worker/Stack/profile documents in batches of at most 64 after 60 seconds,
+with document and observed-layout CAS guards. References returning within the grace cancel
+expiry. Older layout Undo can outlive this organizational annotation grace; no unlimited
+historical roster or execution recovery is promised.
+
 Regression evidence: `tests/test_stack_policy.py` covers protected parent/child mismatch,
 layout edits without membership grants, concurrent parent ownership changes, manual terminal
 addition, annotation/occurrence mismatch, archive confirmation, and exact restore CAS;

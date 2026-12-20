@@ -108,6 +108,71 @@ class RetentionTests(unittest.TestCase):
         del self.core.entries['layout/main']
         self.assertEqual(set(self.plan(101, keep=0, grace=0)[0]), {'host','worker'})
 
+    def test_collection_annotations_expire_after_last_layout_reference_and_undo_grace(self):
+        original_call = self.core.call
+        def call(method, params=None):
+            if method == 'workspace.apply':
+                for guard in params.get('preconditions', []):
+                    if self.core.version(guard['key']) != guard['expect']:
+                        raise vqro_ext.VqroError('layout changed', 'conflict')
+                return self.core.apply(params['ops'], params['note'])
+            return original_call(method, params)
+        self.core.call = call
+        self.core.entries.update({
+            'view/worker':{'version':1,'value':{'kind':'terminal','resource':'worker'}},
+            'layout/main':{'version':1,'value':{'presentation':'stack','id':'s','title':'Helpers',
+                'profiles':{'agent-view':'doc/collections/profiles/s'},'tabs':[
+                    {'id':'e','title':'Worker','expanded':False,'node':{'view':'worker'}}]}},
+            'doc/collections/annotations/e':{'version':1,'value':{'entry':'e','stack':'s',
+                'identity':{'resource':'worker'},'receipt':{'view':'worker'}}},
+            'doc/collections/stacks/s':{'version':1,'value':{'stack':'s','purpose':'helpers'}},
+            'doc/collections/profiles/s':{'version':1,'value':{'values':{'tools':'show'}}},
+        })
+        self.plan(0)
+        with mock.patch.object(self.module['time'], 'monotonic', return_value=1000):
+            self.module['prune_collection_annotations']()
+        self.assertIn('doc/collections/annotations/e', self.core.entries)
+        old_layout = self.core.entries.pop('layout/main')
+        self.assertEqual(self.plan(1000)[1], self.module['GRACE'])
+        # Undo during the same resource-retention grace preserves annotation state.
+        self.core.entries['layout/main'] = old_layout
+        self.plan(1010)
+        with mock.patch.object(self.module['time'], 'monotonic', return_value=1100):
+            self.module['prune_collection_annotations']()
+        self.assertIn('doc/collections/annotations/e', self.core.entries)
+        self.core.entries.pop('layout/main')
+        self.plan(1200)
+        with mock.patch.object(self.module['time'], 'monotonic', return_value=1200 + self.module['GRACE']):
+            self.module['prune_collection_annotations']()
+        self.assertFalse(any(key.startswith('doc/collections/') for key in self.core.entries))
+        self.assertIn('view/worker', self.core.entries)
+        self.assertFalse(any(method.startswith('resource.') for method, _ in self.core.calls))
+
+    def test_collection_cleanup_is_bounded_and_layout_cas_protects_concurrent_undo(self):
+        self.core.entries['view/other'] = {'version':1,'value':{'kind':'panel'}}
+        self.core.entries['layout/main'] = {'version':1,'value':{'view':'other'}}
+        for index in range(70):
+            self.core.entries['doc/collections/annotations/e' + str(index)] = {'version':1,'value':{
+                'entry':'e' + str(index),'identity':{'resource':'old'},'receipt':{'view':'old'}}}
+        self.plan(0)
+        from collections_state import annotation_cleanup
+        ops, _ = annotation_cleanup(self.core.entries, self.module['GRACE'],
+                                    self.module['annotation_unreferenced_at'], self.module['GRACE'])
+        self.assertEqual(len(ops), 64)
+        def call(method, params=None):
+            self.assertEqual(method, 'workspace.apply')
+            # Event barrier: Undo/layout restoration wins immediately before
+            # the GC's serialized CAS, rather than relying on a timer/sleep.
+            self.core.entries['layout/main']['version'] += 1
+            for guard in params['preconditions']:
+                if self.core.version(guard['key']) != guard['expect']:
+                    raise vqro_ext.VqroError('Undo won', 'conflict')
+            self.fail('cleanup must fence the observed layout version')
+        with mock.patch.object(self.core, 'call', side_effect=call), \
+             mock.patch.object(self.module['time'], 'monotonic', return_value=self.module['GRACE']):
+            self.module['prune_collection_annotations']()
+        self.assertEqual(sum(key.startswith('doc/collections/annotations/') for key in self.core.entries), 70)
+
     def test_bridge_cleanup_preserves_live_referenced_and_user_views(self):
         for i in range(1, 5):
             self.core.entries[f"view/agent-r{i}"] = {"version": 1, "value": {"kind": "panel", "bridge": {"instance": "i", "ref": "agent"}}}

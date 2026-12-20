@@ -10,7 +10,12 @@ parent/launch/work annotations, never a parallel order or child tree.
 direct authenticated SDK caller. A unique current endpoint principal,
 or its core-tagged bridge terminal, identifies the parent; names, focus, cwd, environment
 claims and supplied parent labels do not. A repeated parent occurrence requires explicit
-occurrence context or placement. Layout paths retain their captured version.
+occurrence context or placement. Layout paths retain their captured version. Parent annotations capture the exact view,
+layout path and occurrence selector; an existing Helpers Stack does not bypass repeated-parent
+disambiguation. Native parent restore follows that original view binding, never another alias
+of the same resource. A supervised nested launcher is authenticated through the core envelope's
+actual author/actor joined to `client.list`, preserving the effective principal and original
+initiator instead of demanding that its extension actor equal the parent.
 
 After one observed spawn, the existing launcher records its ordinary exact restart receipt
 and performs its existing one-shot protected launch-receipt registration before landing.
@@ -102,7 +107,18 @@ launch-notice state remain independent of Helpers membership.
 
 Retention walks all ordinary layout references, including collapsed/Archived children and
 restore-paused bindings, retaining their ordinary resource/host recovery references. Collection
-annotation documents are **not** a second retention graph. Current safe mode and older-client
+annotation documents are **not** a second retention graph. Through retention's existing timer,
+unreferenced annotation/Stack/profile documents get the same **60-second Undo grace** as closed
+resource policy (the existing test grace override applies). A returning layout reference cancels
+expiry; at most 64 orphan documents are reclaimed per transaction, fencing observed layout and
+document versions. Collapsed, Archived, restore-paused and repeated ordinary layout occurrences
+remain references. Cleanup never removes views, native restore records or resources. An extension
+restart restarts this grace rather than guessing an elapsed deadline.
+
+After the grace, an older still-undoable layout transaction may restore ordinary structure without
+reclaimed organization annotations; this is not an unlimited historical roster/parent-restore
+promise. Use ordinary Add existing/placement recovery rather than guessing missing parentage.
+Disabling retention disables this optional cleanup policy too. Current safe mode and older-client
 tab fallback work without a collection publisher.
 
 Generic conversion/move commands remain owned by `tabs`: `tabs.convert_to_stack`,

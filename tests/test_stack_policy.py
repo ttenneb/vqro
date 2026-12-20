@@ -343,6 +343,52 @@ class StackPolicyTests(unittest.TestCase):
             self.service.archive(confirmation)
         self.assertEqual(self.stack()['tabs'][0]['node'], {'view':'agents-child'})
 
+    def test_supervised_nested_launcher_envelope_lands_with_original_parent_attribution(self):
+        self.core.who = 'p:parent'
+        prepared = prepare_launch(self.core, {})
+        envelope = {'author':'client:launcher','actor':'extension:pi','principal':'p:parent','initiator':'p:parent'}
+        original_call = self.core.call
+        def call(method, params=None):
+            if method == 'client.list':
+                return {'clients':[{'actual_author':'client:launcher','actor':'extension:pi','author':'ext:pi'}]}
+            return original_call(method, params)
+        with mock.patch.object(self.core, 'caller', return_value=envelope), mock.patch.object(self.core, 'call', side_effect=call):
+            result = self.service.observe(dict(prepared, resource='child', view='agents-child'))
+        self.assertEqual(result['state'], 'recorded')
+        self.assertEqual(self.core.value(COLLECTIONS + self.stack()['id'])['owner']['principal'], 'p:parent')
+        with mock.patch.object(self.core, 'caller', return_value=dict(envelope, author='client:impostor')), \
+             mock.patch.object(self.core, 'call', side_effect=call), self.assertRaises(VqroError):
+            self.service.done(self.target())
+
+    def test_existing_helpers_honors_the_selected_repeated_parent_occurrence(self):
+        self.observe()
+        first_stack = self.stack()['id']
+        root = self.core.value('layout/main')
+        root['tabs'].append({'title':'Second parent occurrence','node':{'view':'parent'}})
+        self.core.apply([{'op':'set','key':'layout/main','value':root}], 'repeat after Helpers')
+        self.core.who = 'p:parent'
+        with self.assertRaises(VqroError):
+            prepare_launch(self.core, {})
+        prepared = prepare_launch(self.core, {'context':{'layout':'main','layout_version':self.core.version('layout/main'),'path':[1]}})
+        self.assertIsNone(prepared['_helpers']['stack_id'])
+        self.assertEqual(prepared['_helpers']['path'], [1])
+        first = prepare_launch(self.core, {'context':{'layout':'main','layout_version':self.core.version('layout/main'),'path':[0,0]}})
+        self.assertEqual(first['_helpers']['stack_id'], first_stack)
+
+    def test_restoring_another_parent_view_does_not_advance_helpers_owner(self):
+        self.observe()
+        self.core.apply([{'op':'set','key':'view/parent-alias','value':{'kind':'panel','owner':'agents','resource':'parent'}}], 'alias')
+        original = self.receipt('parent', 'parent-alias')
+        target = agent('parent-restored', 'p:parent', 'parent-session')
+        self.core.resources[target['id']] = target
+        restored = dict(original, resource=target['id'], host=target['host'])
+        ops = restore_membership_ops(self.core, 'parent-alias', original, restored, resource=target)
+        self.assertFalse(any(op['key'].startswith(COLLECTIONS) for op in ops))
+        ops = restore_membership_ops(self.core, 'parent', original, restored, resource=target)
+        owners = [op for op in ops if op['key'].startswith(COLLECTIONS)]
+        self.assertEqual(len(owners), 1)
+        self.assertEqual(owners[0]['value']['owner']['view'], 'parent')
+
     def test_parent_repeated_occurrence_requires_explicit_context(self):
         root = self.core.value('layout/main')
         root['tabs'].append({'title':'Same parent','node':{'view':'parent'}})

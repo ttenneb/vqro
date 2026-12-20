@@ -29,6 +29,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from vqro_ext import Extension, VqroError, views_in  # noqa: E402
 from vqro_views import view_resource  # noqa: E402
+from collections_state import annotation_cleanup  # noqa: E402
 
 KEEP = 64        # never-shown finished resources kept for the sidebar's ended items
 SETTLE = 0.3     # seconds: batch bursts of events into one pass
@@ -43,6 +44,7 @@ unshown_at = {}     # once-shown id -> monotonic time it was first seen unshown
 hosts_seen = set()  # host terminal ids observed during this run (removal after that is evidence)
 policy_lock = threading.RLock()
 refused = set()     # ids a provider refused for good (unsupported/invalid); never retried
+annotation_unreferenced_at = {}  # ordinary organization docs; same grace/timer as closed resources
 
 
 def number(rid):
@@ -79,6 +81,7 @@ def _plan(keep, grace, include_unavailable, cached_due):
                      if rid in ext.resources and isinstance(ext.resources[rid].get('host'), str))
         resources = dict(ext.resources)
         providers = dict(ext.providers)
+        _, annotation_wait = annotation_cleanup(ext.entries, now, annotation_unreferenced_at, GRACE)
     was_shown.intersection_update(resources)
     was_shown.update(shown & set(resources))
     for rid in list(unshown_at):
@@ -102,6 +105,8 @@ def _plan(keep, grace, include_unavailable, cached_due):
     closed = [rid for rid in ended if rid in was_shown]
     due = [rid for rid in closed if now - unshown_at[rid] >= grace]
     waits = [unshown_at[rid] + grace - now for rid in closed if rid not in due]
+    if annotation_wait is not None:
+        waits.append(annotation_wait)
     never = sorted((rid for rid in ended if rid not in was_shown), key=number, reverse=True)
     if cached_due is not None:
         cached_due.update(expired)
@@ -161,6 +166,24 @@ def prune_bridge_views():
         # transaction did not apply; defer cleanup until the next cache update.
 
 
+def prune_collection_annotations():
+    """Reclaim at most64 orphan annotations/profile docs after the normal Undo grace."""
+    with policy_lock:
+        with ext.cache_lock:
+            ops, _ = annotation_cleanup(ext.entries, time.monotonic(), annotation_unreferenced_at, GRACE)
+            guards = [{'key': key, 'expect': row['version']} for key, row in ext.entries.items() if key.startswith('layout/')]
+        if not ops:
+            return
+        # An Undo/restore of an observed layout after this scan must win or
+        # conflict, never lose its annotations to a stale garbage-collection pass.
+        try:
+            ext.vqro.call('workspace.apply', {'ops': ops, 'preconditions': guards,
+                                            'note': 'retention: expired unreferenced collection annotations (no execution)'})
+        except VqroError as error:
+            if error.kind != 'conflict':
+                raise
+
+
 def worker():
     wait = None
     while True:
@@ -178,6 +201,7 @@ def worker():
             forget(rid, cached=rid in cached_due)
         try:
             prune_bridge_views()
+            prune_collection_annotations()
         except VqroError as error:
             print(f"retention: view cleanup: {error.kind}: {error}", file=sys.stderr, flush=True)
         if wait is not None:
