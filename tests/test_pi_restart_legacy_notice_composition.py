@@ -124,6 +124,17 @@ class LegacyNoticeComposition(unittest.TestCase):
         self.assertEqual(len(attempts), 1)
         self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
 
+    def test_fresh_recovery_with_recorded_testing_setting_has_a_visible_notice(self):
+        self.record['testing_enabled'] = False
+        self.delayed = True
+        result = self.execute(self.prepare()['ticket'])
+        self.flow = PiRestarts(self.pi)
+        recovered = self.flow.finish({'reservation': result['notices']['reservation']})
+        self.assertEqual(recovered['state'], 'restarted')
+        self.assertTrue(recovered['bound'])
+        self.assertIsInstance(recovered['notice'], str)
+        self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
+
     def test_fresh_recovery_discloses_unknown_unplaced_effect_without_attempting_it(self):
         self.ext.entries['layout/main']['value'] = {'tabs': []}
         self.delayed = True
@@ -132,6 +143,7 @@ class LegacyNoticeComposition(unittest.TestCase):
         recovered = self.flow.finish({'reservation': result['notices']['reservation']})
         self.assertTrue(recovered['bound'])
         self.assertEqual(recovered['pane_placement'], 'unconfirmed')
+        self.assertIn('not replayed', recovered['notice'])
         self.assertFalse(any(name == 'tabs.show_unplaced' for name, _ in self.ext.calls))
         self.assertEqual(sum(name == 'fake.launch' for name, _ in self.ext.calls), 1)
 
