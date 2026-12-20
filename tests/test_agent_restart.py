@@ -69,8 +69,10 @@ class Bulk(unittest.TestCase):
         plan=self.flow.prepare({'resource':'r1','view':'other-r1'})
         self.assertEqual(self.flow.report({'job':plan['job']})['agents'][0]['view'],'other-r1')
 
-    def test_absent_placement_and_missing_resume_record_have_distinct_reasons(self):
+    def test_absent_saved_view_and_missing_resume_record_have_distinct_reasons(self):
         self.ext.entries['layout/main']['value']['tabs']=[{'node':{'view':'pane-r2'}}]
+        del self.ext.entries['view/pane-r1']
+        del self.ext.entries['doc/agent-restore/views/pane-r1']
         absent=self.flow.prepare({'resource':'r1'})
         self.assertIn('no placed agent pane',self.flow.report({'job':absent['job']})['agents'][0]['reason'])
         del self.ext.entries['doc/agent-restore/views/pane-r2']
@@ -104,6 +106,20 @@ class Bulk(unittest.TestCase):
         popup=self.ext.live['agents-restart-confirm']
         self.assertFalse(any(item.get('command')=='agents.restart.confirm' for item in popup['items']))
         self.assertIn('Nothing can be restarted',str(popup))
+
+    def test_exact_r199_unplaced_saved_agent_is_allowed_with_new_pane_disclosure(self):
+        rid='r199'; view='agents-r199'
+        self.ext.resources={rid:dict(self.ext.resources['r1'],id=rid)}; self.states[rid]='ready'
+        self.ext.entries['view/'+view]={'version':1,'value':{'kind':'panel','owner':'agents','resource':rid}}
+        self.ext.entries['doc/agent-restore/views/'+view]={'version':1,'value':{'runtime':'pi','resource':rid}}
+        self.ext.entries['layout/main']['value']={'tabs':[]}
+        plan=self.flow.prepare({}); row=self.flow.report({'job':plan['job']})['agents'][0]
+        self.assertEqual(row['state'],'waiting')
+        self.assertEqual(row['view'],view)
+        text=str(self.ext.live['agents-restart-confirm'])
+        self.assertIn('not placed in any pane',text)
+        self.assertIn('new pane',text)
+        self.assertFalse(any(name=='tabs.show' for name,_ in self.calls))
 
     def test_one_bulk_confirmation_lists_supported_waiting_and_unsupported(self):
         plan = self.flow.prepare({})

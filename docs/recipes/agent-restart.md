@@ -43,8 +43,12 @@ One source cannot be reserved by overlapping single/bulk jobs: the other job say
 A single-pane action pins the selected visible pane; if it changes, restart refuses rather than choosing another.
 For several placed agent panes, bulk deterministically selects the first eligible saved pane in layout/tab order
 and names it in confirmation/report, including which other panes remain unchanged. Unplaced adopted panels are
-ignored. No placed pane, a differently owned visible panel and a missing saved resume record have distinct
-messages. An all-skipped selection has no restart action or misleading waiting-cancellation footer.
+ignored when a saved placed pane exists. If a verified saved agent view is not placed in any pane, confirmation
+says restart will open it in a new pane using normal launch placement. That placement occurs only after exact
+resume/readback and binding; failed readback opens nothing, a newer human placement is not duplicated, and an
+uncertain placement is reported rather than replayed. An absent saved view, differently owned visible panel and
+missing matching resume record have distinct messages. An all-skipped selection has no restart action or
+misleading waiting-cancellation footer.
 
 **Launch-notice relations to and from a restarted agent do not carry over yet.** This stage never rewrites a
 protected launch receipt or fabricates the old launcher relationship.

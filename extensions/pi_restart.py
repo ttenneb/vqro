@@ -14,7 +14,7 @@ import uuid
 from agent_launch import launch
 from agent_restore import account_observation, binding_conflicts
 from pi_restore import resume_parameters
-from vqro_ext import VqroError, command_payload
+from vqro_ext import VqroError, command_payload, views_in
 
 PREFIX = 'doc/agent-restore/views/'
 COMMAND = 'vqro-restart-quiesce'
@@ -143,6 +143,8 @@ class PiRestarts:
         selector = model['id'] if record.get('account') else model['native']['provider'] + '/' + model['id']
         native_argv = pi_launch_argv(params['argv'][separator + 1:], {'model': selector, 'thinking': model['effort']})
         params['argv'] = [*launcher, '--', *native_argv]
+        open_pane = view not in {item for key,row in self.ext.entries.items() if key.startswith('layout/')
+                                 for item in views_in(row.get('value') or {})}
         with self.lock:
             if source['id'] in self.sources:
                 raise VqroError('Agent is already restarting; cancel or finish its existing restart first.', 'busy')
@@ -151,10 +153,10 @@ class PiRestarts:
             ticket = uuid.uuid4().hex
             self.sources[source['id']] = ticket
             self.tickets[ticket] = {'source': identity(source), 'owner': owner, 'entries': copy.deepcopy(entries),
-                                    'view': view, 'record': copy.deepcopy(record), 'params': params, 'state': 'prepared',
+                                    'view': view, 'open_pane':open_pane, 'record': copy.deepcopy(record), 'params': params, 'state': 'prepared',
                                     'path': EXTERNAL_PATH if external else 'native guarded', 'core_epoch': self.ext.epoch,
                                     'reservation': args.get('reservation') or ticket}
-        return {'ticket': ticket, 'resource': source['id'], 'view': view, 'state': 'ready' if idle(source) else 'waiting',
+        return {'ticket': ticket, 'resource': source['id'], 'view': view, 'open_pane':open_pane, 'state': 'ready' if idle(source) else 'waiting',
                 'path': EXTERNAL_PATH if external else 'native guarded', 'notice': NOTICE,
                 **({'risk': EXTERNAL_RISK} if external else {}),
                 **({'launcher_notice': CUSTOM_GUARD_NOTE} if external and custom else {})}
@@ -267,6 +269,16 @@ class PiRestarts:
                        'pi: exact-session restart in original pane')
         result.update(state='restarted', bound=True)
         result.pop('finish_host', None)
+        if plan.get('open_pane'):
+            self.ext.fresh()
+            placed = {item for key,row in self.ext.entries.items() if key.startswith('layout/')
+                      for item in views_in(row.get('value') or {})}
+            if view in placed:
+                result['pane_placement'] = 'already placed'
+            else:
+                result['pane_placement'] = 'unconfirmed'  # never replay an uncertain placement
+                self.ext.invoke('tabs.show',{'view':view,'title':record.get('title') or 'Pi '+resumed['id']})
+                result['pane_placement'] = 'opened'
 
     def finish(self, args):
         owner = self.owner()

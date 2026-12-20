@@ -73,20 +73,28 @@ class AgentRestarts:
         placed = list(dict.fromkeys(location['view'] for location in locations
             if (self.ext.value('view/' + location['view']) or {}).get('owner') == 'agents'
             and (self.ext.value('view/' + location['view']) or {}).get('kind') == 'panel'))
-        if not placed:
+        owned = [key[5:] for key,entry in self.ext.entries.items() if key.startswith('view/')
+                 and isinstance(entry.get('value'),dict) and entry['value'].get('resource') == rid
+                 and entry['value'].get('owner') == 'agents' and entry['value'].get('kind') == 'panel'
+                 and entry['value'].get('publication_paused') is not True]
+        candidates = placed or sorted(owned,key=lambda view:(view != 'agents-'+rid,view))
+        if not candidates:
             if locations:
                 raise VqroError('Not restarted: placed pane(s) ' + ', '.join(dict.fromkeys(item['view'] for item in locations))
                                 + ' are not agent-owned saved agent panels.', 'unsupported')
-            raise VqroError('Not restarted: no placed agent pane for ' + rid + '.', 'unsupported')
-        views = [view for view in placed if self.ext.value('doc/agent-restore/views/' + view)]
+            raise VqroError('Not restarted: no saved agent view for ' + rid + '; no placed agent pane.', 'unsupported')
+        views = [view for view in candidates if (self.ext.value('doc/agent-restore/views/'+view) or {}).get('resource') == rid]
         if requested and requested not in views:
             raise VqroError('Not restarted: selected pane ' + requested + ' is no longer an eligible saved agent pane.', 'conflict')
         if not views:
-            raise VqroError('Not restarted: placed pane(s) ' + ', '.join(placed) + ' have no saved resume record.', 'unsupported')
+            raise VqroError('Not restarted: view(s) ' + ', '.join(candidates) + ' have no saved resume record matching resource '+rid+'.', 'unsupported')
         view = requested or views[0]
-        location = next(item for item in locations if item['view'] == view)
-        choice = 'Pane ' + view + ' in ' + location['context']['layout']
-        if location['tab']: choice += ' / ' + location['tab']
+        location = next((item for item in locations if item['view'] == view),None)
+        if location:
+            choice = 'Pane ' + view + ' in ' + location['context']['layout']
+            if location['tab']: choice += ' / ' + location['tab']
+        else:
+            choice = 'Agent '+rid+' is not placed in any pane; restart will open it in a new pane using normal launch placement.'
         if len(placed) > 1:
             choice += '; ' + str(len(placed)) + ' placed panes: only ' + view + ' will be rebound; unchanged: ' + ', '.join(item for item in placed if item != view)
         return view, choice
@@ -471,6 +479,8 @@ class AgentRestarts:
                     + '; old native exit: ' + ('observed ' + str(row.get('old_exit', {})) if row.get('stopped') else 'not confirmed')
                     + '; same-session readback: ' + ('confirmed' if row.get('resumed') else 'not confirmed')
                     + '; original pane: ' + ('bound' if row.get('bound') else 'not rebound')})
+            if row.get('pane_placement'):
+                items.append({'type':'text','text':'New pane placement: '+row['pane_placement']})
             if row.get('model'):
                 model = row['model']
                 items.append({'type': 'text', 'text': 'Observed model: ' + str(model.get('provider')) + '/' + str(model.get('id'))
