@@ -618,7 +618,7 @@ concatenated.
   Unknown and future kind names never by themselves refuse a send: use attributed user framing. This includes
   `OWNER_UNSET` (`owner-unset`): sends still reach the native user role with framing, retain kind `unknown`, and the
   transcript labels them `Message from unknown sender`, never `You` or human. No implicit owner bootstrap or identity is invented.
-  Every other sender uses the short plain-text **Message from `<display name>`** header, resolved only by
+  Every other sender uses the short plain-text **Message from `<display name>` [`<resource id>`]** header, resolved only by
   matching the core-recorded effective principal to exactly one launcher-bound agent in public resource facts
   (`resource.principal`, then `data.agent.principal`, then `data.agent.tool_principal` only when
   `data.agent.caps.agent.tool_principal` is `"env"`). The last is Pi's evidenced logical tool-work binding,
@@ -627,8 +627,9 @@ concatenated.
   256 UTF-8 bytes without control/format characters. Missing/ambiguous/unavailable bindings or invalid names
   produce **Message from unknown sender (unverified)**, never a hello label or a claimed `kind`, `agent` or `sender`.
   A supplied inbox `sender` always remains unverified. Name lookup is read-only and bounded by the existing
-  effect deadline; failure does not invent a binding or resend input. The name is a display observation, not
-  unique identity or authority. Full principal/actor/initiator and claim fields remain in receipt/message
+  effect deadline; failure does not invent a binding or resend input. Every bound label includes its stable
+  resource id, so duplicate names, look-alikes and later name collisions remain distinguishable to the receiving
+  model. The name itself is only a display observation, never authority. Full principal/actor/initiator and claim fields remain in receipt/message
   metadata; the pane exposes them in collapsed **Sender details**. Native role and owner rendering are unchanged.
   This applies to Pi, Codex and the shared Claude framing path. Native history predating this change retains
   its old wording; renderers never parse or strip user text that resembles a former frame.

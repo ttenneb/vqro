@@ -457,7 +457,7 @@ async fn provider_wire_binds_omitted_identity_and_rejects_spoofing_before_native
             .lines()
             .any(|line| serde_json::from_str::<Value>(line).unwrap()["method"] == "turn/start")
     );
-    *core.sender_resources.lock().unwrap() = json!({"resources":[{"kind":"agent","principal":"p:test","name":"Bound sender"}]});
+    *core.sender_resources.lock().unwrap() = json!({"resources":[{"id":"r17","kind":"agent","principal":"p:test","name":"Bound sender"}]});
     let mut args = send("ui-kind-only");
     args["origin"] = json!({"kind":"human"});
     let result = core
@@ -477,7 +477,7 @@ async fn provider_wire_binds_omitted_identity_and_rejects_spoofing_before_native
         .collect();
     assert_eq!(calls.len(), 1);
     let text = calls[0]["params"]["input"][0]["text"].as_str().unwrap();
-    assert_eq!(text, "Message from Bound sender");
+    assert_eq!(text, "Message from Bound sender [r17]");
     assert!(
         !text.contains("client:wire:99"),
         "actual author is not substituted for principal or actor"

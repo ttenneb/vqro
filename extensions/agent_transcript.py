@@ -361,7 +361,7 @@ class Names:
             name = holder[1].get("name")
             if (isinstance(name, str) and name.strip() and len(name.encode()) <= 256
                     and plain(name) == name and not any(c in name for c in "\n\r\u2028\u2029")):
-                return "Message from " + name, "other_agent", "principal:" + principal
+                return f"Message from {name} [{plain(holder[0])}]", "other_agent", "principal:" + principal
         if origin:
             return "Message from unknown sender", "plain", "human:" + principal if known else "human:undeclared"
         return "User", "bold", "user"  # no recorded origin: nothing assumed
@@ -374,7 +374,7 @@ class Names:
             return self.agent_name(key[6:])
         if key.startswith("principal:"):
             holder = self.by_principal(key[10:])
-            return self.agent_name(holder[0]) if holder else "Unknown sender"
+            return f"{self.agent_name(holder[0])} [{plain(holder[0])}]" if holder else "Unknown sender"
         return {"you": "You", "user": "User (no origin)"}.get(key, "Unknown sender")
 
 

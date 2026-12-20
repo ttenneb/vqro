@@ -450,7 +450,7 @@ async fn send(shared:&Arc<Shared>,provider:&Provider,core:&mut Core,id:u64,mode:
         "args":{"v":0,"mode":mode,"delivery":format!("d{id}"),"origin":{"kind":"agent"},"content":[{"type":"text","text":text}]}}});
     core.w.write_all(format!("{wire}\n").as_bytes()).await.unwrap();
     let Request::Effect(effect)=core.requests.as_mut().unwrap().recv().await.unwrap() else{panic!("not effect")};
-    let outcome=invoke_identity(shared,provider,&effect,core,json!({"value":"other-owner"}),json!({"resources":[{"kind":"agent","name":"Peer worker","data":{"agent":{"tool_principal":"p:sender","caps":{"agent":{"tool_principal":"env"}}}}}]})).await;
+    let outcome=invoke_identity(shared,provider,&effect,core,json!({"value":"other-owner"}),json!({"resources":[{"id":"r205","kind":"agent","name":"Peer worker","data":{"agent":{"tool_principal":"p:sender","caps":{"agent":{"tool_principal":"env"}}}}}]})).await;
     effect.respond(Ok(outcome.clone()));let reply=core.recv().await;assert_eq!(reply["id"],id);
     if matches!(outcome,Outcome::Dispatched(_)) {
         let delivery=format!("d{id}");
@@ -470,10 +470,10 @@ fn real_pi_facts_expose_the_evidenced_tool_sender_binding(){
     }
     let mut agent=Agent::new("facts".into(),admission::Signals::new());
     agent.tool_principal_env=agent_tool_principal("p:pi-facts",&json!({"value":"owner"}));
-    let facts=agent.facts("pi-fixture",".");
+    let mut facts=agent.facts("pi-fixture",".");facts["id"]=json!("r205");
     assert!(facts.get("principal").is_none());assert!(facts["data"]["agent"].get("principal").is_none());
     assert_eq!(facts["data"]["agent"]["tool_principal"],"p:pi-facts");
-    assert_eq!(vqro::provider_client::agent::bound_sender_name(&json!({"resources":[facts]}),"p:pi-facts").as_deref(),Some("Pi"));
+    assert_eq!(vqro::provider_client::agent::bound_sender_name(&json!({"resources":[facts]}),"p:pi-facts").as_deref(),Some("Pi [r205]"));
 }
 #[tokio::test]
 async fn native_sender_header_uses_launcher_binding_not_claimed_kind(){
@@ -482,7 +482,7 @@ async fn native_sender_header_uses_launcher_binding_not_claimed_kind(){
     assert!(matches!(outcome,Outcome::Dispatched(_)));
     let rows:Vec<Value>=std::fs::read_to_string(root.path().join("ledger")).unwrap().lines().map(|row|serde_json::from_str(row).unwrap()).collect();
     let prompt=rows.iter().find(|row|row["type"]=="prompt").unwrap();
-    assert_eq!(prompt["message"],"Message from Peer worker\n\nliteral report");
+    assert_eq!(prompt["message"],"Message from Peer worker [r205]\n\nliteral report");
     let agent=shared.agent.lock().unwrap();assert_eq!(agent.receipts["d77"]["origin"]["principal"],"p:sender");drop(agent);
     dispose(&shared,&provider).await;
 }

@@ -6,9 +6,9 @@ use vqro::{codex::Endpoint, principal::Attribution, provider_client::agent};
 fn launcher_bindings_are_unique_bounded_and_not_hello_labels() {
     let resources = json!({"resources":[
         {"kind":"terminal","principal":"p:peer","name":"Not the agent"},
-        {"kind":"agent","name":"Review partner","data":{"agent":{"principal":"p:peer"}}}
+        {"id":"r2","kind":"agent","name":"Review partner","data":{"agent":{"principal":"p:peer"}}}
     ]});
-    assert_eq!(agent::bound_sender_name(&resources, "p:peer").as_deref(), Some("Review partner"));
+    assert_eq!(agent::bound_sender_name(&resources, "p:peer").as_deref(), Some("Review partner [r2]"));
     let mut rows = resources.clone();
     rows["resources"][1]["principal"] = json!("p:other");
     assert_eq!(agent::bound_sender_name(&rows, "p:peer"), None);
@@ -16,15 +16,26 @@ fn launcher_bindings_are_unique_bounded_and_not_hello_labels() {
     rows["resources"][1]["principal"] = json!("p:peer");
     assert_eq!(agent::bound_sender_name(&rows, "p:peer"), None);
     for name in ["", " ", "line\nbreak", "format\u{200b}char", &"x".repeat(257)] {
-        let rows = json!({"resources":[{"kind":"agent","principal":"p:peer","name":name}]});
+        let rows = json!({"resources":[{"id":"r2","kind":"agent","principal":"p:peer","name":name}]});
         assert_eq!(agent::bound_sender_name(&rows, "p:peer"), None);
     }
 }
 
 #[test]
+fn duplicate_and_lookalike_names_keep_distinct_resource_ids() {
+    let rows = json!({"resources":[
+        {"id":"r2","kind":"agent","principal":"p:a","name":"Claude Code"},
+        {"id":"r3","kind":"agent","principal":"p:b","name":"Claude Code"},
+        {"id":"r4","kind":"agent","principal":"p:c","name":"Clаude Code"}]});
+    for (principal,label) in [("p:a","Claude Code [r2]"),("p:b","Claude Code [r3]"),("p:c","Clаude Code [r4]")] {
+        assert_eq!(agent::bound_sender_name(&rows,principal).as_deref(),Some(label));
+    }
+}
+
+#[test]
 fn pi_tool_identity_needs_environment_capability_evidence() {
-    let mut rows = json!({"resources":[{"kind":"agent","name":"Pi","data":{"agent":{"tool_principal":"p:pi","caps":{"agent":{"tool_principal":"env"}}}}}]});
-    assert_eq!(agent::bound_sender_name(&rows,"p:pi").as_deref(),Some("Pi"));
+    let mut rows = json!({"resources":[{"id":"r205","kind":"agent","name":"Pi","data":{"agent":{"tool_principal":"p:pi","caps":{"agent":{"tool_principal":"env"}}}}}]});
+    assert_eq!(agent::bound_sender_name(&rows,"p:pi").as_deref(),Some("Pi [r205]"));
     rows["resources"][0]["data"]["agent"]["caps"]["agent"] = json!({});
     assert_eq!(agent::bound_sender_name(&rows,"p:pi"),None);
 }

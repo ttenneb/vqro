@@ -56,7 +56,8 @@ pub fn bound_sender_name(resources: &Value, principal: &str) -> Option<String> {
     let resource = matches.next()?;
     if matches.next().is_some() { return None; }
     let name = text(&resource["name"], 256).ok()?;
-    (!name.trim().is_empty()).then(|| name.to_owned())
+    let id = text(&resource["id"], 128).ok()?;
+    (!name.trim().is_empty()).then(|| format!("{name} [{id}]"))
 }
 
 /// Read-only, deadline-bound public lookup. Unavailable/ambiguous bindings remain unknown.
@@ -70,7 +71,7 @@ pub async fn sender_name(provider: &super::Provider, args: &Value, attribution: 
 
 /// Adapter-supplied name only; claims stay in metadata, never promoted to native authority.
 pub fn sender_header(name: Option<&str>) -> String {
-    match name.filter(|name| text(&json!(name), 256).is_ok() && !name.trim().is_empty()) {
+    match name.filter(|name| text(&json!(name), 512).is_ok() && !name.trim().is_empty()) {
         Some(name) => format!("Message from {name}"),
         None => "Message from unknown sender (unverified)".into(),
     }

@@ -88,7 +88,7 @@ impl Core {
                     assert_eq!(frame["params"]["id"], "r/fixture");
                     self.reply(&frame, json!({"resources":[{"id":"r/fixture","provider":"fixture-backend","instance":"backend-instance","host":null,"state":"live","available":true}]})).await;
                 } else {
-                    self.reply(&frame, json!({"resources":[{"kind":"agent","name":"Bound sender","data":{"agent":{"principal":"owner"}}}]})).await;
+                    self.reply(&frame, json!({"resources":[{"id":"r17","kind":"agent","name":"Bound sender","data":{"agent":{"principal":"owner"}}}]})).await;
                 }
             } else if frame["method"] == "workspace.get" {
                 assert_eq!(frame["params"]["key"], "doc/principals/owner");
@@ -349,7 +349,7 @@ async fn synthetic_process_provider_vertical_slice() {
     until(&shared, |s| s.receipt("delivery-bound")["stage"] == "completed" && s.status() == "idle").await;
     let records = inputs(&log);
     let named = records.iter().filter(|v| v["type"] == "user").last().unwrap();
-    assert_eq!(named["message"]["content"][0]["text"], "Message from Bound sender\n\n");
+    assert_eq!(named["message"]["content"][0]["text"], "Message from Bound sender [r17]\n\n");
     assert_eq!(named["message"]["content"][1]["text"], "bound report");
     assert_eq!(shared.state.lock().unwrap().receipt("delivery-bound")["origin"]["kind"], "unknown");
     let before = inputs(&log).len();

@@ -11,9 +11,18 @@ class SenderNames(unittest.TestCase):
                             'data': {'agent': {'principal': 'p:peer'}}}}
         names = agent_transcript.Names(resources, 'r1')
         value = {'role': 'user', 'origin': {'principal': 'p:peer', 'kind': 'unknown'}}
-        self.assertEqual(names.sender(value)[:2], ('Message from Review partner', 'other_agent'))
+        self.assertEqual(names.sender(value)[:2], ('Message from Review partner [r2]', 'other_agent'))
         resources['r2']['principal'] = 'p:different'
         self.assertEqual(agent_transcript.Names(resources, 'r1').sender(value)[0], 'Message from unknown sender')
+
+    def test_duplicate_and_lookalike_names_keep_stable_bound_discriminators(self):
+        resources = {'r2': {'id': 'r2', 'kind': 'agent', 'name': 'Claude Code', 'principal': 'p:a'},
+                     'r3': {'id': 'r3', 'kind': 'agent', 'name': 'Claude Code', 'principal': 'p:b'},
+                     'r4': {'id': 'r4', 'kind': 'agent', 'name': 'Clаude Code', 'principal': 'p:c'}}
+        names = agent_transcript.Names(resources, 'r1')
+        for rid, resource in resources.items():
+            value = {'role': 'user', 'origin': {'principal': resource['principal']}}
+            self.assertEqual(names.sender(value)[0], f"Message from {resource['name']} [{rid}]")
 
     def test_real_pi_tool_binding_requires_its_declared_environment_evidence(self):
         # src/bin/vqro-bridge-pi/state.rs::Agent.facts publishes this identity shape, not principal.
@@ -21,7 +30,7 @@ class SenderNames(unittest.TestCase):
                     'data': {'agent': {'v': 0, 'tool_principal': 'p:pi',
                                       'caps': {'agent': {'tool_principal': 'env'}}}}}
         value = {'role': 'user', 'origin': {'principal': 'p:pi', 'kind': 'unknown'}}
-        self.assertEqual(agent_transcript.Names({'r205': resource}, 'r1').sender(value)[0], 'Message from Pi')
+        self.assertEqual(agent_transcript.Names({'r205': resource}, 'r1').sender(value)[0], 'Message from Pi [r205]')
         resource['data']['agent']['caps']['agent'].clear()
         self.assertEqual(agent_transcript.Names({'r205': resource}, 'r1').sender(value)[0], 'Message from unknown sender')
 
