@@ -1,7 +1,8 @@
 # Easy tab groups
 
-A tab group is an ordinary nested layout node, not an execution owner or an agent collection.
-These commands change views/layouts, never collection membership. Cross-group **drag is not supported**;
+A tab group is an ordinary nested layout node, not an execution owner. A Stack uses the same
+ordered children with several independently expandable bodies. These commands change layouts,
+never execution or agent authority. Cross-group **drag is not supported**;
 use the menu/picker. Existing drag still reorders only within its own bar.
 
 ## Make a group without launching anything
@@ -73,6 +74,47 @@ terminal. Moving does not stop/spawn programs, delete views, change resources or
 membership. The existing `tabs.move_to_workspace` command and its compatible retry policy remain
 available separately.
 
-Checks: `tests/test_tab_groups.py` covers the registered examples, deep index shifts, source/target
+## Convert one group to Stack, or back
+
+Tab menu → **Convert this group to Stack** (`tabs.convert_to_stack`) converts just that group.
+Commands → **Convert one existing tab group to Stack…** (`tabs.migrate_to_stack`) offers the same
+operation through a layout/group breadcrumb picker. Opening the picker writes nothing; select one
+group deliberately. Existing tabs are **never automatically converted**, including after an upgrade.
+
+```sh
+vqro run tabs.convert_to_stack '{"context":{"layout":"main","layout_version":1,"tab_path":[]}}'
+vqro run tabs.convert_to_tabs '{"context":{"layout":"main","layout_version":2,"stack_path":[],"stack_id":"observed-stack-id"}}'
+```
+
+Inspect the layout/version first; these are illustrative selections. Each direction is **one durable
+CAS transaction and one Undo**, restoring the exact previous tree, including unknown metadata.
+Conversion does not spawn, stop, rebind or copy resources/views. Tabs → Stack supplies missing stable
+container/entry IDs; entries otherwise retain their titles, nodes, order, fallback selection and metadata.
+No body-height override is imposed: existing sizes/defaults survive; omitted ones use the Stack contract.
+Stack → tabs changes only the presentation tag, retaining IDs, sizes, saved expansion and profile bindings
+for conversion back. Current expansion/focus/drafts remain client-local; arbitrary moves/conversion do
+not promise local draft transfer. Older clients see this same list as ordinary tabs.
+
+## Move a Stack child to Stack or tab group
+
+`tabs.move_stack_child` uses the **same shipped group picker and transaction engine**, not another
+membership list. Its source context is `layout`, `layout_version`, `stack_path`, `stack_id` and
+`stack_entry_id`; the entry ID identifies the complete child subtree, not a view/resource name.
+
+```sh
+vqro run tabs.move_stack_child '{"context":{"layout":"main","layout_version":2,"stack_path":[],"stack_id":"observed-stack-id","stack_entry_id":"observed-child-id"}}'
+```
+
+The picker explicitly labels **Stack: title** versus **Tab group** destinations. The tab move picker
+can also choose an explicitly labelled Stack. Default new-tab placement still skips Stacks.
+An explicit move accepts `destination`, `destination_version`, `destination_path` just like
+`tabs.move_to_group`. Both source and destination are fenced; stale selections, self/descendant moves
+and CAS conflicts refuse without retry. A moved entry keeps all metadata; only a missing/colliding
+entry ID at a Stack destination is assigned a new container-local ID. Empty sources use the existing
+recovery view, never a new shell. One Undo restores both exact trees/IDs. Legacy tab close/cleanup
+does not delete Stack children; use explicitly named Stack removal/stop actions instead.
+
+Checks: `tests/test_stack_groups.py` covers conversion, migration and Stack moves; real core history/
+Undo is checked by `tests/e2e_stack_groups.py`. `tests/test_tab_groups.py` covers the registered examples, deep index shifts, source/target
 fences, shared-picker refusal, one-transaction Undo structure, recovery, nested selection and no
 execution on create/move; `tests/test_tab_workspace_move.py` guards the existing move machinery.

@@ -12,6 +12,7 @@ from vqro_ext import Extension, VqroError, first_tabs, is_stack, select_occurren
 from vqro_command_args import context_fields, required_string, node_at
 from vqro_placement import prepare as prepare_placement, place, failed as placement_failed
 from vqro_views import busy, close_guards, close_targets, confirm_popup, ended, guard_close_ops, stop, terminal_target, title, view_resource
+from tab_stacks import convert, migration_picker, reject_legacy_stack, stack_entry, stack_target, walk as layout_nodes
 
 ext = Extension("tabs", event_types=["entries", "resource", "resource.removed"])
 
@@ -198,6 +199,7 @@ def tab_target(args):
     root = copy.deepcopy(ext.value(key))
     if root is None:
         raise VqroError(f"layout {ctx['layout']!r} does not exist", "conflict")
+    reject_legacy_stack(root, ctx["tab_path"])
     tabs = node_at(root, ctx["tab_path"])
     if is_stack(tabs):
         raise VqroError("this is a Stack child, not a tab; use the explicitly labelled Stack action", "invalid")
@@ -422,16 +424,19 @@ def move_to_workspace(args):
     return move_between(args)
 
 
-def group_paths(node, path=None, crumbs=None):
-    """Original-tree group paths with readable tab/pane breadcrumbs, including hidden tabs."""
+def group_paths(node, path=None, crumbs=None, *, include_stacks=False):
+    """Original-tree paths; Stacks are explicit move choices, never implicit tab groups."""
     path, crumbs = path or [], crumbs or []
     if "tabs" in node:
-        if not is_stack(node):
+        stack = is_stack(node)
+        if include_stacks or not stack:
             yield path, crumbs
         for index, tab in enumerate(node["tabs"]):
-            yield from group_paths(tab["node"], path + [index], crumbs + [f"Tab {index + 1}: {tab.get('title') or 'tab'}"])
+            kind = "Child" if stack else "Tab"
+            yield from group_paths(tab["node"], path + [index], crumbs + [f"{kind} {index + 1}: {tab.get('title') or kind}"],
+                                   include_stacks=include_stacks)
     for index, child in enumerate(node.get("children", [])):
-        yield from group_paths(child, path + [index], crumbs + [f"Pane {index + 1}"])
+        yield from group_paths(child, path + [index], crumbs + [f"Pane {index + 1}"], include_stacks=include_stacks)
 
 
 def path_to(node, target, path=None):
@@ -473,7 +478,34 @@ def move_to_group(args):
         raise  # Unknown/durability outcomes never justify claiming no move or replaying it.
 
 
-def move_between(args, *, strict=False):
+@ext.command("tabs.convert_to_stack", "Convert this tab group to Stack (one transaction; Undo restores the exact group). "
+             'Example: {"context":{"layout":"main","layout_version":1,"tab_path":[]}}')
+def convert_to_stack(args):
+    return convert(ext, args, to_stack=True)
+
+
+@ext.command("tabs.convert_to_tabs", "Convert this Stack to tabs (keeps sizes, IDs and profiles; one Undo). "
+             'Example: {"context":{"layout":"main","layout_version":1,"stack_path":[],"stack_id":"helpers"}}')
+def convert_to_tabs(args):
+    return convert(ext, args, to_stack=False)
+
+
+@ext.command("tabs.migrate_to_stack", "Convert one existing tab group to Stack… (choose explicitly; no automatic migration; Undo restores it)")
+def migrate_to_stack(args):
+    return migration_picker(ext, group_paths)
+
+
+@ext.command("tabs.move_stack_child", "Move Stack child to Stack or tab group… (same group picker; entire subtree; one Undo). "
+             "Requires context layout/layout_version/stack_path/stack_id/stack_entry_id; destination versions are never retried.")
+def move_stack_child(args):
+    if "destination" in args and "destination_version" not in args:
+        raise VqroError("missing destination_version", "invalid")
+    if args.get("group"):
+        raise VqroError("Move Stack child does not move the entire container", "invalid")
+    return move_between(args, strict=True, stack_source=True)
+
+
+def move_between(args, *, strict=False, stack_source=False):
     """One durable multi-key CAS transaction, including recovery if the source group is emptied.
 
     No program/view is stopped, spawned, deleted or rebound. Stay in the source window; the destination
@@ -481,10 +513,11 @@ def move_between(args, *, strict=False):
     source tab at the same path/index, recomputing both layouts from the refreshed cache.
     Easy-group moves instead fence both complete versions and never retry any absolute path.
     """
-    ctx = context_fields(args, *TAB_CONTEXT)
+    source_fields = (("layout", "stack_path", "stack_id", "stack_entry_id") if stack_source else TAB_CONTEXT)
+    ctx = context_fields(args, *source_fields)
     if "_move_source" in args:
-        pinned = context_fields({"context": args["_move_source"]}, *TAB_CONTEXT, "layout_version")
-        if any(ctx.get(field) != pinned[field] for field in (*TAB_CONTEXT, "layout_version")):
+        pinned = context_fields({"context": args["_move_source"]}, *source_fields, "layout_version")
+        if any(ctx.get(field) != pinned[field] for field in (*source_fields, "layout_version")):
             raise VqroError("source picker changed in another window; reopen it; nothing moved", "conflict")
     if "group" in args and type(args["group"]) is not bool:
         raise VqroError("invalid group: expected true or false", "invalid")
@@ -501,19 +534,20 @@ def move_between(args, *, strict=False):
         raise VqroError("missing destination_path for a same-layout move", "invalid")
     ext.fresh()
     with ext.cache_lock:
-        key, version_hint, root, tabs, index = tab_target(args)
+        key, version_hint, root, tabs, index = stack_target(ext, args, child=True) if stack_source else tab_target(args)
+        source_path = ctx["stack_path" if stack_source else "tab_path"]
         if version_hint is not None and version_hint != ext.version(key):
             raise VqroError("source layout changed since selection; select the tab again; nothing moved", "conflict")
         moving_group = args.get("group", False)
         selected = copy.deepcopy(tabs if moving_group else tabs["tabs"][index])
         # Picker rows carry a complete original context, not the context of a later popup/palette.
         context = dict(ctx, layout_version=ext.version(key))
-        pinned_source = {field: context[field] for field in (*TAB_CONTEXT, "layout_version")}
+        pinned_source = {field: context[field] for field in (*source_fields, "layout_version")}
         destinations = [(k[len("layout/"):], e["version"], copy.deepcopy(e["value"]) if strict else None)
                         for k, e in ext.entries.items()
                         if destination is None and k.startswith("layout/") and (strict or k != key)]
-        moved_path = ctx["tab_path"] + ([] if moving_group else [index])
-        if same_layout and (args["destination_path"] == ctx["tab_path"] or
+        moved_path = source_path + ([] if moving_group else [index])
+        if same_layout and (args["destination_path"] == source_path or
                             args["destination_path"][:len(moved_path)] == moved_path):
             raise VqroError("cannot move a tab/group into itself or a descendant", "conflict")
         if destination is not None:
@@ -523,34 +557,40 @@ def move_between(args, *, strict=False):
             if "destination_version" in args and args["destination_version"] != ext.version(destination_key):
                 raise VqroError("destination layout changed since selection; choose it again; nothing moved", "conflict")
             destination_group = copy.deepcopy(node_at(ext.value(destination_key), args["destination_path"])) if "destination_path" in args else None
-            if "destination_path" in args and (not destination_group or "tabs" not in destination_group or is_stack(destination_group)):
+            if "destination_path" in args and (not destination_group or "tabs" not in destination_group or
+                                               (is_stack(destination_group) and not strict)):
                 raise VqroError("destination tab group is gone or moved; select it again; nothing moved", "conflict")
     if destination is None:
         items = []
         for name, version, tree in sorted(destinations):
             title = ext.layout_settings(name).get("title") or name
-            choices = list(group_paths(tree)) if strict else []
+            choices = list(group_paths(tree, include_stacks=True)) if strict else []
             for path, crumbs in choices or [(None, [])]:
-                label = " / ".join([f"{title}  ({name})"] + crumbs + (["Tab group"] if path is not None else []))
-                current = name == ctx["layout"] and path == ctx["tab_path"]
+                kind = "Stack: " + node_at(tree, path).get("title", "Stack") if path is not None and node_at(tree, path).get("presentation") == "stack" else "Tab group"
+                label = " / ".join([f"{title}  ({name})"] + crumbs + ([kind] if path is not None else []))
+                current = name == ctx["layout"] and path == source_path
                 descendant = name == ctx["layout"] and path is not None and path[:len(moved_path)] == moved_path
                 if current or descendant:
                     items.append({"text": label + (" (current group)" if current else " (inside moving tab/group)"),
                                   "disabled": True, "style": "dim"})
                 else:
-                    items.append({"text": label, "command": "tabs.move_to_group" if strict else "tabs.move_to_workspace",
+                    command = "tabs.move_stack_child" if stack_source else "tabs.move_to_group" if strict else "tabs.move_to_workspace"
+                    items.append({"text": label, "command": command,
                                   "args": dict(args, context=context, _move_source=pinned_source,
                                                destination=name, destination_version=version, close=True,
                                                **({"destination_path": path} if path is not None else {}))})
         # Content is shared across windows: fence its source against the popup's actual invocation
         # context, and keep group/tab modes separate. Never trust row.args.context to survive a client.
-        picker = ("tabs.move-group" if strict else MOVE_WORKSPACE) + ("-group" if moving_group else "")
-        ext.publish(picker, {"title": ("Move tab group to group" if moving_group else "Move tab to group") if strict else
+        picker = ("tabs.move-stack-child" if stack_source else "tabs.move-group" if strict else MOVE_WORKSPACE) + ("-group" if moving_group else "")
+        ext.publish(picker, {"title": "Move Stack child to Stack or tab group" if stack_source else ("Move tab group to group" if moving_group else "Move tab to group") if strict else
                              ("Move tab group to workspace" if moving_group else "Move tab to workspace"),
                              "items": items or [{"text": "No other layouts. Open another workspace first.", "style": "dim"}]})
         return {"client": {"popup": {"view": picker, "width": 64}}}
 
+    destination_views = []
+
     def attempt():
+        nonlocal destination_views
         # Capture values AND versions under one cache lock. Never stamp an old tree with a new version.
         with ext.cache_lock:
             source = copy.deepcopy(ext.value(key))
@@ -559,10 +599,10 @@ def move_between(args, *, strict=False):
             dest_version = ext.version(destination_key)
         if strict and (source_version != context["layout_version"] or dest_version != args["destination_version"]):
             raise VqroError("source or destination layout changed since selection", "conflict")
-        source_tabs = node_at(source, ctx["tab_path"]) if source is not None else None
+        source_tabs = node_at(source, source_path) if source is not None else None
         current = source_tabs if moving_group else ((source_tabs or {}).get("tabs") or [])[index:index + 1]
         expected = selected if moving_group else [selected]
-        if not source_tabs or "tabs" not in source_tabs or is_stack(source_tabs) or current != expected:
+        if not source_tabs or "tabs" not in source_tabs or (is_stack(source_tabs) and not stack_source) or current != expected:
             raise VqroError("source tab changed or moved; select it again; nothing moved", "conflict")
         if dest is None:
             raise VqroError(f"destination layout {destination!r} does not exist; nothing moved", "conflict")
@@ -576,10 +616,12 @@ def move_between(args, *, strict=False):
                 dest = {"tabs": [{"title": "main", "node": dest}], "active": 0}
                 destination_tabs = dest
         moved = {"title": "tabs", "node": copy.deepcopy(selected)} if moving_group else source_tabs["tabs"].pop(index)
+        if destination_tabs.get("presentation") == "stack":
+            stack_entry(moved, destination_tabs["tabs"])
         needs_recovery = moving_group or not source_tabs["tabs"]
         if needs_recovery:
             replacement = {"tabs": [{"title": "No tabs", "node": {"view": "tabs-empty"}}], "active": 0}
-            source = replace_at(source, ctx["tab_path"], replacement)
+            source = replace_at(source, source_path, replacement)
         else:
             active = source_tabs.get("active", 0)
             source_tabs["active"] = min(active - 1 if active >= index and active > 0 else active, len(source_tabs["tabs"]) - 1)
@@ -590,6 +632,7 @@ def move_between(args, *, strict=False):
         ops = [{"op": "set", "key": key, "value": source, "expect": source_version}]
         if not same_layout:
             ops.append({"op": "set", "key": destination_key, "value": dest, "expect": dest_version})
+        destination_views = views_in(dest)
         return ext.apply(ops, "tabs: move to workspace")
 
     try:
@@ -602,14 +645,16 @@ def move_between(args, *, strict=False):
     if same_layout:
         moved_node = selected if moving_group else selected["node"]
         focus = ctx.get("view") or selected_view(moved_node)
-        if focus in views_in(moved_node):
-            client["focus"] = {"view": focus}
+        if focus in views_in(moved_node) and destination_views.count(focus) == 1:
+            client["focus"] = {"view": focus}  # Never retarget a repeated view's other occurrence.
     return dict(result or {}, client=client) if client else result
 
 
 def prune_ended(node, shell, cwd=None):
     """Close wholly ended tabs, preserving mixed tabs. A group left with no tab gets a new shell tab
     (started in `cwd`, the layout's folder)."""
+    if node.get("presentation") == "stack":
+        return  # Stack retention/archive is explicit policy, not legacy tab garbage collection.
     for child in node.get("children", []):
         prune_ended(child, shell, cwd)
     tabs = node.get("tabs", [])
@@ -619,6 +664,8 @@ def prune_ended(node, shell, cwd=None):
         return  # Stack membership/archive is not tab cleanup; never spawn to fill it.
     active = tabs[min(node.get("active", 0), len(tabs)-1)]
     def dead(tab):
+        if any(n.get("presentation") == "stack" for n in layout_nodes(tab["node"])):
+            return False  # Do not implicitly discard an entire Stack through its enclosing tab.
         resources = [view_resource(ext, view) for view in views_in(tab["node"])]
         return bool(resources) and all(rid and ended(ext.resources.get(rid)) for rid in resources)
     kept = [tab for tab in tabs if not dead(tab)] or [shell.tab(cwd)]
@@ -779,6 +826,7 @@ def tab_set(args):
 ext.contribute({
     "view/tabs-settings": {"kind": "panel", "title": "Tabs", "items": []},
     "view/tabs-empty": EMPTY_PANEL,
+    "view/tabs.migrate-stack": {"kind": "panel", "title": "Convert one tab group to Stack", "items": []},
     "view/tabs.new-group": {"kind": "panel", "title": "New tab in this group", "items": [
         {"text": "No live launch actions available. Select a tab group and try again.", "style": "dim"}]},
     # An icon alone: the label stays empty so a set's `add` glyph replaces the `+`.
@@ -793,6 +841,7 @@ ext.contribute({
     "menu/tabs.move-workspace": {"where": "tab", "label": "Move tab to workspace…", "command": "tabs.move_to_workspace", "order": 17},
     "menu/tabs.move-group": {"where": "tab", "label": "Move tab to group…", "command": "tabs.move_to_group", "order": 18},
     "menu/tabs.new-in-group": {"where": "tab", "label": "New tab in this group", "command": "tabs.new_in_group", "order": 19},
+    "menu/tabs.to-stack": {"where": "tab", "label": "Convert this group to Stack", "command": "tabs.convert_to_stack", "order": 21},
     "binding/tabs.new": {"key": "n", "command": "tabs.open", "label": "new shell in a tab"},
     "binding/tabs.rename": {"key": "r", "command": "tabs.rename", "label": "rename tab", "input": "Tab name", "prefill": {"context": "tab_title"}},
     "binding/tabs.move-left": {"key": "<", "command": "tabs.move", "args": {"to": "left"}, "label": "move tab left"},
